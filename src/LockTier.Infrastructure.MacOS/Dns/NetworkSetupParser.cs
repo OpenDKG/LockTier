@@ -135,7 +135,10 @@ public static class NetworkSetupParser
             }
         }
 
-        return servers;
+        // Only explicit "aren't any DNS Servers" means Automatic/DHCP ([]). If networksetup
+        // produced neither IP addresses nor that phrase (e.g. timeout or transient message),
+        // treat the state as unreadable (null) so RestoreIfNeeded never deletes the backup prematurely.
+        return servers.Count > 0 ? servers : null;
     }
 
     /// <summary>

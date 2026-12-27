@@ -68,10 +68,17 @@ public sealed class MacDnsConfigurator
     public IReadOnlyList<string>? GetDnsServers(string service)
     {
         var result = _runner.Run(NetworkSetup, ["-getdnsservers", service], ToolTimeout);
+        if (!result.Succeeded)
+        {
+            Log($"networksetup -getdnsservers '{service}' exited {result.ExitCode}: " +
+                $"{result.StandardError.Trim()} {result.StandardOutput.Trim()}".Trim());
+            return null;
+        }
+
         var servers = NetworkSetupParser.ParseDnsServers(result.StandardOutput + "\n" + result.StandardError);
         if (servers is null)
         {
-            Log($"networksetup -getdnsservers '{service}' exited {result.ExitCode}: " +
+            Log($"networksetup -getdnsservers '{service}' returned unparsable output: " +
                 $"{result.StandardError.Trim()} {result.StandardOutput.Trim()}".Trim());
         }
 
@@ -166,10 +173,7 @@ public sealed class MacDnsConfigurator
     public IReadOnlyList<NetworkServiceEntry> ListActiveServices()
     {
         var enabled = ListServices().Where(service => service.Enabled).ToList();
-        var order = _runner.Run(NetworkSetup, ["-listnetworkserviceorder"], ToolTimeout);
-        var devices = order.Succeeded
-            ? NetworkSetupParser.ParseServiceOrder(order.StandardOutput).ToDictionary(entry => entry.Name, entry => entry.Device, StringComparer.Ordinal)
-            : new Dictionary<string, string>(StringComparer.Ordinal);
+        var devices = ListServiceDevices();
 
         var active = new List<NetworkServiceEntry>();
         foreach (var service in enabled)
@@ -235,10 +239,25 @@ public sealed class MacDnsConfigurator
                 upstreams.AddRange(previous.Upstreams);
             }
 
+            // Preserve backup entries for previously redirected / temporarily unplugged services so
+            // roaming or re-running Redirect() never discards saved static DNS settings.
+            var mergedBackupServices = new List<MacDnsServiceBackup>(saved);
+            if (previous is not null)
+            {
+                var visitedNames = new HashSet<string>(saved.Select(s => s.Name), StringComparer.Ordinal);
+                foreach (var prevEntry in previous.Services)
+                {
+                    if (visitedNames.Add(prevEntry.Name))
+                    {
+                        mergedBackupServices.Add(prevEntry);
+                    }
+                }
+            }
+
             WriteBackup(new MacDnsBackup
             {
                 SavedUtc = DateTimeOffset.UtcNow,
-                Services = saved,
+                Services = mergedBackupServices,
                 Upstreams = upstreams,
             });
 
