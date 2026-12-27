@@ -86,7 +86,7 @@ public static class EnterpriseDeploymentKitGenerator
         }
 
         var policyJson = JsonSerializer.Serialize(policyDict, IndentedJson);
-        var version = typeof(EnterpriseDeploymentKitGenerator).Assembly.GetName().Version?.ToString(3) ?? "1.3.2";
+        var version = typeof(EnterpriseDeploymentKitGenerator).Assembly.GetName().Version?.ToString(3) ?? "1.3.3";
 
         var intunePs =
             """

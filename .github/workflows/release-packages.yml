@@ -419,7 +419,7 @@ jobs:
         run: |
           version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props)
           test -n "$version"
-          build=26
+          build=27
           LOCKTIER_BUILD="$build" bash scripts/macos/package-app.sh ${{ matrix.rid }} --build-filter
           app=build/macos/${{ matrix.rid }}/LockTier.app
           codesign --verify --deep --strict "$app"
@@ -446,7 +446,7 @@ jobs:
         run: |
           version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props)
           test -n "$version"
-          build=26
+          build=27
           app=build/macos/${{ matrix.rid }}/LockTier.app
           package="LockTier-$version-$build-${{ matrix.rid }}-adhoc.zip"
           mkdir -p release
