@@ -112,8 +112,8 @@ public sealed class T3CodeProtection
     public IReadOnlyList<string> AllAllowedHookPaths =>
         [
             SettingsPath,
-            ClaudeProviderSettingsPath,
-            AntigravityProviderHooksPath,
+            .. DiscoverClaudeSettingsPaths(),
+            .. DiscoverAntigravityHooksPaths(),
             .. AgentPlatform.ManagedScriptVariants(HooksDirectory, ScriptStem),
         ];
 
@@ -133,13 +133,30 @@ public sealed class T3CodeProtection
 
     public bool Detect() => IsT3CodeDetected;
 
-    public bool IsInstalled =>
-        HookRuntime is { } rt &&
-        File.Exists(rt.ExecutablePath) &&
-        File.Exists(HookScriptPath) &&
-        HasAllHookEntries(SettingsPath) &&
-        (!HasIsolatedClaudeProvider || HasAllHookEntries(ClaudeProviderSettingsPath)) &&
-        (!HasIsolatedAntigravityProvider || HasAntigravityOwnedHook(AntigravityProviderHooksPath));
+    public bool IsInstalled
+    {
+        get
+        {
+            if (HookRuntime is not { } rt || !File.Exists(rt.ExecutablePath) || !File.Exists(HookScriptPath))
+            {
+                return false;
+            }
+
+            var claudePaths = DiscoverClaudeSettingsPaths();
+            var agPaths = DiscoverAntigravityHooksPaths();
+            if (claudePaths.Any(p => !HasAllHookEntries(p)))
+            {
+                return false;
+            }
+
+            if (agPaths.Any(p => !HasAntigravityOwnedHook(p)))
+            {
+                return false;
+            }
+
+            return !ShouldManageRootSettingsHooks(claudePaths, agPaths) || HasAllHookEntries(SettingsPath);
+        }
+    }
 
     public T3CodeInspection Inspect()
     {
@@ -183,14 +200,16 @@ public sealed class T3CodeProtection
 
         try
         {
+            var claudePaths = DiscoverClaudeSettingsPaths();
+            var agPaths = DiscoverAntigravityHooksPaths();
             if (StorageSafety.IsReparsePointInPath(T3Root) ||
                 StorageSafety.IsReparsePointInPath(UserDataDirectory) ||
                 StorageSafety.IsReparsePointInPath(SettingsPath) ||
                 StorageSafety.IsReparsePointInPath(HooksDirectory) ||
                 StorageSafety.IsReparsePointInPath(HookScriptPath) ||
                 StorageSafety.IsReparsePointInPath(ProvidersDirectory) ||
-                StorageSafety.IsReparsePointInPath(ClaudeProviderSettingsPath) ||
-                StorageSafety.IsReparsePointInPath(AntigravityProviderHooksPath))
+                claudePaths.Any(StorageSafety.IsReparsePointInPath) ||
+                agPaths.Any(StorageSafety.IsReparsePointInPath))
             {
                 return false;
             }
@@ -206,19 +225,25 @@ public sealed class T3CodeProtection
                     new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
             }
 
-            if (!MergeClaudeStyleHooks(SettingsPath))
+            if (ShouldManageRootSettingsHooks(claudePaths, agPaths) && !MergeClaudeStyleHooks(SettingsPath))
             {
                 return false;
             }
 
-            if (HasIsolatedClaudeProvider && !MergeClaudeStyleHooks(ClaudeProviderSettingsPath))
+            foreach (var claudePath in claudePaths)
             {
-                return false;
+                if (!MergeClaudeStyleHooks(claudePath))
+                {
+                    return false;
+                }
             }
 
-            if (HasIsolatedAntigravityProvider && !MergeAntigravityHook(AntigravityProviderHooksPath))
+            foreach (var agPath in agPaths)
             {
-                return false;
+                if (!MergeAntigravityHook(agPath))
+                {
+                    return false;
+                }
             }
 
             return IsInstalled;
@@ -252,14 +277,20 @@ public sealed class T3CodeProtection
 
             RemoveClaudeStyleHooks(SettingsPath);
 
-            if (!StorageSafety.IsReparsePointInPath(ClaudeProviderSettingsPath))
+            foreach (var claudePath in DiscoverClaudeSettingsPaths())
             {
-                RemoveClaudeStyleHooks(ClaudeProviderSettingsPath);
+                if (!StorageSafety.IsReparsePointInPath(claudePath))
+                {
+                    RemoveClaudeStyleHooks(claudePath);
+                }
             }
 
-            if (!StorageSafety.IsReparsePointInPath(AntigravityProviderHooksPath))
+            foreach (var agPath in DiscoverAntigravityHooksPaths())
             {
-                RemoveAntigravityHook(AntigravityProviderHooksPath);
+                if (!StorageSafety.IsReparsePointInPath(agPath))
+                {
+                    RemoveAntigravityHook(agPath);
+                }
             }
         }
         catch (Exception exception) when (exception is
@@ -273,6 +304,107 @@ public sealed class T3CodeProtection
 
     private bool HasIsolatedAntigravityProvider =>
         Directory.Exists(AntigravityProviderDirectory) || File.Exists(AntigravityProviderHooksPath);
+
+    /// <summary>
+    /// Discovers both flat <c>providers/claude/settings.json</c> and per-instance hashed
+    /// subdirectories <c>providers/claude/&lt;instance-hash&gt;/settings.json</c>.
+    /// </summary>
+    public IReadOnlyList<string> DiscoverClaudeSettingsPaths()
+    {
+        var results = new List<string>();
+        if (!HasIsolatedClaudeProvider || StorageSafety.IsReparsePointInPath(ClaudeProviderDirectory))
+        {
+            return results;
+        }
+
+        var subDirs = Directory.Exists(ClaudeProviderDirectory)
+            ? Directory.EnumerateDirectories(ClaudeProviderDirectory)
+                .Where(d => !StorageSafety.IsReparsePointInPath(d))
+                .ToList()
+            : [];
+
+        if (subDirs.Count > 0)
+        {
+            foreach (var instanceDir in subDirs)
+            {
+                results.Add(Path.Combine(instanceDir, "settings.json"));
+            }
+        }
+
+        if (subDirs.Count == 0 || File.Exists(ClaudeProviderSettingsPath))
+        {
+            results.Add(ClaudeProviderSettingsPath);
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    /// Discovers both flat <c>providers/antigravity/hooks.json</c> and per-instance hashed
+    /// subdirectories <c>providers/antigravity/&lt;instance-hash&gt;/(config/)hooks.json</c>.
+    /// </summary>
+    public IReadOnlyList<string> DiscoverAntigravityHooksPaths()
+    {
+        var results = new List<string>();
+        if (!HasIsolatedAntigravityProvider || StorageSafety.IsReparsePointInPath(AntigravityProviderDirectory))
+        {
+            return results;
+        }
+
+        var subDirs = Directory.Exists(AntigravityProviderDirectory)
+            ? Directory.EnumerateDirectories(AntigravityProviderDirectory)
+                .Where(d => !StorageSafety.IsReparsePointInPath(d))
+                .ToList()
+            : [];
+
+        if (subDirs.Count > 0)
+        {
+            foreach (var instanceDir in subDirs)
+            {
+                var nestedConfigHooks = Path.Combine(instanceDir, "config", "hooks.json");
+                results.Add(Directory.Exists(Path.Combine(instanceDir, "config"))
+                    ? nestedConfigHooks
+                    : Path.Combine(instanceDir, "hooks.json"));
+            }
+        }
+
+        if (subDirs.Count == 0 || File.Exists(AntigravityProviderHooksPath))
+        {
+            results.Add(AntigravityProviderHooksPath);
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    /// Avoid injecting an unknown top-level <c>"hooks"</c> key into T3 Code's own
+    /// <c>userdata/settings.json</c> when isolated provider homes exist and <c>settings.json</c>
+    /// does not already declare a <c>"hooks"</c> section (preserving strict T3 schema validation).
+    /// </summary>
+    private bool ShouldManageRootSettingsHooks(
+        IReadOnlyList<string> claudePaths,
+        IReadOnlyList<string> agPaths)
+    {
+        if (claudePaths.Count == 0 && agPaths.Count == 0)
+        {
+            return true;
+        }
+
+        if (!File.Exists(SettingsPath) || StorageSafety.IsReparsePointInPath(SettingsPath))
+        {
+            return false;
+        }
+
+        try
+        {
+            var root = JsonNode.Parse(File.ReadAllText(SettingsPath), documentOptions: JsoncOptions) as JsonObject;
+            return root?["hooks"] is JsonObject;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     private bool MergeClaudeStyleHooks(string path)
     {
