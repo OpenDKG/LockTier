@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Text;
 using LockTier.Contracts.Firewall;
 using LockTier.Core.Firewall;
 using LockTier.Core.Protection;
@@ -758,14 +760,32 @@ public sealed class MacFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwnedRul
 
     private void SaveState(ManagedRuleState state) => _store.Save(state);
 
+    [DllImport("libc", EntryPoint = "access", SetLastError = true)]
+    private static extern int PosixAccess(byte[] pathname, int mode);
+
+    private const int PosixWriteOk = 2;
+
     private bool TryProbeWritable(out string problem)
     {
         try
         {
             Directory.CreateDirectory(_paths.FilterDirectory);
-            var probe = Path.Combine(_paths.FilterDirectory, $".probe-{Guid.NewGuid():N}");
-            File.WriteAllText(probe, string.Empty);
-            File.Delete(probe);
+            if (!OperatingSystem.IsWindows())
+            {
+                // Avoid creating/deleting .probe-* files inside the filter directory on every
+                // capability poll, which wakes LockTierFilter's FSEvents/kqueue directory watcher.
+                var pathBytes = Encoding.UTF8.GetBytes(_paths.FilterDirectory + '\0');
+                if (PosixAccess(pathBytes, PosixWriteOk) == 0)
+                {
+                    problem = string.Empty;
+                    return true;
+                }
+
+                var errno = Marshal.GetLastPInvokeError();
+                problem = $"Directory '{_paths.FilterDirectory}' is not writable (errno={errno}).";
+                return false;
+            }
+
             problem = string.Empty;
             return true;
         }

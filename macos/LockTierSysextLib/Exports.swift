@@ -25,6 +25,7 @@
 
 import Darwin
 import Foundation
+import os
 
 private let libraryVersion = "1"
 private let queue = DispatchQueue(label: "com.locktier.firewall.sysext.lib")
@@ -32,14 +33,26 @@ private let queue = DispatchQueue(label: "com.locktier.firewall.sysext.lib")
 private func run(_ command: SysextCommand, timeoutSeconds: Int32) -> UnsafeMutablePointer<CChar>? {
     let timeout = timeoutSeconds > 0 ? TimeInterval(timeoutSeconds) : defaultTimeout
     let done = DispatchSemaphore(value: 0)
-    var json = "{}"
+    let jsonLock = OSAllocatedUnfairLock<String?>(initialState: nil)
     runSysextCommand(command, queue: queue, timeout: timeout, progress: { _ in },
-                     completion: { json = $0.json; done.signal() })
+                     completion: { result in
+                         jsonLock.withLock { slot in
+                             if slot == nil {
+                                 slot = result.json
+                             }
+                         }
+                         done.signal()
+                     })
     // The watchdog inside runSysextCommand guarantees a completion; this is a last resort.
     if done.wait(timeout: .now() + timeout + 5) == .timedOut {
-        json = "{\"ok\":false,\"state\":\"timeout\",\"exitCode\":\(ExitCode.timeout.rawValue),\"message\":\"no result\"}"
+        jsonLock.withLock { slot in
+            if slot == nil {
+                slot = "{\"ok\":false,\"state\":\"timeout\",\"exitCode\":\(ExitCode.timeout.rawValue),\"message\":\"no result\"}"
+            }
+        }
     }
-    return strdup(json)
+    let finalJson = jsonLock.withLock { $0 ?? "{}" }
+    return strdup(finalJson)
 }
 
 @_cdecl("locktier_sysext_activate")
@@ -74,9 +87,14 @@ public func locktier_sysext_free(_ p: UnsafeMutablePointer<CChar>?) {
     free(p)
 }
 
-private let versionCString: UnsafeMutablePointer<CChar> = strdup(libraryVersion)
+private let versionCString: UnsafePointer<CChar> = {
+    let utf8 = Array(libraryVersion.utf8CString)
+    let buf = UnsafeMutablePointer<CChar>.allocate(capacity: utf8.count)
+    buf.initialize(from: utf8, count: utf8.count)
+    return UnsafePointer(buf)
+}()
 
 @_cdecl("locktier_sysext_version")
 public func locktier_sysext_version() -> UnsafePointer<CChar> {
-    UnsafePointer(versionCString)
+    versionCString
 }

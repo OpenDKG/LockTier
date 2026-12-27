@@ -178,24 +178,45 @@ final class RequestDelegate: NSObject, OSSystemExtensionRequestDelegate {
     func requestNeedsUserApproval(_ request: OSSystemExtensionRequest) { onApprovalNeeded() }
 
     func request(_ request: OSSystemExtensionRequest, didFinishWithResult result: OSSystemExtensionRequest.Result) {
+        releaseDelegate(self)
         onFinish(result)
     }
 
-    func request(_ request: OSSystemExtensionRequest, didFailWithError error: Error) { onFail(error) }
+    func request(_ request: OSSystemExtensionRequest, didFailWithError error: Error) {
+        releaseDelegate(self)
+        onFail(error)
+    }
 
     func request(_ request: OSSystemExtensionRequest, foundProperties properties: [OSSystemExtensionProperties]) {
+        releaseDelegate(self)
         onProperties(properties)
     }
 }
 
-/// Keeps delegates alive for the life of the process.
-private var liveDelegates: [RequestDelegate] = []
+/// Keeps active delegates alive until their terminal OSSystemExtensionRequestDelegate callback (or safety timeout).
+private var liveDelegates: [ObjectIdentifier: RequestDelegate] = [:]
 private let liveDelegatesLock = NSLock()
 
+private func releaseDelegate(_ delegate: RequestDelegate) {
+    let key = ObjectIdentifier(delegate)
+    liveDelegatesLock.lock()
+    liveDelegates.removeValue(forKey: key)
+    liveDelegatesLock.unlock()
+}
+
 func submit(_ request: OSSystemExtensionRequest, _ delegate: RequestDelegate) {
-    liveDelegatesLock.lock(); liveDelegates.append(delegate); liveDelegatesLock.unlock()
+    let key = ObjectIdentifier(delegate)
+    liveDelegatesLock.lock()
+    liveDelegates[key] = delegate
+    liveDelegatesLock.unlock()
     request.delegate = delegate
     OSSystemExtensionManager.shared.submitRequest(request)
+    // Safety release if the OS never delivers a terminal callback.
+    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 600) {
+        liveDelegatesLock.lock()
+        liveDelegates.removeValue(forKey: key)
+        liveDelegatesLock.unlock()
+    }
 }
 
 /// Path of the embedded extension bundle, if present.

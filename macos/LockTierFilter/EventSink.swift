@@ -289,10 +289,23 @@ final class EventSink: @unchecked Sendable {
             object = ["type": "filter.hello", "ts": timestampFormatter.string(from: ts), "version": version,
                       "generation": generation, "dropped": totalDroppedOnQueue()]
         case let .rules(ts, generation, applied, rejected, error, ruleIds):
+            // Cap rejected entries and reason lengths so the encoded NDJSON line always fits safely
+            // under FilterEventServer.MaxLineBytes (16 KiB) without being dropped by BoundedLineReader.
+            let maxRejectedCount = 40
+            let maxReasonChars = 160
+            let boundedRejected: [[String: Any]] = rejected.prefix(maxRejectedCount).map { item in
+                let truncatedReason = item.reason.count > maxReasonChars
+                    ? String(item.reason.prefix(maxReasonChars - 3)) + "..."
+                    : item.reason
+                return ["id": item.id, "reason": truncatedReason]
+            }
             var rules: [String: Any] = ["type": "filter.rules", "ts": timestampFormatter.string(from: ts), "generation": generation,
                                         "applied": applied,
-                                        "rejected": rejected.map { ["id": $0.id, "reason": $0.reason] },
+                                        "rejected": boundedRejected,
                                         "error": error ?? null, "dropped": totalDroppedOnQueue()]
+            if rejected.count > maxRejectedCount {
+                rules["rejectedTruncated"] = rejected.count - maxRejectedCount
+            }
             // Optional, additive (review #2 MAC-1): ids of the rules this table enforces, so the daemon
             // can prove a specific rule. Omitted (= "unknown") when absent or too long for one line.
             if let ruleIds { rules["ruleIds"] = ruleIds }
@@ -300,6 +313,16 @@ final class EventSink: @unchecked Sendable {
         }
         guard var data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else {
             return nil
+        }
+        // Guarantee line stays below FilterEventServer.MaxLineBytes (16,384 bytes).
+        if data.count + 1 > 15_360, var dict = object as? [String: Any], dict["type"] as? String == "filter.rules" {
+            dict.removeValue(forKey: "ruleIds")
+            if let rej = dict["rejected"] as? [[String: Any]], rej.count > 10 {
+                dict["rejected"] = Array(rej.prefix(10))
+            }
+            if let shrunk = try? JSONSerialization.data(withJSONObject: dict, options: [.withoutEscapingSlashes]) {
+                data = shrunk
+            }
         }
         data.append(0x0a) // '\n'
         return data
