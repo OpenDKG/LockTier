@@ -254,7 +254,7 @@ public sealed class LaunchdServiceInstaller
             }
 
             UnixDataDirectoryPermissions.Enforce(_options.MachineDataDirectory);
-            RecordOwner(ownerUid, output);
+            RecordOwner(ownerUid, sourceDirectory, output);
             FilterRulesFile.WriteAtomic(_options.PlistPath, plist, PrivilegedHelperLayout.FileMode);
             WriteNewsyslogConf(logFile, output);
         }
@@ -321,6 +321,39 @@ public sealed class LaunchdServiceInstaller
         if (File.Exists(_options.DnsBackupPath))
         {
             RestoreDns(_runner, _options.DnsBackupPath, output);
+        }
+
+        // Clear filter rules.json so an active System Extension never keeps enforcing stale block rules
+        // after the daemon is removed, and clean up the stale PID file.
+        try
+        {
+            var rulesFile = Path.Combine(_options.MachineDataDirectory, "filter", "rules.json");
+            if (File.Exists(rulesFile))
+            {
+                var emptyTable = new FilterRuleTable
+                {
+                    Generation = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                    FailOpen = true,
+                    Rules = [],
+                };
+                FilterRulesFile.WriteAtomic(rulesFile, emptyTable);
+                output.WriteLine($"Cleared filter rules in {rulesFile}.");
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            output.WriteLine($"Could not clear filter rules during uninstall: {exception.Message}");
+        }
+
+        try
+        {
+            if (File.Exists(PidFilePath))
+            {
+                File.Delete(PidFilePath);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
         }
 
         try
@@ -457,7 +490,7 @@ public sealed class LaunchdServiceInstaller
         return problems;
     }
 
-    private void RecordOwner(uint? ownerUid, TextWriter output)
+    private void RecordOwner(uint? ownerUid, string sourceDirectory, TextWriter output)
     {
         var store = new ProtectionSettingsStore(_options.ProtectionSettingsPath);
         var settings = store.Load();
@@ -469,14 +502,41 @@ public sealed class LaunchdServiceInstaller
         }
 
         // H1 parity: Pin SHA-256 hashes of installed macOS LockTier client binaries in root-owned MachineDataDirectory.
+        var appBundleMacOsDir = ResolveAppBundleMacOsDirectory(sourceDirectory);
         _ = LockTier.Infrastructure.Unix.Ipc.PeerAuthorization.WriteTrustedClientsManifest(
             _options.MachineDataDirectory,
             _options.HelperDirectory,
-            Path.GetDirectoryName(_options.HelperDirectory));
+            Path.GetDirectoryName(_options.HelperDirectory),
+            appBundleMacOsDir,
+            "/Applications/LockTier.app/Contents/MacOS",
+            "/usr/local/bin");
 
         output.WriteLine(ownerUid is { } uid
             ? $"IPC write commands are allowed for uid {uid.ToString(CultureInfo.InvariantCulture)} (installing user), root and members of the admin group."
             : "No installing user was detected; IPC write commands are allowed for root and members of the admin group only.");
+    }
+
+    private static string? ResolveAppBundleMacOsDirectory(string sourceDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(sourceDirectory))
+        {
+            return null;
+        }
+
+        // Typical layout: <App>.app/Contents/Resources/service -> <App>.app/Contents/MacOS
+        var resourcesDir = Path.GetDirectoryName(sourceDirectory);
+        var contentsDir = resourcesDir is not null ? Path.GetDirectoryName(resourcesDir) : null;
+        if (!string.IsNullOrWhiteSpace(contentsDir) &&
+            string.Equals(Path.GetFileName(contentsDir), "Contents", StringComparison.Ordinal))
+        {
+            var macOsDir = Path.Combine(contentsDir, "MacOS");
+            if (Directory.Exists(macOsDir))
+            {
+                return macOsDir;
+            }
+        }
+
+        return null;
     }
 
     private static void Report(TextWriter error, string headline, IReadOnlyList<string> problems)

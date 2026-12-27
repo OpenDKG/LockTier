@@ -444,8 +444,10 @@ public sealed class SystemdServiceInstaller
         _ = LockTier.Infrastructure.Unix.Ipc.PeerAuthorization.WriteTrustedClientsManifest(
             _options.MachineDataDirectory,
             _options.ImageDirectory,
+            "/usr/lib/locktier-firewall",
             "/usr/lib/locktier",
-            "/usr/bin");
+            "/usr/bin",
+            "/usr/local/bin");
 
         output.WriteLine(ownerUid is { } uid
             ? $"IPC write commands are allowed for uid {uid.ToString(CultureInfo.InvariantCulture)} (installing user), root and members of the locktier, sudo or wheel groups."

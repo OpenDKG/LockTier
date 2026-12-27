@@ -213,6 +213,9 @@ public static class PeerAuthorization
             var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
             var clientNames = new[]
             {
+                "LockTier",
+                "locktier-firewall",
+                "locktier",
                 "LockTier.Desktop",
                 "LockTier.Desktop.Avalonia.MacOS",
                 "LockTier.Desktop.Avalonia.Linux",
@@ -231,10 +234,34 @@ public static class PeerAuthorization
                 foreach (var name in clientNames)
                 {
                     var fullPath = Path.Combine(dir, name);
-                    if (File.Exists(fullPath))
+                    if (!File.Exists(fullPath))
                     {
-                        using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-                        hashes[name] = Convert.ToHexString(SHA256.HashData(stream));
+                        continue;
+                    }
+
+                    // Resolve symlinks (e.g. /usr/bin/locktier-firewall -> /usr/lib/locktier-firewall/LockTier)
+                    // so we hash the actual installed executable binary.
+                    var targetPath = fullPath;
+                    try
+                    {
+                        if (File.ResolveLinkTarget(fullPath, returnFinalTarget: true) is FileInfo resolved &&
+                            resolved.Exists)
+                        {
+                            targetPath = resolved.FullName;
+                        }
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        continue;
+                    }
+
+                    using var stream = new FileStream(targetPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    var hash = Convert.ToHexString(SHA256.HashData(stream));
+                    hashes[name] = hash;
+                    var resolvedName = Path.GetFileName(targetPath);
+                    if (!string.IsNullOrWhiteSpace(resolvedName))
+                    {
+                        hashes.TryAdd(resolvedName, hash);
                     }
                 }
             }
