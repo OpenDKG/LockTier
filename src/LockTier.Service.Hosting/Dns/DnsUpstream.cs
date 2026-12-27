@@ -297,15 +297,24 @@ public static class DnsUpstream
     /// list is returned as it is, possibly empty. Non-loopback local/VPN system resolvers are
     /// preserved separately for private/local/VPN suffix routing.
     /// </summary>
-    public static IReadOnlyList<DnsUpstreamTarget> SelectSystemTargets(
-        IReadOnlyList<IPEndPoint> systemEndpoints,
-        bool encryptDnsViaDoh)
+    /// <summary>
+    /// Captures valid non-loopback local/VPN system resolvers so split-DNS private suffix routing
+    /// and custom DoH bootstrapping remain available even when an explicit <c>UpstreamDns</c> is set.
+    /// </summary>
+    public static void CapturePreservedSystemResolvers(IReadOnlyList<IPEndPoint> systemEndpoints)
     {
         var localResolvers = SelectLocalSystemEndpoints(systemEndpoints);
         if (localResolvers.Count > 0)
         {
             _preservedSystemResolvers = localResolvers;
         }
+    }
+
+    public static IReadOnlyList<DnsUpstreamTarget> SelectSystemTargets(
+        IReadOnlyList<IPEndPoint> systemEndpoints,
+        bool encryptDnsViaDoh)
+    {
+        CapturePreservedSystemResolvers(systemEndpoints);
 
         var systemTargets = UpgradeEndpoints(systemEndpoints);
         if (encryptDnsViaDoh)

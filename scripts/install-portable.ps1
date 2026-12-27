@@ -146,7 +146,11 @@ $manifest = [ordered]@{
     installedUtc   = (Get-Date).ToUniversalTime().ToString("O")
     source         = $sourceItem.FullName
 }
-$manifest | ConvertTo-Json | Set-Content (Join-Path $InstallDir "install.json") -Encoding UTF8
+$manifestJson = $manifest | ConvertTo-Json
+[System.IO.File]::WriteAllText(
+    (Join-Path $InstallDir "install.json"),
+    $manifestJson,
+    (New-Object System.Text.UTF8Encoding($false)))
 
 if (-not $NoShortcut) {
     $startMenu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"

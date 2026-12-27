@@ -35,11 +35,18 @@ function Assert-SafeInterfaceAlias {
     if ([string]::IsNullOrWhiteSpace($Alias)) {
         throw "InterfaceAlias must not be empty."
     }
-    # Strict allowlist: letters, digits, space, underscore, hyphen, dot, parens, hash.
-    # Rejects PowerShell wildcards (* ? [ ]) and shell metacharacters (; & | ` $ < > " ' \ / { } ! ~ and control chars).
-    if ($Alias.Length -gt 128 -or $Alias -notmatch '^[A-Za-z0-9 _\-\.\(\)#]{1,128}$') {
-        throw "Invalid InterfaceAlias '$Alias': contains disallowed characters or wildcards."
+    # Allow Unicode/non-English and Wi-Fi Direct ('*') adapter names while rejecting control chars
+    # and shell/PowerShell metacharacters.
+    if ($Alias.Length -gt 128 -or $Alias -match '[\x00-\x1F\x7F;|&`$<>\"''\\\/\{\}!~\?\[\]]') {
+        throw "Invalid InterfaceAlias '$Alias': contains disallowed control or shell characters."
     }
+}
+
+function Test-SiteLocalDefaultIpv6Dns {
+    param([string]$Address)
+    if ([string]::IsNullOrWhiteSpace($Address)) { return $false }
+    $withoutZone = ($Address.Trim() -split '%', 2)[0]
+    return $withoutZone -match '^fec0:0{0,4}:0{0,4}:ffff:'
 }
 
 function Assert-ValidAddressFamily {
@@ -63,8 +70,11 @@ function Assert-ValidIpAddress {
         throw "DNS server address must not be empty."
     }
     $trimmed = $Address.Trim()
-    # Reject shell metacharacters, whitespace, zone IDs, and integer-form IPv4 shorthands.
-    if ($trimmed -ne $Address -or $trimmed.Length -gt 45 -or $trimmed -notmatch '^[0-9a-fA-F:\.]+$' -or $trimmed -notmatch '[\.:]') {
+    # Reject shell metacharacters, whitespace, and integer-form IPv4 shorthands; allow numeric IPv6 zone IDs (%<digits>).
+    if ($trimmed -ne $Address -or $trimmed.Length -gt 56 -or $trimmed -notmatch '^[0-9a-fA-F:\.]+(%[0-9]{1,10})?$' -or $trimmed -notmatch '[\.:]') {
+        throw "Invalid DNS server IP address '$Address'."
+    }
+    if ($trimmed.Contains('%') -and -not $trimmed.Contains(':')) {
         throw "Invalid DNS server IP address '$Address'."
     }
     [System.Net.IPAddress]$parsed = $null
@@ -103,7 +113,7 @@ function Assert-SafeBackupPath {
     if ([string]::IsNullOrWhiteSpace($PathValue)) {
         throw "BackupPath must not be empty."
     }
-    if ($PathValue.Length -gt 260 -or $PathValue -match '[\x00-\x1F\x7F;|&`$<>\"''\*\?]') {
+    if ($PathValue.Length -gt 260 -or $PathValue -match '[\x00-\x1F\x7F;|`$<>\"\*\?]') {
         throw "Invalid BackupPath: contains disallowed characters."
     }
     if ($PathValue.StartsWith("\\", [System.StringComparison]::Ordinal)) {
@@ -188,8 +198,9 @@ switch ($Action) {
         foreach ($entry in @($snapshot.interfaces)) {
             if ($entry.interfaceAlias -ine $canonicalAlias) { continue }
             foreach ($addr in @($entry.serverAddresses)) {
-                if ([string]::IsNullOrWhiteSpace($addr)) { continue }
-                $validatedIp = Assert-ValidIpAddress -Address $addr
+                if ([string]::IsNullOrWhiteSpace([string]$addr)) { continue }
+                if (Test-SiteLocalDefaultIpv6Dns -Address ([string]$addr)) { continue }
+                $validatedIp = Assert-ValidIpAddress -Address ([string]$addr)
                 if ($validatedIp -eq "127.0.0.1" -or $validatedIp -eq "::1") { continue }
                 if ($validatedIp -match ":") { $v6Fallbacks += $validatedIp } else { $v4Fallbacks += $validatedIp }
             }
@@ -225,6 +236,7 @@ switch ($Action) {
         $snapshot = Get-Content -LiteralPath $BackupPath -Raw | ConvertFrom-Json
         $allAdapters = @(Get-DnsClientServerAddress)
         foreach ($entry in @($snapshot.interfaces)) {
+            if ($null -eq $entry) { continue }
             try {
                 Assert-SafeInterfaceAlias -Alias $entry.interfaceAlias
                 $family = Assert-ValidAddressFamily -Family $entry.addressFamily
@@ -238,7 +250,9 @@ switch ($Action) {
                 }
                 $validatedAddresses = @()
                 foreach ($addr in @($entry.serverAddresses)) {
-                    $validatedAddresses += (Assert-ValidIpAddress -Address $addr -ExpectedFamily $family)
+                    if ([string]::IsNullOrWhiteSpace([string]$addr)) { continue }
+                    if (Test-SiteLocalDefaultIpv6Dns -Address ([string]$addr)) { continue }
+                    $validatedAddresses += (Assert-ValidIpAddress -Address ([string]$addr) -ExpectedFamily $family)
                 }
                 if ($validatedAddresses.Count -eq 0) {
                     $targetAdapter | Set-DnsClientServerAddress -ResetServerAddresses

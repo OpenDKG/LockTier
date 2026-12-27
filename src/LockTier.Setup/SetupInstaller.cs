@@ -2608,7 +2608,7 @@ internal static class SetupInstaller
                         }
                     } catch {}
                 }
-                foreach ($known in @('LockTier.Desktop.exe','LockTier.Service.exe','locktier-neurald.exe','locktier.exe','LockTier.McpGuard.exe','membridged.exe','membridge-mcp.exe','onnxruntime.dll','vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll','msvcp140_1.dll','community\feed.json','LICENSE','NOTICE','THIRD-PARTY-NOTICES.txt','install.json')) {
+                foreach ($known in @('LockTier.Desktop.exe','LockTier.Service.exe','locktier-neurald.exe','locktier.exe','LockTier.McpGuard.exe','membridged.exe','membridge-mcp.exe','e_sqlite3.dll','onnxruntime.dll','vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll','msvcp140_1.dll','community\feed.json','licenses\LICENSE','licenses\LICENSE-COMMERCIAL.md','licenses\NOTICE','licenses\AUTHORS.md','licenses\THIRD_PARTY_NOTICES.md','licenses\dotnet\DOTNET-LIBRARY-LICENSE.txt','licenses\dotnet\LICENSE.TXT','licenses\dotnet\THIRD-PARTY-NOTICES.TXT','install.json')) {
                     [void]$managed.Add($known)
                 }
                 foreach ($rel in $managed) {
@@ -2622,7 +2622,7 @@ internal static class SetupInstaller
                         }
                     } catch {}
                 }
-                foreach ($subName in @('community', 'licenses')) {
+                foreach ($subName in @('community', 'licenses\dotnet', 'licenses')) {
                     $subDir = Join-Path $installDir $subName
                     if ((Test-Path -LiteralPath $subDir -PathType Container) -and -not ((Get-Item -LiteralPath $subDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
                         if (@(Get-ChildItem -LiteralPath $subDir -Force).Count -eq 0) {

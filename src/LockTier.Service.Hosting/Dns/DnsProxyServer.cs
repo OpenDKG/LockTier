@@ -843,16 +843,34 @@ public sealed class DnsProxyServer : IAsyncDisposable
             return cached.Address;
         }
 
-        var inflight = _resolvingHosts.GetOrAdd(host, key => ResolveAndCacheBootstrapHostAsync(key));
+        Task<IPAddress?>? created = null;
+        var inflight = _resolvingHosts.GetOrAdd(host, key =>
+        {
+            created = ResolveAndCacheBootstrapHostAndCleanupAsync(key, () => created);
+            return created;
+        });
+        if (inflight.IsCompleted)
+        {
+            _resolvingHosts.TryRemove(new KeyValuePair<string, Task<IPAddress?>>(host, inflight));
+        }
+
+        return await inflight.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<IPAddress?> ResolveAndCacheBootstrapHostAndCleanupAsync(
+        string host,
+        Func<Task<IPAddress?>?> selfTask)
+    {
         try
         {
-            return await inflight.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return await ResolveAndCacheBootstrapHostAsync(host).ConfigureAwait(false);
         }
         finally
         {
-            if (inflight.IsCompleted)
+            var task = selfTask();
+            if (task is not null)
             {
-                _resolvingHosts.TryRemove(new KeyValuePair<string, Task<IPAddress?>>(host, inflight));
+                _resolvingHosts.TryRemove(new KeyValuePair<string, Task<IPAddress?>>(host, task));
             }
         }
     }

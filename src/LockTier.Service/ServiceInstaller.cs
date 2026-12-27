@@ -110,13 +110,18 @@ internal static class ServiceInstaller
                 : new PrivacyShieldSettings
                 {
                     Enabled = true,
-                    Profile = PrivacyShieldProfile.Strict,
-                    Categories = PrivacyShieldCategories.ForProfile(PrivacyShieldProfile.Strict)
+                    Profile = PrivacyShieldProfile.Balanced,
+                    Categories = PrivacyShieldCategories.ForProfile(PrivacyShieldProfile.Balanced)
+                                 | PrivacyCategory.Malware
+                                 | PrivacyCategory.Phishing
                                  | PrivacyCategory.Custom,
                     Port = 53,
                     UpstreamDns = PrivacyShieldPolicy.DefaultDohUpstream,
                     EncryptDnsViaDoh = true,
-                    EnabledSourceIds = PrivacyShieldSourceCatalog.All.Select(s => s.Id).ToArray(),
+                    EnabledSourceIds = PrivacyShieldSourceCatalog.All
+                        .Where(s => !string.Equals(s.Id, "windowsspyblocker", StringComparison.OrdinalIgnoreCase))
+                        .Select(s => s.Id)
+                        .ToArray(),
                     LogQueries = false,
                     AutoPointAdapterDns = true,
                     AutoUpdateSources = true,
@@ -130,7 +135,7 @@ internal static class ServiceInstaller
             {
                 ServiceInstallLog.Write(hasExistingPrivacy
                     ? "install: preserved existing Privacy Shield configuration in ProgramData"
-                    : "install: pre-seeded Privacy Shield Strict defaults in ProgramData");
+                    : "install: pre-seeded Privacy Shield Balanced defaults in ProgramData");
             }
         }
 

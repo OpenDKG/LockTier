@@ -245,7 +245,11 @@ public static class ProtectionServiceInstall
 
         if (!File.Exists(manifestPath))
         {
-            return null;
+            return IsUnderProgramFiles(fullExecutablePath)
+                ? null
+                : new ProtectionInstallResult(
+                    false,
+                    "install.json is missing for a non-Program-Files installation; refusing to elevate LockTier.Service.exe.");
         }
 
         try
@@ -259,7 +263,14 @@ public static class ProtectionServiceInstall
                     "install.json size is out of bounds; refusing to elevate LockTier.Service.exe.");
             }
 
-            using var doc = JsonDocument.Parse(File.ReadAllBytes(manifestPath));
+            var rawBytes = File.ReadAllBytes(manifestPath);
+            ReadOnlyMemory<byte> jsonBytes = rawBytes.Length >= 3 &&
+                                             rawBytes[0] == 0xEF &&
+                                             rawBytes[1] == 0xBB &&
+                                             rawBytes[2] == 0xBF
+                ? rawBytes.AsMemory(3)
+                : rawBytes.AsMemory();
+            using var doc = JsonDocument.Parse(jsonBytes);
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
             {
                 return new ProtectionInstallResult(

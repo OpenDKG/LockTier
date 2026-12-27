@@ -704,6 +704,9 @@ public sealed class PrivacyShieldController : IAsyncDisposable
         error = null;
         warning = null;
 
+        var discoveredSystemUpstreams = _dns.DiscoverUpstreams();
+        DnsUpstream.CapturePreservedSystemResolvers(discoveredSystemUpstreams);
+
         IReadOnlyList<DnsUpstreamTarget> targets;
         if (!string.IsNullOrWhiteSpace(settings.UpstreamDns))
         {
@@ -718,7 +721,7 @@ public sealed class PrivacyShieldController : IAsyncDisposable
         {
             // Upstream's selection (DoH members only, or the default DoH pair, when EncryptDnsViaDoh),
             // shared with the rediscovery watch so a later swap makes the same choice.
-            targets = DnsUpstream.SelectSystemTargets(_dns.DiscoverUpstreams(), settings.EncryptDnsViaDoh);
+            targets = DnsUpstream.SelectSystemTargets(discoveredSystemUpstreams, settings.EncryptDnsViaDoh);
         }
 
         if (targets.Count == 0)

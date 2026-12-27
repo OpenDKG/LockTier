@@ -156,21 +156,7 @@ internal static class SetupDefaults
         }
 
         PrivacyShieldSettings? privacySettings = options.EffectivePrivacyShield
-            ? new PrivacyShieldSettings
-            {
-                Enabled = true,
-                Profile = PrivacyShieldProfile.Strict,
-                Categories = PrivacyShieldCategories.ForProfile(PrivacyShieldProfile.Strict)
-                             | PrivacyCategory.Custom,
-                Port = 53,
-                UpstreamDns = PrivacyShieldPolicy.DefaultDohUpstream,
-                EncryptDnsViaDoh = true,
-                EnabledSourceIds = PrivacyShieldSourceCatalog.All.Select(source => source.Id).ToArray(),
-                LogQueries = false,
-                AutoPointAdapterDns = true,
-                AutoUpdateSources = true,
-                AutoUpdateIntervalHours = 24,
-            }
+            ? PrivacyShieldProvisioner.CompleteProfileSettings()
             : null;
 
         try
@@ -315,7 +301,7 @@ internal static class SetupDefaults
 
                         marker["privacyEnabled"] = privacy!.Enabled && privacy.Running;
                         report(privacy.Running
-                            ? $"Privacy Shield: resolver enabled on port 53 (Strict, all {privacySettings.EnabledSourceIds.Count} sources selected)."
+                            ? $"Privacy Shield: resolver enabled on port 53 (Balanced, {privacySettings.EnabledSourceIds.Count} default sources selected)."
                             : "Privacy Shield: enabled, but the resolver is not running yet: " + privacy.Detail);
                         if (!string.IsNullOrWhiteSpace(privacy.LastError))
                         {
@@ -336,7 +322,7 @@ internal static class SetupDefaults
                         if (IsInstallerPipeRestriction(exception))
                         {
                             marker["privacyEnabled"] = true;
-                            report($"Privacy Shield: enabled via elevated service installer on port 53 (Strict, all {privacySettings.EnabledSourceIds.Count} sources queued).");
+                            report($"Privacy Shield: enabled via elevated service installer on port 53 (Balanced, {privacySettings.EnabledSourceIds.Count} default sources queued).");
                         }
                         else
                         {
