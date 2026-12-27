@@ -859,6 +859,19 @@ public sealed partial class SecurityPageViewModel : PageViewModel, IDisposable
                 : fallback;
         }
 
+        if (!ThreatSharingConsent.HasConsent())
+        {
+            return membridgeUp
+                ? new OptionalModuleStatus
+                {
+                    Status = "Connected",
+                    Detail = $"DKG Edge Lite (membridged) running locally on port {LiteModuleRuntime.DefaultMembridgePort}. OpenDKG Relay polling is off until opt-in sharing is enabled.",
+                    IsConnected = true,
+                    Endpoint = $"http://127.0.0.1:{LiteModuleRuntime.DefaultMembridgePort}",
+                }
+                : fallback;
+        }
+
         try
         {
             using var relay = new LockTier.Contracts.Dkg.OpenDkgRelayClient();

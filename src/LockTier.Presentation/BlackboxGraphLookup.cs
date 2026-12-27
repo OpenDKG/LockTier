@@ -209,6 +209,11 @@ public sealed class BlackboxGraphLookup : IDisposable
         string identifier,
         CancellationToken cancellationToken)
     {
+        if (!ThreatSharingConsent.HasConsent())
+        {
+            return null;
+        }
+
         try
         {
             using var relay = new LockTier.Contracts.Dkg.OpenDkgRelayClient();

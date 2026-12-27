@@ -877,7 +877,7 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
 
         LockTier.Contracts.Dkg.OpenDkgRelayHealthResult? relayHealth = null;
         LockTier.Contracts.Dkg.OpenDkgRelayFindingsResult? relayFindings = null;
-        if (!IsStrictOfflineActive())
+        if (!IsStrictOfflineActive() && ThreatSharingConsent.HasConsent())
         {
             try
             {

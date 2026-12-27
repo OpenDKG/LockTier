@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace LockTier.Contracts.Dkg;
 
@@ -252,6 +254,126 @@ public sealed class OpenDkgRelayClient : IDisposable
                ?? new OpenDkgRelayFindingsResult { Ok = false };
     }
 
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(100);
+
+    private static readonly (Regex Pattern, string Replacement)[] SummaryRedactionRules =
+    [
+        (new Regex(@"-----BEGIN\s*[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]{0,4096}?(?:-----END\s*[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)", RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "<PEM_KEY>"),
+        (new Regex(@"(?:sk-[A-Za-z0-9_-]{8,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|glpat-[A-Za-z0-9_-]{12,}|npm_[A-Za-z0-9]{16,}|pypi-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|ya29\.[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|lt_vault_[A-Za-z0-9_-]{2,})", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "<SECRET>"),
+        (new Regex(@"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "<JWT>"),
+        (new Regex(@"(?i)(authorization|proxy-authorization|x-api-key|x-auth-token)\s*[:=]\s*(?:(?:bearer|basic|token|apikey|digest)\s+)?[^\s,;]+", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "$1: <REDACTED>"),
+        (new Regex(@"(?i)bearer\s+(?!<)[^\s,;]+", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "Bearer <REDACTED>"),
+        (new Regex(@"(?i)(?<=//)[^/\s""'?#:@]{1,64}:[^/\s""'?#@]{1,128}@", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "<REDACTED>@"),
+        (new Regex(@"(?i)([A-Za-z0-9_.-]{0,48}(?:password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret|private[_-]?key|credential)[A-Za-z0-9_.-]{0,16})\s*([=:])\s*(?:""[^""]*""|'[^']*'|[^\s,;]+)", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "$1$2<REDACTED>"),
+        (new Regex(@"(?i)[A-Z]:[\\/]+(?:[^\\/\r\n""'<>|:*?]+[\\/]+)*[^\\/\r\n""'<>|:*?\s]*", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "<PATH>"),
+        (new Regex(@"\\\\[A-Za-z0-9._-]+\\[^\s""'<>|]+", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "<PATH>"),
+        (new Regex(@"(?<![:/])/(?:(?:Users|home|etc|var|opt|tmp|private|root|Library|mnt|Volumes)/[^\s""'<>|;,)]*)", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "<PATH>"),
+        (new Regex(@"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "<EMAIL>"),
+        (new Regex(@"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "<UUID>"),
+        (new Regex(@"\b(?:127\.\d{1,3}\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3})\b", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "<PRIV_IP>"),
+    ];
+
+    public static string SanitizeSummary(string? summary, int maxChars = 400)
+    {
+        if (string.IsNullOrWhiteSpace(summary) || maxChars <= 0)
+        {
+            return string.Empty;
+        }
+
+        var sb = new StringBuilder(Math.Min(summary.Length, 4096));
+        foreach (var ch in summary)
+        {
+            if (sb.Length >= 4096) break;
+            if (char.IsControl(ch) && ch is not (' ' or '\t')) continue;
+            var cat = char.GetUnicodeCategory(ch);
+            if (cat is System.Globalization.UnicodeCategory.Format or System.Globalization.UnicodeCategory.Surrogate) continue;
+            sb.Append(ch);
+        }
+
+        var text = sb.ToString().Trim();
+        try
+        {
+            foreach (var (pattern, replacement) in SummaryRedactionRules)
+            {
+                text = pattern.Replace(text, replacement);
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return "<REDACTED>";
+        }
+
+        return text.Length > maxChars ? text[..maxChars] : text;
+    }
+
+    public static bool IsSafePublicIndicator(string? indicator)
+    {
+        if (string.IsNullOrWhiteSpace(indicator))
+        {
+            return false;
+        }
+
+        var trimmed = indicator.Trim();
+        if (trimmed.Length < 3 || trimmed.Length > 256 || trimmed.Any(char.IsControl) || trimmed.Any(char.IsWhiteSpace))
+        {
+            return false;
+        }
+
+        // Reject local filesystem paths, emails, or embedded secrets.
+        if ((trimmed.Length >= 2 && char.IsAsciiLetter(trimmed[0]) && trimmed[1] == ':') ||
+            trimmed.StartsWith("\\\\", StringComparison.Ordinal) ||
+            trimmed.StartsWith('/') ||
+            trimmed.Contains('@', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (SanitizeSummary(trimmed, 256) != trimmed)
+        {
+            return false;
+        }
+
+        var bare = trimmed;
+        if (bare.StartsWith("ioc:ip:", StringComparison.OrdinalIgnoreCase)) bare = bare["ioc:ip:".Length..];
+        else if (bare.StartsWith("ioc:domain:", StringComparison.OrdinalIgnoreCase)) bare = bare["ioc:domain:".Length..];
+
+        if (IPAddress.TryParse(bare, out var ip))
+        {
+            if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any))
+            {
+                return false;
+            }
+
+            if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+            {
+                var b = ip.GetAddressBytes();
+                if (b[0] == 10 || b[0] == 127 || b[0] == 0 ||
+                    (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+                    (b[0] == 192 && b[1] == 168) ||
+                    (b[0] == 169 && b[1] == 254) ||
+                    (b[0] == 100 && b[1] >= 64 && b[1] <= 127))
+                {
+                    return false;
+                }
+            }
+            else if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast ||
+                     (ip.GetAddressBytes()[0] & 0xFE) == 0xFC)
+            {
+                return false;
+            }
+        }
+        else if (bare.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+                 bare.EndsWith(".local", StringComparison.OrdinalIgnoreCase) ||
+                 bare.EndsWith(".lan", StringComparison.OrdinalIgnoreCase) ||
+                 bare.EndsWith(".internal", StringComparison.OrdinalIgnoreCase) ||
+                 bare.EndsWith(".home.arpa", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
     public async Task<OpenDkgRelaySubmitResult> SubmitFindingAsync(
         OpenDkgRelayFindingRequest request,
         CancellationToken cancellationToken = default)
@@ -262,11 +384,28 @@ public sealed class OpenDkgRelayClient : IDisposable
             return new OpenDkgRelaySubmitResult { Ok = false, Error = "offline_mode" };
         }
 
+        if (!IsSafePublicIndicator(request.Indicator))
+        {
+            return new OpenDkgRelaySubmitResult
+            {
+                Ok = false,
+                Error = "invalid_or_private_indicator",
+            };
+        }
+
+        var sanitizedRequest = request with
+        {
+            Indicator = request.Indicator.Trim(),
+            Summary = SanitizeSummary(request.Summary, maxChars: 400),
+            Category = SanitizeSummary(request.Category, maxChars: 64),
+        };
+
+        var version = typeof(OpenDkgRelayClient).Assembly.GetName().Version?.ToString(3) ?? "1.3.3";
         using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(_baseUri, "/v1/findings"));
         message.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        message.Headers.UserAgent.ParseAdd("LockTier/1.6");
+        message.Headers.UserAgent.ParseAdd($"LockTier/{version}");
         message.Content = new StringContent(
-            JsonSerializer.Serialize(request, JsonOptions),
+            JsonSerializer.Serialize(sanitizedRequest, JsonOptions),
             Encoding.UTF8,
             "application/json");
 
