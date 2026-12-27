@@ -11,8 +11,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
-  attestations: write
 
 concurrency:
   group: release-packages-${{ github.ref }}
@@ -30,25 +28,19 @@ jobs:
     if: ${{ !endsWith(github.ref_name, '-preview') }}
     uses: ./.github/workflows/windows-ci.yml
 
-  windows:
-    needs: windows-ci
+  windows-companions:
     if: ${{ !endsWith(github.ref_name, '-preview') }}
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 25
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Checkout private LockTier Enterprise overlay (official builds)
-        if: ${{ github.repository == 'OpenDKG/LockTier' }}
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          repository: a-51-50/LockTier-Enterprise
-          path: enterprise
-          ssh-key: ${{ secrets.ENTERPRISE_DEPLOY_KEY }}
+          persist-credentials: false
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           global-json-file: global.json
-          cache: true
-          cache-dependency-path: '**/packages.lock.json'
       - name: Cache Cargo registry for membridged companion
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -60,13 +52,18 @@ jobs:
           key: ${{ runner.os }}-cargo-membridge-${{ hashFiles('**/Directory.Build.props') }}
           restore-keys: |
             ${{ runner.os }}-cargo-membridge-
-      - name: Build bundled LockTier.McpGuard companion (win-x64)
+      - name: Build bundled LockTier.McpGuard companion (win-x64, SHA-pinned, isolated)
         run: |
           $companionDir = "$PWD/artifacts/publish/companions"
           New-Item -ItemType Directory -Force -Path $companionDir | Out-Null
           $guardDir = "$env:RUNNER_TEMP/axiom-mcp-guard"
-          git clone --depth 1 https://github.com/a-51-50/axiom-mcp-guard.git $guardDir
-          if ($LASTEXITCODE -ne 0) { throw 'Failed to clone a-51-50/axiom-mcp-guard' }
+          $guardSha = '295f841b1b88e9f8dc2432267fa4eee7077702fb'
+          git init $guardDir
+          git -C $guardDir remote add origin https://github.com/a-51-50/axiom-mcp-guard.git
+          git -C $guardDir fetch --depth 1 origin $guardSha
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to fetch pinned a-51-50/axiom-mcp-guard commit' }
+          git -C $guardDir checkout --detach FETCH_HEAD
+          if ((git -C $guardDir rev-parse HEAD).Trim() -ne $guardSha) { throw 'axiom-mcp-guard SHA mismatch' }
           $guardProj = Get-ChildItem -Path $guardDir -Recurse -Filter "*McpGuard.csproj" | Select-Object -First 1
           if (-not $guardProj) { throw 'McpGuard csproj not found in companion repo' }
           dotnet publish $guardProj.FullName -c Release -r win-x64 --self-contained true `
@@ -76,13 +73,18 @@ jobs:
           $guardExe = Get-ChildItem -Path "$env:RUNNER_TEMP/locktier-mcp-guard-out" -Filter "*.exe" | Select-Object -First 1
           if (-not $guardExe) { throw 'Published McpGuard executable not found' }
           Copy-Item $guardExe.FullName "$companionDir/LockTier.McpGuard.exe" -Force
-      - name: Build bundled membridged companion (win-x64)
+      - name: Build bundled membridged companion (win-x64, SHA-pinned, isolated)
         run: |
           $companionDir = "$PWD/artifacts/publish/companions"
           New-Item -ItemType Directory -Force -Path $companionDir | Out-Null
           $mbDir = "$env:RUNNER_TEMP/membridge"
-          git clone --depth 1 https://github.com/a-51-50/membridge.git $mbDir
-          if ($LASTEXITCODE -ne 0) { throw 'Failed to clone a-51-50/membridge' }
+          $mbSha = 'a3370a2194f88d8d40ec670ac13fa8bed7f9b04d'
+          git init $mbDir
+          git -C $mbDir remote add origin https://github.com/a-51-50/membridge.git
+          git -C $mbDir fetch --depth 1 origin $mbSha
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to fetch pinned a-51-50/membridge commit' }
+          git -C $mbDir checkout --detach FETCH_HEAD
+          if ((git -C $mbDir rev-parse HEAD).Trim() -ne $mbSha) { throw 'membridge SHA mismatch' }
           Push-Location $mbDir
           try {
             cargo build --release -p membridged -p membridge-mcp
@@ -92,6 +94,55 @@ jobs:
           } finally {
             Pop-Location
           }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: locktier-windows-companions
+          path: artifacts/publish/companions/
+          if-no-files-found: error
+          compression-level: 0
+
+  windows:
+    needs: [windows-ci, windows-companions]
+    if: ${{ !endsWith(github.ref_name, '-preview') }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Checkout private LockTier Enterprise overlay (official builds, SHA-pinned)
+        if: ${{ github.repository == 'OpenDKG/LockTier' }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: a-51-50/LockTier-Enterprise
+          ref: 266d163e5664f33d62eddd21b4988e43f1863197
+          path: enterprise
+          ssh-key: ${{ secrets.ENTERPRISE_DEPLOY_KEY }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: locktier-windows-companions
+          path: artifacts/publish/companions
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+      - name: Cache Cargo registry for locktier-neurald
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-cargo-neurald-${{ hashFiles('tools/locktier-neurald/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-neurald-
       - name: Build bundled locktier-neurald sidecar (win-x64)
         run: |
           $companionDir = "$PWD/artifacts/publish/companions"
@@ -140,7 +191,7 @@ jobs:
           git rev-parse HEAD | Set-Content release/SOURCE-COMMIT.txt -Encoding ascii
       - name: Generate CycloneDX SBOM (locktier-sbom.cdx.json)
         run: |
-          dotnet tool install --tool-path "$env:RUNNER_TEMP/sbom-tools" CycloneDX
+          dotnet tool install --tool-path "$env:RUNNER_TEMP/sbom-tools" CycloneDX --version 6.3.2
           if ($LASTEXITCODE -ne 0) { throw 'Failed to install CycloneDX tool' }
           & "$env:RUNNER_TEMP/sbom-tools/dotnet-CycloneDX" LockTier.sln --json --exclude-dev --output "$PWD/release" --filename locktier-sbom.cdx.json
           if ($LASTEXITCODE -ne 0) { throw 'Failed to generate CycloneDX SBOM' }
@@ -164,15 +215,23 @@ jobs:
     if: ${{ !endsWith(github.ref_name, '-preview') || endsWith(github.ref_name, '-linux-preview') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Checkout private LockTier Enterprise overlay (official builds)
+        with:
+          persist-credentials: false
+      - name: Checkout private LockTier Enterprise overlay (official builds, SHA-pinned)
         if: ${{ github.repository == 'OpenDKG/LockTier' }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: a-51-50/LockTier-Enterprise
+          ref: 266d163e5664f33d62eddd21b4988e43f1863197
           path: enterprise
           ssh-key: ${{ secrets.ENTERPRISE_DEPLOY_KEY }}
+          persist-credentials: false
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           global-json-file: global.json
@@ -278,15 +337,23 @@ jobs:
             artifact: locktier-macos-apple-silicon
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Checkout private LockTier Enterprise overlay (official builds)
+        with:
+          persist-credentials: false
+      - name: Checkout private LockTier Enterprise overlay (official builds, SHA-pinned)
         if: ${{ github.repository == 'OpenDKG/LockTier' }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: a-51-50/LockTier-Enterprise
+          ref: 266d163e5664f33d62eddd21b4988e43f1863197
           path: enterprise
           ssh-key: ${{ secrets.ENTERPRISE_DEPLOY_KEY }}
+          persist-credentials: false
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           global-json-file: global.json

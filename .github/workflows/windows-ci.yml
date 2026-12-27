@@ -28,6 +28,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Set up .NET SDK from global.json
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         env:
@@ -46,6 +48,11 @@ jobs:
             Remove-Item $pyRoot -Recurse -Force -ErrorAction SilentlyContinue
             New-Item -ItemType Directory -Force -Path $pyRoot | Out-Null
             Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/python/3.12.9' -OutFile $tmpZip
+            $pyHash = (Get-FileHash -LiteralPath $tmpZip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($pyHash -ne 'b7240e3117d94dc2446c4b1250e31306adc817934706937d0992c78f937487ba') {
+              Remove-Item $tmpZip -Force -ErrorAction SilentlyContinue
+              throw "Unexpected NuGet python 3.12.9 SHA-256: $pyHash"
+            }
             Add-Type -AssemblyName System.IO.Compression.FileSystem
             [System.IO.Compression.ZipFile]::ExtractToDirectory($tmpZip, $pyRoot)
             Remove-Item $tmpZip -Force -ErrorAction SilentlyContinue
@@ -172,6 +179,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Set up .NET SDK from global.json
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         env:
