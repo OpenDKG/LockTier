@@ -71,7 +71,30 @@ ON_MAC=0
 
 VERSION=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$ROOT/Directory.Build.props" | head -n 1)
 VERSION=${VERSION:-0.0.0}
+EXPLICIT_BUILD="${LOCKTIER_BUILD:-}"
 BUILD=${LOCKTIER_BUILD:-1}
+
+verify_macho_arch() {
+  local binary=$1
+  local expected_arch="x86_64"
+  [[ "$RID" == osx-arm64 ]] && expected_arch="arm64"
+  if command -v lipo >/dev/null && is_macho "$binary"; then
+    local archs
+    archs=$(lipo -archs "$binary" 2>/dev/null || true)
+    if [[ -n "$archs" && " $archs " != *" $expected_arch "* ]]; then
+      die "architecture mismatch for $binary: expected $expected_arch for $RID, found [$archs]"
+    fi
+  fi
+}
+
+codesign_checked() {
+  local out rc=0
+  out=$(codesign "$@" 2>&1) || rc=$?
+  if [[ -n "$out" ]]; then
+    printf '%s\n' "$out" | grep -v 'replacing existing signature' || true
+  fi
+  return "$rc"
+}
 
 # ---------------------------------------------------------------------------------------------
 # 1. Publish (.NET SDK host: Linux, Windows or a Mac with the SDK)
@@ -111,9 +134,13 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/service"
 cp -R "$PUBLISH/app/." "$APP/Contents/MacOS/"
 if [[ -x "$ROOT/artifacts/publish/companions/locktier-neurald" ]]; then
+  verify_macho_arch "$ROOT/artifacts/publish/companions/locktier-neurald"
   install -m 0755 "$ROOT/artifacts/publish/companions/locktier-neurald" "$APP/Contents/MacOS/locktier-neurald"
   for ort_dylib in "$ROOT/artifacts/publish/companions"/libonnxruntime*.dylib; do
-    [[ -f "$ort_dylib" ]] && cp -a "$ort_dylib" "$APP/Contents/MacOS/"
+    if [[ -f "$ort_dylib" ]]; then
+      verify_macho_arch "$ort_dylib"
+      cp -a "$ort_dylib" "$APP/Contents/MacOS/"
+    fi
   done
   log "bundled locktier-neurald into $APP/Contents/MacOS"
 fi
@@ -171,13 +198,21 @@ EOF
 # contract is macos/README.md "Versioning": the extension carries the product version and build.
 if [[ $ON_MAC -eq 1 && $BUILD_FILTER -eq 1 ]]; then
   arch=x86_64; [[ "$RID" == osx-arm64 ]] && arch=arm64
-  log "building the filter extension (macos/build.sh, ARCH=$arch, version $VERSION build $BUILD)"
-  LOCKTIER_VERSION="$VERSION" LOCKTIER_BUILD="$BUILD" ARCH=$arch "$ROOT/macos/build.sh"
+  log "building the filter extension (macos/build.sh, ARCH=$arch, version $VERSION${EXPLICIT_BUILD:+ build $EXPLICIT_BUILD})"
+  if [[ -n "$EXPLICIT_BUILD" ]]; then
+    LOCKTIER_VERSION="$VERSION" LOCKTIER_BUILD="$EXPLICIT_BUILD" ARCH=$arch "$ROOT/macos/build.sh"
+  else
+    LOCKTIER_VERSION="$VERSION" ARCH=$arch "$ROOT/macos/build.sh"
+  fi
 fi
 
 HAS_FILTER=0
 HAS_SYSEXT_LIB=0
 if [[ -d "$FILTER_BUILD/$EXT_ID.systemextension" && -f "$FILTER_BUILD/locktier-sysext" ]]; then
+  verify_macho_arch "$FILTER_BUILD/locktier-sysext"
+  if [[ -f "$FILTER_BUILD/$EXT_ID.systemextension/Contents/MacOS/$EXT_ID" ]]; then
+    verify_macho_arch "$FILTER_BUILD/$EXT_ID.systemextension/Contents/MacOS/$EXT_ID"
+  fi
   log "adding the filter extension and locktier-sysext from macos/build"
   mkdir -p "$APP/Contents/Library/SystemExtensions"
   cp -R "$FILTER_BUILD/$EXT_ID.systemextension" "$APP/Contents/Library/SystemExtensions/"
@@ -186,6 +221,7 @@ if [[ -d "$FILTER_BUILD/$EXT_ID.systemextension" && -f "$FILTER_BUILD/locktier-s
   # In-process activation path (review #4): the main executable P/Invokes this dylib; the helper
   # stays as the fallback and the diagnostics CLI. Only shipped when build.sh produced it.
   if [[ -f "$FILTER_BUILD/libLockTierSysext.dylib" ]]; then
+    verify_macho_arch "$FILTER_BUILD/libLockTierSysext.dylib"
     cp "$FILTER_BUILD/libLockTierSysext.dylib" "$APP/Contents/MacOS/libLockTierSysext.dylib"
     HAS_SYSEXT_LIB=1
     log "adding libLockTierSysext.dylib (in-process activation)"
@@ -258,7 +294,7 @@ sign_tree() { # sign_tree <dir> <macho|all> <skip-name...>: deepest first (revie
     for s in "${skip[@]}"; do [[ "$name" == "$s" ]] && wanted=0; done
     if [[ $wanted -eq 1 ]]; then
       if [[ $mode == all ]] || is_macho "$file"; then
-        codesign --force "${SIGN_ARGS[@]}" "$file" 2>&1 | grep -v 'replacing existing signature' || true
+        codesign_checked --force "${SIGN_ARGS[@]}" "$file"
         signed=$((signed + 1))
       else skipped=$((skipped + 1)); fi
     fi
@@ -277,8 +313,7 @@ log "codesign the .NET runtime and libraries (Contents/MacOS)"
 # as the runtime libraries, keeping build.sh's identifier (a library carries no entitlements).
 sign_tree "$APP/Contents/MacOS" all LockTier locktier-sysext libLockTierSysext.dylib
 if [[ $HAS_SYSEXT_LIB -eq 1 ]]; then
-  codesign --force "${SIGN_ARGS[@]}" --identifier com.locktier.firewall.sysextlib "$APP/Contents/MacOS/libLockTierSysext.dylib" \
-    2>&1 | grep -v 'replacing existing signature' || true
+  codesign_checked --force "${SIGN_ARGS[@]}" --identifier com.locktier.firewall.sysextlib "$APP/Contents/MacOS/libLockTierSysext.dylib"
 fi
 
 if [[ $HAS_FILTER -eq 1 ]]; then
@@ -304,7 +339,7 @@ if command -v pkgbuild >/dev/null; then
   cat > "$SCRIPTS/postinstall" <<'EOF'
 #!/bin/sh
 # Installs the root daemon (launchd plist, root-owned helper copy, newsyslog rotation); idempotent.
-"$2/LockTier.app/Contents/Resources/service/locktierd" --install-service || exit 1
+"${2%/}/Applications/LockTier.app/Contents/Resources/service/locktierd" --install-service || exit 1
 exit 0
 EOF
   chmod 755 "$SCRIPTS/postinstall"
