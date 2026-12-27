@@ -1065,7 +1065,7 @@ public static class LocalThreatHeuristics
         return sb.ToString().ToLowerInvariant();
     }
 
-    private static bool HasTrustedAuthenticodeSignature(string processPath)
+    public static bool HasTrustedAuthenticodeSignature(string processPath)
     {
         if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(processPath))
         {
@@ -1083,6 +1083,16 @@ public static class LocalThreatHeuristics
             return false;
         }
 
+        if (VerifyEmbeddedAuthenticode(path))
+        {
+            return true;
+        }
+
+        return VerifyCatalogAuthenticode(path);
+    }
+
+    private static bool VerifyEmbeddedAuthenticode(string path)
+    {
         var fileInfo = new WinTrustFileInfo
         {
             cbStruct = (uint)Marshal.SizeOf<WinTrustFileInfo>(),
@@ -1122,9 +1132,192 @@ public static class LocalThreatHeuristics
         }
     }
 
+    private static bool VerifyCatalogAuthenticode(string path)
+    {
+        nint hCatAdmin = nint.Zero;
+        nint hCatInfo = nint.Zero;
+        nint pCatInfo = nint.Zero;
+        nint pHash = nint.Zero;
+        nint pCatalogFilePath = nint.Zero;
+        nint pMemberTag = nint.Zero;
+        nint pMemberFilePath = nint.Zero;
+        try
+        {
+            if (!CryptCATAdminAcquireContext2(out hCatAdmin, nint.Zero, "SHA256", nint.Zero, 0) || hCatAdmin == nint.Zero)
+            {
+                return false;
+            }
+
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var handleAdded = false;
+            try
+            {
+                stream.SafeFileHandle.DangerousAddRef(ref handleAdded);
+                var hFile = stream.SafeFileHandle.DangerousGetHandle();
+
+                uint hashLen = 0;
+                CryptCATAdminCalcHashFromFileHandle2(hCatAdmin, hFile, ref hashLen, null, 0);
+                if (hashLen == 0 || hashLen > 128)
+                {
+                    return false;
+                }
+
+                var hashBytes = new byte[hashLen];
+                if (!CryptCATAdminCalcHashFromFileHandle2(hCatAdmin, hFile, ref hashLen, hashBytes, 0))
+                {
+                    return false;
+                }
+
+                hCatInfo = CryptCATAdminEnumCatalogFromHash(hCatAdmin, hashBytes, hashLen, 0, nint.Zero);
+                if (hCatInfo == nint.Zero)
+                {
+                    return false;
+                }
+
+                var catInfo = new CatalogInfo
+                {
+                    cbStruct = (uint)Marshal.SizeOf<CatalogInfo>(),
+                };
+                if (!CryptCATCatalogInfoFromContext(hCatInfo, ref catInfo, 0) ||
+                    string.IsNullOrWhiteSpace(catInfo.wszCatalogFile))
+                {
+                    return false;
+                }
+
+                pHash = Marshal.AllocCoTaskMem((int)hashLen);
+                Marshal.Copy(hashBytes, 0, pHash, (int)hashLen);
+                pCatalogFilePath = Marshal.StringToCoTaskMemUni(catInfo.wszCatalogFile);
+                pMemberTag = Marshal.StringToCoTaskMemUni(Convert.ToHexString(hashBytes));
+                pMemberFilePath = Marshal.StringToCoTaskMemUni(path);
+
+                var winTrustCat = new WinTrustCatalogInfo
+                {
+                    cbStruct = (uint)Marshal.SizeOf<WinTrustCatalogInfo>(),
+                    dwCatalogVersion = 0,
+                    pcwszCatalogFilePath = pCatalogFilePath,
+                    pcwszMemberTag = pMemberTag,
+                    pcwszMemberFilePath = pMemberFilePath,
+                    hMemberFile = hFile,
+                    pbCalculatedFileHash = pHash,
+                    cbCalculatedFileHash = hashLen,
+                    pcCatalogContext = nint.Zero,
+                    hCatAdmin = hCatAdmin,
+                };
+                pCatInfo = Marshal.AllocCoTaskMem(Marshal.SizeOf<WinTrustCatalogInfo>());
+                Marshal.StructureToPtr(winTrustCat, pCatInfo, false);
+
+                var data = new WinTrustData
+                {
+                    cbStruct = (uint)Marshal.SizeOf<WinTrustData>(),
+                    dwUIChoice = 2, // WTD_UI_NONE
+                    fdwRevocationChecks = 0, // WTD_REVOKE_NONE
+                    dwUnionChoice = 2, // WTD_CHOICE_CATALOG
+                    pFile = pCatInfo,
+                    dwStateAction = 0, // WTD_STATEACTION_IGNORE
+                    dwProvFlags = 0x00001000, // WTD_CACHE_ONLY_URL_RETRIEVAL
+                };
+                var action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE"); // WINTRUST_ACTION_GENERIC_VERIFY_V2
+                return WinVerifyTrust(nint.Zero, ref action, ref data) == 0;
+            }
+            finally
+            {
+                if (handleAdded)
+                {
+                    stream.SafeFileHandle.DangerousRelease();
+                }
+            }
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (pCatInfo != nint.Zero) Marshal.FreeCoTaskMem(pCatInfo);
+            if (pHash != nint.Zero) Marshal.FreeCoTaskMem(pHash);
+            if (pCatalogFilePath != nint.Zero) Marshal.FreeCoTaskMem(pCatalogFilePath);
+            if (pMemberTag != nint.Zero) Marshal.FreeCoTaskMem(pMemberTag);
+            if (pMemberFilePath != nint.Zero) Marshal.FreeCoTaskMem(pMemberFilePath);
+            if (hCatInfo != nint.Zero && hCatAdmin != nint.Zero)
+            {
+                CryptCATAdminReleaseCatalogContext(hCatAdmin, hCatInfo, 0);
+            }
+            if (hCatAdmin != nint.Zero)
+            {
+                CryptCATAdminReleaseContext(hCatAdmin, 0);
+            }
+        }
+    }
+
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false, CharSet = CharSet.Unicode)]
     private static extern int WinVerifyTrust(nint hwnd, ref Guid pgActionID, ref WinTrustData pWVTData);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool CryptCATAdminAcquireContext2(
+        out nint phCatAdmin,
+        nint pgSubsystem,
+        string? pwszHashAlgorithm,
+        nint pStrongHashPolicy,
+        uint dwFlags);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern bool CryptCATAdminCalcHashFromFileHandle2(
+        nint hCatAdmin,
+        nint hFile,
+        ref uint pcbHash,
+        byte[]? pbHash,
+        uint dwFlags);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern nint CryptCATAdminEnumCatalogFromHash(
+        nint hCatAdmin,
+        byte[] pbHash,
+        uint cbHash,
+        uint dwFlags,
+        nint phPrevCatInfo);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool CryptCATCatalogInfoFromContext(
+        nint hCatInfo,
+        ref CatalogInfo psCatInfo,
+        uint dwFlags);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern bool CryptCATAdminReleaseCatalogContext(nint hCatAdmin, nint hCatInfo, uint dwFlags);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern bool CryptCATAdminReleaseContext(nint hCatAdmin, uint dwFlags);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct CatalogInfo
+    {
+        public uint cbStruct;
+
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string wszCatalogFile;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WinTrustCatalogInfo
+    {
+        public uint cbStruct;
+        public uint dwCatalogVersion;
+        public nint pcwszCatalogFilePath;
+        public nint pcwszMemberTag;
+        public nint pcwszMemberFilePath;
+        public nint hMemberFile;
+        public nint pbCalculatedFileHash;
+        public uint cbCalculatedFileHash;
+        public nint pcCatalogContext;
+        public nint hCatAdmin;
+    }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct WinTrustFileInfo

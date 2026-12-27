@@ -185,6 +185,10 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
     private readonly LocalMcpAgentGuard _mcpAgentGuard;
     private readonly LocalExtensionGuard _extensionGuard = new();
     private readonly PersistenceAndHostsGuard _persistenceAndHostsGuard;
+    private readonly WormLateralMovementGuard _wormLateralMovementGuard = new();
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _seenLanAttempts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _wormAlertCooldown = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, bool> _authenticodeCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly RuntimeShieldsCatalog _runtimeShields = new();
 
     /// <summary>

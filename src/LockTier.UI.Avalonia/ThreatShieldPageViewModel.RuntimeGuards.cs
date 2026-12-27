@@ -13,6 +13,7 @@ using System.Text.Json;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using LockTier.Contracts.Monitoring;
 using LockTier.Contracts.Neural;
 using LockTier.Contracts.Threat;
 using LockTier.Presentation;
@@ -59,14 +60,23 @@ public sealed partial class ThreatShieldPageViewModel
         var cleanChecks = 0;
         foreach (var row in connections)
         {
+            var appPath = row.Source.AppPath ?? string.Empty;
+            var appName = string.IsNullOrWhiteSpace(row.AppDisplayName) ? "Unknown process" : row.AppDisplayName;
+
+            if (row.Source.Direction == ConnectionDirection.Outbound &&
+                TryExtractRemoteHostAndPort(row.RemoteEndpoint, out var lanHost, out var lanPort) &&
+                WormLateralMovementGuard.IsRfc1918PrivateIp(lanHost) &&
+                WormLateralMovementGuard.IsSensitiveLateralPort(lanPort))
+            {
+                InspectLanLateralMovementAttempt(appName, appPath, lanHost, lanPort, row.State, now);
+            }
+
             var host = ExtractRemoteHost(row.RemoteEndpoint);
             if (string.IsNullOrWhiteSpace(host) || IsLocalOrPrivateHost(host))
             {
                 continue;
             }
 
-            var appPath = row.Source.AppPath ?? string.Empty;
-            var appName = string.IsNullOrWhiteSpace(row.AppDisplayName) ? "Unknown process" : row.AppDisplayName;
             var cacheKey = $"{host}|{appPath}";
             if (_seenEndpoints.TryGetValue(cacheKey, out var until) && until > now)
             {
@@ -328,6 +338,167 @@ public sealed partial class ThreatShieldPageViewModel
         {
             // Fail-open when offline.
         }
+    }
+
+    private void InspectLanLateralMovementAttempt(
+        string appName,
+        string appPath,
+        string destinationIp,
+        int destinationPort,
+        string? connectionState,
+        DateTimeOffset now)
+    {
+        if (_seenLanAttempts.Count > 2048)
+        {
+            foreach (var entry in _seenLanAttempts)
+            {
+                if (entry.Value <= now)
+                {
+                    _seenLanAttempts.TryRemove(entry.Key, out _);
+                }
+            }
+        }
+
+        var failedOrSynOnly = IsFailedOrSynOnlyState(connectionState);
+        var attemptKey = $"{appName}|{appPath}|{destinationIp}:{destinationPort}|{(failedOrSynOnly ? 1 : 0)}";
+        if (_seenLanAttempts.TryGetValue(attemptKey, out var seenUntil) && seenUntil > now)
+        {
+            return;
+        }
+
+        _seenLanAttempts[attemptKey] = now.AddSeconds(5);
+
+        var isSigned = IsSignedBinaryCached(appPath);
+        var verdict = _wormLateralMovementGuard.RecordAttempt(new LanConnectionAttempt(
+            appName,
+            appPath,
+            destinationIp,
+            destinationPort,
+            now,
+            IsSignedTrustedBinary: isSigned,
+            ConnectionFailedOrSynOnly: failedOrSynOnly));
+
+        if (!verdict.IsLateralMovementDetected)
+        {
+            return;
+        }
+
+        var indicator = $"ioc:behavior:lan-lateral:{verdict.ProcessName.ToLowerInvariant()}";
+        if (_auditStore.IsTrusted(indicator))
+        {
+            return;
+        }
+
+        var cooldownKey = $"{verdict.ProcessName}|{verdict.ProcessPath}";
+        if (_wormAlertCooldown.TryGetValue(cooldownKey, out var cooldownUntil) && cooldownUntil > now)
+        {
+            return;
+        }
+
+        if (_wormAlertCooldown.Count > 512)
+        {
+            _wormAlertCooldown.Clear();
+        }
+
+        _wormAlertCooldown[cooldownKey] = now.AddMinutes(10);
+
+        // Strictly Alert-only (FLAGGED) — NEVER silently cut LAN connectivity.
+        _auditStore.RecordHit(
+            indicator,
+            "security:malware",
+            "FLAGGED",
+            $"Worm Guard ({appName})",
+            verdict.Reason,
+            string.IsNullOrWhiteSpace(appPath) ? null : appPath);
+
+        LockTierAlertService.Show(
+            "Suspected LAN lateral movement",
+            $"{appName}: {verdict.Reason} Click to inspect.",
+            onOpen: () => SelectLatestMatchingHit(indicator),
+            page: typeof(ThreatShieldPageViewModel),
+            critical: string.Equals(verdict.Severity, "critical", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private bool IsSignedBinaryCached(string appPath)
+    {
+        if (string.IsNullOrWhiteSpace(appPath))
+        {
+            return false;
+        }
+
+        if (_authenticodeCache.TryGetValue(appPath, out var cached))
+        {
+            return cached;
+        }
+
+        if (_authenticodeCache.Count > 1024)
+        {
+            _authenticodeCache.Clear();
+        }
+
+        var signed = LocalThreatHeuristics.HasTrustedAuthenticodeSignature(appPath);
+        _authenticodeCache[appPath] = signed;
+        return signed;
+    }
+
+    private static bool TryExtractRemoteHostAndPort(string? remoteEndpoint, out string host, out int port)
+    {
+        host = string.Empty;
+        port = 0;
+
+        var raw = (remoteEndpoint ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(raw) || raw == "—")
+        {
+            return false;
+        }
+
+        if (raw.StartsWith('['))
+        {
+            var end = raw.IndexOf(']');
+            if (end <= 1 || end + 2 >= raw.Length || raw[end + 1] != ':')
+            {
+                return false;
+            }
+
+            if (!int.TryParse(raw[(end + 2)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out port) ||
+                port <= 0 || port > 65535)
+            {
+                return false;
+            }
+
+            host = raw[1..end].Trim().ToLowerInvariant();
+            return !string.IsNullOrEmpty(host);
+        }
+
+        var colon = raw.LastIndexOf(':');
+        if (colon <= 0 || raw.IndexOf(':') != colon || colon + 1 >= raw.Length)
+        {
+            return false;
+        }
+
+        if (!int.TryParse(raw[(colon + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out port) ||
+            port <= 0 || port > 65535)
+        {
+            return false;
+        }
+
+        host = raw[..colon].Trim().TrimEnd('.').ToLowerInvariant();
+        return !string.IsNullOrEmpty(host);
+    }
+
+    private static bool IsFailedOrSynOnlyState(string? state)
+    {
+        if (string.IsNullOrWhiteSpace(state))
+        {
+            return false;
+        }
+
+        return state.Equals("SynSent", StringComparison.OrdinalIgnoreCase) ||
+               state.Equals("SYN_SENT", StringComparison.OrdinalIgnoreCase) ||
+               state.Equals("SynSentWait", StringComparison.OrdinalIgnoreCase) ||
+               state.Equals("Failed", StringComparison.OrdinalIgnoreCase) ||
+               state.Equals("Refused", StringComparison.OrdinalIgnoreCase) ||
+               state.Equals("Reset", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string? ExtractRemoteHost(string? remoteEndpoint)
@@ -807,6 +978,11 @@ public sealed partial class ThreatShieldPageViewModel
         int processInformationLength,
         out int returnLength);
 
+    internal static string ResolvePersistenceFindingDecision(PersistenceOrHostsFinding finding) =>
+        finding.Category.StartsWith("info:", StringComparison.OrdinalIgnoreCase)
+            ? "AUDITED"
+            : "FLAGGED";
+
     private async Task RunPersistenceAndHostsGuardLoopAsync(CancellationToken ct)
     {
         try
@@ -826,7 +1002,7 @@ public sealed partial class ThreatShieldPageViewModel
                         _auditStore.RecordHit(
                             f.Indicator,
                             f.Category,
-                            IsBlockMode ? "BLOCKED" : "FLAGGED",
+                            ResolvePersistenceFindingDecision(f),
                             f.SourceLabel,
                             f.Summary,
                             f.FilePath);

@@ -7,6 +7,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Xml;
+using System.Xml.Linq;
 using Microsoft.Win32;
 
 namespace LockTier.Presentation;
@@ -390,10 +392,12 @@ public sealed class PersistenceAndHostsGuard
                     ? $"ioc:hash:{fileHash}"
                     : $"ioc:behavior:startup-persistence:{fileName.ToLowerInvariant()}";
                 var extractedCommand = TryExtractPersistenceCommand(filePath);
+                var targetCommand = extractedCommand ?? filePath;
+                var isSigned = IsTargetBinarySigned(targetCommand);
                 var classification = ClassifyPersistenceEntry(
                     fileName,
-                    extractedCommand ?? filePath,
-                    isSignedTrustedBinary: false);
+                    targetCommand,
+                    isSignedTrustedBinary: isSigned);
                 var isHighRisk = extractedCommand is not null
                     ? classification.RiskLevel >= PersistenceRiskLevel.High
                     : (classification.RiskLevel >= PersistenceRiskLevel.High || IsHighRiskTarget(filePath));
@@ -442,7 +446,8 @@ public sealed class PersistenceAndHostsGuard
 
                     registryChanged = true;
                     var valueName = ExtractRegistryValueName(entryKey);
-                    var classification = ClassifyPersistenceEntry(valueName, command, isSignedTrustedBinary: false);
+                    var isSigned = IsTargetBinarySigned(command);
+                    var classification = ClassifyPersistenceEntry(valueName, command, isSignedTrustedBinary: isSigned);
                     var isHighRisk = classification.RiskLevel >= PersistenceRiskLevel.High;
                     findings.Add(new PersistenceOrHostsFinding(
                         $"ioc:behavior:registry-run:{valueName.ToLowerInvariant()}",
@@ -776,6 +781,65 @@ public sealed class PersistenceAndHostsGuard
         return true;
     }
 
+    public static bool IsTargetBinarySigned(string? commandOrTarget)
+    {
+        var binaryPath = TryExtractExecutablePath(commandOrTarget);
+        if (string.IsNullOrWhiteSpace(binaryPath))
+        {
+            return false;
+        }
+
+        return LocalThreatHeuristics.HasTrustedAuthenticodeSignature(binaryPath);
+    }
+
+    public static string? TryExtractExecutablePath(string? commandOrTarget)
+    {
+        if (string.IsNullOrWhiteSpace(commandOrTarget))
+        {
+            return null;
+        }
+
+        var expanded = Environment.ExpandEnvironmentVariables(commandOrTarget.Trim());
+        if (string.IsNullOrWhiteSpace(expanded))
+        {
+            return null;
+        }
+
+        if (expanded[0] is '"' or '\'')
+        {
+            var quote = expanded[0];
+            var closeIdx = expanded.IndexOf(quote, 1);
+            if (closeIdx > 1)
+            {
+                return expanded[1..closeIdx].Trim();
+            }
+        }
+
+        if (File.Exists(expanded))
+        {
+            return expanded;
+        }
+
+        ReadOnlySpan<string> extensions = [".exe", ".dll", ".com", ".msi", ".scr"];
+        foreach (var ext in extensions)
+        {
+            var idx = expanded.IndexOf(ext, StringComparison.OrdinalIgnoreCase);
+            while (idx > 0)
+            {
+                var end = idx + ext.Length;
+                if (end == expanded.Length || char.IsWhiteSpace(expanded[end]))
+                {
+                    return expanded[..end].Trim().Trim('"', '\'');
+                }
+
+                idx = expanded.IndexOf(ext, end, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        var parts = expanded.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length > 0 ? parts[0].Trim().Trim('"', '\'') : null;
+    }
+
     private static string? TryExtractPersistenceCommand(string filePath)
     {
         var ext = Path.GetExtension(filePath);
@@ -796,6 +860,11 @@ public sealed class PersistenceAndHostsGuard
             }
 
             var text = File.ReadAllText(filePath, Encoding.UTF8);
+            if (ext.Equals(".plist", StringComparison.OrdinalIgnoreCase))
+            {
+                return TryExtractPlistCommand(text);
+            }
+
             if (ext.Equals(".service", StringComparison.OrdinalIgnoreCase) ||
                 ext.Equals(".timer", StringComparison.OrdinalIgnoreCase) ||
                 ext.Equals(".desktop", StringComparison.OrdinalIgnoreCase))
@@ -815,11 +884,94 @@ public sealed class PersistenceAndHostsGuard
                 }
             }
 
-            return text;
+            return string.Empty;
         }
         catch
         {
             return null;
+        }
+    }
+
+    private static string TryExtractPlistCommand(string plistXml)
+    {
+        if (string.IsNullOrWhiteSpace(plistXml))
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            var settings = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Ignore,
+                XmlResolver = null,
+                IgnoreComments = true,
+                IgnoreProcessingInstructions = true,
+            };
+            using var stringReader = new StringReader(plistXml);
+            using var xmlReader = XmlReader.Create(stringReader, settings);
+            var doc = XDocument.Load(xmlReader);
+            var dict = doc.Root?.Element("dict");
+            if (dict is null)
+            {
+                return string.Empty;
+            }
+
+            string? program = null;
+            List<string>? programArgs = null;
+
+            var children = dict.Elements().ToList();
+            for (var i = 0; i < children.Count - 1; i++)
+            {
+                var el = children[i];
+                if (!el.Name.LocalName.Equals("key", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var keyName = el.Value.Trim();
+                var valueEl = children[i + 1];
+
+                if (keyName.Equals("Program", StringComparison.OrdinalIgnoreCase) &&
+                    valueEl.Name.LocalName.Equals("string", StringComparison.OrdinalIgnoreCase))
+                {
+                    var val = valueEl.Value.Trim();
+                    if (!string.IsNullOrEmpty(val))
+                    {
+                        program = val;
+                    }
+                }
+                else if (keyName.Equals("ProgramArguments", StringComparison.OrdinalIgnoreCase) &&
+                         valueEl.Name.LocalName.Equals("array", StringComparison.OrdinalIgnoreCase))
+                {
+                    var args = valueEl.Elements()
+                        .Where(e => e.Name.LocalName.Equals("string", StringComparison.OrdinalIgnoreCase))
+                        .Select(e => e.Value.Trim())
+                        .Where(s => !string.IsNullOrEmpty(s))
+                        .ToList();
+                    if (args.Count > 0)
+                    {
+                        programArgs = args;
+                    }
+                }
+            }
+
+            if (programArgs is { Count: > 0 })
+            {
+                if (!string.IsNullOrWhiteSpace(program) &&
+                    !string.Equals(programArgs[0], program, StringComparison.OrdinalIgnoreCase))
+                {
+                    return $"{program} {string.Join(' ', programArgs)}";
+                }
+
+                return string.Join(' ', programArgs);
+            }
+
+            return program ?? string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
         }
     }
 

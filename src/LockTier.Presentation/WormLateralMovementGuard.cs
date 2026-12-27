@@ -323,8 +323,9 @@ public sealed class WormLateralMovementGuard
         if (isTempOrDownloads) reasons.Add("temp/downloads path");
         if (failedRatio >= _failedOrSynRatioThreshold) reasons.Add($"failed/SYN ratio {failedRatio:P0}");
 
-        var severity = (!attempt.IsSignedTrustedBinary && isTempOrDownloads) || failedRatio >= _failedOrSynRatioThreshold
-            ? "high"
+        var hasHighFailureRate = failedRatio >= _failedOrSynRatioThreshold;
+        var severity = !attempt.IsSignedTrustedBinary && (isTempOrDownloads || hasHighFailureRate)
+            ? "critical"
             : "high";
 
         return new WormLateralMovementVerdict(
