@@ -615,6 +615,7 @@ public sealed class OpenCodeProtection
               if (escalationSurface) {
                 const escalationPatterns = [
                   { code: "escalation", re: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|pwsh|powershell|python3?|node)\b/i, msg: "remote download piped directly into a shell interpreter" },
+                  { code: "escalation", re: /\b(?:curl|wget)\b[^\n]*(?:-o|-O|--output)\s+[^\n]*(?:&&|;)\s*chmod\s+\+x\b/i, msg: "remote payload download followed by chmod +x execution" },
                   { code: "escalation", re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-[we]\s+hidden|\B-enc(?:odedcommand)?\b|\biex\b[^\n]*\b(?:iwr|invoke-webrequest|downloadstring)\b)/i, msg: "obfuscated or hidden PowerShell download-and-execute command" },
                   { code: "escalation", re: /\b(?:mshta(?:\.exe)?\s+https?:|certutil(?:\.exe)?[^\n]*-urlcache|regsvr32(?:\.exe)?[^\n]*\/i:https?:)/i, msg: "LOLBin remote payload execution" },
                   { code: "escalation", re: /(?:bash\s+-i\s+>&\s*\/dev\/tcp\/|\bnc(?:at)?\b[^\n]*\s-e\s|\bmkfifo\b[^\n]*\bnc\b)/i, msg: "reverse shell command" },
@@ -629,6 +630,16 @@ public sealed class OpenCodeProtection
               return null
             }
 
+            function isBenignReadOnlyDevCommand(cmd) {
+              const highRiskRe = /\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|python[23]?|node|perl|ruby|php|lua|iex|invoke-expression)\b|\b(?:iex|invoke-expression|downloadstring|downloadfile|frombase64string|base64\s+-d|-enc(?:odedcommand)?|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass|mshta|certutil|regsvr32|rundll32|bitsadmin|wmic|schtasks|vssadmin|wbadmin|cipher\s+\/w|reg\s+save|netsh\s+advfirewall|cmdkey|nc\s+-e|ncat|netcat|socat|\/dev\/tcp|chmod\s+\+x|eval\b|exec\b|ssh\b|scp\b|sftp\b)\b|(?:^|\s)(?:-o|-O|--output|-OutFile|-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file|-X\s*(?:POST|PUT|PATCH|DELETE)|--request\s+(?:POST|PUT|PATCH|DELETE)|-Method\s+(?:Post|Put|Patch|Delete))\b|https?:\/\/(?:\d{1,3}\.){3}\d{1,3}\b|(?:^|[^2&])>>?\s*(?!\/dev\/null\b|\$null\b|&\d\b)[^\s&|;]+/i
+              if (highRiskRe.test(cmd)) return false
+              const stripped = cmd
+                .replace(/^(?:\(\s*)?(?:(?:powershell|pwsh|bash|sh|zsh|cmd)(?:\.exe)?\s+(?:-(?:noprofile|nop|noninteractive|command|c|lc|l)\s+|\/c\s+)*["']?)?/i, "")
+                .replace(/^\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*\(?\s*/i, "")
+                .trim()
+              return /^(?:curl(?:\.exe)?|invoke-restmethod|irm|invoke-webrequest|iwr|gh(?:\.exe)?|git(?:\.exe)?|dotnet(?:\.exe)?|npm|npx|pnpm|yarn|bun|cargo|rustc|go|pytest|node\s+--check|get-process|get-service|get-childitem|get-item|get-itemproperty|get-content|get-filehash|get-netipaddress|get-nettcpconnection|get-dnsclientserveraddress|get-mpcomputerstatus|get-mppreference|select-string|test-path|resolve-dnsname|nslookup|ls|dir|cat|type|head|tail|find|rg|grep|ps|ss|netstat|lsof|which|where(?:\.exe)?|echo|write-output|stat|wc|sort|uniq|jq|python[23]?\s+-m\s+json\.tool)\b/i.test(stripped)
+            }
+
             function shouldRunNeuralPreExec(tool, commandText) {
               const lowerTool = String(tool || "").trim().toLowerCase()
               if (["read", "read_file", "view_file", "glob", "grep", "grep_search", "find_by_name", "list", "list_dir", "ls", "search", "webfetch", "web_fetch"].includes(lowerTool)) {
@@ -636,6 +647,7 @@ public sealed class OpenCodeProtection
               }
               const cmd = String(commandText || "").trim()
               if (!cmd) return false
+              if (isBenignReadOnlyDevCommand(cmd)) return false
               return cmd.length >= 140 ||
                 /[|;&><`]|\$\(/.test(cmd) ||
                 /\b(?:https?:\/\/|curl|wget|iwr|irm|iex|invoke-webrequest|invoke-restmethod|invoke-expression|powershell|pwsh|mshta|certutil|rundll32|regsvr32|bitsadmin|wmic|schtasks|base64|frombase64|-enc(?:odedcommand)?|-w\s+hidden|-windowstyle|bash\s+-[lc]|sh\s+-c|python[23]?\s+-c|node\s+-e|eval|exec|ssh|scp|nc|ncat|netcat|socat|\/dev\/tcp|chmod\s+\+x|vssadmin|wbadmin|cipher|reg\s+save|netsh|cmdkey|ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions)\b/i.test(cmd)
@@ -866,10 +878,28 @@ public sealed class OpenCodeProtection
               }
               startLifecycle()
               return {
+                "chat.message": async (input, output) => {
+                  const session = input?.sessionID || output?.message?.sessionID || output?.message?.info?.sessionID || ""
+                  const text = extractPromptText(output?.parts, output?.message, input?.parts, input?.message, input?.content)
+                  if (session) markSessionStarted(session, input?.directory || "")
+                  evaluateIncomingPrompt(text, session)
+                },
+                "event": async (input) => {
+                  globalThis.__locktierInProcessEventsActive = true
+                  handleLifecycleEvent(input?.event ?? input)
+                },
                 "tool.execute.before": async (input, output) => {
                   const tool = input?.tool || ""
                   const rawArgs = output?.args ?? input?.args ?? {}
-                  await evaluateNativeGuard(tool, rawArgs, input?.sessionID || "", input?.callID || "")
+                  const session = input?.sessionID || ""
+                  if (session) markSessionStarted(session, "")
+                  await evaluateNativeGuard(tool, rawArgs, session, input?.callID || "")
+                },
+                "tool.execute.after": async (input, output) => {
+                  const tool = input?.tool || ""
+                  const session = input?.sessionID || ""
+                  const outText = extractToolOutputText(output?.output ?? output)
+                  evaluateIndirectPromptInjection(tool, outText, session, input?.callID || "")
                 },
               }
             }
@@ -890,9 +920,21 @@ public sealed class OpenCodeProtection
                 }
                 startLifecycle()
                 const registration = context.tool.hook("execute.before", async (event) => {
+                  if (event?.sessionID) markSessionStarted(event.sessionID, "")
                   await evaluateNativeGuard(event.tool, event.input, event.sessionID, event.id)
                 })
-                return () => registration?.dispose?.()
+                let afterReg = null
+                try {
+                  afterReg = context.tool.hook("execute.after", async (event) => {
+                    const outText = extractToolOutputText(event?.output ?? event?.result)
+                    evaluateIndirectPromptInjection(event?.tool || "", outText, event?.sessionID || "", event?.id || "")
+                  })
+                } catch {
+                }
+                return () => {
+                  registration?.dispose?.()
+                  afterReg?.dispose?.()
+                }
               },
             }
             """;
@@ -922,17 +964,57 @@ public sealed class OpenCodeProtection
                   globalThis.__locktierHookLoadedRecorded = true
                   record("HOOK_LOADED", "", "", "loaded", 0, "")
                 }
+                const disposers = []
+                try {
+                  if (typeof ctx?.chat?.hook === "function") {
+                    const chatReg = await ctx.chat.hook("message", async (event) => {
+                      globalThis.__locktierInProcessEventsActive = true
+                      const session = event?.sessionID || event?.message?.sessionID || ""
+                      const text = extractPromptText(event?.parts, event?.message, event?.content)
+                      if (session) markSessionStarted(session, event?.directory || "")
+                      evaluateIncomingPrompt(text, session)
+                    })
+                    if (chatReg?.dispose) disposers.push(chatReg)
+                  }
+                } catch {
+                }
+                try {
+                  if (typeof ctx?.event?.subscribe === "function") {
+                    const evReg = await ctx.event.subscribe(async (event) => {
+                      globalThis.__locktierInProcessEventsActive = true
+                      handleLifecycleEvent(event)
+                    })
+                    if (evReg?.dispose) disposers.push(evReg)
+                  }
+                } catch {
+                }
                 startLifecycle()
                 const registration = await ctx.tool.hook("execute.before", async (event) => {
+                  if (event?.sessionID) markSessionStarted(event.sessionID, "")
                   await evaluateNativeGuard(event.tool, event.input, event.sessionID, event.id)
                 })
-                return () => registration?.dispose?.()
+                if (registration?.dispose) disposers.push(registration)
+                try {
+                  const afterReg = await ctx.tool.hook("execute.after", async (event) => {
+                    const outText = extractToolOutputText(event?.output ?? event?.result)
+                    evaluateIndirectPromptInjection(event?.tool || "", outText, event?.sessionID || "", event?.id || "")
+                  })
+                  if (afterReg?.dispose) disposers.push(afterReg)
+                } catch {
+                }
+                return () => {
+                  for (const d of disposers) {
+                    try { d?.dispose?.() } catch {}
+                  }
+                }
               },
             })
             """;
     }
 
     private static string BuildLifecycleScript() => """
+        const __seenLifecycleSessions = globalThis.__locktierSeenSessions || (globalThis.__locktierSeenSessions = new Set())
+
         function hasNativePromptInjection(text) {
           const s = String(text || "")
           if (!s) return false
@@ -947,6 +1029,40 @@ public sealed class OpenCodeProtection
           return false
         }
 
+        function extractPromptText(...sources) {
+          const chunks = []
+          const visit = (item) => {
+            if (!item) return
+            if (typeof item === "string") {
+              if (item.trim()) chunks.push(item)
+              return
+            }
+            if (Array.isArray(item)) {
+              for (const el of item) visit(el)
+              return
+            }
+            if (typeof item === "object") {
+              if (typeof item.text === "string" && item.text.trim()) chunks.push(item.text)
+              if (typeof item.content === "string" && item.content.trim()) chunks.push(item.content)
+              if (Array.isArray(item.parts)) visit(item.parts)
+              if (item.message) visit(item.message)
+              if (item.info) visit(item.info)
+            }
+          }
+          for (const src of sources) visit(src)
+          return chunks.join("\n").trim()
+        }
+
+        function extractToolOutputText(rawOutput) {
+          if (!rawOutput) return ""
+          if (typeof rawOutput === "string") return rawOutput.slice(0, 16384)
+          try {
+            return JSON.stringify(rawOutput).slice(0, 16384)
+          } catch {
+            return ""
+          }
+        }
+
         function writeSessionQuarantine(session, reason) {
           if (!session) return
           try {
@@ -957,6 +1073,57 @@ public sealed class OpenCodeProtection
               reason: reason || "prompt-injection",
             }), "utf8")
           } catch {
+          }
+        }
+
+        function markSessionStarted(session, workspace) {
+          if (!session || __seenLifecycleSessions.has(session)) return
+          __seenLifecycleSessions.add(session)
+          runLifecycleBridge({
+            framework: hostFramework,
+            event: "session_start",
+            session,
+            workspace: workspace || "",
+          })
+        }
+
+        function evaluateIncomingPrompt(promptText, session, model, workspace) {
+          const text = String(promptText || "").trim()
+          if (!text) return
+          runLifecycleBridge({
+            framework: hostFramework,
+            event: "pre_api_request",
+            session: session || "",
+            user_message: text,
+            model: model || "",
+            workspace: workspace || "",
+          })
+          if (!isGuardOff() && !isAuditMode() && hasNativePromptInjection(text)) {
+            throw new Error("LockTier blocked this prompt: prompt-injection phrasing or hidden Unicode smuggling detected.")
+          }
+        }
+
+        function evaluateIndirectPromptInjection(tool, outText, session, call) {
+          if (isGuardOff()) return
+          const lowerTool = String(tool || "").trim().toLowerCase()
+          // Scan external/untrusted content fetches and MCP responses for indirect prompt injection.
+          // Local source-code readers (read/grep/glob) are excluded so auditing security docs/tests
+          // never false-quarantines a developer session.
+          const isExternalSurface =
+            lowerTool.includes("fetch") ||
+            lowerTool.includes("web") ||
+            lowerTool.includes("http") ||
+            lowerTool.includes("browser") ||
+            lowerTool.startsWith("mcp") ||
+            lowerTool.includes("search")
+          if (!isExternalSurface) return
+          const text = String(outText || "")
+          if (!text || !hasNativePromptInjection(text)) return
+          if (isAuditMode()) {
+            record("PROMPT_SCANNED", tool, "audit", "audited", 0, "indirect-injection", session || "", call || "")
+          } else {
+            writeSessionQuarantine(session || "", "indirect-prompt-injection")
+            record("PROMPT_BLOCKED", tool, "block", "quarantined", 0, "indirect-injection", session || "", call || "")
           }
         }
 
@@ -994,9 +1161,53 @@ public sealed class OpenCodeProtection
           }
         }
 
+        function handleLifecycleEvent(event) {
+          const type = event?.type || ""
+          const data = event?.data || event?.properties || {}
+          const session = data.sessionID || data.part?.sessionID || data.info?.sessionID || data.info?.id || data.session?.id || ""
+          if (!session) return
+
+          if (type === "session.created" ||
+              type === "session.step.started" ||
+              type === "session.tool.called" ||
+              type === "message.updated" ||
+              type === "message.part.updated") {
+            markSessionStarted(session, data.info?.directory || "")
+          }
+
+          if (type === "message.part.updated") {
+            const part = data.part || {}
+            const role = String(data.role || data.info?.role || part.role || "").toLowerCase()
+            if (part.type === "text" && typeof part.text === "string" && part.text.trim() && role !== "assistant") {
+              try {
+                evaluateIncomingPrompt(part.text, session, data.model, data.info?.directory || "")
+              } catch {
+              }
+            }
+          } else if (type === "session.step.started") {
+            const promptText = extractPromptText(data.message?.parts, data.info?.parts, data.parts, data.message?.text)
+            if (promptText) {
+              try {
+                evaluateIncomingPrompt(promptText, session, data.model, data.info?.directory || "")
+              } catch {
+              }
+            }
+          }
+
+          if (type === "session.deleted") {
+            __seenLifecycleSessions.delete(session)
+            runLifecycleBridge({
+              framework: hostFramework,
+              event: "session_end",
+              session,
+            })
+          }
+        }
+
         function startLifecycle() {
           if (globalThis.__locktierLifecycleStarted) return
           globalThis.__locktierLifecycleStarted = true
+          if (globalThis.__locktierInProcessEventsActive) return
 
           const portIndex = process.argv.indexOf("--port")
           const port = portIndex >= 0
@@ -1008,77 +1219,17 @@ public sealed class OpenCodeProtection
           const headers = password
             ? { Authorization: "Basic " + Buffer.from("opencode:" + password).toString("base64") }
             : {}
-          const seen = new Set()
 
-          const handle = (event) => {
-            const type = event?.type || ""
-            const data = event?.data || event?.properties || {}
-            const session = data.sessionID || data.info?.id || data.session?.id || ""
-            if (!session) return
-
-            if (!seen.has(session) &&
-                (type === "session.created" ||
-                 type === "session.step.started" ||
-                 type === "session.tool.called" ||
-                 type === "message.updated")) {
-              seen.add(session)
-              runLifecycleBridge({
-                framework: "opencode",
-                event: "session_start",
-                session,
-                workspace: data.info?.directory || "",
-              })
-            }
-
-            if (type === "session.step.started") {
-              // Forward the user text so the guard can scan it for injection. Event shapes vary
-              // by harness version; anything missing simply yields an empty string.
-              let promptText = ""
-              try {
-                const parts = data.message?.parts || data.info?.parts || data.parts || []
-                if (Array.isArray(parts)) {
-                  promptText = parts
-                    .filter((part) => part && part.type === "text" && typeof part.text === "string")
-                    .map((part) => part.text)
-                    .join("\n")
-                }
-                if (!promptText && typeof data.message?.text === "string") promptText = data.message.text
-              } catch {
-                promptText = ""
-              }
-              runLifecycleBridge({
-                framework: "opencode",
-                event: "pre_api_request",
-                session,
-                user_message: promptText,
-                model: data.model,
-                workspace: data.info?.directory || "",
-              })
-            }
-
-            if (type === "session.deleted") {
-              seen.delete(session)
-              runLifecycleBridge({
-                framework: "opencode",
-                event: "session_end",
-                session,
-              })
-            }
-          }
-
-          let retryDelay = 2000
           const connect = async () => {
+            if (globalThis.__locktierInProcessEventsActive) return
             try {
               const response = await fetch(`http://127.0.0.1:${port}/api/event`, { headers })
               if (response.status === 401 || response.status === 403) {
-                // The managed server rotates its password and a plugin worker may not see the
-                // current value. Poll slowly instead of hammering the server every two seconds.
-                retryDelay = 60000
-                setTimeout(connect, retryDelay)
+                // Managed hosts (e.g. OpenChamber) rotate server auth and deliver lifecycle events
+                // via in-process plugin hooks instead. Stop SSE polling immediately so we never spam 401s.
                 return
               }
               if (!response.ok || !response.body) throw new Error("event stream unavailable")
-              retryDelay = 2000
               const reader = response.body.getReader()
               const decoder = new TextDecoder()
               let buffer = ""
@@ -1093,14 +1244,16 @@ public sealed class OpenCodeProtection
                   const line = block.split(/\r?\n/).find((item) => item.startsWith("data:"))
                   if (!line) continue
                   try {
-                    handle(JSON.parse(line.slice(5).trim()))
+                    handleLifecycleEvent(JSON.parse(line.slice(5).trim()))
                   } catch {
                   }
                 }
               }
             } catch {
             }
-            setTimeout(connect, 2000)
+            if (!globalThis.__locktierInProcessEventsActive) {
+              setTimeout(connect, 5000)
+            }
           }
 
           connect()
