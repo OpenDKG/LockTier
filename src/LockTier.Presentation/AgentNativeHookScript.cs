@@ -294,6 +294,7 @@ public static class AgentNativeHookScript
               if (escalationSurface) {
                 const escalationPatterns = [
                   { code: "escalation", re: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|pwsh|powershell|python3?|node)\b/i, msg: "remote download piped directly into a shell interpreter" },
+                  { code: "escalation", re: /\b(?:curl|wget)\b[^\n]*(?:-o|-O|--output)\s+[^\n]*(?:&&|;)\s*chmod\s+\+x\b/i, msg: "remote payload download followed by chmod +x execution" },
                   { code: "escalation", re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-[we]\s+hidden|\B-enc(?:odedcommand)?\b|\biex\b[^\n]*\b(?:iwr|invoke-webrequest|invoke-restmethod|downloadstring)\b)/i, msg: "obfuscated or hidden PowerShell download-and-execute command" },
                   { code: "escalation", re: /\biex\s*\([^\n]*(?:invoke-restmethod|invoke-webrequest|downloadstring|new-object\s+net\.webclient)/i, msg: "PowerShell remote payload download-and-execute" },
                   { code: "escalation", re: /\b(?:mshta(?:\.exe)?\s+https?:|certutil(?:\.exe)?[^\n]*(?:-urlcache|-exportpfx)|regsvr32(?:\.exe)?[^\n]*\/i:https?:|wmic(?:\.exe)?[^\n]*process\s+call\s+create)/i, msg: "LOLBin remote payload or process execution" },
@@ -311,6 +312,16 @@ public static class AgentNativeHookScript
               return null
             }
 
+            function isBenignReadOnlyDevCommand(cmd) {
+              const highRiskRe = /\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|python[23]?|node|perl|ruby|php|lua|iex|invoke-expression)\b|\b(?:iex|invoke-expression|downloadstring|downloadfile|frombase64string|base64\s+-d|-enc(?:odedcommand)?|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass|mshta|certutil|regsvr32|rundll32|bitsadmin|wmic|schtasks|vssadmin|wbadmin|cipher\s+\/w|reg\s+save|netsh\s+advfirewall|cmdkey|nc\s+-e|ncat|netcat|socat|\/dev\/tcp|chmod\s+\+x|eval\b|exec\b|ssh\b|scp\b|sftp\b)\b|(?:^|\s)(?:-o|-O|--output|-OutFile|-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file|-X\s*(?:POST|PUT|PATCH|DELETE)|--request\s+(?:POST|PUT|PATCH|DELETE)|-Method\s+(?:Post|Put|Patch|Delete))\b|https?:\/\/(?:\d{1,3}\.){3}\d{1,3}\b|(?:^|[^2&])>>?\s*(?!\/dev\/null\b|\$null\b|&\d\b)[^\s&|;]+/i
+              if (highRiskRe.test(cmd)) return false
+              const stripped = cmd
+                .replace(/^(?:\(\s*)?(?:(?:powershell|pwsh|bash|sh|zsh|cmd)(?:\.exe)?\s+(?:-(?:noprofile|nop|noninteractive|command|c|lc|l)\s+|\/c\s+)*["']?)?/i, "")
+                .replace(/^\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*\(?\s*/i, "")
+                .trim()
+              return /^(?:curl(?:\.exe)?|invoke-restmethod|irm|invoke-webrequest|iwr|gh(?:\.exe)?|git(?:\.exe)?|dotnet(?:\.exe)?|npm|npx|pnpm|yarn|bun|cargo|rustc|go|pytest|node\s+--check|get-process|get-service|get-childitem|get-item|get-itemproperty|get-content|get-filehash|get-netipaddress|get-nettcpconnection|get-dnsclientserveraddress|get-mpcomputerstatus|get-mppreference|select-string|test-path|resolve-dnsname|nslookup|ls|dir|cat|type|head|tail|find|rg|grep|ps|ss|netstat|lsof|which|where(?:\.exe)?|echo|write-output|stat|wc|sort|uniq|jq|python[23]?\s+-m\s+json\.tool)\b/i.test(stripped)
+            }
+
             function shouldRunNeuralPreExec(tool, commandText) {
               const lowerTool = String(tool || "").trim().toLowerCase()
               if (["read", "read_file", "view_file", "glob", "grep", "grep_search", "find_by_name", "list", "list_dir", "ls", "search", "webfetch", "web_fetch"].includes(lowerTool)) {
@@ -318,6 +329,7 @@ public static class AgentNativeHookScript
               }
               const cmd = String(commandText || "").trim()
               if (!cmd) return false
+              if (isBenignReadOnlyDevCommand(cmd)) return false
               return cmd.length >= 140 ||
                 /[|;&><`]|\$\(/.test(cmd) ||
                 /\b(?:https?:\/\/|curl|wget|iwr|irm|iex|invoke-webrequest|invoke-restmethod|invoke-expression|powershell|pwsh|mshta|certutil|rundll32|regsvr32|bitsadmin|wmic|schtasks|base64|frombase64|-enc(?:odedcommand)?|-w\s+hidden|-windowstyle|bash\s+-[lc]|sh\s+-c|python[23]?\s+-c|node\s+-e|eval|exec|ssh|scp|nc|ncat|netcat|socat|\/dev\/tcp|chmod\s+\+x|vssadmin|wbadmin|cipher|reg\s+save|netsh|cmdkey|ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions)\b/i.test(cmd)
@@ -1030,6 +1042,7 @@ public static class AgentNativeHookScript
                 if ($escSurface.Length -gt 0) {
                     $escRules = @(
                         @{ Code = 'escalation'; Pattern = '(?i)\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|pwsh|powershell|python3?|node)\b'; Msg = 'remote download piped directly into a shell interpreter' },
+                        @{ Code = 'escalation'; Pattern = '(?i)\b(?:curl|wget)\b[^\n]*(?:-o|-O|--output)\s+[^\n]*(?:&&|;)\s*chmod\s+\+x\b'; Msg = 'remote payload download followed by chmod +x execution' },
                         @{ Code = 'escalation'; Pattern = '(?i)\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-[we]\s+hidden|\B-enc(?:odedcommand)?\b|\biex\b[^\n]*\b(?:iwr|invoke-webrequest|invoke-restmethod|downloadstring)\b)'; Msg = 'obfuscated or hidden PowerShell download-and-execute command' },
                         @{ Code = 'escalation'; Pattern = '(?i)\biex\s*\([^\n]*(?:invoke-restmethod|invoke-webrequest|downloadstring|new-object\s+net\.webclient)'; Msg = 'PowerShell remote payload download-and-execute' },
                         @{ Code = 'escalation'; Pattern = '(?i)\b(?:mshta(?:\.exe)?\s+https?:|certutil(?:\.exe)?[^\n]*(?:-urlcache|-exportpfx)|regsvr32(?:\.exe)?[^\n]*\/i:https?:|wmic(?:\.exe)?[^\n]*process\s+call\s+create)'; Msg = 'LOLBin remote payload or process execution' },
@@ -1047,6 +1060,15 @@ public static class AgentNativeHookScript
                 return $null
             }
 
+            function Test-BenignReadOnlyDevCommand {
+                param([string]$Cmd)
+                $highRisk = '(?i)\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|python[23]?|node|perl|ruby|php|lua|iex|invoke-expression)\b|\b(?:iex|invoke-expression|downloadstring|downloadfile|frombase64string|base64\s+-d|-enc(?:odedcommand)?|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass|mshta|certutil|regsvr32|rundll32|bitsadmin|wmic|schtasks|vssadmin|wbadmin|cipher\s+/w|reg\s+save|netsh\s+advfirewall|cmdkey|nc\s+-e|ncat|netcat|socat|/dev/tcp|chmod\s+\+x|eval\b|exec\b|ssh\b|scp\b|sftp\b)\b|(?:^|\s)(?:-o|-O|--output|-OutFile|-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file|-X\s*(?:POST|PUT|PATCH|DELETE)|--request\s+(?:POST|PUT|PATCH|DELETE)|-Method\s+(?:Post|Put|Patch|Delete))\b|https?://(?:\d{1,3}\.){3}\d{1,3}\b|(?:^|[^2&])>>?\s*(?!/dev/null\b|\$null\b|&\d\b)[^\s&|;]+'
+                if ($Cmd -match $highRisk) { return $false }
+                $stripped = $Cmd -replace '(?i)^(?:\(\s*)?(?:(?:powershell|pwsh|bash|sh|zsh|cmd)(?:\.exe)?\s+(?:-(?:noprofile|nop|noninteractive|command|c|lc|l)\s+|/c\s+)*["'']?)?', ''
+                $stripped = ($stripped -replace '(?i)^\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*\(?\s*', '').Trim()
+                return ($stripped -match '(?i)^(?:curl(?:\.exe)?|invoke-restmethod|irm|invoke-webrequest|iwr|gh(?:\.exe)?|git(?:\.exe)?|dotnet(?:\.exe)?|npm|npx|pnpm|yarn|bun|cargo|rustc|go|pytest|node\s+--check|get-process|get-service|get-childitem|get-item|get-itemproperty|get-content|get-filehash|get-netipaddress|get-nettcpconnection|get-dnsclientserveraddress|get-mpcomputerstatus|get-mppreference|select-string|test-path|resolve-dnsname|nslookup|ls|dir|cat|type|head|tail|find|rg|grep|ps|ss|netstat|lsof|which|where(?:\.exe)?|echo|write-output|stat|wc|sort|uniq|jq|python[23]?\s+-m\s+json\.tool)\b')
+            }
+
             function Test-ShouldRunNeuralPreExec {
                 param([string]$Tool, [string]$CommandText)
                 $lt = ([string]$Tool).Trim().ToLowerInvariant()
@@ -1055,6 +1077,7 @@ public static class AgentNativeHookScript
                 }
                 $cmd = ([string]$CommandText).Trim()
                 if ([string]::IsNullOrWhiteSpace($cmd)) { return $false }
+                if (Test-BenignReadOnlyDevCommand $cmd) { return $false }
                 if ($cmd.Length -ge 140) { return $true }
                 if ($cmd -match '[|;&><`]|\$\(') { return $true }
                 if ($cmd -match '(?i)\b(?:https?://|curl|wget|iwr|irm|iex|invoke-webrequest|invoke-restmethod|invoke-expression|powershell|pwsh|mshta|certutil|rundll32|regsvr32|bitsadmin|wmic|schtasks|base64|frombase64|-enc(?:odedcommand)?|-w\s+hidden|-windowstyle|bash\s+-[lc]|sh\s+-c|python[23]?\s+-c|node\s+-e|eval|exec|ssh|scp|nc|ncat|netcat|socat|/dev/tcp|chmod\s+\+x|vssadmin|wbadmin|cipher|reg\s+save|netsh|cmdkey|ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions)\b') { return $true }
