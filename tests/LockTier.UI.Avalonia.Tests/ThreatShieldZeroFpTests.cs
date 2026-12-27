@@ -192,7 +192,7 @@ public sealed class ThreatShieldZeroFpTests
             // C9: > 2 MiB file with secret at head AND secret at tail
             var largeFile = Path.Combine(tempRoot, "app.log");
             var pad = new string('x', 2 * 1024 * 1024 + 50_000);
-            File.WriteAllText(largeFile, "glpat-abcdefghijklmnopqrstuv\n" + pad + "\npostgres://admin:SuperSecretPass123@db.example.com:5432/prod\n");
+            File.WriteAllText(largeFile, "glpat-abcdefghijklmnopqrstuv\n" + pad + "\npostgres://admin:SuperSecretPass123@db.prod-internal.net:5432/prod\n");
 
             var singleHits = LocalDataProtectionGuard.ScanDirectoryForSecrets(largeFile);
             Assert.Contains(singleHits, f => f.SecretType == "GitLab Personal Access Token");

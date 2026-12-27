@@ -17,6 +17,7 @@ using Xunit;
 
 namespace LockTier.UI.Avalonia.Tests;
 
+[Collection("R95StrictOfflineUi")]
 public sealed class ThreatSharingControlTests
 {
     [Fact]

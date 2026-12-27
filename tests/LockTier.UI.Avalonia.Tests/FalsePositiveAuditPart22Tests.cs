@@ -74,14 +74,17 @@ public sealed class FalsePositiveAuditPart22Tests
         {
             var inc = Path.Combine(root, "header.inc");
             File.WriteAllText(inc, "<?php echo 'header'; ?>");
-            var doc = Path.Combine(root, "how_to_recover.md");
-            File.WriteAllText(doc, "# How to recover your dev database");
+            var readme = Path.Combine(root, "README.md");
+            File.WriteAllText(readme, "# Project README and database recovery notes");
+            var ransomNote = Path.Combine(root, "how_to_recover.md");
+            File.WriteAllText(ransomNote, "# How to recover your files");
 
             using var watcher = new AntiRansomwareWatcher(_ => { }, [root]);
             Assert.Empty(watcher.EvaluateFileEvents(inc, isRename: false));
-            Assert.Empty(watcher.EvaluateFileEvents(doc, isRename: false));
+            Assert.Empty(watcher.EvaluateFileEvents(readme, isRename: false));
 
-            // Renaming a real file to a ransomware extension still alerts.
+            // H-17: explicit ransomware-note Markdown filenames and ransomware extensions still alert.
+            Assert.NotEmpty(watcher.EvaluateFileEvents(ransomNote, isRename: false));
             Assert.NotEmpty(watcher.EvaluateFileEvents(Path.Combine(root, "invoice.docx.lockbit"), isRename: true));
         }
         finally

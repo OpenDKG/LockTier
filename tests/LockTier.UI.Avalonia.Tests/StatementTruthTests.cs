@@ -114,7 +114,7 @@ public sealed class StatementTruthTests
             Read("src", "LockTier.Service", "PrivacyShieldWorker.cs"),
             StringComparison.Ordinal);
         Assert.Contains(
-            "ensureAdapterPointed(settings.PreferredAdapterAlias);",
+            "ensureAdapterPointed!(settings.PreferredAdapterAlias);",
             Read("src", "LockTier.Infrastructure.Windows", "Dns", "WindowsPrivacyDnsPlatform.cs"),
             StringComparison.Ordinal);
 
