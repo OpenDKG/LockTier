@@ -8,10 +8,11 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::env;
 use std::fs;
-use std::io::Read;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -25,7 +26,6 @@ use p256::pkcs8::DecodePublicKey;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use tiny_http::{Header, Method, Response, Server, StatusCode};
 use tokenizers::Tokenizer;
 
 const EMBEDDED_PUBLIC_KEY_PEM: &str = "-----BEGIN PUBLIC KEY-----\n\
@@ -35,15 +35,22 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEIT0SW1rPB7+/ywMWpbjoP0NfCu/m\n\
 
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_RESET_BODY_BYTES: usize = 4096;
+const MAX_HEADER_BYTES: usize = 8 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 const HTTP_WORKER_THREADS: usize = 4;
+const HTTP_CONNECTION_QUEUE: usize = 32;
 const HTTP_READ_TIMEOUT: Duration = Duration::from_millis(500);
+const SOCKET_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const SOCKET_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MIN_MODEL_VERSION: (u32, u32, u32) = (1, 1, 0);
 // Reserve 25% of the bounded state table for entities that crossed an alert threshold.
 const ACTIVE_STATE_SHARE: usize = 4;
 const GRU_LAYERS: usize = 2;
 const GRU_HIDDEN: usize = 256;
 const STATE_FLOATS: usize = GRU_LAYERS * GRU_HIDDEN; // 512 f32 = 2,048 bytes per entity
+const BENIGN_HIDDEN_STATE_DECAY: f32 = 0.45;
+const BENIGN_PRE_STEP_DECAY: f32 = 0.50;
+const BENIGN_HIDDEN_STATE_CLAMP: f32 = 2.0;
 const EDGE_MAX_HISTORY_STEPS: usize = 12;
 const EDGE_ESCALATION_THRESHOLD: f32 = 0.35;
 
@@ -155,6 +162,10 @@ impl EntityStates {
             return self.active.get(key);
         }
         self.passive.get(key)
+    }
+
+    fn is_active(&self, key: &str) -> bool {
+        self.active.peek(key).is_some()
     }
 
     fn insert(&mut self, key: String, value: Vec<f32>, active: bool) {
@@ -564,6 +575,35 @@ fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x.clamp(-40.0, 40.0)).exp())
 }
 
+fn is_low_static_risk(features: &[f32]) -> bool {
+    if features.len() < 32 {
+        return false;
+    }
+    // Feature indices from NeuralBehaviorFeatureExtractor:
+    // [7]=IsTempOrDownloads, [13]=b64Ratio, [17]=hasIp, [18]=hasHidden,
+    // [25]=DeterministicRuleHit, [28]=TouchesSensitivePath, [29]=PaymentIntentFlag, [30]=DlpHitCount.
+    features[7] < 0.5
+        && features[13] < 0.35
+        && features[17] < 0.5
+        && features[18] < 0.5
+        && features[25] < 0.5
+        && features[28] < 0.5
+        && features[29] < 0.5
+        && features[30] < 0.1
+}
+
+fn decay_hidden_state(state: &mut [f32], factor: f32, max_abs: f32) {
+    let f = factor.clamp(0.0, 1.0);
+    let cap = max_abs.max(0.0);
+    for v in state.iter_mut() {
+        if !v.is_finite() {
+            *v = 0.0;
+        } else {
+            *v = (*v * f).clamp(-cap, cap);
+        }
+    }
+}
+
 impl Engine {
     #[allow(dead_code)]
     fn load(ort_env: &Environment, bundle_dir: &Path, threads: usize) -> Result<Self, String> {
@@ -643,6 +683,7 @@ impl Engine {
             ids.push(0);
         }
 
+        let low_static_risk = is_low_static_risk(&req.features);
         let seq_len = ids.len();
         let ids_tensor = Tensor::from_array(([1usize, seq_len], ids)).map_err(|e| format!("ids tensor: {e}"))?;
         let feat_tensor = Tensor::from_array(([1usize, self.calibration.num_features], req.features))
@@ -661,11 +702,15 @@ impl Engine {
 
         let entity_key = entity_key(&req.entity_id);
         let clean_dt = req.delta_t.clamp(0.0, 86_400.0);
-        let h_in_vec = self
+        let was_active = self.states.is_active(&entity_key);
+        let mut h_in_vec = self
             .states
             .get(&entity_key)
             .cloned()
             .unwrap_or_else(|| vec![0.0f32; STATE_FLOATS]);
+        if !was_active && low_static_risk {
+            decay_hidden_state(&mut h_in_vec, BENIGN_PRE_STEP_DECAY, BENIGN_HIDDEN_STATE_CLAMP);
+        }
 
         let (q_emb, q_scale) = quantize_embedding_i8(&emb_vec);
         let emb_tensor = Tensor::from_array(([1usize, emb_vec.len()], emb_vec))
@@ -675,7 +720,7 @@ impl Engine {
         let h_tensor = Tensor::from_array(([GRU_LAYERS, 1usize, GRU_HIDDEN], h_in_vec))
             .map_err(|e| format!("h_in tensor: {e}"))?;
 
-        let (risk_logit, fam_slice, conc_slice, h_out_vec) = {
+        let (risk_logit, fam_slice, conc_slice, mut h_out_vec) = {
             let st_out = self
                 .state_step
                 .run(ort::inputs!["embedding" => emb_tensor, "delta_t" => dt_tensor, "h_in" => h_tensor])
@@ -691,6 +736,9 @@ impl Engine {
         let risk_score = sigmoid(risk_logit / temp);
         let advisory = risk_score >= self.calibration.advisory_threshold;
         let high_confidence = risk_score >= self.calibration.high_confidence_threshold;
+        if !advisory && !high_confidence && low_static_risk {
+            decay_hidden_state(&mut h_out_vec, BENIGN_HIDDEN_STATE_DECAY, BENIGN_HIDDEN_STATE_CLAMP);
+        }
         self.states.insert(entity_key.clone(), h_out_vec, advisory || high_confidence);
         let history_active = advisory || high_confidence || risk_score >= EDGE_ESCALATION_THRESHOLD;
         self.emb_history.push_step(
@@ -795,11 +843,149 @@ fn validate_score_request(req: &ScoreRequest, expected_features: usize) -> Resul
     Ok(())
 }
 
-fn json_response(status: u16, body: String) -> Response<std::io::Cursor<Vec<u8>>> {
-    Response::from_string(body)
-        .with_status_code(StatusCode(status))
-        .with_header(Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]).unwrap())
-        .with_header(Header::from_bytes(&b"Cache-Control"[..], &b"no-store"[..]).unwrap())
+fn configure_accepted_stream(stream: &TcpStream) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(SOCKET_READ_TIMEOUT))?;
+    stream.set_write_timeout(Some(SOCKET_WRITE_TIMEOUT))?;
+    let _ = stream.set_nodelay(true);
+    Ok(())
+}
+
+fn http_status_reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        408 => "Request Timeout",
+        411 => "Length Required",
+        413 => "Payload Too Large",
+        431 => "Request Header Fields Too Large",
+        _ => "Internal Server Error",
+    }
+}
+
+fn write_http_response(stream: &mut TcpStream, status: u16, body: &str) {
+    let reason = http_status_reason(status);
+    let header = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(body.as_bytes());
+    let _ = stream.flush();
+}
+
+struct ParsedHttpRequest {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl ParsedHttpRequest {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn has_header(&self, name: &str) -> bool {
+        self.header(name).is_some()
+    }
+}
+
+enum HttpParseError {
+    BadRequest,
+    Timeout,
+    TooLarge,
+    HeadersTooLarge,
+}
+
+fn read_http_request(stream: &mut TcpStream) -> Result<ParsedHttpRequest, HttpParseError> {
+    let mut raw = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 2048];
+    let header_end = loop {
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        if raw.len() >= MAX_HEADER_BYTES {
+            return Err(HttpParseError::HeadersTooLarge);
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => return Err(HttpParseError::BadRequest),
+            Ok(n) => raw.extend_from_slice(&chunk[..n]),
+            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                return Err(HttpParseError::Timeout);
+            }
+            Err(_) => return Err(HttpParseError::BadRequest),
+        }
+    };
+
+    let header_str = std::str::from_utf8(&raw[..header_end - 4]).map_err(|_| HttpParseError::BadRequest)?;
+    let mut lines = header_str.split("\r\n");
+    let request_line = lines.next().ok_or(HttpParseError::BadRequest)?;
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().ok_or(HttpParseError::BadRequest)?.to_string();
+    let path = parts.next().ok_or(HttpParseError::BadRequest)?.to_string();
+    let version = parts.next().ok_or(HttpParseError::BadRequest)?;
+    if !version.starts_with("HTTP/1.") {
+        return Err(HttpParseError::BadRequest);
+    }
+
+    let mut headers = Vec::new();
+    let mut content_length: usize = 0;
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let (name, val) = line.split_once(':').ok_or(HttpParseError::BadRequest)?;
+        let name = name.trim();
+        let val = val.trim();
+        if name.eq_ignore_ascii_case("Transfer-Encoding") {
+            return Err(HttpParseError::BadRequest);
+        }
+        if name.eq_ignore_ascii_case("Content-Length") {
+            content_length = val.parse::<usize>().map_err(|_| HttpParseError::BadRequest)?;
+        }
+        headers.push((name.to_string(), val.to_string()));
+    }
+
+    let max_body = if path == "/reset-entity" {
+        MAX_RESET_BODY_BYTES
+    } else {
+        MAX_BODY_BYTES
+    };
+    if content_length > max_body {
+        return Err(HttpParseError::TooLarge);
+    }
+
+    let mut body = Vec::with_capacity(content_length);
+    let already_read = &raw[header_end..];
+    if already_read.len() >= content_length {
+        body.extend_from_slice(&already_read[..content_length]);
+    } else {
+        body.extend_from_slice(already_read);
+        let remaining = content_length - body.len();
+        let mut limited = stream.take(remaining as u64);
+        let rest = read_bounded_body(&mut limited, remaining, HTTP_READ_TIMEOUT).map_err(|e| match e {
+            BodyReadError::TooLarge => HttpParseError::TooLarge,
+            BodyReadError::Timeout => HttpParseError::Timeout,
+            BodyReadError::Io => HttpParseError::BadRequest,
+        })?;
+        body.extend_from_slice(&rest);
+        if body.len() != content_length {
+            return Err(HttpParseError::BadRequest);
+        }
+    }
+
+    Ok(ParsedHttpRequest {
+        method,
+        path,
+        headers,
+        body,
+    })
 }
 
 fn is_valid_port(port: &str) -> bool {
@@ -1045,74 +1231,99 @@ fn main() {
         .filter(|s| s.len() >= 16);
 
     let bind_addr = format!("127.0.0.1:{port}");
-    let server = Arc::new(Server::http(&bind_addr).expect("bind 127.0.0.1"));
+    let listener = TcpListener::bind(&bind_addr).expect("bind 127.0.0.1");
     eprintln!(
-        "[locktier-neurald] listening on http://{bind_addr} (model={}, threads={threads}, workers={HTTP_WORKER_THREADS})",
-        engine.calibration.model_version
+        "[locktier-neurald] listening on http://{bind_addr} (model={}, threads={threads}, workers={HTTP_WORKER_THREADS}, read_timeout={}s)",
+        engine.calibration.model_version,
+        SOCKET_READ_TIMEOUT.as_secs()
     );
 
     let engine = Arc::new(Mutex::new(engine));
     let token = Arc::new(token);
     let admin_token = Arc::new(admin_token);
+    let (tx, rx) = mpsc::sync_channel::<TcpStream>(HTTP_CONNECTION_QUEUE);
+    let rx = Arc::new(Mutex::new(rx));
     let mut workers = Vec::with_capacity(HTTP_WORKER_THREADS);
     for _ in 0..HTTP_WORKER_THREADS {
-        let srv = Arc::clone(&server);
+        let rx_clone = Arc::clone(&rx);
         let eng = Arc::clone(&engine);
         let tok = Arc::clone(&token);
         let adm = Arc::clone(&admin_token);
-        workers.push(thread::spawn(move || {
-            while let Ok(req) = srv.recv() {
-                handle_http_request(req, &eng, &tok, adm.as_deref());
+        workers.push(thread::spawn(move || loop {
+            let stream = {
+                let guard = rx_clone.lock().unwrap_or_else(|e| e.into_inner());
+                guard.recv()
+            };
+            match stream {
+                Ok(mut s) => handle_tcp_connection(&mut s, &eng, &tok, adm.as_deref()),
+                Err(_) => break,
             }
         }));
     }
+
+    for incoming in listener.incoming() {
+        if let Ok(stream) = incoming {
+            if configure_accepted_stream(&stream).is_ok() {
+                let _ = tx.try_send(stream);
+            }
+        }
+    }
+    drop(tx);
     for handle in workers {
         let _ = handle.join();
     }
 }
 
-fn handle_http_request(
-    mut req: tiny_http::Request,
+fn handle_tcp_connection(
+    stream: &mut TcpStream,
     engine: &Mutex<Engine>,
     token: &str,
     admin_token: Option<&str>,
 ) {
+    let req = match read_http_request(stream) {
+        Ok(r) => r,
+        Err(HttpParseError::Timeout) => {
+            write_http_response(stream, 408, r#"{"error":"request timeout"}"#);
+            return;
+        }
+        Err(HttpParseError::TooLarge) => {
+            write_http_response(stream, 413, r#"{"error":"payload too large"}"#);
+            return;
+        }
+        Err(HttpParseError::HeadersTooLarge) => {
+            write_http_response(stream, 431, r#"{"error":"headers too large"}"#);
+            return;
+        }
+        Err(HttpParseError::BadRequest) => {
+            write_http_response(stream, 400, r#"{"error":"bad request"}"#);
+            return;
+        }
+    };
+
     // Anti-DNS-rebinding & CSRF checks
-    let has_origin = req
-        .headers()
-        .iter()
-        .any(|h| h.field.equiv("Origin"));
-    if has_origin {
-        let _ = req.respond(json_response(403, r#"{"error":"origin forbidden"}"#.into()));
+    if req.has_header("Origin") {
+        write_http_response(stream, 403, r#"{"error":"origin forbidden"}"#);
         return;
     }
     let host_ok = req
-        .headers()
-        .iter()
-        .find(|h| h.field.equiv("Host"))
-        .map(|h| is_loopback_host(h.value.as_str()))
+        .header("Host")
+        .map(is_loopback_host)
         .unwrap_or(false);
     if !host_ok {
-        let _ = req.respond(json_response(403, r#"{"error":"invalid host"}"#.into()));
+        write_http_response(stream, 403, r#"{"error":"invalid host"}"#);
         return;
     }
 
-    let provided = req
-        .headers()
-        .iter()
-        .find(|h| h.field.equiv("X-LockTier-Neural-Token"))
-        .map(|h| h.value.as_str())
-        .unwrap_or("");
+    let provided = req.header("X-LockTier-Neural-Token").unwrap_or("");
     let auth_ok = provided.len() == token.len()
         && bool::from(provided.as_bytes().ct_eq(token.as_bytes()));
     if !auth_ok {
-        let _ = req.respond(json_response(401, r#"{"error":"unauthorized"}"#.into()));
+        write_http_response(stream, 401, r#"{"error":"unauthorized"}"#);
         return;
     }
 
-    let url = req.url().to_string();
-    match (req.method(), url.as_str()) {
-        (Method::Get, "/health") => {
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/health") => {
             let eng = engine.lock().unwrap_or_else(|e| e.into_inner());
             let body = serde_json::json!({
                 "status": "ok",
@@ -1122,85 +1333,46 @@ fn handle_http_request(
                 "p50LatencyMs": eng.p50_latency_ms(),
             })
             .to_string();
-            let _ = req.respond(json_response(200, body));
+            write_http_response(stream, 200, &body);
         }
-        (Method::Post, "/score") => {
-            let buf = match read_bounded_body(req.as_reader(), MAX_BODY_BYTES, HTTP_READ_TIMEOUT) {
-                Ok(b) => b,
-                Err(BodyReadError::TooLarge) => {
-                    let _ = req.respond(json_response(413, r#"{"error":"payload too large"}"#.into()));
-                    return;
-                }
-                Err(BodyReadError::Timeout) => {
-                    let _ = req.respond(json_response(408, r#"{"error":"request timeout"}"#.into()));
-                    return;
-                }
-                Err(BodyReadError::Io) => {
-                    let _ = req.respond(json_response(400, r#"{"error":"read error"}"#.into()));
-                    return;
-                }
-            };
-            match serde_json::from_slice::<ScoreRequest>(&buf) {
-                Ok(score_req) => {
-                    let mut eng = engine.lock().unwrap_or_else(|e| e.into_inner());
-                    match eng.score(score_req) {
-                        Ok(resp) => {
-                            let _ = req.respond(json_response(200, serde_json::to_string(&resp).unwrap()));
-                        }
-                        Err(err) => {
-                            let _ = req.respond(json_response(
-                                400,
-                                serde_json::json!({"error": err}).to_string(),
-                            ));
-                        }
+        ("POST", "/score") => match serde_json::from_slice::<ScoreRequest>(&req.body) {
+            Ok(score_req) => {
+                let mut eng = engine.lock().unwrap_or_else(|e| e.into_inner());
+                match eng.score(score_req) {
+                    Ok(resp) => {
+                        write_http_response(stream, 200, &serde_json::to_string(&resp).unwrap());
+                    }
+                    Err(err) => {
+                        write_http_response(stream, 400, &serde_json::json!({"error": err}).to_string());
                     }
                 }
-                Err(e) => {
-                    let _ = req.respond(json_response(
-                        400,
-                        serde_json::json!({"error": format!("invalid json: {e}")}).to_string(),
-                    ));
-                }
             }
-        }
-        (Method::Post, "/reset-entity") => {
-            let provided_admin = req
-                .headers()
-                .iter()
-                .find(|h| h.field.equiv("X-LockTier-Neural-Admin-Token"))
-                .map(|h| h.value.as_str())
-                .unwrap_or("");
+            Err(e) => {
+                write_http_response(
+                    stream,
+                    400,
+                    &serde_json::json!({"error": format!("invalid json: {e}")}).to_string(),
+                );
+            }
+        },
+        ("POST", "/reset-entity") => {
+            let provided_admin = req.header("X-LockTier-Neural-Admin-Token").unwrap_or("");
             if !is_reset_authorized(provided_admin, admin_token) {
-                let _ = req.respond(json_response(403, r#"{"error":"admin token required"}"#.into()));
+                write_http_response(stream, 403, r#"{"error":"admin token required"}"#);
                 return;
             }
-            let buf = match read_bounded_body(req.as_reader(), MAX_RESET_BODY_BYTES, HTTP_READ_TIMEOUT) {
-                Ok(b) => b,
-                Err(BodyReadError::TooLarge) => {
-                    let _ = req.respond(json_response(413, r#"{"error":"payload too large"}"#.into()));
-                    return;
-                }
-                Err(BodyReadError::Timeout) => {
-                    let _ = req.respond(json_response(408, r#"{"error":"request timeout"}"#.into()));
-                    return;
-                }
-                Err(BodyReadError::Io) => {
-                    let _ = req.respond(json_response(400, r#"{"error":"read error"}"#.into()));
-                    return;
-                }
-            };
-            if let Ok(rr) = serde_json::from_slice::<ResetRequest>(&buf) {
+            if let Ok(rr) = serde_json::from_slice::<ResetRequest>(&req.body) {
                 let mut eng = engine.lock().unwrap_or_else(|e| e.into_inner());
                 let key = entity_key(&rr.entity_id);
                 eng.states.remove(&key);
                 eng.emb_history.remove(&key);
-                let _ = req.respond(json_response(200, r#"{"ok":true}"#.into()));
+                write_http_response(stream, 200, r#"{"ok":true}"#);
             } else {
-                let _ = req.respond(json_response(400, r#"{"error":"invalid json"}"#.into()));
+                write_http_response(stream, 400, r#"{"error":"invalid json"}"#);
             }
         }
         _ => {
-            let _ = req.respond(json_response(404, r#"{"error":"not found"}"#.into()));
+            write_http_response(stream, 404, r#"{"error":"not found"}"#);
         }
     }
 }
@@ -1509,5 +1681,51 @@ mod tests {
             read_bounded_body(&mut big_cursor, 64, Duration::from_secs(1)),
             Err(BodyReadError::TooLarge)
         );
+    }
+
+    #[test]
+    fn benign_hidden_state_decay_prevents_runaway_growth() {
+        let mut h = vec![1.0f32; STATE_FLOATS];
+        for _ in 0..5 {
+            decay_hidden_state(&mut h, BENIGN_PRE_STEP_DECAY, BENIGN_HIDDEN_STATE_CLAMP);
+            for v in &mut h {
+                *v += 0.5;
+            }
+            decay_hidden_state(&mut h, BENIGN_HIDDEN_STATE_DECAY, BENIGN_HIDDEN_STATE_CLAMP);
+        }
+        assert!(h.iter().all(|&v| v.is_finite() && v.abs() < 0.35));
+
+        let mut bad = vec![f32::NAN, f32::INFINITY, -100.0, 100.0];
+        decay_hidden_state(&mut bad, BENIGN_HIDDEN_STATE_DECAY, BENIGN_HIDDEN_STATE_CLAMP);
+        assert_eq!(bad[0], 0.0);
+        assert_eq!(bad[1], 0.0);
+        assert_eq!(bad[2], -BENIGN_HIDDEN_STATE_CLAMP);
+        assert_eq!(bad[3], BENIGN_HIDDEN_STATE_CLAMP);
+    }
+
+    #[test]
+    fn is_low_static_risk_distinguishes_benign_from_suspicious_features() {
+        let benign = vec![0.0f32; 32];
+        assert!(is_low_static_risk(&benign));
+        for idx in [7usize, 13, 17, 18, 25, 28, 29, 30] {
+            let mut suspicious = benign.clone();
+            suspicious[idx] = 1.0;
+            assert!(!is_low_static_risk(&suspicious), "feature index {idx} should not be low static risk");
+        }
+    }
+
+    #[test]
+    fn accepted_tcp_stream_enforces_socket_read_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _idle_client = TcpStream::connect(addr).unwrap();
+        let (mut server_stream, _) = listener.accept().unwrap();
+        configure_accepted_stream(&server_stream).unwrap();
+        assert_eq!(server_stream.read_timeout().unwrap(), Some(SOCKET_READ_TIMEOUT));
+        assert_eq!(server_stream.write_timeout().unwrap(), Some(SOCKET_WRITE_TIMEOUT));
+
+        // Verify a short timeout actually interrupts an idle read rather than hanging.
+        server_stream.set_read_timeout(Some(Duration::from_millis(80))).unwrap();
+        assert!(matches!(read_http_request(&mut server_stream), Err(HttpParseError::Timeout)));
     }
 }
