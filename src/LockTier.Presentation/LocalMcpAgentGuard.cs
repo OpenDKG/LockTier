@@ -103,10 +103,15 @@ public sealed class LocalMcpAgentGuard
             var appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             if (string.IsNullOrWhiteSpace(appData))
             {
-                appData = Path.GetTempPath();
+                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                appData = !string.IsNullOrWhiteSpace(home)
+                    ? Path.Combine(home, ".local", "share")
+                    : string.Empty;
             }
 
-            _pinStorePath = Path.Combine(appData, "LockTier", "mcp_config_pins.json");
+            _pinStorePath = !string.IsNullOrWhiteSpace(appData)
+                ? Path.Combine(appData, "LockTier", "mcp_config_pins.json")
+                : string.Empty;
         }
     }
 
@@ -236,11 +241,14 @@ public sealed class LocalMcpAgentGuard
 
             foreach (var badUrl in insecureRemoteUrls)
             {
+                var schemeLabel = badUrl.StartsWith("ws://", StringComparison.OrdinalIgnoreCase)
+                    ? "WebSocket (ws://)"
+                    : "HTTP";
                 findings.Add(new McpGuardFinding(
                     $"skill:mcp-insecure-remote-url:{Path.GetFileName(path)}",
                     "security:ai_supply_chain",
                     "high",
-                    $"MCP server points to unencrypted remote HTTP endpoint ({badUrl}) in {Path.GetFileName(path)}",
+                    $"MCP server points to unencrypted remote {schemeLabel} endpoint ({badUrl}) in {Path.GetFileName(path)}",
                     path));
             }
 
@@ -312,7 +320,7 @@ public sealed class LocalMcpAgentGuard
 
             // 4. Supply-chain package extraction, unpinned @latest warning & optional LockTierGuard Bloom check
             var lower = combinedContent.ToLowerInvariant();
-            var extractedDeps = ExtractPackageIdentifiers(combinedContent);
+            var extractedDeps = ExtractPackageIdentifiers(content, normalizedSurface);
             if (combinedContent.Contains("@latest", StringComparison.OrdinalIgnoreCase) &&
                 (lower.Contains("npx", StringComparison.Ordinal) || lower.Contains("bunx", StringComparison.Ordinal)))
             {
@@ -423,17 +431,32 @@ public sealed class LocalMcpAgentGuard
                 lines.Add(string.Join(" ", parts.Where(p => !string.IsNullOrWhiteSpace(p))));
             }
 
-            if (el.TryGetProperty("url", out var urlEl) && urlEl.ValueKind == JsonValueKind.String)
+            if (el.TryGetProperty("cwd", out var cwdEl) && cwdEl.ValueKind == JsonValueKind.String)
             {
-                var u = (urlEl.GetString() ?? string.Empty).Trim();
-                if (u.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
-                    Uri.TryCreate(u, UriKind.Absolute, out var parsed) &&
-                    !parsed.IsLoopback &&
-                    !string.Equals(parsed.Host, "localhost", StringComparison.OrdinalIgnoreCase))
+                var cwd = (cwdEl.GetString() ?? string.Empty).Trim();
+                if (!string.IsNullOrEmpty(cwd))
                 {
-                    insecureRemoteUrls.Add(u);
+                    lines.Add($"cwd={cwd}");
                 }
             }
+
+            if (el.TryGetProperty("env", out var envEl) && envEl.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var envProp in envEl.EnumerateObject())
+                {
+                    if (envProp.Value.ValueKind == JsonValueKind.String)
+                    {
+                        var envVal = envProp.Value.GetString() ?? string.Empty;
+                        if (!string.IsNullOrWhiteSpace(envVal))
+                        {
+                            lines.Add($"{envProp.Name}={envVal}");
+                        }
+                    }
+                }
+            }
+
+            CheckRemoteUrlProperty(el, "url", insecureRemoteUrls);
+            CheckRemoteUrlProperty(el, "serverUrl", insecureRemoteUrls);
 
             foreach (var prop in el.EnumerateObject())
             {
@@ -446,6 +469,24 @@ public sealed class LocalMcpAgentGuard
             {
                 CollectCommandLines(item, lines, insecureRemoteUrls);
             }
+        }
+    }
+
+    private static void CheckRemoteUrlProperty(JsonElement el, string propertyName, List<string> insecureRemoteUrls)
+    {
+        if (!el.TryGetProperty(propertyName, out var urlEl) || urlEl.ValueKind != JsonValueKind.String)
+        {
+            return;
+        }
+
+        var u = (urlEl.GetString() ?? string.Empty).Trim();
+        if ((u.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+             u.StartsWith("ws://", StringComparison.OrdinalIgnoreCase)) &&
+            Uri.TryCreate(u, UriKind.Absolute, out var parsed) &&
+            !parsed.IsLoopback &&
+            !string.Equals(parsed.Host, "localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            insecureRemoteUrls.Add(u);
         }
     }
 
@@ -577,9 +618,12 @@ public sealed class LocalMcpAgentGuard
         return false;
     }
 
-    public static IReadOnlyList<string> ExtractPackageIdentifiers(string text)
+    public static IReadOnlyList<string> ExtractPackageIdentifiers(string text) =>
+        ExtractPackageIdentifiers(text, additionalSurface: null);
+
+    public static IReadOnlyList<string> ExtractPackageIdentifiers(string rawJsonOrText, string? additionalSurface)
     {
-        if (string.IsNullOrWhiteSpace(text))
+        if (string.IsNullOrWhiteSpace(rawJsonOrText) && string.IsNullOrWhiteSpace(additionalSurface))
         {
             return Array.Empty<string>();
         }
@@ -587,18 +631,32 @@ public sealed class LocalMcpAgentGuard
         var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // Structured JSON parse for mcpServers { "<name>": { "command": "npx"|"uvx", "args": [...] } }
-        try
+        // Parse original JSON separately from normalizedSurface so appended lines never break JSON parsing.
+        if (!string.IsNullOrWhiteSpace(rawJsonOrText))
         {
-            using var doc = JsonDocument.Parse(text);
-            ExtractFromJsonElement(doc.RootElement, found);
-        }
-        catch
-        {
-            // Fall through to plain-text regex extraction.
+            try
+            {
+                using var doc = JsonDocument.Parse(
+                    rawJsonOrText,
+                    new JsonDocumentOptions
+                    {
+                        CommentHandling = JsonCommentHandling.Skip,
+                        AllowTrailingCommas = true,
+                    });
+                ExtractFromJsonElement(doc.RootElement, found);
+            }
+            catch
+            {
+                // Fall through to plain-text regex extraction.
+            }
         }
 
+        var scanSurface = string.IsNullOrWhiteSpace(additionalSurface)
+            ? (rawJsonOrText ?? string.Empty)
+            : (string.IsNullOrWhiteSpace(rawJsonOrText) ? additionalSurface : rawJsonOrText + "\n" + additionalSurface);
+
         // Flatten JSON string arrays like "npx", "-y", "pkg-name" into space-separated form
-        var normalized = text.Replace("\",\"", " ").Replace("\", \"", " ").Replace("\"", " ");
+        var normalized = scanSurface.Replace("\",\"", " ").Replace("\", \"", " ").Replace("\"", " ");
 
         foreach (var regex in NpxPackageRegexes)
         {
@@ -753,8 +811,18 @@ public sealed class LocalMcpAgentGuard
     private (Dictionary<string, string> Pins, PinStoreLoadState State) LoadPins()
     {
         var empty = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(_pinStorePath))
+        {
+            return (empty, PinStoreLoadState.Missing);
+        }
+
         try
         {
+            if (StorageSafety.IsReparsePointInPath(_pinStorePath))
+            {
+                return (empty, PinStoreLoadState.Corrupt);
+            }
+
             if (!File.Exists(_pinStorePath))
             {
                 return (empty, PinStoreLoadState.Missing);
@@ -797,21 +865,80 @@ public sealed class LocalMcpAgentGuard
 
     private void SavePins(Dictionary<string, string> pins)
     {
+        if (string.IsNullOrWhiteSpace(_pinStorePath))
+        {
+            return;
+        }
+
+        string? tmpPath = null;
         try
         {
+            if (StorageSafety.IsReparsePointInPath(_pinStorePath))
+            {
+                return;
+            }
+
             var dir = Path.GetDirectoryName(_pinStorePath);
             if (!string.IsNullOrWhiteSpace(dir))
             {
+                if (StorageSafety.IsReparsePointInPath(dir))
+                {
+                    return;
+                }
+
                 Directory.CreateDirectory(dir);
             }
 
-            var tmpPath = $"{_pinStorePath}.{Guid.NewGuid():N}.tmp";
-            File.WriteAllText(tmpPath, JsonSerializer.Serialize(pins));
+            tmpPath = $"{_pinStorePath}.{Guid.NewGuid():N}.tmp";
+            var payload = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)
+                .GetBytes(JsonSerializer.Serialize(pins));
+            if (!OperatingSystem.IsWindows())
+            {
+                var options = new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                };
+                using var stream = new FileStream(tmpPath, options);
+                stream.Write(payload, 0, payload.Length);
+                stream.Flush(flushToDisk: true);
+            }
+            else
+            {
+                using var stream = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                stream.Write(payload, 0, payload.Length);
+                stream.Flush(flushToDisk: true);
+            }
+
+            if (StorageSafety.IsReparsePointInPath(_pinStorePath))
+            {
+                return;
+            }
+
             File.Move(tmpPath, _pinStorePath, overwrite: true);
+            tmpPath = null;
         }
         catch
         {
             // Ignore write errors on read-only environments
+        }
+        finally
+        {
+            if (tmpPath is not null)
+            {
+                try
+                {
+                    if (File.Exists(tmpPath))
+                    {
+                        File.Delete(tmpPath);
+                    }
+                }
+                catch
+                {
+                }
+            }
         }
     }
 }

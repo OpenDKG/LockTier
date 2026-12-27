@@ -84,7 +84,7 @@ public static class CommandDeobfuscator
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
-    private static readonly Regex CharCodeRegex = new(@"\d{1,5}", RegexOptions.Compiled);
+    private static readonly Regex CharCodeRegex = new(@"\d{1,5}", RegexOptions.Compiled, RegexTimeout);
 
     private static readonly Regex ComSpecReferenceRegex = new(
         @"\$(?:\{env:comspec\}|env:comspec\b)|%comspec%",
@@ -113,16 +113,18 @@ public static class CommandDeobfuscator
             .Replace("''", string.Empty, StringComparison.Ordinal);
         // Resolve simple literal PowerShell variable assignments ($a='who';$b='ami';&$a$b)
         // and Unix ${IFS}/$IFS token splitting before fixed-point string concatenation.
-        stripped = ExpandPowerShellVariables(stripped);
-        stripped = IfsVariableRegex.Replace(stripped, " ");
-        stripped = DecodeAnsiCQuotedSegments(stripped);
-        stripped = DecodeCharExpressions(stripped);
-        stripped = ComSpecReferenceRegex.Replace(stripped, "cmd.exe");
+        stripped = SafeRegexTransform(stripped, ExpandPowerShellVariables);
+        stripped = SafeRegexTransform(stripped, s => IfsVariableRegex.Replace(s, " "));
+        stripped = SafeRegexTransform(stripped, DecodeAnsiCQuotedSegments);
+        stripped = SafeRegexTransform(stripped, DecodeCharExpressions);
+        stripped = SafeRegexTransform(stripped, s => ComSpecReferenceRegex.Replace(s, "cmd.exe"));
 
         // 2. Collapse simple adjacent string concatenations ('i'+'e'+'x' -> 'iex') up to 4 passes.
         for (var pass = 0; pass < 4; pass++)
         {
-            var next = StringConcatRegex.Replace(stripped, m => $"'{m.Groups[2].Value}{m.Groups[4].Value}'");
+            var next = SafeRegexTransform(
+                stripped,
+                s => StringConcatRegex.Replace(s, m => $"'{m.Groups[2].Value}{m.Groups[4].Value}'"));
             if (string.Equals(next, stripped, StringComparison.Ordinal))
             {
                 break;
@@ -134,43 +136,79 @@ public static class CommandDeobfuscator
         sb.Append(stripped);
 
         // 2b. Decode C-style \xNN sequences and `echo <hex> | xxd -r -p` payloads.
-        foreach (Match hexEscape in CHexEscapeSequenceRegex.Matches(stripped))
+        try
         {
-            var decoded = DecodeBackslashHex(hexEscape.Value);
-            if (!string.IsNullOrEmpty(decoded))
+            foreach (Match hexEscape in CHexEscapeSequenceRegex.Matches(stripped))
             {
-                sb.Append('\n').Append(decoded);
+                var decoded = DecodeBackslashHex(hexEscape.Value);
+                if (!string.IsNullOrEmpty(decoded))
+                {
+                    sb.Append('\n').Append(decoded);
+                }
             }
         }
-
-        foreach (Match xxd in XxdHexPayloadRegex.Matches(stripped))
+        catch (RegexMatchTimeoutException)
         {
-            var decoded = DecodePlainHex(xxd.Groups[1].Value);
-            if (!string.IsNullOrEmpty(decoded))
+        }
+
+        try
+        {
+            foreach (Match xxd in XxdHexPayloadRegex.Matches(stripped))
             {
-                sb.Append('\n').Append(decoded);
+                var decoded = DecodePlainHex(xxd.Groups[1].Value);
+                if (!string.IsNullOrEmpty(decoded))
+                {
+                    sb.Append('\n').Append(decoded);
+                }
             }
+        }
+        catch (RegexMatchTimeoutException)
+        {
         }
 
         // 3. Decode PowerShell -EncodedCommand (UTF-16LE Base64, fallback UTF-8)
-        foreach (Match m in PsEncodedCommandRegex.Matches(working))
+        try
         {
-            if (TryDecodeBase64Command(m.Groups[1].Value, preferUtf16Le: true, out var decoded))
+            foreach (Match m in PsEncodedCommandRegex.Matches(working))
             {
-                sb.Append('\n').Append(StripEscapeObfuscation(decoded));
+                if (TryDecodeBase64Command(m.Groups[1].Value, preferUtf16Le: true, out var decoded))
+                {
+                    sb.Append('\n').Append(StripEscapeObfuscation(decoded));
+                }
             }
+        }
+        catch (RegexMatchTimeoutException)
+        {
         }
 
         // 4. Decode Unix/macOS/Linux `echo <b64> | base64 -d` payloads (UTF-8 Base64)
-        foreach (Match m in UnixBase64PipeRegex.Matches(working))
+        try
         {
-            if (TryDecodeBase64Command(m.Groups[1].Value, preferUtf16Le: false, out var decoded))
+            foreach (Match m in UnixBase64PipeRegex.Matches(working))
             {
-                sb.Append('\n').Append(decoded);
+                if (TryDecodeBase64Command(m.Groups[1].Value, preferUtf16Le: false, out var decoded))
+                {
+                    sb.Append('\n').Append(decoded);
+                }
             }
+        }
+        catch (RegexMatchTimeoutException)
+        {
         }
 
         return sb.ToString().ToLowerInvariant();
+    }
+
+    private static string SafeRegexTransform(string input, Func<string, string> transform)
+    {
+        try
+        {
+            return transform(input);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return input;
+        }
     }
 
     /// <summary>
@@ -186,21 +224,29 @@ public static class CommandDeobfuscator
         }
 
         var working = rawCommandLine.Trim();
-        if (working.Contains('`', StringComparison.Ordinal) ||
-            working.Contains('^', StringComparison.Ordinal) ||
-            working.Contains("\"\"", StringComparison.Ordinal) ||
-            working.Contains("''", StringComparison.Ordinal) ||
-            AnsiCQuotedRegex.IsMatch(working) ||
-            CharArrayExpressionRegex.IsMatch(working) ||
-            CharConcatExpressionRegex.IsMatch(working) ||
-            CHexEscapeSequenceRegex.IsMatch(working) ||
-            XxdHexPayloadRegex.IsMatch(working) ||
-            StringConcatRegex.IsMatch(working) ||
-            PowerShellVariableAssignmentRegex.IsMatch(working) ||
-            IfsVariableRegex.IsMatch(working) ||
-            HasEncodedCommandOption(working) ||
-            UnixBase64PipeRegex.IsMatch(working))
+        try
         {
+            if (working.Contains('`', StringComparison.Ordinal) ||
+                working.Contains('^', StringComparison.Ordinal) ||
+                working.Contains("\"\"", StringComparison.Ordinal) ||
+                working.Contains("''", StringComparison.Ordinal) ||
+                AnsiCQuotedRegex.IsMatch(working) ||
+                CharArrayExpressionRegex.IsMatch(working) ||
+                CharConcatExpressionRegex.IsMatch(working) ||
+                CHexEscapeSequenceRegex.IsMatch(working) ||
+                XxdHexPayloadRegex.IsMatch(working) ||
+                StringConcatRegex.IsMatch(working) ||
+                PowerShellVariableAssignmentRegex.IsMatch(working) ||
+                IfsVariableRegex.IsMatch(working) ||
+                HasEncodedCommandOption(working) ||
+                UnixBase64PipeRegex.IsMatch(working))
+            {
+                return true;
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            // Fail closed: pathological input that triggers regex timeout is treated as obfuscated.
             return true;
         }
 
@@ -220,6 +266,26 @@ public static class CommandDeobfuscator
         {
             return null;
         }
+
+        try
+        {
+            return EvaluateNormalizedCore(normalizedLower, processName, rawCommandLine);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return new LocalHeuristicMatch(
+                "ioc:script:deobfuscation-regex-timeout",
+                "security:malware",
+                "Command-line heuristic evaluation timed out on pathological/obfuscated input (fail-closed)",
+                0.90);
+        }
+    }
+
+    private static LocalHeuristicMatch? EvaluateNormalizedCore(
+        string normalizedLower,
+        string? processName,
+        string? rawCommandLine)
+    {
 
         var proc = (processName ?? string.Empty).Trim().ToLowerInvariant();
 
@@ -416,8 +482,22 @@ public static class CommandDeobfuscator
     /// True when the command line uses any PowerShell.exe/pwsh spelling of -EncodedCommand
     /// (e.g. -e, -ec, -enc, /enc, or typographic-dash prefixes) with a Base64 payload.
     /// </summary>
-    public static bool HasEncodedCommandOption(string? commandLine) =>
-        !string.IsNullOrWhiteSpace(commandLine) && PsEncodedCommandOptionRegex.IsMatch(commandLine);
+    public static bool HasEncodedCommandOption(string? commandLine)
+    {
+        if (string.IsNullOrWhiteSpace(commandLine))
+        {
+            return false;
+        }
+
+        try
+        {
+            return PsEncodedCommandOptionRegex.IsMatch(commandLine);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return true;
+        }
+    }
 
     /// <summary>
     /// True when a normalized command invokes PowerShell's web download cmdlets by full name or
@@ -700,6 +780,20 @@ public static class CommandDeobfuscator
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
-    public static bool HasShellPipe(string? normalizedLower) =>
-        !string.IsNullOrWhiteSpace(normalizedLower) && PipeToShellRegex.IsMatch(normalizedLower);
+    public static bool HasShellPipe(string? normalizedLower)
+    {
+        if (string.IsNullOrWhiteSpace(normalizedLower))
+        {
+            return false;
+        }
+
+        try
+        {
+            return PipeToShellRegex.IsMatch(normalizedLower);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return true;
+        }
+    }
 }

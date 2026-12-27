@@ -10,11 +10,27 @@ public static class StorageSafety
     {
         try
         {
-            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            {
+                return true;
+            }
+
+            return File.ResolveLinkTarget(path, returnFinalTarget: false) is not null;
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
-            return false;
+            try
+            {
+                return File.ResolveLinkTarget(path, returnFinalTarget: false) is not null;
+            }
+            catch (Exception linkException) when (linkException is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return false;
+            }
+            catch (Exception linkException) when (linkException is IOException or UnauthorizedAccessException)
+            {
+                return true;
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -36,15 +52,29 @@ public static class StorageSafety
             {
                 try
                 {
-                    if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0 &&
-                        !IsMacOsSystemSymlink(current))
+                    var isLink = (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0 ||
+                                 File.ResolveLinkTarget(current, returnFinalTarget: false) is not null;
+                    if (isLink && !IsMacOsSystemSymlink(current))
                     {
                         return true;
                     }
                 }
                 catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
                 {
-                    // Segment does not exist yet; continue walking parents.
+                    // File.GetAttributes may throw on a dangling symlink on some platforms;
+                    // verify via ResolveLinkTarget before assuming the segment does not exist.
+                    try
+                    {
+                        if (File.ResolveLinkTarget(current, returnFinalTarget: false) is not null &&
+                            !IsMacOsSystemSymlink(current))
+                        {
+                            return true;
+                        }
+                    }
+                    catch (Exception linkEx) when (linkEx is FileNotFoundException or DirectoryNotFoundException)
+                    {
+                        // Segment does not exist yet; continue walking parents.
+                    }
                 }
 
                 var parent = Path.GetDirectoryName(current);

@@ -478,8 +478,20 @@ public sealed class UserStateProtection
                     continue;
                 }
 
+                if (StorageSafety.IsReparsePointInPath(change.Path))
+                {
+                    failures.Add(change.Path);
+                    continue;
+                }
+
                 Directory.CreateDirectory(Path.GetDirectoryName(change.Path)!);
-                File.WriteAllBytes(change.Path, before.Content);
+                if (StorageSafety.IsReparsePointInPath(change.Path))
+                {
+                    failures.Add(change.Path);
+                    continue;
+                }
+
+                WriteRestoredFileAtomically(change.Path, before.Content);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -488,6 +500,60 @@ public sealed class UserStateProtection
         }
 
         return failures;
+    }
+
+    private static void WriteRestoredFileAtomically(string path, byte[] content)
+    {
+        string? tmpPath = $"{path}.{Guid.NewGuid():N}.locktier-restore.tmp";
+        var buffer = new byte[content.Length];
+        Buffer.BlockCopy(content, 0, buffer, 0, content.Length);
+        try
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                var options = new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                };
+                using var stream = new FileStream(tmpPath, options);
+                stream.Write(buffer, 0, buffer.Length);
+                stream.Flush(flushToDisk: true);
+            }
+            else
+            {
+                using var stream = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                stream.Write(buffer, 0, buffer.Length);
+                stream.Flush(flushToDisk: true);
+            }
+
+            if (StorageSafety.IsReparsePointInPath(path))
+            {
+                throw new IOException("Refused to restore file over a reparse point.");
+            }
+
+            File.Move(tmpPath, path, overwrite: true);
+            tmpPath = null;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(buffer);
+            if (tmpPath is not null)
+            {
+                try
+                {
+                    if (File.Exists(tmpPath))
+                    {
+                        File.Delete(tmpPath);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+        }
     }
 
     private static string Normalize(string relativePath) =>
@@ -723,19 +789,25 @@ public sealed class UserStateProtection
             {
                 return;
             }
-            var relativePath = Path.GetRelativePath(root, entry.FullName);
+
             var isReparsePoint = (entry.Attributes & FileAttributes.ReparsePoint) != 0;
+            if (isReparsePoint)
+            {
+                continue;
+            }
+
+            var relativePath = Path.GetRelativePath(root, entry.FullName);
             if (entry is DirectoryInfo directory)
             {
                 entries[relativePath] = new UserStateDirectoryEntry(
                     relativePath,
                     true,
-                    isReparsePoint,
-                    isReparsePoint ? directory.LinkTarget : null,
+                    false,
+                    null,
                     0,
                     directory.LastWriteTimeUtc,
                     null);
-                if (spec.Recursive && !isReparsePoint)
+                if (spec.Recursive)
                 {
                     CaptureDirectoryEntries(root, directory.FullName, spec, entries, visited);
                 }
@@ -751,8 +823,8 @@ public sealed class UserStateProtection
                 entries[relativePath] = new UserStateDirectoryEntry(
                     relativePath,
                     false,
-                    isReparsePoint,
-                    isReparsePoint ? file.LinkTarget : null,
+                    false,
+                    null,
                     file.Length,
                     file.LastWriteTimeUtc,
                     hash);

@@ -40,6 +40,7 @@ public sealed class ThreatShieldAuditStore
     private const int MaxInMemoryHits = 2000;
     private const int MaxAuditLineChars = 16 * 1024;
     private const long MaxAuditFileBytes = 16L * 1024 * 1024;
+    private const long MaxTrustedFileBytes = 4L * 1024 * 1024;
     private const int MaxIndicatorChars = 512;
     private const int MaxDetailChars = 1024;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -293,7 +294,7 @@ public sealed class ThreatShieldAuditStore
             _flaggedCount = 0;
             try
             {
-                if (File.Exists(AuditPath))
+                if (File.Exists(AuditPath) && !StorageSafety.IsReparsePointInPath(AuditPath))
                 {
                     File.Delete(AuditPath);
                 }
@@ -341,7 +342,7 @@ public sealed class ThreatShieldAuditStore
     {
         try
         {
-            if (!File.Exists(AuditPath))
+            if (!File.Exists(AuditPath) || StorageSafety.IsReparsePointInPath(AuditPath))
             {
                 return;
             }
@@ -405,14 +406,51 @@ public sealed class ThreatShieldAuditStore
     {
         try
         {
+            if (StorageSafety.IsReparsePointInPath(AuditPath))
+            {
+                return;
+            }
+
             var dir = Path.GetDirectoryName(AuditPath);
             if (!string.IsNullOrWhiteSpace(dir))
             {
+                if (StorageSafety.IsReparsePointInPath(dir))
+                {
+                    return;
+                }
+
                 Directory.CreateDirectory(dir);
+                if (StorageSafety.IsReparsePointInPath(dir))
+                {
+                    return;
+                }
             }
 
-            var line = JsonSerializer.Serialize(record, JsonOptions);
-            File.AppendAllText(AuditPath, line + "\n", new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            if (StorageSafety.IsReparsePointInPath(AuditPath))
+            {
+                return;
+            }
+
+            var line = JsonSerializer.Serialize(record, JsonOptions) + "\n";
+            var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(line);
+            if (!OperatingSystem.IsWindows())
+            {
+                var options = new FileStreamOptions
+                {
+                    Mode = FileMode.Append,
+                    Access = FileAccess.Write,
+                    Share = FileShare.Read,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                };
+                using var stream = new FileStream(AuditPath, options);
+                stream.Write(bytes, 0, bytes.Length);
+            }
+            else
+            {
+                using var stream = new FileStream(AuditPath, FileMode.Append, FileAccess.Write, FileShare.Read);
+                stream.Write(bytes, 0, bytes.Length);
+            }
+
             if (new FileInfo(AuditPath).Length > MaxAuditFileBytes)
             {
                 RewriteAuditToDiskLocked();
@@ -517,12 +555,6 @@ public sealed class ThreatShieldAuditStore
     {
         try
         {
-            var dir = Path.GetDirectoryName(AuditPath);
-            if (!string.IsNullOrWhiteSpace(dir))
-            {
-                Directory.CreateDirectory(dir);
-            }
-
             // Persist oldest-first to match LoadExisting() insertion order.
             var sb = new StringBuilder();
             for (var i = _hits.Count - 1; i >= 0; i--)
@@ -530,7 +562,7 @@ public sealed class ThreatShieldAuditStore
                 sb.AppendLine(JsonSerializer.Serialize(_hits[i], JsonOptions));
             }
 
-            File.WriteAllText(AuditPath, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            WriteTextAtomically(AuditPath, sb.ToString());
         }
         catch
         {
@@ -542,12 +574,39 @@ public sealed class ThreatShieldAuditStore
     {
         try
         {
-            if (!File.Exists(TrustedPath))
+            if (!File.Exists(TrustedPath) || StorageSafety.IsReparsePointInPath(TrustedPath))
             {
                 return;
             }
 
-            var json = File.ReadAllText(TrustedPath);
+            var info = new FileInfo(TrustedPath);
+            if (!info.Exists || info.Length == 0 || info.Length > MaxTrustedFileBytes)
+            {
+                return;
+            }
+
+            using var stream = new FileStream(TrustedPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var ms = new MemoryStream();
+            var buf = new byte[8192];
+            int read;
+            long total = 0;
+            while ((read = stream.Read(buf, 0, buf.Length)) > 0)
+            {
+                total += read;
+                if (total > MaxTrustedFileBytes)
+                {
+                    return;
+                }
+
+                ms.Write(buf, 0, read);
+            }
+
+            if (total == 0)
+            {
+                return;
+            }
+
+            var json = Encoding.UTF8.GetString(ms.ToArray()).TrimStart('\uFEFF');
             var list = JsonSerializer.Deserialize<string[]>(json, JsonOptions);
             if (list is null)
             {
@@ -573,19 +632,85 @@ public sealed class ThreatShieldAuditStore
     {
         try
         {
-            var dir = Path.GetDirectoryName(TrustedPath);
-            if (!string.IsNullOrWhiteSpace(dir))
-            {
-                Directory.CreateDirectory(dir);
-            }
-
             var sorted = _trustedIndicators.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray();
             var json = JsonSerializer.Serialize(sorted, JsonOptions);
-            File.WriteAllText(TrustedPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            WriteTextAtomically(TrustedPath, json);
         }
         catch
         {
             // Best-effort persistence.
+        }
+    }
+
+    private static void WriteTextAtomically(string targetPath, string content)
+    {
+        if (StorageSafety.IsReparsePointInPath(targetPath))
+        {
+            return;
+        }
+
+        var dir = Path.GetDirectoryName(targetPath);
+        if (!string.IsNullOrWhiteSpace(dir))
+        {
+            if (StorageSafety.IsReparsePointInPath(dir))
+            {
+                return;
+            }
+
+            Directory.CreateDirectory(dir);
+            if (StorageSafety.IsReparsePointInPath(dir))
+            {
+                return;
+            }
+        }
+
+        string? tmpPath = $"{targetPath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(content);
+            if (!OperatingSystem.IsWindows())
+            {
+                var options = new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                };
+                using var stream = new FileStream(tmpPath, options);
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(flushToDisk: true);
+            }
+            else
+            {
+                using var stream = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(flushToDisk: true);
+            }
+
+            if (StorageSafety.IsReparsePointInPath(targetPath))
+            {
+                return;
+            }
+
+            File.Move(tmpPath, targetPath, overwrite: true);
+            tmpPath = null;
+        }
+        finally
+        {
+            if (tmpPath is not null)
+            {
+                try
+                {
+                    if (File.Exists(tmpPath))
+                    {
+                        File.Delete(tmpPath);
+                    }
+                }
+                catch
+                {
+                }
+            }
         }
     }
 }

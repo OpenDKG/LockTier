@@ -71,8 +71,9 @@ public static class CefSiemFormatter
     }
 
     /// <summary>
-    /// Redacts secrets/paths first, then strips CEF-hostile characters and bounds the result so no
-    /// header or extension field can inject records, BiDi spoofing or unbounded data.
+    /// Strips CEF-hostile control/format characters first, then redacts secrets/paths and bounds
+    /// the result so control characters cannot split a secret token before redaction and
+    /// reassemble it in plaintext afterward.
     /// </summary>
     private static string PrepareField(string? value, string fallback, int maxRunes)
     {
@@ -81,9 +82,15 @@ public static class CefSiemFormatter
             return fallback;
         }
 
-        var redacted = SensitiveTextRedactor.Redact(value.Trim(), maxRunes);
-        var clean = SanitizeCefText(redacted);
-        return clean.Length == 0 ? fallback : clean;
+        var clean = SanitizeCefText(value);
+        if (clean.Length == 0)
+        {
+            return fallback;
+        }
+
+        var redacted = SensitiveTextRedactor.Redact(clean, maxRunes);
+        var final = SanitizeCefText(redacted);
+        return final.Length == 0 ? fallback : final;
     }
 
     private static string SanitizeCefText(string value)

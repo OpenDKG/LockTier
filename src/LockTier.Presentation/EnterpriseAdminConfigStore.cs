@@ -24,7 +24,7 @@ public sealed record EnterpriseAdminConfig(
 /// </summary>
 public static class EnterpriseAdminConfigStore
 {
-    private const long MaxConfigBytes = 64 * 1024;
+    private const long MaxConfigBytes = 1024 * 1024;
     private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
     private static readonly JsonDocumentOptions ParseOptions = new() { MaxDepth = 32 };
 
@@ -75,8 +75,27 @@ public static class EnterpriseAdminConfigStore
             }
 
             using var stream = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-            var raw = reader.ReadToEnd();
+            using var ms = new MemoryStream();
+            var buf = new byte[8192];
+            int read;
+            long total = 0;
+            while ((read = stream.Read(buf, 0, buf.Length)) > 0)
+            {
+                total += read;
+                if (total > MaxConfigBytes)
+                {
+                    return new EnterpriseAdminConfig();
+                }
+
+                ms.Write(buf, 0, read);
+            }
+
+            if (total == 0)
+            {
+                return new EnterpriseAdminConfig();
+            }
+
+            var raw = Encoding.UTF8.GetString(ms.ToArray()).TrimStart('\uFEFF');
             using var doc = JsonDocument.Parse(raw, ParseOptions);
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
             {
@@ -141,20 +160,26 @@ public static class EnterpriseAdminConfigStore
             };
 
             tmp = $"{target}.{Guid.NewGuid():N}.tmp";
-            File.WriteAllText(
-                tmp,
-                JsonSerializer.Serialize(sanitized, IndentedJson),
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-
+            var payloadBytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)
+                .GetBytes(JsonSerializer.Serialize(sanitized, IndentedJson));
             if (!OperatingSystem.IsWindows())
             {
-                try
+                var options = new FileStreamOptions
                 {
-                    File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-                }
-                catch
-                {
-                }
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                };
+                using var stream = new FileStream(tmp, options);
+                stream.Write(payloadBytes, 0, payloadBytes.Length);
+                stream.Flush(flushToDisk: true);
+            }
+            else
+            {
+                using var stream = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                stream.Write(payloadBytes, 0, payloadBytes.Length);
+                stream.Flush(flushToDisk: true);
             }
 
             File.Move(tmp, target, overwrite: true);
@@ -218,7 +243,7 @@ public static class EnterpriseAdminConfigStore
         }
     }
 
-    public static bool IsSafeSiemWebhookUri(Uri? uri)
+    public static bool IsSafeSiemWebhookUri(Uri? uri, bool allowLoopbackHttp = false)
     {
         if (uri is null || !uri.IsAbsoluteUri || !string.IsNullOrEmpty(uri.UserInfo))
         {
@@ -227,7 +252,7 @@ public static class EnterpriseAdminConfigStore
 
         var isHttps = string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
         var isHttp = string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase);
-        if (!isHttps && !(isHttp && uri.IsLoopback))
+        if (!isHttps && !(allowLoopbackHttp && isHttp && uri.IsLoopback))
         {
             return false;
         }
@@ -267,8 +292,17 @@ public static class EnterpriseAdminConfigStore
         var bytes = ip.GetAddressBytes();
         if (bytes.Length == 4)
         {
-            // Block 0.0.0.0/8 and 169.254.0.0/16 (AWS/Azure/GCP IMDS & link-local)
-            return bytes[0] == 0 || (bytes[0] == 169 && bytes[1] == 254);
+            // Block 0.0.0.0/8, 169.254.0.0/16 (AWS/Azure/GCP IMDS & link-local),
+            // and 100.64.0.0/10 (CGNAT, incl. Alibaba Cloud IMDS 100.100.100.200).
+            return bytes[0] == 0 ||
+                   (bytes[0] == 169 && bytes[1] == 254) ||
+                   (bytes[0] == 100 && (bytes[1] & 0xC0) == 64);
+        }
+
+        // Block IPv6 ULA fc00::/7 (incl. AWS IPv6 IMDS fd00:ec2::254).
+        if (bytes.Length == 16 && (bytes[0] & 0xFE) == 0xFC)
+        {
+            return true;
         }
 
         return ip.IsIPv6LinkLocal || ip.IsIPv6Multicast;

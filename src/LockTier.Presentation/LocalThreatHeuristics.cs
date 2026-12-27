@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Collections.Concurrent;
 using System.Net;
+using System.Text.RegularExpressions;
 
 namespace LockTier.Presentation;
 
@@ -107,6 +108,23 @@ public static class LocalThreatHeuristics
         {
             return null;
         }
+
+        try
+        {
+            return EvaluateCommandLineCore(cmd, processName);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return new LocalHeuristicMatch(
+                "ioc:script:heuristic-regex-timeout",
+                "security:malware",
+                "Command-line heuristic evaluation timed out on pathological input (fail-closed)",
+                0.90);
+        }
+    }
+
+    private static LocalHeuristicMatch? EvaluateCommandLineCore(string cmd, string? processName)
+    {
 
         var lower = CommandDeobfuscator.NormalizeAndDecode(cmd);
         var proc = (processName ?? string.Empty).Trim().ToLowerInvariant();
@@ -662,7 +680,7 @@ public static class LocalThreatHeuristics
     public static bool IsProtectedInfrastructureIndicator(string? rawIndicator)
     {
         var s = (rawIndicator ?? string.Empty).Trim().ToLowerInvariant();
-        if (string.IsNullOrWhiteSpace(s)) return true;
+        if (string.IsNullOrWhiteSpace(s)) return false;
 
         var candidate = s.StartsWith("ioc:ip:", StringComparison.Ordinal)
             ? s["ioc:ip:".Length..].Split('/')[0].Trim('[', ']')
@@ -771,7 +789,7 @@ public static class LocalThreatHeuristics
         if (b[0] == 91 && b[1] == 108 && ((b[2] >= 4 && b[2] <= 23) || (b[2] >= 56 && b[2] <= 59))) return true;
         if (b[0] == 95 && b[1] == 161 && b[2] >= 64 && b[2] <= 79) return true;
         // Cloudflare & public DNS
-        if ((b[0] == 1 && (b[1] == 1 || b[1] == 0) && b[2] == 1) || (b[0] == 9 && b[1] == 9 && b[2] == 9)) return true;
+        if ((b[0] == 1 && ((b[1] == 1 && b[2] == 1 && b[3] == 1) || (b[1] == 0 && b[2] == 0 && b[3] == 1))) || (b[0] == 9 && b[1] == 9 && b[2] == 9)) return true;
         if (b[0] == 104 && b[1] >= 16 && b[1] <= 31) return true;
         if (b[0] == 172 && b[1] >= 64 && b[1] <= 71) return true;
         if (b[0] == 162 && (b[1] == 158 || b[1] == 159)) return true;

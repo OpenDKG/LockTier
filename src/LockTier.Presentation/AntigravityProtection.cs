@@ -126,7 +126,7 @@ public sealed class AntigravityProtection
             return MergeHook();
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException)
+                     IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
             return false;
         }
@@ -280,21 +280,64 @@ public sealed class AntigravityProtection
 
             return false;
         }
-        catch (Exception exception) when (exception is IOException or JsonException)
+        catch (Exception exception) when (exception is IOException or JsonException or InvalidOperationException)
         {
             return false;
         }
     }
 
-    private string BuildHookCommand() => RequiresCmdWrapper
-        ? EscapeCmdPath(HookCmdPath)
-        : $"{RuntimeExecutablePath} {HookScriptPath}";
+    private string BuildHookCommand()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return $"{QuotePosixShellArg(RuntimeExecutablePath)} {QuotePosixShellArg(HookScriptPath)}";
+        }
+
+        if (RequiresCmdWrapper)
+        {
+            return EscapeCmdPath(HookCmdPath);
+        }
+
+        ValidateWindowsCmdPath(RuntimeExecutablePath);
+        ValidateWindowsCmdPath(HookScriptPath);
+        return $"{RuntimeExecutablePath} {HookScriptPath}";
+    }
+
+    private static void ValidateNoControlChars(string path)
+    {
+        foreach (var ch in path)
+        {
+            if (ch is '\r' or '\n' or '\0')
+            {
+                throw new InvalidOperationException("Hook path contains forbidden control characters.");
+            }
+        }
+    }
+
+    private static string QuotePosixShellArg(string path)
+    {
+        ValidateNoControlChars(path);
+        return "'" + path.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
+    }
+
+    private static void ValidateWindowsCmdPath(string path)
+    {
+        ValidateNoControlChars(path);
+        foreach (var ch in path)
+        {
+            if (ch is '!' or '|' or '<' or '>' or '"')
+            {
+                throw new InvalidOperationException($"Hook path contains unsafe cmd metacharacter '{ch}'.");
+            }
+        }
+    }
 
     private static bool NeedsCmdEscaping(string path)
     {
         foreach (var ch in path)
         {
-            if (char.IsWhiteSpace(ch) || ch is '&' or '(' or ')' or '^' or ',' or ';' or '=' or '[' or ']')
+            if (char.IsWhiteSpace(ch) ||
+                ch is '\r' or '\n' or '\0' or '&' or '(' or ')' or '^' or ',' or ';' or '=' or '[' or ']' or '%' or '!' or '|' or '<' or '>' or '"')
             {
                 return true;
             }
@@ -305,10 +348,11 @@ public sealed class AntigravityProtection
 
     private static string EscapeCmdPath(string path)
     {
+        ValidateWindowsCmdPath(path);
         var sb = new StringBuilder(path.Length + 8);
         foreach (var ch in path)
         {
-            if (ch is ' ' or '&' or '(' or ')' or '^' or ',' or ';' or '=' or '[' or ']')
+            if (ch is ' ' or '&' or '^' or '(' or ')' or ',' or ';' or '=' or '[' or ']')
             {
                 sb.Append('^');
             }
@@ -319,20 +363,27 @@ public sealed class AntigravityProtection
         return sb.ToString();
     }
 
+    private static string EscapeCmdBatchPercent(string value) =>
+        value.Replace("%", "%%", StringComparison.Ordinal);
+
     private string BuildCmdWrapper()
     {
+        ValidateWindowsCmdPath(RuntimeExecutablePath);
         var scriptFile = Path.GetFileName(HookScriptPath);
+        ValidateWindowsCmdPath(scriptFile);
+        var escapedScriptFile = EscapeCmdBatchPercent(scriptFile);
         if (ActiveRuntimeKind == HookRuntimeKind.PowerShell)
         {
-            return $"@echo off\r\n\"{RuntimeExecutablePath}\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%~dp0{scriptFile}\" %*\r\n";
+            var escapedRuntime = EscapeCmdBatchPercent(RuntimeExecutablePath);
+            return $"@echo off\r\n\"{escapedRuntime}\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%~dp0{escapedScriptFile}\" %*\r\n";
         }
 
         var venvPython = Path.Combine(BlackboxAgentRoot, "venv", "Scripts", "python.exe");
         var executableInvocation = ActiveRuntimeKind == HookRuntimeKind.Python &&
                                    string.Equals(RuntimeExecutablePath, venvPython, StringComparison.OrdinalIgnoreCase)
             ? "%~dp0venv\\Scripts\\python.exe"
-            : RuntimeExecutablePath;
-        return $"@echo off\r\n\"{executableInvocation}\" \"%~dp0{scriptFile}\" %*\r\n";
+            : EscapeCmdBatchPercent(RuntimeExecutablePath);
+        return $"@echo off\r\n\"{executableInvocation}\" \"%~dp0{escapedScriptFile}\" %*\r\n";
     }
 
     private static bool HasUtf8Bom(string path)
