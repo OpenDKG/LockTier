@@ -44,6 +44,8 @@ public sealed class PrivacyShieldSourceUpdater : IDisposable
         var handler = new SocketsHttpHandler
         {
             UseProxy = false,
+            AllowAutoRedirect = false,
+            UseCookies = false,
             ConnectTimeout = TimeSpan.FromSeconds(10),
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
             AutomaticDecompression = DecompressionMethods.All,
@@ -55,10 +57,91 @@ public sealed class PrivacyShieldSourceUpdater : IDisposable
         };
     }
 
+    private static bool IsPublicRoutableAddress(IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+
+        if (IPAddress.IsLoopback(address) ||
+            address.Equals(IPAddress.Any) ||
+            address.Equals(IPAddress.IPv6Any) ||
+            address.Equals(IPAddress.Broadcast))
+        {
+            return false;
+        }
+
+        if (address.AddressFamily == AddressFamily.InterNetwork)
+        {
+            var b = address.GetAddressBytes();
+            if (b[0] == 0 ||
+                b[0] == 10 ||
+                (b[0] == 100 && (b[1] & 0xC0) == 64) ||
+                b[0] == 127 ||
+                (b[0] == 169 && b[1] == 254) ||
+                (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+                (b[0] == 192 && b[1] == 0 && (b[2] == 0 || b[2] == 2)) ||
+                (b[0] == 192 && b[1] == 168) ||
+                (b[0] == 198 && (b[1] == 18 || b[1] == 19)) ||
+                (b[0] == 198 && b[1] == 51 && b[2] == 100) ||
+                (b[0] == 203 && b[1] == 0 && b[2] == 113) ||
+                b[0] >= 224)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        if (address.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            if (address.IsIPv6LinkLocal || address.IsIPv6Multicast || address.IsIPv6SiteLocal)
+            {
+                return false;
+            }
+
+            var b = address.GetAddressBytes();
+            // ULA fc00::/7
+            if ((b[0] & 0xFE) == 0xFC)
+            {
+                return false;
+            }
+
+            // Documentation 2001:db8::/32
+            if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0D && b[3] == 0xB8)
+            {
+                return false;
+            }
+
+            // IPv4-compatible IPv6 ::w.x.y.z
+            if (b.AsSpan(0, 12).IndexOfAnyExcept((byte)0) < 0)
+            {
+                return false;
+            }
+
+            // NAT64 well-known prefix 64:ff9b::/96
+            if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B &&
+                b.AsSpan(4, 8).IndexOfAnyExcept((byte)0) < 0)
+            {
+                return IsPublicRoutableAddress(new IPAddress(b.AsSpan(12, 4)));
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
     private static async ValueTask<Stream> ConnectWithAddressFallbackAsync(
         SocketsHttpConnectionContext context,
         CancellationToken cancellationToken)
     {
+        if (StrictOfflineGate.IsActive())
+        {
+            throw new HttpRequestException("Strict Offline Mode is active; blocklist source updates are blocked.");
+        }
+
         var addresses = await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, cancellationToken)
             .ConfigureAwait(false);
         if (addresses.Length == 0)
@@ -67,10 +150,15 @@ public sealed class PrivacyShieldSourceUpdater : IDisposable
         }
 
         // Prefer IPv4 first on networks where IPv6 routes or local resolvers refuse/reset TLS feeds,
-        // while still trying every resolved address if the first family fails.
+        // while refusing any non-public/loopback/RFC1918/link-local/ULA/metadata IP addresses.
         var ordered = addresses
+            .Where(IsPublicRoutableAddress)
             .OrderBy(address => address.AddressFamily == AddressFamily.InterNetwork ? 0 : 1)
             .ToArray();
+        if (ordered.Length == 0)
+        {
+            throw new SocketException((int)SocketError.AccessDenied);
+        }
 
         Exception? lastException = null;
         foreach (var address in ordered)
@@ -139,6 +227,14 @@ public sealed class PrivacyShieldSourceUpdater : IDisposable
         for (var sourceIndex = 0; sourceIndex < orderedSources.Length; sourceIndex++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (StrictOfflineGate.IsActive())
+            {
+                return new PrivacyShieldSourceUpdateResult(
+                    false,
+                    [],
+                    statuses,
+                    "Strict Offline Mode is active; blocklist source updates are blocked.");
+            }
             var source = orderedSources[sourceIndex];
             var remainingSources = orderedSources.Length - sourceIndex - 1;
             var reserve = Math.Min(
@@ -327,6 +423,11 @@ public sealed class PrivacyShieldSourceUpdater : IDisposable
 
     private async Task<MemoryStream> DownloadAsync(string url, CancellationToken cancellationToken)
     {
+        if (StrictOfflineGate.IsActive())
+        {
+            throw new HttpRequestException("Strict Offline Mode is active; blocklist source updates are blocked.");
+        }
+
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
             uri.Scheme != Uri.UriSchemeHttps)
         {

@@ -87,7 +87,7 @@ public static class DnsUpstream
 
         if (port is < 1 or > 65535 ||
             !IPAddress.TryParse(addressText, out var address) ||
-            IsLoopbackOrIPv4Compatible(address))
+            IsDisallowedUpstreamAddress(address))
         {
             return false;
         }
@@ -96,36 +96,51 @@ public static class DnsUpstream
         return true;
     }
 
-    private static bool IsLoopbackOrIPv4Compatible(IPAddress address)
+    public static bool IsDisallowedUpstreamAddress(IPAddress address)
     {
-        if (IPAddress.IsLoopback(address))
+        ArgumentNullException.ThrowIfNull(address);
+
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+
+        if (IPAddress.IsLoopback(address) ||
+            address.Equals(IPAddress.Any) ||
+            address.Equals(IPAddress.IPv6Any) ||
+            address.Equals(IPAddress.Broadcast))
         {
             return true;
         }
 
-        if (address.IsIPv4MappedToIPv6)
+        if (address.AddressFamily == AddressFamily.InterNetwork)
         {
-            return IPAddress.IsLoopback(address.MapToIPv4());
+            var bytes = address.GetAddressBytes();
+            // 0.0.0.0/8 (unspecified / "this network"), 127.0.0.0/8 (loopback),
+            // 169.254.0.0/16 (link-local & cloud metadata), 224.0.0.0/4 (multicast).
+            return bytes[0] == 0 ||
+                   bytes[0] == 127 ||
+                   (bytes[0] == 169 && bytes[1] == 254) ||
+                   (bytes[0] & 0xF0) == 224;
         }
 
-        if (address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6)
+        if (address.AddressFamily == AddressFamily.InterNetworkV6)
         {
-            return false;
-        }
-
-        var bytes = address.GetAddressBytes();
-        for (var i = 0; i < 12; i++)
-        {
-            if (bytes[i] != 0)
+            if (address.IsIPv6LinkLocal || address.IsIPv6Multicast || address.IsIPv6SiteLocal)
             {
-                return false;
+                return true;
+            }
+
+            var bytes = address.GetAddressBytes();
+            // IPv4-compatible IPv6 forms such as ::127.0.0.1, ::0.0.0.0, ::169.254.169.254.
+            if (bytes.AsSpan(0, 12).IndexOfAnyExcept((byte)0) < 0)
+            {
+                var embedded = new IPAddress(bytes.AsSpan(12, 4));
+                return IsDisallowedUpstreamAddress(embedded);
             }
         }
 
-        // IPv4-compatible IPv6 forms such as ::127.0.0.1 or :: (unspecified) are not reported by
-        // IPAddress.IsLoopback but must never pass as plain DNS upstreams.
-        var embedded = new IPAddress(bytes.AsSpan(12, 4));
-        return IPAddress.IsLoopback(embedded) || embedded.Equals(IPAddress.Any);
+        return false;
     }
 
     public static bool TryParseTarget(string? value, out DnsUpstreamTarget? target)
@@ -337,28 +352,6 @@ public static class DnsUpstream
             return false;
         }
 
-        if (IPAddress.IsLoopback(address))
-        {
-            return true;
-        }
-
-        if (address.IsIPv4MappedToIPv6)
-        {
-            return IPAddress.IsLoopback(address.MapToIPv4());
-        }
-
-        // IPv4-compatible IPv6 forms such as ::127.0.0.1 or :: (unspecified) are not reported by
-        // IPAddress.IsLoopback but must never pass as public DoH upstreams.
-        if (address.AddressFamily == AddressFamily.InterNetworkV6)
-        {
-            var bytes = address.GetAddressBytes();
-            if (bytes.AsSpan(0, 12).IndexOfAnyExcept((byte)0) < 0)
-            {
-                var embedded = new IPAddress(bytes.AsSpan(12, 4));
-                return IPAddress.IsLoopback(embedded) || embedded.Equals(IPAddress.Any);
-            }
-        }
-
-        return false;
+        return IsDisallowedUpstreamAddress(address);
     }
 }

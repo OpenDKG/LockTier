@@ -21,12 +21,19 @@ public sealed class DnsProxyServer : IAsyncDisposable
     private const int MaxUpstreamResponseBytes = 4096;
 
     // Bound concurrent in-flight lookups so a loopback packet flood cannot pin one outbound socket
-    // and task per query inside the privileged service (resource exhaustion/DoS).
+    // and task per query inside the privileged service (resource exhaustion/DoS). Keep TCP on a
+    // separate, smaller semaphore so idle loopback TCP sockets cannot starve UDP DNS queries.
     public const int MaxInFlightQueries = 256;
+
+    public const int MaxTcpInFlightQueries = 48;
 
     private readonly SemaphoreSlim _inFlight = new(MaxInFlightQueries, MaxInFlightQueries);
 
+    private readonly SemaphoreSlim _tcpInFlight = new(MaxTcpInFlightQueries, MaxTcpInFlightQueries);
+
     private static readonly TimeSpan UpstreamTimeout = TimeSpan.FromSeconds(5);
+
+    private static readonly TimeSpan TcpReadTimeout = TimeSpan.FromSeconds(3);
 
     private static readonly TimeSpan TcpClientTimeout = TimeSpan.FromSeconds(10);
 
@@ -254,7 +261,7 @@ public sealed class DnsProxyServer : IAsyncDisposable
         {
             if (target.DohUri is not null &&
                 target.BootstrapAddress is not null &&
-                !IPAddress.IsLoopback(target.BootstrapAddress))
+                !DnsUpstream.IsDisallowedUpstreamAddress(target.BootstrapAddress))
             {
                 bootstrapByHost.TryAdd(target.DohUri.DnsSafeHost, target.BootstrapAddress);
             }
@@ -350,6 +357,8 @@ public sealed class DnsProxyServer : IAsyncDisposable
         }
 
         _cancellation.Dispose();
+        _inFlight.Dispose();
+        _tcpInFlight.Dispose();
     }
 
     private async Task ReceiveLoopAsync(UdpClient client, CancellationToken cancellationToken)
@@ -409,7 +418,7 @@ public sealed class DnsProxyServer : IAsyncDisposable
                 continue;
             }
 
-            if (!_inFlight.Wait(0, CancellationToken.None))
+            if (!_tcpInFlight.Wait(0, CancellationToken.None))
             {
                 Interlocked.Increment(ref _errors);
                 client.Dispose();
@@ -428,7 +437,13 @@ public sealed class DnsProxyServer : IAsyncDisposable
         }
         finally
         {
-            _inFlight.Release();
+            try
+            {
+                _tcpInFlight.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
     }
 
@@ -441,7 +456,7 @@ public sealed class DnsProxyServer : IAsyncDisposable
             try
             {
                 using var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                readTimeout.CancelAfter(TcpClientTimeout);
+                readTimeout.CancelAfter(TcpReadTimeout);
 
                 var lengthBytes = await ReadExactAsync(stream, 2, readTimeout.Token).ConfigureAwait(false);
                 if (lengthBytes is null)
@@ -686,10 +701,11 @@ public sealed class DnsProxyServer : IAsyncDisposable
             ConnectCallback = async (context, cancellationToken) =>
             {
                 var host = context.DnsEndPoint.Host;
-                if ((!_bootstrapByHost.TryGetValue(host, out var bootstrapIp) || IPAddress.IsLoopback(bootstrapIp)) &&
+                if ((!_bootstrapByHost.TryGetValue(host, out var bootstrapIp) ||
+                     DnsUpstream.IsDisallowedUpstreamAddress(bootstrapIp)) &&
                     (!DnsUpstream.TryResolveBootstrapAddress(host, out bootstrapIp) ||
                      bootstrapIp is null ||
-                     IPAddress.IsLoopback(bootstrapIp)))
+                     DnsUpstream.IsDisallowedUpstreamAddress(bootstrapIp)))
                 {
                     bootstrapIp = null;
                     if (_resolvingHosts.TryAdd(host, 0))
@@ -699,7 +715,8 @@ public sealed class DnsProxyServer : IAsyncDisposable
                             var addresses = await System.Net.Dns
                                 .GetHostAddressesAsync(host, cancellationToken)
                                 .ConfigureAwait(false);
-                            bootstrapIp = addresses.FirstOrDefault(address => !IPAddress.IsLoopback(address));
+                            bootstrapIp = addresses.FirstOrDefault(address =>
+                                !DnsUpstream.IsDisallowedUpstreamAddress(address));
                         }
                         finally
                         {
@@ -708,7 +725,7 @@ public sealed class DnsProxyServer : IAsyncDisposable
                     }
                 }
 
-                if (bootstrapIp is null || IPAddress.IsLoopback(bootstrapIp))
+                if (bootstrapIp is null || DnsUpstream.IsDisallowedUpstreamAddress(bootstrapIp))
                 {
                     throw new SocketException((int)SocketError.HostNotFound);
                 }
@@ -827,7 +844,13 @@ public sealed class DnsProxyServer : IAsyncDisposable
         }
         finally
         {
-            _inFlight.Release();
+            try
+            {
+                _inFlight.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
     }
 

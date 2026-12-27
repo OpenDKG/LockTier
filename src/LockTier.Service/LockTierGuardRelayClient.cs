@@ -74,6 +74,8 @@ public sealed class LockTierGuardRelayClient : IDisposable
             var handler = new SocketsHttpHandler
             {
                 UseProxy = false,
+                AllowAutoRedirect = false,
+                UseCookies = false,
                 ConnectTimeout = TimeSpan.FromSeconds(2),
             };
             _http = new HttpClient(handler, disposeHandler: true)
@@ -202,13 +204,25 @@ public sealed class LockTierGuardRelayClient : IDisposable
     {
         get
         {
-            var baseDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var baseDir = LockTier.Contracts.LockTierPaths.ServicePrivateDataDirectory;
             if (string.IsNullOrWhiteSpace(baseDir))
             {
-                baseDir = Path.GetTempPath();
+                baseDir = LockTier.Contracts.LockTierPaths.MachineDataDirectory;
             }
 
-            return Path.Combine(baseDir, "LockTier", "locktierguard-relay-sequence.txt");
+            return Path.Combine(baseDir, "locktierguard-relay-sequence.txt");
+        }
+    }
+
+    private static bool IsReparsePoint(string path)
+    {
+        try
+        {
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return true;
         }
     }
 
@@ -217,7 +231,14 @@ public sealed class LockTierGuardRelayClient : IDisposable
         try
         {
             var path = SequenceStatePath;
-            if (File.Exists(path) && long.TryParse(File.ReadAllText(path).Trim(), out var value) && value > 0)
+            var directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory) && IsReparsePoint(directory))
+            {
+                return 0;
+            }
+
+            if (File.Exists(path) && !IsReparsePoint(path) &&
+                long.TryParse(File.ReadAllText(path).Trim(), out var value) && value > 0)
             {
                 return value;
             }
@@ -231,21 +252,59 @@ public sealed class LockTierGuardRelayClient : IDisposable
 
     private static void WriteLastAcceptedSequence(long sequence)
     {
+        string? temp = null;
         try
         {
             var path = SequenceStatePath;
             var directory = Path.GetDirectoryName(path);
-            if (!string.IsNullOrWhiteSpace(directory))
+            if (string.IsNullOrWhiteSpace(directory))
             {
-                Directory.CreateDirectory(directory);
+                return;
             }
 
-            var temp = path + ".tmp";
-            File.WriteAllText(temp, sequence.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Directory.CreateDirectory(directory);
+            if (IsReparsePoint(directory) || (File.Exists(path) && IsReparsePoint(path)))
+            {
+                return;
+            }
+
+            temp = Path.Combine(directory, $"locktierguard-relay-sequence.{Guid.NewGuid():N}.tmp");
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+            };
+            if (!OperatingSystem.IsWindows())
+            {
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            }
+
+            using (var stream = new FileStream(temp, options))
+            {
+                var payload = Encoding.UTF8.GetBytes(sequence.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                stream.Write(payload, 0, payload.Length);
+                stream.Flush(flushToDisk: true);
+            }
+
             File.Move(temp, path, overwrite: true);
+            temp = null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
+        }
+        finally
+        {
+            if (temp is not null)
+            {
+                try
+                {
+                    File.Delete(temp);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
         }
     }
 
@@ -375,7 +434,14 @@ public sealed class LockTierGuardRelayClient : IDisposable
         }
 
         var bloom = _bloom;
-        if (bloom is not null && !MightMatchBloom(bloom, id))
+        if (bloom is null)
+        {
+            // Fail-closed privacy: never fall back to 100% plaintext remote /v1/check lookups
+            // when the local Bloom filter is not loaded.
+            return new LockTierGuardLookupResult(id, "unknown", FromBloomNegative: false);
+        }
+
+        if (!MightMatchBloom(bloom, id))
         {
             // Fast negative: 99.9% of clean checks finish here with ZERO network I/O.
             return new LockTierGuardLookupResult(id, "unknown", FromBloomNegative: true);
@@ -460,7 +526,18 @@ public sealed class LockTierGuardRelayClient : IDisposable
             return null;
         }
 
-        if (uri.IsLoopback || string.Equals(uri.Host, "127.0.0.1", StringComparison.Ordinal))
+        var host = uri.Host;
+        if (!string.IsNullOrWhiteSpace(enforcedAllowedRelayHost))
+        {
+            // When MDM pins a private VPC relay host, strictly allow ONLY that host over HTTPS
+            // (check before loopback so loopback cannot bypass AllowedRelayHost).
+            return uri.Scheme == "https" &&
+                   host.Equals(enforcedAllowedRelayHost.Trim(), StringComparison.OrdinalIgnoreCase)
+                ? uri
+                : null;
+        }
+
+        if (uri.IsLoopback || string.Equals(host, "127.0.0.1", StringComparison.Ordinal))
         {
             return uri.Scheme is "http" or "https" ? uri : null;
         }
@@ -470,15 +547,6 @@ public sealed class LockTierGuardRelayClient : IDisposable
         if (uri.Scheme != "https")
         {
             return null;
-        }
-
-        var host = uri.Host;
-        if (!string.IsNullOrWhiteSpace(enforcedAllowedRelayHost))
-        {
-            // When MDM pins a private VPC relay host, strictly allow ONLY that host (reject even public OpenDKG).
-            return host.Equals(enforcedAllowedRelayHost.Trim(), StringComparison.OrdinalIgnoreCase)
-                ? uri
-                : null;
         }
 
         var isPinnedOfficialHost =

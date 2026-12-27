@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using LockTier.Contracts;
 using LockTier.Contracts.Threat;
+using LockTier.Core;
 
 namespace LockTier.Service;
 
@@ -51,11 +52,25 @@ public sealed class LockTierGuardPushClient : IDisposable
         _enabled = !isOffline && (enabled ?? (string.Equals(envEnabled, "1", StringComparison.Ordinal) ||
             string.Equals(envEnabled, "true", StringComparison.OrdinalIgnoreCase)));
 
+        string? enforcedAllowedRelayHost = null;
+        try
+        {
+            var managed = EnterpriseManagedPolicy.Load(LockTierLicenseVerifier.LoadFromMachineOrEnvironment());
+            if (managed.IsEnforced && !string.IsNullOrWhiteSpace(managed.AllowedRelayHost))
+            {
+                enforcedAllowedRelayHost = managed.AllowedRelayHost.Trim();
+            }
+        }
+        catch
+        {
+        }
+
         var rawUrl = (baseUrl
+            ?? (!string.IsNullOrWhiteSpace(enforcedAllowedRelayHost) ? $"https://{enforcedAllowedRelayHost}" : null)
             ?? Environment.GetEnvironmentVariable("LOCKTIER_GUARD_URL")
             ?? Environment.GetEnvironmentVariable("LOCKTIER_GUARD_RELAY_URL")
             ?? DefaultBaseUrl).Trim();
-        _baseUri = LockTierGuardRelayClient.TryParseAllowedUri(rawUrl);
+        _baseUri = LockTierGuardRelayClient.TryParseAllowedUri(rawUrl, enforcedAllowedRelayHost);
         _token = string.IsNullOrWhiteSpace(token)
             ? Environment.GetEnvironmentVariable("LOCKTIER_GUARD_API_TOKEN")
             : token;
@@ -65,6 +80,8 @@ public sealed class LockTierGuardPushClient : IDisposable
             var handler = new SocketsHttpHandler
             {
                 UseProxy = false,
+                AllowAutoRedirect = false,
+                UseCookies = false,
                 ConnectTimeout = TimeSpan.FromSeconds(1),
             };
             _http = new HttpClient(handler, disposeHandler: true)

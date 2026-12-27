@@ -531,7 +531,7 @@ public sealed class PrivacyShieldPolicy
 
     public DnsPolicyDecision Evaluate(string? domain)
     {
-        var normalized = NormalizeDomain(domain);
+        var normalized = NormalizeDomain(domain) ?? TryExtractLongestValidSuffix(domain);
         if (normalized is null)
         {
             return new DnsPolicyDecision(false, PrivacyCategory.None, null, "Invalid or empty domain name.");
@@ -606,6 +606,36 @@ public sealed class PrivacyShieldPolicy
 
     [ThreadStatic]
     private static IdnMapping? t_idnMapping;
+
+    private static string? TryExtractLongestValidSuffix(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        var candidate = raw.Trim();
+        while (candidate.EndsWith('.'))
+        {
+            candidate = candidate[..^1];
+        }
+
+        var steps = 0;
+        var dot = candidate.IndexOf('.');
+        while (dot >= 0 && dot + 1 < candidate.Length && steps++ < 128)
+        {
+            candidate = candidate[(dot + 1)..];
+            var suffix = NormalizeDomain(candidate);
+            if (suffix is not null)
+            {
+                return suffix;
+            }
+
+            dot = candidate.IndexOf('.');
+        }
+
+        return null;
+    }
 
     public static string? NormalizeDomain(string? value)
     {
