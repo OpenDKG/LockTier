@@ -1,3 +1,18 @@
+## What's in 1.3.5
+
+- **Mini Mode 2-Column "Radial Cockpit" Redesign (All 10 Themes):**
+  - Replaced the legacy 3×2 Mini Mode cards with a native `MiniDefenseRingControl` 6-segment radial ring (`Agent`, `Guard`, `Neural`, `Firewall`, `Privacy`, `Device`) with angle-based hit testing, theme-aware styling across all 10 LockTier themes (`SovereignPlatinum` / `SovereignLight` flat architectural ticks + Cormorant Garamond, `GlassDark` / `GlassLight` translucent glow, and native Dark/Light/Carbon/Platinum palettes), and dynamic `ENFORCING` / `PARTIAL` / `OFF` status readout.
+  - Added a compact 1-row top module toggle bar, scrollable left-hand 2×3 dynamic metric grid (switching cleanly between all-6 overview and the selected shield), compact traffic sparkline + `Needs Attention` bar, and full-height right-hand `LIVE AGENT ACTIVITY` feed with `All | Blocked | Flagged` filtering and persistent row expansion.
+- **T3 Code — 12th Supported AI Coding Harness:**
+  - Added `T3CodeProtection` supporting T3 Code native hook installation, detection, and MCP config scanning across flat and per-instance hashed provider directories (`userdata/providers/<provider>/<instance-hash>/...`) without injecting unsupported root schema keys into T3's `userdata/settings.json`.
+- **Threat-Intel Feed Refresh, Exact-Apex Phishing Shield, Worm LAN Guard & Neural `v1.3.6` Parity:**
+  - Refreshed Privacy Shield and Community Threat-Intel feeds to live `200 OK` no-auth sources (HaGeZi `pro`/`tif.medium`/`native.winoffice` on GitHub Raw, `phish.co.za`, `hole.cert.pl`, `oisd`, `urlhaus-filter`, `phishing-filter`, `botvrij`, `romainmarcoux`), removed deprecated `410 Gone` unauthenticated abuse.ch exports, raised `CommunityFeedClient.MaxEntries` to `250,000`, and moved multi-tenant hosting domains (`github.io`, `vercel.app`, `pages.dev`, `netlify.app`, `dweb.link`) to an **exact-apex** allowlist so phishing subdomains remain blocked.
+  - Wired `WormLateralMovementGuard` into the live runtime network monitor (Alert-only mode, never silently cutting LAN traffic) and upgraded `PersistenceAndHostsGuard` with real Windows Authenticode + Catalog (`CryptCATAdmin*`) signature verification and XML-only macOS `.plist` parsing.
+  - Aligned Layer 13 Neural `features[31]` (`0.0`), `b64Ratio`, and raw public IPv4 `hasIp` across C# and all native agent hooks to match the GPU-retrained **`v1.3.6` ONNX model** on `guard.opendkg.org`, and added macOS Keychain round-trip readback verification in `AgentSecretVault`.
+- **Multi-Channel Distribution, Conditional Code Signing & 3× Faster CI:**
+  - Added automated release publishing for **`OpenDKG/locktier-apt`** (Debian/Ubuntu APT), **`OpenDKG/homebrew-tap`** (macOS Homebrew CLI + Cask), **`OpenDKG/scoop-bucket`** (Windows Scoop CLI + Portable), and conditional Winget packaging, plus conditional inside-out **Certum OV Cloud (SimplySign)** Windows signing and **Apple Developer ID + `notarytool` + `stapler`** macOS signing.
+  - Extended ECDSA P-256 `SHA256SUMS.txt.sig` + `# locktier-release:` tag binding verification to all installer scripts (`install-from-github.ps1`, `install-portable.ps1`, `install-cli.sh`, `install-cli.ps1`), deduplicated `libonnxruntime.so` in the Linux `.deb` (~68 MB smaller), added `locktier-neurald --check-ort` smoke verification to Linux releases, bundled `LICENSE-COMMERCIAL.md` into Linux and macOS packages, and sharded/cached CI workflows for ~3× faster runs.
+
 ## What's in 1.3.4
 
 - **Comprehensive Real-World False-Positive Elimination & Developer Workflow Compatibility:**
