@@ -112,7 +112,9 @@ public sealed class LockTierGatewayEngine : IDisposable
 
     private static readonly HashSet<string> AllowedUpstreamAuthSecretTypes = new(StringComparer.OrdinalIgnoreCase)
     {
-        "OpenAI / AI API Key", "AI-API-KEY", "Bearer Token", "BEARER-TOKEN", "JWT Token", "JWT-TOKEN",
+        "OpenAI / AI API Key", "OpenAI / Anthropic API Key", "AI-API-KEY",
+        "Bearer Token", "Authorization Bearer Token", "BEARER-TOKEN",
+        "JWT Token", "JWT-TOKEN",
     };
 
     // K133 + K144 + K145: Remove hard 2048/512 per-candidate caps (bounded by total 1 MiB fail-closed
@@ -244,13 +246,35 @@ public sealed class LockTierGatewayEngine : IDisposable
             incoming = "/" + incoming;
         }
 
+        // Reject path traversal segments (raw or percent-encoded) and backslashes before combining.
+        var queryIdx = incoming.IndexOf('?', StringComparison.Ordinal);
+        var pathPart = queryIdx >= 0 ? incoming[..queryIdx] : incoming;
+        var decodedPath = Uri.UnescapeDataString(pathPart);
+        if (pathPart.Contains('\\', StringComparison.Ordinal) ||
+            decodedPath.Contains('\\', StringComparison.Ordinal) ||
+            pathPart.Any(char.IsControl) ||
+            decodedPath.Any(char.IsControl) ||
+            pathPart.Split('/').Any(seg => seg is ".." or ".") ||
+            decodedPath.Split('/').Any(seg => seg is ".." or "."))
+        {
+            throw new ArgumentException("Upstream request path contains forbidden traversal or control characters.", nameof(rawPathAndQuery));
+        }
+
         // Preserve any base path prefix (e.g. Azure OpenAI /openai/deployments/<name>)
         var combined = string.IsNullOrEmpty(basePath) || incoming.StartsWith(basePath + "/", StringComparison.OrdinalIgnoreCase)
             ? incoming
             : basePath + incoming;
 
         var authority = upstreamBaseUri.GetLeftPart(UriPartial.Authority);
-        return new Uri(authority + combined, UriKind.Absolute);
+        var result = new Uri(authority + combined, UriKind.Absolute);
+        if (!string.IsNullOrEmpty(basePath) &&
+            !result.AbsolutePath.Equals(basePath, StringComparison.OrdinalIgnoreCase) &&
+            !result.AbsolutePath.StartsWith(basePath + "/", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("Resolved upstream path escaped configured upstream base path.", nameof(rawPathAndQuery));
+        }
+
+        return result;
     }
 
     public GatewayStatsSnapshot GetStats() => new(
@@ -1653,7 +1677,26 @@ public sealed class LockTierGatewayEngine : IDisposable
                 outboundFindingsCount = outbound.Findings.Count;
             }
 
-            var targetUri = BuildUpstreamUri(_upstreamBaseUri, rawPath);
+            Uri targetUri;
+            try
+            {
+                targetUri = BuildUpstreamUri(_upstreamBaseUri, rawPath);
+            }
+            catch (ArgumentException ex)
+            {
+                Interlocked.Increment(ref _requestsBlocked);
+                await logOutput.WriteLineAsync($"[BLOCKED PATH TRAVERSAL] {req.HttpMethod} {safeLogPath} :: {ex.Message}").ConfigureAwait(false);
+                var errJson = JsonSerializer.Serialize(new
+                {
+                    error = new
+                    {
+                        code = "locktier_gateway_invalid_path",
+                        message = "Request path rejected by LockTier AI Security Gateway (path traversal or invalid characters).",
+                    },
+                });
+                await WriteJsonResponseAsync(resp, 400, errJson, "blocked", 1, ct).ConfigureAwait(false);
+                return;
+            }
 
             // Non-Custodial Agent Payment & x402/L402 Outbound Header Inspection
             if (_paymentGuard is not null)
@@ -1681,7 +1724,9 @@ public sealed class LockTierGatewayEngine : IDisposable
 
             // Layer 11 (Agent Secret Vault): substitute `lt_vault_<alias>` placeholders ONLY at the
             // outbound HTTPS boundary (after DLP/SIEM/logging), scoped to targetUri.Host.
-            var injectedSecrets = _secretVault is not null ? new List<string>() : null;
+            var canRehydrateOverHttps = _secretVault is not null &&
+                                        string.Equals(targetUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+            var injectedSecrets = canRehydrateOverHttps ? new List<string>() : null;
             var vaultInjectedCount = 0;
 
             foreach (var (headerName, val) in sanitizedHeaders)
@@ -1694,8 +1739,16 @@ public sealed class LockTierGatewayEngine : IDisposable
                 var wireVal = val;
                 if (_secretVault is not null && wireVal.Contains(AgentSecretVault.PlaceholderPrefix, StringComparison.OrdinalIgnoreCase))
                 {
-                    wireVal = _secretVault.SubstitutePlaceholders(wireVal, targetUri.Host, injectedSecrets, out var hdrInjected);
-                    vaultInjectedCount += hdrInjected;
+                    if (canRehydrateOverHttps)
+                    {
+                        wireVal = _secretVault.SubstitutePlaceholders(wireVal, targetUri.Host, injectedSecrets, out var hdrInjected);
+                        vaultInjectedCount += hdrInjected;
+                    }
+                    else
+                    {
+                        await logOutput.WriteLineAsync(
+                            $"[VAULT BLOCKED] Refusing to rehydrate vault placeholder in header '{headerName}' over plaintext '{targetUri.Scheme}://' upstream.").ConfigureAwait(false);
+                    }
                 }
 
                 upstreamReq.Headers.TryAddWithoutValidation(headerName, wireVal);
@@ -1706,20 +1759,28 @@ public sealed class LockTierGatewayEngine : IDisposable
                 var wireBody = reqBody;
                 if (_secretVault is not null && wireBody.Contains(AgentSecretVault.PlaceholderPrefix, StringComparison.OrdinalIgnoreCase))
                 {
-                    // K150: Enforce Rehydration Boundary — never inject real secrets into tool_use/function_call
-                    // arguments, URLs, or Markdown links/images.
-                    wireBody = _secretVault.SubstitutePlaceholders(
-                        wireBody,
-                        targetUri.Host,
-                        injectedSecrets,
-                        out var bodyInjected,
-                        enforceSafeBodyContext: true,
-                        out var blockedRehydrationCount);
-                    vaultInjectedCount += bodyInjected;
-                    if (blockedRehydrationCount > 0)
+                    if (canRehydrateOverHttps)
+                    {
+                        // K150: Enforce Rehydration Boundary — never inject real secrets into tool_use/function_call
+                        // arguments, remote MCP definitions, URLs, or Markdown links/images.
+                        wireBody = _secretVault.SubstitutePlaceholders(
+                            wireBody,
+                            targetUri.Host,
+                            injectedSecrets,
+                            out var bodyInjected,
+                            enforceSafeBodyContext: true,
+                            out var blockedRehydrationCount);
+                        vaultInjectedCount += bodyInjected;
+                        if (blockedRehydrationCount > 0)
+                        {
+                            await logOutput.WriteLineAsync(
+                                $"[REHYDRATION BOUNDARY] Blocked {blockedRehydrationCount} vault placeholder(s) inside tool_use/MCP/URL/Markdown context on {safeLogPath}.").ConfigureAwait(false);
+                        }
+                    }
+                    else
                     {
                         await logOutput.WriteLineAsync(
-                            $"[REHYDRATION BOUNDARY] Blocked {blockedRehydrationCount} vault placeholder(s) inside tool_use/URL/Markdown context on {safeLogPath}.").ConfigureAwait(false);
+                            $"[VAULT BLOCKED] Refusing to rehydrate vault placeholder in request body over plaintext '{targetUri.Scheme}://' upstream.").ConfigureAwait(false);
                     }
                 }
 
@@ -2078,17 +2139,26 @@ public sealed class LockTierGatewayEngine : IDisposable
 
                     // Check each reconstructed semantic delta field separately (K127): filler in
                     // reasoning/tool fields or other vendors' fields cannot evict a split secret.
+                    // Fail closed if an SSE frame floods >128 delta parts or >64 distinct semantic fields
+                    // so a stream cannot evade split-secret inspection via fan-out exhaustion.
                     var semanticParts = 0;
                     foreach (var (deltaField, deltaValue) in deltaParts)
                     {
-                        if (semanticParts++ >= 128)
+                        if (semanticParts++ >= 128 ||
+                            (semanticBuffers.Count >= 64 && !semanticBuffers.ContainsKey(deltaField)))
                         {
-                            break;
-                        }
+                            if (string.Equals(_mode, "block", StringComparison.OrdinalIgnoreCase))
+                            {
+                                Interlocked.Increment(ref _requestsBlocked);
+                                await logOutput.WriteLineAsync($"[BLOCKED SSE BUDGET] {req.HttpMethod} {safeLogPath} :: SSE semantic delta fan-out exceeded safe inspection bounds (fail-closed).").ConfigureAwait(false);
+                                var errEvent = Encoding.UTF8.GetBytes("event: error\ndata: {\"error\":{\"code\":\"locktier_gateway_response_blocked\",\"message\":\"SSE stream terminated by LockTier AI Security Gateway (semantic inspection budget exceeded).\"}}\n\n");
+                                await resp.OutputStream.WriteAsync(errEvent, ct).ConfigureAwait(false);
+                                await resp.OutputStream.FlushAsync(ct).ConfigureAwait(false);
+                                resp.Close();
+                                return;
+                            }
 
-                        if (semanticBuffers.Count >= 64 && !semanticBuffers.ContainsKey(deltaField))
-                        {
-                            continue;
+                            break;
                         }
 
                         var buffered = (semanticBuffers.TryGetValue(deltaField, out var priorDelta) ? priorDelta : string.Empty) + deltaValue;
@@ -2422,10 +2492,16 @@ public sealed class LockTierGatewayEngine : IDisposable
 
                 // K142: Inspect redirect/link response headers (Location, Content-Location, Refresh, Link)
                 // through the same URL threat pipeline (Bloom + protected-domain + phishing heuristic).
+                // Malicious URLs in redirect headers cannot be safely redacted in place, so fail closed.
                 if (UrlInspectHeaderNames.Contains(h.Key))
                 {
                     var hdrHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var beforeUrlFindings = findings.Count;
                     InspectUrlsInText(normalized, hdrHosts, findings, $"Response Header ({h.Key}) ");
+                    if (findings.Count > beforeUrlFindings)
+                    {
+                        residual = true;
+                    }
                 }
 
                 // K137: Also inspect response headers (including Content-*) with Enterprise PII/Custom DLP rules.
@@ -2686,12 +2762,15 @@ public sealed class LockTierGatewayEngine : IDisposable
         foreach (var h in upstreamResp.Content.Headers)
         {
             if (HopByHopHeaders.Contains(h.Key)) continue;
+            var val = redactedOverrides is not null && redactedOverrides.TryGetValue(h.Key, out var clean)
+                ? clean
+                : string.Join(", ", h.Value);
             if (string.Equals(h.Key, "Content-Type", StringComparison.OrdinalIgnoreCase))
             {
-                resp.ContentType = string.Join(", ", h.Value);
+                resp.ContentType = val;
                 continue;
             }
-            try { resp.Headers[h.Key] = string.Join(", ", h.Value); } catch { }
+            try { resp.Headers[h.Key] = val; } catch { }
         }
     }
 

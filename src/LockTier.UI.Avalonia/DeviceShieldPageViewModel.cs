@@ -854,9 +854,9 @@ public sealed partial class DeviceShieldPageViewModel : PageViewModel, IDisposab
             var license = LockTierLicenseVerifier.LoadFromMachineOrEnvironment(null);
             var shields = new RuntimeShieldsCatalog();
             var paymentGuard = AgentPaymentGuardEngine.CreateFromStore();
-            var token = _vault.ListSecrets().Count > 0
-                ? "ltgw_" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16))
-                : string.Empty;
+            // Always require a per-session Gateway auth token because the live Secret Vault is
+            // attached and may receive new secrets while the Gateway is running.
+            var token = "ltgw_" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
 
             var engine = new LockTierGatewayEngine(
                 upstreamUri,

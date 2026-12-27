@@ -813,6 +813,21 @@ internal static class Program
             return 1;
         }
 
+        var allowInsecureUpstream = args.Any(a => string.Equals(a, "--allow-insecure-upstream", StringComparison.OrdinalIgnoreCase));
+        if (!string.Equals(upstreamUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
+            !(upstreamUri.IsLoopback && allowInsecureUpstream))
+        {
+            if (string.Equals(upstreamUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && allowInsecureUpstream)
+            {
+                Console.Error.WriteLine($"[WARN] Using plaintext HTTP upstream '{upstreamUri}' (--allow-insecure-upstream). Vault secret rehydration remains restricted to HTTPS upstreams.");
+            }
+            else
+            {
+                Console.Error.WriteLine($"[ERROR] Refusing non-HTTPS --upstream '{upstreamUri}'. Use an https:// endpoint (or pass --allow-insecure-upstream for local testing).");
+                return 1;
+            }
+        }
+
         var listen = GetOptionValue(args, "--listen") ?? "http://127.0.0.1:8787/";
         if (!Uri.TryCreate(listen, UriKind.Absolute, out var listenUri) ||
             (listenUri.Scheme != Uri.UriSchemeHttp && listenUri.Scheme != Uri.UriSchemeHttps) ||
@@ -1018,13 +1033,16 @@ internal static class Program
         if (secretVault is not null)
         {
             var vaultCount = secretVault.ListSecrets().Count;
+            // Always require a gateway auth token whenever the live Secret Vault is attached (even
+            // if empty at startup) so secrets added later cannot be rehydrated by unauthenticated
+            // local processes.
+            if (string.IsNullOrWhiteSpace(authToken) && !allowUnauthVault)
+            {
+                authToken = "ltgw_" + Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
+                Console.Error.WriteLine($"[LockTier Vault] Auto-generated mandatory Gateway auth token for Vault rehydration (send via X-LockTier-Gateway-Token or Authorization: Bearer; override with --auth-token or --allow-unauthenticated-vault): {authToken}");
+            }
             if (vaultCount > 0)
             {
-                if (string.IsNullOrWhiteSpace(authToken) && !allowUnauthVault)
-                {
-                    authToken = "ltgw_" + Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
-                    Console.Error.WriteLine($"[LockTier Vault] Auto-generated mandatory Gateway auth token for Vault rehydration (send via X-LockTier-Gateway-Token or Authorization: Bearer; override with --auth-token or --allow-unauthenticated-vault): {authToken}");
-                }
                 Console.Error.WriteLine($"[LockTier Vault] Layer 11 Zero-Knowledge Proxy active ({vaultCount} encrypted placeholder(s) ready).");
             }
         }
