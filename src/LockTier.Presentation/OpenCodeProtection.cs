@@ -412,6 +412,7 @@ public sealed class OpenCodeProtection
                 if (raw.length > 128) diskFailClosed = true
                 else {
                   const value = raw.trim().toLowerCase()
+                  // Fail-closed tokens and any truncated/unrecognized existing policy file fail closed.
                   diskFailClosed = !["fail-open", "fail_open", "false", "0"].includes(value)
                 }
               } catch (error) {
