@@ -98,15 +98,31 @@ public sealed class VirusTotalClient : IDisposable
         var body = await ReadBoundedStringAsync(response, MaxResponseBytes, cancellationToken)
             .ConfigureAwait(false);
         using var document = JsonDocument.Parse(body);
-        var attributes = document.RootElement
-            .GetProperty("data")
-            .GetProperty("attributes");
-        var stats = attributes.GetProperty("last_analysis_stats");
+        if (document.RootElement.ValueKind != JsonValueKind.Object ||
+            !document.RootElement.TryGetProperty("data", out var data) ||
+            data.ValueKind != JsonValueKind.Object ||
+            !data.TryGetProperty("attributes", out var attributes) ||
+            attributes.ValueKind != JsonValueKind.Object ||
+            !attributes.TryGetProperty("last_analysis_stats", out var stats) ||
+            stats.ValueKind != JsonValueKind.Object)
+        {
+            throw new JsonException("VirusTotal response did not match the expected schema.");
+        }
 
-        var lastAnalysis = attributes.TryGetProperty("last_analysis_date", out var lastDate) &&
-            lastDate.TryGetInt64(out var seconds)
-            ? DateTimeOffset.FromUnixTimeSeconds(seconds)
-            : (DateTimeOffset?)null;
+        const long MinUnixSeconds = -62_135_596_800L;
+        const long MaxUnixSeconds = 253_402_300_799L;
+        DateTimeOffset? lastAnalysis = null;
+        if (attributes.TryGetProperty("last_analysis_date", out var lastDate) &&
+            lastDate.ValueKind == JsonValueKind.Number &&
+            lastDate.TryGetInt64(out var seconds))
+        {
+            if (seconds < MinUnixSeconds || seconds > MaxUnixSeconds)
+            {
+                throw new JsonException("VirusTotal response contained an out-of-range last_analysis_date timestamp.");
+            }
+
+            lastAnalysis = DateTimeOffset.FromUnixTimeSeconds(seconds);
+        }
 
         return new VirusTotalHashReport(
             true,
@@ -114,8 +130,12 @@ public sealed class VirusTotalClient : IDisposable
             ReadInt(stats, "suspicious"),
             ReadInt(stats, "undetected"),
             ReadInt(stats, "harmless"),
-            attributes.TryGetProperty("meaningful_name", out var name) ? name.GetString() : null,
-            attributes.TryGetProperty("type_description", out var type) ? type.GetString() : null,
+            attributes.TryGetProperty("meaningful_name", out var name) && name.ValueKind == JsonValueKind.String
+                ? name.GetString()
+                : null,
+            attributes.TryGetProperty("type_description", out var type) && type.ValueKind == JsonValueKind.String
+                ? type.GetString()
+                : null,
             lastAnalysis);
     }
 
@@ -154,12 +174,16 @@ public sealed class VirusTotalClient : IDisposable
         return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
     }
 
-    private static bool IsSha256(string value) =>
-        value.Length == 64 && value.All(character =>
+    private static bool IsSha256(string? hash) =>
+        !string.IsNullOrWhiteSpace(hash) &&
+        hash.Length == 64 &&
+        hash.All(character =>
             character is >= '0' and <= '9' or >= 'a' and <= 'f' or >= 'A' and <= 'F');
 
     private static int ReadInt(JsonElement element, string property) =>
-        element.TryGetProperty(property, out var value) && value.TryGetInt32(out var number)
+        element.TryGetProperty(property, out var value) &&
+        value.ValueKind == JsonValueKind.Number &&
+        value.TryGetInt32(out var number)
             ? number
             : 0;
 }

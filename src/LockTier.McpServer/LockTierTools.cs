@@ -278,10 +278,10 @@ public sealed class LockTierTools
             var snapshot = await Client.GetSnapshotAsync(CancellationToken.None);
             var match = snapshot.Connections
                 .Where(connection => pid is null || connection.ProcessId == pid)
-                .Where(connection => remoteEndpoint is null ||
-                                     connection.RemoteEndpoint.Contains(remoteEndpoint, StringComparison.OrdinalIgnoreCase))
-                .Where(connection => localEndpoint is null ||
-                                     connection.LocalEndpoint.Contains(localEndpoint, StringComparison.OrdinalIgnoreCase))
+                .Where(connection => string.IsNullOrWhiteSpace(remoteEndpoint) ||
+                                     connection.RemoteEndpoint.Contains(remoteEndpoint.Trim(), StringComparison.OrdinalIgnoreCase))
+                .Where(connection => string.IsNullOrWhiteSpace(localEndpoint) ||
+                                     connection.LocalEndpoint.Contains(localEndpoint.Trim(), StringComparison.OrdinalIgnoreCase))
                 .OrderByDescending(connection => connection.FirstObservedUtc)
                 .FirstOrDefault();
 
@@ -630,7 +630,9 @@ public sealed class LockTierTools
             address = address.MapToIPv4();
         }
 
-        if (IPAddress.IsLoopback(address) || address.Equals(IPAddress.IPv6Any))
+        if (IPAddress.IsLoopback(address) ||
+            address.Equals(IPAddress.Broadcast) ||
+            address.Equals(IPAddress.IPv6Any))
         {
             return true;
         }
@@ -644,10 +646,11 @@ public sealed class LockTierTools
                    (bytes[0] == 192 && bytes[1] == 168) ||
                    (bytes[0] == 169 && bytes[1] == 254) ||
                    (bytes[0] == 100 && bytes[1] is >= 64 and <= 127) ||
-                   bytes[0] == 127;
+                   bytes[0] == 127 ||
+                   bytes[0] is >= 224 and <= 239;
         }
 
-        // Deprecated IPv4-compatible IPv6 (::a.b.c.d), link-local, site-local, and unique-local (fc00::/7).
+        // Deprecated IPv4-compatible IPv6 (::a.b.c.d), link-local, site-local, multicast (ff00::/8), and unique-local (fc00::/7).
         var isIpv4Compatible = bytes.Length == 16 && bytes[..12].All(static b => b == 0);
         if (isIpv4Compatible)
         {
@@ -657,6 +660,7 @@ public sealed class LockTierTools
 
         return address.IsIPv6LinkLocal ||
                address.IsIPv6SiteLocal ||
+               address.IsIPv6Multicast ||
                (bytes[0] & 0xFE) == 0xFC;
     }
 

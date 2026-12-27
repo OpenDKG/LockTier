@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO;
 using System.Net;
@@ -36,6 +37,7 @@ public sealed class UpdateCheckService : IDisposable
     private readonly TimeProvider _timeProvider;
     private readonly string _pinnedSpkiBase64;
     private readonly SemaphoreSlim _checkGate = new(1, 1);
+    private readonly ConcurrentDictionary<string, byte> _activePartialPaths = new(StringComparer.OrdinalIgnoreCase);
 
     private bool _checkForUpdates;
     private string _dismissedVersion;
@@ -210,6 +212,8 @@ public sealed class UpdateCheckService : IDisposable
         {
             throw new InvalidOperationException("The installer destination path contains a symbolic link or junction.");
         }
+        var fullPartialPath = Path.GetFullPath(partialPath);
+        _activePartialPaths.TryAdd(fullPartialPath, 0);
         progress?.Report(0);
         try
         {
@@ -293,7 +297,17 @@ public sealed class UpdateCheckService : IDisposable
         }
         finally
         {
-            File.Delete(partialPath);
+            try
+            {
+                File.Delete(partialPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+            finally
+            {
+                _activePartialPaths.TryRemove(fullPartialPath, out _);
+            }
         }
     }
 
@@ -369,7 +383,7 @@ public sealed class UpdateCheckService : IDisposable
 
             var settings = _settingsStore.Load();
             _checkForUpdates = settings.CheckForUpdates;
-            _dismissedVersion = force ? string.Empty : NormalizeDismissed(settings.DismissedVersion);
+            _dismissedVersion = NormalizeDismissed(settings.DismissedVersion);
 
             if (StrictOfflineGate.IsActive() || LockTierGuardModeStore.IsStrictOfflineActive())
             {
@@ -397,7 +411,6 @@ public sealed class UpdateCheckService : IDisposable
             _settingsStore.Save(settings with
             {
                 LastCheckedUtc = now,
-                DismissedVersion = force ? string.Empty : settings.DismissedVersion,
             });
             _lastCheckSucceeded = false;
 
@@ -415,6 +428,7 @@ public sealed class UpdateCheckService : IDisposable
             if (response.StatusCode == HttpStatusCode.NotModified)
             {
                 _lastCheckSucceeded = true;
+                ClearDismissedVersionIfForced(force);
                 return _isUpdateAvailable;
             }
 
@@ -542,6 +556,7 @@ public sealed class UpdateCheckService : IDisposable
         }
 
         _lastCheckSucceeded = true;
+        ClearDismissedVersionIfForced(force);
         var isDraft = root.TryGetProperty("draft", out var draftProp) && draftProp.ValueKind == JsonValueKind.True;
         var isPrerelease = root.TryGetProperty("prerelease", out var preProp) && preProp.ValueKind == JsonValueKind.True;
         if (isDraft || isPrerelease)
@@ -645,11 +660,13 @@ public sealed class UpdateCheckService : IDisposable
         if (ContainsPathTraversal(tagName) || !TryParseStableVersion(tagName, out var remoteVersion))
         {
             _lastCheckSucceeded = true;
+            ClearDismissedVersionIfForced(force);
             ClearAvailableState();
             return false;
         }
 
         _lastCheckSucceeded = true;
+        ClearDismissedVersionIfForced(force);
         if (!IsNewerVersion(remoteVersion, _currentVersion))
         {
             ClearAvailableState();
@@ -696,20 +713,28 @@ public sealed class UpdateCheckService : IDisposable
                     continue;
                 }
 
+                var fullPath = Path.GetFullPath(file);
+                if (_activePartialPaths.ContainsKey(fullPath))
+                {
+                    continue;
+                }
+
                 var name = Path.GetFileName(file);
                 var isStalePackage =
                     string.Equals(name, WindowsInstallerName, StringComparison.OrdinalIgnoreCase) ||
                     name.EndsWith(".partial", StringComparison.OrdinalIgnoreCase) ||
                     (name.StartsWith("LockTier-", StringComparison.OrdinalIgnoreCase) &&
                      (name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ||
-                      name.EndsWith(".deb", StringComparison.OrdinalIgnoreCase)));
+                      name.EndsWith(".deb", StringComparison.OrdinalIgnoreCase))) ||
+                    (name.StartsWith("locktier-firewall_", StringComparison.OrdinalIgnoreCase) &&
+                     name.EndsWith(".deb", StringComparison.OrdinalIgnoreCase));
                 if (!isStalePackage)
                 {
                     continue;
                 }
 
                 if (!string.IsNullOrWhiteSpace(currentExe) &&
-                    string.Equals(Path.GetFullPath(file), Path.GetFullPath(currentExe), StringComparison.OrdinalIgnoreCase))
+                    string.Equals(fullPath, Path.GetFullPath(currentExe), StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
@@ -814,6 +839,21 @@ public sealed class UpdateCheckService : IDisposable
         }
 
         return null;
+    }
+
+    private void ClearDismissedVersionIfForced(bool force)
+    {
+        if (!force)
+        {
+            return;
+        }
+
+        _dismissedVersion = string.Empty;
+        var current = _settingsStore.Load();
+        if (!string.IsNullOrEmpty(current.DismissedVersion))
+        {
+            _settingsStore.Save(current with { DismissedVersion = string.Empty });
+        }
     }
 
     private void ClearAvailableState()
