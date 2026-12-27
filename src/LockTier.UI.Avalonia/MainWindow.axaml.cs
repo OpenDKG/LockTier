@@ -21,10 +21,10 @@ public partial class MainWindow : Window
 {
     private const string WindowBrushKey = "LockTier.Window";
     private const double SidebarExpandedWidth = 244;
-    private const double MiniWindowMinWidth = 860;
-    private const double MiniWindowMinHeight = 560;
-    private const double MiniWindowDefaultWidth = 940;
-    private const double MiniWindowDefaultHeight = 760;
+    private const double MiniWindowMinWidth = 760;
+    private const double MiniWindowMinHeight = 540;
+    private const double MiniWindowDefaultWidth = 840;
+    private const double MiniWindowDefaultHeight = 620;
     private const double SimpleWindowDefaultWidth = 1280;
     private const double SimpleWindowDefaultHeight = 840;
     private const double FullWindowMinWidth = 960;

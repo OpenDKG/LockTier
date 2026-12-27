@@ -445,6 +445,13 @@
     <Setter Property="CornerRadius" Value="6" />
     <Setter Property="BoxShadow" Value="0 0 0 0 #00000000" />
   </Style>
+  <Style Selector="Grid.glass Border.mini-tile,
+                   Grid.glass Border.mini-activity-row,
+                   Grid.glasslight Border.mini-tile,
+                   Grid.glasslight Border.mini-activity-row">
+    <Setter Property="BorderBrush" Value="{DynamicResource LockTier.CardBorder}" />
+    <Setter Property="CornerRadius" Value="6" />
+  </Style>
   <Style Selector="Grid.glasslight Border.card">
     <Setter Property="CornerRadius" Value="6" />
     <Setter Property="BoxShadow" Value="0 0 0 0 #00000000" />
@@ -1134,6 +1141,10 @@
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="BorderBrush" Value="#1CECEAE4" />
   </Style>
+  <Style Selector="Grid#RootLayout.sovereign Border.mini-tile,
+                   Grid#RootLayout.sovereign Border.mini-activity-row">
+    <Setter Property="CornerRadius" Value="2" />
+  </Style>
   <Style Selector="Grid#RootLayout.sovereign Button">
     <Setter Property="CornerRadius" Value="2" />
     <Setter Property="Background" Value="#131317" />
@@ -1279,6 +1290,10 @@
     <Setter Property="CornerRadius" Value="3" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="BorderBrush" Value="#241C1A17" />
+  </Style>
+  <Style Selector="Grid#RootLayout.sovereignlight Border.mini-tile,
+                   Grid#RootLayout.sovereignlight Border.mini-activity-row">
+    <Setter Property="CornerRadius" Value="2" />
   </Style>
   <Style Selector="Grid#RootLayout.sovereignlight Button">
     <Setter Property="CornerRadius" Value="2" />
