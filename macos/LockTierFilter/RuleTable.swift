@@ -331,6 +331,34 @@ struct CompiledRule {
         }
         return true
     }
+
+    /// True when the rule matches the flow's direction, protocol and app, and was only prevented
+    /// from matching by a missing remote address (unconnected UDP or hostname-only NWHostEndpoint)
+    /// or missing remote port on an address- or port-scoped rule.
+    func matchesPendingEndpoint(_ flow: FlowKey) -> Bool {
+        switch flow.direction {
+        case .inbound where !inbound: return false
+        case .outbound where !outbound: return false
+        default: break
+        }
+        if let proto, proto != flow.proto { return false }
+        if let foldedAppPath {
+            guard flow.foldedPaths.contains(where: { PathMatch.matches(rule: foldedAppPath, candidate: $0) }) else {
+                return false
+            }
+        }
+        if let remote = flow.remoteAddress, remote.isLoopback, !coversLoopback { return false }
+        let missingAddress = addresses != nil && flow.remoteAddress == nil
+        let missingPort = ports != nil && flow.remotePort == nil
+        guard missingAddress || missingPort else { return false }
+        if let addresses, let remote = flow.remoteAddress, !addresses.contains(where: { $0.contains(remote) }) {
+            return false
+        }
+        if let ports, let port = flow.remotePort, !ports.contains(port) {
+            return false
+        }
+        return true
+    }
 }
 
 /// Result of evaluating a flow against the table.
@@ -619,5 +647,18 @@ extension RuleTable {
         let asOwner = evaluate(ownerKey)
         let exempted = (asApp.action == .block && asOwner.action != .block) ? asApp.ruleId : nil
         return FlowDecision(action: asOwner.action, ruleId: asOwner.ruleId, resolverDelegated: true, exemptedRuleId: exempted)
+    }
+
+    /// Returns the id of the first block rule that matches this flow's direction/protocol/app
+    /// but cannot be definitively evaluated yet because `remoteAddress` or `remotePort` is nil
+    /// (for example unconnected UDP or a hostname-only NWHostEndpoint). Preserves the
+    /// resolver-delegated DNS exemption so system DNS is never broken.
+    func pendingScopedBlockRuleId(_ flow: FlowKey, attributedPid: Int32, owner: SocketOwner?) -> String? {
+        if let owner, ResolverDelegation.isDelegatedResolverDNS(flow, attributedPid: attributedPid, owner: owner) {
+            let ownerKey = FlowKey(appPath: owner.path, direction: flow.direction, proto: flow.proto,
+                                   remoteAddress: flow.remoteAddress, remotePort: flow.remotePort, responsiblePath: nil)
+            return blockRules.first(where: { $0.matchesPendingEndpoint(ownerKey) })?.id
+        }
+        return blockRules.first(where: { $0.matchesPendingEndpoint(flow) })?.id
     }
 }

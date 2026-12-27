@@ -123,25 +123,99 @@ final class FilterDataProvider: NEFilterDataProvider {
         guard let socketFlow = flow as? NEFilterSocketFlow else { return .allow() }
 
         let info = FlowInspector.describe(socketFlow)
+        let table = rules.snapshot()
         // The real socket owner is only looked up for DNS ports: a resolver-delegated DNS flow is
         // the one case where it changes the verdict (RuleTable.decide; v13 outage fix).
         let owner = info.remotePort.flatMap { UInt16(exactly: $0) }.map(ResolverDelegation.dnsPorts.contains) == true
             ? FlowInspector.socketOwner(flow, attributedPid: info.pid) : nil
-        let decision = rules.snapshot().decide(info.key, attributedPid: info.pid, owner: owner)
-        let ownerText = owner.map { "\($0.pid) \($0.path ?? "?")" } ?? "-"
+        let decision = table.decide(info.key, attributedPid: info.pid, owner: owner)
 
-        let verdict: NEFilterNewFlowVerdict
+        // Unconnected UDP sockets and hostname-only NWHostEndpoints can arrive with
+        // remoteAddress == nil (or remotePort == nil). When an app-matched scoped block rule
+        // exists (e.g. Agent Lockdown with NonLoopbackRanges), do not fail-open with `.allow()`;
+        // defer to handleOutboundData / handleInboundData so the flow is evaluated once data is sent.
+        if decision.action == .allow,
+           table.pendingScopedBlockRuleId(info.key, attributedPid: info.pid, owner: owner) != nil {
+            let filterVerdict: NEFilterNewFlowVerdict = info.direction == .inbound
+                ? .filterDataVerdict(withFilterInbound: true, peekInboundBytes: 1, filterOutbound: false, peekOutboundBytes: 0)
+                : .filterDataVerdict(withFilterInbound: false, peekInboundBytes: 0, filterOutbound: true, peekOutboundBytes: 1)
+            filterVerdict.shouldReport = true
+            filterVerdict.statisticsReportFrequency = .medium
+            return filterVerdict
+        }
+
+        emitFlowDecision(flow: flow, info: info, owner: owner, action: decision.action,
+                         ruleId: decision.ruleId, resolverDelegated: decision.resolverDelegated,
+                         exemptedRuleId: decision.exemptedRuleId, pendingFallback: false)
+
         switch decision.action {
         case .block:
-            verdict = .drop()
-            log.info("block pid=\(info.pid) \(info.path ?? "?", privacy: .public) -> \(info.remoteAddress ?? "?", privacy: .public):\(info.remotePort ?? 0) rule=\(decision.ruleId ?? "-", privacy: .public) owner=\(ownerText, privacy: .public)")
+            return .drop()
         case .allow:
-            verdict = .allow()
+            let verdict = NEFilterNewFlowVerdict.allow()
             // Byte counters, computed by the system (no payload access): periodic
             // .statistics reports plus a final .flowClosed report.
             verdict.shouldReport = true
             verdict.statisticsReportFrequency = .medium
-            if let exempted = decision.exemptedRuleId {
+            return verdict
+        }
+    }
+
+    override func handleOutboundData(from flow: NEFilterFlow, readBytesStartOffset offset: Int,
+                                     readBytes: Data) -> NEFilterDataVerdict {
+        evaluateDeferredFlow(flow)
+    }
+
+    override func handleInboundData(from flow: NEFilterFlow, readBytesStartOffset offset: Int,
+                                    readBytes: Data) -> NEFilterDataVerdict {
+        evaluateDeferredFlow(flow)
+    }
+
+    private func evaluateDeferredFlow(_ flow: NEFilterFlow) -> NEFilterDataVerdict {
+        guard let socketFlow = flow as? NEFilterSocketFlow else { return .allow() }
+
+        let info = FlowInspector.describe(socketFlow)
+        let table = rules.snapshot()
+        let owner = info.remotePort.flatMap { UInt16(exactly: $0) }.map(ResolverDelegation.dnsPorts.contains) == true
+            ? FlowInspector.socketOwner(flow, attributedPid: info.pid) : nil
+        let decision = table.decide(info.key, attributedPid: info.pid, owner: owner)
+
+        if decision.action == .block {
+            emitFlowDecision(flow: flow, info: info, owner: owner, action: .block,
+                             ruleId: decision.ruleId, resolverDelegated: decision.resolverDelegated,
+                             exemptedRuleId: decision.exemptedRuleId, pendingFallback: false)
+            return .drop()
+        }
+
+        // If the remote endpoint is still unresolved when data is actually transmitted (e.g. an
+        // unconnected UDP sendto() where macOS does not populate remoteEndpoint), fail closed
+        // against any app-matched scoped block rule while preserving system DNS exemption.
+        if let pendingRuleId = table.pendingScopedBlockRuleId(info.key, attributedPid: info.pid, owner: owner) {
+            emitFlowDecision(flow: flow, info: info, owner: owner, action: .block,
+                             ruleId: pendingRuleId, resolverDelegated: decision.resolverDelegated,
+                             exemptedRuleId: nil, pendingFallback: true)
+            return .drop()
+        }
+
+        emitFlowDecision(flow: flow, info: info, owner: owner, action: .allow,
+                         ruleId: decision.ruleId, resolverDelegated: decision.resolverDelegated,
+                         exemptedRuleId: decision.exemptedRuleId, pendingFallback: false)
+        return .allow()
+    }
+
+    private func emitFlowDecision(flow: NEFilterFlow, info: FlowDescription, owner: SocketOwner?,
+                                  action: RuleAction, ruleId: String?, resolverDelegated: Bool,
+                                  exemptedRuleId: String?, pendingFallback: Bool) {
+        let ownerText = owner.map { "\($0.pid) \($0.path ?? "?")" } ?? "-"
+        switch action {
+        case .block:
+            if pendingFallback {
+                log.info("block unresolved-endpoint pid=\(info.pid) \(info.path ?? "?", privacy: .public) -> \(info.remoteAddress ?? "?", privacy: .public):\(info.remotePort ?? 0) rule=\(ruleId ?? "-", privacy: .public) owner=\(ownerText, privacy: .public)")
+            } else {
+                log.info("block pid=\(info.pid) \(info.path ?? "?", privacy: .public) -> \(info.remoteAddress ?? "?", privacy: .public):\(info.remotePort ?? 0) rule=\(ruleId ?? "-", privacy: .public) owner=\(ownerText, privacy: .public)")
+            }
+        case .allow:
+            if let exempted = exemptedRuleId {
                 log.info("allow resolver-delegated dns pid=\(info.pid) \(info.path ?? "?", privacy: .public) -> \(info.remoteAddress ?? "?", privacy: .public):\(info.remotePort ?? 0) owner=\(ownerText, privacy: .public) app-rule-not-applied=\(exempted, privacy: .public)")
             }
         }
@@ -159,19 +233,18 @@ final class FilterDataProvider: NEFilterDataProvider {
             remoteAddress: info.remoteAddress,
             remotePort: info.remotePort,
             remoteHost: info.remoteHost,
-            verdict: decision.action,
-            ruleId: decision.ruleId,
+            verdict: action,
+            ruleId: ruleId,
             responsiblePid: info.responsiblePid,
             responsiblePath: info.responsiblePath,
-            resolverDelegated: decision.resolverDelegated,
-            socketOwnerPid: decision.resolverDelegated ? owner?.pid : nil
+            resolverDelegated: resolverDelegated,
+            socketOwnerPid: resolverDelegated ? owner?.pid : nil
         )))
-        if decision.action == .block {
+        if action == .block {
             // macOS sends no flowClosed report for dropped flows (verified on 15.8), so close
             // them here; otherwise the daemon would track them as open forever.
             events.send(.close(id: flow.identifier, ts: now, bytesIn: 0, bytesOut: 0))
         }
-        return verdict
     }
 
     // MARK: - Reports (byte counts)
