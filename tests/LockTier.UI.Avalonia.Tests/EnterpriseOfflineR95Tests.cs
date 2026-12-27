@@ -67,6 +67,39 @@ public sealed class EnterpriseOfflineR95Tests : IDisposable
         Assert.True(vm.IsFeedbackError);
     }
 
+    [Fact]
+    public void Fleet_heartbeat_endpoint_is_hard_pinned_to_mdm_fleet_endpoint_and_rejects_metadata_uris()
+    {
+        var enforced = new EnterpriseManagedPolicy
+        {
+            IsEnforced = true,
+            FleetEndpoint = "https://fleet.corp.example:8443/",
+            FleetToken = "mdm-super-secret-fleet-token-123456",
+        };
+
+        // User attempts to redirect FleetConsoleUrl to an attacker host — MDM FleetEndpoint wins.
+        var ok = EnterprisePageViewModel.TryResolveSafeFleetEndpoint(
+            enforced,
+            "https://attacker.example/steal",
+            out var resolved,
+            out _);
+
+        Assert.True(ok);
+        Assert.NotNull(resolved);
+        Assert.Equal("fleet.corp.example", resolved!.Host);
+
+        // Cloud metadata endpoint is rejected even when no MDM endpoint is set.
+        var inactive = EnterpriseManagedPolicy.Inactive();
+        var metadataOk = EnterprisePageViewModel.TryResolveSafeFleetEndpoint(
+            inactive,
+            "https://169.254.169.254/latest/meta-data",
+            out var metadataUri,
+            out _);
+
+        Assert.False(metadataOk);
+        Assert.Null(metadataUri);
+    }
+
     private sealed class LoopbackHttpTrap : IDisposable
     {
         private readonly TcpListener _listener;

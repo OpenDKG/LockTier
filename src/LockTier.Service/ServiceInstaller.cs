@@ -894,12 +894,19 @@ internal static class ServiceInstaller
             }
 
             CopyWithRetry(dllPath, destPath);
+            MachineStateSecurity.EnsureFile(destPath, usersMayRead: false);
+            if (!HasAllowedSiblingNativeDllHash(destPath))
+            {
+                try { File.Delete(destPath); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                throw new IOException($"Copied native companion '{fileName}' failed post-copy SHA-256 allowlist verification.");
+            }
+
             if (!FilesMatch(dllPath, destPath))
             {
+                try { File.Delete(destPath); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                 throw new IOException($"Copied native companion '{fileName}' does not match the source file.");
             }
 
-            MachineStateSecurity.EnsureFile(destPath, usersMayRead: false);
             ServiceInstallLog.Write($"install: copied native companion {fileName} to protected service directory");
         }
     }

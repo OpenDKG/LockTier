@@ -404,6 +404,33 @@ public sealed partial class EnterprisePageViewModel : PageViewModel, IDisposable
     [RelayCommand]
     private Task SendFleetHeartbeatAsync() => SendFleetHeartbeatCoreAsync(isBackground: false);
 
+    internal static bool TryResolveSafeFleetEndpoint(
+        EnterpriseManagedPolicy managedPolicy,
+        string? configuredFleetConsoleUrl,
+        out Uri? baseUri,
+        out string rawUrl)
+    {
+        ArgumentNullException.ThrowIfNull(managedPolicy);
+
+        // When MDM pins FleetEndpoint, hard-pin the heartbeat target to _managedPolicy.FleetEndpoint
+        // so _managedPolicy.FleetToken can never be exfiltrated to a user-edited FleetConsoleUrl.
+        rawUrl = managedPolicy.IsEnforced && !string.IsNullOrWhiteSpace(managedPolicy.FleetEndpoint)
+            ? managedPolicy.FleetEndpoint.Trim()
+            : string.IsNullOrWhiteSpace(configuredFleetConsoleUrl)
+                ? "http://127.0.0.1:8443/"
+                : configuredFleetConsoleUrl.Trim();
+
+        if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var parsed) ||
+            !EnterpriseAdminConfigStore.IsSafeSiemWebhookUri(parsed))
+        {
+            baseUri = null;
+            return false;
+        }
+
+        baseUri = parsed;
+        return true;
+    }
+
     private async Task SendFleetHeartbeatCoreAsync(bool isBackground)
     {
         if (StrictOfflineGate.IsActive() || LockTierGuardModeStore.IsStrictOfflineActive())
@@ -424,13 +451,12 @@ public sealed partial class EnterprisePageViewModel : PageViewModel, IDisposable
             return;
         }
 
-        var rawUrl = string.IsNullOrWhiteSpace(FleetConsoleUrl) ? "http://127.0.0.1:8443/" : FleetConsoleUrl.Trim();
-        if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var baseUri) ||
-            !(baseUri.Scheme == Uri.UriSchemeHttps || (baseUri.Scheme == Uri.UriSchemeHttp && baseUri.IsLoopback)))
+        if (!TryResolveSafeFleetEndpoint(_managedPolicy, FleetConsoleUrl, out var baseUri, out var rawUrl) ||
+            baseUri is null)
         {
             if (!isBackground)
             {
-                SetFeedback("Fleet Console URL must be HTTPS or loopback HTTP.", isError: true);
+                SetFeedback("Fleet Console URL must be HTTPS (or loopback HTTP) and cannot target cloud metadata/link-local addresses.", isError: true);
             }
             return;
         }

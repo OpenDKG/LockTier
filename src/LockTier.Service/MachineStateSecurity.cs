@@ -76,9 +76,19 @@ internal static class MachineStateSecurity
         }
     }
 
+    private static readonly string[] UserReadableProgramDataFiles =
+    [
+        "managed-policy.json",
+        "license.key",
+    ];
+
     /// <summary>
     /// Creates or repairs %ProgramData%\LockTier as SYSTEM + Administrators only, recursively
     /// hardening subdirectories and files and failing closed if any reparse point is encountered.
+    /// Grants standard Users read-only access (no write) solely to <c>managed-policy.json</c> and
+    /// <c>license.key</c> (with non-inherited traverse/read-attributes on the root folder) so
+    /// non-elevated UI/CLI/hooks can evaluate Enterprise Managed Policy without hitting
+    /// UnauthorizedAccessException fail-closed lockouts.
     /// </summary>
     public static void HardenProgramData()
     {
@@ -95,6 +105,16 @@ internal static class MachineStateSecurity
 
         EnsureDirectory(directory, usersMayRead: false);
         HardenDirectoryTree(directory, usersMayRead: false);
+        AllowUsersTraverseOnly(directory);
+
+        foreach (var fileName in UserReadableProgramDataFiles)
+        {
+            var filePath = Path.Combine(directory, fileName);
+            if (File.Exists(filePath) && !IsReparsePointInPath(filePath))
+            {
+                EnsureFileReadOnlyForUsers(filePath);
+            }
+        }
     }
 
     public static void EnsureServiceImage()
@@ -109,8 +129,11 @@ internal static class MachineStateSecurity
             throw new IOException($"Refusing to harden '{ServiceDirectory}' because a junction or symbolic link was detected in its path.");
         }
 
-        EnsureDirectory(ServiceDirectory, usersMayRead: false);
-        HardenDirectoryTree(ServiceDirectory, usersMayRead: false);
+        // Users get ReadAndExecute only (NO write) so non-elevated uninstall-locktier.ps1 can
+        // inspect C:\Program Files\LockTier\Service\LockTier.Service.exe instead of falling back
+        // to user-writable %LOCALAPPDATA%.
+        EnsureDirectory(ServiceDirectory, usersMayRead: true);
+        HardenDirectoryTree(ServiceDirectory, usersMayRead: true);
     }
 
     private static void HardenDirectoryTree(string rootDirectory, bool usersMayRead)
@@ -207,6 +230,54 @@ internal static class MachineStateSecurity
                 AccessControlType.Allow));
         }
 
+        info.SetAccessControl(security);
+    }
+
+    private static void AllowUsersTraverseOnly(string directoryPath)
+    {
+        if (IsReparsePointInPath(directoryPath))
+        {
+            throw new IOException($"Refusing to apply traverse ACL to reparse point directory '{directoryPath}'.");
+        }
+
+        var info = new DirectoryInfo(directoryPath);
+        if (!info.Exists)
+        {
+            return;
+        }
+
+        var security = info.GetAccessControl();
+        security.AddAccessRule(new FileSystemAccessRule(
+            UsersSid(),
+            FileSystemRights.Traverse | FileSystemRights.ReadAttributes,
+            InheritanceFlags.None,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+        info.SetAccessControl(security);
+    }
+
+    internal static void EnsureFileReadOnlyForUsers(string path)
+    {
+        if (IsReparsePointInPath(path))
+        {
+            throw new IOException($"Refusing to apply ACL to reparse point file '{path}'.");
+        }
+
+        var info = new FileInfo(path);
+        if (!info.Exists)
+        {
+            return;
+        }
+
+        var security = new FileSecurity();
+        security.SetOwner(IsRunningAsSystem() ? SystemSid() : AdministratorsSid());
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        AddFullControl(security, SystemSid(), InheritanceFlags.None);
+        AddFullControl(security, AdministratorsSid(), InheritanceFlags.None);
+        security.AddAccessRule(new FileSystemAccessRule(
+            UsersSid(),
+            FileSystemRights.Read,
+            AccessControlType.Allow));
         info.SetAccessControl(security);
     }
 
