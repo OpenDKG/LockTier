@@ -159,7 +159,7 @@ public sealed class AvaloniaSecurityDialogs(Func<Window?> ownerProvider) : ISecu
         window.Content = Form(
             "LockTier can provision its managed hooks for detected harnesses. Partial installation " +
             "changes no OpenCode, OpenChamber, Codex, Claude Code, Cursor, Copilot, Gemini, Windsurf, " +
-            "Cline, ZCode or DeepSeek Harness hook file. Complete installation backs up existing " +
+            "Cline, ZCode, DeepSeek Harness or T3 Code hook file. Complete installation backs up existing " +
             "managed files and verifies that unrelated user state was not changed.",
             [],
             [cancel, partial, complete]);

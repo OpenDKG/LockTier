@@ -129,6 +129,21 @@ public static class AgentBinaryLocator
     public static bool IsOpenClawAvailable() => OnPath("openclaw") ||
         MacTools("openclaw");
 
+    public static bool IsT3CodeAvailable() =>
+        OnPath("t3code") ||
+        OnPath("t3-code") ||
+        Exists(
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm", "t3code.cmd"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm", "t3-code.cmd"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "t3code", "t3code.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "T3 Code", "T3 Code.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin", "t3code.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin", "t3-code.exe")) ||
+        MacTools("t3code") ||
+        MacTools("t3-code") ||
+        MacApp("T3 Code") ||
+        MacApp("t3code");
+
     private static bool OnPath(string name)
     {
         var path = Environment.GetEnvironmentVariable("PATH");

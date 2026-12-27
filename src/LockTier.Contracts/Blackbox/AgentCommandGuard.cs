@@ -2224,6 +2224,7 @@ public static class AgentCommandGuard
                 "locktier-copilot-hook",
                 "locktier-deepseek-hook",
                 "locktier-zcode-hook",
+                "locktier-t3code-hook",
                 ".claude\\hooks.json",
                 ".claude\\settings",
                 ".codex\\hooks.json",
@@ -2236,6 +2237,7 @@ public static class AgentCommandGuard
                 "locktier\\modules\\blackbox",
                 "hermes\\config.yaml",
                 ".zcode\\cli\\config.json",
+                ".t3\\userdata\\settings.json",
                 "blackbox\\agent-blackbox\\hooks.json",
             )
             if not any(marker in norm for marker in markers):
@@ -2271,6 +2273,7 @@ public static class AgentCommandGuard
                 "locktier-copilot-hook",
                 "locktier-deepseek-hook",
                 "locktier-zcode-hook",
+                "locktier-t3code-hook",
                 ".claude\\hooks.json",
                 ".claude\\settings",
                 ".codex\\hooks.json",
@@ -2283,6 +2286,7 @@ public static class AgentCommandGuard
                 "locktier\\modules\\blackbox",
                 "hermes\\config.yaml",
                 ".zcode\\cli\\config.json",
+                ".t3\\userdata\\settings.json",
                 "blackbox\\agent-blackbox\\hooks.json",
                 "appdata\\local\\locktier\\",
                 ".config\\locktier\\",

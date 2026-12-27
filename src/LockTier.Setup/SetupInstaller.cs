@@ -819,6 +819,7 @@ internal static class SetupInstaller
                     var clineProtection = new ClineProtection();
                     var zCodeProtection = new ZCodeProtection();
                     var deepSeekProtection = new DeepSeekProtection();
+                    var t3CodeProtection = new T3CodeProtection();
                     var openCode = openCodeProtection.EnsureInstalled();
                     var codex = codexProtection.EnsureInstalled();
                     var claude = claudeProtection.EnsureInstalled();
@@ -830,7 +831,8 @@ internal static class SetupInstaller
                     var cline = clineProtection.EnsureInstalled();
                     var zCode = zCodeProtection.EnsureInstalled();
                     var deepSeek = deepSeekProtection.EnsureInstalled();
-                    anyAgentHookInstalled = openCode || codex || claude || antigravity || cursor || copilot || gemini || windsurf || cline || zCode || deepSeek;
+                    var t3Code = t3CodeProtection.EnsureInstalled();
+                    anyAgentHookInstalled = openCode || codex || claude || antigravity || cursor || copilot || gemini || windsurf || cline || zCode || deepSeek || t3Code;
                     var unexpectedChanges = await Task.Run(
                         () => protection.Verify(
                             protectedBefore,
@@ -845,6 +847,7 @@ internal static class SetupInstaller
                                 .Concat(clineProtection.AllAllowedHookPaths)
                                 .Concat(zCodeProtection.AllAllowedHookPaths)
                                 .Concat(deepSeekProtection.AllAllowedHookPaths)
+                                .Concat(t3CodeProtection.AllAllowedHookPaths)
                                 .ToArray()),
                         cancellationToken).ConfigureAwait(false);
                     if (unexpectedChanges.Count > 0)
@@ -871,7 +874,8 @@ internal static class SetupInstaller
                            $"Cursor {(cursor ? "installed" : "skipped")}, " +
                            $"GitHub Copilot CLI {(copilot ? "installed" : "skipped")}, Gemini CLI {(gemini ? "installed" : "skipped")}, " +
                            $"Windsurf Cascade {(windsurf ? "installed" : "skipped")}, Cline {(cline ? "installed" : "skipped")}, " +
-                           $"ZCode {(zCode ? "installed" : "skipped")}, DeepSeek Harness {(deepSeek ? "installed" : "skipped")}.");
+                           $"ZCode {(zCode ? "installed" : "skipped")}, DeepSeek Harness {(deepSeek ? "installed" : "skipped")}, " +
+                           $"T3 Code {(t3Code ? "installed" : "skipped")}.");
                 }
                 else
                 {
@@ -2664,6 +2668,7 @@ internal static class SetupInstaller
         new ClineProtection().Remove();
         new ZCodeProtection().Remove();
         new DeepSeekProtection().Remove();
+        new T3CodeProtection().Remove();
         _ = new OptionalModuleUninstaller().RemoveManagedOpenCodePlugin();
         report("Removed LockTier-managed AI agent guard hooks (existing user hooks preserved).");
     }

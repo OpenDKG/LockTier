@@ -24,6 +24,7 @@ public static class AgentProcessProbe
             "cline" => Running("cline") || Running("Code"),
             "opencode" => Running("opencode") || Running("opencode-cli"),
             "openchamber" => Running("openchamber"),
+            "t3code" => Running("t3code") || Running("t3-code") || Running("T3 Code"),
             "hermes" => Running("hermes"),
             "openclaw" => Running("openclaw"),
             _ => false,

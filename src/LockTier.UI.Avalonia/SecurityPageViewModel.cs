@@ -136,6 +136,7 @@ public sealed record ProtectedAgent(string Kind, string Target, string Status, s
         "cline" => "Cline",
         "zcode" => "ZCode",
         "deepseek" => "DeepSeek Harness",
+        "t3code" => "T3 Code",
         _ => Kind,
     };
 
@@ -181,7 +182,7 @@ public sealed record ProtectedAgent(string Kind, string Target, string Status, s
         _ => "Not detected on this machine.",
     };
 
-    public bool CanTest => Kind is "opencode" or "openchamber" or "codex" or "claude" or "antigravity" or "cursor" or "copilot" or "gemini" or "windsurf" or "cline" or "zcode" or "deepseek";
+    public bool CanTest => Kind is "opencode" or "openchamber" or "codex" or "claude" or "antigravity" or "cursor" or "copilot" or "gemini" or "windsurf" or "cline" or "zcode" or "deepseek" or "t3code";
 
     public string TestResult { get; init; } = string.Empty;
 
@@ -241,6 +242,8 @@ public sealed partial class SecurityPageViewModel : PageViewModel, IDisposable
     private readonly ZCodeProtection _zCodeProtection = new();
 
     private readonly DeepSeekProtection _deepSeekProtection = new();
+
+    private readonly T3CodeProtection _t3CodeProtection = new();
 
     private readonly AgentHookProbe _agentHookProbe = new();
 

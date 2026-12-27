@@ -118,6 +118,16 @@ public sealed class LocalMcpAgentGuard
         var candidates = new List<string>();
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+
+        foreach (var envVar in new[] { "T3_DATA_DIR", "T3_HOME" })
+        {
+            var t3Env = Environment.GetEnvironmentVariable(envVar);
+            if (!string.IsNullOrWhiteSpace(t3Env))
+            {
+                candidates.Add(Path.Combine(t3Env, "userdata", "settings.json"));
+            }
+        }
 
         if (!string.IsNullOrWhiteSpace(roaming))
         {
@@ -125,6 +135,12 @@ public sealed class LocalMcpAgentGuard
             candidates.Add(Path.Combine(roaming, "Code", "User", "mcp.json"));
             candidates.Add(Path.Combine(roaming, "Code", "User", "settings.json"));
             candidates.Add(Path.Combine(roaming, "Cursor", "User", "settings.json"));
+            candidates.Add(Path.Combine(roaming, "t3code", "userdata", "settings.json"));
+        }
+
+        if (!string.IsNullOrWhiteSpace(localAppData))
+        {
+            candidates.Add(Path.Combine(localAppData, "t3code", "userdata", "settings.json"));
         }
 
         if (!string.IsNullOrWhiteSpace(home))
@@ -133,12 +149,15 @@ public sealed class LocalMcpAgentGuard
             candidates.Add(Path.Combine(home, ".cursor", "mcp.json"));
             candidates.Add(Path.Combine(home, ".codeium", "windsurf", "mcp_config.json"));
             candidates.Add(Path.Combine(home, ".gemini", "antigravity", "mcp_config.json"));
+            candidates.Add(Path.Combine(home, ".t3", "userdata", "settings.json"));
             candidates.Add(Path.Combine(home, "Library", "Application Support", "Claude", "claude_desktop_config.json"));
             candidates.Add(Path.Combine(home, "Library", "Application Support", "Code", "User", "mcp.json"));
             candidates.Add(Path.Combine(home, "Library", "Application Support", "Code", "User", "settings.json"));
+            candidates.Add(Path.Combine(home, "Library", "Application Support", "t3code", "userdata", "settings.json"));
             candidates.Add(Path.Combine(home, ".config", "Claude", "claude_desktop_config.json"));
             candidates.Add(Path.Combine(home, ".config", "Code", "User", "mcp.json"));
             candidates.Add(Path.Combine(home, ".config", "Code", "User", "settings.json"));
+            candidates.Add(Path.Combine(home, ".config", "t3code", "userdata", "settings.json"));
         }
 
         // Also scan workspace-local MCP configs in the current working directory (.vscode/mcp.json, .cursor/mcp.json, .mcp.json)

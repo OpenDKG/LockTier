@@ -162,6 +162,11 @@ public sealed class UserStateProtection
                 HomeFile(".dsh/cordis.patch.yml", "DeepSeek config"),
                 HomeFile(".dsh/AGENTS.md", "DeepSeek instructions"),
 
+                // T3 Code configuration and isolated provider hook configs.
+                HomeFile(".t3/userdata/settings.json", "T3 Code config"),
+                HomeFile(".t3/userdata/providers/claude/settings.json", "T3 Code Claude provider config"),
+                HomeFile(".t3/userdata/providers/antigravity/hooks.json", "T3 Code Antigravity provider hooks"),
+
                 // Hermes user state and Blackbox-managed Hermes configuration.
                 LocalFile("hermes/config.yaml", "Hermes config"),
                 LocalFile("hermes/SOUL.md", "Hermes memory"),
@@ -255,6 +260,8 @@ public sealed class UserStateProtection
                 HomeDir(".zcode/cli", "ZCode config", Recursive: false),
                 HomeDir(".dsh", "DeepSeek Harness state", Recursive: false),
                 HomeDir(".dsh/profiles", "DeepSeek profiles", Recursive: false),
+                HomeDir(".t3", "T3 Code state", Recursive: false),
+                HomeDir(".t3/userdata", "T3 Code userdata", Recursive: false),
 
                 // Hermes user state. Installer-owned plugin/bin directories are intentionally excluded.
                 LocalDir("hermes", "Hermes state", Recursive: false),

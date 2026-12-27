@@ -24,6 +24,8 @@ public static class AgentExecutables
         "deepseek",
         "qwen",
         "antigravity",
+        "t3code",
+        "t3-code",
     ];
 
     /// <summary>

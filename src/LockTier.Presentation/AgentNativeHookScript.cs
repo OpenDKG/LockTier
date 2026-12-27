@@ -297,6 +297,7 @@ public static class AgentNativeHookScript
                 "locktier-antigravity-hook",
                 "locktier-zcode-hook",
                 "locktier-deepseek-hook",
+                "locktier-t3code-hook",
                 "hermes/blackbox",
                 "neurald-endpoint.json",
                 "neural-guard-settings.json",
@@ -321,6 +322,7 @@ public static class AgentNativeHookScript
                 "/.copilot/hooks/locktier.json",
                 "/.gemini/settings.json",
                 "/.gemini/config/hooks.json",
+                "/.t3/userdata/settings.json",
                 "/documents/cline/hooks/pretooluse",
               ]
               const lowerToolName = String(tool || "").trim().toLowerCase()
@@ -334,7 +336,7 @@ public static class AgentNativeHookScript
               const normDataRoot = DATA_ROOT.replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "")
               const targetsGuardRuntimeRoot =
                 (normDataRoot && normCombined.includes(normDataRoot)) ||
-                /(?:appdata\/local\/locktier|\.local\/share\/locktier|application support\/locktier|programdata\/locktier|\/etc\/locktier|\/\.claude\/|~\/\.claude|\/\.codex\/|~\/\.codex|\/\.cursor\/|~\/\.cursor|\/\.codeium\/|~\/\.codeium|\/\.copilot\/|~\/\.copilot|\/\.gemini\/|~\/\.gemini|\/documents\/cline\/hooks)/i.test(normCombined)
+                /(?:appdata\/local\/locktier|\.local\/share\/locktier|application support\/locktier|programdata\/locktier|\/etc\/locktier|\/\.claude\/|~\/\.claude|\/\.codex\/|~\/\.codex|\/\.cursor\/|~\/\.cursor|\/\.codeium\/|~\/\.codeium|\/\.copilot\/|~\/\.copilot|\/\.gemini\/|~\/\.gemini|\/\.t3\/|~\/\.t3|\/documents\/cline\/hooks)/i.test(normCombined)
               const isPureReadOnlyWorkspaceSearch =
                 allowShellCommandExemptions &&
                 Boolean(commandText) &&
@@ -665,7 +667,7 @@ public static class AgentNativeHookScript
             }
 
             function emitPromptDeny(message) {
-              if (FRAMEWORK === "claude" || FRAMEWORK === "codex" || FRAMEWORK === "zcode" || FRAMEWORK === "deepseek") {
+              if (FRAMEWORK === "claude" || FRAMEWORK === "codex" || FRAMEWORK === "zcode" || FRAMEWORK === "deepseek" || FRAMEWORK === "t3code") {
                 process.stdout.write(JSON.stringify({ decision: "block", reason: message }))
               } else {
                 emitDeny(message)
@@ -1088,7 +1090,7 @@ public static class AgentNativeHookScript
 
             function Emit-PromptDeny {
                 param([string]$Message)
-                if ($Framework -in @('claude','codex','zcode','deepseek')) {
+                if ($Framework -in @('claude','codex','zcode','deepseek','t3code')) {
                     $obj = [ordered]@{ decision = 'block'; reason = $Message }
                     [Console]::Out.Write(($obj | ConvertTo-Json -Compress -Depth 4))
                 } else {
@@ -1265,13 +1267,13 @@ public static class AgentNativeHookScript
                 $tamperMarkers = @(
                     'locktier-blackbox','locktier-guard-bridge','locktier-claude-hook','locktier-codex-hook',
                     'locktier-cursor-hook','locktier-windsurf-hook','locktier-copilot-hook','locktier-gemini-hook',
-                    'locktier-antigravity-hook','locktier-zcode-hook','locktier-deepseek-hook','hermes/blackbox',
+                    'locktier-antigravity-hook','locktier-zcode-hook','locktier-deepseek-hook','locktier-t3code-hook','hermes/blackbox',
                     'neurald-endpoint.json','neural-guard-settings.json','payment-guard.json','approved-mcp.json',
                     'injection-quarantine.json','tamper-sentinel.json','agent-evidence.jsonl','guard-failure-policy.txt',
                     'agent-guard-mode.txt','guard-mode.txt','agent-guard-paths.json','protected-paths.json','managed-policy.json',
                     'locktier remove-hooks','locktier neural disable','locktier vault',
                     '/.claude/settings.json','/.codex/hooks.json','/.cursor/hooks.json','/.codeium/windsurf/hooks.json',
-                    '/.copilot/hooks/locktier.json','/.gemini/settings.json','/.gemini/config/hooks.json','/documents/cline/hooks/pretooluse'
+                    '/.copilot/hooks/locktier.json','/.gemini/settings.json','/.gemini/config/hooks.json','/.t3/userdata/settings.json','/documents/cline/hooks/pretooluse'
                 )
                 $lowerToolName = ([string]$Tool).Trim().ToLowerInvariant()
                 $hasExplicitFilePaths = (-not [string]::IsNullOrWhiteSpace($info.FilePath)) -or ($info.AllPaths.Count -gt 0)
@@ -1285,7 +1287,7 @@ public static class AgentNativeHookScript
                 $normDataRoot = $DataRoot.Replace('\', '/').ToLowerInvariant().TrimEnd('/')
                 $targetsGuardRuntimeRoot =
                     ((-not [string]::IsNullOrWhiteSpace($normDataRoot)) -and $normCombined.Contains($normDataRoot)) -or
-                    ($normCombined -match '(?i)(?:appdata/local/locktier|\.local/share/locktier|application support/locktier|programdata/locktier|/etc/locktier|/\.claude/|~/\.claude|/\.codex/|~/\.codex|/\.cursor/|~/\.cursor|/\.codeium/|~/\.codeium|/\.copilot/|~/\.copilot|/\.gemini/|~/\.gemini|/documents/cline/hooks)')
+                    ($normCombined -match '(?i)(?:appdata/local/locktier|\.local/share/locktier|application support/locktier|programdata/locktier|/etc/locktier|/\.claude/|~/\.claude|/\.codex/|~/\.codex|/\.cursor/|~/\.cursor|/\.codeium/|~/\.codeium|/\.copilot/|~/\.copilot|/\.gemini/|~/\.gemini|/\.t3/|~/\.t3|/documents/cline/hooks)')
                 $isPureReadOnlyWorkspaceSearch =
                     $allowShellCommandExemptions -and
                     (-not [string]::IsNullOrWhiteSpace($info.CommandText)) -and
@@ -1888,8 +1890,8 @@ public static class AgentNativeHookScript
             fi
 
             case "$LOWER" in
-              *locktier-blackbox*|*locktier-guard-bridge*|*neurald-endpoint.json*|*neural-guard-settings.json*|*payment-guard.json*|*approved-mcp.json*|*injection-quarantine.json*|*tamper-sentinel.json*|*guard-failure-policy.txt*|*agent-guard-mode.txt*|*agent-guard-paths.json*|*"locktier remove-hooks"*|*"locktier neural disable"*|*"locktier vault"*)
-                if ! (printf '%s' "$LOWER" | grep -Eq '"command"[[:space:]]*:[[:space:]]*"[[:space:]]*(rg|grep|git[[:space:]]+(status|diff|log))([[:space:]]|")' && ! printf '%s' "$LOWER" | grep -Eq '(\.claude/|\.codex/|\.cursor/|\.codeium/|\.copilot/|\.gemini/|/etc/locktier|programdata/locktier|appdata/local/locktier|\.local/share/locktier|application support/locktier|[;|&`<>]|\$\()'); then
+              *locktier-blackbox*|*locktier-guard-bridge*|*locktier-t3code-hook*|*neurald-endpoint.json*|*neural-guard-settings.json*|*payment-guard.json*|*approved-mcp.json*|*injection-quarantine.json*|*tamper-sentinel.json*|*guard-failure-policy.txt*|*agent-guard-mode.txt*|*agent-guard-paths.json*|*"locktier remove-hooks"*|*"locktier neural disable"*|*"locktier vault"*)
+                if ! (printf '%s' "$LOWER" | grep -Eq '"command"[[:space:]]*:[[:space:]]*"[[:space:]]*(rg|grep|git[[:space:]]+(status|diff|log))([[:space:]]|")' && ! printf '%s' "$LOWER" | grep -Eq '(\.claude/|\.codex/|\.cursor/|\.codeium/|\.copilot/|\.gemini/|\.t3/|/etc/locktier|programdata/locktier|appdata/local/locktier|\.local/share/locktier|application support/locktier|[;|&`<>]|\$\()'); then
                   emit_deny "LockTier blocked this call: it modifies or disables the local LockTier guard."
                   exit 0
                 fi ;;

@@ -164,6 +164,9 @@ public static class AgentHookMaintenance
         var deepSeek = new DeepSeekProtection();
         Ensure(() => deepSeek.IsConfigured, () => deepSeek.EnsureInstalled(), refreshExisting);
 
+        var t3Code = new T3CodeProtection();
+        Ensure(() => t3Code.IsInstalled, () => t3Code.EnsureInstalled(), refreshExisting);
+
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(marker)!);

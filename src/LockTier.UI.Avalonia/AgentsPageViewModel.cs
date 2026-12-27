@@ -297,7 +297,7 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
         ["All Activity", "Sessions", "API calls", "Tool calls", "Installs", "File access", "Threats"];
 
     public IReadOnlyList<string> AgentFilters { get; } =
-        ["All agents", "Hermes", "OpenClaw", "OpenCode", "Codex", "Claude", "Antigravity", "Cursor", "Copilot", "Gemini", "Windsurf", "Cline", "ZCode", "DeepSeek", "Unknown"];
+        ["All agents", "Hermes", "OpenClaw", "OpenCode", "Codex", "Claude", "Antigravity", "Cursor", "Copilot", "Gemini", "Windsurf", "Cline", "ZCode", "DeepSeek", "T3 Code", "Unknown"];
 
     public IReadOnlyList<string> SeverityFilters { get; } =
         ["All severities", "Info", "Low", "Medium", "High", "Critical"];

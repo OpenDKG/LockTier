@@ -207,6 +207,7 @@ public sealed class OptionalModuleUninstaller
         new ClineProtection().Remove();
         new ZCodeProtection().Remove();
         new DeepSeekProtection().Remove();
+        new T3CodeProtection().Remove();
         RemoveManagedOpenCodePlugin();
     }
 

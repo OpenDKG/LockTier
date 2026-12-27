@@ -49,6 +49,7 @@ public sealed class AgentHookProbe
                 "cline" => await TestClineAsync(token).ConfigureAwait(false),
                 "zcode" => await TestLifecycleScriptAsync("ZCode", "locktier-zcode-hook.py", token).ConfigureAwait(false),
                 "deepseek" => await TestLifecycleScriptAsync("DeepSeek Harness", "locktier-deepseek-hook.py", token).ConfigureAwait(false),
+                "t3code" => await TestT3CodeAsync(token).ConfigureAwait(false),
                 "opencode" => await TestOpenCodeAsync("OpenCode", token).ConfigureAwait(false),
                 "openchamber" => await TestOpenCodeAsync("OpenChamber", token).ConfigureAwait(false),
                 _ => new AgentHookTestResult(
@@ -135,10 +136,18 @@ public sealed class AgentHookProbe
     private (ResolvedHookRuntime Runtime, string ScriptPath)? ResolveInstalledScript(string stemWithoutExtension)
     {
         var root = Path.Combine(_localAppData, "LockTier", "modules", "blackbox", "agent-blackbox");
-        var preferred = AgentPlatform.ResolveHookRuntime(root, _allowSystemPython);
+        return ResolveInstalledScriptInDirectory(root, stemWithoutExtension, root);
+    }
+
+    private (ResolvedHookRuntime Runtime, string ScriptPath)? ResolveInstalledScriptInDirectory(
+        string scriptDirectory,
+        string stemWithoutExtension,
+        string blackboxRoot)
+    {
+        var preferred = AgentPlatform.ResolveHookRuntime(blackboxRoot, _allowSystemPython);
         if (preferred is not null)
         {
-            var preferredScript = Path.Combine(root, stemWithoutExtension + AgentPlatform.ScriptExtension(preferred.Kind));
+            var preferredScript = Path.Combine(scriptDirectory, stemWithoutExtension + AgentPlatform.ScriptExtension(preferred.Kind));
             if (File.Exists(preferred.ExecutablePath) && IsManagedScript(preferredScript))
             {
                 return (preferred, preferredScript);
@@ -152,7 +161,7 @@ public sealed class AgentHookProbe
             (HookRuntimeKind.PowerShell, AgentPlatform.FindWindowsPowerShell),
             (HookRuntimeKind.Python, () =>
             {
-                var py = AgentPlatform.ResolveHookPython(root, _allowSystemPython);
+                var py = AgentPlatform.ResolveHookPython(blackboxRoot, _allowSystemPython);
                 return File.Exists(py) ? py : null;
             }),
             (HookRuntimeKind.PosixShell, () => !OperatingSystem.IsWindows() && File.Exists("/bin/sh") ? "/bin/sh" : null),
@@ -160,7 +169,7 @@ public sealed class AgentHookProbe
 
         foreach (var (kind, resolveExe) in candidates)
         {
-            var script = Path.Combine(root, stemWithoutExtension + AgentPlatform.ScriptExtension(kind));
+            var script = Path.Combine(scriptDirectory, stemWithoutExtension + AgentPlatform.ScriptExtension(kind));
             if (!IsManagedScript(script))
             {
                 continue;
@@ -851,6 +860,64 @@ public sealed class AgentHookProbe
             "HOOK RAN",
             $"{label} hook ({installed.Value.Runtime.Kind}) executed and reached the local guard without a block. " +
             "The real agent process was not exercised.");
+    }
+
+    private async Task<AgentHookTestResult> TestT3CodeAsync(CancellationToken cancellationToken)
+    {
+        var protection = new T3CodeProtection(_userProfile, _localAppData);
+        if (!protection.IsInstalled)
+        {
+            return new AgentHookTestResult(
+                "FAIL",
+                "T3 Code host hook configuration is not installed. Click 'Install / repair hooks' to install it.");
+        }
+
+        var blackboxRoot = Path.Combine(_localAppData, "LockTier", "modules", "blackbox", "agent-blackbox");
+        var installed = ResolveInstalledScriptInDirectory(protection.HooksDirectory, "locktier-t3code-hook", blackboxRoot);
+        if (installed is null)
+        {
+            return new AgentHookTestResult(
+                "FAIL",
+                "T3 Code hook is not installed on disk. Click 'Install / repair hooks' to install it.");
+        }
+
+        var startInfo = CreateHookStartInfo(installed.Value.Runtime, installed.Value.ScriptPath, protection.HooksDirectory);
+
+        var (exitCode, output, _) = await RunProcessAsync(
+            startInfo,
+            "Could not start the T3 Code hook.",
+            JsonSerializer.Serialize(new
+            {
+                hook_event_name = "PreToolUse",
+                tool_name = "Read",
+                tool_input = new { path = Path.Combine(Path.GetTempPath(), "locktier-hook-test.txt") },
+                session_id = "locktier-hook-test",
+                tool_use_id = Guid.NewGuid().ToString("N"),
+            }),
+            cancellationToken).ConfigureAwait(false);
+
+        if (exitCode != 0)
+        {
+            return new AgentHookTestResult("FAIL", $"T3 Code hook exited with {exitCode}.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(output) && !IsValidJsonObject(output))
+        {
+            return new AgentHookTestResult("FAIL", "T3 Code hook returned malformed non-JSON output.");
+        }
+
+        if (IsDeniedCodexOutput(output))
+        {
+            return new AgentHookTestResult(
+                "BLOCKED",
+                "T3 Code hook executed and returned permissionDecision: deny for the benign test call. " +
+                "The real T3 Code process was not exercised.");
+        }
+
+        return new AgentHookTestResult(
+            "HOOK RAN",
+            $"T3 Code hook ({installed.Value.Runtime.Kind}) executed and reached the local guard without a block. " +
+            "The real T3 Code process was not exercised.");
     }
 
     private async Task<AgentHookTestResult> TestOpenCodeAsync(string label, CancellationToken cancellationToken)

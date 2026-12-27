@@ -174,7 +174,7 @@ public sealed partial class SecurityPageViewModel
 
         if (choice == false)
         {
-            InstallStatusText = "Partial installation selected. No OpenCode, OpenChamber, Codex, Claude Code, Antigravity, Cursor, Copilot, Gemini, Windsurf, Cline, ZCode or DeepSeek Harness hook files were changed.";
+            InstallStatusText = "Partial installation selected. No OpenCode, OpenChamber, Codex, Claude Code, Antigravity, Cursor, Copilot, Gemini, Windsurf, Cline, ZCode, DeepSeek Harness or T3 Code hook files were changed.";
             return;
         }
 
@@ -190,6 +190,7 @@ public sealed partial class SecurityPageViewModel
         var cline = _clineProtection.EnsureInstalled();
         var zCode = _zCodeProtection.EnsureInstalled();
         var deepSeek = _deepSeekProtection.EnsureInstalled();
+        var t3Code = _t3CodeProtection.EnsureInstalled();
 
         var allowedHookChanges = _openCodeProtection.AllAllowedHookPaths
             .Concat(_codexProtection.AllAllowedHookPaths)
@@ -202,6 +203,7 @@ public sealed partial class SecurityPageViewModel
             .Concat(_clineProtection.AllAllowedHookPaths)
             .Concat(_zCodeProtection.AllAllowedHookPaths)
             .Concat(_deepSeekProtection.AllAllowedHookPaths)
+            .Concat(_t3CodeProtection.AllAllowedHookPaths)
             .ToArray();
         var unexpectedChanges = await Task.Run(
             () => _userStateProtection.Verify(snapshot, allowedHookChanges)).ConfigureAwait(true);
@@ -224,7 +226,7 @@ public sealed partial class SecurityPageViewModel
             $"Cursor {(cursor ? "installed" : "skipped")}, GitHub Copilot CLI {(copilot ? "installed" : "skipped")}, " +
             $"Gemini CLI {(gemini ? "installed" : "skipped")}, Windsurf Cascade {(windsurf ? "installed" : "skipped")}, " +
             $"Cline {(cline ? "installed" : "skipped")}, ZCode {(zCode ? "installed" : "skipped")}, " +
-            $"DeepSeek Harness {(deepSeek ? "installed" : "skipped")}. " +
+            $"DeepSeek Harness {(deepSeek ? "installed" : "skipped")}, T3 Code {(t3Code ? "installed" : "skipped")}. " +
             "Existing managed hook files are backed up beside the originals. " +
             "MCP server definitions, selected models, favorites, sessions and Antigravity history were not changed.";
         await RefreshAsync().ConfigureAwait(true);
@@ -330,7 +332,8 @@ public sealed partial class SecurityPageViewModel
                                  _antigravityProtection.IsInstalled ||
                                  _clineProtection.IsInstalled ||
                                  _zCodeProtection.IsInstalled ||
-                                 _deepSeekProtection.IsConfigured);
+                                 _deepSeekProtection.IsConfigured ||
+                                 _t3CodeProtection.IsInstalled);
         var guardAndRulesetAvailable = !IsGuardOff &&
                                        (blackboxConnected ||
                                         nativeHooksActive ||
@@ -347,6 +350,7 @@ public sealed partial class SecurityPageViewModel
         AddClineAgents(guardAndRulesetAvailable);
         AddZCodeAgents(guardAndRulesetAvailable);
         AddDeepSeekAgents(guardAndRulesetAvailable);
+        AddT3CodeAgents(guardAndRulesetAvailable);
         AddOpenCodeAgents(guardAndRulesetAvailable);
 
         if (!blackboxConnected)
@@ -853,6 +857,46 @@ public sealed partial class SecurityPageViewModel
             _deepSeekProtection.HooksPath,
             status,
             detail));
+    }
+
+    private void AddT3CodeAgents(bool blackboxConnected)
+    {
+        if (!_t3CodeProtection.IsT3CodeDetected)
+        {
+            return;
+        }
+
+        var installed = _t3CodeProtection.IsInstalled;
+        var processRunning = AgentProcessProbe.IsRunning("t3code");
+        var evidence = _agentEvidence.Latest("t3code", EvidenceLifetime);
+        var status = AgentProtectionClassifier.Classify(
+            detected: true,
+            hookConfigured: installed,
+            runtimeObserved: evidence is not null,
+            failureObserved: evidence?.IsFailure == true,
+            blackboxAvailable: blackboxConnected,
+            auditOnly: IsAuditOnly,
+            verifiedBlocking: _verifiedBlockingAgents.Contains("t3code"));
+        var detail = !installed
+            ? "T3 Code workspace detected; LockTier lifecycle hooks are missing or malformed. Click 'Install / repair hooks'."
+            : _verifiedBlockingAgents.Contains("t3code")
+                ? "Guard-level canary test blocked the benign read. The real T3 Code process was not exercised."
+                : evidence is null
+                    ? (processRunning
+                        ? "T3 Code is running; hooks are installed, but no runtime invocation has been observed yet."
+                        : "Hooks are installed; start T3 Code to verify runtime loading.")
+                    : evidence.IsFailure
+                        ? FormatHookFailureDetail(evidence)
+                        : $"Runtime observed: {evidence.EventType} · {evidence.Tool} · {evidence.Timestamp.ToLocalTime():HH:mm:ss}. End-to-end blocking is not verified.";
+
+        ProtectedAgents.Add(new ProtectedAgent(
+            "t3code",
+            _t3CodeProtection.SettingsPath,
+            status,
+            detail)
+        {
+            ProcessRunning = processRunning,
+        });
     }
 
     private static string FormatHookFailureDetail(AgentEvidenceEvent evidence) =>

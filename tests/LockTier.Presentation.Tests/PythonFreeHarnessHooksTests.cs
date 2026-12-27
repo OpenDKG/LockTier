@@ -43,6 +43,7 @@ public sealed class PythonFreeHarnessHooksTests : IDisposable
         Directory.CreateDirectory(Path.Combine(userProfile, "Documents", "Cline"));
         Directory.CreateDirectory(Path.Combine(userProfile, ".zcode"));
         Directory.CreateDirectory(dshHome);
+        Directory.CreateDirectory(Path.Combine(userProfile, ".t3", "userdata"));
 
         // Explicitly disable Controlled Folder Access short-circuit in temp-dir test.
         var previousOverride = ClineProtection.ControlledFolderAccessOverrideForTests;
@@ -59,6 +60,7 @@ public sealed class PythonFreeHarnessHooksTests : IDisposable
             var cline = new ClineProtection(userProfile, localAppData);
             var zcode = new ZCodeProtection(userProfile, localAppData);
             var deepseek = new DeepSeekProtection(userProfile, localAppData, dshHome);
+            var t3code = new T3CodeProtection(userProfile, localAppData);
 
             Assert.True(claude.EnsureInstalled());
             Assert.True(claude.IsInstalled);
@@ -102,9 +104,13 @@ public sealed class PythonFreeHarnessHooksTests : IDisposable
             Assert.True(deepseek.IsConfigured);
             Assert.False(deepseek.HookScriptPath.EndsWith(".py", StringComparison.OrdinalIgnoreCase));
 
-            // Probe every single one of the 10 harnesses end-to-end against the real Python-free script on disk.
+            Assert.True(t3code.EnsureInstalled());
+            Assert.True(t3code.IsInstalled);
+            Assert.False(t3code.HookScriptPath.EndsWith(".py", StringComparison.OrdinalIgnoreCase));
+
+            // Probe every single one of the 11 script-based harnesses end-to-end against the real Python-free script on disk.
             var probe = new AgentHookProbe(userProfile, localAppData);
-            foreach (var kind in new[] { "claude", "codex", "cursor", "windsurf", "copilot", "gemini", "antigravity", "cline", "zcode", "deepseek" })
+            foreach (var kind in new[] { "claude", "codex", "cursor", "windsurf", "copilot", "gemini", "antigravity", "cline", "zcode", "deepseek", "t3code" })
             {
                 var result = await probe.TestAsync(kind, CancellationToken.None);
                 Assert.Equal("HOOK RAN", result.Status);
@@ -121,6 +127,7 @@ public sealed class PythonFreeHarnessHooksTests : IDisposable
             cline.Remove();
             zcode.Remove();
             deepseek.Remove();
+            t3code.Remove();
 
             Assert.False(File.Exists(claude.HookScriptPath));
             Assert.False(File.Exists(codex.HookScriptPath));
@@ -132,6 +139,7 @@ public sealed class PythonFreeHarnessHooksTests : IDisposable
             Assert.False(File.Exists(cline.HookPath));
             Assert.False(File.Exists(zcode.HookScriptPath));
             Assert.False(File.Exists(deepseek.HookScriptPath));
+            Assert.False(File.Exists(t3code.HookScriptPath));
         }
         finally
         {
@@ -150,6 +158,7 @@ public sealed class PythonFreeHarnessHooksTests : IDisposable
     [InlineData("cline")]
     [InlineData("zcode")]
     [InlineData("deepseek")]
+    [InlineData("t3code")]
     public void Native_node_and_powershell_hooks_block_malicious_calls_and_record_evidence(string framework)
     {
         var localAppData = Directory.CreateDirectory(Path.Combine(_root, "ev-" + framework)).FullName;

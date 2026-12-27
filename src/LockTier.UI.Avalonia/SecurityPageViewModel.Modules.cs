@@ -626,6 +626,7 @@ public sealed partial class SecurityPageViewModel
                 allowedChanges.AddRange(_clineProtection.AllAllowedHookPaths);
                 allowedChanges.AddRange(_zCodeProtection.AllAllowedHookPaths);
                 allowedChanges.AddRange(_deepSeekProtection.AllAllowedHookPaths);
+                allowedChanges.AddRange(_t3CodeProtection.AllAllowedHookPaths);
                 allowedChanges.AddRange(_openCodeProtection.AllAllowedHookPaths);
                 allowedChanges.Add(_uninstaller.OpenCodePlugin);
                 allowedChanges.Add(_uninstaller.OpenCodeV1Plugin);
