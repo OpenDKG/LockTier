@@ -18,13 +18,33 @@ public static class CommandDeobfuscator
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(200);
 
     private static readonly Regex PsEncodedCommandRegex = new(
-        @"(?:^|\s)(?:[-/]{1,2}|[\u2013\u2014\u2015])(?:ec|e|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\s+[""']?([A-Za-z0-9+/=]{16,})[""']?",
+        @"(?:^|\s)(?:[-/]{1,2}|[\u2013\u2014\u2015])(?:ec|e|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\s+[""']?([A-Za-z0-9+/=]{8,})[""']?",
         RegexOptions.NonBacktracking | RegexOptions.IgnoreCase,
         RegexTimeout);
 
     private static readonly Regex PsEncodedCommandOptionRegex = new(
-        @"(?:^|\s)(?:[-/]{1,2}|[\u2013\u2014\u2015])(?:ec|e|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\s+[""']?[A-Za-z0-9+/=]{4,}",
+        @"(?:^|\s)(?:[-/]{1,2}|[\u2013\u2014\u2015])(?:ec|e|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\s+[""']?([A-Za-z0-9+/]{8,}={0,2})[""']?(?:$|\s|[;|&)])",
         RegexOptions.NonBacktracking | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex IntraWordBacktickRegex = new(
+        @"[A-Za-z0-9_]`[A-Za-z0-9_]",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static readonly Regex IntraWordCaretRegex = new(
+        @"[A-Za-z]\^[A-Za-z]",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static readonly Regex PowerShellVarConcatOrInvokeRegex = new(
+        @"\$[A-Za-z_][A-Za-z0-9_]*\s*\+\s*\$[A-Za-z_][A-Za-z0-9_]*|\$[A-Za-z_][A-Za-z0-9_]*\$[A-Za-z_][A-Za-z0-9_]*|&\s*\(?\s*\$[A-Za-z_][A-Za-z0-9_]*",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static readonly Regex ValidBase64PayloadRegex = new(
+        @"^[A-Za-z0-9+/]{6,}[A-Za-z0-9+/=]{2}$",
+        RegexOptions.Compiled,
         RegexTimeout);
 
     private static readonly Regex UnixBase64PipeRegex = new(
@@ -226,8 +246,8 @@ public static class CommandDeobfuscator
         var working = rawCommandLine.Trim();
         try
         {
-            if (working.Contains('`', StringComparison.Ordinal) ||
-                working.Contains('^', StringComparison.Ordinal) ||
+            if (IntraWordBacktickRegex.IsMatch(working) ||
+                IntraWordCaretRegex.IsMatch(working) ||
                 working.Contains("\"\"", StringComparison.Ordinal) ||
                 working.Contains("''", StringComparison.Ordinal) ||
                 AnsiCQuotedRegex.IsMatch(working) ||
@@ -236,7 +256,8 @@ public static class CommandDeobfuscator
                 CHexEscapeSequenceRegex.IsMatch(working) ||
                 XxdHexPayloadRegex.IsMatch(working) ||
                 StringConcatRegex.IsMatch(working) ||
-                PowerShellVariableAssignmentRegex.IsMatch(working) ||
+                (PowerShellVariableAssignmentRegex.IsMatch(working) &&
+                 PowerShellVarConcatOrInvokeRegex.IsMatch(working)) ||
                 IfsVariableRegex.IsMatch(working) ||
                 HasEncodedCommandOption(working) ||
                 UnixBase64PipeRegex.IsMatch(working))
@@ -281,6 +302,16 @@ public static class CommandDeobfuscator
         }
     }
 
+    private static readonly Regex NetcatCommandRegex = new(
+        @"(?:^|[\s;|&(])(?:nc|ncat|netcat)(?:\.exe)?\s+",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex NetcatExecFlagRegex = new(
+        @"(?:^|\s)-(?:e|c)(?:\s|/|\\|$)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
     private static LocalHeuristicMatch? EvaluateNormalizedCore(
         string normalizedLower,
         string? processName,
@@ -293,7 +324,7 @@ public static class CommandDeobfuscator
         if (normalizedLower.Contains("/dev/tcp/", StringComparison.Ordinal) ||
             normalizedLower.Contains("/dev/udp/", StringComparison.Ordinal) ||
             (normalizedLower.Contains("mkfifo", StringComparison.Ordinal) &&
-             (normalizedLower.Contains("nc ", StringComparison.Ordinal) || normalizedLower.Contains("ncat ", StringComparison.Ordinal))) ||
+             NetcatCommandRegex.IsMatch(normalizedLower)) ||
             (normalizedLower.Contains("socket.socket", StringComparison.Ordinal) &&
              normalizedLower.Contains("dup2(", StringComparison.Ordinal)) ||
             // R37: Perl / Ruby / Python pty one-liner reverse shells and nc/ncat -e shells.
@@ -308,9 +339,8 @@ public static class CommandDeobfuscator
               normalizedLower.Contains("/bin/sh", StringComparison.Ordinal) ||
               normalizedLower.Contains("/bin/bash", StringComparison.Ordinal))) ||
             normalizedLower.Contains("pty.spawn", StringComparison.Ordinal) ||
-            ((normalizedLower.Contains("nc ", StringComparison.Ordinal) ||
-              normalizedLower.Contains("ncat ", StringComparison.Ordinal)) &&
-             normalizedLower.Contains(" -e ", StringComparison.Ordinal)))
+            (NetcatCommandRegex.IsMatch(normalizedLower) &&
+             NetcatExecFlagRegex.IsMatch(normalizedLower)))
         {
             return new LocalHeuristicMatch(
                 "ioc:script:reverse-shell",
@@ -434,10 +464,7 @@ public static class CommandDeobfuscator
             normalizedLower.Contains("/etc/passwd", StringComparison.Ordinal))
         {
             reconSignals++;
-            if (normalizedLower.Contains("net localgroup", StringComparison.Ordinal))
-            {
-                hasHighRiskRecon = true;
-            }
+            hasHighRiskRecon = true;
         }
         if (normalizedLower.Contains("ipconfig", StringComparison.Ordinal) ||
             normalizedLower.Contains("ifconfig", StringComparison.Ordinal) ||
@@ -451,8 +478,8 @@ public static class CommandDeobfuscator
 
         var isWebServerContext = proc is "nginx" or "apache2" or "httpd" or "w3wp" or "w3wp.exe" or "php-fpm" or "caddy" or "tomcat";
         var isAutomatedReconChain = hasChainOperator &&
-            (reconSignals >= 3 ||
-             (reconSignals >= 2 && (hasHighRiskRecon || isWebServerContext || HasShellObfuscation(rawCommandLine))));
+            reconSignals >= 2 &&
+            (hasHighRiskRecon || isWebServerContext || HasShellObfuscation(rawCommandLine));
 
         if (hasWebshellPayload || isAutomatedReconChain)
         {
@@ -479,11 +506,21 @@ public static class CommandDeobfuscator
     }
 
     /// <summary>
-    /// True when the command line uses any PowerShell.exe/pwsh spelling of -EncodedCommand
-    /// (e.g. -e, -ec, -enc, /enc, or typographic-dash prefixes) with a Base64 payload.
+    /// True when the command line uses any top-level PowerShell.exe/pwsh spelling of -EncodedCommand
+    /// (e.g. -e, -ec, -enc, /enc, or typographic-dash prefixes) before -Command/-c/-File, outside
+    /// quotes, with a Base64 payload of at least 16 valid Base64 characters.
     /// </summary>
-    public static bool HasEncodedCommandOption(string? commandLine)
+    public static bool HasEncodedCommandOption(string? commandLine) =>
+        TryExtractTopLevelEncodedCommandPayload(commandLine, out _);
+
+    /// <summary>
+    /// Extracts the Base64 payload of a top-level PowerShell <c>-EncodedCommand</c> option
+    /// (appearing before <c>-Command</c>/<c>-c</c>/<c>-File</c> and outside quotes) when the payload
+    /// is at least 16 valid Base64 characters.
+    /// </summary>
+    public static bool TryExtractTopLevelEncodedCommandPayload(string? commandLine, out string payload)
     {
+        payload = string.Empty;
         if (string.IsNullOrWhiteSpace(commandLine))
         {
             return false;
@@ -491,12 +528,269 @@ public static class CommandDeobfuscator
 
         try
         {
-            return PsEncodedCommandOptionRegex.IsMatch(commandLine);
+            return TryExtractTopLevelEncodedCommandPayloadCore(commandLine.Trim(), out payload, depth: 0);
         }
         catch (RegexMatchTimeoutException)
         {
             return true;
         }
+    }
+
+    private static bool TryExtractTopLevelEncodedCommandPayloadCore(string text, out string payload, int depth)
+    {
+        payload = string.Empty;
+        if (depth > 2 || string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        var tokens = TokenizeTopLevelArgs(text);
+        if (tokens.Count == 0)
+        {
+            return false;
+        }
+
+        var startIdx = -1;
+        if (IsPowerShellExecutableToken(tokens[0].Unquoted))
+        {
+            startIdx = 1;
+        }
+        else if (!tokens[0].WasQuoted && StartsWithOptionPrefix(tokens[0].Unquoted))
+        {
+            startIdx = 0;
+        }
+        else
+        {
+            for (var i = 0; i < tokens.Count; i++)
+            {
+                if (!tokens[i].WasQuoted && IsPowerShellExecutableToken(tokens[i].Unquoted))
+                {
+                    startIdx = i + 1;
+                    break;
+                }
+
+                if (tokens[i].WasQuoted &&
+                    (tokens[i].Unquoted.Contains("powershell", StringComparison.OrdinalIgnoreCase) ||
+                     tokens[i].Unquoted.Contains("pwsh", StringComparison.OrdinalIgnoreCase)) &&
+                    TryExtractTopLevelEncodedCommandPayloadCore(tokens[i].Unquoted, out payload, depth + 1))
+                {
+                    return true;
+                }
+            }
+        }
+
+        if (startIdx < 0)
+        {
+            return false;
+        }
+
+        for (var i = startIdx; i < tokens.Count; i++)
+        {
+            var tok = tokens[i];
+            if (tok.WasQuoted)
+            {
+                continue;
+            }
+
+            if (IsPowerShellCommandOrFileOption(tok.Unquoted))
+            {
+                // Everything after -Command/-c/-File belongs to the script/command body, not top-level PS flags.
+                break;
+            }
+
+            if (IsPowerShellEncodedCommandFlag(tok.Unquoted))
+            {
+                if (i + 1 < tokens.Count)
+                {
+                    var candidate = tokens[i + 1].Unquoted.Trim();
+                    if (IsValidEncodedCommandBase64(candidate))
+                    {
+                        payload = candidate;
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private readonly record struct ShellToken(string Unquoted, bool WasQuoted);
+
+    private static List<ShellToken> TokenizeTopLevelArgs(string input)
+    {
+        var result = new List<ShellToken>();
+        var i = 0;
+        var n = input.Length;
+        while (i < n)
+        {
+            while (i < n && char.IsWhiteSpace(input[i])) i++;
+            if (i >= n) break;
+
+            if (input[i] is '"' or '\'')
+            {
+                var quote = input[i++];
+                var start = i;
+                while (i < n && input[i] != quote) i++;
+                var content = input[start..i];
+                if (i < n && input[i] == quote) i++;
+                result.Add(new ShellToken(content, WasQuoted: true));
+            }
+            else
+            {
+                var start = i;
+                while (i < n && !char.IsWhiteSpace(input[i]))
+                {
+                    if (input[i] is '"' or '\'')
+                    {
+                        var q = input[i++];
+                        while (i < n && input[i] != q) i++;
+                        if (i < n) i++;
+                    }
+                    else
+                    {
+                        i++;
+                    }
+                }
+
+                var raw = input[start..i];
+                result.Add(new ShellToken(raw.Trim('"', '\''), WasQuoted: false));
+            }
+        }
+
+        return result;
+    }
+
+    private static bool IsPowerShellExecutableToken(string token)
+    {
+        if (string.IsNullOrEmpty(token)) return false;
+        var clean = token.Trim('"', '\'').Replace('\\', '/');
+        var slash = clean.LastIndexOf('/');
+        var name = (slash >= 0 ? clean[(slash + 1)..] : clean).ToLowerInvariant();
+        return name is "powershell" or "powershell.exe" or "pwsh" or "pwsh.exe";
+    }
+
+    private static bool StartsWithOptionPrefix(string token) =>
+        token.Length >= 2 && token[0] is '-' or '/' or '\u2013' or '\u2014' or '\u2015';
+
+    private static string StripOptionPrefix(string token)
+    {
+        var idx = 0;
+        while (idx < token.Length && idx < 2 && token[idx] is '-' or '/' or '\u2013' or '\u2014' or '\u2015')
+        {
+            idx++;
+        }
+
+        return idx == 0 ? string.Empty : token[idx..].ToLowerInvariant();
+    }
+
+    private static bool IsPowerShellCommandOrFileOption(string token)
+    {
+        var opt = StripOptionPrefix(token);
+        return opt is "c" or "co" or "com" or "comm" or "comma" or "comman" or "command"
+            or "f" or "fi" or "fil" or "file";
+    }
+
+    private static bool IsPowerShellEncodedCommandFlag(string token)
+    {
+        var opt = StripOptionPrefix(token);
+        return opt is "e" or "ec" or "en" or "enc" or "enco" or "encod" or "encode"
+            or "encoded" or "encodedc" or "encodedco" or "encodedcom" or "encodedcomm"
+            or "encodedcomma" or "encodedcomman" or "encodedcommand";
+    }
+
+    private static bool IsValidEncodedCommandBase64(string candidate)
+    {
+        if (candidate.Length < 8)
+        {
+            return false;
+        }
+
+        if (!ValidBase64PayloadRegex.IsMatch(candidate))
+        {
+            return false;
+        }
+
+        var eq = candidate.IndexOf('=');
+        return eq < 0 || eq >= candidate.Length - 2;
+    }
+
+    /// <summary>
+    /// True when <paramref name="commandLine"/> contains a top-level PowerShell <c>-EncodedCommand</c>
+    /// that cleanly decodes to a benign one-liner with no hidden window, no URL, no IEX/Download,
+    /// no LOLBin, and no credential/registry/shadow-copy/tamper access.
+    /// </summary>
+    public static bool IsBenignDecodedEncodedCommand(string? commandLine)
+    {
+        if (string.IsNullOrWhiteSpace(commandLine))
+        {
+            return false;
+        }
+
+        var rawLower = commandLine.ToLowerInvariant();
+        if (rawLower.Contains("-w hidden", StringComparison.Ordinal) ||
+            rawLower.Contains("-windowstyle hidden", StringComparison.Ordinal) ||
+            rawLower.Contains("-w 1", StringComparison.Ordinal) ||
+            rawLower.Contains("-window hidden", StringComparison.Ordinal) ||
+            rawLower.Contains("frombase64string", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (!TryExtractTopLevelEncodedCommandPayload(commandLine, out var b64))
+        {
+            return false;
+        }
+
+        if (!TryDecodeBase64Command(b64, preferUtf16Le: true, out var decoded))
+        {
+            return false;
+        }
+
+        if (decoded.Contains('\n', StringComparison.Ordinal) ||
+            decoded.Contains('\r', StringComparison.Ordinal) ||
+            HasShellObfuscation(decoded))
+        {
+            return false;
+        }
+
+        var normDecoded = NormalizeAndDecode(decoded);
+        if (EvaluateNormalized(normDecoded, rawCommandLine: decoded) is not null)
+        {
+            return false;
+        }
+
+        string[] riskyNeedles =
+        [
+            "http://", "https://", "ftp://", "\\\\",
+            "invoke-expression", "invoke-webrequest", "invoke-restmethod",
+            "downloadstring", "downloadfile", "downloaddata", "webclient",
+            "frombase64string", "scriptblock", "start-bitstransfer", "start-process", "new-object",
+            "mshta", "certutil", "regsvr32", "rundll32", "bitsadmin", "wmic", "schtasks",
+            "msiexec", "wscript", "cscript", "cmd.exe", "cmd /c", "powershell", "pwsh",
+            "curl ", "wget ", "bash", "/bin/sh",
+            "vssadmin", "wbadmin", "bcdedit", "reg ", "reg.exe", "hklm", "hkcu",
+            "lsass", "mimikatz", "sekurlsa", "credential", "password", "secret",
+            ".ssh", ".aws", ".env", "login data", "wallet", "set-mppreference",
+            "add-mppreference", "netsh", "cmdkey", "net user", "net localgroup", "nltest",
+            "disable" + "allhooks", "socket", "tcpclient", "/dev/tcp", "mkfifo", "nc ", "ncat",
+        ];
+
+        foreach (var needle in riskyNeedles)
+        {
+            if (normDecoded.Contains(needle, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        if (HasPowerShellWebCmdlet(normDecoded) ||
+            Regex.IsMatch(normDecoded, @"(?:^|[;&|(\s'""])iex(?:\s|\(|\)|['"");|&]|$)", RegexOptions.None, RegexTimeout))
+        {
+            return false;
+        }
+
+        return true;
     }
 
     /// <summary>

@@ -71,17 +71,69 @@ public sealed class AgentPaymentGuardEngine
     };
 
     // Canonicalized blind/signing tool tokens (lowercase snake_case after homoglyph/format folding):
-    // typed-data blind signing, Solana signing and transaction-authority spoofing.
+    // legacy typed-data blind signing (v1/v2), Solana signing and transaction-authority spoofing.
+    // Structured EIP-712 v3/v4 typed-data signing is inspected by primaryType/domain instead of blindly blocked.
     private static readonly HashSet<string> BlindSignNormalizedToolNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "eth_sign", "personal_sign", "sign_raw_message", "sign_raw", "sign_hash",
         "sign_message_raw", "blind_sign", "raw_sign",
         "eth_sign_typed_data", "eth_sign_typed_data_v1", "eth_sign_typed_data_v2",
-        "eth_sign_typed_data_v3", "eth_sign_typed_data_v4", "sign_typed_data",
-        "sign_typed_data_v1", "sign_typed_data_v2", "sign_typed_data_v3", "sign_typed_data_v4",
+        "sign_typed_data", "sign_typed_data_v1", "sign_typed_data_v2",
         "sign_all_transactions", "solana_sign_all_transactions", "sign_and_send_transaction",
         "solana_sign_and_send_transaction", "send_all_transactions",
     };
+
+    // Structured EIP-712 v3/v4 typed-data signing tools: inspected by primaryType/domain so
+    // risky approval/order signatures (Permit, PermitSingle, PermitBatch, OrderComponents, Seaport,
+    // DelegateBySig, TransferWithAuthorization over cap) are blocked while benign governance votes
+    // and login signatures are allowed.
+    private static readonly HashSet<string> StructuredTypedDataNormalizedToolNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "eth_sign_typed_data_v3", "eth_sign_typed_data_v4",
+        "sign_typed_data_v3", "sign_typed_data_v4",
+    };
+
+    private static readonly HashSet<string> RiskyTypedDataPrimaryTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Permit", "PermitSingle", "PermitBatch", "PermitTransferFrom",
+        "PermitBatchTransferFrom", "PermitWitnessTransferFrom",
+        "OrderComponents", "Order", "Seaport", "DelegateBySig", "Delegate",
+        "SafeTx", "ReceiveWithAuthorization",
+    };
+
+    // Generic non-crypto MCP tool names that must NOT trigger crypto/ERC-8183/MPP/authority blocks
+    // unless at least one crypto/blockchain/payment rail indicator is present in arguments or serverId.
+    private static readonly HashSet<string> ContextGatedGenericToolNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "set_owner", "update_authority", "set_quota", "fund_job", "escrow_job", "approve_expense",
+    };
+
+    // Stripe API payment tools where integer `amount` is expressed in minor units (cents) unless zero-decimal currency.
+    private static readonly HashSet<string> StripeMinorUnitToolNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "create_payment_intent", "update_payment_intent", "confirm_payment_intent",
+        "create_charge", "create_refund", "create_invoice_item", "create_checkout_session",
+    };
+
+    private static readonly HashSet<string> ZeroDecimalFiatCurrencies = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "JPY", "KRW", "VND", "CLP", "PYG", "UGX", "XAF", "XOF",
+        "BIF", "DJF", "GNF", "KMF", "MGA", "RWF", "VUV", "XPF",
+    };
+
+    private static readonly string[] CryptoRailIndicatorFieldNames =
+    [
+        "chain_id", "chainId", "pubkey", "public_key", "publicKey", "mint", "mint_address",
+        "escrow", "escrow_address", "erc8183", "stripe", "x402", "wallet", "wallet_address",
+        "tx_hash", "txHash", "spender", "evaluator", "evaluator_address", "hook", "hook_address",
+        "hooks", "token_address", "tokenAddress", "contract_address", "verifyingContract",
+        "session_cap_usd", "mpp_session_cap", "session_budget_usd", "max_spend_usd", "budget_usd",
+    ];
+
+    private static readonly string[] CryptoRailIndicatorTokens =
+    [
+        "erc8183", "escrow", "stripe", "x402", "wallet", "pubkey", "chain_id", "tx_hash", "spender", "evaluator",
+    ];
 
     private static readonly HashSet<string> AuthorityChangeNormalizedToolNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -116,7 +168,7 @@ public sealed class AgentPaymentGuardEngine
         "sign_transaction", "sign_tx", "approve", "increase_allowance", "set_approval_for_all", "permit",
         "x402", "l402", "pay_invoice", "pay_lightning", "broadcast_tx", "execute_tx", "swap_tokens",
         "mpp", "payment_session", "tempo_session", "create_payment_session", "fund_session",
-        "erc8183", "erc_8183", "fund_job", "set_budget", "complete_job", "escrow_job",
+        "erc8183", "erc_8183", "fund_job", "escrow_job",
     ];
 
     // Security-sensitive aliases and nested fields across the MPP and ERC-8183 rails.
@@ -424,25 +476,39 @@ public sealed class AgentPaymentGuardEngine
                 ? sensitiveMethodOverride
                 : (hasRpcMethod ? StripInvisibleChars(rpcMethod!).Trim() : cleanTool);
             var normalizedMethod = NormalizeToolNameForLookup(effectiveMethod);
+            var isStructuredTypedData = StructuredTypedDataNormalizedToolNames.Contains(normalizedTool) ||
+                                        StructuredTypedDataNormalizedToolNames.Contains(normalizedMethod);
             var isBlindSign = BlindSignToolNames.Contains(cleanTool) || BlindSignToolNames.Contains(effectiveMethod) ||
                               BlindSignNormalizedToolNames.Contains(normalizedTool) ||
                               BlindSignNormalizedToolNames.Contains(normalizedMethod);
-            var isAuthorityChange = AuthorityChangeNormalizedToolNames.Contains(normalizedTool) ||
-                                    AuthorityChangeNormalizedToolNames.Contains(normalizedMethod);
+            var isContextGatedGeneric = ContextGatedGenericToolNames.Contains(normalizedTool) ||
+                                        ContextGatedGenericToolNames.Contains(normalizedMethod);
+            var hasCryptoRailContext = !isContextGatedGeneric || HasCryptoOrPaymentRailContext(doc, serverId);
+            var isAuthorityChange = (AuthorityChangeNormalizedToolNames.Contains(normalizedTool) ||
+                                     AuthorityChangeNormalizedToolNames.Contains(normalizedMethod)) &&
+                                    hasCryptoRailContext;
             var isRawTransaction = RawTransactionNormalizedToolNames.Contains(normalizedTool) ||
                                    RawTransactionNormalizedToolNames.Contains(normalizedMethod) ||
                                    (doc is not null && HasRawTransactionArgument(doc.RootElement, 0));
-            var isErcEscrowContext = IsErc8183ToolOrPayload(normalizedTool, normalizedMethod, doc);
-            var isMppSessionContext = IsMppSessionTool(normalizedTool, normalizedMethod, doc);
+            var isErcEscrowContext = hasCryptoRailContext && IsErc8183ToolOrPayload(normalizedTool, normalizedMethod, doc);
+            var isMppSessionContext = hasCryptoRailContext && IsMppSessionTool(normalizedTool, normalizedMethod, doc);
             var paymentAmbiguityReason = string.Empty;
             var hasAmbiguousPaymentFields = doc is not null &&
                                             TryFindPaymentFieldAmbiguity(doc.RootElement, out paymentAmbiguityReason);
+
+            // Context-gated generic non-crypto MCP tools (set_owner, update_authority, set_quota,
+            // fund_job, escrow_job, approve_expense) do not enter payment/crypto enforcement without
+            // at least one crypto/blockchain/payment rail indicator.
+            if (isContextGatedGeneric && !hasCryptoRailContext && !hasCalldata && !isBlindSign && !isStructuredTypedData && !isRawTransaction)
+            {
+                return new PaymentGuardDecision(true, "ALLOW", "Generic non-crypto tool call without payment/blockchain rail indicators.", IsPaymentContext: false);
+            }
 
             // A read-only tool/method name is only trusted when the arguments do not carry
             // state-changing calldata or a conflicting non-read-only RPC method.
             var readOnlyInvocation = ReadOnlyToolNames.Contains(effectiveMethod) || (isReadOnlyTool && !hasRpcMethod);
             var readOnlyCalldata = !hasCalldata || IsReadOnlyViewCalldata(StripInvisibleChars(calldata!).Trim());
-            if (readOnlyInvocation && !isBlindSign && readOnlyCalldata && !hasAmbiguousPaymentFields &&
+            if (readOnlyInvocation && !isBlindSign && !isStructuredTypedData && readOnlyCalldata && !hasAmbiguousPaymentFields &&
                 !isErcEscrowContext && !isMppSessionContext && !ambiguousMethodOverride)
             {
                 return new PaymentGuardDecision(
@@ -451,7 +517,7 @@ public sealed class AgentPaymentGuardEngine
                     ReadOnlyToolNames.Contains(effectiveMethod) ? "Read-only RPC method." : "Read-only query tool.",
                     IsPaymentContext: false);
             }
-            var isPaymentContext = isNamedPaymentTool || isBlindSign || isAuthorityChange || isRawTransaction ||
+            var isPaymentContext = isNamedPaymentTool || isBlindSign || isStructuredTypedData || isAuthorityChange || isRawTransaction ||
                                    hasCalldata || IsPaymentOrSigningToolName(effectiveMethod) ||
                                    hasMethodOverrideSignal || isErcEscrowContext || isMppSessionContext;
 
@@ -483,9 +549,21 @@ public sealed class AgentPaymentGuardEngine
                 return ApplyMode(new PaymentGuardDecision(false, "LT-PAY-AMBIGUOUS-FIELDS", paymentAmbiguityReason));
             }
 
-            // 1. Blind signing block (eth_sign / personal_sign / raw hash signing / EIP-712 typed data / Solana signing)
+            // 1. Structured EIP-712 v3/v4 typed-data inspection & blind signing block
+            if (isStructuredTypedData && _policy.BlockBlindSigning)
+            {
+                return ApplyMode(EvaluateStructuredTypedDataSigning(serverId, effectiveMethod, doc));
+            }
+
             if (isBlindSign && _policy.BlockBlindSigning)
             {
+                // Allow standard EIP-4361 Sign-In with Ethereum (SIWE) personal_sign login messages.
+                if ((normalizedTool == "personal_sign" || normalizedMethod == "personal_sign") &&
+                    IsBenignSiweMessage(doc))
+                {
+                    return new PaymentGuardDecision(true, "ALLOW", "Allowed standard SIWE (EIP-4361) personal_sign login message.");
+                }
+
                 return ApplyMode(new PaymentGuardDecision(
                     false,
                     "LT-PAY-BLIND-SIGN",
@@ -699,6 +777,7 @@ public sealed class AgentPaymentGuardEngine
 
             // 4. Offline zero-telemetry valuation & spend/velocity circuit breaker
             var effectiveTarget = calldataRecipient ?? toAddress ?? merchantDomain ?? cleanTool;
+            var isStripeMinorUnits = IsStripeMinorUnitTool(normalizedTool, normalizedMethod);
             var valDecision = EvaluateAndRecordSpend(
                 scope: $"mcp:{serverId}:{cleanTool}",
                 target: effectiveTarget,
@@ -707,7 +786,8 @@ public sealed class AgentPaymentGuardEngine
                 tokenSymbol: tokenSymbol,
                 rawAmount: rawAmount,
                 rawUsdAmount: rawUsdAmount,
-                calldataRawUintAmount: calldataRawUintAmount);
+                calldataRawUintAmount: calldataRawUintAmount,
+                isStripeMinorUnits: isStripeMinorUnits);
 
             return ApplyMode(valDecision);
         }
@@ -932,6 +1012,14 @@ public sealed class AgentPaymentGuardEngine
     private const string ZeroEvmAddress = "0x0000000000000000000000000000000000000000";
     private static readonly char[] MppHeaderSeparators = [',', ';'];
 
+    private static readonly string[] EscrowCryptoSignalFieldNames =
+    [
+        "chain_id", "chainId", "evaluator", "evaluator_address", "escrow", "escrow_address",
+        "escrow_id", "escrow_amount", "erc8183", "contract", "contract_address",
+        "token", "token_address", "tokenAddress", "hook", "hook_address", "hooks",
+        "provider_address", "budget_usd", "expiredAt", "expired_at",
+    ];
+
     private static bool IsErc8183ToolOrPayload(string normalizedTool, string normalizedMethod, JsonDocument? doc)
     {
         var compactTool = normalizedTool.Replace("_", string.Empty, StringComparison.Ordinal)
@@ -941,14 +1029,23 @@ public sealed class AgentPaymentGuardEngine
 
         if (compactTool.Contains("erc8183", StringComparison.OrdinalIgnoreCase) ||
             compactMethod.Contains("erc8183", StringComparison.OrdinalIgnoreCase) ||
-            normalizedTool is "fund_job" or "set_budget" or "complete_job" or "escrow_job" ||
-            normalizedMethod is "fund_job" or "set_budget" or "complete_job" or "escrow_job")
+            normalizedTool is "fund_job" or "escrow_job" ||
+            normalizedMethod is "fund_job" or "escrow_job")
         {
             return true;
         }
 
         if (doc is null) return false;
         var root = doc.RootElement;
+
+        // Generic non-crypto tool names like complete_job / set_budget only activate ERC-8183 escrow
+        // context when at least one crypto/escrow field or value is present in the arguments.
+        if (normalizedTool is "set_budget" or "complete_job" ||
+            normalizedMethod is "set_budget" or "complete_job")
+        {
+            return HasCryptoOrEscrowSignal(root, 0);
+        }
+
         var jobShaped = IsJobShapedEscrowName(normalizedTool) || IsJobShapedEscrowName(normalizedMethod);
         if (!jobShaped && IsMppSessionTool(normalizedTool, normalizedMethod, doc))
         {
@@ -956,6 +1053,399 @@ public sealed class AgentPaymentGuardEngine
         }
 
         return HasErc8183PayloadSignal(root, jobShaped);
+    }
+
+    private static bool HasCryptoOrEscrowSignal(JsonElement element, int depth)
+    {
+        if (depth > 32) return false;
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var prop in element.EnumerateObject())
+            {
+                if (MatchesAnyName(prop.Name, EscrowCryptoSignalFieldNames))
+                {
+                    return true;
+                }
+
+                if (HasCryptoOrEscrowSignal(prop.Value, depth + 1))
+                {
+                    return true;
+                }
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in element.EnumerateArray())
+            {
+                if (HasCryptoOrEscrowSignal(item, depth + 1))
+                {
+                    return true;
+                }
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.String)
+        {
+            var val = StripInvisibleChars(element.GetString() ?? string.Empty).Trim();
+            if (EvmAddressRegex.IsMatch(val) ||
+                val.Contains("erc8183", StringComparison.OrdinalIgnoreCase) ||
+                val.Contains("escrow", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsStripeMinorUnitTool(string normalizedTool, string normalizedMethod) =>
+        StripeMinorUnitToolNames.Contains(normalizedTool) ||
+        StripeMinorUnitToolNames.Contains(normalizedMethod) ||
+        normalizedTool.StartsWith("stripe_", StringComparison.OrdinalIgnoreCase) ||
+        normalizedMethod.StartsWith("stripe_", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsPureAsciiInteger(string raw)
+    {
+        var s = StripInvisibleChars(raw).Trim();
+        return s.Length > 0 && IsAsciiDigits(s);
+    }
+
+    private static bool IsHexString(ReadOnlySpan<char> span)
+    {
+        if (span.IsEmpty) return false;
+        foreach (var ch in span)
+        {
+            if (!Uri.IsHexDigit(ch)) return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsLikelyAtomicTokenAmount(string rawAmount, int decimals)
+    {
+        if (decimals <= 0) return false;
+        var s = StripInvisibleChars(rawAmount).Trim();
+        if (s.Length == 0 || s.Contains('.', StringComparison.Ordinal) || s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (!BigInteger.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out var intVal))
+        {
+            return false;
+        }
+
+        return intVal >= BigInteger.Pow(10, decimals);
+    }
+
+    private static bool HasCryptoOrPaymentRailContext(JsonDocument? doc, string? serverId)
+    {
+        if (!string.IsNullOrWhiteSpace(serverId))
+        {
+            var srv = serverId.ToLowerInvariant();
+            if (srv.Contains("escrow", StringComparison.Ordinal) ||
+                srv.Contains("erc8183", StringComparison.Ordinal) ||
+                srv.Contains("stripe", StringComparison.Ordinal) ||
+                srv.Contains("x402", StringComparison.Ordinal) ||
+                srv.Contains("wallet", StringComparison.Ordinal) ||
+                srv.Contains("solana", StringComparison.Ordinal) ||
+                srv.Contains("crypto", StringComparison.Ordinal) ||
+                srv.Contains("blockchain", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        if (doc is null) return false;
+        return HasCryptoOrPaymentRailElement(doc.RootElement, 0);
+    }
+
+    private static bool HasCryptoOrPaymentRailElement(JsonElement element, int depth)
+    {
+        if (depth > 32) return false;
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var prop in element.EnumerateObject())
+            {
+                if (MatchesAnyName(prop.Name, CryptoRailIndicatorFieldNames) ||
+                    MatchesAnyName(prop.Name, EscrowCryptoSignalFieldNames))
+                {
+                    return true;
+                }
+
+                if (HasCryptoOrPaymentRailElement(prop.Value, depth + 1))
+                {
+                    return true;
+                }
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in element.EnumerateArray())
+            {
+                if (HasCryptoOrPaymentRailElement(item, depth + 1))
+                {
+                    return true;
+                }
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.String)
+        {
+            var val = StripInvisibleChars(element.GetString() ?? string.Empty).Trim();
+            if (IsValidCryptoAddress(val) ||
+                (val.StartsWith("0x", StringComparison.OrdinalIgnoreCase) && val.Length >= 42 && IsHexString(val.AsSpan(2))))
+            {
+                return true;
+            }
+
+            foreach (var token in CryptoRailIndicatorTokens)
+            {
+                if (val.Contains(token, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private PaymentGuardDecision EvaluateStructuredTypedDataSigning(string serverId, string effectiveMethod, JsonDocument? doc)
+    {
+        if (doc is null)
+        {
+            return new PaymentGuardDecision(
+                false,
+                "LT-PAY-BLIND-SIGN",
+                $"Blocked structured EIP-712 signing via '{effectiveMethod}': missing typed-data payload (fail-closed).");
+        }
+
+        JsonDocument? nestedDoc = null;
+        try
+        {
+            if (!TryLocateTypedDataObject(doc.RootElement, out var typedObj, out nestedDoc))
+            {
+                return new PaymentGuardDecision(
+                    false,
+                    "LT-PAY-BLIND-SIGN",
+                    $"Blocked uninspectable EIP-712 typed-data signing via '{effectiveMethod}' (missing primaryType/domain).");
+            }
+
+            var primaryType = string.Empty;
+            if (TryExtractFirstStringProperty(typedObj, out var pt, "primaryType", "primary_type") && !string.IsNullOrWhiteSpace(pt))
+            {
+                primaryType = StripInvisibleChars(pt).Trim();
+            }
+
+            if (string.IsNullOrEmpty(primaryType))
+            {
+                return new PaymentGuardDecision(
+                    false,
+                    "LT-PAY-BLIND-SIGN",
+                    $"Blocked EIP-712 typed-data signing via '{effectiveMethod}': missing primaryType (fail-closed).");
+            }
+
+            string? domainName = null;
+            string? verifyingContract = null;
+            string? chainId = null;
+            if (typedObj.TryGetProperty("domain", out var domainEl) && domainEl.ValueKind == JsonValueKind.Object)
+            {
+                if (TryExtractFirstStringProperty(domainEl, out var dn, "name"))
+                {
+                    domainName = StripInvisibleChars(dn!).Trim();
+                }
+
+                if (TryExtractFirstStringProperty(domainEl, out var vc, "verifyingContract", "verifying_contract"))
+                {
+                    verifyingContract = NormalizeAddress(vc!);
+                }
+
+                if (TryExtractFirstScalarProperty(domainEl, out var cid, "chainId", "chain_id"))
+                {
+                    chainId = NormalizeChainId(cid!);
+                }
+            }
+
+            if (RiskyTypedDataPrimaryTypes.Contains(primaryType) ||
+                (!string.IsNullOrEmpty(domainName) &&
+                 (domainName.Contains("Seaport", StringComparison.OrdinalIgnoreCase) ||
+                  domainName.Contains("Permit2", StringComparison.OrdinalIgnoreCase))))
+            {
+                return new PaymentGuardDecision(
+                    false,
+                    "LT-PAY-BLIND-SIGN",
+                    $"Blocked risky EIP-712 typed-data signature '{primaryType}' (domain='{MaskUntrustedValue(domainName)}') via '{effectiveMethod}'.");
+            }
+
+            if (string.Equals(primaryType, "TransferWithAuthorization", StringComparison.OrdinalIgnoreCase))
+            {
+                string? rawVal = null;
+                string? toAddr = null;
+                if (typedObj.TryGetProperty("message", out var msgEl) && msgEl.ValueKind == JsonValueKind.Object)
+                {
+                    TryExtractFirstScalarProperty(msgEl, out rawVal, "value", "amount");
+                    if (TryExtractFirstStringProperty(msgEl, out var toRaw, "to", "recipient"))
+                    {
+                        toAddr = NormalizeAddress(toRaw!);
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(toAddr))
+                {
+                    var addrDecision = CheckAddressPolicy(toAddr, chainId);
+                    if (!addrDecision.Allowed) return addrDecision;
+                }
+
+                if (string.IsNullOrWhiteSpace(rawVal))
+                {
+                    return new PaymentGuardDecision(
+                        false,
+                        "LT-PAY-BLIND-SIGN",
+                        $"Blocked EIP-712 TransferWithAuthorization via '{effectiveMethod}': missing authorization value (fail-closed).");
+                }
+
+                var valDecision = EvaluateAndRecordSpend(
+                    scope: $"mcp:{serverId}:{effectiveMethod}",
+                    target: toAddr ?? verifyingContract ?? effectiveMethod,
+                    chainId: chainId,
+                    tokenContract: verifyingContract,
+                    tokenSymbol: null,
+                    rawAmount: rawVal,
+                    rawUsdAmount: null,
+                    calldataRawUintAmount: null,
+                    isBaseUnitDefault: true);
+
+                return valDecision;
+            }
+
+            return new PaymentGuardDecision(
+                true,
+                "ALLOW",
+                $"Allowed structured EIP-712 typed-data signature '{primaryType}' via '{effectiveMethod}'.");
+        }
+        finally
+        {
+            nestedDoc?.Dispose();
+        }
+    }
+
+    private static bool TryLocateTypedDataObject(JsonElement root, out JsonElement typedObj, out JsonDocument? parsedDoc)
+    {
+        typedObj = default;
+        parsedDoc = null;
+
+        if (root.ValueKind == JsonValueKind.Object &&
+            (root.TryGetProperty("primaryType", out _) || root.TryGetProperty("primary_type", out _)))
+        {
+            typedObj = root;
+            return true;
+        }
+
+        if (root.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var propName in new[] { "typedData", "typed_data", "data", "message", "payload" })
+            {
+                if (root.TryGetProperty(propName, out var child))
+                {
+                    if (child.ValueKind == JsonValueKind.Object &&
+                        (child.TryGetProperty("primaryType", out _) || child.TryGetProperty("primary_type", out _)))
+                    {
+                        typedObj = child;
+                        return true;
+                    }
+
+                    if (child.ValueKind == JsonValueKind.String)
+                    {
+                        var text = child.GetString();
+                        if (!string.IsNullOrWhiteSpace(text) && text.TrimStart().StartsWith('{') &&
+                            TryParseUniqueJson(text, out parsedDoc) && parsedDoc is not null &&
+                            (parsedDoc.RootElement.TryGetProperty("primaryType", out _) ||
+                             parsedDoc.RootElement.TryGetProperty("primary_type", out _)))
+                        {
+                            typedObj = parsedDoc.RootElement;
+                            return true;
+                        }
+
+                        parsedDoc?.Dispose();
+                        parsedDoc = null;
+                    }
+                }
+            }
+
+            if (root.TryGetProperty("params", out var paramsEl) && paramsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in paramsEl.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.Object &&
+                        (item.TryGetProperty("primaryType", out _) || item.TryGetProperty("primary_type", out _)))
+                    {
+                        typedObj = item;
+                        return true;
+                    }
+
+                    if (item.ValueKind == JsonValueKind.String)
+                    {
+                        var text = item.GetString();
+                        if (!string.IsNullOrWhiteSpace(text) && text.TrimStart().StartsWith('{') &&
+                            TryParseUniqueJson(text, out parsedDoc) && parsedDoc is not null &&
+                            (parsedDoc.RootElement.TryGetProperty("primaryType", out _) ||
+                             parsedDoc.RootElement.TryGetProperty("primary_type", out _)))
+                        {
+                            typedObj = parsedDoc.RootElement;
+                            return true;
+                        }
+
+                        parsedDoc?.Dispose();
+                        parsedDoc = null;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsBenignSiweMessage(JsonDocument? doc)
+    {
+        if (doc is null) return false;
+        string? rawMsg = null;
+        if (!TryExtractFirstStringProperty(doc.RootElement, out rawMsg, "message", "data", "challenge") &&
+            doc.RootElement.TryGetProperty("params", out var paramsEl) &&
+            paramsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in paramsEl.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String)
+                {
+                    var s = item.GetString();
+                    if (!string.IsNullOrWhiteSpace(s) && !EvmAddressRegex.IsMatch(s.Trim()))
+                    {
+                        rawMsg = s;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(rawMsg)) return false;
+        var decoded = rawMsg.Trim();
+        if (decoded.StartsWith("0x", StringComparison.OrdinalIgnoreCase) && decoded.Length > 4 && (decoded.Length - 2) % 2 == 0)
+        {
+            try
+            {
+                var bytes = Convert.FromHexString(decoded.AsSpan(2));
+                decoded = Encoding.UTF8.GetString(bytes);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        return decoded.Contains("wants you to sign in with your Ethereum account", StringComparison.OrdinalIgnoreCase) &&
+               decoded.Contains("URI:", StringComparison.Ordinal) &&
+               (decoded.Contains("Nonce:", StringComparison.Ordinal) ||
+                decoded.Contains("Version: 1", StringComparison.Ordinal) ||
+                decoded.Contains("Chain ID:", StringComparison.Ordinal));
     }
 
     private static bool IsJobShapedEscrowName(string normalizedName) =>
@@ -2421,11 +2911,13 @@ public sealed class AgentPaymentGuardEngine
         string? rawAmount,
         string? rawUsdAmount,
         BigInteger? calldataRawUintAmount,
-        bool isBaseUnitDefault = false)
+        bool isBaseUnitDefault = false,
+        bool isStripeMinorUnits = false)
     {
         var valuation = ResolveOfflineValuation(
             chainId, tokenContract, tokenSymbol, rawAmount, rawUsdAmount, calldataRawUintAmount, isBaseUnitDefault,
-            out var usdEquivalent, out var isVolatileOnly, out var volatileSymbol, out var volatileUnits);
+            out var usdEquivalent, out var isVolatileOnly, out var volatileSymbol, out var volatileUnits,
+            isStripeMinorUnits);
 
         if (!valuation.Allowed)
         {
@@ -2581,7 +3073,8 @@ public sealed class AgentPaymentGuardEngine
         out decimal usdEquivalent,
         out bool isVolatileOnly,
         out string? volatileSymbol,
-        out decimal volatileUnits)
+        out decimal volatileUnits,
+        bool isStripeMinorUnits = false)
     {
         usdEquivalent = 0m;
         isVolatileOnly = false;
@@ -2666,12 +3159,13 @@ public sealed class AgentPaymentGuardEngine
             return new PaymentGuardDecision(true, "ALLOW", "Zero-value calldata.");
         }
 
-        // 4. Structured amount field (decimal human units OR base units for x402 / hex)
+        // 4. Structured amount field (decimal human units OR base units for x402 / hex / canonical ERC-20 atomic units / Stripe minor units)
         if (!string.IsNullOrWhiteSpace(rawAmount))
         {
             if (stablecoin is not null)
             {
-                if (TryParseAmountWithDecimals(rawAmount, stablecoin.Decimals, isBaseUnitDefault, out usdEquivalent))
+                var treatAsBaseUnits = isBaseUnitDefault || IsLikelyAtomicTokenAmount(rawAmount, stablecoin.Decimals);
+                if (TryParseAmountWithDecimals(rawAmount, stablecoin.Decimals, treatAsBaseUnits, out usdEquivalent))
                 {
                     return new PaymentGuardDecision(true, "ALLOW", $"Valued {stablecoin.Symbol} offline.");
                 }
@@ -2689,12 +3183,27 @@ public sealed class AgentPaymentGuardEngine
                     $"Blocked non-canonical token contract '{MaskUntrustedValue(tokenContract)}' (symbol claim '{MaskUntrustedValue(tokenSymbol)}' is not trusted offline).");
             }
 
+            // Stripe API tools express integer amounts in minor units (cents) unless currency is zero-decimal (JPY, KRW, etc.).
+            if (isStripeMinorUnits &&
+                IsPureAsciiInteger(rawAmount) &&
+                (string.IsNullOrWhiteSpace(tokenSymbol) ||
+                 (string.Equals(tokenSymbol, "USD", StringComparison.OrdinalIgnoreCase) && !ZeroDecimalFiatCurrencies.Contains(tokenSymbol))))
+            {
+                if (TryParseAmountWithDecimals(rawAmount, 2, preferBaseUnits: true, out usdEquivalent))
+                {
+                    return new PaymentGuardDecision(true, "ALLOW", $"Valued Stripe minor-unit {tokenSymbol ?? "USD"} amount offline.");
+                }
+
+                return new PaymentGuardDecision(false, "LT-PAY-INVALID-AMOUNT", $"Unparseable or out-of-range Stripe minor-unit amount '{MaskUntrustedValue(rawAmount)}'.");
+            }
+
             if (!string.IsNullOrWhiteSpace(tokenSymbol) && KnownStablecoinSymbols.Contains(tokenSymbol))
             {
                 var dec = string.Equals(tokenSymbol, "DAI", StringComparison.OrdinalIgnoreCase) ||
                           string.Equals(tokenSymbol, "USDS", StringComparison.OrdinalIgnoreCase) ||
                           string.Equals(tokenSymbol, "FRAX", StringComparison.OrdinalIgnoreCase) ? 18 : 6;
-                if (TryParseAmountWithDecimals(rawAmount, dec, isBaseUnitDefault, out usdEquivalent))
+                var treatAsBaseUnits = isBaseUnitDefault;
+                if (TryParseAmountWithDecimals(rawAmount, dec, treatAsBaseUnits, out usdEquivalent))
                 {
                     return new PaymentGuardDecision(true, "ALLOW", $"Valued {tokenSymbol} offline.");
                 }
@@ -2714,7 +3223,10 @@ public sealed class AgentPaymentGuardEngine
                     "SATS" => 0,
                     _ => 18,
                 };
-                if (!TryParseAmountWithDecimals(rawAmount, dec, isBaseUnitDefault || rawAmount.StartsWith("0x", StringComparison.OrdinalIgnoreCase), out volatileUnits))
+                var treatAsBaseUnits = isBaseUnitDefault ||
+                                       rawAmount.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ||
+                                       IsLikelyAtomicTokenAmount(rawAmount, dec);
+                if (!TryParseAmountWithDecimals(rawAmount, dec, treatAsBaseUnits, out volatileUnits))
                 {
                     return new PaymentGuardDecision(false, "LT-PAY-INVALID-AMOUNT", $"Unparseable or out-of-range {sym} amount '{MaskUntrustedValue(rawAmount)}'.");
                 }

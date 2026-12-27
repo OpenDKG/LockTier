@@ -52,7 +52,13 @@ public static class LocalThreatHeuristics
 
     private static readonly string[] PhishKeywords =
     [
-        "verify", "login", "wallet", "airdrop", "claim", "recover", "seed", "sync", "unlock", "support", "secure", "update",
+        "verify", "login", "wallet", "wallet-connect", "airdrop", "claim", "recover", "seed", "sync", "unlock", "support", "secure", "update", "bonus",
+    ];
+
+    private static readonly string[] BenignDevDocsMarkers =
+    [
+        "-docs", "docs.", "-demo", "demo.", "-integration", "-sdk", "-example", "-examples",
+        "-tutorial", "-guide", "-sandbox", "-testnet", "-playground", "-starter", "-template",
     ];
 
     private static readonly string[] TempPathMarkers =
@@ -139,17 +145,24 @@ public static class LocalThreatHeuristics
         }
 
         // ClickFix / encoded PowerShell / LOLBins
-        if ((lower.Contains("powershell", StringComparison.Ordinal) || proc.Contains("powershell", StringComparison.Ordinal) || proc is "pwsh" or "pwsh.exe") &&
-            (CommandDeobfuscator.HasEncodedCommandOption(lower) ||
-             CommandDeobfuscator.HasEncodedCommandOption(cmd) ||
-             lower.Contains("frombase64string", StringComparison.Ordinal) ||
-             (lower.Contains("downloadstring", StringComparison.Ordinal) && lower.Contains("iex", StringComparison.Ordinal))))
+        if (lower.Contains("powershell", StringComparison.Ordinal) || proc.Contains("powershell", StringComparison.Ordinal) || proc is "pwsh" or "pwsh.exe")
         {
-            return new LocalHeuristicMatch(
-                "ioc:script:clickfix-powershell-encoded",
-                "security:malware",
-                "Encoded or in-memory PowerShell download/execution (ClickFix pattern)",
-                0.86);
+            var hasFromBase64OrDownloadIex =
+                lower.Contains("frombase64string", StringComparison.Ordinal) ||
+                (lower.Contains("downloadstring", StringComparison.Ordinal) && lower.Contains("iex", StringComparison.Ordinal));
+            var hasEncodedFlag =
+                CommandDeobfuscator.HasEncodedCommandOption(cmd) ||
+                CommandDeobfuscator.HasEncodedCommandOption(lower);
+
+            if (hasFromBase64OrDownloadIex ||
+                (hasEncodedFlag && !CommandDeobfuscator.IsBenignDecodedEncodedCommand(cmd)))
+            {
+                return new LocalHeuristicMatch(
+                    "ioc:script:clickfix-powershell-encoded",
+                    "security:malware",
+                    "Encoded or in-memory PowerShell download/execution (ClickFix pattern)",
+                    0.86);
+            }
         }
 
         if ((lower.Contains("mshta", StringComparison.Ordinal) && (lower.Contains("http://", StringComparison.Ordinal) || lower.Contains("https://", StringComparison.Ordinal))) ||
@@ -191,7 +204,7 @@ public static class LocalThreatHeuristics
         // Anti-Infostealer: non-browser process targeting credential stores or crypto wallets
         var isBrowser = proc is "chrome" or "chrome.exe" or "msedge" or "msedge.exe" or "brave" or "brave.exe" or "firefox" or "firefox.exe";
         if (!isBrowser &&
-            (lower.Contains("login data", StringComparison.Ordinal) ||
+            (TargetsBrowserLoginData(lower) ||
              lower.Contains("nkbihfbeogaeaoehlefnkodbefgpgknn", StringComparison.Ordinal) ||
              lower.Contains("bfnaelmomeimhlpmgjnjophhpkkoljpa", StringComparison.Ordinal) ||
              lower.Contains("exodus.wallet", StringComparison.Ordinal)))
@@ -204,6 +217,25 @@ public static class LocalThreatHeuristics
         }
 
         return null;
+    }
+
+    private static bool TargetsBrowserLoginData(string lower)
+    {
+        if (!lower.Contains("/login data", StringComparison.Ordinal) &&
+            !lower.Contains("\\login data", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return lower.Contains("user data", StringComparison.Ordinal) ||
+               lower.Contains("default", StringComparison.Ordinal) ||
+               lower.Contains("profile", StringComparison.Ordinal) ||
+               lower.Contains("chrome", StringComparison.Ordinal) ||
+               lower.Contains("edge", StringComparison.Ordinal) ||
+               lower.Contains("brave", StringComparison.Ordinal) ||
+               lower.Contains("chromium", StringComparison.Ordinal) ||
+               lower.Contains("opera", StringComparison.Ordinal) ||
+               lower.Contains("vivaldi", StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -335,7 +367,10 @@ public static class LocalThreatHeuristics
 
             var hasKeyword = PhishKeywords.Any(k => domain.Contains(k, StringComparison.Ordinal));
             var hasSuspiciousTld = SuspiciousTlds.Any(tld => domain.EndsWith(tld, StringComparison.Ordinal));
-            var isStrictCryptoBrand = HighValueCryptoBrands.Contains(brand) && !AmbiguousWordCryptoBrands.Contains(brand);
+            var isBenignDevDocs = BenignDevDocsMarkers.Any(m => domain.Contains(m, StringComparison.Ordinal));
+            var isStrictCryptoBrand = HighValueCryptoBrands.Contains(brand) &&
+                                      !AmbiguousWordCryptoBrands.Contains(brand) &&
+                                      !isBenignDevDocs;
             if (hasKeyword || hasSuspiciousTld || isStrictCryptoBrand)
             {
                 return new LocalHeuristicMatch(
@@ -365,9 +400,12 @@ public static class LocalThreatHeuristics
         }
 
         var hasSuspiciousTld = SuspiciousTlds.Any(tld => canonical.EndsWith(tld, StringComparison.Ordinal));
-        // K150/K151: Flag Punycode (IDN homograph) labels on ANY TLD (not just SuspiciousTlds)
-        // when the domain is not an allowlisted infrastructure root.
-        if (canonical.Contains("xn--", StringComparison.Ordinal) && !IsProtectedInfrastructureIndicator(canonical))
+        // K150/K151/v1.3.4: Flag Punycode (IDN homograph) domains only when they use mixed scripts
+        // (e.g. Cyrillic/Greek mixed with Latin), fail Unicode decoding, or fold to a ProtectedBrand.
+        // Normal single-script IDNs (e.g. xn--mnchen-3ya.de / xn--bcher-kva.example) are allowed.
+        if (canonical.Contains("xn--", StringComparison.Ordinal) &&
+            !IsProtectedInfrastructureIndicator(canonical) &&
+            IsSuspiciousPunycodeDomain(canonical))
         {
             return new LocalHeuristicMatch(
                 $"ioc:domain:{canonical}",
@@ -459,6 +497,11 @@ public static class LocalThreatHeuristics
         // itself under a trusted updater name. Only the vendor setup service folder is exempt
         // by path, because Windows Installer/VS/OneDrive updaters legitimately execute there.
         if (normPath.Contains("microsoft.visualstudio.setup.service", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        if (HasTrustedAuthenticodeSignature(processPath))
         {
             return null;
         }
@@ -621,7 +664,9 @@ public static class LocalThreatHeuristics
         "viber.com", "whatsapp.net", "whatsapp.com", "zoom.us",
         "npmjs.org", "pypi.org", "crates.io", "rust-lang.org", "golang.org", "python.org", "nodejs.org", "brew.sh",
         "docker.com", "docker.io", "jetbrains.com", "proton.me", "protonvpn.com", "mullvad.net", "tailscale.com",
-        "amazonaws.com", "cloudfront.net", "openai.com", "anthropic.com", "claude.ai",
+        "amazonaws.com", "cloudfront.net", "r2.cloudflarestorage.com", "digitaloceanspaces.com", "backblazeb2.com",
+        "storage.googleapis.com", "blob.core.windows.net", "fastlylb.net", "edgekey.net",
+        "openai.com", "anthropic.com", "claude.ai",
         "vercel.com", "netlify.com", "azureedge.net", "googleusercontent.com", "googlevideo.com", "ytimg.com",
         "fbcdn.net", "twimg.com", "gitlab.com", "bitbucket.org", "sentry.io", "datadoghq.com",
         "huggingface.co", "hf.co", "cursor.com", "cursor.sh", "windsurf.com", "deepseek.com",
@@ -839,9 +884,166 @@ public static class LocalThreatHeuristics
         if (b[0] == 20 && b[1] <= 127) return true;
         if (b[0] == 40 && b[1] >= 64 && b[1] <= 127) return true;
         if (b[0] == 52 && b[1] >= 96 && b[1] <= 111) return true;
+        // AWS CloudFront / S3 / EC2 standard ranges
+        if (b[0] == 3 || b[0] == 18 || b[0] == 54) return true;
+        if (b[0] == 13 && b[1] >= 224 && b[1] <= 239) return true;
+        if (b[0] == 52 && (b[1] == 216 || b[1] == 217)) return true;
         if (b[0] == 13 && (b[1] == 32 || b[1] == 33)) return true;
         if (b[0] == 99 && b[1] == 84) return true;
+        // Google Cloud Platform (GCP) standard ranges
+        if (b[0] == 34) return true;
+        if (b[0] == 35 && b[1] >= 184 && b[1] <= 191) return true;
         return false;
+    }
+
+    private static bool IsSuspiciousPunycodeDomain(string canonicalAsciiDomain)
+    {
+        string decoded;
+        try
+        {
+            decoded = new System.Globalization.IdnMapping().GetUnicode(canonicalAsciiDomain).ToLowerInvariant();
+        }
+        catch (ArgumentException)
+        {
+            // Malformed Punycode label -> treat as suspicious.
+            return true;
+        }
+
+        foreach (var label in decoded.Split('.'))
+        {
+            if (HasMixedScriptHomograph(label))
+            {
+                return true;
+            }
+        }
+
+        // Also check whether the confusable-folded ASCII form targets any protected brand.
+        var folded = FoldDomainConfusablesToAscii(decoded);
+        foreach (var (brand, officialRoots) in ProtectedBrands)
+        {
+            if (!folded.Contains(brand, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var isOfficial = officialRoots.Any(root =>
+                string.Equals(canonicalAsciiDomain, root, StringComparison.Ordinal) ||
+                canonicalAsciiDomain.EndsWith("." + root, StringComparison.Ordinal));
+            if (!isOfficial)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasMixedScriptHomograph(string label)
+    {
+        var hasLatin = false;
+        var hasCyrillic = false;
+        var hasGreek = false;
+        var hasOtherNonLatin = false;
+
+        foreach (var ch in label)
+        {
+            if (!char.IsLetter(ch)) continue;
+            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                (ch >= '\u00C0' && ch <= '\u024F') || (ch >= '\u1E00' && ch <= '\u1EFF'))
+            {
+                hasLatin = true;
+            }
+            else if (ch >= '\u0400' && ch <= '\u052F')
+            {
+                hasCyrillic = true;
+            }
+            else if (ch >= '\u0370' && ch <= '\u03FF')
+            {
+                hasGreek = true;
+            }
+            else
+            {
+                hasOtherNonLatin = true;
+            }
+        }
+
+        if (hasLatin && (hasCyrillic || hasGreek))
+        {
+            return true;
+        }
+
+        if (hasCyrillic && (hasGreek || hasOtherNonLatin))
+        {
+            return true;
+        }
+
+        if (hasGreek && hasOtherNonLatin)
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static string FoldDomainConfusablesToAscii(string unicodeDomain)
+    {
+        var decomposed = unicodeDomain.Normalize(System.Text.NormalizationForm.FormD);
+        var sb = new System.Text.StringBuilder(decomposed.Length);
+        foreach (var ch in decomposed)
+        {
+            if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(ch) == System.Globalization.UnicodeCategory.NonSpacingMark)
+            {
+                continue;
+            }
+
+            var mapped = ch switch
+            {
+                'а' => 'a', 'в' => 'b', 'е' => 'e', 'к' => 'k', 'м' => 'm', 'н' => 'h', 'о' => 'o',
+                'р' => 'p', 'с' => 'c', 'т' => 't', 'у' => 'y', 'х' => 'x', 'і' => 'i', 'ї' => 'i',
+                'ј' => 'j', 'ѕ' => 's', 'ԁ' => 'd', 'ԛ' => 'q', 'ԝ' => 'w', 'һ' => 'h', 'ӏ' => 'l',
+                'α' => 'a', 'β' => 'b', 'ε' => 'e', 'η' => 'n', 'ι' => 'i', 'κ' => 'k', 'ν' => 'v',
+                'ο' => 'o', 'ρ' => 'p', 'τ' => 't', 'υ' => 'u', 'χ' => 'x', 'ω' => 'w', 'ϲ' => 'c',
+                'ı' => 'i',
+                _ => ch,
+            };
+            sb.Append(mapped);
+        }
+
+        return sb.ToString().ToLowerInvariant();
+    }
+
+    private static bool HasTrustedAuthenticodeSignature(string processPath)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(processPath))
+        {
+            return false;
+        }
+
+        var path = processPath.Trim().Trim('"', '\'');
+        if (path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal))
+        {
+            path = path[4..];
+        }
+
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
+        try
+        {
+#pragma warning disable SYSLIB0057 // Authenticode signer extraction has no non-obsolete equivalent.
+            using var cert = System.Security.Cryptography.X509Certificates.X509Certificate.CreateFromSignedFile(path);
+#pragma warning restore SYSLIB0057
+            using var cert2 = new System.Security.Cryptography.X509Certificates.X509Certificate2(cert);
+            using var chain = new System.Security.Cryptography.X509Certificates.X509Chain();
+            chain.ChainPolicy.RevocationMode = System.Security.Cryptography.X509Certificates.X509RevocationMode.NoCheck;
+            return chain.Build(cert2);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static bool IsPrivateIp(IPAddress ip)

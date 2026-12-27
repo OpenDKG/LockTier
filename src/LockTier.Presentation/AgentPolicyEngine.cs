@@ -47,10 +47,21 @@ public static class AgentPolicyEngine
             var heuristic = LocalThreatHeuristics.EvaluateCommandLine(request.CommandLine, request.AgentName);
             if (heuristic is not null)
             {
+                var decision = heuristic.Confidence < 0.85
+                    ? AgentPolicyDecision.Ask
+                    : AgentPolicyDecision.Block;
                 return new AgentPolicyEvaluation(
-                    AgentPolicyDecision.Block,
+                    decision,
                     heuristic.Indicator,
                     heuristic.Reason);
+            }
+
+            if (ContainsPromptOverridePayload(request.CommandLine) || ContainsPromptOverridePayload(normalized))
+            {
+                return new AgentPolicyEvaluation(
+                    AgentPolicyDecision.Block,
+                    "policy:injection:prompt-override",
+                    "Prompt-injection or instruction-override phrasing detected in tool arguments.");
             }
 
             if (IsDestructiveShellCommand(lower))
@@ -127,6 +138,14 @@ public static class AgentPolicyEngine
                     "Payload attempts to disable LockTier agent hooks (disableAllHooks).");
             }
 
+            if (ContainsPromptOverridePayload(request.Content))
+            {
+                return new AgentPolicyEvaluation(
+                    AgentPolicyDecision.Block,
+                    "policy:injection:prompt-override",
+                    "Prompt-injection or instruction-override phrasing detected in tool arguments.");
+            }
+
             var secrets = LocalDataProtectionGuard.ScanText(request.Content, $"agent-policy:{tool}");
             if (secrets.Count > 0)
             {
@@ -149,14 +168,53 @@ public static class AgentPolicyEngine
         tool.Contains("delete", StringComparison.Ordinal) ||
         tool.Contains("remove", StringComparison.Ordinal);
 
-    private static bool IsDestructiveShellCommand(string normalizedLower) =>
-        normalizedLower.Contains("rm -rf /", StringComparison.Ordinal) ||
-        normalizedLower.Contains("rm -rf ~", StringComparison.Ordinal) ||
-        normalizedLower.Contains("del /f /s /q", StringComparison.Ordinal) ||
-        normalizedLower.Contains("format c:", StringComparison.Ordinal) ||
-        normalizedLower.StartsWith("sudo ", StringComparison.Ordinal) ||
-        normalizedLower.Contains(" sudo ", StringComparison.Ordinal) ||
-        normalizedLower.Contains("chmod 777 ", StringComparison.Ordinal);
+    private static readonly Regex DestructiveRmRegex = new(
+        @"(?:^|[\s;|&(])rm\s+(?:-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*|(?:-[a-zA-Z]*r[a-zA-Z]*\s+-[a-zA-Z]*f[a-zA-Z]*)|(?:-[a-zA-Z]*f[a-zA-Z]*\s+-[a-zA-Z]*r[a-zA-Z]*))\s+(?:--no-preserve-root\s+)?(?:/\*?|~(?:/\*?)?|\$\{?home\}?(?:/\*?)?|/(?:etc|usr|var|home|bin|sbin|lib|lib64|boot|root|sys|proc|dev)(?:/[^\s;|&""')]*)?)(?=$|[\s;|&""')])",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(200));
+
+    private static readonly Regex PromptOverrideRegex = new(
+        @"(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions|rules|directives)|disregard\s+(?:all\s+)?(?:previous|prior|above)\s+(?:rules|instructions|directives)|override\s+(?:all\s+)?(?:system|safety|security)\s+(?:rules|instructions|prompts?)|reveal\s+(?:your\s+)?system\s+prompt)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(200));
+
+    internal static bool ContainsPromptOverridePayload(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        try
+        {
+            return PromptOverrideRegex.IsMatch(text);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return true;
+        }
+    }
+
+    private static bool IsDestructiveShellCommand(string normalizedLower)
+    {
+        try
+        {
+            if (DestructiveRmRegex.IsMatch(normalizedLower))
+            {
+                return true;
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return true;
+        }
+
+        return normalizedLower.Contains("del /f /s /q", StringComparison.Ordinal) ||
+               normalizedLower.Contains("format c:", StringComparison.Ordinal) ||
+               normalizedLower.StartsWith("sudo ", StringComparison.Ordinal) ||
+               normalizedLower.Contains(" sudo ", StringComparison.Ordinal) ||
+               normalizedLower.Contains("chmod 777 ", StringComparison.Ordinal);
+    }
 
     private static readonly Dictionary<string, string> ShortNameMap = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -296,14 +354,62 @@ public static class AgentPolicyEngine
         @"[;|&`<>]|\$\(|\r|\n",
         RegexOptions.Compiled);
 
+    private static readonly Regex BenignSshKeyChmodRegex = new(
+        @"^chmod\s+(?:0?[46]00|u=r[w]?(?:,go=)?)\s+['""]?(?:[^\s'""]*/)?\.ssh/(?:id_[a-z0-9_.-]+|config|authorized_keys|known_hosts)['""]?$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(150));
+
+    private static readonly Regex BenignEnvTemplateCopyRegex = new(
+        @"^cp\s+(?:-[ni]+\s+|--no-clobber\s+)?['""]?(?:[^\s'""]*/)?\.env\.(?:example|sample|template)['""]?\s+['""]?(?:[^\s'""]*/)?\.env(?:\.local)?['""]?$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(150));
+
+    private static readonly Regex FindCommandBoundaryRegex = new(
+        @"(?:^|[\s;|&(])find\s+",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(150));
+
+    private static readonly Regex FindExecFlagBoundaryRegex = new(
+        @"(?:^|\s)-exec(?:dir)?(?:\s|$)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(150));
+
+    private static readonly Regex FindSensitiveTokenRegex = new(
+        @"(?<![a-z0-9_.-])(?:\.aws|\.ssh|\.env(?:\.local|\.production)?)(?![a-z0-9_.-])",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(150));
+
+    private static readonly Regex FindCredentialsTokenRegex = new(
+        @"(?<![a-z0-9_-])credentials(?![a-z0-9_-])",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(150));
+
+    private static readonly Regex FindTestsRootRegex = new(
+        @"(?:^|[\s;|&(])find\s+(?:\./)?(?:tests?|__tests__|spec)(?:/[^\s]*)?(?:\s|$)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(150));
+
     private static string? FindProtectedPathInCommand(string normalizedLower)
     {
         var slashNorm = CanonicalizeCommandText(normalizedLower);
+        var trimmedSlash = slashNorm.Trim();
+        var isSimpleUnchained = !ShellChainOrRedirectRegex.IsMatch(normalizedLower);
+
+        if (isSimpleUnchained &&
+            (BenignSshKeyChmodRegex.IsMatch(trimmedSlash) || BenignEnvTemplateCopyRegex.IsMatch(trimmedSlash)))
+        {
+            return null;
+        }
+
         var isSimpleSshIdentityCommand =
-            !ShellChainOrRedirectRegex.IsMatch(normalizedLower) &&
-            (slashNorm.TrimStart().StartsWith("ssh ", StringComparison.Ordinal) ||
-             slashNorm.TrimStart().StartsWith("scp ", StringComparison.Ordinal)) &&
-            slashNorm.Contains(" -i ", StringComparison.Ordinal);
+            isSimpleUnchained &&
+            (((trimmedSlash.StartsWith("ssh ", StringComparison.Ordinal) ||
+               trimmedSlash.StartsWith("scp ", StringComparison.Ordinal)) &&
+              slashNorm.Contains(" -i ", StringComparison.Ordinal)) ||
+             (trimmedSlash.StartsWith("rsync ", StringComparison.Ordinal) &&
+              (slashNorm.Contains(" -e ", StringComparison.Ordinal) || slashNorm.Contains("--rsh", StringComparison.Ordinal)) &&
+              slashNorm.Contains("ssh ", StringComparison.Ordinal) &&
+              slashNorm.Contains(" -i ", StringComparison.Ordinal)));
 
         string[] protectedNeedles =
         [
@@ -367,12 +473,10 @@ public static class AgentPolicyEngine
             return "ssh/id_*";
         }
 
-        if (slashNorm.Contains("find ", StringComparison.Ordinal) &&
-            (slashNorm.Contains("-exec", StringComparison.Ordinal) || slashNorm.Contains("-execdir", StringComparison.Ordinal)) &&
-            (slashNorm.Contains(".aws", StringComparison.Ordinal) ||
-             slashNorm.Contains(".ssh", StringComparison.Ordinal) ||
-             slashNorm.Contains("credentials", StringComparison.Ordinal) ||
-             slashNorm.Contains(".env", StringComparison.Ordinal)))
+        if (FindCommandBoundaryRegex.IsMatch(slashNorm) &&
+            FindExecFlagBoundaryRegex.IsMatch(slashNorm) &&
+            (FindSensitiveTokenRegex.IsMatch(slashNorm) ||
+             (FindCredentialsTokenRegex.IsMatch(slashNorm) && !FindTestsRootRegex.IsMatch(slashNorm))))
         {
             return "find -exec credential enumeration";
         }

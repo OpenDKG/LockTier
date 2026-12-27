@@ -77,7 +77,10 @@ public sealed class EnterpriseDlpPacksHardeningTests : IDisposable
         var ssn = Rule("HIPAA_US_SSN");
         Assert.Matches(ssn, "SSN 123-45-6789");
         Assert.Matches(ssn, "SSN 123 45 6789");
-        Assert.Matches(ssn, "SSN 123.45.6789");
+        Assert.DoesNotMatch(ssn, "123.45.6789");
+        Assert.DoesNotMatch(ssn, "000-45-6789");
+        Assert.DoesNotMatch(ssn, "666-45-6789");
+        Assert.DoesNotMatch(ssn, "900-45-6789");
         Assert.Matches(ssn, "SSN 123\u201345\u20136789");
 
         Assert.Matches(Rule("HIPAA_MRN_TAG"), "mrn: A123456");

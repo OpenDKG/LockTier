@@ -72,8 +72,13 @@ public static class LocalDataProtectionGuard
     private static readonly string[] SensitiveTargetNeedles =
     [
         "id_rsa", "id_ed25519", ".aws/credentials", @".aws\credentials",
-        "login data", "exodus.wallet", "metamask", ".env",
+        "login data", "exodus.wallet", "metamask",
     ];
+
+    private static readonly Regex SensitiveEnvTokenRegex = new(
+        @"(?:^|[\s/\\=@:'""<|;&(])\.env(?:\.(?:local|production|prod|dev|development|staging|secret|secrets|test))?(?=$|[\s'""|;&)>,])",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
 
     private static readonly HashSet<string> SkippedDirectories = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -254,24 +259,32 @@ public static class LocalDataProtectionGuard
         return false;
     }
 
-    private static bool IsLocalDevDatabaseHost(string rawUri)
+    internal static bool IsLocalDevDatabaseHost(string rawUri)
     {
         var schemeEnd = rawUri.IndexOf("://", StringComparison.Ordinal);
-        var authorityStart = schemeEnd >= 0 ? schemeEnd + 3 : 0;
+        if (schemeEnd < 0)
+        {
+            return false;
+        }
+
+        var authorityStart = schemeEnd + 3;
         var authority = rawUri.AsSpan(authorityStart);
-        var authorityEnd = authority.IndexOfAny('/', '?', '#');
+        var authorityEnd = authority.IndexOfAny(['/', '?', '#', '\\']);
         if (authorityEnd >= 0)
         {
             authority = authority[..authorityEnd];
         }
 
-        var atIdx = authority.LastIndexOf('@');
-        if (atIdx < 0 || atIdx + 1 >= authority.Length)
+        var firstAt = authority.IndexOf('@');
+        var lastAt = authority.LastIndexOf('@');
+        // Fail closed when multiple '@' appear in the authority (e.g. appending "@localhost"
+        // to a real DB URI without a path separator). RFC 3986 requires '@' in userinfo to be %40.
+        if (firstAt < 0 || firstAt != lastAt || firstAt + 1 >= authority.Length)
         {
             return false;
         }
 
-        var hostPart = authority[(atIdx + 1)..];
+        var hostPart = authority[(firstAt + 1)..];
         if (hostPart.StartsWith("[", StringComparison.Ordinal))
         {
             var closeBracket = hostPart.IndexOf(']');
@@ -290,9 +303,16 @@ public static class LocalDataProtectionGuard
         }
 
         var host = hostPart.ToString().Trim().ToLowerInvariant();
-        return host is "localhost" or "127.0.0.1" or "::1" or "example.com" ||
-               host.EndsWith(".localhost", StringComparison.Ordinal) ||
-               host.EndsWith(".example.com", StringComparison.Ordinal);
+        if (host is "localhost" or "127.0.0.1" or "::1" or "example.com" ||
+            host.EndsWith(".localhost", StringComparison.Ordinal) ||
+            host.EndsWith(".example.com", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        // Single-label local Docker Compose / Kubernetes service hostnames (strictly no dot).
+        return !host.Contains('.', StringComparison.Ordinal) &&
+               host is "db" or "postgres" or "redis" or "mysql" or "mongo" or "rabbitmq" or "cache";
     }
 
     private static string ExtractSecretBody(string secretType, string rawMatch)
@@ -305,7 +325,7 @@ public static class LocalDataProtectionGuard
             if (schemeEnd >= 0)
             {
                 var authority = trimmed.AsSpan(schemeEnd + 3);
-                var authorityEnd = authority.IndexOfAny('/', '?', '#');
+                var authorityEnd = authority.IndexOfAny(['/', '?', '#', '\\']);
                 if (authorityEnd >= 0)
                 {
                     authority = authority[..authorityEnd];
@@ -372,11 +392,11 @@ public static class LocalDataProtectionGuard
     private static readonly string[] PlaceholderWords =
     [
         "exampleplaceholder", "placeholder", "development", "password", "changeme", "changeit",
-        "redacted", "postgres", "database", "example", "replace", "notreal", "fixture", "testing",
+        "redacted", "postgres", "database", "notareal", "example", "replace", "notreal", "fixture", "testing",
         "openai", "github", "stripe", "sample", "secret", "access", "client", "passwd", "insert",
-        "qwerty", "token", "value", "dummy", "yours", "enter", "local", "change", "test", "mock",
-        "fake", "your", "here", "goes", "with", "pass", "user", "todo", "key", "api", "bot",
-        "app", "jwt", "pwd", "not", "real", "dev", "put",
+        "qwerty", "bearer", "token", "value", "dummy", "yours", "enter", "local", "change", "slack",
+        "test", "mock", "fake", "your", "here", "goes", "with", "pass", "user", "todo", "unit",
+        "key", "api", "bot", "app", "jwt", "pwd", "not", "real", "dev", "put", "v1", "v2",
     ];
 
     private static readonly HashSet<string> StandaloneShortPlaceholderWords = new(StringComparer.Ordinal)
@@ -472,7 +492,9 @@ public static class LocalDataProtectionGuard
                 i = start;
             }
 
-            // 4. Monotonic sequential lowercase letters (e.g., abcd, abcdefghijklmnop) of length >= 4
+            // 4. Monotonic sequential lowercase letters (e.g., abc, abcd, abcdefghijklmnop) of length >= 3
+            //    Does NOT set sawExplicitPlaceholderOrFiller on its own, so pure A-Z/0-9 synthetic
+            //    tokens still trigger DLP while "abc123examplekeynotreal00000000" is exempted.
             if (seg[i] is >= 'a' and <= 'z')
             {
                 var start = i;
@@ -483,7 +505,7 @@ public static class LocalDataProtectionGuard
                     i++;
                 }
 
-                if (i - start >= 4)
+                if (i - start >= 3)
                 {
                     continue;
                 }
@@ -634,6 +656,10 @@ public static class LocalDataProtectionGuard
         if (!hasUploadIntent) return null;
 
         var matchedTarget = SensitiveTargetNeedles.FirstOrDefault(t => lower.Contains(t, StringComparison.Ordinal));
+        if (matchedTarget is null && ContainsSensitiveEnvTarget(lower))
+        {
+            matchedTarget = ".env";
+        }
         if (matchedTarget is null) return null;
 
         return new LocalHeuristicMatch(
@@ -641,6 +667,23 @@ public static class LocalDataProtectionGuard
             PolicyCategory: "security:spyware",
             Reason: $"Data Protection (DLP) flagged {processName} attempting to upload sensitive file/store ('{matchedTarget}') over network.",
             Confidence: 0.85);
+    }
+
+    private static bool ContainsSensitiveEnvTarget(string lower)
+    {
+        if (!lower.Contains(".env", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        try
+        {
+            return SensitiveEnvTokenRegex.IsMatch(lower);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return true;
+        }
     }
 
     private const long MaxFullReadBytes = 2L * 1024 * 1024;   // Read full text up to 2 MiB
@@ -754,7 +797,7 @@ public static class LocalDataProtectionGuard
                 var text = TryReadScannableText(rootPath, info.Length);
                 if (!string.IsNullOrEmpty(text))
                 {
-                    findings.AddRange(ScanText(text, Path.GetFileName(rootPath)));
+                    findings.AddRange(ScanText(AiAgentConfigAuditScanner.StripInlineLockTierIgnoreLines(text), Path.GetFileName(rootPath)));
                 }
             }
             catch
@@ -770,6 +813,7 @@ public static class LocalDataProtectionGuard
             return findings;
         }
 
+        var ignorePatterns = AiAgentConfigAuditScanner.LoadLockTierIgnorePatterns(rootPath);
         var scanned = 0;
         var stack = new Stack<string>();
         stack.Push(rootPath);
@@ -791,6 +835,11 @@ public static class LocalDataProtectionGuard
             {
                 var name = Path.GetFileName(sub);
                 if (string.IsNullOrWhiteSpace(name) || SkippedDirectories.Contains(name))
+                {
+                    continue;
+                }
+
+                if (ignorePatterns.Count > 0 && AiAgentConfigAuditScanner.IsIgnoredByLockTierIgnore(rootPath, sub, ignorePatterns))
                 {
                     continue;
                 }
@@ -835,6 +884,11 @@ public static class LocalDataProtectionGuard
                     continue;
                 }
 
+                if (ignorePatterns.Count > 0 && AiAgentConfigAuditScanner.IsIgnoredByLockTierIgnore(rootPath, file, ignorePatterns))
+                {
+                    continue;
+                }
+
                 if (!string.IsNullOrEmpty(ext) && SkippedBinaryExtensions.Contains(ext))
                 {
                     continue;
@@ -867,7 +921,7 @@ public static class LocalDataProtectionGuard
 
                     scanned++;
                     var rel = Path.GetRelativePath(rootPath, file);
-                    var hits = ScanText(text, rel);
+                    var hits = ScanText(AiAgentConfigAuditScanner.StripInlineLockTierIgnoreLines(text), rel);
                     findings.AddRange(hits);
                 }
                 catch

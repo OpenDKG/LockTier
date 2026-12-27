@@ -71,9 +71,9 @@ public sealed class LockTierGatewayEngine : IDisposable
 
     private static readonly (string Name, Regex Pattern)[] RedactablePatterns =
     [
-        ("PEM-PRIVATE-KEY", new Regex(@"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----(?:(?!-----BEGIN )[\s\S]){0,8192}?-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----", RegexOptions.Compiled, RegexTimeout)),
-        ("PGP-PRIVATE-KEY", new Regex(@"-----BEGIN PGP PRIVATE KEY BLOCK-----(?:(?!-----BEGIN )[\s\S]){0,16384}?-----END PGP PRIVATE KEY BLOCK-----", RegexOptions.Compiled, RegexTimeout)),
-        ("PUTTY-PRIVATE-KEY", new Regex(@"PuTTY-User-Key-File-\d+:[^\r\n]*", RegexOptions.Compiled, RegexTimeout)),
+        ("PEM-PRIVATE-KEY", new Regex(@"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----(?:(?!-----BEGIN )(?:\\n|[\s\S])){0,8192}?-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----", RegexOptions.Compiled, RegexTimeout)),
+        ("PGP-PRIVATE-KEY", new Regex(@"-----BEGIN PGP PRIVATE KEY BLOCK-----(?:(?!-----BEGIN )(?:\\n|[\s\S])){0,16384}?-----END PGP PRIVATE KEY BLOCK-----", RegexOptions.Compiled, RegexTimeout)),
+        ("PUTTY-PRIVATE-KEY", new Regex(@"PuTTY-User-Key-File-\d+:[^\r\n""\\]*", RegexOptions.Compiled, RegexTimeout)),
         ("AI-API-KEY", new Regex(@"\bsk-(?:proj-|ant-api\d{2}-)?[A-Za-z0-9_-]{24,}\b", RegexOptions.NonBacktracking, RegexTimeout)),
         ("STRIPE-SECRET", new Regex(@"\b(?:sk|rk)_live_[A-Za-z0-9]{20,}\b", RegexOptions.Compiled, RegexTimeout)),
         ("STRIPE-WEBHOOK-SECRET", new Regex(@"\bwhsec_[A-Za-z0-9]{32,}\b", RegexOptions.Compiled, RegexTimeout)),
@@ -82,15 +82,15 @@ public sealed class LockTierGatewayEngine : IDisposable
         ("PYPI-TOKEN", new Regex(@"\bpypi-[A-Za-z0-9_-]{40,}\b", RegexOptions.Compiled, RegexTimeout)),
         ("GITLAB-TOKEN", new Regex(@"\bglpat-[A-Za-z0-9_-]{20,}\b", RegexOptions.Compiled, RegexTimeout)),
         ("AWS-ACCESS-KEY", new Regex(@"\bAKIA[0-9A-Z]{16}\b", RegexOptions.Compiled, RegexTimeout)),
-        ("AWS-SECRET-KEY", new Regex(@"(?i)\baws_secret_access_key\s*[:=]\s*['""]?[A-Za-z0-9/+=]{40}['""]?", RegexOptions.Compiled, RegexTimeout)),
+        ("AWS-SECRET-KEY", new Regex(@"(?i)\baws_secret_access_key\s*[:=]\s*(?:\\""[A-Za-z0-9/+=]{40}\\""|'[A-Za-z0-9/+=]{40}'|""[A-Za-z0-9/+=]{40}""|[A-Za-z0-9/+=]{40})", RegexOptions.Compiled, RegexTimeout)),
         ("SLACK-TOKEN", new Regex(@"\bxox[baprs]-[0-9A-Za-z-]{12,}\b", RegexOptions.Compiled, RegexTimeout)),
         ("GOOGLE-API-KEY", new Regex(@"\bAIza[0-9A-Za-z_-]{35}\b", RegexOptions.Compiled, RegexTimeout)),
         ("OPENDKG-TOKEN", new Regex(@"\bopd_[A-Za-z0-9_-]{16,}\b", RegexOptions.Compiled, RegexTimeout)),
         ("TELEGRAM-BOT-TOKEN", new Regex(@"\b\d{8,11}:AA[A-Za-z0-9_-]{33}\b", RegexOptions.NonBacktracking, RegexTimeout)),
         ("JWT-TOKEN", new Regex(@"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b", RegexOptions.Compiled, RegexTimeout)),
-        ("DB-CONNECTION-STRING", new Regex(@"(?i)\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|amqp|mssql)://[^:\s/'""]+:[^@\s'""]{4,}@[^\s'""]+", RegexOptions.Compiled, RegexTimeout)),
+        ("DB-CONNECTION-STRING", new Regex(@"(?i)\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|amqp|mssql)://[^:\s/'""\\]+:[^@\s'""\\]{4,}@[^\s'""\\]+", RegexOptions.Compiled, RegexTimeout)),
         ("BEARER-TOKEN", new Regex(@"(?i)\bAuthorization\s*:\s*Bearer\s+[A-Za-z0-9._-]{20,}", RegexOptions.Compiled, RegexTimeout)),
-        ("HARDCODED-SECRET", new Regex(@"(?i)\b(?:DB_PASSWORD|DATABASE_PASSWORD|API_SECRET|CLIENT_SECRET|JWT_SECRET|APP_SECRET)\s*[:=]\s*['""]?[^\s'""#]{8,}['""]?", RegexOptions.NonBacktracking, RegexTimeout)),
+        ("HARDCODED-SECRET", new Regex(@"(?i)\b(?:DB_PASSWORD|DATABASE_PASSWORD|API_SECRET|CLIENT_SECRET|JWT_SECRET|APP_SECRET)\s*[:=]\s*(?:\\""[^\s'""#\\]{8,}\\""|'[^\s'""#\\]{8,}'|""[^\s'""#\\]{8,}""|[^\s'""#\\]{8,})", RegexOptions.NonBacktracking, RegexTimeout)),
     ];
 
     private static readonly HashSet<string> HopByHopHeaders = new(StringComparer.OrdinalIgnoreCase)
@@ -126,6 +126,15 @@ public sealed class LockTierGatewayEngine : IDisposable
         "api.cohere.com",
         "api.cohere.ai",
         "api.fireworks.ai",
+        "router.huggingface.co",
+        "api-inference.huggingface.co",
+        "api.cloudflare.com",
+        "gateway.ai.cloudflare.com",
+        "api.cerebras.ai",
+        "api.replicate.com",
+        "api.sambanova.ai",
+        "integrate.api.nvidia.com",
+        "api.voyageai.com",
     ];
 
     private static readonly string[] AuthorizationProviderSuffixes =
@@ -175,7 +184,10 @@ public sealed class LockTierGatewayEngine : IDisposable
         if (string.Equals(headerName, "Authorization", StringComparison.OrdinalIgnoreCase))
         {
             return AuthorizationProviderHosts.Any(h => string.Equals(host, h, StringComparison.OrdinalIgnoreCase)) ||
-                   AuthorizationProviderSuffixes.Any(s => host.EndsWith(s, StringComparison.OrdinalIgnoreCase) && host.Length > s.Length);
+                   AuthorizationProviderSuffixes.Any(s => host.EndsWith(s, StringComparison.OrdinalIgnoreCase) && host.Length > s.Length) ||
+                   (host.StartsWith("bedrock-runtime.", StringComparison.OrdinalIgnoreCase) &&
+                    host.EndsWith(".amazonaws.com", StringComparison.OrdinalIgnoreCase) &&
+                    host.Length > "bedrock-runtime..amazonaws.com".Length);
         }
 
         if (string.Equals(headerName, "X-Api-Key", StringComparison.OrdinalIgnoreCase))
@@ -980,8 +992,19 @@ public sealed class LockTierGatewayEngine : IDisposable
             }
         }
 
-        // 2. Cryptographically signed Runtime Shields (K85: evaluate decodedForScan so \uXXXX/HTML/URL escapes cannot bypass shields)
-        var shieldHit = _runtimeShields.EvaluateMcpContent(decodedForScan, pathLabel);
+        // 2. Cryptographically signed Runtime Shields — scope mcp_config / indirect-injection shields
+        // to structured tool_calls arguments, tools/mcp_servers definitions, and tool role outputs
+        // instead of plain conversational user Q&A prompts (while DLP above still scans the entire payload).
+        var shieldTarget = ExtractShieldInspectableContent(processed, pathLabel);
+        var shieldScanView = string.IsNullOrEmpty(shieldTarget)
+            ? string.Empty
+            : ReferenceEquals(shieldTarget, processed)
+                ? decodedForScan
+                : BuildNormalizedDlpView(shieldTarget);
+
+        var shieldHit = !string.IsNullOrEmpty(shieldScanView)
+            ? _runtimeShields.EvaluateMcpContent(shieldScanView, pathLabel)
+            : null;
         if (shieldHit is not null)
         {
             findings.Add($"Shield: {shieldHit.Reason}");
@@ -989,9 +1012,9 @@ public sealed class LockTierGatewayEngine : IDisposable
 
         // 2b. Zero-bloat local semantic prompt-injection scorer (multilingual / paraphrased intent detection)
         var semanticFlagged = false;
-        if (_enableSemanticShield)
+        if (_enableSemanticShield && !string.IsNullOrEmpty(shieldScanView))
         {
-            var semanticHit = LocalSemanticPromptGuard.Evaluate(decodedForScan);
+            var semanticHit = LocalSemanticPromptGuard.Evaluate(shieldScanView);
             if (semanticHit.Flagged)
             {
                 semanticFlagged = true;
@@ -1073,17 +1096,28 @@ public sealed class LockTierGatewayEngine : IDisposable
             }
         }
 
-        // 1. Runtime Shields on AI response / tool calls (K85: evaluate decoded view so \uXXXX escapes cannot bypass shields)
-        var shieldHit = _runtimeShields.EvaluateMcpContent(decodedResponseForScan, $"response:{pathLabel}");
+        // 1. Runtime Shields on AI response / tool calls — scope mcp_config / indirect-injection shields
+        // to structured tool_calls / tool_use / function_call / tools / mcp_servers / tool role outputs
+        // instead of informational assistant prose or plain SSE delta content.
+        var responseShieldTarget = ExtractShieldInspectableContent(processed, pathLabel);
+        var responseShieldScanView = string.IsNullOrEmpty(responseShieldTarget)
+            ? string.Empty
+            : ReferenceEquals(responseShieldTarget, processed)
+                ? decodedResponseForScan
+                : BuildNormalizedDlpView(responseShieldTarget);
+
+        var shieldHit = !string.IsNullOrEmpty(responseShieldScanView)
+            ? _runtimeShields.EvaluateMcpContent(responseShieldScanView, $"response:{pathLabel}")
+            : null;
         if (shieldHit is not null)
         {
             findings.Add($"Response Shield: {shieldHit.Reason}");
         }
 
         var semanticRespFlagged = false;
-        if (_enableSemanticShield)
+        if (_enableSemanticShield && !string.IsNullOrEmpty(responseShieldScanView))
         {
-            var semanticRespHit = LocalSemanticPromptGuard.Evaluate(decodedResponseForScan);
+            var semanticRespHit = LocalSemanticPromptGuard.Evaluate(responseShieldScanView);
             if (semanticRespHit.Flagged)
             {
                 semanticRespFlagged = true;
@@ -3395,14 +3429,14 @@ public sealed class LockTierGatewayEngine : IDisposable
         var localFindings = false;
         var localRedacted = 0;
 
-        string ProcessValue(string val)
+        string ProcessValue(string val, string fieldPath)
         {
             if (!redact || string.IsNullOrEmpty(val))
             {
                 return val;
             }
 
-            var check = InspectInboundResponse(val, $"sse-delta:{rawPath}");
+            var check = InspectInboundResponse(val, $"sse-delta:{rawPath}:{fieldPath}");
             if (check.Findings.Count > 0 || check.SecretsRedacted > 0 || !string.Equals(check.ProcessedBody, val, StringComparison.Ordinal))
             {
                 localFindings = true;
@@ -3432,7 +3466,7 @@ public sealed class LockTierGatewayEngine : IDisposable
                             continue;
                         }
 
-                        var processed = ProcessValue(val);
+                        var processed = ProcessValue(val, childPath);
                         if (!ReferenceEquals(processed, val) && !string.Equals(processed, val, StringComparison.Ordinal))
                         {
                             childObj[property.Key] = processed;
@@ -3458,7 +3492,7 @@ public sealed class LockTierGatewayEngine : IDisposable
                             continue;
                         }
 
-                        var processed = ProcessValue(val);
+                        var processed = ProcessValue(val, childPath);
                         if (!string.Equals(processed, val, StringComparison.Ordinal))
                         {
                             childArray[index] = processed;
@@ -3483,6 +3517,261 @@ public sealed class LockTierGatewayEngine : IDisposable
         }
 
         return parts;
+    }
+
+    internal static bool IsToolOrMcpJsonPath(string? fieldPath)
+    {
+        if (string.IsNullOrWhiteSpace(fieldPath))
+        {
+            return false;
+        }
+
+        return fieldPath.Contains("tool_calls", StringComparison.OrdinalIgnoreCase) ||
+               fieldPath.Contains("function_call", StringComparison.OrdinalIgnoreCase) ||
+               fieldPath.Contains("functionCall", StringComparison.OrdinalIgnoreCase) ||
+               fieldPath.Contains("tool_use", StringComparison.OrdinalIgnoreCase) ||
+               fieldPath.Contains("tool_result", StringComparison.OrdinalIgnoreCase) ||
+               fieldPath.Contains("mcp_servers", StringComparison.OrdinalIgnoreCase) ||
+               fieldPath.Contains("mcpServers", StringComparison.OrdinalIgnoreCase) ||
+               fieldPath.Contains("partial_json", StringComparison.OrdinalIgnoreCase) ||
+               fieldPath.Contains(".arguments", StringComparison.OrdinalIgnoreCase) ||
+               fieldPath.EndsWith("arguments", StringComparison.OrdinalIgnoreCase) ||
+               fieldPath.Contains(".tools", StringComparison.OrdinalIgnoreCase) ||
+               fieldPath.StartsWith("tools", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static string ExtractShieldInspectableContent(string rawBody, string pathLabel)
+    {
+        if (string.IsNullOrWhiteSpace(rawBody))
+        {
+            return string.Empty;
+        }
+
+        // Streaming SSE per-field inspection: only inspect tool_calls / tool_use / arguments / partial_json fields
+        // with mcp_config shields; plain assistant delta.content / delta.text / reasoning prose is exempt
+        // (DLP & URL phishing shields still run on the full payload).
+        if (pathLabel.StartsWith("sse-semantic:", StringComparison.OrdinalIgnoreCase) ||
+            pathLabel.StartsWith("sse-delta:", StringComparison.OrdinalIgnoreCase))
+        {
+            var lastColon = pathLabel.LastIndexOf(':');
+            var fieldPath = lastColon >= 0 && lastColon + 1 < pathLabel.Length
+                ? pathLabel[(lastColon + 1)..]
+                : string.Empty;
+            return IsToolOrMcpJsonPath(fieldPath) ? rawBody : string.Empty;
+        }
+
+        // Streaming SSE sliding-window / raw-line checks: extract only structured tool/mcp JSON segments
+        // from any complete JSON objects present (split tool-call arguments are already reconstructed
+        // and inspected by sse-semantic:<path>:<deltaField>).
+        if (pathLabel.StartsWith("sse:", StringComparison.OrdinalIgnoreCase) ||
+            pathLabel.StartsWith("sse-line:", StringComparison.OrdinalIgnoreCase) ||
+            pathLabel.StartsWith("sse-recheck:", StringComparison.OrdinalIgnoreCase))
+        {
+            return ExtractToolSegmentsFromJsonStream(rawBody);
+        }
+
+        var trimmed = rawBody.TrimStart();
+        if (trimmed.Length == 0 || trimmed[0] != '{')
+        {
+            return rawBody;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(rawBody);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return rawBody;
+            }
+
+            if (!IsConversationalAiEnvelope(root))
+            {
+                return rawBody;
+            }
+
+            var segments = new List<string>();
+            CollectShieldSegmentsFromEnvelope(root, segments);
+            return segments.Count == 0 ? string.Empty : string.Join("\n", segments);
+        }
+        catch (JsonException)
+        {
+            return rawBody;
+        }
+    }
+
+    private static bool IsConversationalAiEnvelope(JsonElement root)
+    {
+        if (root.TryGetProperty("jsonrpc", out _) ||
+            root.TryGetProperty("mcpServers", out _))
+        {
+            return false;
+        }
+
+        return root.TryGetProperty("messages", out _) ||
+               root.TryGetProperty("choices", out _) ||
+               root.TryGetProperty("prompt", out _) ||
+               root.TryGetProperty("input", out _) ||
+               root.TryGetProperty("output", out _) ||
+               root.TryGetProperty("candidates", out _) ||
+               root.TryGetProperty("delta", out _) ||
+               root.TryGetProperty("content_block", out _) ||
+               (root.TryGetProperty("role", out var roleEl) &&
+                roleEl.ValueKind == JsonValueKind.String &&
+                root.TryGetProperty("content", out _));
+    }
+
+    private static void CollectShieldSegmentsFromEnvelope(JsonElement element, List<string> segments)
+    {
+        if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in element.EnumerateArray())
+            {
+                CollectShieldSegmentsFromEnvelope(item, segments);
+            }
+
+            return;
+        }
+
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        // Tool-role messages or structured tool_use / tool_result / function_call / mcp_call blocks
+        // are indirect-injection and execution surfaces: inspect the entire object.
+        if (element.TryGetProperty("role", out var roleEl) && roleEl.ValueKind == JsonValueKind.String)
+        {
+            var role = roleEl.GetString();
+            if (string.Equals(role, "tool", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(role, "function", StringComparison.OrdinalIgnoreCase))
+            {
+                segments.Add(element.GetRawText());
+                return;
+            }
+        }
+
+        if (element.TryGetProperty("type", out var typeEl) && typeEl.ValueKind == JsonValueKind.String)
+        {
+            var blockType = typeEl.GetString();
+            if (string.Equals(blockType, "tool_use", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(blockType, "tool_result", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(blockType, "function_call", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(blockType, "function_call_output", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(blockType, "mcp_call", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(blockType, "mcp_list_tools", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(blockType, "input_json_delta", StringComparison.OrdinalIgnoreCase))
+            {
+                segments.Add(element.GetRawText());
+                return;
+            }
+        }
+
+        foreach (var prop in element.EnumerateObject())
+        {
+            if (prop.Name.Equals("tools", StringComparison.OrdinalIgnoreCase) ||
+                prop.Name.Equals("functions", StringComparison.OrdinalIgnoreCase) ||
+                prop.Name.Equals("mcp_servers", StringComparison.OrdinalIgnoreCase) ||
+                prop.Name.Equals("mcpServers", StringComparison.OrdinalIgnoreCase) ||
+                prop.Name.Equals("tool_calls", StringComparison.OrdinalIgnoreCase) ||
+                prop.Name.Equals("function_call", StringComparison.OrdinalIgnoreCase) ||
+                prop.Name.Equals("functionCall", StringComparison.OrdinalIgnoreCase) ||
+                prop.Name.Equals("functionResponse", StringComparison.OrdinalIgnoreCase) ||
+                prop.Name.Equals("partial_json", StringComparison.OrdinalIgnoreCase))
+            {
+                segments.Add(prop.Value.GetRawText());
+                continue;
+            }
+
+            // Recurse into container properties (messages, choices, message, delta, content_block,
+            // input, output, candidates, parts, and array-valued content blocks) while skipping
+            // plain conversational text strings.
+            if (prop.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+            {
+                CollectShieldSegmentsFromEnvelope(prop.Value, segments);
+            }
+        }
+    }
+
+    private static string ExtractToolSegmentsFromJsonStream(string raw)
+    {
+        var segments = new List<string>();
+        var idx = 0;
+        while (idx < raw.Length)
+        {
+            var start = raw.IndexOf('{', idx);
+            if (start < 0)
+            {
+                break;
+            }
+
+            var depth = 0;
+            var inString = false;
+            var escaped = false;
+            var end = -1;
+            for (var i = start; i < raw.Length; i++)
+            {
+                var ch = raw[i];
+                if (inString)
+                {
+                    if (escaped)
+                    {
+                        escaped = false;
+                    }
+                    else if (ch == '\\')
+                    {
+                        escaped = true;
+                    }
+                    else if (ch == '"')
+                    {
+                        inString = false;
+                    }
+                }
+                else
+                {
+                    if (ch == '"')
+                    {
+                        inString = true;
+                    }
+                    else if (ch == '{')
+                    {
+                        depth++;
+                    }
+                    else if (ch == '}')
+                    {
+                        depth--;
+                        if (depth == 0)
+                        {
+                            end = i;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (end < 0)
+            {
+                break;
+            }
+
+            var slice = raw.Substring(start, end - start + 1);
+            try
+            {
+                using var doc = JsonDocument.Parse(slice);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    CollectShieldSegmentsFromEnvelope(doc.RootElement, segments);
+                }
+            }
+            catch (JsonException)
+            {
+                // Ignore incomplete/non-JSON brace spans in slidingTail prefix.
+            }
+
+            idx = end + 1;
+        }
+
+        return segments.Count == 0 ? string.Empty : string.Join("\n", segments);
     }
 
     public void Dispose()
