@@ -31,7 +31,7 @@ internal static class SensitiveTextRedactor
         // Well-known API / git / cloud token shapes. No word-boundary anchoring: a secret
         // embedded inside a larger attacker-controlled token must still be redacted.
         (new Regex(
-            @"(?:sk-[A-Za-z0-9_-]{8,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|glpat-[A-Za-z0-9_-]{12,}|npm_[A-Za-z0-9]{16,}|pypi-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|ya29\.[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})",
+            @"(?:sk-[A-Za-z0-9_-]{8,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|glpat-[A-Za-z0-9_-]{12,}|npm_[A-Za-z0-9]{16,}|pypi-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|ya29\.[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})",
             RegexOptions.Compiled | RegexOptions.CultureInvariant,
             RegexTimeout), "<SECRET>"),
 
@@ -92,9 +92,11 @@ internal static class SensitiveTextRedactor
             RegexTimeout), "$1 is <REDACTED>"),
 
         // Windows absolute paths (backslash or forward slash), including paths with spaces.
-        // Not word-boundary anchored so "prefixC:\Users\x" is still redacted.
+        // Backslash form is unanchored so "prefixC:\Users\x" is still redacted; forward-slash
+        // form requires a non-letter prefix and single slash so URLs ("https://...") and
+        // colon-delimited Unix paths ("cwd:/Users/...") are handled by the Unix path rule.
         (new Regex(
-            @"(?i)[A-Z]:[\\/]+(?:[^\\/\r\n""'<>|:*?]+[\\/]+)*[^\\/\r\n""'<>|:*?\s]*",
+            @"(?i)(?:[A-Z]:\\+|(?<![A-Za-z])[A-Z]:/(?!/))(?:[^\\/\r\n""'<>|:*?]+[\\/]+)*[^\\/\r\n""'<>|:*?\s]*",
             RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
             RegexTimeout), "<PATH>"),
 
@@ -114,14 +116,20 @@ internal static class SensitiveTextRedactor
             RegexOptions.Compiled | RegexOptions.CultureInvariant,
             RegexTimeout), "<UUID>"),
         (new Regex(
-            @"(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})",
+            @"(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})",
             RegexOptions.Compiled | RegexOptions.CultureInvariant,
+            RegexTimeout), "<PRIV_IP>"),
+        // Link-local (fe80::/10) and ULA (fc00::/7) private IPv6 literals.
+        (new Regex(
+            @"(?i)(?<![0-9a-f:])(?:fe[89ab][0-9a-f]|f[cd][0-9a-f]{2}):[0-9a-f:]{1,35}(?:%[A-Za-z0-9._-]+)?(?![0-9a-f])",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
             RegexTimeout), "<PRIV_IP>"),
     ];
 
-    // Unix absolute paths, except the path portion of URLs (which contains "://" in the same token).
+    // Unix absolute paths, including colon-delimited entries like PATH=/usr/bin:/home/alice/secret
+    // or cwd:/Users/bob/key, while preserving the path portion of URLs (checked via "://" below).
     private static readonly Regex UnixPathRegex = new(
-        @"(?<![:/])/(?:[A-Za-z0-9._@+-]+/)+[A-Za-z0-9._@+~-]*",
+        @"(?<!/)/(?:[A-Za-z0-9._@+-]+/)+[A-Za-z0-9._@+~-]*",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
         RegexTimeout);
 

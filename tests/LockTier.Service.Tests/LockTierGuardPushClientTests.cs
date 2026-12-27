@@ -119,4 +119,38 @@ public sealed class LockTierGuardPushClientTests
         Assert.Single(handler.Requests);
         Assert.Equal("http://127.0.0.1:8787/v1/observations/withdraw", handler.Requests[0].Uri?.ToString());
     }
+
+    [Fact]
+    public async Task PushCandidateRedactsSecretsEmailsAndPrivateIpsBeforePosting()
+    {
+        var handler = new CapturingHandler();
+        using var http = new HttpClient(handler);
+        using var client = new LockTierGuardPushClient("http://127.0.0.1:8787", enabled: true, httpClient: http);
+
+        var fakeKey = string.Concat("AK", "IA", new string('Z', 16));
+        var candidate = new ThreatShareCandidate
+        {
+            Id = "ioc:domain:leak-check.example",
+            IndicatorType = "domain",
+            Value = "leak-check.example",
+            Reason = $"phishing with {fakeKey}",
+            Context = "user alice@corp.example on 192.168.10.5",
+            Source = ThreatShareSource.AiAnalyst,
+            Detail = string.Concat("postgres://admin:", "topSecret99", "@10.0.0.5/db"),
+            ObservedUtc = DateTimeOffset.UtcNow,
+            Severity = "high",
+            EvidenceClass = ThreatShareEvidenceClass.HeuristicOrAiSuspected,
+            ProofGrade = ThreatShareProofGrade.Observed,
+            PublicationEligibility = ThreatSharePublicationEligibility.NeedsOperatorReview,
+        };
+
+        Assert.True(await client.TryPushCandidateAsync(candidate));
+        Assert.Single(handler.Requests);
+        var body = handler.Requests[0].Body;
+        Assert.DoesNotContain(fakeKey, body, StringComparison.Ordinal);
+        Assert.DoesNotContain("alice@corp.example", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("192.168.10.5", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("topSecret99", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("10.0.0.5", body, StringComparison.Ordinal);
+    }
 }

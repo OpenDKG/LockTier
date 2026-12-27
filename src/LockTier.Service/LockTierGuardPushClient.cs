@@ -144,6 +144,10 @@ public sealed class LockTierGuardPushClient : IDisposable
             return false;
         }
 
+        var redactedReason = candidate.Reason is null ? null : LockTier.Contracts.Dkg.DkgThreatQuadBuilder.Redact(candidate.Reason);
+        var redactedContext = candidate.Context is null ? null : LockTier.Contracts.Dkg.DkgThreatQuadBuilder.Redact(candidate.Context);
+        var redactedDetail = candidate.Detail is null ? null : LockTier.Contracts.Dkg.DkgThreatQuadBuilder.Redact(candidate.Detail);
+
         var payload = new
         {
             identifier = candidate.Id,
@@ -158,12 +162,12 @@ public sealed class LockTierGuardPushClient : IDisposable
             evidence = new
             {
                 source = candidate.Source.ToString(),
-                reason = candidate.Reason,
-                context = candidate.Context,
+                reason = redactedReason,
+                context = redactedContext,
                 evidence_class = candidate.EvidenceClass.ToString(),
                 proof_grade = candidate.ProofGrade.ToString(),
                 eligibility = candidate.PublicationEligibility.ToString(),
-                summary = candidate.Detail,
+                summary = redactedDetail,
             },
         };
 
@@ -184,7 +188,9 @@ public sealed class LockTierGuardPushClient : IDisposable
         {
             identifier = identifier.Trim(),
             source_id = "locktier",
-            reason = string.IsNullOrWhiteSpace(reason) ? "retracted in LockTier" : reason.Trim(),
+            reason = string.IsNullOrWhiteSpace(reason)
+                ? "retracted in LockTier"
+                : LockTier.Contracts.Dkg.DkgThreatQuadBuilder.Redact(reason.Trim()),
         };
 
         return await PostJsonAsync("/v1/observations/withdraw", payload, cancellationToken).ConfigureAwait(false);

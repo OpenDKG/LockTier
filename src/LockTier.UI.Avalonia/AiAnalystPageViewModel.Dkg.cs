@@ -51,8 +51,21 @@ public sealed partial class AiAnalystPageViewModel
             ? "locktier-security-memory"
             : DkgContextGraphId.Trim();
         var assetName = BuildSafeAssetName(SelectedFinding);
-        var (indicator, indicatorType) = ExtractFindingIndicator(SelectedFinding);
+        var (rawIndicator, indicatorType) = ExtractFindingIndicator(SelectedFinding);
         var severity = NormalizeFindingSeverity(SelectedFinding.Severity);
+        var sanitizedFinding = DkgThreatQuadBuilder.Sanitize(new DkgThreatFinding(
+            FindingId: assetName,
+            Indicator: rawIndicator,
+            IndicatorType: indicatorType,
+            Category: "ai-analyst-triage",
+            Severity: severity,
+            Summary: SelectedFinding.Summary,
+            ObservedUtc: SelectedFinding.AnalysisTimestampUtc,
+            SourceComponent: "LockTier.AiAnalyst",
+            ActionTaken: "advised",
+            RedactedContext: SelectedFinding.RecommendedActions.Count > 0
+                ? SelectedFinding.RecommendedActions[0]
+                : null));
 
         _ = LiteModuleRuntime.TryEnsureMembridgedStarted();
         using var membridge = LiteModuleRuntime.TryCreateMembridgeClient();
@@ -64,25 +77,23 @@ public sealed partial class AiAnalystPageViewModel
                 {
                     Namespace = graphId,
                     Type = "finding",
-                    Title = SelectedFinding.Summary.Length > 140
-                        ? SelectedFinding.Summary[..140]
-                        : SelectedFinding.Summary,
-                    Tags = ["security", severity, indicatorType],
+                    Title = sanitizedFinding.Summary.Length > 140
+                        ? sanitizedFinding.Summary[..140]
+                        : sanitizedFinding.Summary,
+                    Tags = ["security", sanitizedFinding.Severity, sanitizedFinding.IndicatorType],
                     Visibility = "local",
                     Data = new
                     {
-                        findingId = assetName,
-                        indicator,
-                        indicatorType,
-                        category = "ai-analyst-triage",
-                        severity,
-                        summary = SelectedFinding.Summary,
-                        observedUtc = SelectedFinding.AnalysisTimestampUtc,
-                        sourceComponent = "LockTier.AiAnalyst",
-                        actionTaken = "advised",
-                        redactedContext = SelectedFinding.RecommendedActions.Count > 0
-                            ? SelectedFinding.RecommendedActions[0]
-                            : null,
+                        findingId = sanitizedFinding.FindingId,
+                        indicator = sanitizedFinding.Indicator,
+                        indicatorType = sanitizedFinding.IndicatorType,
+                        category = sanitizedFinding.Category,
+                        severity = sanitizedFinding.Severity,
+                        summary = sanitizedFinding.Summary,
+                        observedUtc = sanitizedFinding.ObservedUtc,
+                        sourceComponent = sanitizedFinding.SourceComponent,
+                        actionTaken = sanitizedFinding.ActionTaken,
+                        redactedContext = sanitizedFinding.RedactedContext,
                     },
                 }).ConfigureAwait(false);
 
@@ -109,19 +120,7 @@ public sealed partial class AiAnalystPageViewModel
         await dkgClient.EnsureContextGraphAsync(graphId, graphId, "LockTier agent security memory", accessPolicy: 1)
             .ConfigureAwait(false);
 
-        var finding = new DkgThreatFinding(
-            FindingId: assetName,
-            Indicator: indicator,
-            IndicatorType: indicatorType,
-            Category: "ai-analyst-triage",
-            Severity: severity,
-            Summary: SelectedFinding.Summary,
-            ObservedUtc: SelectedFinding.AnalysisTimestampUtc,
-            SourceComponent: "LockTier.AiAnalyst",
-            ActionTaken: "advised",
-            RedactedContext: SelectedFinding.RecommendedActions.Count > 0 ? SelectedFinding.RecommendedActions[0] : null);
-
-        var result = await dkgClient.WriteFindingToWorkingMemoryAsync(graphId, assetName, finding, finalize: true)
+        var result = await dkgClient.WriteFindingToWorkingMemoryAsync(graphId, assetName, sanitizedFinding, finalize: true)
             .ConfigureAwait(false);
 
         if (result.Success)
@@ -211,16 +210,18 @@ public sealed partial class AiAnalystPageViewModel
 
         try
         {
-            var (indicator, indicatorType) = ExtractFindingIndicator(SelectedFinding);
+            var (rawRelayIndicator, indicatorType) = ExtractFindingIndicator(SelectedFinding);
+            var redactedIndicator = DkgThreatQuadBuilder.Redact(rawRelayIndicator);
+            var redactedSummary = DkgThreatQuadBuilder.Redact(SelectedFinding.Summary);
             using var relay = new OpenDkgRelayClient();
             var submitted = await relay.SubmitFindingAsync(new OpenDkgRelayFindingRequest
             {
                 ContextGraphId = graphId,
-                Indicator = indicator,
+                Indicator = redactedIndicator,
                 IndicatorType = indicatorType,
                 Category = "ai-analyst-triage",
                 Severity = NormalizeFindingSeverity(SelectedFinding.Severity),
-                Summary = SelectedFinding.Summary.Length > 400 ? SelectedFinding.Summary[..400] : SelectedFinding.Summary,
+                Summary = redactedSummary.Length > 400 ? redactedSummary[..400] : redactedSummary,
                 SourceComponent = "LockTier.AiAnalyst",
                 ObservedUtc = SelectedFinding.AnalysisTimestampUtc.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
             }).ConfigureAwait(false);

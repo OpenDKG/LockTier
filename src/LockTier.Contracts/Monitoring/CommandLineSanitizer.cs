@@ -138,8 +138,11 @@ public static class CommandLineSanitizer
             @"(?<![\w.-])(?<keep>set\s+(?=[\w.-]*(?:secret|password|passwd|token|key))(?>[\w.-]+)\s+)" + Value, matchTimeout);
 
         public Regex TokenShape { get; } = Create(
-            @"(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|" +
-            @"xox[abprs]-[A-Za-z0-9-]{8,}|(?-i:AKIA[0-9A-Z]{16})|" +
+            @"(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{6,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}|" +
+            @"gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|glpat-[A-Za-z0-9_-]{12,}|" +
+            @"npm_[A-Za-z0-9]{16,}|pypi-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{16,}|" +
+            @"xox[abprs]-[A-Za-z0-9-]{8,}|(?-i:(?:AKIA|ASIA)[0-9A-Z]{16})|" +
+            @"(?-i:AIza[0-9A-Za-z_-]{20,})|(?-i:ya29\.[A-Za-z0-9_-]{20,})|" +
             @"(?-i:eyJ)[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)", matchTimeout);
 
         private static Regex Create(string pattern, TimeSpan timeout) =>

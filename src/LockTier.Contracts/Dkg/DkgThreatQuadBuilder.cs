@@ -36,9 +36,14 @@ public static partial class DkgThreatQuadBuilder
 
         return finding with
         {
+            FindingId = Redact(finding.FindingId),
             Indicator = Redact(finding.Indicator),
+            IndicatorType = Redact(finding.IndicatorType),
             Category = SanitizeCategory(finding.Category),
+            Severity = Redact(finding.Severity),
             Summary = Redact(finding.Summary),
+            SourceComponent = Redact(finding.SourceComponent),
+            ActionTaken = Redact(finding.ActionTaken),
             RedactedContext = redactedContext,
         };
     }
@@ -153,20 +158,25 @@ public static partial class DkgThreatQuadBuilder
         return builder.ToString();
     }
 
-    private static string Redact(string value)
+    public static string Redact(string? value)
     {
         if (string.IsNullOrEmpty(value))
         {
-            return value;
+            return value ?? string.Empty;
         }
 
         try
         {
             var result = PemBlockRegex().Replace(value, "<REDACTED_PEM>");
+            result = AuthHeaderRegex().Replace(result, "$1: <REDACTED_TOKEN>");
             result = BearerTokenRegex().Replace(result, "<REDACTED_TOKEN>");
-            result = OpenAiTokenRegex().Replace(result, "<REDACTED_TOKEN>");
-            result = GitHubTokenRegex().Replace(result, "<REDACTED_TOKEN>");
-            result = GoogleApiKeyRegex().Replace(result, "<REDACTED_TOKEN>");
+            result = BasicAuthRegex().Replace(result, "Basic <REDACTED_TOKEN>");
+            result = UrlUserInfoRegex().Replace(result, "<REDACTED>@");
+            result = JwtTokenRegex().Replace(result, "<REDACTED_JWT>");
+            result = ProviderTokenRegex().Replace(result, "<REDACTED_TOKEN>");
+            result = EmailRegex().Replace(result, "<REDACTED_EMAIL>");
+            result = PrivateIpv4Regex().Replace(result, "<REDACTED_IP>");
+            result = PrivateIpv6Regex().Replace(result, "<REDACTED_IP>");
             result = WindowsHomeRegex().Replace(result, "${1}<USER_HOME>");
             result = UnixHomeRegex().Replace(result, "/$1/<USER_HOME>");
             return result;
@@ -211,20 +221,35 @@ public static partial class DkgThreatQuadBuilder
         return builder?.ToString() ?? value;
     }
 
-    [GeneratedRegex("""-----BEGIN [A-Z ]+-----.*?-----END [A-Z ]+-----""", RegexOptions.Singleline, RegexTimeoutMs)]
+    [GeneratedRegex("""-----BEGIN [A-Z0-9 ]+-----.*?-----END [A-Z0-9 ]+-----""", RegexOptions.Singleline | RegexOptions.IgnoreCase, RegexTimeoutMs)]
     private static partial Regex PemBlockRegex();
 
-    [GeneratedRegex("""Bearer\s+[A-Za-z0-9._-]{8,}""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    [GeneratedRegex("""(Authorization|Proxy-Authorization|X-API-Key|X-Auth-Token)\s*[:=]\s*(?:(?:Bearer|Basic|Token|ApiKey|Digest)\s+)?[^\s,;]+""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    private static partial Regex AuthHeaderRegex();
+
+    [GeneratedRegex("""Bearer\s+(?!<)[A-Za-z0-9._~+/=-]{8,}""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
     private static partial Regex BearerTokenRegex();
 
-    [GeneratedRegex("""sk-[A-Za-z0-9_-]{8,}""", RegexOptions.None, RegexTimeoutMs)]
-    private static partial Regex OpenAiTokenRegex();
+    [GeneratedRegex("""Basic\s+(?!<)[A-Za-z0-9+/]{8,}={0,2}""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    private static partial Regex BasicAuthRegex();
 
-    [GeneratedRegex("""ghp_[A-Za-z0-9]{20,}""", RegexOptions.None, RegexTimeoutMs)]
-    private static partial Regex GitHubTokenRegex();
+    [GeneratedRegex("""(?<=://)[^/\s"'?#:@]{1,64}:[^/\s"'?#@]{1,128}@""", RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    private static partial Regex UrlUserInfoRegex();
 
-    [GeneratedRegex("""AIza[0-9A-Za-z_-]{10,}""", RegexOptions.None, RegexTimeoutMs)]
-    private static partial Regex GoogleApiKeyRegex();
+    [GeneratedRegex("""eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}""", RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    private static partial Regex JwtTokenRegex();
+
+    [GeneratedRegex("""(?:sk-[A-Za-z0-9_-]{8,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|glpat-[A-Za-z0-9_-]{12,}|npm_[A-Za-z0-9]{16,}|pypi-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{10,}|ya29\.[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})""", RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    private static partial Regex ProviderTokenRegex();
+
+    [GeneratedRegex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""", RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    private static partial Regex EmailRegex();
+
+    [GeneratedRegex("""(?<![0-9.])(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})(?![0-9.])""", RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    private static partial Regex PrivateIpv4Regex();
+
+    [GeneratedRegex("""(?<![0-9a-f:])(?:fe[89ab][0-9a-f]|f[cd][0-9a-f]{2}):[0-9a-f:]{1,35}(?:%[A-Za-z0-9._-]+)?(?![0-9a-f])""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    private static partial Regex PrivateIpv6Regex();
 
     [GeneratedRegex("""([A-Z]:\\Users\\)[^\\/\s"']+""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
     private static partial Regex WindowsHomeRegex();

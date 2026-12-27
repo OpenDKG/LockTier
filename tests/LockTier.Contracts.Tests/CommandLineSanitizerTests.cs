@@ -79,8 +79,13 @@ public sealed class CommandLineSanitizerTests
     [Theory]
     [InlineData("sk-")]
     [InlineData("sk-ant-api03-")]
+    [InlineData("sk_live_")]
     [InlineData("ghp_")]
     [InlineData("github_pat_")]
+    [InlineData("glpat-")]
+    [InlineData("npm_")]
+    [InlineData("pypi-")]
+    [InlineData("hf_")]
     [InlineData("xoxb-")]
     [InlineData("xoxp-")]
     [InlineData("xoxa-")]
@@ -92,12 +97,17 @@ public sealed class CommandLineSanitizerTests
     }
 
     [Fact]
-    public void Access_key_ids_and_json_web_tokens_are_masked()
+    public void Access_key_ids_cloud_tokens_and_json_web_tokens_are_masked()
     {
-        var accessKeyId = "AKIA" + new string('Q', 16);
-        var webToken = "eyJ" + Filler + ".eyJ" + Filler + "." + Filler;
+        var accessKeyId = string.Concat("AK", "IA", new string('Q', 16));
+        var tempAccessKeyId = string.Concat("AS", "IA", new string('R', 16));
+        var googleKey = string.Concat("AI", "za", new string('B', 24));
+        var googleOauth = string.Concat("ya", "29.", new string('C', 24));
+        var webToken = string.Concat("ey", "J", Filler, ".ey", "J", Filler, ".", Filler);
 
-        Assert.Equal("run *** ***", Sanitise($"run {accessKeyId} {webToken}"));
+        Assert.Equal(
+            "run *** *** *** *** ***",
+            Sanitise($"run {accessKeyId} {tempAccessKeyId} {googleKey} {googleOauth} {webToken}"));
     }
 
     [Theory]
