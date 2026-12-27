@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping with LockTier. The project is pre-1.0 and moves one milestone
+Thanks for helping with LockTier. LockTier (`v1.3.x`) moves one verified milestone
 at a time; small, verifiable changes are preferred over broad rewrites.
 
 ## License of contributions

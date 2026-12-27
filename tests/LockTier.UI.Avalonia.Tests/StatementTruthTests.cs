@@ -65,9 +65,9 @@ public sealed class StatementTruthTests
         Assert.DoesNotContain("with the Balanced profile", readme, StringComparison.Ordinal);
         Assert.DoesNotContain("never changes adapter DNS", readme, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Five HTTPS sources", readme, StringComparison.Ordinal);
-        Assert.Contains("A **Complete** or **Light / Partial** installation enables **LockTier Shield**", readme, StringComparison.Ordinal);
+        Assert.Contains("A **`Full`**, **`Partial`**, or **`Slim`** installation enables **LockTier Shield**", readme, StringComparison.Ordinal);
         Assert.Contains("turns it on with the Strict profile and all eight catalogued sources", readme, StringComparison.Ordinal);
-        Assert.Contains("points the network adapters' DNS at the local resolver (`127.0.0.1`)", readme, StringComparison.Ordinal);
+        Assert.Contains("points active network adapters' DNS at the local resolver (`127.0.0.1` and `[::1]`)", readme, StringComparison.Ordinal);
 
         var shield = Flat(Read("docs", "PRIVACY_SHIELD.md"));
         foreach (var withdrawn in new[]

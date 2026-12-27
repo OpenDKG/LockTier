@@ -56,7 +56,7 @@ public sealed class PrivacyDocConsistencyTests
         Assert.Equal(2, offByDefault.Count);
         Assert.All(offByDefault, item => Assert.DoesNotContain("Community Feed", item, StringComparison.OrdinalIgnoreCase));
         Assert.Contains(
-            "| Community feed | **Enabled by a Complete or Light install**", SecurityModel, StringComparison.Ordinal);
+            "| Community feed | **Enabled by a `Full`, `Partial`, or `Slim` install**", SecurityModel, StringComparison.Ordinal);
     }
 
     [Fact]

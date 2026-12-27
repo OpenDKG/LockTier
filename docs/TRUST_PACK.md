@@ -2,7 +2,7 @@
 
 **Project & Repository:** [github.com/OpenDKG/LockTier](https://github.com/OpenDKG/LockTier) · **Creator:** [`a-51-50`](https://github.com/a-51-50)  
 **License:** GPL-3.0-or-later (Community Core) · Commercial Enterprise Overlay (`LICENSE-COMMERCIAL.md`)  
-**Platforms:** Windows 10/11, macOS (Apple Silicon & Intel), Linux (x64 & arm64) · Desktop App + Headless CLI
+**Platforms:** Windows 10/11 (x64), macOS (Apple Silicon `arm64` & Intel `x64`), Linux (`x64` / `amd64`) · Desktop App + Headless CLI
 
 ---
 
@@ -22,8 +22,8 @@ LockTier is a **13-layer, local-first endpoint and AI-agent security suite** com
 | **OS Firewall & Privacy DNS (DoH)** | Local enforcement via OS firewall & loopback DNS | DNS queries only to user/org-chosen resolver; automatically defers to active corporate VPNs | 100% local |
 | **AI Agent Guard, 2-Way DLP & Secret Vault** | Local pre-execution inspection across 11 AI coding harnesses + `mcp-wrap`; AES-256-GCM local vault | **0 bytes** (never sends source code, prompts, or secrets) | 100% local |
 | **Layer 13 Behavioral AI (`locktier-neurald`)** | **100% scored locally by default** on CPU (~2–3 ms, `$0` tokens) via ECDSA-verified local package across 5 live surfaces | **Hybrid Edge Neural Judge is OFF by default** (`AutoSyncModel` signed read-only GET is ON by default, toggleable); when Edge is opted in, local scores `>= 0.35` verify via anonymous numeric embeddings only (zero text, paths, PII, or server storage) | **0 bytes** (sync & Edge disabled automatically) |
-| **LockTier Guard Threat Intelligence** | Read-only local Bloom lookup (~0.01 ms in RAM; 307k+ signed indicators) | Optional read-only signed bundle sync; Community Sharing is **OFF by default** | **0 bytes** (local cache only) |
-| **Blackbox & OriginTrail DKG Integrations** | Strictly optional / off by default (`blackboxInstalled: false`, `dkgInstalled: false` across all profiles; lightweight local `membridged` SQLite companion only) | Never installed or started unless explicitly chosen by the operator | Disabled automatically |
+| **LockTier Guard Threat Intelligence** | Read-only local Bloom lookup (~0.01 ms in RAM; `328,900+` signed indicators, `~394 KB`) | Optional read-only signed bundle sync; Community Sharing is **OFF by default** | **0 bytes** (local cache only) |
+| **Blackbox & OriginTrail DKG Integrations** | Strictly optional / off by default (`blackboxInstalled: false`, `dkgInstalled: false` across all profiles; Windows `Full` also bundles local `membridged` SQLite companion) | Never installed or started unless explicitly chosen by the operator | Disabled automatically |
 
 ---
 

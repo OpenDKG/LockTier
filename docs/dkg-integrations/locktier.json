@@ -49,8 +49,11 @@
   },
   "security": {
     "networkEgress": [
-      "api.github.com and github.com (optional release checks and signed package installs)",
-      "Operator-configured AI analyst provider endpoints (opt-in only; zero telemetry)"
+      "api.github.com and github.com (optional release checks, curator snapshot, and signed package installs)",
+      "guard.opendkg.org (read-only ECDSA-signed Bloom, Runtime Shields, and Neural ONNX bundle sync; opt-in Edge Judge & enum telemetry OFF by default)",
+      "relay.opendkg.org (read-only health/findings sync; opt-in submissions only)",
+      "botvrij.eu and raw.githubusercontent.com/romainmarcoux/malicious-hash (toggleable SHA-256 community feed)",
+      "Operator-configured DNS-over-HTTPS upstreams (default 1.1.1.1, 9.9.9.9) and AI analyst provider endpoints (opt-in only; all outbound silenced in Strict Offline Mode)"
     ],
     "writeAuthority": [
       "POST /api/context-graph/create",

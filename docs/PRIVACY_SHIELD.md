@@ -1,8 +1,8 @@
 # Privacy Shield (local DNS filtering)
 
-Privacy Shield is a local DNS policy module. A **Complete** or **Light / Partial** installation enables
+Privacy Shield is a local DNS policy module. A **`Full`**, **`Partial`**, or **`Slim`** installation enables
 it with the Strict profile and all eight catalogued sources and points the network adapters' DNS at the
-local resolver (`127.0.0.1`); in a Windows **Optional** installation you choose. It runs inside the
+local resolver (`127.0.0.1`); in a **`Custom`** installation you choose. It runs inside the
 existing `LockTier.Service` process and listens only on loopback. Apart from that adapter DNS setting, it
 does not change the hosts file, firewall rules, agent configuration or certificates.
 
@@ -142,7 +142,7 @@ tried in order:
 
 - A listed public resolver address (Cloudflare, Google, Quad9 or AdGuard, IPv4 or IPv6) without a
   port, or with port 53, is used over **DoH**, with no plain-DNS fallback for that entry. Setup uses
-  `1.1.1.1, 9.9.9.9`, so after a Complete or Light install allowed queries go to Cloudflare and Quad9
+  `1.1.1.1, 9.9.9.9`, so after a `Full`, `Partial`, or `Slim` install allowed queries go to Cloudflare and Quad9
   over DoH.
 - An `https://` URL is a DoH endpoint; without a path, `/dns-query` is used. Prefer a URL with an IP
   address or one of the names LockTier already has an address for (`cloudflare-dns.com`,
@@ -172,9 +172,9 @@ empty field. After enabling the resolver, verify with
 
 ## Safety and recovery
 
-- A **Complete** or **Light / Partial** installation enables Privacy Shield once, during setup, with the
+- A **`Full`**, **`Partial`**, or **`Slim`** installation enables Privacy Shield once, during setup, with the
   Strict profile and all eight catalogued sources, and points adapter DNS at the local resolver. In a
-  Windows **Optional** installation you choose whether to enable it. Updates and later starts
+  **`Custom`** installation you choose whether to enable it. Updates and later starts
   never enable it by themselves.
 - The elevated adapter helper preserves the previous adapter DNS servers and, when there is a real
   fallback, places them behind the local resolver. If the resolver stops answering, Windows may use
