@@ -294,6 +294,9 @@ sign_tree() { # sign_tree <dir> <macho|all> <skip-name...>: deepest first (revie
     for s in "${skip[@]}"; do [[ "$name" == "$s" ]] && wanted=0; done
     if [[ $wanted -eq 1 ]]; then
       if [[ $mode == all ]] || is_macho "$file"; then
+        if [[ -z "$IDENTITY" ]]; then
+          codesign --remove-signature "$file" >/dev/null 2>&1 || true
+        fi
         codesign_checked --force "${SIGN_ARGS[@]}" "$file"
         signed=$((signed + 1))
       else skipped=$((skipped + 1)); fi

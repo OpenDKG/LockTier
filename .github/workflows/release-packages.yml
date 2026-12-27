@@ -421,6 +421,7 @@ jobs:
           ./artifacts/publish/companions/locktier-neurald --check-ort --ort-dylib artifacts/publish/companions/libonnxruntime.dylib
       - name: Package, sign and verify ${{ matrix.rid }}
         run: |
+          sudo sntp -sS time.apple.com || true
           version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props)
           test -n "$version"
           build=27
