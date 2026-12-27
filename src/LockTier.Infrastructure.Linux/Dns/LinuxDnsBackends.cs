@@ -205,7 +205,7 @@ public sealed class NetworkManagerDnsBackend : ILinuxDnsBackend
                 continue;
             }
 
-            var settings = _runner.Run(Nmcli, ["-t", "-g", "ipv4.dns,ipv4.ignore-auto-dns,ipv6.dns,ipv6.ignore-auto-dns", "connection", "show", uuid], ToolTimeout);
+            var settings = _runner.Run(Nmcli, ["-t", "-g", "ipv4.dns,ipv4.ignore-auto-dns,ipv6.dns,ipv6.ignore-auto-dns,IP4.DNS,IP6.DNS", "connection", "show", uuid], ToolTimeout);
             var servers = settings.Succeeded ? ParseDnsSettings(settings.StandardOutput) : [];
             links.Add(new LinuxDnsLink(uuid, $"{name} ({device}, {type})", servers, []));
         }
@@ -348,24 +348,33 @@ public sealed class ResolvConfDnsBackend : ILinuxDnsBackend
     {
         ArgumentNullException.ThrowIfNull(servers);
         ArgumentNullException.ThrowIfNull(domains);
-        try
-        {
-            FilterRulesFile.WriteAtomic(_path, Render(servers, domains), FilterRulesFile.PublishedMode);
-            return true;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
+        return WriteInPlace(Render(servers, domains));
     }
 
     /// <summary>Writes an exact earlier file back (restore path).</summary>
     public bool WriteRaw(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
+        return WriteInPlace(text);
+    }
+
+    private bool WriteInPlace(string content)
+    {
         try
         {
-            FilterRulesFile.WriteAtomic(_path, text, FilterRulesFile.PublishedMode);
+            // Under systemd ProtectSystem=strict with ReadWritePaths=-/etc/resolv.conf,
+            // /etc itself is read-only so creating a sibling temp file fails with EROFS.
+            // Open and truncate the target file in place, then flush to disk.
+            var bytes = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(content);
+            using var stream = new FileStream(_path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read);
+            stream.SetLength(0);
+            stream.Write(bytes, 0, bytes.Length);
+            stream.Flush(flushToDisk: true);
+            if (!OperatingSystem.IsWindows())
+            {
+                try { File.SetUnixFileMode(_path, FilterRulesFile.PublishedMode); } catch { }
+            }
+
             return true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
