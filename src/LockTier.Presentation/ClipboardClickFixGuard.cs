@@ -491,8 +491,7 @@ public static class ClipboardClickFixGuard
         {
             var prevTrimmed = previousClipboardText.Trim();
             var prevChain = DetectStandaloneCryptoAddress(prevTrimmed);
-            var sameChain = string.Equals(currentChain, prevChain, StringComparison.Ordinal) ||
-                            IsAmbiguousBtcSolPair(currentChain, prevChain);
+            var sameChain = string.Equals(currentChain, prevChain, StringComparison.Ordinal);
             if (sameChain &&
                 !string.Equals(StripInvisibleAddress(trimmed), StripInvisibleAddress(prevTrimmed), StringComparison.Ordinal) &&
                 (timeSincePrevious is null || timeSincePrevious.Value <= TimeSpan.FromSeconds(5)))
@@ -744,10 +743,6 @@ public static class ClipboardClickFixGuard
 
         return nonEmptyCount >= 8 && proseLineCount * 10 >= nonEmptyCount * 6;
     }
-
-    private static bool IsAmbiguousBtcSolPair(string? currentChain, string? previousChain) =>
-        (string.Equals(currentChain, "BTC-Legacy", StringComparison.Ordinal) || string.Equals(currentChain, "SOL", StringComparison.Ordinal)) &&
-        (string.Equals(previousChain, "BTC-Legacy", StringComparison.Ordinal) || string.Equals(previousChain, "SOL", StringComparison.Ordinal));
 
     private static string StripInvisibleAddress(string value)
     {

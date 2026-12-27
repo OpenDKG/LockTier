@@ -153,6 +153,12 @@ public sealed partial class ThreatShieldPageViewModel
                     continue;
                 }
 
+                if (result.DetectedAddressType is null)
+                {
+                    lastCryptoAddress = null;
+                    lastCryptoAt = DateTimeOffset.MinValue;
+                }
+
                 if (_auditStore.IsTrusted(result.RuleId))
                 {
                     continue;
@@ -160,10 +166,14 @@ public sealed partial class ThreatShieldPageViewModel
 
                 if (result.Verdict == ClipboardVerdict.Block)
                 {
-                    if (string.Equals(result.Category, "security:crypto-clipper", StringComparison.OrdinalIgnoreCase) &&
-                        !ClipboardCryptoClipperEnabled)
+                    if (string.Equals(result.Category, "security:crypto-clipper", StringComparison.OrdinalIgnoreCase))
                     {
-                        continue;
+                        lastCryptoAddress = null;
+                        lastCryptoAt = DateTimeOffset.MinValue;
+                        if (!ClipboardCryptoClipperEnabled)
+                        {
+                            continue;
+                        }
                     }
 
                     if (string.Equals(result.Category, "security:clickfix", StringComparison.OrdinalIgnoreCase) &&

@@ -88,12 +88,16 @@ public sealed class ClipboardDownloadsR85HardeningTests : IDisposable
             Assert.True(strictResult.ShouldAutoClear);
         }
 
-        // Prior BTC-Legacy-looking address (also Solana-shaped) followed by a different Solana address.
-        var btcLikePrevious = "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2";
-        var solanaCurrent = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU";
-        var swap = ClipboardClickFixGuard.Inspect(solanaCurrent, btcLikePrevious, TimeSpan.FromSeconds(1));
-        Assert.Equal(ClipboardVerdict.Block, swap.Verdict);
-        Assert.Equal("clipboard.crypto-clipper", swap.RuleId);
+        // Cross-chain BTC-Legacy -> Solana copy must NOT false-positive as a clipper swap (#91),
+        // while same-chain Solana -> Solana rapid swap MUST still block.
+        var btcLegacyPrevious = "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2";
+        var solanaFirst = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU";
+        var solanaSecond = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin";
+        var crossChain = ClipboardClickFixGuard.Inspect(solanaFirst, btcLegacyPrevious, TimeSpan.FromSeconds(1));
+        Assert.Equal(ClipboardVerdict.Clean, crossChain.Verdict);
+        var sameChainSwap = ClipboardClickFixGuard.Inspect(solanaSecond, solanaFirst, TimeSpan.FromSeconds(1));
+        Assert.Equal(ClipboardVerdict.Block, sameChainSwap.Verdict);
+        Assert.Equal("clipboard.crypto-clipper", sameChainSwap.RuleId);
 
         var evmPrevious = "0x1111111111111111111111111111111111111111";
         var evmCurrent = "0x2222222222222222222222222222222222222222";
