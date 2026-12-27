@@ -251,7 +251,7 @@ public sealed class PrivacyShieldTests
             Assert.True(oisd.Enabled);
             Assert.Equal(updated, oisd.UpdatedUtc);
 
-            var unused = first.Sources.Single(source => source.Id == "blocklistproject-ads");
+            var unused = first.Sources.Single(source => source.Id == "cert-pl-domains");
             Assert.Equal(0, unused.Entries);
             Assert.Null(unused.UpdatedUtc);
             Assert.False(unused.Enabled);

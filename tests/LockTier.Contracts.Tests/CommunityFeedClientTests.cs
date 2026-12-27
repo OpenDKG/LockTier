@@ -178,6 +178,22 @@ public sealed class CommunityFeedClientTests
     }
 
     [Fact]
+    public void MaxEntries_and_malwarebazaar_preset_are_configured()
+    {
+        Assert.Equal(250_000, CommunityFeedClient.MaxEntries);
+
+        var malwareBazaar = Assert.Single(
+            CommunityFeedCatalog.Presets,
+            preset => preset.Id == "malwarebazaar-sha256");
+        Assert.Equal("https://bazaar.abuse.ch/export/txt/sha256/recent/", malwareBazaar.Url);
+        Assert.Equal("CC0-1.0", malwareBazaar.License);
+        Assert.Contains(
+            "https://bazaar.abuse.ch/export/txt/sha256/recent/",
+            CommunityFeedCatalog.RecommendedBundleUrl,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Bearer_token_is_not_sent_to_public_preset_hosts_or_second_origin()
     {
         var captured = new List<(string Host, string? Auth)>();

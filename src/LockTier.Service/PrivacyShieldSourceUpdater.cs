@@ -282,6 +282,11 @@ public sealed class PrivacyShieldSourceUpdater : IDisposable
                         break;
                     }
 
+                    if (PrivacyShieldPolicy.IsProtectedDomain(domain))
+                    {
+                        continue;
+                    }
+
                     if (index.TryGetValue(domain, out var existingIndex))
                     {
                         // A malware source upgrades a duplicate already listed as an ad or tracker,

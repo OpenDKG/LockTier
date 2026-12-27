@@ -114,11 +114,11 @@ Privacy Shield does not ship these list bytes. After a **Full**, **Partial**, or
 |---|---|---|
 | HaGeZi Multi PRO | GPL-3.0 | https://github.com/hagezi/dns-blocklists |
 | OISD Big | GPL-3.0 | https://github.com/sjhgvr/oisd |
-| WindowsSpyBlocker telemetry | MIT | https://github.com/crazy-max/WindowsSpyBlocker |
-| The Block List Project - Ads | Unlicense | https://github.com/blocklistproject/Lists |
-| The Block List Project - Tracking | Unlicense | https://github.com/blocklistproject/Lists |
+| HaGeZi Windows/Office Telemetry | GPL-3.0 | https://github.com/hagezi/dns-blocklists |
+| CERT Polska malicious domains | CC0-1.0 | https://hole.cert.pl/domains/v2/domains.txt (CERT Polska / NASK) |
+| abuse.ch ThreatFox malicious domains | CC0-1.0 | https://threatfox.abuse.ch/downloads/hostfile/ (abuse.ch ThreatFox) |
 | URLhaus malicious domains | CC0-1.0 / MIT | https://gitlab.com/malware-filter/urlhaus-filter. The label is the compiled list's. For the URLhaus data, the [abuse.ch terms of use](https://abuse.ch/terms-of-use/) say commercial use may need a paid Spamhaus subscription (section 4.1) and bar AI training on the data without Spamhaus' prior written consent. Their CC0 statement (section 3.4) covers Feodo Tracker, SSL Blacklist and YARAify, not URLhaus. |
-| HaGeZi Threat Intelligence Feeds (Mini) | GPL-3.0 | https://github.com/hagezi/dns-blocklists |
+| HaGeZi Threat Intelligence Feeds (Medium) | GPL-3.0 | https://github.com/hagezi/dns-blocklists |
 | Phishing domains (OpenPhish / PhishTank) | CC-BY-SA-4.0 | https://gitlab.com/malware-filter/phishing-filter |
 
 Each label is the license the list's publisher states, checked on 2026-11-26. The file header of The

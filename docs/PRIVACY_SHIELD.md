@@ -1,7 +1,7 @@
 # Privacy Shield (local DNS filtering)
 
 Privacy Shield is a local DNS policy module. A **`Full`**, **`Partial`**, or **`Slim`** installation enables
-it with the Balanced profile and seven default catalogued sources (with `windowsspyblocker` opt-in) and points the network adapters' DNS at the
+it with the Balanced profile and seven default catalogued sources (with `hagezi-native-winoffice` opt-in) and points the network adapters' DNS at the
 local resolver (`127.0.0.1`); in a **`Custom`** installation you choose. It runs inside the
 existing `LockTier.Service` process and listens only on loopback. Apart from that adapter DNS setting, it
 does not change the hosts file, firewall rules, agent configuration or certificates.
@@ -41,14 +41,15 @@ does not change the hosts file, firewall rules, agent configuration or certifica
   PID through the Windows owner tables. Protected or already-exited processes may show
   `unknown app`.
 - A catalog of **eight HTTPS-only, license-labelled** sources (HaGeZi Multi PRO, HaGeZi Threat
-  Intelligence Feeds (Mini), OISD Big, WindowsSpyBlocker, The Block List Project Ads and Tracking, and
-  the URLhaus and phishing domain lists compiled by malware-filter). A source update downloads each
+  Intelligence Feeds (Medium), OISD Big, HaGeZi Windows/Office Telemetry, CERT Polska malicious
+  domains, abuse.ch ThreatFox malicious domains, and the URLhaus and phishing domain lists compiled
+  by malware-filter). A source update downloads each
   list with a 20 MB size limit and a 3-minute request timeout, parses and normalizes domains, then
   atomically replaces the previous ruleset if at least one selected source succeeds, and names the
   sources that failed. If all fail, the previous ruleset stays. The previous rules file is retained.
   The local cap is 1,000,000 unique domains, with room reserved for the sources still to be imported.
-- Licenses: HaGeZi and OISD are GPL-3.0, WindowsSpyBlocker is MIT, the two Block List Project lists are
-  Unlicense, the URLhaus list is CC0-1.0 / MIT and the phishing list is CC-BY-SA-4.0. LockTier downloads
+- Licenses: HaGeZi and OISD are GPL-3.0, CERT Polska and ThreatFox are CC0-1.0,
+  the URLhaus list is CC0-1.0 / MIT and the phishing list is CC-BY-SA-4.0. LockTier downloads
   them from the upstream URL at runtime and does not bundle the list bytes. These licenses cover the
   lists as published; the original feeds can set their own terms. Upstream terms must be rechecked
   before relying on, adding or redistributing a list. See
@@ -173,7 +174,7 @@ empty field. After enabling the resolver, verify with
 ## Safety and recovery
 
 - A **`Full`**, **`Partial`**, or **`Slim`** installation enables Privacy Shield once, during setup, with the
-  Balanced profile and seven default catalogued sources (with `windowsspyblocker` opt-in), and points adapter DNS at the local resolver. In a
+  Balanced profile and seven default catalogued sources (with `hagezi-native-winoffice` opt-in), and points adapter DNS at the local resolver. In a
   **`Custom`** installation you choose whether to enable it. Updates and later starts
   never enable it by themselves.
 - The elevated adapter helper preserves the previous adapter DNS servers and, when there is a real

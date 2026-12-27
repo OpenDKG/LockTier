@@ -33,6 +33,7 @@ public static class CommunityFeedCatalog
 {
     public const string RecommendedBundleUrl =
         "locktier://starter;" +
+        "https://bazaar.abuse.ch/export/txt/sha256/recent/;" +
         "https://www.botvrij.eu/data/ioclist.sha256.raw;" +
         "https://raw.githubusercontent.com/romainmarcoux/malicious-hash/main/full-hash-sha256-ab.txt";
 
@@ -40,16 +41,22 @@ public static class CommunityFeedCatalog
     [
         new(
             "recommended-bundle",
-            "Recommended malware SHA-256 bundle (Starter + Botvrij + Malicious-Hash)",
+            "Recommended malware SHA-256 bundle (Starter + MalwareBazaar + Botvrij + Malicious-Hash)",
             RecommendedBundleUrl,
             "CC0-1.0 / MIT / GPL-3.0",
-            "Combines the offline EICAR test entry, Botvrij.eu OSINT malware SHA-256 IOCs, and Romain Marcoux malicious SHA-256 hashes."),
+            "Combines the offline EICAR test entry, abuse.ch MalwareBazaar recent SHA-256 hashes, Botvrij.eu OSINT malware SHA-256 IOCs, and Romain Marcoux malicious SHA-256 hashes."),
         new(
             "starter",
             "LockTier starter feed (bundled offline EICAR test)",
             "locktier://starter",
             "GPL-3.0",
             "Bundled offline test entry for verifying local SHA-256 matching without network access."),
+        new(
+            "malwarebazaar-sha256",
+            "abuse.ch MalwareBazaar recent SHA-256",
+            "https://bazaar.abuse.ch/export/txt/sha256/recent/",
+            "CC0-1.0",
+            "Public-domain recent malware sample SHA-256 hashes exported by abuse.ch MalwareBazaar."),
         new(
             "botvrij-sha256",
             "Botvrij.eu OSINT malware SHA-256 IOCs",
@@ -71,9 +78,9 @@ public static class CommunityFeedCatalog
 /// </summary>
 public sealed class CommunityFeedClient : IDisposable
 {
-    public const int MaxEntries = 1000;
+    public const int MaxEntries = 250_000;
 
-    private const int MaxResponseBytes = 4 * 1024 * 1024;
+    private const int MaxResponseBytes = 16 * 1024 * 1024;
 
     private readonly HttpClient _http;
 

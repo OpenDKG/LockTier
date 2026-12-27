@@ -10,7 +10,7 @@ namespace LockTier.Presentation.Tests;
 public sealed class PrivacyShieldProvisionerTests
 {
     [Fact]
-    public void Complete_profile_uses_balanced_default_with_windowsspyblocker_opt_in()
+    public void Complete_profile_uses_balanced_default_with_hagezi_native_winoffice_opt_in()
     {
         var settings = PrivacyShieldProvisioner.CompleteProfileSettings();
 
@@ -22,8 +22,10 @@ public sealed class PrivacyShieldProvisionerTests
         Assert.True(settings.Categories.HasFlag(PrivacyCategory.Phishing));
         Assert.True(settings.Categories.HasFlag(PrivacyCategory.Custom));
         Assert.Equal(PrivacyShieldSourceCatalog.All.Count - 1, settings.EnabledSourceIds.Count);
-        Assert.DoesNotContain("windowsspyblocker", settings.EnabledSourceIds);
+        Assert.DoesNotContain("hagezi-native-winoffice", settings.EnabledSourceIds);
         Assert.Contains("urlhaus-domains", settings.EnabledSourceIds);
+        Assert.Contains("cert-pl-domains", settings.EnabledSourceIds);
+        Assert.Contains("threatfox-domains", settings.EnabledSourceIds);
         Assert.Equal(53, settings.Port);
         Assert.Equal(PrivacyShieldPolicy.DefaultDohUpstream, settings.UpstreamDns);
         Assert.True(settings.EncryptDnsViaDoh);
@@ -77,7 +79,7 @@ public sealed class PrivacyShieldProvisionerTests
         Assert.True(upgraded.Categories.HasFlag(PrivacyCategory.Malware));
         Assert.True(upgraded.Categories.HasFlag(PrivacyCategory.Phishing));
         Assert.Equal(PrivacyShieldSourceCatalog.All.Count - 1, upgraded.EnabledSourceIds.Count);
-        Assert.DoesNotContain("windowsspyblocker", upgraded.EnabledSourceIds);
+        Assert.DoesNotContain("hagezi-native-winoffice", upgraded.EnabledSourceIds);
         Assert.True(upgraded.AutoPointAdapterDns);
         Assert.True(upgraded.AutoUpdateSources);
         Assert.True(upgraded.EncryptDnsViaDoh);

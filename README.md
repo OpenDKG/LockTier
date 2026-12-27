@@ -47,7 +47,23 @@ installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/main/
 installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/main/scripts/install-cli.sh)" && bash -s -- <<< "$installer"
 ```
 
-> **Published Release Assets (`v1.3.3`):** [`LockTier-Setup.exe`](https://github.com/OpenDKG/LockTier/releases/latest) (Windows x64 installer, 5 profiles: `Full`, `Partial`, `Slim`, `Custom`, `Enterprise`) · `LockTier-<version>-win-x64.zip` (Windows portable) · `locktier-firewall_<version>_amd64.deb` (Ubuntu 24.04) · `LockTier-<version>-27-osx-{arm64,x64}-adhoc.zip` (macOS Apple Silicon & Intel) · `locktier-cli-{win-x64.zip,linux-x64.tar.gz,osx-arm64.tar.gz,osx-x64.tar.gz}` · `locktier-sbom.cdx.json` · `SHA256SUMS.txt` + `SHA256SUMS.txt.sig` (ECDSA P-256) · GitHub SLSA provenance (`gh attestation verify <file> --owner OpenDKG`).
+**Package Managers (APT, Homebrew & Scoop):**
+```bash
+# Debian / Ubuntu (signed APT repo)
+curl -fsSL https://opendkg.github.io/locktier-apt/locktier-apt.gpg | sudo gpg --dearmor -o /usr/share/keyrings/locktier-apt.gpg
+echo "deb [arch=amd64 signed-by=/usr/share/keyrings/locktier-apt.gpg] https://opendkg.github.io/locktier-apt stable main" | sudo tee /etc/apt/sources.list.d/locktier.list && sudo apt-get update && sudo apt-get install -y locktier-firewall
+
+# macOS & Linux (Homebrew Tap)
+brew install opendkg/tap/locktier-cli
+brew install --cask opendkg/tap/locktier
+```
+```powershell
+# Windows (Scoop Bucket)
+scoop bucket add opendkg https://github.com/OpenDKG/scoop-bucket
+scoop install opendkg/locktier-cli
+```
+
+> **Published Release Assets (`v1.3.4`):** [`LockTier-Setup.exe`](https://github.com/OpenDKG/LockTier/releases/latest) (Windows x64 installer, 5 profiles: `Full`, `Partial`, `Slim`, `Custom`, `Enterprise`) · `LockTier-<version>-win-x64.zip` (Windows portable) · `locktier-firewall_<version>_amd64.deb` (Ubuntu 24.04) · `LockTier-<version>-28-osx-{arm64,x64}-adhoc.zip` (macOS Apple Silicon & Intel) · `locktier-cli-{win-x64.zip,linux-x64.tar.gz,osx-arm64.tar.gz,osx-x64.tar.gz}` · `locktier-sbom.cdx.json` · `SHA256SUMS.txt` + `SHA256SUMS.txt.sig` (ECDSA P-256) · GitHub SLSA provenance (`gh attestation verify <file> --owner OpenDKG`).
 >
 > **Signing & development status:** Windows binaries are currently unsigned (`NotSigned`) and macOS desktop builds ship as ad-hoc signed `.zip` archives (EV Authenticode and Apple Developer ID notarization are on the roadmap). LockTier is under active development — firewall, DNS, and agent hook changes can interrupt connectivity or block tools. Test in a VM where possible and keep a recovery path ([docs/FIREWALL_RECOVERY.md](docs/FIREWALL_RECOVERY.md)).
 
@@ -138,7 +154,7 @@ All desktop builds include **Mini (3×2 grid)**, **Simple**, and **Advanced** in
 ### Firewall, Privacy Shield & Native Agent Guard
 
 - **OS Firewall Shield:** Write operations stay off until consent. A **`Full`**, **`Partial`**, or **`Slim`** installation enables **LockTier Shield** during setup: it registers and starts the LockTier service (one administrator approval) and then creates or removes only `LockTier::{id}::{OUT|IN}` rules, with OS read-back verification and audit logging. In a **`Custom`** installation you choose whether to leave Shield off; **`Enterprise`** follows `managed-policy.json`. Disabling LockTier Shield removes every LockTier-owned OS firewall rule while **preserving your saved Allow and Block decisions** so re-enabling restores them cleanly.
-- **Privacy Shield (Local DNS + DoH):** A **`Full`**, **`Partial`**, or **`Slim`** installation turns it on with the Balanced profile and seven default catalogued sources (HaGeZi Multi PRO, HaGeZi Threat Intelligence Feeds Mini, OISD Big, The Block List Project Ads & Tracking, malware-filter URLhaus, malware-filter Phishing; WindowsSpyBlocker remains opt-in under Strict), and points active network adapters' DNS at the local resolver (`127.0.0.1` and `[::1]`) while automatically deferring to active VPN tunnels. Allowed queries default to Cloudflare (`1.1.1.1`) and Quad9 (`9.9.9.9`) over DoH. Blocklist files are downloaded at runtime rather than bundled; the original feeds can set their own terms ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). See [docs/PRIVACY_SHIELD.md](docs/PRIVACY_SHIELD.md).
+- **Privacy Shield (Local DNS + DoH):** A **`Full`**, **`Partial`**, or **`Slim`** installation turns it on with the Balanced profile and seven default catalogued sources (HaGeZi Multi PRO, HaGeZi Threat Intelligence Feeds Medium, OISD Big, CERT Polska malicious domains, abuse.ch ThreatFox malicious domains, malware-filter URLhaus, malware-filter Phishing; HaGeZi Windows/Office Telemetry remains opt-in under Strict), and points active network adapters' DNS at the local resolver (`127.0.0.1` and `[::1]`) while automatically deferring to active VPN tunnels. Allowed queries default to Cloudflare (`1.1.1.1`) and Quad9 (`9.9.9.9`) over DoH. Blocklist files are downloaded at runtime rather than bundled; the original feeds can set their own terms ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). See [docs/PRIVACY_SHIELD.md](docs/PRIVACY_SHIELD.md).
 - **Native AI Agent Guard (Zero-Python):** LockTier installs managed Node.js / PowerShell / POSIX sh hooks directly across all 11 supported harnesses, honoring live **`Block`**, **`Audit`**, and **`Off`** modes (`agent-guard-mode.txt`), protected paths (`agent-guard-paths.json`), inline secret DLP, payment/escrow guardrails, prompt-injection quarantine, and loopback `locktier-neurald` scoring. **Hooks are fail-open by default** for IDE availability — if the local guard crashes or fails to run, the agent continues unless you enable **Strict Fail-Closed** via UI (`guard-failure-policy.txt`) or `LOCKTIER_GUARD_FAIL_CLOSED=1` (by contrast, stdio `locktier mcp-wrap` is **fail-closed**). Codex still requires its own one-time `/hooks` trust review; DeepSeek Harness requires `@deepseek-ai/dsh-hooks-claude-code`.
 - **Honest UI status:** Do not equate a locally connected module with fresh sync or verified blocking. On the Simple Home screen, the Home headline says protected only with a verified OS result, and so does the Shield label in Mini mode; when Windows Firewall reports no such verification result, they show `"Protection settings on"` and `"Settings on"`.
 

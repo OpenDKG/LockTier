@@ -119,7 +119,7 @@ internal static class ServiceInstaller
                     UpstreamDns = PrivacyShieldPolicy.DefaultDohUpstream,
                     EncryptDnsViaDoh = true,
                     EnabledSourceIds = PrivacyShieldSourceCatalog.All
-                        .Where(s => !string.Equals(s.Id, "windowsspyblocker", StringComparison.OrdinalIgnoreCase))
+                        .Where(s => !string.Equals(s.Id, "hagezi-native-winoffice", StringComparison.OrdinalIgnoreCase))
                         .Select(s => s.Id)
                         .ToArray(),
                     LogQueries = false,

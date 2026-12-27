@@ -20,17 +20,17 @@ public static class PrivacyShieldProvisioner
     };
 
     /// <summary>
-    /// Default source IDs for fresh installs under the Balanced profile. <c>windowsspyblocker</c>
+    /// Default source IDs for fresh installs under the Balanced profile. <c>hagezi-native-winoffice</c>
     /// remains opt-in so enterprise/consumer Windows services (Store, Xbox, Office telemetry) are
     /// not disrupted out of the box.
     /// </summary>
     public static IReadOnlyList<string> DefaultBalancedSourceIds { get; } =
         PrivacyShieldSourceCatalog.All
-            .Where(source => !string.Equals(source.Id, "windowsspyblocker", StringComparison.OrdinalIgnoreCase))
+            .Where(source => !string.Equals(source.Id, "hagezi-native-winoffice", StringComparison.OrdinalIgnoreCase))
             .Select(source => source.Id)
             .ToArray();
 
-    /// <summary>The settings a complete install uses (Balanced profile; windowsspyblocker opt-in).</summary>
+    /// <summary>The settings a complete install uses (Balanced profile; hagezi-native-winoffice opt-in).</summary>
     public static PrivacyShieldSettings CompleteProfileSettings() => new()
     {
         Enabled = true,
