@@ -124,7 +124,7 @@ public sealed partial class ThreatShieldPageViewModel
                 {
                     var neuralScore = await NeuralGuardClient.TryScoreViaRunningSidecarAsync(
                         new NormalizedBehaviorEvent(
-                            EntityId: "clipboard-guard",
+                            EntityId: $"clipboard:{Guid.NewGuid():N}",
                             Surface: "clipboard_event",
                             AppFamily: "clipboard-guard",
                             ParentClass: "browser",

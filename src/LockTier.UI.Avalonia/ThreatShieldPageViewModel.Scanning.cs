@@ -351,67 +351,68 @@ public sealed partial class ThreatShieldPageViewModel
         }
 
         HasLookupResult = true;
-        LookupResult = _modeStore.GetOfflineMode()
+        var isOffline = _modeStore.GetOfflineMode();
+        LookupResult = isOffline
             ? "Checking local heuristics (Strict Offline Mode — zero outbound relay requests)…"
             : "Checking LockTierGuard & local heuristics…";
-        if (!_modeStore.GetOfflineMode())
-        try
+
+        var relayFailed = false;
+        if (!isOffline)
         {
-            var url = $"{_relayBaseUrl}/v1/check?indicator={Uri.EscapeDataString(query)}";
-            using var resp = await _http.GetAsync(url).ConfigureAwait(true);
-            if (resp.IsSuccessStatusCode)
+            try
             {
-                var text = await resp.Content.ReadAsStringAsync().ConfigureAwait(true);
-                using var doc = JsonDocument.Parse(text);
-                var root = doc.RootElement;
-                var verdict = root.TryGetProperty("verdict", out var v) ? (v.GetString() ?? "unknown") : "unknown";
-                var category = root.TryGetProperty("policy_category", out var cat) ? (cat.GetString() ?? "security:malware") : "security:malware";
-                if (!string.Equals(verdict, "unknown", StringComparison.OrdinalIgnoreCase))
+                var url = $"{_relayBaseUrl}/v1/check?indicator={Uri.EscapeDataString(query)}";
+                using var resp = await _http.GetAsync(url).ConfigureAwait(true);
+                if (resp.IsSuccessStatusCode)
                 {
-                    var decision = IsBlockMode && string.Equals(verdict, "block", StringComparison.OrdinalIgnoreCase)
-                        ? "BLOCKED"
-                        : "AUDITED";
-                    _auditStore.RecordHit(
-                        query,
-                        category,
-                        decision,
-                        "Manual Lookup (Cloud Relay)",
-                        $"Matched LockTierGuard intelligence ({verdict.ToUpperInvariant()}).");
-                    LookupResult = $"{verdict.ToUpperInvariant()} ({decision}) · category: {ThreatShieldAuditStore.NormalizeCategoryLabel(category)}";
-                    return;
+                    var text = await resp.Content.ReadAsStringAsync().ConfigureAwait(true);
+                    using var doc = JsonDocument.Parse(text);
+                    var root = doc.RootElement;
+                    var verdict = root.TryGetProperty("verdict", out var v) ? (v.GetString() ?? "unknown") : "unknown";
+                    var category = root.TryGetProperty("policy_category", out var cat) ? (cat.GetString() ?? "security:malware") : "security:malware";
+                    if (!string.Equals(verdict, "unknown", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var decision = IsBlockMode && string.Equals(verdict, "block", StringComparison.OrdinalIgnoreCase)
+                            ? "BLOCKED"
+                            : "AUDITED";
+                        _auditStore.RecordHit(
+                            query,
+                            category,
+                            decision,
+                            "Manual Lookup (Cloud Relay)",
+                            $"Matched LockTierGuard intelligence ({verdict.ToUpperInvariant()}).");
+                        LookupResult = $"{verdict.ToUpperInvariant()} ({decision}) · category: {ThreatShieldAuditStore.NormalizeCategoryLabel(category)}";
+                        return;
+                    }
                 }
             }
-
-            // Fallback: check local heuristics for novel threats and push as FLAG to LockTierGuard
-            var heuristic = LocalThreatHeuristics.EvaluateIndicator(query);
-            if (heuristic is not null)
+            catch
             {
-                _auditStore.RecordHit(
-                    heuristic.Indicator,
-                    heuristic.PolicyCategory,
-                    "FLAGGED",
-                    "Local Heuristic Detector",
-                    heuristic.Reason);
-
-                var pushed = false;
-                if (LocalThreatHeuristics.TryClaimPushSlot(heuristic.Indicator))
-                {
-                    pushed = await PushLocalFlagAsync(heuristic).ConfigureAwait(true);
-                }
-
-                LookupResult = pushed
-                    ? $"FLAGGED by Local Heuristic ({heuristic.Reason}) — submitted to LockTierGuard as community FLAG."
-                    : $"FLAGGED by Local Heuristic ({heuristic.Reason}).";
-                return;
+                relayFailed = true;
             }
+        }
 
-            _auditStore.RecordCleanCheck();
-            LookupResult = $"CLEAN / UNKNOWN — no active LockTierGuard or local heuristic match for '{query}'.";
-        }
-        catch
+        // Local heuristics fallback runs in both Online and Strict Offline modes; never auto-pushed to /v1/submit.
+        var heuristic = LocalThreatHeuristics.EvaluateIndicator(query);
+        if (heuristic is not null)
         {
-            LookupResult = "Lookup failed — LockTierGuard relay is unreachable.";
+            _auditStore.RecordHit(
+                heuristic.Indicator,
+                heuristic.PolicyCategory,
+                "FLAGGED",
+                "Local Heuristic Detector",
+                heuristic.Reason);
+
+            LookupResult = $"FLAGGED by Local Heuristic ({heuristic.Reason}).";
+            return;
         }
+
+        _auditStore.RecordCleanCheck();
+        LookupResult = isOffline
+            ? $"CLEAN / UNKNOWN (Strict Offline Mode) — no local heuristic match for '{query}'."
+            : relayFailed
+                ? $"No local heuristic match for '{query}' — LockTierGuard relay is unreachable."
+                : $"CLEAN / UNKNOWN — no active LockTierGuard or local heuristic match for '{query}'.";
     }
 
     [ObservableProperty]
@@ -462,15 +463,29 @@ public sealed partial class ThreatShieldPageViewModel
         }
     }
 
-    private async Task<bool> PushLocalFlagAsync(LocalHeuristicMatch match)
+    private async Task<bool> PushLocalFlagAsync(LocalHeuristicMatch match, bool isConfirmedMultiSignal = false, bool isExplicitUserSubmission = false)
     {
         if (_modeStore.GetOfflineMode() || !ThreatSharingConsent.IsCommunitySharingEnabled(_isEnterpriseLicensed))
         {
             return false;
         }
 
+        // Only confirmed multi-signal indicators or explicit user submissions may push to /v1/submit.
+        if (!isConfirmedMultiSignal && !isExplicitUserSubmission)
+        {
+            return false;
+        }
+
         try
         {
+            // Never push VS Code extension IDs or local MCP rug-pull drift findings to the community relay.
+            if (match.Indicator.StartsWith("ext:vscode:", StringComparison.OrdinalIgnoreCase) ||
+                match.Indicator.StartsWith("ext:risk:", StringComparison.OrdinalIgnoreCase) ||
+                match.Indicator.StartsWith("skill:mcp-rugpull", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
             // Only submit canonical LockTierGuard prefixes (dep:, ioc:, skill:, ext:); local shield/heuristic IDs stay local.
             if (!match.Indicator.StartsWith("dep:", StringComparison.OrdinalIgnoreCase) &&
                 !match.Indicator.StartsWith("ioc:", StringComparison.OrdinalIgnoreCase) &&
@@ -763,13 +778,6 @@ public sealed partial class ThreatShieldPageViewModel
                     IsBlockMode ? "BLOCKED" : "FLAGGED",
                     "Local MCP Agent Guard",
                     f.Summary);
-
-                // Share only canonical public package/skill IDs (dep:/skill:); local URLs and DLP secrets stay strictly local.
-                if (f.Indicator.StartsWith("dep:", StringComparison.OrdinalIgnoreCase) ||
-                    f.Indicator.StartsWith("skill:", StringComparison.OrdinalIgnoreCase))
-                {
-                    _ = PushLocalFlagAsync(new LocalHeuristicMatch(f.Indicator, f.Category, "Malicious AI/MCP package matched by Local MCP Guard", 0.90));
-                }
             }
         }
         catch
@@ -808,11 +816,14 @@ public sealed partial class ThreatShieldPageViewModel
                     f.Summary,
                     f.ExtensionPath);
 
-                // Share only confirmed malicious extension IDs (never informational ext:risk: warnings or local paths).
+                // Share only confirmed malicious browser extension IDs (never ext:vscode:*, ext:risk:*, or local paths).
                 if (f.Indicator.StartsWith("ext:", StringComparison.OrdinalIgnoreCase) &&
-                    !f.Indicator.StartsWith("ext:risk:", StringComparison.OrdinalIgnoreCase))
+                    !f.Indicator.StartsWith("ext:risk:", StringComparison.OrdinalIgnoreCase) &&
+                    !f.Indicator.StartsWith("ext:vscode:", StringComparison.OrdinalIgnoreCase))
                 {
-                    _ = PushLocalFlagAsync(new LocalHeuristicMatch(f.Indicator, f.Category, "Malicious browser/IDE extension ID detected", 0.95));
+                    _ = PushLocalFlagAsync(
+                        new LocalHeuristicMatch(f.Indicator, f.Category, "Malicious browser extension ID detected", 0.95),
+                        isConfirmedMultiSignal: true);
                 }
             }
         }

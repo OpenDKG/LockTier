@@ -106,10 +106,11 @@ public sealed class LockTierGuardPushClient : IDisposable
             return false;
         }
 
-        // Strict anti-echo: never push public-list matches or local-only rows back.
+        // Strict anti-echo: never push public-list matches, local-only rows, or unverified NeedsEvidence candidates back.
         if (candidate.EvidenceClass is ThreatShareEvidenceClass.PublicFeedMatch or
                 ThreatShareEvidenceClass.LocalObservation ||
-            candidate.PublicationEligibility == ThreatSharePublicationEligibility.LocalOnly)
+            candidate.PublicationEligibility is ThreatSharePublicationEligibility.LocalOnly or
+                ThreatSharePublicationEligibility.NeedsEvidence)
         {
             return false;
         }

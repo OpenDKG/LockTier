@@ -115,11 +115,6 @@ public sealed partial class ThreatShieldPageViewModel
                     $"Live Heuristic ({appName})",
                     heuristic.Reason,
                     appPath);
-
-                if (LocalThreatHeuristics.TryClaimPushSlot(heuristic.Indicator))
-                {
-                    _ = PushLocalFlagAsync(heuristic);
-                }
                 continue;
             }
 
@@ -578,9 +573,6 @@ public sealed partial class ThreatShieldPageViewModel
                         page: typeof(ThreatShieldPageViewModel),
                         critical: true);
                 }
-
-                // Share only canonical generic attack signature ID (never raw command lines or user paths).
-                _ = PushLocalFlagAsync(new LocalHeuristicMatch(match.Indicator, match.PolicyCategory, match.Reason, match.Confidence));
             }
         }
     }

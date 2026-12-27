@@ -148,7 +148,9 @@ public sealed class ThreatShareController : IAsyncDisposable
             _gate.Release();
         }
 
-        if (verifiedToPush is not null && _threatBridgePush is { IsConfigured: true })
+        if (verifiedToPush is not null &&
+            _threatBridgePush is { IsConfigured: true } &&
+            LockTierGuardPushClient.IsEligibleForPush(verifiedToPush))
         {
             await _threatBridgePush.TryPushCandidateAsync(verifiedToPush, cancellationToken).ConfigureAwait(false);
         }
