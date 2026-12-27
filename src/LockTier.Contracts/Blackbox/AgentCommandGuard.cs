@@ -3504,7 +3504,41 @@ public static class AgentCommandGuard
             return False
 
 
+        def _read_managed_policy():
+            try:
+                if os.name == "nt":
+                    prog_data = os.environ.get("ProgramData") or os.environ.get("PROGRAMDATA") or r"C:\ProgramData"
+                    mp_path = Path(prog_data) / "LockTier" / "managed-policy.json"
+                else:
+                    mp_path = Path("/etc/locktier/managed-policy.json")
+                if mp_path.is_file() and not mp_path.is_symlink():
+                    data = json.loads(mp_path.read_text(encoding="utf-8-sig"))
+                    if isinstance(data, dict):
+                        return data
+            except Exception:
+                pass
+            return {}
+
+
+        def _is_mdm_protection_locked() -> bool:
+            mp = _read_managed_policy()
+            for k, v in mp.items():
+                if str(k).lower() == "lockprotectionon" and v is True:
+                    return True
+            return False
+
+
+        def _is_mdm_neural_forced() -> bool:
+            mp = _read_managed_policy()
+            for k, v in mp.items():
+                if str(k).lower() in ("lockprotectionon", "forceneuralguardon") and v is True:
+                    return True
+            return False
+
+
         def _is_audit_mode() -> bool:
+            if _is_mdm_protection_locked():
+                return False
             for locktier_dir in _local_locktier_dirs():
                 mode_file = locktier_dir / "agent-guard-mode.txt"
                 try:
@@ -4178,7 +4212,7 @@ public static class AgentCommandGuard
 
 
         def _check_neural_preexec(command_text: str, arg_path: str = ""):
-            if os.environ.get("LOCKTIER_DISABLE_NEURAL_HOOK") == "1":
+            if os.environ.get("LOCKTIER_DISABLE_NEURAL_HOOK") == "1" and not _is_mdm_neural_forced():
                 return None
             snippet = (command_text or arg_path or "").strip()
             if not snippet:
@@ -4199,10 +4233,12 @@ public static class AgentCommandGuard
                 import urllib.parse as _up
                 from pathlib import Path as _Path
 
-                if _sys.platform == "darwin":
-                    base = os.environ.get("LOCALAPPDATA") or str(_Path.home() / "Library" / "Application Support")
+                if os.name == "nt":
+                    base = os.environ.get("LOCALAPPDATA") or str(_Path.home() / "AppData" / "Local")
+                elif _sys.platform == "darwin":
+                    base = str(_Path.home() / "Library" / "Application Support")
                 else:
-                    base = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_DATA_HOME") or str(_Path.home() / ".local" / "share")
+                    base = os.environ.get("XDG_DATA_HOME") or str(_Path.home() / ".local" / "share")
                 desc_dir = _Path(base) / "LockTier"
                 desc_path = desc_dir / "neurald-endpoint.json"
                 try:

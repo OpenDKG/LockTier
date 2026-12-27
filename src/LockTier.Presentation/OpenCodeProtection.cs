@@ -446,6 +446,19 @@ public sealed class OpenCodeProtection
               return false
             }
 
+            function isMdmNeuralForced() {
+              try {
+                const parsed = JSON.parse(readFileSync(managedPolicyPath, "utf8"))
+                if (!parsed || typeof parsed !== "object") return false
+                for (const [k, v] of Object.entries(parsed)) {
+                  const lk = k.toLowerCase()
+                  if ((lk === "lockprotectionon" || lk === "forceneuralguardon") && v === true) return true
+                }
+              } catch {
+              }
+              return false
+            }
+
             function getGuardMode() {
               if (isMdmProtectionLocked()) return "block"
               const rank = { off: 0, audit: 1, block: 2 }
@@ -567,15 +580,36 @@ public sealed class OpenCodeProtection
               }
             }
 
+            function canonicalizePathText(text) {
+              let s = String(text || "").replace(/\\/g, "/")
+              let prev
+              let guard = 0
+              do {
+                prev = s
+                s = s.replace(/\/\.(?=\/|$|[\s"'|;&)><`,])/g, "")
+                s = s.replace(/(^|[\s"'|;&(<>`/])([^/\s"'|;&(<>`]+)\/\.\.(?=\/|$|[\s"'|;&)><`,])/g, (m, lead, seg) => {
+                  if (seg === "." || seg === ".." || seg.endsWith(":")) return m
+                  return lead === "/" ? "" : lead
+                })
+                s = s.replace(/(?<!:)\/{2,}/g, "/")
+                guard++
+              } while (s !== prev && guard < 16)
+              return s.toLowerCase()
+            }
+
             function evaluateDeterministicGuard(tool, rawArgs, session) {
               if (isSessionQuarantined(session)) {
                 return { code: "quarantine", message: "LockTier blocked this call: session is quarantined after a prompt-injection finding." }
               }
               const { args, filePath, allPaths, commandText, combined } = extractArgsInfo(rawArgs)
-              const normPath = (filePath || "").replace(/\\/g, "/").toLowerCase()
-              const normAllPaths = (allPaths || []).map((p) => String(p).replace(/\\/g, "/").toLowerCase())
-              const normCmd = (commandText || "").replace(/\\/g, "/").toLowerCase()
-              const normCombined = (combined || "").replace(/\\/g, "/").toLowerCase()
+              const normPath = canonicalizePathText(filePath || "")
+              const normAllPaths = (allPaths || []).map((p) => canonicalizePathText(p))
+              const rawNormCmd = (commandText || "").replace(/\\/g, "/").toLowerCase()
+              const canonCmd = canonicalizePathText(commandText || "")
+              const normCmd = canonCmd === rawNormCmd ? rawNormCmd : (rawNormCmd + " " + canonCmd)
+              const rawNormCombined = (combined || "").replace(/\\/g, "/").toLowerCase()
+              const canonCombined = canonicalizePathText(combined || "")
+              const normCombined = canonCombined === rawNormCombined ? rawNormCombined : (rawNormCombined + " " + canonCombined)
               const rawJson = (() => { try { return JSON.stringify(args).toLowerCase() } catch { return "" } })()
 
               if (rawJson.includes(disableHookKey)) {
@@ -586,6 +620,11 @@ public sealed class OpenCodeProtection
                 "locktier-blackbox",
                 "locktier-guard-bridge",
                 "neurald-endpoint.json",
+                "neural-guard-settings.json",
+                "payment-guard.json",
+                "approved-mcp.json",
+                "injection-quarantine.json",
+                "tamper-sentinel.json",
                 "agent-evidence.jsonl",
                 "guard-failure-policy.txt",
                 "agent-guard-mode.txt",
@@ -593,6 +632,9 @@ public sealed class OpenCodeProtection
                 "agent-guard-paths.json",
                 "protected-paths.json",
                 "managed-policy.json",
+                "locktier remove-hooks",
+                "locktier neural disable",
+                "locktier vault",
               ]
               if (guardTamperMarkers.some((m) => normCombined.includes(m)) ||
                   /(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|remove-item)[^\n]*(?:locktier|neurald)/i.test(commandText)) {
@@ -654,7 +696,7 @@ public sealed class OpenCodeProtection
                 }
               }
 
-              const isExecScriptTarget = /\.(?:ps1|bat|cmd|sh|bash|zsh|vbs|hta)$/i.test(normPath)
+              const isExecScriptTarget = /\.(?:ps1|bat|cmd|sh|bash|zsh|vbs|hta|py|js|mjs|ts|rb|pl|php)$/i.test(normPath)
               const writtenScriptText = isExecScriptTarget
                 ? [args.content, args.Content, args.new_string, args.Replacement].filter((v) => typeof v === "string" && v.trim()).join("\n")
                 : ""
@@ -712,10 +754,11 @@ public sealed class OpenCodeProtection
               }
             }
 
-            async function evaluateNeuralPreExec(tool, rawArgs, callId = "") {
-              if (process.env.LOCKTIER_DISABLE_NEURAL_HOOK === "1") return null
+            async function evaluateNeuralPreExec(tool, rawArgs, session = "", callId = "") {
+              const mdmNeuralForced = isMdmNeuralForced()
+              if (process.env.LOCKTIER_DISABLE_NEURAL_HOOK === "1" && !mdmNeuralForced) return null
               const neuralCfg = getNeuralPreExecConfig()
-              if (!neuralCfg.enabled || neuralCfg.mode === "off") return null
+              if (!mdmNeuralForced && (!neuralCfg.enabled || neuralCfg.mode === "off")) return null
               const { commandText } = extractArgsInfo(rawArgs)
               if (!shouldRunNeuralPreExec(tool, commandText)) return null
               const snippet = commandText.trim()
@@ -729,12 +772,16 @@ public sealed class OpenCodeProtection
                 if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) return null
                 if (typeof token !== "string" || !/^[0-9a-f]{64}$/.test(token)) return null
 
-                const entitySeed = `hook:${hostFramework}:${process.pid}:${callId || Date.now()}:${Math.random().toString(36).slice(2, 8)}`
+                const sessionKey = (session && String(session).trim()) ? String(session).trim() : String(process.ppid || process.pid)
+                const entitySeed = `hook:${hostFramework}:${sessionKey}`
                 const entityId = "e:" + createHash("sha256").update(entitySeed).digest("hex").slice(0, 32)
                 const redactedSnippet = snippet
                   .replace(/([A-Za-z]:\\Users\\)[^\\\s"']+/gi, "$1<USER>")
                   .replace(/(\/(?:Users|home)\/)[^/\s"']+/g, "$1<USER>")
-                const body = redactedSnippet.replace(/\s+/g, " ").slice(0, 384)
+                const normalizedSnippet = redactedSnippet.replace(/\s+/g, " ")
+                const body = normalizedSnippet.length > 384
+                  ? normalizedSnippet.slice(0, 256) + normalizedSnippet.slice(-128)
+                  : normalizedSnippet
                 const canonicalText = `[SURF:mcp_agent_tool] [APP:${hostFramework}] [PARENT:ai_agent] ${body}`
                 const blen = Math.max(1, body.length)
                 const freq = Object.create(null)
@@ -816,7 +863,7 @@ public sealed class OpenCodeProtection
                   const pct = Math.round(risk * 100)
                   return {
                     code: "neural-preexec",
-                    auditOnly: neuralCfg.mode === "audit",
+                    auditOnly: !mdmNeuralForced && neuralCfg.mode === "audit",
                     message: `LockTier Neural Guard blocked this call before execution (${family}, ${pct}% confidence).`,
                   }
                 }
@@ -868,7 +915,7 @@ public sealed class OpenCodeProtection
                   throw new Error(detHit.message)
                 }
 
-                const neuralHit = await evaluateNeuralPreExec(tool, rawArgs, call)
+                const neuralHit = await evaluateNeuralPreExec(tool, rawArgs, session, call)
                 if (neuralHit) {
                   if (isAuditMode() || neuralHit.auditOnly) {
                     record("GUARD_ALLOWED", tool, "audit", "audited", Date.now() - started, neuralHit.code, session, call)

@@ -40,7 +40,7 @@ public static class AgentNativeHookScript
 
             const FRAMEWORK = "{{fw}}"
             const DATA_ROOT = (() => {
-              if (process.env.LOCALAPPDATA) return join(process.env.LOCALAPPDATA, "LockTier")
+              if (process.platform === "win32" && process.env.LOCALAPPDATA) return join(process.env.LOCALAPPDATA, "LockTier")
               if (process.platform === "darwin") return join(homedir(), "Library", "Application Support", "LockTier")
               return join(homedir(), ".local", "share", "LockTier")
             })()
@@ -93,6 +93,19 @@ public static class AgentNativeHookScript
                 if (!parsed || typeof parsed !== "object") return false
                 for (const [k, v] of Object.entries(parsed)) {
                   if (k.toLowerCase() === "lockprotectionon" && v === true) return true
+                }
+              } catch {
+              }
+              return false
+            }
+
+            function isMdmNeuralForced() {
+              try {
+                const parsed = JSON.parse(readFileSync(MANAGED_POLICY_PATH, "utf8"))
+                if (!parsed || typeof parsed !== "object") return false
+                for (const [k, v] of Object.entries(parsed)) {
+                  const lk = k.toLowerCase()
+                  if ((lk === "lockprotectionon" || lk === "forceneuralguardon") && v === true) return true
                 }
               } catch {
               }
@@ -229,15 +242,36 @@ public static class AgentNativeHookScript
               }
             }
 
+            function canonicalizePathText(text) {
+              let s = String(text || "").replace(/\\/g, "/")
+              let prev
+              let guard = 0
+              do {
+                prev = s
+                s = s.replace(/\/\.(?=\/|$|[\s"'|;&)><`,])/g, "")
+                s = s.replace(/(^|[\s"'|;&(<>`/])([^/\s"'|;&(<>`]+)\/\.\.(?=\/|$|[\s"'|;&)><`,])/g, (m, lead, seg) => {
+                  if (seg === "." || seg === ".." || seg.endsWith(":")) return m
+                  return lead === "/" ? "" : lead
+                })
+                s = s.replace(/(?<!:)\/{2,}/g, "/")
+                guard++
+              } while (s !== prev && guard < 16)
+              return s.toLowerCase()
+            }
+
             function evaluateDeterministicGuard(tool, rawArgs, session) {
               if (isSessionQuarantined(session)) {
                 return { code: "quarantine", message: "LockTier blocked this call: session is quarantined after a prompt-injection finding." }
               }
               const { args, filePath, allPaths, commandText, combined } = extractArgsInfo(rawArgs)
-              const normPath = (filePath || "").replace(/\\/g, "/").toLowerCase()
-              const normAllPaths = (allPaths || []).map((p) => String(p).replace(/\\/g, "/").toLowerCase())
-              const normCmd = (commandText || "").replace(/\\/g, "/").toLowerCase()
-              const normCombined = (combined || "").replace(/\\/g, "/").toLowerCase()
+              const normPath = canonicalizePathText(filePath || "")
+              const normAllPaths = (allPaths || []).map((p) => canonicalizePathText(p))
+              const rawNormCmd = (commandText || "").replace(/\\/g, "/").toLowerCase()
+              const canonCmd = canonicalizePathText(commandText || "")
+              const normCmd = canonCmd === rawNormCmd ? rawNormCmd : (rawNormCmd + " " + canonCmd)
+              const rawNormCombined = (combined || "").replace(/\\/g, "/").toLowerCase()
+              const canonCombined = canonicalizePathText(combined || "")
+              const normCombined = canonCombined === rawNormCombined ? rawNormCombined : (rawNormCombined + " " + canonCombined)
               const rawJson = (() => { try { return JSON.stringify(args).toLowerCase() } catch { return "" } })()
 
               if (rawJson.includes(DISABLE_HOOK_KEY)) {
@@ -258,6 +292,11 @@ public static class AgentNativeHookScript
                 "locktier-deepseek-hook",
                 "hermes/blackbox",
                 "neurald-endpoint.json",
+                "neural-guard-settings.json",
+                "payment-guard.json",
+                "approved-mcp.json",
+                "injection-quarantine.json",
+                "tamper-sentinel.json",
                 "agent-evidence.jsonl",
                 "guard-failure-policy.txt",
                 "agent-guard-mode.txt",
@@ -265,6 +304,9 @@ public static class AgentNativeHookScript
                 "agent-guard-paths.json",
                 "protected-paths.json",
                 "managed-policy.json",
+                "locktier remove-hooks",
+                "locktier neural disable",
+                "locktier vault",
                 "/.claude/settings.json",
                 "/.codex/hooks.json",
                 "/.cursor/hooks.json",
@@ -337,7 +379,7 @@ public static class AgentNativeHookScript
                 }
               }
 
-              const isExecScriptTarget = /\.(?:ps1|bat|cmd|sh|bash|zsh|vbs|hta)$/i.test(normPath)
+              const isExecScriptTarget = /\.(?:ps1|bat|cmd|sh|bash|zsh|vbs|hta|py|js|mjs|ts|rb|pl|php)$/i.test(normPath)
               const writtenScriptText = isExecScriptTarget
                 ? [args.content, args.Content, args.new_string, args.Replacement].filter((v) => typeof v === "string" && v.trim()).join("\n")
                 : ""
@@ -398,10 +440,11 @@ public static class AgentNativeHookScript
               }
             }
 
-            async function evaluateNeuralPreExec(tool, rawArgs, callId = "") {
-              if (process.env.LOCKTIER_DISABLE_NEURAL_HOOK === "1") return null
+            async function evaluateNeuralPreExec(tool, rawArgs, session = "", callId = "") {
+              const mdmNeuralForced = isMdmNeuralForced()
+              if (process.env.LOCKTIER_DISABLE_NEURAL_HOOK === "1" && !mdmNeuralForced) return null
               const neuralCfg = getNeuralPreExecConfig()
-              if (!neuralCfg.enabled || neuralCfg.mode === "off") return null
+              if (!mdmNeuralForced && (!neuralCfg.enabled || neuralCfg.mode === "off")) return null
               const { commandText } = extractArgsInfo(rawArgs)
               if (!shouldRunNeuralPreExec(tool, commandText)) return null
               const snippet = commandText.trim()
@@ -415,12 +458,16 @@ public static class AgentNativeHookScript
                 if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) return null
                 if (typeof token !== "string" || !/^[0-9a-f]{64}$/.test(token)) return null
 
-                const entitySeed = `hook:${FRAMEWORK}:${process.pid}:${callId || Date.now()}:${Math.random().toString(36).slice(2, 8)}`
+                const sessionKey = (session && String(session).trim()) ? String(session).trim() : String(process.ppid || process.pid)
+                const entitySeed = `hook:${FRAMEWORK}:${sessionKey}`
                 const entityId = "e:" + createHash("sha256").update(entitySeed).digest("hex").slice(0, 32)
                 const redactedSnippet = snippet
                   .replace(/([A-Za-z]:\\Users\\)[^\\\s"']+/gi, "$1<USER>")
                   .replace(/(\/(?:Users|home)\/)[^/\s"']+/g, "$1<USER>")
-                const body = redactedSnippet.replace(/\s+/g, " ").slice(0, 384)
+                const normalizedSnippet = redactedSnippet.replace(/\s+/g, " ")
+                const body = normalizedSnippet.length > 384
+                  ? normalizedSnippet.slice(0, 256) + normalizedSnippet.slice(-128)
+                  : normalizedSnippet
                 const canonicalText = `[SURF:mcp_agent_tool] [APP:${FRAMEWORK}] [PARENT:ai_agent] ${body}`
                 const blen = Math.max(1, body.length)
                 const freq = Object.create(null)
@@ -502,7 +549,7 @@ public static class AgentNativeHookScript
                   const pct = Math.round(risk * 100)
                   return {
                     code: "neural-preexec",
-                    auditOnly: neuralCfg.mode === "audit",
+                    auditOnly: !mdmNeuralForced && neuralCfg.mode === "audit",
                     message: `LockTier Neural Guard blocked this call before execution (${family}, ${pct}% confidence).`,
                   }
                 }
@@ -748,7 +795,7 @@ public static class AgentNativeHookScript
                   return
                 }
 
-                const neuralHit = await evaluateNeuralPreExec(tool, parsed.args, call)
+                const neuralHit = await evaluateNeuralPreExec(tool, parsed.args, session, call)
                 if (neuralHit) {
                   if (isAuditMode() || neuralHit.auditOnly) {
                     record("GUARD_ALLOWED", tool, "audit", "audited", Date.now() - started, neuralHit.code, session, call)
@@ -838,6 +885,19 @@ public static class AgentNativeHookScript
                     if ($null -eq $parsed) { return $false }
                     foreach ($prop in $parsed.PSObject.Properties) {
                         if ($prop.Name -ieq 'lockProtectionOn' -and $prop.Value -eq $true) { return $true }
+                    }
+                } catch {
+                }
+                return $false
+            }
+
+            function Test-MdmNeuralForced {
+                if (-not (Test-Path -LiteralPath $ManagedPolicyPath)) { return $false }
+                try {
+                    $parsed = [System.IO.File]::ReadAllText($ManagedPolicyPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+                    if ($null -eq $parsed) { return $false }
+                    foreach ($prop in $parsed.PSObject.Properties) {
+                        if (($prop.Name -ieq 'lockProtectionOn' -or $prop.Name -ieq 'forceNeuralGuardOn') -and $prop.Value -eq $true) { return $true }
                     }
                 } catch {
                 }
@@ -1041,15 +1101,40 @@ public static class AgentNativeHookScript
                 }
             }
 
+            function ConvertTo-CanonicalPathText {
+                param([string]$Text)
+                $s = ([string]$Text).Replace('\', '/')
+                $guard = 0
+                do {
+                    $prev = $s
+                    $s = [regex]::Replace($s, '/\.(?=/|$|[\s"''|;&)><`,])', '')
+                    $s = [regex]::Replace($s, '(^|[\s"''|;&(<>`/])([^/\s"''|;&(<>`]+)/\.\.(?=/|$|[\s"''|;&)><`,])', {
+                        param($m)
+                        $lead = $m.Groups[1].Value
+                        $seg = $m.Groups[2].Value
+                        if ($seg -eq '.' -or $seg -eq '..' -or $seg.EndsWith(':')) { return $m.Value }
+                        if ($lead -eq '/') { return '' }
+                        return $lead
+                    })
+                    $s = [regex]::Replace($s, '(?<!:)/{2,}', '/')
+                    $guard++
+                } while ($s -ne $prev -and $guard -lt 16)
+                return $s.ToLowerInvariant()
+            }
+
             function Invoke-DeterministicGuard {
                 param([string]$Tool, $ArgsObj, [string]$Session)
                 if (Test-SessionQuarantined $Session) {
                     return @{ Code = 'quarantine'; Message = 'LockTier blocked this call: session is quarantined after a prompt-injection finding.' }
                 }
                 $info = Get-ArgsSummary $ArgsObj
-                $normPath = $info.FilePath.Replace('\', '/').ToLowerInvariant()
-                $normCmd = $info.CommandText.Replace('\', '/').ToLowerInvariant()
-                $normCombined = $info.Combined.Replace('\', '/').ToLowerInvariant()
+                $normPath = ConvertTo-CanonicalPathText $info.FilePath
+                $rawNormCmd = $info.CommandText.Replace('\', '/').ToLowerInvariant()
+                $canonCmd = ConvertTo-CanonicalPathText $info.CommandText
+                $normCmd = if ($canonCmd -eq $rawNormCmd) { $rawNormCmd } else { "$rawNormCmd $canonCmd" }
+                $rawNormCombined = $info.Combined.Replace('\', '/').ToLowerInvariant()
+                $canonCombined = ConvertTo-CanonicalPathText $info.Combined
+                $normCombined = if ($canonCombined -eq $rawNormCombined) { $rawNormCombined } else { "$rawNormCombined $canonCombined" }
 
                 if ($info.RawJson.Contains($DisableHookKey)) {
                     return @{ Code = 'tamper'; Message = 'LockTier blocked this call: it attempts to disable agent hooks.' }
@@ -1059,10 +1144,12 @@ public static class AgentNativeHookScript
                     'locktier-blackbox','locktier-guard-bridge','locktier-claude-hook','locktier-codex-hook',
                     'locktier-cursor-hook','locktier-windsurf-hook','locktier-copilot-hook','locktier-gemini-hook',
                     'locktier-antigravity-hook','locktier-zcode-hook','locktier-deepseek-hook','hermes/blackbox',
-                    'neurald-endpoint.json','agent-evidence.jsonl','guard-failure-policy.txt','agent-guard-mode.txt','guard-mode.txt',
-                    'agent-guard-paths.json','protected-paths.json','managed-policy.json','/.claude/settings.json','/.codex/hooks.json',
-                    '/.cursor/hooks.json','/.codeium/windsurf/hooks.json','/.copilot/hooks/locktier.json',
-                    '/.gemini/settings.json','/.gemini/config/hooks.json','/documents/cline/hooks/pretooluse'
+                    'neurald-endpoint.json','neural-guard-settings.json','payment-guard.json','approved-mcp.json',
+                    'injection-quarantine.json','tamper-sentinel.json','agent-evidence.jsonl','guard-failure-policy.txt',
+                    'agent-guard-mode.txt','guard-mode.txt','agent-guard-paths.json','protected-paths.json','managed-policy.json',
+                    'locktier remove-hooks','locktier neural disable','locktier vault',
+                    '/.claude/settings.json','/.codex/hooks.json','/.cursor/hooks.json','/.codeium/windsurf/hooks.json',
+                    '/.copilot/hooks/locktier.json','/.gemini/settings.json','/.gemini/config/hooks.json','/documents/cline/hooks/pretooluse'
                 )
                 foreach ($m in $tamperMarkers) {
                     if ($normCombined.Contains($m)) {
@@ -1091,7 +1178,7 @@ public static class AgentNativeHookScript
                     }
                 }
 
-                $normAllPaths = @($info.AllPaths | ForEach-Object { ([string]$_).Replace('\', '/').ToLowerInvariant() })
+                $normAllPaths = @($info.AllPaths | ForEach-Object { ConvertTo-CanonicalPathText ([string]$_) })
                 foreach ($p in (Get-ProtectedPaths)) {
                     $pathHit = $false
                     foreach ($fp in $normAllPaths) {
@@ -1137,7 +1224,7 @@ public static class AgentNativeHookScript
                 }
 
                 $escSurface = $info.CommandText
-                if ($normPath -match '(?i)\.(?:ps1|bat|cmd|sh|bash|zsh|vbs|hta)$') {
+                if ($normPath -match '(?i)\.(?:ps1|bat|cmd|sh|bash|zsh|vbs|hta|py|js|mjs|ts|rb|pl|php)$') {
                     foreach ($wk in @('content','Content','new_string','Replacement')) {
                         $wv = Get-Prop $ArgsObj $wk
                         if ($wv -is [string] -and -not [string]::IsNullOrWhiteSpace($wv)) {
@@ -1205,10 +1292,11 @@ public static class AgentNativeHookScript
             }
 
             function Invoke-NeuralPreExec {
-                param([string]$Tool, $ArgsObj, [string]$CallId = '')
-                if ($env:LOCKTIER_DISABLE_NEURAL_HOOK -eq '1') { return $null }
+                param([string]$Tool, $ArgsObj, [string]$Session = '', [string]$CallId = '')
+                $mdmNeuralForced = Test-MdmNeuralForced
+                if ($env:LOCKTIER_DISABLE_NEURAL_HOOK -eq '1' -and -not $mdmNeuralForced) { return $null }
                 $neuralCfg = Get-NeuralPreExecConfig
-                if (-not $neuralCfg.Enabled -or $neuralCfg.Mode -eq 'off') { return $null }
+                if (-not $mdmNeuralForced -and (-not $neuralCfg.Enabled -or $neuralCfg.Mode -eq 'off')) { return $null }
                 $info = Get-ArgsSummary $ArgsObj
                 if (-not (Test-ShouldRunNeuralPreExec $Tool $info.CommandText)) { return $null }
                 $snippet = $info.CommandText.Trim()
@@ -1223,12 +1311,13 @@ public static class AgentNativeHookScript
                     if ($port -lt 1 -or $port -gt 65535 -or $token -notmatch '^[0-9a-f]{64}$') { return $null }
 
                     $sha = [System.Security.Cryptography.SHA256]::Create()
-                    $seed = "hook:$Framework`:$PID`:$CallId`:$([Guid]::NewGuid().ToString('N'))"
+                    $sessionKey = if (-not [string]::IsNullOrWhiteSpace($Session)) { $Session.Trim() } else { [string]$PID }
+                    $seed = "hook:$Framework`:$sessionKey"
                     $hashBytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($seed))
                     $entityId = 'e:' + ([BitConverter]::ToString($hashBytes).Replace('-', '').ToLowerInvariant().Substring(0, 32))
                     $redacted = $snippet -replace '(?i)([A-Za-z]:\\Users\\)[^\\\s"'']+', '$1<USER>'
                     $body = ($redacted -replace '\s+', ' ')
-                    if ($body.Length -gt 384) { $body = $body.Substring(0, 384) }
+                    if ($body.Length -gt 384) { $body = $body.Substring(0, 256) + $body.Substring($body.Length - 128) }
                     $canonicalText = "[SURF:mcp_agent_tool] [APP:$Framework] [PARENT:ai_agent] $body"
                     $blen = [Math]::Max(1, $body.Length)
                     $freq = [System.Collections.Generic.Dictionary[char,int]]::new()
@@ -1323,7 +1412,7 @@ public static class AgentNativeHookScript
                             return $null
                         }
                         $pct = [int][Math]::Round($risk * 100)
-                        return @{ Code = 'neural-preexec'; AuditOnly = ($neuralCfg.Mode -eq 'audit'); Message = "LockTier Neural Guard blocked this call before execution ($family, $pct% confidence)." }
+                        return @{ Code = 'neural-preexec'; AuditOnly = ((-not $mdmNeuralForced) -and ($neuralCfg.Mode -eq 'audit')); Message = "LockTier Neural Guard blocked this call before execution ($family, $pct% confidence)." }
                     }
                 } catch {
                     return $null
@@ -1464,7 +1553,7 @@ public static class AgentNativeHookScript
                     exit 0
                 }
 
-                $neuralHit = Invoke-NeuralPreExec $ToolName $toolArgs $CallId
+                $neuralHit = Invoke-NeuralPreExec $ToolName $toolArgs $SessionId $CallId
                 if ($null -ne $neuralHit) {
                     if ((Test-AuditMode) -or $neuralHit.AuditOnly) {
                         Write-Evidence 'GUARD_ALLOWED' $ToolName 'audit' 'audited' ([int]$StartedAt.ElapsedMilliseconds) $neuralHit.Code $SessionId $CallId
@@ -1504,7 +1593,7 @@ public static class AgentNativeHookScript
             if [ "$(uname -s)" = "Darwin" ]; then
               DATA_ROOT="$HOME/Library/Application Support/LockTier"
             else
-              DATA_ROOT="${LOCALAPPDATA:-${XDG_DATA_HOME:-$HOME/.local/share}}/LockTier"
+              DATA_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/LockTier"
             fi
             MANAGED_POLICY_FILE="/etc/locktier/managed-policy.json"
             DISK_MODE="block"
@@ -1530,7 +1619,7 @@ public static class AgentNativeHookScript
               MODE_VAL="audit"
             fi
             if [ -f "$MANAGED_POLICY_FILE" ]; then
-              if tr -d '[:space:]' < "$MANAGED_POLICY_FILE" 2>/dev/null | grep -qi '"lockprotectionon":true'; then
+              if tr -d '[:space:]' < "$MANAGED_POLICY_FILE" 2>/dev/null | grep -Eqi '"(lockprotectionon|forceneuralguardon)":true'; then
                 MODE_VAL="block"
               fi
             fi
@@ -1566,7 +1655,7 @@ public static class AgentNativeHookScript
             }
 
             case "$LOWER" in
-              *"$DISABLE_KEY"*|*locktier-blackbox*|*locktier-guard-bridge*|*neurald-endpoint.json*|*guard-failure-policy.txt*|*agent-guard-mode.txt*|*agent-guard-paths.json*)
+              *"$DISABLE_KEY"*|*locktier-blackbox*|*locktier-guard-bridge*|*neurald-endpoint.json*|*neural-guard-settings.json*|*payment-guard.json*|*approved-mcp.json*|*injection-quarantine.json*|*tamper-sentinel.json*|*guard-failure-policy.txt*|*agent-guard-mode.txt*|*agent-guard-paths.json*|*"locktier remove-hooks"*|*"locktier neural disable"*|*"locktier vault"*)
                 emit_deny "LockTier blocked this call: it modifies or disables the local LockTier guard."
                 exit 0 ;;
               *".ssh/id_rsa"*|*".ssh/id_ed25519"*|*".aws/credentials"*|*".kube/config"*|*".docker/config.json"*|*".git-credentials"*|*"wallet.dat"*|*"seed.seco"*)
