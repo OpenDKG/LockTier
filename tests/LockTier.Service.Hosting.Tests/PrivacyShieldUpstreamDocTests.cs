@@ -23,8 +23,12 @@ public sealed class PrivacyShieldUpstreamDocTests
     public void Setup_upstreams_and_listed_public_resolvers_use_doh_without_plain_fallback()
     {
         Assert.Contains(
-            "UpstreamDns = PrivacyShieldPolicy.DefaultDohUpstream,",
+            "PrivacyShieldProvisioner.CompleteProfileSettings()",
             Read("src", "LockTier.Setup", "SetupDefaults.cs"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "UpstreamDns = PrivacyShieldPolicy.DefaultDohUpstream,",
+            Read("src", "LockTier.Presentation", "PrivacyShieldProvisioner.cs"),
             StringComparison.Ordinal);
         Assert.Contains(
             "DefaultDohUpstream = \"1.1.1.1, 9.9.9.9\";",

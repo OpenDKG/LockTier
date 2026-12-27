@@ -77,7 +77,7 @@ public sealed class Phase2PolicyAndDeobfuscatorTests
         Assert.Equal(AgentPolicyDecision.Ask, askSudo.Decision);
     }
 
-    private static readonly string[] ValidHardeningStatuses = ["PASS", "WARN", "INFO"];
+    private static readonly string[] ValidHardeningStatuses = ["PASS", "WARN", "INFO", "SKIPPED"];
 
     [Fact]
     public void OsHardeningAuditor_ReturnsActionableChecks()

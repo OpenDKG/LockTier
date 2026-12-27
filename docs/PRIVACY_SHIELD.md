@@ -1,7 +1,7 @@
 # Privacy Shield (local DNS filtering)
 
 Privacy Shield is a local DNS policy module. A **`Full`**, **`Partial`**, or **`Slim`** installation enables
-it with the Strict profile and all eight catalogued sources and points the network adapters' DNS at the
+it with the Balanced profile and seven default catalogued sources (with `windowsspyblocker` opt-in) and points the network adapters' DNS at the
 local resolver (`127.0.0.1`); in a **`Custom`** installation you choose. It runs inside the
 existing `LockTier.Service` process and listens only on loopback. Apart from that adapter DNS setting, it
 does not change the hosts file, firewall rules, agent configuration or certificates.
@@ -173,7 +173,7 @@ empty field. After enabling the resolver, verify with
 ## Safety and recovery
 
 - A **`Full`**, **`Partial`**, or **`Slim`** installation enables Privacy Shield once, during setup, with the
-  Strict profile and all eight catalogued sources, and points adapter DNS at the local resolver. In a
+  Balanced profile and seven default catalogued sources (with `windowsspyblocker` opt-in), and points adapter DNS at the local resolver. In a
   **`Custom`** installation you choose whether to enable it. Updates and later starts
   never enable it by themselves.
 - The elevated adapter helper preserves the previous adapter DNS servers and, when there is a real

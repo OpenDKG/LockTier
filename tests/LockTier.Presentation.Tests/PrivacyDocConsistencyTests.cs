@@ -109,7 +109,13 @@ public sealed class PrivacyDocConsistencyTests
         var hours = profile.AutoUpdateIntervalHours;
         Assert.Equal(new PrivacyShieldSettings().AutoUpdateIntervalHours, hours);
         Assert.Contains(
-            $"AutoUpdateIntervalHours = {hours},", Read("src", "LockTier.Setup", "SetupDefaults.cs"), StringComparison.Ordinal);
+            "PrivacyShieldProvisioner.CompleteProfileSettings()",
+            Read("src", "LockTier.Setup", "SetupDefaults.cs"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"AutoUpdateIntervalHours = {hours},",
+            Read("src", "LockTier.Presentation", "PrivacyShieldProvisioner.cs"),
+            StringComparison.Ordinal);
 
         Assert.Contains(
             $"updated automatically every {hours} hours",

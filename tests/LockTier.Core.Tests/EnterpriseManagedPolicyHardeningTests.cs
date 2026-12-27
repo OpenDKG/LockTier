@@ -189,6 +189,10 @@ public sealed class EnterpriseManagedPolicyHardeningTests : IDisposable
         var secretPath = Path.Combine(subDir.FullName, "fleet-token.secret");
         File.WriteAllText(policyPath, """{"fleetEndpoint":"https://fleet.corp.example","fleetToken":"inline-token-1234567890"}""");
         File.WriteAllText(secretPath, "secret-file-token-9876543210\n");
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(secretPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
 
         var prevEnv = Environment.GetEnvironmentVariable("LOCKTIER_FLEET_TOKEN");
         try

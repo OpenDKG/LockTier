@@ -53,8 +53,10 @@ public sealed class StatementTruthTests
     public void Install_mode_and_privacy_shield_text_match_setup()
     {
         var setup = Read("src", "LockTier.Setup", "SetupDefaults.cs");
-        Assert.Contains("Profile = PrivacyShieldProfile.Strict,", setup, StringComparison.Ordinal);
-        Assert.Contains("AutoPointAdapterDns = true,", setup, StringComparison.Ordinal);
+        Assert.Contains("PrivacyShieldProvisioner.CompleteProfileSettings()", setup, StringComparison.Ordinal);
+        var provisioner = Read("src", "LockTier.Presentation", "PrivacyShieldProvisioner.cs");
+        Assert.Contains("Profile = PrivacyShieldProfile.Balanced,", provisioner, StringComparison.Ordinal);
+        Assert.Contains("AutoPointAdapterDns = true,", provisioner, StringComparison.Ordinal);
         var options = Read("src", "LockTier.Setup", "SetupOptions.cs");
         Assert.Contains("EffectiveMode == SetupInstallMode.Optional ? EnableFirewallShield : true;", options, StringComparison.Ordinal);
         var sources = PrivacyShieldSourceCatalog.All.Count;
@@ -62,24 +64,24 @@ public sealed class StatementTruthTests
 
         var readme = Flat(Read("README.md"));
         Assert.DoesNotContain("A **partial installation** leaves Shield off", readme, StringComparison.Ordinal);
-        Assert.DoesNotContain("with the Balanced profile", readme, StringComparison.Ordinal);
+        Assert.DoesNotContain("with the Strict profile and all eight catalogued sources", readme, StringComparison.Ordinal);
         Assert.DoesNotContain("never changes adapter DNS", readme, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Five HTTPS sources", readme, StringComparison.Ordinal);
         Assert.Contains("A **`Full`**, **`Partial`**, or **`Slim`** installation enables **LockTier Shield**", readme, StringComparison.Ordinal);
-        Assert.Contains("turns it on with the Strict profile and all eight catalogued sources", readme, StringComparison.Ordinal);
+        Assert.Contains("turns it on with the Balanced profile and seven default catalogued sources", readme, StringComparison.Ordinal);
         Assert.Contains("points active network adapters' DNS at the local resolver (`127.0.0.1` and `[::1]`)", readme, StringComparison.Ordinal);
 
         var shield = Flat(Read("docs", "PRIVACY_SHIELD.md"));
         foreach (var withdrawn in new[]
                  {
-                     "Balanced profile", "partial installation leaves it disabled", "Six sources",
+                     "Strict profile and all eight catalogued sources", "partial installation leaves it disabled", "Six sources",
                      "does not change Windows DNS settings", "no mode changes adapter DNS",
                  })
         {
             Assert.DoesNotContain(withdrawn, shield, StringComparison.OrdinalIgnoreCase);
         }
 
-        Assert.Contains("Strict profile and all eight catalogued sources", shield, StringComparison.Ordinal);
+        Assert.Contains("Balanced profile and seven default catalogued sources", shield, StringComparison.Ordinal);
     }
 
     [Fact]

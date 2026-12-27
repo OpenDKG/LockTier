@@ -810,7 +810,7 @@ internal static class SetupDefaults
                     File.WriteAllText(
                         privacyPath,
                         JsonSerializer.Serialize(privacySettings, WebJsonOptions));
-                    enabledParts.Add("Privacy Shield Strict preset");
+                    enabledParts.Add("Privacy Shield Balanced preset");
                 }
                 else
                 {
