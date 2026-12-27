@@ -254,7 +254,9 @@ public sealed class LocalMcpAgentGuard
             }
 
             // 1. Rug-pull SHA-256 pinning (NEVER auto-overwrite an existing pin on drift unless approvePins=true!)
-            var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(content)));
+            // For multi-purpose configs (~/.claude.json, settings.json), hash only the canonicalized
+            // mcpServers / mcp.servers JSON subtree so unrelated editor/CLI telemetry writes do not trigger drift.
+            var hash = ComputeMcpPinHash(path, content);
             var hasExistingPin = pins.TryGetValue(path, out var previousHash);
             if (hasExistingPin &&
                 !string.Equals(previousHash, hash, StringComparison.OrdinalIgnoreCase))
@@ -416,6 +418,54 @@ public sealed class LocalMcpAgentGuard
     /// single-line command strings so split-argument configs (e.g. "command":"npx", "args":["-y","http://..."])
     /// cannot bypass Runtime Shields or tool-poisoning checks.
     /// </summary>
+    private static string ComputeMcpPinHash(string path, string content)
+    {
+        var fileName = Path.GetFileName(path);
+        if (fileName.Equals(".claude.json", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Equals("settings.json", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(
+                    content,
+                    new JsonDocumentOptions
+                    {
+                        CommentHandling = JsonCommentHandling.Skip,
+                        AllowTrailingCommas = true,
+                    });
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    JsonElement subtree;
+                    if (doc.RootElement.TryGetProperty("mcpServers", out subtree))
+                    {
+                        var canonical = McpStdioWrapperGuard.CanonicalizeJsonElement(subtree);
+                        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
+                    }
+
+                    if (doc.RootElement.TryGetProperty("mcp", out var mcpNode) &&
+                        mcpNode.ValueKind == JsonValueKind.Object &&
+                        mcpNode.TryGetProperty("servers", out subtree))
+                    {
+                        var canonical = McpStdioWrapperGuard.CanonicalizeJsonElement(subtree);
+                        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
+                    }
+
+                    if (doc.RootElement.TryGetProperty("servers", out subtree))
+                    {
+                        var canonical = McpStdioWrapperGuard.CanonicalizeJsonElement(subtree);
+                        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
+                    }
+                }
+            }
+            catch
+            {
+                // Fall back to whole-file SHA-256 if JSON cannot be parsed.
+            }
+        }
+
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(content)));
+    }
+
     private static string BuildNormalizedCommandSurface(string rawJson, out bool isValidJson, out List<string> insecureRemoteUrls)
     {
         insecureRemoteUrls = new List<string>();

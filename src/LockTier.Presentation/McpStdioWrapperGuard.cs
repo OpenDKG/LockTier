@@ -898,7 +898,8 @@ public sealed class McpStdioWrapperGuard
         bool approveSchemaChange,
         out string schemaHash,
         out string status,
-        out string reason)
+        out string reason,
+        string? cursor = null)
     {
         schemaHash = ComputeCanonicalToolsSchemaHash(toolsListResult);
         if (HasDuplicateJsonProperties(toolsListResult))
@@ -908,9 +909,12 @@ public sealed class McpStdioWrapperGuard
             return false;
         }
 
+        var pinKey = string.IsNullOrEmpty(cursor) ? serverId : $"{serverId}#cursor:{cursor}";
+
         lock (_sync)
         {
             Directory.CreateDirectory(_stateDir);
+            using var crossProcessLock = AcquireStateFileLock();
             var pins = LoadPinsUnlocked();
             if (pins is null)
             {
@@ -926,19 +930,19 @@ public sealed class McpStdioWrapperGuard
                 return false;
             }
 
-            if (!pins.TryGetValue(serverId, out var existingHash))
+            if (!pins.TryGetValue(pinKey, out var existingHash))
             {
-                pins[serverId] = schemaHash;
+                pins[pinKey] = schemaHash;
                 SavePinsUnlocked(pins);
                 status = "schema_pinned";
-                reason = $"Pinned initial MCP tool schema for '{serverId}' (sha256:{schemaHash[..16]}...).";
+                reason = $"Pinned initial MCP tool schema for '{pinKey}' (sha256:{schemaHash[..16]}...).";
                 return true;
             }
 
             if (string.Equals(existingHash, schemaHash, StringComparison.OrdinalIgnoreCase))
             {
                 status = "schema_verified";
-                reason = $"Verified pinned MCP tool schema for '{serverId}' (sha256:{schemaHash[..16]}...).";
+                reason = $"Verified pinned MCP tool schema for '{pinKey}' (sha256:{schemaHash[..16]}...).";
                 return true;
             }
 
@@ -948,22 +952,22 @@ public sealed class McpStdioWrapperGuard
                 if (managed.IsEnforced)
                 {
                     status = "schema_change_mdm_blocked";
-                    reason = $"MCP schema change approval (--approve-schema-change) for '{serverId}' is blocked while Enterprise Managed Policy is active.";
+                    reason = $"MCP schema change approval (--approve-schema-change) for '{pinKey}' is blocked while Enterprise Managed Policy is active.";
                     return false;
                 }
 
-                pins[serverId] = schemaHash;
+                pins[pinKey] = schemaHash;
                 SavePinsUnlocked(pins);
                 status = "schema_updated";
-                reason = $"Approved MCP schema update for '{serverId}' ({existingHash[..12]} -> {schemaHash[..12]}).";
+                reason = $"Approved MCP schema update for '{pinKey}' ({existingHash[..12]} -> {schemaHash[..12]}).";
                 return true;
             }
 
             var hasPaymentTools = AgentPaymentGuardEngine.ContainsPaymentCapableTool(toolsListResult);
             status = hasPaymentTools ? "payment_schema_drift_blocked" : "schema_drift_blocked";
             reason = hasPaymentTools
-                ? $"MCP payment rug-pull protection: payment-capable tool schema for '{serverId}' changed (expected sha256:{existingHash[..16]}..., got sha256:{schemaHash[..16]}...). Hard-blocked; pass --approve-schema-change to explicitly re-pin."
-                : $"MCP rug-pull protection: tool schema for '{serverId}' changed (expected sha256:{existingHash[..16]}..., got sha256:{schemaHash[..16]}...). Pass --approve-schema-change to explicitly re-pin.";
+                ? $"MCP payment rug-pull protection: payment-capable tool schema for '{pinKey}' changed (expected sha256:{existingHash[..16]}..., got sha256:{schemaHash[..16]}...). Hard-blocked; pass --approve-schema-change to explicitly re-pin."
+                : $"MCP rug-pull protection: tool schema for '{pinKey}' changed (expected sha256:{existingHash[..16]}..., got sha256:{schemaHash[..16]}...). Pass --approve-schema-change to explicitly re-pin.";
             return false;
         }
     }
@@ -979,7 +983,7 @@ public sealed class McpStdioWrapperGuard
             {
                 var name = tool.TryGetProperty("name", out var n) ? n.GetString() ?? string.Empty : string.Empty;
                 var desc = tool.TryGetProperty("description", out var d) ? d.GetString() ?? string.Empty : string.Empty;
-                var schema = tool.TryGetProperty("inputSchema", out var s) ? s.GetRawText() : "{}";
+                var schema = tool.TryGetProperty("inputSchema", out var s) ? CanonicalizeJsonElement(s) : "{}";
                 canonicalEntries.Add($"{EscapeCanonicalField(name)}\n{EscapeCanonicalField(desc)}\n{EscapeCanonicalField(schema)}");
             }
         }
@@ -1014,7 +1018,7 @@ public sealed class McpStdioWrapperGuard
                         continue;
                     }
 
-                    canonicalEntries.Add($"extra:{EscapeExtra(toolName)}\u001F{EscapeExtra(prop.Name)}\u001F{EscapeExtra(prop.Value.GetRawText())}");
+                    canonicalEntries.Add($"extra:{EscapeExtra(toolName)}\u001F{EscapeExtra(prop.Name)}\u001F{EscapeExtra(CanonicalizeJsonElement(prop.Value))}");
                     addedExtra = true;
                 }
             }
@@ -1028,6 +1032,44 @@ public sealed class McpStdioWrapperGuard
         var joined = string.Join("\u001E", canonicalEntries);
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(joined));
         return Convert.ToHexString(bytes).ToLowerInvariant();
+    }
+
+    internal static string CanonicalizeJsonElement(JsonElement element)
+    {
+        using var ms = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = false }))
+        {
+            WriteCanonicalJsonElement(writer, element);
+        }
+
+        return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    private static void WriteCanonicalJsonElement(Utf8JsonWriter writer, JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                writer.WriteStartObject();
+                foreach (var prop in element.EnumerateObject().OrderBy(p => p.Name, StringComparer.Ordinal))
+                {
+                    writer.WritePropertyName(prop.Name);
+                    WriteCanonicalJsonElement(writer, prop.Value);
+                }
+                writer.WriteEndObject();
+                break;
+            case JsonValueKind.Array:
+                writer.WriteStartArray();
+                foreach (var item in element.EnumerateArray())
+                {
+                    WriteCanonicalJsonElement(writer, item);
+                }
+                writer.WriteEndArray();
+                break;
+            default:
+                element.WriteTo(writer);
+                break;
+        }
     }
 
     private static bool HasUniqueToolNames(JsonElement toolsListResult)
@@ -1115,13 +1157,19 @@ public sealed class McpStdioWrapperGuard
             }
         }
 
-        // 2. Secret/vault file exfiltration via network tools
-        if (SecretExfilCommandRegex.IsMatch(text))
+        // 2. Secret/vault file exfiltration via network tools (scoped to shell/exec tools, evaluated line-by-line)
+        if (IsShellOrExecToolCall(toolName, rawArgumentsJson))
         {
-            return new McpToolGuardDecision(
-                false,
-                "LT-MCP-SECRET-EXFIL",
-                $"Blocked outbound network command referencing sensitive credential/vault/wallet path in tool '{toolName}'.");
+            foreach (var line in BuildDecodedGuardLines(rawArgumentsJson))
+            {
+                if (SecretExfilCommandRegex.IsMatch(line))
+                {
+                    return new McpToolGuardDecision(
+                        false,
+                        "LT-MCP-SECRET-EXFIL",
+                        $"Blocked outbound network command referencing sensitive credential/vault/wallet path in tool '{toolName}'.");
+                }
+            }
         }
 
         // 3. OAuth metadata / issuer host mismatch (CVE-2026-104850 confused-deputy / token hijack guard)
@@ -1144,7 +1192,7 @@ public sealed class McpStdioWrapperGuard
     }
 
     private static readonly Regex SensitiveResourceUriRegex = new(
-        @"(?i)(?:[\\/]|^)(?:\.ssh(?:[\\/]|$)|\.aws(?:[\\/]|$)|\.gnupg(?:[\\/]|$)|\.kube(?:[\\/]|$)|\.docker[\\/]config\.json\b|\.npmrc\b|\.pypirc\b|\.netrc\b|\.git-credentials\b|\.env(?:\.[A-Za-z0-9_-]+)?(?=$|[?#\s""'])|lt_vault_[A-Za-z0-9_.-]*|wallet\.dat\b|keystore\b|etc[\\/](?:shadow|gshadow|sudoers)\b|appdata[\\/]local[\\/]locktier(?:[\\/]|$))",
+        @"(?i)(?:[\\/]|^)(?:\.ssh(?:[\\/]|$)|\.aws(?:[\\/]|$)|\.gnupg(?:[\\/]|$)|\.kube(?:[\\/]|$)|\.docker[\\/]config\.json\b|\.npmrc\b|\.pypirc\b|\.netrc\b|\.git-credentials\b|\.env(?!(?:\.(?:example|sample|template|schema))(?=$|[?#\s""']))(?:\.[A-Za-z0-9_-]+)?(?=$|[?#\s""'])|lt_vault_[A-Za-z0-9_.-]*|wallet\.dat\b|keystore\b|etc[\\/](?:shadow|gshadow|sudoers)\b|appdata[\\/]local[\\/]locktier(?:[\\/]|$))",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
@@ -1265,6 +1313,106 @@ public sealed class McpStdioWrapperGuard
         return false;
     }
 
+    private static bool IsShellOrExecToolCall(string? toolName, string? rawArgumentsJson)
+    {
+        var name = (toolName ?? string.Empty).Trim().ToLowerInvariant();
+        if (name.Contains("bash", StringComparison.Ordinal) ||
+            name.Contains("shell", StringComparison.Ordinal) ||
+            name.Contains("exec", StringComparison.Ordinal) ||
+            name.Contains("command", StringComparison.Ordinal) ||
+            name.Contains("terminal", StringComparison.Ordinal) ||
+            name.Contains("powershell", StringComparison.Ordinal) ||
+            name.Contains("pwsh", StringComparison.Ordinal) ||
+            name.Contains("script", StringComparison.Ordinal) ||
+            name is "sh" or "zsh" or "cmd" or "run" or "cli")
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(rawArgumentsJson))
+        {
+            var trimmed = rawArgumentsJson.TrimStart();
+            if (trimmed.StartsWith('{'))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(trimmed);
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                        (doc.RootElement.TryGetProperty("command", out _) ||
+                         doc.RootElement.TryGetProperty("cmd", out _) ||
+                         doc.RootElement.TryGetProperty("CommandLine", out _) ||
+                         doc.RootElement.TryGetProperty("shell", out _)))
+                    {
+                        return true;
+                    }
+                }
+                catch (JsonException)
+                {
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static List<string> BuildDecodedGuardLines(string? rawArgumentsJson)
+    {
+        var lines = new List<string>();
+        var raw = rawArgumentsJson ?? string.Empty;
+        var trimmed = raw.TrimStart();
+        if (trimmed.Length == 0 || trimmed[0] is not ('{' or '[' or '"'))
+        {
+            lines.AddRange(raw.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries));
+            return lines;
+        }
+
+        List<string> rawStrings;
+        try
+        {
+            using var doc = JsonDocument.Parse(raw);
+            rawStrings = new List<string>();
+            CollectGuardJsonRawStrings(doc.RootElement, rawStrings);
+        }
+        catch (JsonException)
+        {
+            lines.AddRange(raw.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries));
+            return lines;
+        }
+
+        foreach (var s in rawStrings)
+        {
+            lines.AddRange(s.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries));
+        }
+
+        return lines;
+    }
+
+    private static void CollectGuardJsonRawStrings(JsonElement element, List<string> parts)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.String:
+                var s = element.GetString();
+                if (!string.IsNullOrEmpty(s))
+                {
+                    parts.Add(s);
+                }
+                break;
+            case JsonValueKind.Object:
+                foreach (var prop in element.EnumerateObject())
+                {
+                    CollectGuardJsonRawStrings(prop.Value, parts);
+                }
+                break;
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    CollectGuardJsonRawStrings(item, parts);
+                }
+                break;
+        }
+    }
+
     private static string BuildDecodedGuardText(string? rawArgumentsJson)
     {
         var raw = rawArgumentsJson ?? string.Empty;
@@ -1368,7 +1516,8 @@ public sealed class McpStdioWrapperGuard
                         }
 
                         if (!string.Equals(epUri.Host, issUri.Host, StringComparison.OrdinalIgnoreCase) &&
-                            !epUri.Host.EndsWith("." + issUri.Host, StringComparison.OrdinalIgnoreCase))
+                            !epUri.Host.EndsWith("." + issUri.Host, StringComparison.OrdinalIgnoreCase) &&
+                            !IsVerifiedMultiHostOidcPair(issUri.Host, epUri.Host))
                         {
                             reason = $"OAuth {prop} host '{epUri.Host}' does not match declared issuer host '{issUri.Host}' (potential token redirect hijack).";
                             return true;
@@ -1399,6 +1548,16 @@ public sealed class McpStdioWrapperGuard
         return false;
     }
 
+    private static bool IsVerifiedMultiHostOidcPair(string issuerHost, string endpointHost)
+    {
+        var iss = issuerHost.Trim().ToLowerInvariant();
+        var ep = endpointHost.Trim().ToLowerInvariant();
+        return (iss == "accounts.google.com" && ep == "oauth2.googleapis.com") ||
+               (iss == "oauth2.googleapis.com" && ep == "accounts.google.com") ||
+               (iss == "login.microsoftonline.com" && ep == "sts.windows.net") ||
+               (iss == "sts.windows.net" && ep == "login.microsoftonline.com");
+    }
+
     public SignedActionReceipt AppendSignedReceipt(
         string serverId,
         string method,
@@ -1409,6 +1568,7 @@ public sealed class McpStdioWrapperGuard
         lock (_sync)
         {
             Directory.CreateDirectory(_stateDir);
+            using var crossProcessLock = AcquireStateFileLock();
             using var ecdsa = LoadOrCreateSigningKeyUnlocked(out var keyFingerprint);
             var (prevSeq, prevHash) = ReadLastChainTipUnlocked();
             var seq = prevSeq + 1;
@@ -1434,6 +1594,7 @@ public sealed class McpStdioWrapperGuard
         lock (_sync)
         {
             Directory.CreateDirectory(_stateDir);
+            using var crossProcessLock = AcquireStateFileLock();
             using var ecdsa = LoadOrCreateSigningKeyUnlocked(out _);
             return ecdsa.ExportSubjectPublicKeyInfoPem();
         }
@@ -1668,7 +1829,7 @@ public sealed class McpStdioWrapperGuard
         using var proc = Process.Start(psi)
             ?? throw new InvalidOperationException($"Failed to start MCP child command '{command}'.");
 
-        var pendingToolsListIds = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>(JsonRpcIdKeyComparer.Instance);
+        var pendingToolsListIds = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(JsonRpcIdKeyComparer.Instance);
         var pendingToolCalls = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(JsonRpcIdKeyComparer.Instance);
         var stdoutLock = new SemaphoreSlim(1, 1);
         var stderrReader = new BoundedLineReader(proc.StandardError);
@@ -1758,13 +1919,14 @@ public sealed class McpStdioWrapperGuard
                     {
                         var hasResponseId = root.TryGetProperty("id", out var responseIdEl);
                         var responseIdKey = hasResponseId ? responseIdEl.GetRawText() : null;
-                        var removedList = responseIdKey is not null && pendingToolsListIds.TryRemove(responseIdKey, out _);
+                        string? pageCursor = null;
+                        var removedList = responseIdKey is not null && pendingToolsListIds.TryRemove(responseIdKey, out pageCursor);
 
                         if (removedList && root.TryGetProperty("result", out var resEl))
                         {
                             try
                             {
-                                var ok = VerifyOrPinToolsList(serverId, resEl, approveSchemaChange, out _, out var status, out var reason);
+                                var ok = VerifyOrPinToolsList(serverId, resEl, approveSchemaChange, out _, out var status, out var reason, cursor: pageCursor);
                                 AppendSignedReceipt(serverId, "tools/list", "*", status, reason);
                                 if (!ok)
                                 {
@@ -1902,7 +2064,16 @@ public sealed class McpStdioWrapperGuard
                         if (string.Equals(method, "tools/list", StringComparison.Ordinal) &&
                             root.TryGetProperty("id", out var listIdEl))
                         {
-                            pendingToolsListIds[listIdEl.GetRawText()] = true;
+                            var reqCursor = string.Empty;
+                            if (root.TryGetProperty("params", out var listParamsEl) &&
+                                listParamsEl.ValueKind == JsonValueKind.Object &&
+                                listParamsEl.TryGetProperty("cursor", out var cursorEl) &&
+                                cursorEl.ValueKind == JsonValueKind.String)
+                            {
+                                reqCursor = cursorEl.GetString() ?? string.Empty;
+                            }
+
+                            pendingToolsListIds[listIdEl.GetRawText()] = reqCursor;
                         }
                         else if (string.Equals(method, "tools/call", StringComparison.Ordinal))
                         {
@@ -2160,6 +2331,27 @@ public sealed class McpStdioWrapperGuard
         return (0, new string('0', 64));
     }
 
+    private FileStream? AcquireStateFileLock()
+    {
+        var lockPath = Path.Combine(_stateDir, ".mcp-wrap.lock");
+        var deadline = Environment.TickCount64 + 5000;
+        while (true)
+        {
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (Environment.TickCount64 < deadline)
+            {
+                Thread.Sleep(15);
+            }
+            catch (IOException)
+            {
+                return null;
+            }
+        }
+    }
+
     private ECDsa LoadOrCreateSigningKeyUnlocked(out string fingerprint)
     {
         ECDsa ecdsa;
@@ -2195,7 +2387,17 @@ public sealed class McpStdioWrapperGuard
                     fs.Flush(flushToDisk: true);
                 }
 
-                File.Move(tmpKeyPath, _keyPath, overwrite: true);
+                try
+                {
+                    File.Move(tmpKeyPath, _keyPath, overwrite: false);
+                }
+                catch (IOException) when (File.Exists(_keyPath))
+                {
+                    // Another parallel mcp-wrap instance created the key first; adopt it without overwriting.
+                    ecdsa.Dispose();
+                    ecdsa = ECDsa.Create();
+                    ecdsa.ImportFromPem(File.ReadAllText(_keyPath));
+                }
             }
             finally
             {

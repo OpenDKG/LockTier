@@ -77,7 +77,21 @@ public static class ApprovedMcpAllowlistStore
                 return FailClosedState();
             }
 
-            using var doc = JsonDocument.Parse(File.ReadAllText(target), ParseOptions);
+            string rawJson = string.Empty;
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    rawJson = File.ReadAllText(target);
+                    break;
+                }
+                catch (IOException) when (attempt < 2)
+                {
+                    Thread.Sleep(25 * (attempt + 1));
+                }
+            }
+
+            using var doc = JsonDocument.Parse(rawJson, ParseOptions);
             if (doc.RootElement.ValueKind != JsonValueKind.Object || HasDuplicateProperties(doc.RootElement))
             {
                 return FailClosedState();
@@ -277,9 +291,38 @@ public static class ApprovedMcpAllowlistStore
                 }
 
                 JsonElement serversNode = default;
-                var found = doc.RootElement.TryGetProperty("mcpServers", out serversNode) ||
-                            doc.RootElement.TryGetProperty("servers", out serversNode) ||
-                            doc.RootElement.TryGetProperty("mcp", out serversNode);
+                var found = false;
+                if (doc.RootElement.TryGetProperty("mcpServers", out var mcpServersNode) &&
+                    mcpServersNode.ValueKind == JsonValueKind.Object)
+                {
+                    serversNode = mcpServersNode;
+                    found = true;
+                }
+                else if (doc.RootElement.TryGetProperty("servers", out var directServersNode) &&
+                         directServersNode.ValueKind == JsonValueKind.Object)
+                {
+                    serversNode = directServersNode;
+                    found = true;
+                }
+                else if (doc.RootElement.TryGetProperty("mcp", out var mcpNode) &&
+                         mcpNode.ValueKind == JsonValueKind.Object)
+                {
+                    // VS Code settings.json uses `"mcp": { "servers": { ... }, "inputs": [...] }`.
+                    // Never treat "servers" or "inputs" container keys as MCP server names.
+                    if (mcpNode.TryGetProperty("servers", out var nestedServersNode) &&
+                        nestedServersNode.ValueKind == JsonValueKind.Object)
+                    {
+                        serversNode = nestedServersNode;
+                        found = true;
+                    }
+                    else if (!mcpNode.TryGetProperty("servers", out _) &&
+                             !mcpNode.TryGetProperty("inputs", out _))
+                    {
+                        serversNode = mcpNode;
+                        found = true;
+                    }
+                }
+
                 if (!found || serversNode.ValueKind != JsonValueKind.Object)
                 {
                     continue;
