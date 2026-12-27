@@ -45,7 +45,18 @@ public static class OfflineGeoIpResolver
     private static readonly GeoOrigin LocalLan = new("LAN", "🏠", "Local Network");
     private static readonly GeoOrigin Cgnat = new("CGNAT", "🔒", "CGNAT / Tailscale");
     private static readonly GeoOrigin Multicast = new("MULTICAST", "📡", "Multicast");
+    private static readonly GeoOrigin Reserved = new("RESERVED", "🚫", "Reserved / Broadcast");
     private static readonly GeoOrigin Unknown = new("—", "", "Unknown");
+
+    private static readonly Dictionary<IPAddress, GeoOrigin> ExactIpv6Origins = new()
+    {
+        [IPAddress.Parse("2606:4700:4700::1111")] = new("ANYCAST", "🌐", "Anycast DNS (Cloudflare)"),
+        [IPAddress.Parse("2606:4700:4700::1001")] = new("ANYCAST", "🌐", "Anycast DNS (Cloudflare)"),
+        [IPAddress.Parse("2001:4860:4860::8888")] = new("ANYCAST", "🌐", "Anycast DNS (Google)"),
+        [IPAddress.Parse("2001:4860:4860::8844")] = new("ANYCAST", "🌐", "Anycast DNS (Google)"),
+        [IPAddress.Parse("2620:fe::fe")] = new("ANYCAST", "🌐", "Anycast DNS (Quad9)"),
+        [IPAddress.Parse("2620:fe::9")] = new("ANYCAST", "🌐", "Anycast DNS (Quad9)"),
+    };
 
     private static readonly (uint Network, uint Mask, GeoOrigin Origin)[] ExactCidrs =
     [
@@ -182,6 +193,10 @@ public static class OfflineGeoIpResolver
             {
                 return LocalLan;
             }
+            if (ExactIpv6Origins.TryGetValue(ip, out var exactV6Origin))
+            {
+                return exactV6Origin;
+            }
             return ResolveIpv6Rir(v6Bytes);
         }
 
@@ -189,6 +204,11 @@ public static class OfflineGeoIpResolver
         if ((b[0] & 0xF0) == 0xE0)
         {
             return Multicast;
+        }
+
+        if ((b[0] & 0xF0) == 0xF0)
+        {
+            return Reserved;
         }
 
         if (b[0] == 100 && b[1] >= 64 && b[1] <= 127)
@@ -247,7 +267,7 @@ public static class OfflineGeoIpResolver
         var prefix = ((ushort)bytes[0] << 8) | bytes[1];
         var prefix12 = prefix & 0xFFF0;
 
-        if (prefix12 == 0x2A00)
+        if (prefix12 is 0x2A00 or 0x2A10)
         {
             return new("EU", "🇪🇺", "Europe (RIPE)");
         }

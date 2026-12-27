@@ -198,8 +198,14 @@ public sealed class EnterpriseManagedPolicyHardeningTests : IDisposable
             Assert.True(policy.IsEnforced);
             Assert.Equal("secret-file-token-9876543210", policy.FleetToken);
 
-            // Without sibling secret file, LOCKTIER_FLEET_TOKEN takes precedence over inline fleetToken.
+            // Without sibling secret file, inline fleetToken takes precedence over LOCKTIER_FLEET_TOKEN (lowest priority).
             File.Delete(secretPath);
+            var inlinePolicy = EnterpriseManagedPolicy.Load(License("managed-policy"), policyPath);
+            Assert.True(inlinePolicy.IsEnforced);
+            Assert.Equal("inline-token-1234567890", inlinePolicy.FleetToken);
+
+            // When both sibling secret file and inline fleetToken are absent, LOCKTIER_FLEET_TOKEN is used.
+            File.WriteAllText(policyPath, """{"fleetEndpoint":"https://fleet.corp.example"}""");
             var envPolicy = EnterpriseManagedPolicy.Load(License("managed-policy"), policyPath);
             Assert.True(envPolicy.IsEnforced);
             Assert.Equal("env-var-token-abcdefghijkl", envPolicy.FleetToken);

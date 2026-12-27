@@ -207,8 +207,6 @@ public static class PathSafety
         }
     }
 
-    private const uint IoReparseTagMountPoint = 0xA0000003;
-    private const uint IoReparseTagSymlink = 0xA000000C;
     private const uint IoReparseTagWof = 0x80000017;
     private const uint IoReparseTagAppExecLink = 0x8000001B;
     private const uint IoReparseTagProjFs = 0x9000001C;
@@ -237,13 +235,8 @@ public static class PathSafety
 
         try
         {
-            var tag = findData.dwReserved0;
-            if (IsBenignWindowsReparseTag(tag))
-            {
-                return false;
-            }
-
-            return tag is IoReparseTagSymlink or IoReparseTagMountPoint;
+            // Fail closed for any reparse tag not explicitly allowlisted as benign.
+            return !IsBenignWindowsReparseTag(findData.dwReserved0);
         }
         finally
         {

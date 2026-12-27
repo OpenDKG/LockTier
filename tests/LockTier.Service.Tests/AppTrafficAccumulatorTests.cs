@@ -100,8 +100,8 @@ public sealed class AppTrafficAccumulatorTests
 
         Assert.Equal(500, Assert.Single(closed.AppTraffic).BytesSent);
         var app = Assert.Single(reopened.AppTraffic);
-        Assert.Equal(600, app.BytesSent);
-        Assert.Equal(800, app.BytesReceived);
+        Assert.Equal(650, app.BytesSent);
+        Assert.Equal(860, app.BytesReceived);
     }
 
     [Fact]

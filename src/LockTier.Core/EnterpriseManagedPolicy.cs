@@ -53,6 +53,7 @@ public sealed record EnterpriseManagedPolicy
     private static string? _cachedLicenseOrg;
     private static (bool Exists, long Ticks, long Length) _cachedPolicyStamp;
     private static (bool Exists, long Ticks, long Length) _cachedSecretStamp;
+    private static string? _cachedEnvToken;
     private static EnterpriseManagedPolicy? _cachedPolicy;
     private const string FleetTokenSecretFileName = "fleet-token.secret";
     private const string FleetTokenEnvVar = "LOCKTIER_FLEET_TOKEN";
@@ -89,11 +90,13 @@ public sealed record EnterpriseManagedPolicy
                                        (license.HasFeature("managed-policy") || license.HasFeature("mdm-policy"));
         (bool Exists, long Ticks, long Length) policyStamp = default;
         (bool Exists, long Ticks, long Length) secretStamp = default;
+        string? envToken = null;
         if (useCache)
         {
             var defaultPath = DefaultPolicyPath();
             policyStamp = GetFileStamp(defaultPath);
             secretStamp = GetFileStamp(GetSiblingSecretPath(defaultPath));
+            envToken = Environment.GetEnvironmentVariable(FleetTokenEnvVar);
             var nowTick = Environment.TickCount64;
             lock (CacheGate)
             {
@@ -102,7 +105,8 @@ public sealed record EnterpriseManagedPolicy
                     _cachedLicenseHasPolicy == hasPolicyFeatureForCache &&
                     string.Equals(_cachedLicenseOrg, license.Organization, StringComparison.Ordinal) &&
                     _cachedPolicyStamp == policyStamp &&
-                    _cachedSecretStamp == secretStamp)
+                    _cachedSecretStamp == secretStamp &&
+                    string.Equals(_cachedEnvToken, envToken, StringComparison.Ordinal))
                 {
                     return _cachedPolicy;
                 }
@@ -120,6 +124,7 @@ public sealed record EnterpriseManagedPolicy
                 _cachedLicenseOrg = license.Organization;
                 _cachedPolicyStamp = policyStamp;
                 _cachedSecretStamp = secretStamp;
+                _cachedEnvToken = envToken;
             }
         }
 
@@ -243,16 +248,30 @@ public sealed record EnterpriseManagedPolicy
                 return FailClosed("Managed policy field 'fleetToken' is invalid. Failing closed.");
             }
 
-            // Prefer dedicated ACL/0600-restricted sibling fleet-token.secret or LOCKTIER_FLEET_TOKEN
-            // env var over inline fleetToken in world-readable managed-policy.json.
-            if (!TryReadExternalFleetToken(path, out var externalFleetToken, out var externalTokenError))
+            // Priority: (1) dedicated ACL/0600-restricted sibling fleet-token.secret,
+            // (2) inline fleetToken in managed-policy.json, (3) LOCKTIER_FLEET_TOKEN env var (lowest).
+            if (!TryReadSecretFileFleetToken(path, out var secretFileToken, out var secretFileExists, out var secretFileError))
             {
-                return FailClosed(externalTokenError!);
+                return FailClosed(secretFileError!);
             }
 
-            if (externalFleetToken is not null)
+            if (secretFileToken is not null)
             {
-                fleetToken = externalFleetToken;
+                fleetToken = secretFileToken;
+            }
+            else if (!secretFileExists && fleetToken is null)
+            {
+                var envToken = Environment.GetEnvironmentVariable(FleetTokenEnvVar);
+                if (!string.IsNullOrWhiteSpace(envToken))
+                {
+                    var trimmed = envToken.Trim();
+                    if (!IsSafeToken(trimmed))
+                    {
+                        return FailClosed($"Environment variable '{FleetTokenEnvVar}' contains an invalid fleet token. Failing closed.");
+                    }
+
+                    fleetToken = trimmed;
+                }
             }
 
             return new EnterpriseManagedPolicy
@@ -474,19 +493,38 @@ public sealed record EnterpriseManagedPolicy
             : Path.Combine(dir, FleetTokenSecretFileName);
     }
 
-    private static bool TryReadExternalFleetToken(string policyPath, out string? token, out string? error)
+    private static bool TryReadSecretFileFleetToken(
+        string policyPath,
+        out string? token,
+        out bool secretFileExists,
+        out string? error)
     {
         token = null;
+        secretFileExists = false;
         error = null;
 
         var secretPath = GetSiblingSecretPath(policyPath);
         try
         {
             var attrs = File.GetAttributes(secretPath);
+            secretFileExists = true;
             if ((attrs & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || IsReparsePointInPath(secretPath))
             {
                 error = "Fleet token secret file rejected (reparse point / symlink / directory). Failing closed.";
                 return false;
+            }
+
+            if (!OperatingSystem.IsWindows())
+            {
+                var mode = File.GetUnixFileMode(secretPath);
+                const UnixFileMode disallowedBits =
+                    UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
+                    UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+                if ((mode & disallowedBits) != 0)
+                {
+                    error = "Fleet token secret file has overly permissive Unix permissions (group/other bits set); expected 0600 or stricter. Failing closed.";
+                    return false;
+                }
             }
 
             var info = new FileInfo(secretPath);
@@ -521,27 +559,22 @@ public sealed record EnterpriseManagedPolicy
                 error = "Fleet token secret path traverses a reparse point / symlink. Failing closed.";
                 return false;
             }
+
+            return true;
+        }
+        catch (UnauthorizedAccessException) when (!Environment.IsPrivilegedProcess)
+        {
+            // Non-privileged UI/CLI processes are intentionally denied read access to the
+            // root/SYSTEM-only fleet-token.secret; allow policy enforcement without exposing the token.
+            secretFileExists = true;
+            token = null;
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
             error = $"Fleet token secret file could not be read ({ex.Message}). Failing closed.";
             return false;
         }
-
-        var envToken = Environment.GetEnvironmentVariable(FleetTokenEnvVar);
-        if (!string.IsNullOrWhiteSpace(envToken))
-        {
-            var trimmed = envToken.Trim();
-            if (!IsSafeToken(trimmed))
-            {
-                error = $"Environment variable '{FleetTokenEnvVar}' contains an invalid fleet token. Failing closed.";
-                return false;
-            }
-
-            token = trimmed;
-        }
-
-        return true;
     }
 
     private static bool IsReparsePointInPath(string path) =>

@@ -333,7 +333,12 @@ public sealed class EnforcementController
             {
                 // Always use server UTC time (never client-supplied UtcTime) for denial-budget
                 // sliding window accounting to prevent MinValue crashes and clock-skew bypasses.
-                var budget = _denialBudget.RecordBlock(request.AgentId, request.SessionId, DateTimeOffset.UtcNow);
+                var budget = _denialBudget.RecordBlock(
+                    request.AgentId,
+                    request.SessionId,
+                    DateTimeOffset.UtcNow,
+                    target: request.Target,
+                    ruleId: evaluated.RuleId);
                 var handler = _onDenialBudgetTripped;
                 if (budget.NewlyTripped && handler is not null)
                 {

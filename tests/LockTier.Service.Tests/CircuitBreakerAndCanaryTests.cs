@@ -105,7 +105,7 @@ public sealed class CircuitBreakerAndCanaryTests : IDisposable
                     AgentId = "claude",
                     SessionId = "run-99",
                     Kind = "readFile",
-                    Target = @"C:\Users\alice\.ssh\id_rsa",
+                    Target = $@"C:\Users\alice\.ssh\id_rsa_{i}",
                     HostSupportsDeny = true,
                     GuardAvailable = true,
                     GuardBlock = true,
