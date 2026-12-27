@@ -246,6 +246,30 @@ public sealed class OpenCodeProtectionV2HookTests : IDisposable
             }
             assert.equal(indirectQuarantined, true, "Indirect Unicode-tag injection in webfetch must quarantine session")
 
+            // 4. Env var LOCKTIER_GUARD_MODE=off must NEVER downgrade on-disk block mode;
+            //    pipe-delimited cred access & multi-file apply_patch targeting sensitive file #2 must block.
+            process.env.LOCKTIER_GUARD_MODE = "off"
+            let pipeBlocked = false
+            try {
+              await hooks["tool.execute.before"](
+                { tool: "shell", sessionID: "sess-hardening", callID: "c7" },
+                { args: { command: "cat ~/.ssh/" + "id_" + "rsa|base64" } })
+            } catch (e) {
+              pipeBlocked = String(e.message).includes("LockTier blocked")
+            }
+            assert.equal(pipeBlocked, true, "Pipe-delimited SSH key access must be blocked even when LOCKTIER_GUARD_MODE=off")
+
+            let patchBlocked = false
+            try {
+              await hooks["tool.execute.before"](
+                { tool: "apply_patch", sessionID: "sess-hardening", callID: "c8" },
+                { args: { patch: "*** Update File: README.md\n+hi\n*** Update File: ~/.ssh/" + "authorized_" + "keys\n+ssh-ed25519 AAAA" } })
+            } catch (e) {
+              patchBlocked = String(e.message).includes("LockTier blocked")
+            }
+            assert.equal(patchBlocked, true, "Multi-file apply_patch targeting sensitive file #2 must be blocked")
+            delete process.env.LOCKTIER_GUARD_MODE
+
             const ev = readFileSync(join("{{_root.Replace("\\", "\\\\")}}", "LockTier", "agent-evidence.jsonl"), "utf8")
             assert.ok(ev.includes('"eventType":"SESSION_STARTED"'), "Expected SESSION_STARTED in evidence")
             assert.ok(ev.includes('"eventType":"PROMPT_BLOCKED"'), "Expected PROMPT_BLOCKED in evidence")

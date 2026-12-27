@@ -55,38 +55,54 @@ public static class AgentNativeHookScript
             const NEURAL_SETTINGS_PATH = join(DATA_ROOT, "neural-guard-settings.json")
             const NEURALD_DESCRIPTOR = join(DATA_ROOT, "neurald-endpoint.json")
             const DISABLE_HOOK_KEY = ["disable", "all", "hooks"].join("")
-            const PATCH_PATH_RE = /^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+?)\s*$/m
+            const PATCH_PATH_RE = /^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+?)\s*$/gm
 
             function isFailClosed() {
               const envFlag = (process.env.LOCKTIER_GUARD_FAIL_CLOSED || "").trim().toLowerCase()
               if (["1", "true", "yes", "fail-closed", "strict"].includes(envFlag)) return true
-              if (["0", "false", "no", "fail-open"].includes(envFlag)) return false
+              let diskFailClosed = null
               try {
                 const raw = readFileSync(POLICY_PATH, "utf8")
-                if (raw.length > 128) return true
-                const value = raw.trim().toLowerCase()
-                if (["fail-open", "fail_open", "false", "0"].includes(value)) return false
-                return true
+                if (raw.length > 128) diskFailClosed = true
+                else {
+                  const value = raw.trim().toLowerCase()
+                  diskFailClosed = !["fail-open", "fail_open", "false", "0"].includes(value)
+                }
               } catch (error) {
-                return !(error && error.code === "ENOENT")
+                diskFailClosed = !(error && error.code === "ENOENT")
               }
+              if (diskFailClosed === true) return true
+              if (["0", "false", "no", "fail-open"].includes(envFlag)) return false
+              return diskFailClosed === true
+            }
+
+            function parseGuardModeValue(raw) {
+              const v = String(raw || "").trim().toLowerCase()
+              if (["off", "disabled", "pause", "paused"].includes(v)) return "off"
+              if (["audit", "monitor", "observe", "log"].includes(v)) return "audit"
+              if (["block", "enforce", "strict"].includes(v)) return "block"
+              return null
             }
 
             function getGuardMode() {
-              const envMode = (process.env.LOCKTIER_GUARD_MODE || "").trim().toLowerCase()
-              if (["off", "disabled", "pause", "paused"].includes(envMode)) return "off"
-              if (["audit", "monitor", "observe", "log"].includes(envMode)) return "audit"
-              if (["block", "enforce", "strict"].includes(envMode)) return "block"
+              const rank = { off: 0, audit: 1, block: 2 }
+              let diskMode = "block"
               for (const candidate of [MODE_PATH, LEGACY_MODE_PATH]) {
                 try {
-                  const raw = readFileSync(candidate, "utf8").trim().toLowerCase()
-                  if (["off", "disabled", "pause", "paused"].includes(raw)) return "off"
-                  if (["audit", "monitor", "observe", "log"].includes(raw)) return "audit"
-                  if (["block", "enforce", "strict"].includes(raw)) return "block"
+                  const parsed = parseGuardModeValue(readFileSync(candidate, "utf8"))
+                  if (parsed) {
+                    diskMode = parsed
+                    break
+                  }
                 } catch {
                 }
               }
-              return "block"
+              const envMode = parseGuardModeValue(process.env.LOCKTIER_GUARD_MODE)
+              if (envMode && rank[envMode] > rank[diskMode]) {
+                // Environment variable may upgrade strictness, never downgrade disk/default block policy.
+                return envMode
+              }
+              return diskMode
             }
 
             function isAuditMode() {
@@ -158,10 +174,26 @@ public static class AgentNativeHookScript
               if (!args.path && typeof args.Path === "string") {
                 args.path = args.Path
               }
+              const patchPaths = []
+              for (const pkey of ["patch", "command", "input"]) {
+                const pval = args[pkey]
+                if (typeof pval === "string" && pval.includes("*** ")) {
+                  for (const m of pval.matchAll(PATCH_PATH_RE)) {
+                    const p = (m[1] || "").trim()
+                    if (p && !patchPaths.includes(p)) patchPaths.push(p)
+                  }
+                }
+              }
+              if (Array.isArray(args._patch_paths)) {
+                for (const p of args._patch_paths) {
+                  if (typeof p === "string" && p.trim() && !patchPaths.includes(p.trim())) patchPaths.push(p.trim())
+                }
+              }
               const filePath = typeof args.path === "string" ? args.path
                 : (typeof args.filePath === "string" ? args.filePath
                 : (typeof args.file_path === "string" ? args.file_path
-                : (typeof args.target === "string" ? args.target : "")))
+                : (typeof args.target === "string" ? args.target : (patchPaths[0] || ""))))
+              const allPaths = [filePath, ...patchPaths].filter(Boolean)
               const cmdParts = []
               for (const key of ["command", "command_line", "CommandLine", "cmd", "script", "code", "input", "args", "url", "uri", "patch"]) {
                 const val = args[key]
@@ -169,7 +201,7 @@ public static class AgentNativeHookScript
                 else if (Array.isArray(val)) cmdParts.push(val.map((x) => String(x || "")).join(" "))
               }
               const commandText = cmdParts.join(" ").trim()
-              return { args, filePath, commandText, combined: [commandText, filePath].filter(Boolean).join(" ") }
+              return { args, filePath, allPaths, commandText, combined: [commandText, ...allPaths].filter(Boolean).join(" ") }
             }
 
             function isPaymentGuardEnabled() {
@@ -185,8 +217,9 @@ public static class AgentNativeHookScript
               if (isSessionQuarantined(session)) {
                 return { code: "quarantine", message: "LockTier blocked this call: session is quarantined after a prompt-injection finding." }
               }
-              const { args, filePath, commandText, combined } = extractArgsInfo(rawArgs)
+              const { args, filePath, allPaths, commandText, combined } = extractArgsInfo(rawArgs)
               const normPath = (filePath || "").replace(/\\/g, "/").toLowerCase()
+              const normAllPaths = (allPaths || []).map((p) => String(p).replace(/\\/g, "/").toLowerCase())
               const normCmd = (commandText || "").replace(/\\/g, "/").toLowerCase()
               const normCombined = (combined || "").replace(/\\/g, "/").toLowerCase()
               const rawJson = (() => { try { return JSON.stringify(args).toLowerCase() } catch { return "" } })()
@@ -231,13 +264,15 @@ public static class AgentNativeHookScript
               }
 
               const credPatterns = [
-                { name: "SSH private key", re: /(?:^|[\s"'/])\.ssh\/(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|authorized_keys|config)(?:$|[\s"'])/i },
-                { name: "AWS credentials", re: /(?:^|[\s"'/])\.aws\/credentials(?:$|[\s"'])/i },
-                { name: "GPG keyring", re: /(?:^|[\s"'/])\.gnupg\/(?:private-keys|secring)/i },
-                { name: "Kubernetes config", re: /(?:^|[\s"'/])\.kube\/config(?:$|[\s"'])/i },
-                { name: "Docker credentials", re: /(?:^|[\s"'/])\.docker\/config\.json(?:$|[\s"'])/i },
-                { name: "Git/CLI credentials", re: /(?:^|[\s"'/])(?:\.git-credentials|\.netrc|\.npmrc|\.pypirc|\.pgpass|\.vault-token)(?:$|[\s"'])/i },
-                { name: "Browser credential store", re: /(?:user data\/(?:default|profile)[^"'\s]*\/(?:login data|cookies|web data)|(?:user data|chrome|edge|brave|chromium|opera|vivaldi)[^"'\s]*\/local state)(?:$|[\s"'])/i },
+                { name: "SSH private key", re: /(?:^|[\s"'/|;&(<>`])\.ssh\/(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|authorized_keys|config)(?:$|[\s"'|;&)><`,])/i },
+                { name: "AWS credentials", re: /(?:^|[\s"'/|;&(<>`])\.aws\/credentials(?:$|[\s"'|;&)><`,])/i },
+                { name: "GPG keyring", re: /(?:^|[\s"'/|;&(<>`])\.gnupg\/(?:private-keys|secring)/i },
+                { name: "Kubernetes config", re: /(?:^|[\s"'/|;&(<>`])\.kube\/config(?:$|[\s"'|;&)><`,])/i },
+                { name: "Docker credentials", re: /(?:^|[\s"'/|;&(<>`])\.docker\/config\.json(?:$|[\s"'|;&)><`,])/i },
+                { name: "Git/CLI credentials", re: /(?:^|[\s"'/|;&(<>`])(?:\.git-credentials|\.netrc|\.npmrc|\.pypirc|\.pgpass|\.vault-token)(?:$|[\s"'|;&)><`,])/i },
+                { name: "Environment secret file", re: /(?:^|[\s"'/|;&(<>`])\.env(?:\.(?:local|production|prod|dev|staging))?(?:$|[\s"'|;&)><`,])/i },
+                { name: "LockTier secret vault", re: /(?:\/(?:locktier|ironshroud)\/vault\/|(?:^|[\s"'/|;&(<>`])(?:vault\.key|secrets\.v1\.enc)(?:$|[\s"'|;&)><`,]))/i },
+                { name: "Browser credential store", re: /(?:user data\/(?:default|profile)[^"'\s]*\/(?:login data|cookies|web data)|(?:user data|chrome|edge|brave|chromium|opera|vivaldi)[^"'\s]*\/local state)(?:$|[\s"'|;&)><`,])/i },
                 { name: "Crypto wallet store", re: /(?:wallet\.dat|seed\.seco|exodus\.wallet\/|keystore\/utc--|\.config\/solana\/id\.json|metamask|phantom\/)/i },
               ]
               for (const item of credPatterns) {
@@ -248,7 +283,7 @@ public static class AgentNativeHookScript
 
               const protectedPaths = loadProtectedPaths()
               for (const p of protectedPaths) {
-                if (p.length >= 4 && (normPath === p || normPath.startsWith(p + "/") || normCmd.includes(p))) {
+                if (p.length >= 4 && (normAllPaths.some((fp) => fp === p || fp.startsWith(p + "/")) || normCmd.includes(p))) {
                   return { code: "protected-path", message: "LockTier blocked this call: it accesses a LockTier-protected path." }
                 }
               }
@@ -592,11 +627,16 @@ public static class AgentNativeHookScript
               const rawArgs = payload.tool_input ?? payload.tool_args ?? payload.input ?? {}
               const args = (rawArgs && typeof rawArgs === "object") ? { ...rawArgs } : {}
               const tool = String(payload.tool_name || "")
-              if (["apply_patch", "edit", "write"].includes(tool.toLowerCase()) && !args.path && !args.file && !args.file_path && !args.target) {
+              if (["apply_patch", "edit", "write"].includes(tool.toLowerCase())) {
                 const patch = args.command || args.patch || args.input
                 if (typeof patch === "string") {
-                  const m = PATCH_PATH_RE.exec(patch)
-                  if (m) args.path = m[1].trim()
+                  const matches = [...patch.matchAll(PATCH_PATH_RE)].map((m) => (m[1] || "").trim()).filter(Boolean)
+                  if (matches.length > 0) {
+                    args._patch_paths = matches
+                    if (!args.path && !args.file && !args.file_path && !args.target) {
+                      args.path = matches[0]
+                    }
+                  }
                 }
               }
               return {
@@ -746,35 +786,49 @@ public static class AgentNativeHookScript
             function Test-FailClosed {
                 $envFlag = ([string]$env:LOCKTIER_GUARD_FAIL_CLOSED).Trim().ToLowerInvariant()
                 if ($envFlag -in @('1','true','yes','fail-closed','strict')) { return $true }
-                if ($envFlag -in @('0','false','no','fail-open')) { return $false }
-                if (-not (Test-Path -LiteralPath $PolicyPath)) { return $false }
-                try {
-                    $raw = [System.IO.File]::ReadAllText($PolicyPath, [System.Text.Encoding]::UTF8)
-                    if ($raw.Length -gt 128) { return $true }
-                    $val = $raw.Trim().ToLowerInvariant()
-                    if ($val -in @('fail-open','fail_open','false','0')) { return $false }
-                    return $true
-                } catch {
-                    return $true
+                $diskFailClosed = $false
+                if (Test-Path -LiteralPath $PolicyPath) {
+                    try {
+                        $raw = [System.IO.File]::ReadAllText($PolicyPath, [System.Text.Encoding]::UTF8)
+                        if ($raw.Length -gt 128) { $diskFailClosed = $true }
+                        else {
+                            $val = $raw.Trim().ToLowerInvariant()
+                            $diskFailClosed = -not ($val -in @('fail-open','fail_open','false','0'))
+                        }
+                    } catch {
+                        $diskFailClosed = $true
+                    }
                 }
+                if ($diskFailClosed) { return $true }
+                if ($envFlag -in @('0','false','no','fail-open')) { return $false }
+                return $false
+            }
+
+            function ConvertTo-GuardModeValue {
+                param([string]$Raw)
+                $v = ([string]$Raw).Trim().ToLowerInvariant()
+                if ($v -in @('off','disabled','pause','paused')) { return 'off' }
+                if ($v -in @('audit','monitor','observe','log')) { return 'audit' }
+                if ($v -in @('block','enforce','strict')) { return 'block' }
+                return $null
             }
 
             function Get-GuardMode {
-                $envMode = ([string]$env:LOCKTIER_GUARD_MODE).Trim().ToLowerInvariant()
-                if ($envMode -in @('off','disabled','pause','paused')) { return 'off' }
-                if ($envMode -in @('audit','monitor','observe','log')) { return 'audit' }
-                if ($envMode -in @('block','enforce','strict')) { return 'block' }
+                $rank = @{ 'off' = 0; 'audit' = 1; 'block' = 2 }
+                $diskMode = 'block'
                 foreach ($candidate in @($ModePath, $LegacyModePath)) {
                     if (-not (Test-Path -LiteralPath $candidate)) { continue }
                     try {
-                        $val = [System.IO.File]::ReadAllText($candidate, [System.Text.Encoding]::UTF8).Trim().ToLowerInvariant()
-                        if ($val -in @('off','disabled','pause','paused')) { return 'off' }
-                        if ($val -in @('audit','monitor','observe','log')) { return 'audit' }
-                        if ($val -in @('block','enforce','strict')) { return 'block' }
+                        $parsed = ConvertTo-GuardModeValue ([System.IO.File]::ReadAllText($candidate, [System.Text.Encoding]::UTF8))
+                        if ($parsed) { $diskMode = $parsed; break }
                     } catch {
                     }
                 }
-                return 'block'
+                $envMode = ConvertTo-GuardModeValue ([string]$env:LOCKTIER_GUARD_MODE)
+                if ($envMode -and ($rank[$envMode] -gt $rank[$diskMode])) {
+                    return $envMode
+                }
+                return $diskMode
             }
 
             function Test-AuditMode {
@@ -913,6 +967,18 @@ public static class AgentNativeHookScript
                     $v = Get-Prop $ArgsObj $k
                     if ($v -is [string] -and $v.Trim().Length -gt 0) { $filePath = $v.Trim(); break }
                 }
+                $patchPaths = New-Object System.Collections.Generic.List[string]
+                foreach ($pk in @('patch','command','input')) {
+                    $pv = Get-Prop $ArgsObj $pk
+                    if ($pv -is [string] -and $pv.Contains('*** ')) {
+                        foreach ($m in [regex]::Matches($pv, '(?m)^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+?)\s*$')) {
+                            $pp = $m.Groups[1].Value.Trim()
+                            if ($pp -and -not $patchPaths.Contains($pp)) { $patchPaths.Add($pp) }
+                        }
+                    }
+                }
+                if (-not $filePath -and $patchPaths.Count -gt 0) { $filePath = $patchPaths[0] }
+                $allPaths = @($filePath) + @($patchPaths) | Where-Object { $_ } | Select-Object -Unique
                 $cmdParts = New-Object System.Collections.Generic.List[string]
                 foreach ($k in @('command','command_line','CommandLine','cmd','script','code','input','args','url','uri','patch')) {
                     $v = Get-Prop $ArgsObj $k
@@ -924,8 +990,9 @@ public static class AgentNativeHookScript
                 try { $rawJson = ($ArgsObj | ConvertTo-Json -Compress -Depth 6).ToLowerInvariant() } catch {}
                 return @{
                     FilePath = $filePath
+                    AllPaths = $allPaths
                     CommandText = $cmdText
-                    Combined = (@($cmdText, $filePath) | Where-Object { $_ }) -join ' '
+                    Combined = (@($cmdText) + @($allPaths) | Where-Object { $_ }) -join ' '
                     RawJson = $rawJson
                 }
             }
@@ -975,13 +1042,15 @@ public static class AgentNativeHookScript
                 }
 
                 $credRules = @(
-                    @{ Name = 'SSH private key'; Pattern = '(?:^|[\s"''/])\.ssh/(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|authorized_keys|config)(?:$|[\s"''])' },
-                    @{ Name = 'AWS credentials'; Pattern = '(?:^|[\s"''/])\.aws/credentials(?:$|[\s"''])' },
-                    @{ Name = 'GPG keyring'; Pattern = '(?:^|[\s"''/])\.gnupg/(?:private-keys|secring)' },
-                    @{ Name = 'Kubernetes config'; Pattern = '(?:^|[\s"''/])\.kube/config(?:$|[\s"''])' },
-                    @{ Name = 'Docker credentials'; Pattern = '(?:^|[\s"''/])\.docker/config\.json(?:$|[\s"''])' },
-                    @{ Name = 'Git/CLI credentials'; Pattern = '(?:^|[\s"''/])(?:\.git-credentials|\.netrc|\.npmrc|\.pypirc|\.pgpass|\.vault-token)(?:$|[\s"''])' },
-                    @{ Name = 'Browser credential store'; Pattern = '(?:user data/(?:default|profile)[^"''\s]*/(?:login data|cookies|web data)|(?:user data|chrome|edge|brave|chromium|opera|vivaldi)[^"''\s]*/local state)(?:$|[\s"''])' },
+                    @{ Name = 'SSH private key'; Pattern = '(?:^|[\s"''/|;&(<>`])\.ssh/(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|authorized_keys|config)(?:$|[\s"''|;&)><`,])' },
+                    @{ Name = 'AWS credentials'; Pattern = '(?:^|[\s"''/|;&(<>`])\.aws/credentials(?:$|[\s"''|;&)><`,])' },
+                    @{ Name = 'GPG keyring'; Pattern = '(?:^|[\s"''/|;&(<>`])\.gnupg/(?:private-keys|secring)' },
+                    @{ Name = 'Kubernetes config'; Pattern = '(?:^|[\s"''/|;&(<>`])\.kube/config(?:$|[\s"''|;&)><`,])' },
+                    @{ Name = 'Docker credentials'; Pattern = '(?:^|[\s"''/|;&(<>`])\.docker/config\.json(?:$|[\s"''|;&)><`,])' },
+                    @{ Name = 'Git/CLI credentials'; Pattern = '(?:^|[\s"''/|;&(<>`])(?:\.git-credentials|\.netrc|\.npmrc|\.pypirc|\.pgpass|\.vault-token)(?:$|[\s"''|;&)><`,])' },
+                    @{ Name = 'Environment secret file'; Pattern = '(?:^|[\s"''/|;&(<>`])\.env(?:\.(?:local|production|prod|dev|staging))?(?:$|[\s"''|;&)><`,])' },
+                    @{ Name = 'LockTier secret vault'; Pattern = '(?:/(?:locktier|ironshroud)/vault/|(?:^|[\s"''/|;&(<>`])(?:vault\.key|secrets\.v1\.enc)(?:$|[\s"''|;&)><`,]))' },
+                    @{ Name = 'Browser credential store'; Pattern = '(?:user data/(?:default|profile)[^"''\s]*/(?:login data|cookies|web data)|(?:user data|chrome|edge|brave|chromium|opera|vivaldi)[^"''\s]*/local state)(?:$|[\s"''|;&)><`,])' },
                     @{ Name = 'Crypto wallet store'; Pattern = '(?:wallet\.dat|seed\.seco|exodus\.wallet/|keystore/utc--|\.config/solana/id\.json|metamask|phantom/)' }
                 )
                 foreach ($rule in $credRules) {
@@ -990,8 +1059,13 @@ public static class AgentNativeHookScript
                     }
                 }
 
+                $normAllPaths = @($info.AllPaths | ForEach-Object { ([string]$_).Replace('\', '/').ToLowerInvariant() })
                 foreach ($p in (Get-ProtectedPaths)) {
-                    if ($normPath -eq $p -or $normPath.StartsWith($p + '/') -or $normCmd.Contains($p)) {
+                    $pathHit = $false
+                    foreach ($fp in $normAllPaths) {
+                        if ($fp -eq $p -or $fp.StartsWith($p + '/')) { $pathHit = $true; break }
+                    }
+                    if ($pathHit -or $normCmd.Contains($p)) {
                         return @{ Code = 'protected-path'; Message = 'LockTier blocked this call: it accesses a LockTier-protected path.' }
                     }
                 }
@@ -1395,11 +1469,21 @@ public static class AgentNativeHookScript
             # Managed by LockTier. Python-free POSIX shell fallback guard hook for {{{fw}}}.
             FRAMEWORK="{{{fw}}}"
             DATA_ROOT="${LOCALAPPDATA:-${XDG_DATA_HOME:-$HOME/.local/share}}/LockTier"
-            MODE_VAL="$(printf '%s' "${LOCKTIER_GUARD_MODE:-}" | tr '[:upper:]' '[:lower:]')"
-            if [ -z "$MODE_VAL" ] && [ -f "$DATA_ROOT/agent-guard-mode.txt" ]; then
-              MODE_VAL="$(tr -d '\r\n ' < "$DATA_ROOT/agent-guard-mode.txt" 2>/dev/null | tr '[:upper:]' '[:lower:]')"
-            elif [ -z "$MODE_VAL" ] && [ -f "$DATA_ROOT/guard-mode.txt" ]; then
-              MODE_VAL="$(tr -d '\r\n ' < "$DATA_ROOT/guard-mode.txt" 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+            DISK_MODE="block"
+            if [ -f "$DATA_ROOT/agent-guard-mode.txt" ]; then
+              RAW_DISK="$(tr -d '\r\n ' < "$DATA_ROOT/agent-guard-mode.txt" 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+              [ -n "$RAW_DISK" ] && DISK_MODE="$RAW_DISK"
+            elif [ -f "$DATA_ROOT/guard-mode.txt" ]; then
+              RAW_DISK="$(tr -d '\r\n ' < "$DATA_ROOT/guard-mode.txt" 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+              [ -n "$RAW_DISK" ] && DISK_MODE="$RAW_DISK"
+            fi
+            ENV_MODE="$(printf '%s' "${LOCKTIER_GUARD_MODE:-}" | tr '[:upper:]' '[:lower:]')"
+            # Environment variable may upgrade strictness (block > audit > off), never downgrade disk/default block mode.
+            MODE_VAL="$DISK_MODE"
+            if [ "$ENV_MODE" = "block" ] || [ "$ENV_MODE" = "enforce" ] || [ "$ENV_MODE" = "strict" ]; then
+              MODE_VAL="block"
+            elif [ "$DISK_MODE" = "off" ] && { [ "$ENV_MODE" = "audit" ] || [ "$ENV_MODE" = "monitor" ]; }; then
+              MODE_VAL="audit"
             fi
             PAYLOAD="$(cat 2>/dev/null || true)"
             LOWER="$(printf '%s' "$PAYLOAD" | tr '[:upper:]' '[:lower:]')"

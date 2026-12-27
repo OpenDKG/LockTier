@@ -406,34 +406,48 @@ public sealed class OpenCodeProtection
             function isFailClosed() {
               const envFlag = (process.env.LOCKTIER_GUARD_FAIL_CLOSED || "").trim().toLowerCase()
               if (["1", "true", "yes", "fail-closed", "strict"].includes(envFlag)) return true
-              if (["0", "false", "no", "fail-open"].includes(envFlag)) return false
+              let diskFailClosed = false
               try {
                 const raw = readFileSync(policyPath, "utf8")
-                if (raw.length > 128) return true
-                const value = raw.trim().toLowerCase()
-                if (["fail-open", "fail_open", "false", "0"].includes(value)) return false
-                // Fail-closed tokens and any truncated/unrecognized existing policy file fail closed.
-                return true
+                if (raw.length > 128) diskFailClosed = true
+                else {
+                  const value = raw.trim().toLowerCase()
+                  diskFailClosed = !["fail-open", "fail_open", "false", "0"].includes(value)
+                }
               } catch (error) {
-                return !(error && error.code === "ENOENT")
+                diskFailClosed = !(error && error.code === "ENOENT")
               }
+              if (diskFailClosed) return true
+              if (["0", "false", "no", "fail-open"].includes(envFlag)) return false
+              return false
+            }
+
+            function parseGuardModeValue(raw) {
+              const v = String(raw || "").trim().toLowerCase()
+              if (["off", "disabled", "pause", "paused"].includes(v)) return "off"
+              if (["audit", "monitor", "observe", "log"].includes(v)) return "audit"
+              if (["block", "enforce", "strict"].includes(v)) return "block"
+              return null
             }
 
             function getGuardMode() {
-              const envMode = (process.env.LOCKTIER_GUARD_MODE || "").trim().toLowerCase()
-              if (["off", "disabled", "pause", "paused"].includes(envMode)) return "off"
-              if (["audit", "monitor", "observe", "log"].includes(envMode)) return "audit"
-              if (["block", "enforce", "strict"].includes(envMode)) return "block"
+              const rank = { off: 0, audit: 1, block: 2 }
+              let diskMode = "block"
               for (const candidate of [modePath, legacyModePath]) {
                 try {
-                  const raw = readFileSync(candidate, "utf8").trim().toLowerCase()
-                  if (["off", "disabled", "pause", "paused"].includes(raw)) return "off"
-                  if (["audit", "monitor", "observe", "log"].includes(raw)) return "audit"
-                  if (["block", "enforce", "strict"].includes(raw)) return "block"
+                  const parsed = parseGuardModeValue(readFileSync(candidate, "utf8"))
+                  if (parsed) {
+                    diskMode = parsed
+                    break
+                  }
                 } catch {
                 }
               }
-              return "block"
+              const envMode = parseGuardModeValue(process.env.LOCKTIER_GUARD_MODE)
+              if (envMode && rank[envMode] > rank[diskMode]) {
+                return envMode
+              }
+              return diskMode
             }
 
             function isAuditMode() {
@@ -498,20 +512,33 @@ public sealed class OpenCodeProtection
               }
             }
 
+            const patchPathRe = /^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+?)\s*$/gm
+
             function extractArgsInfo(rawArgs) {
               const args = (rawArgs && typeof rawArgs === "object") ? rawArgs : {}
+              const patchPaths = []
+              for (const pkey of ["patch", "command", "input"]) {
+                const pval = args[pkey]
+                if (typeof pval === "string" && pval.includes("*** ")) {
+                  for (const m of pval.matchAll(patchPathRe)) {
+                    const p = (m[1] || "").trim()
+                    if (p && !patchPaths.includes(p)) patchPaths.push(p)
+                  }
+                }
+              }
               const filePath = typeof args.path === "string" ? args.path
                 : (typeof args.filePath === "string" ? args.filePath
                 : (typeof args.file_path === "string" ? args.file_path
-                : (typeof args.target === "string" ? args.target : "")))
+                : (typeof args.target === "string" ? args.target : (patchPaths[0] || ""))))
+              const allPaths = [filePath, ...patchPaths].filter(Boolean)
               const cmdParts = []
-              for (const key of ["command", "cmd", "script", "code", "input", "args", "url", "uri"]) {
+              for (const key of ["command", "cmd", "script", "code", "input", "args", "url", "uri", "patch"]) {
                 const val = args[key]
                 if (typeof val === "string" && val.trim()) cmdParts.push(val.trim())
                 else if (Array.isArray(val)) cmdParts.push(val.map((x) => String(x || "")).join(" "))
               }
               const commandText = cmdParts.join(" ").trim()
-              return { args, filePath, commandText, combined: [commandText, filePath].filter(Boolean).join(" ") }
+              return { args, filePath, allPaths, commandText, combined: [commandText, ...allPaths].filter(Boolean).join(" ") }
             }
 
             function isPaymentGuardEnabled() {
@@ -527,8 +554,9 @@ public sealed class OpenCodeProtection
               if (isSessionQuarantined(session)) {
                 return { code: "quarantine", message: "LockTier blocked this call: session is quarantined after a prompt-injection finding." }
               }
-              const { args, filePath, commandText, combined } = extractArgsInfo(rawArgs)
+              const { args, filePath, allPaths, commandText, combined } = extractArgsInfo(rawArgs)
               const normPath = (filePath || "").replace(/\\/g, "/").toLowerCase()
+              const normAllPaths = (allPaths || []).map((p) => String(p).replace(/\\/g, "/").toLowerCase())
               const normCmd = (commandText || "").replace(/\\/g, "/").toLowerCase()
               const normCombined = (combined || "").replace(/\\/g, "/").toLowerCase()
               const rawJson = (() => { try { return JSON.stringify(args).toLowerCase() } catch { return "" } })()
@@ -555,12 +583,14 @@ public sealed class OpenCodeProtection
               }
 
               const credPatterns = [
-                { name: "SSH private key", re: /(?:^|[\s"'/])\.ssh\/(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|authorized_keys|config)(?:$|[\s"'])/i },
-                { name: "AWS credentials", re: /(?:^|[\s"'/])\.aws\/credentials(?:$|[\s"'])/i },
-                { name: "GPG keyring", re: /(?:^|[\s"'/])\.gnupg\/(?:private-keys|secring)/i },
-                { name: "Kubernetes config", re: /(?:^|[\s"'/])\.kube\/config(?:$|[\s"'])/i },
-                { name: "Docker credentials", re: /(?:^|[\s"'/])\.docker\/config\.json(?:$|[\s"'])/i },
-                { name: "Browser credential store", re: /(?:user data\/(?:default|profile)[^"'\s]*\/(?:login data|cookies|web data)|(?:user data|chrome|edge|brave|chromium|opera|vivaldi)[^"'\s]*\/local state)(?:$|[\s"'])/i },
+                { name: "SSH private key", re: /(?:^|[\s"'/|;&(<>`])\.ssh\/(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|authorized_keys|config)(?:$|[\s"'|;&)><`,])/i },
+                { name: "AWS credentials", re: /(?:^|[\s"'/|;&(<>`])\.aws\/credentials(?:$|[\s"'|;&)><`,])/i },
+                { name: "GPG keyring", re: /(?:^|[\s"'/|;&(<>`])\.gnupg\/(?:private-keys|secring)/i },
+                { name: "Kubernetes config", re: /(?:^|[\s"'/|;&(<>`])\.kube\/config(?:$|[\s"'|;&)><`,])/i },
+                { name: "Docker credentials", re: /(?:^|[\s"'/|;&(<>`])\.docker\/config\.json(?:$|[\s"'|;&)><`,])/i },
+                { name: "Environment secret file", re: /(?:^|[\s"'/|;&(<>`])\.env(?:\.(?:local|production|prod|dev|staging))?(?:$|[\s"'|;&)><`,])/i },
+                { name: "LockTier secret vault", re: /(?:\/(?:locktier|ironshroud)\/vault\/|(?:^|[\s"'/|;&(<>`])(?:vault\.key|secrets\.v1\.enc)(?:$|[\s"'|;&)><`,]))/i },
+                { name: "Browser credential store", re: /(?:user data\/(?:default|profile)[^"'\s]*\/(?:login data|cookies|web data)|(?:user data|chrome|edge|brave|chromium|opera|vivaldi)[^"'\s]*\/local state)(?:$|[\s"'|;&)><`,])/i },
                 { name: "Crypto wallet store", re: /(?:wallet\.dat|keystore\/utc--|\.config\/solana\/id\.json|metamask|phantom\/)/i },
               ]
               for (const item of credPatterns) {
@@ -571,7 +601,7 @@ public sealed class OpenCodeProtection
 
               const protectedPaths = loadProtectedPaths()
               for (const p of protectedPaths) {
-                if (p.length >= 4 && (normPath === p || normPath.startsWith(p + "/") || normCmd.includes(p))) {
+                if (p.length >= 4 && (normAllPaths.some((fp) => fp === p || fp.startsWith(p + "/")) || normCmd.includes(p))) {
                   return { code: "protected-path", message: "LockTier blocked this call: it accesses a LockTier-protected path." }
                 }
               }

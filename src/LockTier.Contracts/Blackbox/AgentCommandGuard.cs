@@ -4095,28 +4095,41 @@ public static class AgentCommandGuard
                 return ("injection-heuristic", "Blackbox blocked this call: prompt-injection phrasing in the tool arguments.")
             command_text = _command_text(args)
             arg_path = _arg_path(args)
-            if "\x00" in command_text or "\x00" in arg_path:
+            extra_patch_paths = args.get("_patch_paths") if isinstance(args, dict) else None
+            all_arg_paths = []
+            if arg_path:
+                all_arg_paths.append(arg_path)
+            if isinstance(extra_patch_paths, list):
+                for _pp in extra_patch_paths:
+                    if isinstance(_pp, str) and _pp.strip() and _pp not in all_arg_paths:
+                        all_arg_paths.append(_pp.strip())
+            if "\x00" in command_text or any("\x00" in p for p in all_arg_paths):
                 return ("nesting", "Blackbox blocked this call: the command contains a null byte that cannot be inspected.")
             store = _sensitive_store(command_text)
             if not store:
-                store = _sensitive_store(arg_path)
+                for _p in all_arg_paths:
+                    store = _sensitive_store(_p)
+                    if store:
+                        break
             if store:
                 return ("credential-store", f"Blackbox blocked this call: it accesses a credential store ({store}).")
             if protected is None:
                 protected = _load_protected_paths()
             if _disables_hooks_payload(args):
                 return ("tamper", "Blackbox blocked this call: it attempts to disable LockTier agent hooks (disableAllHooks).")
-            if arg_path:
-                if _tampers_with_guard_path(arg_path):
-                    return ("tamper", "Blackbox blocked this call: it modifies or accesses a protected LockTier / agent-hook configuration path.")
-                norm_arg = _normalize_command(arg_path)
+            if all_arg_paths:
                 tokens = _protected_tokens(protected)
-                words = _path_words(norm_arg)
-                if _any_word_matches(words, tokens) or _glob_hits(norm_arg, tokens):
-                    return ("protected-path", "Blackbox blocked this call: it accesses a protected path.")
+                for _p in all_arg_paths:
+                    if _tampers_with_guard_path(_p):
+                        return ("tamper", "Blackbox blocked this call: it modifies or accesses a protected LockTier / agent-hook configuration path.")
+                    norm_arg = _normalize_command(_p)
+                    words = _path_words(norm_arg)
+                    if _any_word_matches(words, tokens) or _glob_hits(norm_arg, tokens):
+                        return ("protected-path", "Blackbox blocked this call: it accesses a protected path.")
             if not command_text:
                 return None
-            if _UNINSPECTABLE_SEGMENT in _split_shell_segments(command_text):
+            segments = _split_shell_segments(command_text)
+            if _UNINSPECTABLE_SEGMENT in segments:
                 # Blocked either way. A known risky shape keeps its more specific label.
                 escalation = _escalation_risk(command_text)
                 if escalation:
@@ -4146,6 +4159,15 @@ public static class AgentCommandGuard
             if _executes_protected(command_text, protected):
                 return ("execution", "Blackbox blocked this call: it launches a file from a protected path.")
             escalation = _escalation_risk(command_text)
+            if not escalation and segments:
+                decoded_joined = " | ".join(s for s in segments if isinstance(s, str))
+                escalation = _escalation_risk(decoded_joined)
+                if not escalation:
+                    for _seg in segments:
+                        if isinstance(_seg, str):
+                            escalation = _escalation_risk(_seg)
+                            if escalation:
+                                break
             if escalation:
                 return ("escalation", f"Blackbox blocked this call: {escalation}.")
             if transport_depth == 0:

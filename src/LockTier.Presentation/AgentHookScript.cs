@@ -106,15 +106,17 @@ public static class AgentHookScript
             if not args.get("path") and isinstance(args.get("absolute_path"), str):
                 args["path"] = args["absolute_path"]
             tool = str(payload.get("tool_name") or "").strip().lower()
-            if tool in ("apply_patch", "edit", "write") and not any(
-                isinstance(args.get(key), str) and args.get(key)
-                for key in ("path", "file", "file_path", "target")
-            ):
+            if tool in ("apply_patch", "edit", "write"):
                 patch = args.get("command") or args.get("patch") or args.get("input")
                 if isinstance(patch, str):
-                    match = PATCH_PATH.search(patch)
-                    if match:
-                        args["path"] = match.group(1).strip()
+                    all_paths = [m.strip() for m in PATCH_PATH.findall(patch) if m.strip()]
+                    if all_paths:
+                        args["_patch_paths"] = all_paths
+                        if not any(
+                            isinstance(args.get(key), str) and args.get(key)
+                            for key in ("path", "file", "file_path", "target")
+                        ):
+                            args["path"] = all_paths[0]
             return args
 
 
