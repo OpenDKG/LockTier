@@ -38,6 +38,7 @@ jobs:
           TAG: ${{ inputs.tag }}
           TITLE: ${{ inputs.title }}
           NOTES: ${{ inputs.notes }}
+          RELEASE_SIGNING_KEY_PEM: ${{ secrets.LOCKTIER_RELEASE_SIGNING_KEY_PEM }}
         run: |
           set -euo pipefail
           mkdir -p /tmp/raw /tmp/stage
@@ -46,10 +47,17 @@ jobs:
           done
 
           find /tmp/raw -type f \( -name '*.exe' -o -name '*.zip' -o -name '*.deb' -o -name '*.tar.gz' -o -name '*.cdx.json' -o -name 'SOURCE-COMMIT.txt' \) -exec cp -f {} /tmp/stage/ \;
-          rm -f /tmp/stage/SHA256SUMS.txt
+          rm -f /tmp/stage/SHA256SUMS.txt /tmp/stage/SHA256SUMS.txt.sig
           (
             cd /tmp/stage
-            sha256sum $(ls -1 | grep -v '^SHA256SUMS.txt$' | grep -v '^SOURCE-COMMIT.txt$' | sort) > SHA256SUMS.txt
+            sha256sum $(ls -1 | grep -v '^SHA256SUMS.txt' | grep -v '^SOURCE-COMMIT.txt$' | sort) > SHA256SUMS.txt
+            if [ -n "${RELEASE_SIGNING_KEY_PEM:-}" ]; then
+              printf '%s\n' "$RELEASE_SIGNING_KEY_PEM" > /tmp/release-sign.pem
+              chmod 600 /tmp/release-sign.pem
+              openssl dgst -sha256 -sign /tmp/release-sign.pem SHA256SUMS.txt | base64 -w 0 > SHA256SUMS.txt.sig
+              rm -f /tmp/release-sign.pem
+              echo "Signed SHA256SUMS.txt with ECDSA P-256 -> SHA256SUMS.txt.sig"
+            fi
           )
           ls -lh /tmp/stage
 

@@ -17,9 +17,14 @@ namespace LockTier.Presentation;
 public sealed class UpdateCheckService : IDisposable
 {
     public const string DefaultReleasesPageUrl = ProjectLinks.Releases;
+    public const string PinnedReleaseSpkiBase64 = LockTierGuardTrustVerifier.PinnedFeedSpkiBase64;
     private const string RepositoryWebPrefix = DefaultReleasesPageUrl + "/tag/";
     private const string WindowsInstallerName = "LockTier-Setup.exe";
+    private const string ChecksumsFileName = "SHA256SUMS.txt";
+    private const string ChecksumsSignatureFileName = "SHA256SUMS.txt.sig";
     private const long MaxInstallerBytes = 512L * 1024 * 1024;
+    private const int MaxChecksumsBytes = 256 * 1024;
+    private const int MaxChecksumsSignatureChars = 512;
     public static readonly TimeSpan MinimumCheckInterval = TimeSpan.FromHours(6);
 
     private readonly Version _currentVersion;
@@ -28,6 +33,7 @@ public sealed class UpdateCheckService : IDisposable
     private readonly bool _ownsHttpClient;
     private readonly Uri _releaseEndpoint;
     private readonly TimeProvider _timeProvider;
+    private readonly string _pinnedSpkiBase64;
     private readonly SemaphoreSlim _checkGate = new(1, 1);
 
     private bool _checkForUpdates;
@@ -41,6 +47,7 @@ public sealed class UpdateCheckService : IDisposable
     private string? _lastEtag;
     private bool _isUpdateAvailable;
     private bool _lastCheckSucceeded;
+    private bool _lastDownloadSignatureVerified;
     private bool _disposed;
 
     public UpdateCheckService(
@@ -48,7 +55,8 @@ public sealed class UpdateCheckService : IDisposable
         UpdateSettingsStore? settingsStore = null,
         HttpClient? httpClient = null,
         Uri? releaseEndpoint = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        string? overrideReleaseSpkiBase64 = null)
     {
         ArgumentNullException.ThrowIfNull(currentVersion);
         _currentVersion = NormalizeVersion(currentVersion);
@@ -57,6 +65,9 @@ public sealed class UpdateCheckService : IDisposable
         _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
         _releaseEndpoint = releaseEndpoint ?? new Uri(ProjectLinks.LatestReleaseApi, UriKind.Absolute);
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _pinnedSpkiBase64 = string.IsNullOrWhiteSpace(overrideReleaseSpkiBase64)
+            ? PinnedReleaseSpkiBase64
+            : overrideReleaseSpkiBase64.Trim();
 
         var settings = _settingsStore.Load();
         _checkForUpdates = settings.CheckForUpdates;
@@ -85,7 +96,66 @@ public sealed class UpdateCheckService : IDisposable
 
     public bool HasDirectInstaller => _platformInstaller is not null;
 
-    private sealed record InstallerAsset(string FileName, Uri DownloadUri, long Size, string Sha256);
+    public bool HasSignedChecksums => _platformInstaller?.ChecksumsUri is not null && _platformInstaller.ChecksumsSigUri is not null;
+
+    public bool LastDownloadSignatureVerified => _lastDownloadSignatureVerified;
+
+    private sealed record InstallerAsset(
+        string FileName,
+        Uri DownloadUri,
+        long Size,
+        string Sha256,
+        Uri? ChecksumsUri = null,
+        Uri? ChecksumsSigUri = null);
+
+    /// <summary>
+    /// Verifies a detached base64-encoded ECDSA P-256 SHA-256 signature (DER or IEEE P1363)
+    /// over <c>SHA256SUMS.txt</c> bytes against the pinned LockTier release public key.
+    /// </summary>
+    public static bool VerifyChecksumsSignature(
+        ReadOnlySpan<byte> checksumsBytes,
+        string? signatureBase64,
+        string? overrideSpkiBase64 = null)
+    {
+        if (checksumsBytes.IsEmpty ||
+            checksumsBytes.Length > MaxChecksumsBytes ||
+            string.IsNullOrWhiteSpace(signatureBase64))
+        {
+            return false;
+        }
+
+        var trimmedSig = signatureBase64.Trim();
+        if (trimmedSig.Length > MaxChecksumsSignatureChars)
+        {
+            return false;
+        }
+
+        try
+        {
+            var sigBytes = Convert.FromBase64String(trimmedSig);
+            if (sigBytes.Length < 64 || sigBytes.Length > 128)
+            {
+                return false;
+            }
+
+            var spki = string.IsNullOrWhiteSpace(overrideSpkiBase64)
+                ? PinnedReleaseSpkiBase64
+                : overrideSpkiBase64.Trim();
+            using var ecdsa = ECDsa.Create();
+            ecdsa.ImportSubjectPublicKeyInfo(Convert.FromBase64String(spki), out _);
+            if (ecdsa.VerifyData(checksumsBytes, sigBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence))
+            {
+                return true;
+            }
+
+            return sigBytes.Length == 64 &&
+                   ecdsa.VerifyData(checksumsBytes, sigBytes, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        }
+        catch (Exception ex) when (ex is FormatException or CryptographicException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>Downloads the verified Windows installer for the detected release.</summary>
     public Task<string> DownloadWindowsInstallerAsync(
@@ -179,11 +249,24 @@ public sealed class UpdateCheckService : IDisposable
                 }
             }
 
+            var actualSha256 = Convert.ToHexString(hash.GetHashAndReset());
             var sizeValid = asset.Size > 0 ? total == asset.Size : total > 0;
             if (!sizeValid ||
-                !string.Equals(Convert.ToHexString(hash.GetHashAndReset()), asset.Sha256, StringComparison.OrdinalIgnoreCase))
+                !string.Equals(actualSha256, asset.Sha256, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidDataException("The installer failed SHA-256 verification.");
+            }
+
+            _lastDownloadSignatureVerified = false;
+            if (asset.ChecksumsUri is not null && asset.ChecksumsSigUri is not null)
+            {
+                await VerifySignedChecksumsForDownloadAsync(
+                    asset.FileName,
+                    actualSha256,
+                    asset.ChecksumsUri,
+                    asset.ChecksumsSigUri,
+                    token).ConfigureAwait(false);
+                _lastDownloadSignatureVerified = true;
             }
 
             token.ThrowIfCancellationRequested();
@@ -766,6 +849,39 @@ public sealed class UpdateCheckService : IDisposable
             return null;
         }
 
+        Uri? checksumsUri = null;
+        Uri? checksumsSigUri = null;
+        foreach (var asset in assets.EnumerateArray())
+        {
+            if (asset.ValueKind != JsonValueKind.Object ||
+                !asset.TryGetProperty("name", out var nProp) ||
+                nProp.ValueKind != JsonValueKind.String ||
+                !asset.TryGetProperty("browser_download_url", out var uProp) ||
+                uProp.ValueKind != JsonValueKind.String)
+            {
+                continue;
+            }
+
+            var name = nProp.GetString();
+            var rawUrl = uProp.GetString();
+            if (string.Equals(name, ChecksumsFileName, StringComparison.Ordinal))
+            {
+                var expected = $"{DefaultReleasesPageUrl}/download/{Uri.EscapeDataString(tag)}/{ChecksumsFileName}";
+                if (string.Equals(rawUrl, expected, StringComparison.Ordinal))
+                {
+                    checksumsUri = new Uri(expected, UriKind.Absolute);
+                }
+            }
+            else if (string.Equals(name, ChecksumsSignatureFileName, StringComparison.Ordinal))
+            {
+                var expected = $"{DefaultReleasesPageUrl}/download/{Uri.EscapeDataString(tag)}/{ChecksumsSignatureFileName}";
+                if (string.Equals(rawUrl, expected, StringComparison.Ordinal))
+                {
+                    checksumsSigUri = new Uri(expected, UriKind.Absolute);
+                }
+            }
+        }
+
         foreach (var asset in assets.EnumerateArray())
         {
             if (asset.ValueKind != JsonValueKind.Object ||
@@ -798,10 +914,77 @@ public sealed class UpdateCheckService : IDisposable
                 return null;
             }
 
-            return new InstallerAsset(assetName, downloadUri, size, digestText[7..]);
+            return new InstallerAsset(
+                assetName,
+                downloadUri,
+                size,
+                digestText[7..],
+                ChecksumsUri: checksumsUri,
+                ChecksumsSigUri: checksumsSigUri);
         }
 
         return null;
+    }
+
+    private async Task VerifySignedChecksumsForDownloadAsync(
+        string expectedFileName,
+        string actualSha256,
+        Uri checksumsUri,
+        Uri checksumsSigUri,
+        CancellationToken cancellationToken)
+    {
+        using var sumsResp = await _http.GetAsync(checksumsUri, HttpCompletionOption.ResponseContentRead, cancellationToken)
+            .ConfigureAwait(false);
+        sumsResp.EnsureSuccessStatusCode();
+        var sumsBytes = await sumsResp.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        if (sumsBytes.Length == 0 || sumsBytes.Length > MaxChecksumsBytes)
+        {
+            throw new InvalidDataException("Release SHA256SUMS.txt size is out of bounds.");
+        }
+
+        using var sigResp = await _http.GetAsync(checksumsSigUri, HttpCompletionOption.ResponseContentRead, cancellationToken)
+            .ConfigureAwait(false);
+        sigResp.EnsureSuccessStatusCode();
+        var sigText = await sigResp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        if (!VerifyChecksumsSignature(sumsBytes, sigText, _pinnedSpkiBase64))
+        {
+            throw new InvalidDataException("Release SHA256SUMS.txt failed ECDSA P-256 signature verification.");
+        }
+
+        var text = System.Text.Encoding.UTF8.GetString(sumsBytes);
+        var matched = false;
+        foreach (var rawLine in text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var line = rawLine.Trim();
+            if (line.Length < 66)
+            {
+                continue;
+            }
+
+            var splitIndex = line.IndexOfAny([' ', '\t']);
+            if (splitIndex != 64)
+            {
+                continue;
+            }
+
+            var sha = line[..64];
+            var fileName = line[64..].TrimStart(' ', '\t', '*').Trim();
+            if (string.Equals(fileName, expectedFileName, StringComparison.Ordinal))
+            {
+                if (!string.Equals(sha, actualSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidDataException("Downloaded installer SHA-256 does not match signed SHA256SUMS.txt.");
+                }
+
+                matched = true;
+                break;
+            }
+        }
+
+        if (!matched)
+        {
+            throw new InvalidDataException("Signed SHA256SUMS.txt does not contain an entry for the downloaded installer.");
+        }
     }
 
     private static Version NormalizeVersion(Version version) => new(

@@ -544,6 +544,90 @@ public sealed class UpdateCheckServiceTests : IDisposable
         Assert.False(LockTierGuardModeStore.TryPurgeLegacyNodeIdFile(_tempDir.FullName));
     }
 
+    [Fact]
+    public async Task DownloadPlatformInstallerAsync_verifies_ecdsa_signed_checksums_and_rejects_tampered_signature()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var spkiB64 = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+        var installerBytes = Encoding.UTF8.GetBytes("fake-locktier-setup-binary-v133");
+        var shaHex = Convert.ToHexString(SHA256.HashData(installerBytes)).ToLowerInvariant();
+        var sumsText = $"{shaHex}  LockTier-Setup.exe\n";
+        var sumsBytes = Encoding.UTF8.GetBytes(sumsText);
+        var validSigB64 = Convert.ToBase64String(
+            key.SignData(sumsBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence));
+
+        Assert.True(UpdateCheckService.VerifyChecksumsSignature(sumsBytes, validSigB64, spkiB64));
+        Assert.False(UpdateCheckService.VerifyChecksumsSignature(
+            Encoding.UTF8.GetBytes(sumsText + "tamper"), validSigB64, spkiB64));
+
+        var releaseJson = new
+        {
+            tag_name = "v1.3.3",
+            draft = false,
+            prerelease = false,
+            published_at = "2026-12-27T00:00:00Z",
+            html_url = "https://github.com/OpenDKG/LockTier/releases/tag/v1.3.3",
+            body = "Signed release.",
+            assets = new object[]
+            {
+                new
+                {
+                    name = "LockTier-Setup.exe",
+                    browser_download_url = "https://github.com/OpenDKG/LockTier/releases/download/v1.3.3/LockTier-Setup.exe",
+                    size = installerBytes.Length,
+                    digest = $"sha256:{shaHex}",
+                },
+                new
+                {
+                    name = "SHA256SUMS.txt",
+                    browser_download_url = "https://github.com/OpenDKG/LockTier/releases/download/v1.3.3/SHA256SUMS.txt",
+                    size = sumsBytes.Length,
+                },
+                new
+                {
+                    name = "SHA256SUMS.txt.sig",
+                    browser_download_url = "https://github.com/OpenDKG/LockTier/releases/download/v1.3.3/SHA256SUMS.txt.sig",
+                    size = validSigB64.Length,
+                },
+            },
+        };
+
+        // 1. Valid ECDSA signature succeeds
+        var storeOk = new UpdateSettingsStore(Path.Combine(_tempDir.FullName, "ok", "updates.json"));
+        using var handlerOk = new QueueHandler();
+        handlerOk.EnqueueJson(releaseJson);
+        handlerOk.EnqueueBytes(installerBytes);
+        handlerOk.EnqueueBytes(sumsBytes);
+        handlerOk.EnqueueBytes(Encoding.UTF8.GetBytes(validSigB64));
+        using var httpOk = new HttpClient(handlerOk);
+        using var svcOk = new UpdateCheckService(new Version(1, 3, 2), storeOk, httpOk, overrideReleaseSpkiBase64: spkiB64);
+
+        Assert.True(await svcOk.CheckNowAsync());
+        Assert.True(svcOk.HasSignedChecksums);
+        var downloaded = await svcOk.DownloadWindowsInstallerAsync(CancellationToken.None);
+        Assert.True(File.Exists(downloaded));
+        Assert.True(svcOk.LastDownloadSignatureVerified);
+
+        // 2. Tampered ECDSA signature fails closed
+        var storeBad = new UpdateSettingsStore(Path.Combine(_tempDir.FullName, "bad", "updates.json"));
+        using var handlerBad = new QueueHandler();
+        handlerBad.EnqueueJson(releaseJson);
+        handlerBad.EnqueueBytes(installerBytes);
+        handlerBad.EnqueueBytes(sumsBytes);
+        handlerBad.EnqueueBytes(Encoding.UTF8.GetBytes(Convert.ToBase64String(new byte[70])));
+        using var httpBad = new HttpClient(handlerBad);
+        using var svcBad = new UpdateCheckService(new Version(1, 3, 2), storeBad, httpBad, overrideReleaseSpkiBase64: spkiB64);
+
+        Assert.True(await svcBad.CheckNowAsync());
+        await Assert.ThrowsAsync<InvalidDataException>(() => svcBad.DownloadWindowsInstallerAsync(CancellationToken.None));
+        Assert.False(svcBad.LastDownloadSignatureVerified);
+    }
+
     private sealed class RecordedProgress : IProgress<int>
     {
         public List<int> Values { get; } = [];
