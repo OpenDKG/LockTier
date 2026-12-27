@@ -1,11 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.IO;
 using System.Net;
+using System.Runtime.Versioning;
+using System.Security;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.Win32;
 
 namespace LockTier.Presentation;
+
+public enum PersistenceRiskLevel
+{
+    Benign = 0,
+    Info = 1,
+    Low = 2,
+    High = 3,
+    Critical = 4,
+}
+
+public sealed record PersistenceClassification(
+    PersistenceRiskLevel RiskLevel,
+    string Severity,
+    string Category,
+    string Reason,
+    bool IsLegitimateUpdater = false);
 
 public sealed record PersistenceOrHostsFinding(
     string Indicator,
@@ -20,9 +40,12 @@ public sealed record PersistenceOrHostsFinding(
 /// Runs periodically (~every 60s, ~0% CPU):
 /// 1. Tracks SHA-256 baseline of the OS hosts file (Windows System32\drivers\etc\hosts or /etc/hosts)
 ///    and flags silent hijacks/redirects added by malware.
-/// 2. Tracks baseline snapshot of user startup persistence entries (Windows Startup folder,
-///    macOS ~/Library/LaunchAgents, Linux ~/.config/autostart) and flags newly dropped entries,
-///    computing SHA-256 hashes of suspicious executables for LockTierGuard verification &amp; sharing.
+/// 2. Tracks read-only baseline snapshots of persistence locations:
+///    - Windows: Startup / CommonStartup folders and HKCU/HKLM Run &amp; RunOnce registry keys.
+///    - macOS: ~/Library/LaunchAgents (.plist).
+///    - Linux/Unix: ~/.config/autostart and ~/.config/systemd/user (.service/.timer).
+///    Uses anti-FP classification so legitimate updaters and signed standard-path binaries are never
+///    blocked or falsely escalated to high/critical.
 /// </summary>
 public sealed class PersistenceAndHostsGuard
 {
@@ -103,7 +126,77 @@ public sealed class PersistenceAndHostsGuard
     private static readonly string[] HighRiskPathMarkers =
     [
         @"\temp\", "/tmp/", @"\downloads\", "/downloads/", @"\appdata\local\temp\",
-        @"\users\public\", "/users/public/",
+        "/var/tmp/", "/dev/shm/", @"\users\public\", "/users/public/",
+    ];
+
+    private static readonly string[] StandardTrustedPathMarkers =
+    [
+        @"c:\program files\",
+        @"c:\program files (x86)\",
+        @"\program files\",
+        @"\program files (x86)\",
+        @"c:\windows\system32\",
+        @"c:\windows\syswow64\",
+        @"\windows\system32\",
+        @"\windows\syswow64\",
+        "/applications/",
+        "/system/applications/",
+        "/usr/bin/",
+        "/usr/local/bin/",
+        "/usr/sbin/",
+        "/opt/",
+    ];
+
+    private static readonly string[] LegitimateUpdaterTokens =
+    [
+        "chrome",
+        "googleupdate",
+        "google update",
+        "edge",
+        "microsoftedge",
+        "firefox",
+        "mozilla",
+        "onedrive",
+        "adobe",
+        "nvidia",
+        "nvbackend",
+        "amd",
+        "radeon",
+        "discord",
+        "telegram",
+        "spotify",
+        "steam",
+        "vs code",
+        "vscode",
+        "code.exe",
+        "docker",
+        "winget",
+        "scoop",
+        "locktier",
+        "microsoft",
+        "apple",
+    ];
+
+    private static readonly Regex ScriptLolBinStagerRegex = new(
+        @"(?i)" +
+        @"(\b(?:powershell|pwsh)(?:\.exe)?\b[^\r\n]*(?:\s-(?:enc|encodedcommand|e|w|windowstyle|nop|noprofile)\b|downloadstring|invoke-expression|\biex\b|frombase64string))" +
+        @"|(\bmshta(?:\.exe)?\b)" +
+        @"|(\b(?:wscript|cscript)(?:\.exe)?\b)" +
+        @"|(\bcmd(?:\.exe)?\s+/[ck]\b)" +
+        @"|(\b(?:curl|wget)\b[^\r\n|]*\|\s*(?:/(?:usr/)?bin/)?(?:ba|da|z)?sh\b)" +
+        @"|(\bbash\s+-i\b[^\r\n]*>&\s*/dev/tcp/|/dev/tcp/)" +
+        @"|(\bcertutil(?:\.exe)?\b[^\r\n]*-urlcache\b)" +
+        @"|(\bbitsadmin(?:\.exe)?\b[^\r\n]*/transfer\b)" +
+        @"|(\bregsvr32(?:\.exe)?\b[^\r\n]*/i\s*:\s*https?://)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(250));
+
+    private static readonly (string HiveLabel, bool IsLocalMachine, string SubKeyPath)[] WindowsRunRegistryKeys =
+    [
+        ("HKCU", false, @"Software\Microsoft\Windows\CurrentVersion\Run"),
+        ("HKCU", false, @"Software\Microsoft\Windows\CurrentVersion\RunOnce"),
+        ("HKLM", true, @"Software\Microsoft\Windows\CurrentVersion\Run"),
+        ("HKLM", true, @"Software\Microsoft\Windows\CurrentVersion\RunOnce"),
     ];
 
     private static readonly HashSet<string> HighRiskLolBinNames = new(StringComparer.OrdinalIgnoreCase)
@@ -117,6 +210,8 @@ public sealed class PersistenceAndHostsGuard
     private readonly string _statePath;
     private readonly string _hostsPath;
     private readonly IReadOnlyList<string> _startupDirs;
+    private readonly bool _includeRegistryRunKeys;
+    private readonly Func<IReadOnlyDictionary<string, string>>? _registryRunProvider;
     private readonly Dictionary<string, (long Length, long LastWriteUtcTicks, string Hash)> _startupHashCache =
         new(StringComparer.OrdinalIgnoreCase);
     private BaselineState? _cachedState;
@@ -125,7 +220,9 @@ public sealed class PersistenceAndHostsGuard
     public PersistenceAndHostsGuard(
         string? statePath = null,
         string? hostsPath = null,
-        IEnumerable<string>? startupDirs = null)
+        IEnumerable<string>? startupDirs = null,
+        bool? includeRegistryRunKeys = null,
+        Func<IReadOnlyDictionary<string, string>>? registryRunProvider = null)
     {
         if (!string.IsNullOrWhiteSpace(statePath))
         {
@@ -149,6 +246,9 @@ public sealed class PersistenceAndHostsGuard
         _startupDirs = startupDirs is not null
             ? startupDirs.Where(p => !string.IsNullOrWhiteSpace(p)).ToArray()
             : ResolveDefaultStartupDirs();
+
+        _registryRunProvider = registryRunProvider;
+        _includeRegistryRunKeys = includeRegistryRunKeys ?? (registryRunProvider is not null || startupDirs is null);
     }
 
     public IReadOnlyList<PersistenceOrHostsFinding> CheckForChanges()
@@ -245,7 +345,7 @@ public sealed class PersistenceAndHostsGuard
             }
         }
 
-        // 2. Startup / persistence directory check
+        // 2. Startup / persistence directory check (Startup, LaunchAgents .plist, systemd/user .service/.timer, autostart)
         var currentStartup = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var dir in _startupDirs)
         {
@@ -255,8 +355,7 @@ public sealed class PersistenceAndHostsGuard
                 foreach (var file in Directory.EnumerateFiles(dir))
                 {
                     var name = Path.GetFileName(file);
-                    if (string.IsNullOrWhiteSpace(name) ||
-                        name.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase))
+                    if (!ShouldMonitorPersistenceFile(dir, name))
                     {
                         continue;
                     }
@@ -286,19 +385,30 @@ public sealed class PersistenceAndHostsGuard
                     continue;
                 }
 
+                var fileName = Path.GetFileName(filePath);
                 var indicator = fileHash.Length == 64
                     ? $"ioc:hash:{fileHash}"
-                    : $"ioc:behavior:startup-persistence:{Path.GetFileName(filePath).ToLowerInvariant()}";
-                var isHighRisk = IsHighRiskTarget(filePath);
+                    : $"ioc:behavior:startup-persistence:{fileName.ToLowerInvariant()}";
+                var extractedCommand = TryExtractPersistenceCommand(filePath);
+                var classification = ClassifyPersistenceEntry(
+                    fileName,
+                    extractedCommand ?? filePath,
+                    isSignedTrustedBinary: false);
+                var isHighRisk = extractedCommand is not null
+                    ? classification.RiskLevel >= PersistenceRiskLevel.High
+                    : (classification.RiskLevel >= PersistenceRiskLevel.High || IsHighRiskTarget(filePath));
+                var severity = classification.RiskLevel >= PersistenceRiskLevel.High
+                    ? classification.Severity
+                    : (isHighRisk ? "high" : "info");
                 findings.Add(new PersistenceOrHostsFinding(
                     indicator,
                     isHighRisk ? "security:malware" : "info:startup_audited",
                     "Persistence Guard",
                     isHighRisk
-                        ? $"Suspicious new startup persistence entry detected: {Path.GetFileName(filePath)}"
-                        : $"New startup persistence entry audited: {Path.GetFileName(filePath)}",
+                        ? $"Suspicious new startup persistence entry detected: {fileName}"
+                        : $"New startup persistence entry audited: {fileName}",
                     filePath,
-                    Severity: isHighRisk ? "high" : "info"));
+                    Severity: severity));
             }
 
             if (findings.Any(f => f.SourceLabel == "Persistence Guard") ||
@@ -309,12 +419,191 @@ public sealed class PersistenceAndHostsGuard
             }
         }
 
+        // 3. Read-only Windows Registry Run / RunOnce baseline check
+        if (_includeRegistryRunKeys)
+        {
+            var currentRunEntries = ReadRegistryRunEntries();
+            if (!state.RegistryRunInitialized)
+            {
+                state.RegistryRunEntries = currentRunEntries;
+                state.RegistryRunInitialized = true;
+                changed = true;
+            }
+            else
+            {
+                var registryChanged = currentRunEntries.Count != state.RegistryRunEntries.Count;
+                foreach (var (entryKey, command) in currentRunEntries)
+                {
+                    if (state.RegistryRunEntries.TryGetValue(entryKey, out var prevCommand) &&
+                        string.Equals(prevCommand, command, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    registryChanged = true;
+                    var valueName = ExtractRegistryValueName(entryKey);
+                    var classification = ClassifyPersistenceEntry(valueName, command, isSignedTrustedBinary: false);
+                    var isHighRisk = classification.RiskLevel >= PersistenceRiskLevel.High;
+                    findings.Add(new PersistenceOrHostsFinding(
+                        $"ioc:behavior:registry-run:{valueName.ToLowerInvariant()}",
+                        classification.Category,
+                        "Persistence Guard",
+                        isHighRisk
+                            ? $"Suspicious registry persistence entry detected ({entryKey}): {classification.Reason}"
+                            : $"Registry persistence entry audited ({entryKey}): {classification.Reason}",
+                        entryKey,
+                        Severity: classification.Severity));
+                }
+
+                if (registryChanged)
+                {
+                    state.RegistryRunEntries = currentRunEntries;
+                    changed = true;
+                }
+            }
+        }
+
         if (changed)
         {
             SaveState(state);
         }
 
         return findings;
+    }
+
+    /// <summary>
+    /// Pure anti-FP classifier for persistence entries (Startup, Registry Run/RunOnce, LaunchAgents, systemd).
+    /// - Returns Info/Low for legitimate updaters and signed standard-path binaries (never auto-deletes or blocks).
+    /// - Raises High/Critical ONLY when persistence targets an unsigned binary in Temp/Downloads/AppData\Local\Temp//tmp
+    ///   OR uses a script LOLBin/stager (powershell -enc, mshta, wscript, cscript, cmd /c, curl|sh, wget|sh, bash -i >& /dev/tcp/).
+    /// </summary>
+    public static PersistenceClassification ClassifyPersistenceEntry(
+        string name,
+        string commandOrTarget,
+        bool isSignedTrustedBinary)
+    {
+        var safeName = name?.Trim() ?? string.Empty;
+        var safeTarget = commandOrTarget?.Trim() ?? string.Empty;
+
+        // 1. Script LOLBin / stager detection (always Critical, even if entry name spoofs a vendor or invokes signed LOLBin)
+        if (IsScriptLolBinOrStager(safeTarget))
+        {
+            return new PersistenceClassification(
+                PersistenceRiskLevel.Critical,
+                "critical",
+                "security:malware",
+                "Persistence entry invokes a script LOLBin or remote stager.",
+                IsLegitimateUpdater: false);
+        }
+
+        var isLegitimateUpdater = MatchesLegitimateUpdater(safeName, safeTarget);
+        var isStandardTrustedPath = IsStandardTrustedPath(safeTarget);
+        var isUntrustedTempOrDownloads = IsUntrustedTempOrDownloadsPath(safeTarget);
+
+        // 2. Unsigned binary in Temp / Downloads / AppData\Local\Temp / /tmp
+        if (!isSignedTrustedBinary && isUntrustedTempOrDownloads)
+        {
+            return new PersistenceClassification(
+                PersistenceRiskLevel.High,
+                "high",
+                "security:malware",
+                "Unsigned persistence target resides in a Temp or Downloads staging directory.",
+                IsLegitimateUpdater: false);
+        }
+
+        // 3. Signed trusted binary (legitimate updater or standard-path binary)
+        if (isSignedTrustedBinary)
+        {
+            return new PersistenceClassification(
+                PersistenceRiskLevel.Info,
+                "info",
+                "info:persistence_benign",
+                isLegitimateUpdater
+                    ? "Signed legitimate updater entry."
+                    : (isStandardTrustedPath
+                        ? "Signed binary in a standard trusted system or application directory."
+                        : "Signed trusted binary persistence entry."),
+                IsLegitimateUpdater: isLegitimateUpdater);
+        }
+
+        // 4. Non-temp, non-LOLBin unsigned entry (e.g., user-space updater shim like Scoop or Linux/macOS binary)
+        return new PersistenceClassification(
+            PersistenceRiskLevel.Low,
+            "low",
+            "info:persistence_audited",
+            isLegitimateUpdater
+                ? "Known updater entry without staging or LOLBin indicators."
+                : "Audited persistence entry without staging or LOLBin indicators.",
+            IsLegitimateUpdater: isLegitimateUpdater);
+    }
+
+    public static bool IsScriptLolBinOrStager(string? commandOrTarget)
+    {
+        if (string.IsNullOrWhiteSpace(commandOrTarget))
+        {
+            return false;
+        }
+
+        try
+        {
+            return ScriptLolBinStagerRegex.IsMatch(commandOrTarget);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
+    }
+
+    public static bool IsUntrustedTempOrDownloadsPath(string? pathOrCommand)
+    {
+        if (string.IsNullOrWhiteSpace(pathOrCommand))
+        {
+            return false;
+        }
+
+        var lower = pathOrCommand.ToLowerInvariant();
+        foreach (var marker in HighRiskPathMarkers)
+        {
+            if (lower.Contains(marker, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static bool IsStandardTrustedPath(string? pathOrCommand)
+    {
+        if (string.IsNullOrWhiteSpace(pathOrCommand))
+        {
+            return false;
+        }
+
+        var lower = pathOrCommand.ToLowerInvariant();
+        foreach (var marker in StandardTrustedPathMarkers)
+        {
+            if (lower.Contains(marker, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static bool MatchesLegitimateUpdater(string? name, string? commandOrTarget)
+    {
+        foreach (var token in LegitimateUpdaterTokens)
+        {
+            if ((!string.IsNullOrWhiteSpace(name) && name.Contains(token, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(commandOrTarget) && commandOrTarget.Contains(token, StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public static bool IsHighRiskTarget(string? path)
@@ -443,15 +732,168 @@ public sealed class PersistenceAndHostsGuard
         else if (OperatingSystem.IsMacOS())
         {
             var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            if (!string.IsNullOrWhiteSpace(home)) dirs.Add(Path.Combine(home, "Library", "LaunchAgents"));
+            if (!string.IsNullOrWhiteSpace(home))
+            {
+                dirs.Add(Path.Combine(home, "Library", "LaunchAgents"));
+                dirs.Add(Path.Combine(home, ".config", "systemd", "user"));
+            }
         }
         else
         {
             var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            if (!string.IsNullOrWhiteSpace(home)) dirs.Add(Path.Combine(home, ".config", "autostart"));
+            if (!string.IsNullOrWhiteSpace(home))
+            {
+                dirs.Add(Path.Combine(home, ".config", "autostart"));
+                dirs.Add(Path.Combine(home, ".config", "systemd", "user"));
+                dirs.Add(Path.Combine(home, "Library", "LaunchAgents"));
+            }
         }
 
         return dirs.ToArray();
+    }
+
+    private static bool ShouldMonitorPersistenceFile(string dir, string? fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName) ||
+            fileName.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Equals(".DS_Store", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var normalizedDir = dir.Replace('\\', '/').TrimEnd('/');
+        if (normalizedDir.EndsWith("/systemd/user", StringComparison.OrdinalIgnoreCase))
+        {
+            return fileName.EndsWith(".service", StringComparison.OrdinalIgnoreCase) ||
+                   fileName.EndsWith(".timer", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (normalizedDir.EndsWith("/Library/LaunchAgents", StringComparison.OrdinalIgnoreCase))
+        {
+            return fileName.EndsWith(".plist", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return true;
+    }
+
+    private static string? TryExtractPersistenceCommand(string filePath)
+    {
+        var ext = Path.GetExtension(filePath);
+        if (!ext.Equals(".service", StringComparison.OrdinalIgnoreCase) &&
+            !ext.Equals(".timer", StringComparison.OrdinalIgnoreCase) &&
+            !ext.Equals(".plist", StringComparison.OrdinalIgnoreCase) &&
+            !ext.Equals(".desktop", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        try
+        {
+            var info = new FileInfo(filePath);
+            if (!info.Exists || info.Length == 0 || info.Length > 64 * 1024)
+            {
+                return null;
+            }
+
+            var text = File.ReadAllText(filePath, Encoding.UTF8);
+            if (ext.Equals(".service", StringComparison.OrdinalIgnoreCase) ||
+                ext.Equals(".timer", StringComparison.OrdinalIgnoreCase) ||
+                ext.Equals(".desktop", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var rawLine in text.Split('\n'))
+                {
+                    var line = rawLine.Trim();
+                    if (line.StartsWith("ExecStart=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return line["ExecStart=".Length..].Trim();
+                    }
+
+                    if (line.StartsWith("Exec=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return line["Exec=".Length..].Trim();
+                    }
+                }
+            }
+
+            return text;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private Dictionary<string, string> ReadRegistryRunEntries()
+    {
+        if (_registryRunProvider is not null)
+        {
+            try
+            {
+                var supplied = _registryRunProvider();
+                return new Dictionary<string, string>(supplied, StringComparer.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            }
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        return ReadWindowsRegistryRunEntries();
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static Dictionary<string, string> ReadWindowsRegistryRunEntries()
+    {
+        var entries = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (hiveLabel, isLocalMachine, subKeyPath) in WindowsRunRegistryKeys)
+        {
+            try
+            {
+                var root = isLocalMachine ? Registry.LocalMachine : Registry.CurrentUser;
+                using var key = root.OpenSubKey(subKeyPath, writable: false);
+                if (key is null)
+                {
+                    continue;
+                }
+
+                foreach (var valueName in key.GetValueNames())
+                {
+                    if (string.IsNullOrWhiteSpace(valueName))
+                    {
+                        continue;
+                    }
+
+                    var rawValue = key.GetValue(valueName)?.ToString();
+                    if (string.IsNullOrWhiteSpace(rawValue))
+                    {
+                        continue;
+                    }
+
+                    entries[$"{hiveLabel}\\{subKeyPath}\\{valueName}"] = rawValue.Trim();
+                }
+            }
+            catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException or IOException or ObjectDisposedException)
+            {
+                // Non-fatal on restricted environments
+            }
+            catch
+            {
+                // Non-fatal
+            }
+        }
+
+        return entries;
+    }
+
+    private static string ExtractRegistryValueName(string entryKey)
+    {
+        var idx = entryKey.LastIndexOf('\\');
+        return idx >= 0 && idx + 1 < entryKey.Length ? entryKey[(idx + 1)..] : entryKey;
     }
 
     private BaselineState LoadState()
@@ -471,6 +913,7 @@ public sealed class PersistenceAndHostsGuard
                 if (parsed is not null)
                 {
                     parsed.StartupEntries ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    parsed.RegistryRunEntries ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     parsed.KnownHostsDomains ??= new List<string>();
                     parsed.KnownHostsEntries ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     _cachedState = parsed;
@@ -519,5 +962,7 @@ public sealed class PersistenceAndHostsGuard
         public Dictionary<string, string> KnownHostsEntries { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public bool StartupInitialized { get; set; }
         public Dictionary<string, string> StartupEntries { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+        public bool RegistryRunInitialized { get; set; }
+        public Dictionary<string, string> RegistryRunEntries { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     }
 }
