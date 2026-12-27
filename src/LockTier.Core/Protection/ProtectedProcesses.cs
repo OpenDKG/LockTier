@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Collections.Concurrent;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
@@ -32,6 +33,8 @@ public static class ProtectedProcesses
     private static readonly string LocalAppData =
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
 
+    private const int MaxSignatureCacheEntries = 2048;
+
     private static readonly ConcurrentDictionary<string, bool> Cache =
         new(StringComparer.OrdinalIgnoreCase);
 
@@ -62,18 +65,57 @@ public static class ProtectedProcesses
             return true;
         }
 
-        // LockTier must never ask the user to block LockTier itself: the desktop, the service, the
-        // optional modules and their runtimes live under these roots.
+        // LockTier must never ask the user to block LockTier itself: the desktop, the service, and
+        // its managed optional modules live under these roots. Do NOT exempt the entire user-writable
+        // %LOCALAPPDATA%\LockTier data folder so arbitrary executables dropped there cannot bypass Shield.
         if ((OperatingSystem.IsLinux() && IsLinuxOwnPath(path)) ||
             IsUnder(path, Path.Combine(LocalAppData, "Programs", "LockTier")) ||
-            IsUnder(path, Path.Combine(LocalAppData, "LockTier")) ||
+            IsUnder(path, Path.Combine(LocalAppData, "LockTier", "modules")) ||
             IsUnder(path, Path.Combine(ProgramFiles, "LockTier")) ||
             IsUnder(path, Path.Combine(ProgramFilesX86, "LockTier")))
         {
             return true;
         }
 
-        return Cache.GetOrAdd(path, IsMicrosoftSigned);
+        return CheckMicrosoftSignedCached(path);
+    }
+
+    private static bool CheckMicrosoftSignedCached(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return false;
+        }
+
+        string cacheKey;
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists)
+            {
+                return false;
+            }
+
+            cacheKey = $"{path}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+
+        if (Cache.TryGetValue(cacheKey, out var cached))
+        {
+            return cached;
+        }
+
+        if (Cache.Count >= MaxSignatureCacheEntries)
+        {
+            Cache.Clear();
+        }
+
+        var verified = IsMicrosoftSigned(path);
+        Cache[cacheKey] = verified;
+        return verified;
     }
 
     private static bool IsMicrosoftSigned(string path)
@@ -86,18 +128,17 @@ public static class ProtectedProcesses
 
         try
         {
-#pragma warning disable SYSLIB0057 // CreateFromSignedFile is the API that reads Authenticode data from an executable.
-            using var certificate = new X509Certificate2(X509Certificate.CreateFromSignedFile(path));
-#pragma warning restore SYSLIB0057
-            if (!certificate.Subject.Contains("O=Microsoft Corporation", StringComparison.OrdinalIgnoreCase))
+            // Verify full Authenticode PE digest and Windows trust policy first via WinVerifyTrust
+            // (offline cache-only check so Shield never triggers outbound network traffic).
+            if (!VerifyWindowsAuthenticode(path))
             {
                 return false;
             }
 
-            using var chain = new X509Chain();
-            chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
-            chain.ChainPolicy.VerificationFlags = X509VerificationFlags.NoFlag;
-            return chain.Build(certificate);
+#pragma warning disable SYSLIB0057 // Extract signer certificate after WinVerifyTrust verifies the PE signature.
+            using var certificate = new X509Certificate2(X509Certificate.CreateFromSignedFile(path));
+#pragma warning restore SYSLIB0057
+            return certificate.Subject.Contains("O=Microsoft Corporation", StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception exception) when (exception is
                      CryptographicException or IOException or UnauthorizedAccessException or ArgumentException)
@@ -105,6 +146,77 @@ public static class ProtectedProcesses
             // An unsigned, missing or unreadable executable is not treated as trusted.
             return false;
         }
+    }
+
+    private static bool VerifyWindowsAuthenticode(string filePath)
+    {
+        var fileInfo = new WinTrustFileInfo
+        {
+            cbStruct = (uint)Marshal.SizeOf<WinTrustFileInfo>(),
+            pcwszFilePath = Marshal.StringToCoTaskMemUni(filePath),
+            hFile = nint.Zero,
+            pgKnownSubject = nint.Zero,
+        };
+        var pFileInfo = Marshal.AllocCoTaskMem(Marshal.SizeOf<WinTrustFileInfo>());
+        try
+        {
+            Marshal.StructureToPtr(fileInfo, pFileInfo, false);
+            var data = new WinTrustData
+            {
+                cbStruct = (uint)Marshal.SizeOf<WinTrustData>(),
+                dwUIChoice = 2, // WTD_UI_NONE
+                fdwRevocationChecks = 0, // WTD_REVOKE_NONE (fast offline verification)
+                dwUnionChoice = 1, // WTD_CHOICE_FILE
+                pFile = pFileInfo,
+                dwStateAction = 0, // WTD_STATEACTION_IGNORE
+                dwProvFlags = 0x00001000, // WTD_CACHE_ONLY_URL_RETRIEVAL
+            };
+            var action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+            return WinVerifyTrust(nint.Zero, ref action, ref data) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (fileInfo.pcwszFilePath != nint.Zero)
+            {
+                Marshal.FreeCoTaskMem(fileInfo.pcwszFilePath);
+            }
+
+            Marshal.FreeCoTaskMem(pFileInfo);
+        }
+    }
+
+    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false, CharSet = CharSet.Unicode)]
+    private static extern int WinVerifyTrust(nint hwnd, ref Guid pgActionID, ref WinTrustData pWVTData);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WinTrustFileInfo
+    {
+        public uint cbStruct;
+        public nint pcwszFilePath;
+        public nint hFile;
+        public nint pgKnownSubject;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WinTrustData
+    {
+        public uint cbStruct;
+        public nint pPolicyCallbackData;
+        public nint pSIPClientData;
+        public uint dwUIChoice;
+        public uint fdwRevocationChecks;
+        public uint dwUnionChoice;
+        public nint pFile;
+        public uint dwStateAction;
+        public nint hWVTStateData;
+        public nint pwszURLReference;
+        public uint dwProvFlags;
+        public uint dwUIContext;
+        public nint pSignatureSettings;
     }
 
     /// <summary>
@@ -241,24 +353,58 @@ public static class ProtectedProcesses
         "configd",
     };
 
-    /// <summary>
-    /// True when the executable is a core OS/networking process or part of LockTier itself, where
-    /// adding an outbound block rule would break DNS/DHCP/system connectivity or lock out LockTier.
-    /// </summary>
-    public static bool IsCriticalSystemProcess(string? appName, string? appPath)
+    private static readonly string[] CanonicalUnixSystemRoots =
+        ["/System", "/usr/libexec", "/usr/sbin", "/usr/bin", "/sbin", "/bin", "/lib/systemd", "/usr/lib/systemd"];
+
+    private static bool IsCanonicalSystemPath(string appPath)
     {
-        if (!string.IsNullOrWhiteSpace(appName) && CriticalSystemProcessNames.Contains(appName.Trim()))
+        string normalized;
+        try
+        {
+            normalized = Path.GetFullPath(appPath.Trim());
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(WindowsRoot) && IsUnder(normalized, WindowsRoot))
         {
             return true;
         }
 
+        var unixPath = appPath.Trim().Replace('\\', '/');
+        return CanonicalUnixSystemRoots.Any(root =>
+            unixPath.StartsWith(root + "/", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// True when the executable is a core OS/networking process or part of LockTier itself, where
+    /// adding an outbound block rule would break DNS/DHCP/system connectivity or lock out LockTier.
+    /// When an executable path is known, critical system process names are ONLY honored under
+    /// canonical OS system directories so malware cannot bypass Shield by renaming itself svchost.exe.
+    /// </summary>
+    public static bool IsCriticalSystemProcess(string? appName, string? appPath)
+    {
         if (!string.IsNullOrWhiteSpace(appPath))
         {
-            var fileName = Path.GetFileName(appPath.Trim());
-            if (CriticalSystemProcessNames.Contains(fileName) || IsIgnored(appPath))
+            if (IsIgnored(appPath))
             {
                 return true;
             }
+
+            var fileName = Path.GetFileName(appPath.Trim());
+            if (CriticalSystemProcessNames.Contains(fileName) && IsCanonicalSystemPath(appPath))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(appName) && CriticalSystemProcessNames.Contains(appName.Trim()))
+        {
+            return true;
         }
 
         return false;

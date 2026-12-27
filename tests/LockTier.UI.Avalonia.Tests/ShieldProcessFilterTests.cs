@@ -96,6 +96,11 @@ public sealed class ShieldProcessFilterTests
         Assert.True(ShieldProcessFilter.IsCriticalSystemProcess("System", null));
         Assert.True(ShieldProcessFilter.IsCriticalSystemProcess("launchd", "/sbin/launchd"));
         Assert.False(ShieldProcessFilter.IsCriticalSystemProcess("curl.exe", @"C:\Tools\curl.exe"));
+        // Spoofed system process names outside canonical OS directories must NOT be exempt.
+        Assert.False(ShieldProcessFilter.IsCriticalSystemProcess("svchost.exe", @"C:\Temp\svchost.exe"));
+        Assert.False(ShieldProcessFilter.IsCriticalSystemProcess("lsass.exe", @"C:\Users\alice\Downloads\lsass.exe"));
+        Assert.False(ShieldProcessFilter.IsIgnored(
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LockTier", "evil.exe")));
     }
 
     /// <summary>

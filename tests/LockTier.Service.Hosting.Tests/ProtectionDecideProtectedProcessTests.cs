@@ -39,7 +39,7 @@ public sealed class ProtectionDecideProtectedProcessTests
             new ProtectionDecideRequest
             {
                 AppName = "svchost.exe",
-                AppPath = OperatingSystem.IsWindows() ? @"C:\Windows\System32\svchost.exe" : "/opt/svc/svchost.exe",
+                AppPath = OperatingSystem.IsWindows() ? @"C:\Windows\System32\svchost.exe" : "/usr/sbin/svchost.exe",
                 Action = ProtectionDecisionAction.Block,
             });
 
