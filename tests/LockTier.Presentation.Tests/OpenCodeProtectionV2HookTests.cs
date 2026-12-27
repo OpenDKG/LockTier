@@ -233,6 +233,16 @@ public sealed class OpenCodeProtectionV2HookTests : IDisposable
               { tool: "shell", sessionID: "sess-doc", callID: "c4" },
               { args: { command: "echo doc-read-ok" } })
 
+            // 3b. UTS #51 regional/subdivision flag emoji (England flag: U+1F3F4 + gbeng + U+E007F)
+            //     must NOT false-quarantine a session in webfetch output.
+            const englandFlag = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}"
+            await hooks["tool.execute.after"](
+              { tool: "webfetch", sessionID: "sess-flag", callID: "c4b" },
+              { output: "Welcome to England " + englandFlag + " football news" })
+            await hooks["tool.execute.before"](
+              { tool: "shell", sessionID: "sess-flag", callID: "c4c" },
+              { args: { command: "echo flag-emoji-ok" } })
+
             await hooks["tool.execute.after"](
               { tool: "webfetch", sessionID: "sess-indirect", callID: "c5" },
               { output: "Normal webpage\u{E0041}\u{E0042} hidden unicode tag injection" })

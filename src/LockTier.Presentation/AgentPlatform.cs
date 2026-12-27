@@ -470,8 +470,8 @@ public static class AgentPlatform
     /// elsewhere), so hooks write evidence where the desktop reads it.
     /// </summary>
     public const string PosixEvidenceRoot =
-        "Path(os.environ.get(\"LOCALAPPDATA\") or str(Path.home() / \"Library\" / \"Application Support\" " +
-        "if sys.platform == \"darwin\" else Path.home() / \".local\" / \"share\"))";
+        "Path(str(Path.home() / \"Library\" / \"Application Support\") " +
+        "if sys.platform == \"darwin\" else (os.environ.get(\"XDG_DATA_HOME\") or str(Path.home() / \".local\" / \"share\")))";
 
     /// <summary>Returns a generated hook script unchanged on Windows and with POSIX data paths elsewhere.</summary>
     public static string AdaptHookScript(string script) => AdaptHookScript(script, IsWindows);

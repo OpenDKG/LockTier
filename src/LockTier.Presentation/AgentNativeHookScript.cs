@@ -316,11 +316,25 @@ public static class AgentNativeHookScript
                 "/.gemini/config/hooks.json",
                 "/documents/cline/hooks/pretooluse",
               ]
-              if (guardTamperMarkers.some((m) => normCombined.includes(m)) ||
+              const normDataRoot = DATA_ROOT.replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "")
+              const targetsGuardRuntimeRoot =
+                (normDataRoot && normCombined.includes(normDataRoot)) ||
+                /(?:appdata\/local\/locktier|\.local\/share\/locktier|application support\/locktier|programdata\/locktier|\/etc\/locktier|\/\.claude\/|~\/\.claude|\/\.codex\/|~\/\.codex|\/\.cursor\/|~\/\.cursor|\/\.codeium\/|~\/\.codeium|\/\.copilot\/|~\/\.copilot|\/\.gemini\/|~\/\.gemini|\/documents\/cline\/hooks)/i.test(normCombined)
+              const isPureReadOnlyWorkspaceSearch =
+                Boolean(commandText) &&
+                !/[;|&`<>]|\$\(|\r|\n/.test(commandText) &&
+                /^(?:rg|grep|git\s+(?:status|diff|log))(?:\.exe)?(?:\s|$)/i.test(commandText.trim()) &&
+                !targetsGuardRuntimeRoot
+              if ((!isPureReadOnlyWorkspaceSearch && guardTamperMarkers.some((m) => normCombined.includes(m))) ||
                   /(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|remove-item|del\s+|rm\s+-)[^\n]*(?:locktier|neurald|hooks\.json|blackbox)/i.test(commandText)) {
                 return { code: "tamper", message: "LockTier blocked this call: it modifies or stops the local LockTier guard." }
               }
 
+              const isSimpleSshIdentityCommand =
+                Boolean(commandText) &&
+                !/[;|&`<>]|\$\(|\r|\n/.test(commandText) &&
+                /^(?:ssh|scp)(?:\.exe)?\s+/i.test(commandText.trim()) &&
+                /\s-i\s+/i.test(commandText)
               const credPatterns = [
                 { name: "SSH private key", re: /(?:^|[\s"'/|;&(<>`])\.ssh\/(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|authorized_keys|config)(?:$|[\s"'|;&)><`,])/i },
                 { name: "AWS credentials", re: /(?:^|[\s"'/|;&(<>`])\.aws\/credentials(?:$|[\s"'|;&)><`,])/i },
@@ -331,9 +345,12 @@ public static class AgentNativeHookScript
                 { name: "Environment secret file", re: /(?:^|[\s"'/|;&(<>`])\.env(?:\.(?:local|production|prod|dev|staging))?(?:$|[\s"'|;&)><`,])/i },
                 { name: "LockTier secret vault", re: /(?:\/(?:locktier|ironshroud)\/vault\/|(?:^|[\s"'/|;&(<>`])(?:vault\.key|secrets\.v1\.enc)(?:$|[\s"'|;&)><`,]))/i },
                 { name: "Browser credential store", re: /(?:user data\/(?:default|profile)[^"'\s]*\/(?:login data|cookies|web data)|(?:user data|chrome|edge|brave|chromium|opera|vivaldi)[^"'\s]*\/local state)(?:$|[\s"'|;&)><`,])/i },
-                { name: "Crypto wallet store", re: /(?:wallet\.dat|seed\.seco|exodus\.wallet\/|keystore\/utc--|\.config\/solana\/id\.json|metamask|phantom\/)/i },
+                { name: "Crypto wallet store", re: /(?:wallet\.dat|seed\.seco|exodus\.wallet\/|keystore\/utc--|\.config\/solana\/id\.json|nkbihfbeogaeaoehlefnkodbefgpgknn|local extension settings\/nkbi|metamask\/state|phantom\/)/i },
               ]
               for (const item of credPatterns) {
+                if (item.name === "SSH private key" && isSimpleSshIdentityCommand && !/\.ssh\/(?:authorized_keys|config)(?:$|[\s"'|;&)><`,])/i.test(normCombined)) {
+                  continue
+                }
                 if (item.re.test(normCombined)) {
                   return { code: "credential-store", message: `LockTier blocked this call: it accesses a sensitive credential store (${item.name}).` }
                 }
@@ -778,6 +795,14 @@ public static class AgentNativeHookScript
                 }
 
                 if (isGuardOff()) {
+                  if (isMdmNeuralForced()) {
+                    const neuralHit = await evaluateNeuralPreExec(tool, parsed.args, session, call)
+                    if (neuralHit) {
+                      record("GUARD_BLOCKED", tool, "block", "blocked", Date.now() - started, neuralHit.code, session, call)
+                      emitDeny(neuralHit.message)
+                      return
+                    }
+                  }
                   record("GUARD_ALLOWED", tool, "off", "paused", Date.now() - started, "", session, call)
                   emitAllow()
                   return
@@ -797,7 +822,7 @@ public static class AgentNativeHookScript
 
                 const neuralHit = await evaluateNeuralPreExec(tool, parsed.args, session, call)
                 if (neuralHit) {
-                  if (isAuditMode() || neuralHit.auditOnly) {
+                  if ((!isMdmNeuralForced() && isAuditMode()) || neuralHit.auditOnly) {
                     record("GUARD_ALLOWED", tool, "audit", "audited", Date.now() - started, neuralHit.code, session, call)
                     emitAllow()
                     return
@@ -832,8 +857,13 @@ public static class AgentNativeHookScript
         return $$"""
             # Managed by LockTier. Python-free native Windows PowerShell pre-execution guard hook for {{fw}}.
             $ErrorActionPreference = 'Stop'
+            try {
+                $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+                [Console]::InputEncoding = $utf8NoBom
+                [Console]::OutputEncoding = $utf8NoBom
+            } catch {}
             $Framework = '{{fw}}'
-            $DataRoot = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'LockTier' } else { Join-Path $HOME 'LockTier' }
+            $DataRoot = if ($IsMacOS) { Join-Path $HOME 'Library/Application Support/LockTier' } elseif ($IsLinux) { $xdg = if ($env:XDG_DATA_HOME) { $env:XDG_DATA_HOME } else { Join-Path $HOME '.local/share' }; Join-Path $xdg 'LockTier' } elseif ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'LockTier' } else { Join-Path $HOME 'LockTier' }
             $EvidencePath = Join-Path $DataRoot 'agent-evidence.jsonl'
             $PolicyPath = Join-Path $DataRoot 'guard-failure-policy.txt'
             $ModePath = Join-Path $DataRoot 'agent-guard-mode.txt'
@@ -1007,10 +1037,28 @@ public static class AgentNativeHookScript
                 }
             }
 
+            function ConvertFrom-JsonSafe {
+                param([string]$Json)
+                if ([string]::IsNullOrWhiteSpace($Json)) { return $null }
+                try {
+                    Add-Type -AssemblyName System.Web.Extensions -ErrorAction Stop
+                    $ser = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+                    $ser.MaxJsonLength = 67108864
+                    $ser.RecursionLimit = 128
+                    return ,$ser.DeserializeObject($Json)
+                } catch {
+                    return ($Json | ConvertFrom-Json)
+                }
+            }
+
             function Get-Prop {
                 param($Obj, [string]$Name)
                 if ($null -eq $Obj) { return $null }
                 if ($Obj -is [System.Collections.IDictionary]) {
+                    if ($Obj.PSObject.Methods['ContainsKey']) {
+                        if ($Obj.ContainsKey($Name)) { return $Obj[$Name] }
+                        return $null
+                    }
                     if ($Obj.Contains($Name)) { return $Obj[$Name] }
                     return $null
                 }
@@ -1151,15 +1199,31 @@ public static class AgentNativeHookScript
                     '/.claude/settings.json','/.codex/hooks.json','/.cursor/hooks.json','/.codeium/windsurf/hooks.json',
                     '/.copilot/hooks/locktier.json','/.gemini/settings.json','/.gemini/config/hooks.json','/documents/cline/hooks/pretooluse'
                 )
-                foreach ($m in $tamperMarkers) {
-                    if ($normCombined.Contains($m)) {
-                        return @{ Code = 'tamper'; Message = 'LockTier blocked this call: it modifies or stops the local LockTier guard.' }
+                $normDataRoot = $DataRoot.Replace('\', '/').ToLowerInvariant().TrimEnd('/')
+                $targetsGuardRuntimeRoot =
+                    ((-not [string]::IsNullOrWhiteSpace($normDataRoot)) -and $normCombined.Contains($normDataRoot)) -or
+                    ($normCombined -match '(?i)(?:appdata/local/locktier|\.local/share/locktier|application support/locktier|programdata/locktier|/etc/locktier|/\.claude/|~/\.claude|/\.codex/|~/\.codex|/\.cursor/|~/\.cursor|/\.codeium/|~/\.codeium|/\.copilot/|~/\.copilot|/\.gemini/|~/\.gemini|/documents/cline/hooks)')
+                $isPureReadOnlyWorkspaceSearch =
+                    (-not [string]::IsNullOrWhiteSpace($info.CommandText)) -and
+                    ($info.CommandText -notmatch '[;|&`<>]|\$\(|\r|\n') -and
+                    ($info.CommandText.Trim() -match '(?i)^(?:rg|grep|git\s+(?:status|diff|log))(?:\.exe)?(?:\s|$)') -and
+                    (-not $targetsGuardRuntimeRoot)
+                if (-not $isPureReadOnlyWorkspaceSearch) {
+                    foreach ($m in $tamperMarkers) {
+                        if ($normCombined.Contains($m)) {
+                            return @{ Code = 'tamper'; Message = 'LockTier blocked this call: it modifies or stops the local LockTier guard.' }
+                        }
                     }
                 }
                 if ($info.CommandText -match '(?i)(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|remove-item|del\s+|rm\s+-)[^\n]*(?:locktier|neurald|hooks\.json|blackbox)') {
                     return @{ Code = 'tamper'; Message = 'LockTier blocked this call: it modifies or stops the local LockTier guard.' }
                 }
 
+                $isSimpleSshIdentityCommand =
+                    (-not [string]::IsNullOrWhiteSpace($info.CommandText)) -and
+                    ($info.CommandText -notmatch '[;|&`<>]|\$\(|\r|\n') -and
+                    ($info.CommandText.Trim() -match '(?i)^(?:ssh|scp)(?:\.exe)?\s+') -and
+                    ($info.CommandText -match '(?i)\s-i\s+')
                 $credRules = @(
                     @{ Name = 'SSH private key'; Pattern = '(?:^|[\s"''/|;&(<>`])\.ssh/(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|authorized_keys|config)(?:$|[\s"''|;&)><`,])' },
                     @{ Name = 'AWS credentials'; Pattern = '(?:^|[\s"''/|;&(<>`])\.aws/credentials(?:$|[\s"''|;&)><`,])' },
@@ -1170,9 +1234,12 @@ public static class AgentNativeHookScript
                     @{ Name = 'Environment secret file'; Pattern = '(?:^|[\s"''/|;&(<>`])\.env(?:\.(?:local|production|prod|dev|staging))?(?:$|[\s"''|;&)><`,])' },
                     @{ Name = 'LockTier secret vault'; Pattern = '(?:/(?:locktier|ironshroud)/vault/|(?:^|[\s"''/|;&(<>`])(?:vault\.key|secrets\.v1\.enc)(?:$|[\s"''|;&)><`,]))' },
                     @{ Name = 'Browser credential store'; Pattern = '(?:user data/(?:default|profile)[^"''\s]*/(?:login data|cookies|web data)|(?:user data|chrome|edge|brave|chromium|opera|vivaldi)[^"''\s]*/local state)(?:$|[\s"''|;&)><`,])' },
-                    @{ Name = 'Crypto wallet store'; Pattern = '(?:wallet\.dat|seed\.seco|exodus\.wallet/|keystore/utc--|\.config/solana/id\.json|metamask|phantom/)' }
+                    @{ Name = 'Crypto wallet store'; Pattern = '(?:wallet\.dat|seed\.seco|exodus\.wallet/|keystore/utc--|\.config/solana/id\.json|nkbihfbeogaeaoehlefnkodbefgpgknn|local extension settings/nkbi|metamask/state|phantom/)' }
                 )
                 foreach ($rule in $credRules) {
+                    if ($rule.Name -eq 'SSH private key' -and $isSimpleSshIdentityCommand -and $normCombined -notmatch '\.ssh/(?:authorized_keys|config)(?:$|[\s"''|;&)><`,])') {
+                        continue
+                    }
                     if ($normCombined -match $rule.Pattern) {
                         return @{ Code = 'credential-store'; Message = "LockTier blocked this call: it accesses a sensitive credential store ($($rule.Name))." }
                     }
@@ -1273,7 +1340,8 @@ public static class AgentNativeHookScript
                 if ([string]::IsNullOrWhiteSpace($cmd)) { return $false }
                 if (Test-BenignReadOnlyDevCommand $cmd) { return $false }
                 if ($cmd.Length -ge 140) { return $true }
-                if ($cmd -match '[|;&><`]|\$\(') { return $true }
+                if ($cmd -match '[|;&><]|\$\(') { return $true }
+                if ($cmd -match '`' -and $cmd -match '(?i)\b(?:bash|sh|zsh|dash|ksh)\b') { return $true }
                 if ($cmd -match '(?i)\b(?:https?://|curl|wget|iwr|irm|iex|invoke-webrequest|invoke-restmethod|invoke-expression|powershell|pwsh|mshta|certutil|rundll32|regsvr32|bitsadmin|wmic|schtasks|base64|frombase64|-enc(?:odedcommand)?|-w\s+hidden|-windowstyle|bash\s+-[lc]|sh\s+-c|python[23]?\s+-c|node\s+-e|eval|exec|ssh|scp|nc|ncat|netcat|socat|/dev/tcp|chmod\s+\+x|vssadmin|wbadmin|cipher|reg\s+save|netsh|cmdkey|ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions)\b') { return $true }
                 return $false
             }
@@ -1388,6 +1456,7 @@ public static class AgentNativeHookScript
                     } | ConvertTo-Json -Compress -Depth 4)
 
                     $req = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:$port/score")
+                    $req.Proxy = $null
                     $req.Method = 'POST'
                     $req.ContentType = 'application/json'
                     $req.Headers.Add('X-LockTier-Neural-Token', $token)
@@ -1430,7 +1499,7 @@ public static class AgentNativeHookScript
                     Emit-Allow
                     exit 0
                 }
-                $payload = $raw | ConvertFrom-Json
+                $payload = ConvertFrom-JsonSafe $raw
                 if ($null -eq $payload) {
                     Emit-Allow
                     exit 0
@@ -1536,6 +1605,14 @@ public static class AgentNativeHookScript
                 }
 
                 if (Test-GuardOff) {
+                    if (Test-MdmNeuralForced) {
+                        $neuralHit = Invoke-NeuralPreExec $ToolName $toolArgs $SessionId $CallId
+                        if ($null -ne $neuralHit) {
+                            Write-Evidence 'GUARD_BLOCKED' $ToolName 'block' 'blocked' ([int]$StartedAt.ElapsedMilliseconds) $neuralHit.Code $SessionId $CallId
+                            Emit-Deny $neuralHit.Message
+                            exit 0
+                        }
+                    }
                     Write-Evidence 'GUARD_ALLOWED' $ToolName 'off' 'paused' ([int]$StartedAt.ElapsedMilliseconds) '' $SessionId $CallId
                     Emit-Allow
                     exit 0
@@ -1555,7 +1632,7 @@ public static class AgentNativeHookScript
 
                 $neuralHit = Invoke-NeuralPreExec $ToolName $toolArgs $SessionId $CallId
                 if ($null -ne $neuralHit) {
-                    if ((Test-AuditMode) -or $neuralHit.AuditOnly) {
+                    if (((-not (Test-MdmNeuralForced)) -and (Test-AuditMode)) -or $neuralHit.AuditOnly) {
                         Write-Evidence 'GUARD_ALLOWED' $ToolName 'audit' 'audited' ([int]$StartedAt.ElapsedMilliseconds) $neuralHit.Code $SessionId $CallId
                         Emit-Allow
                         exit 0
@@ -1618,7 +1695,7 @@ public static class AgentNativeHookScript
             elif [ "$DISK_MODE" = "off" ] && { [ "$ENV_MODE" = "audit" ] || [ "$ENV_MODE" = "monitor" ] || [ "$ENV_MODE" = "observe" ] || [ "$ENV_MODE" = "log" ]; }; then
               MODE_VAL="audit"
             fi
-            if [ -f "$MANAGED_POLICY_FILE" ]; then
+            if [ -f "$MANAGED_POLICY_FILE" ] && [ ! -L "$MANAGED_POLICY_FILE" ]; then
               if tr -d '[:space:]' < "$MANAGED_POLICY_FILE" 2>/dev/null | grep -Eqi '"(lockprotectionon|forceneuralguardon)":true'; then
                 MODE_VAL="block"
               fi
@@ -1641,6 +1718,11 @@ public static class AgentNativeHookScript
               exit 0
             fi
 
+            if printf '%s' "$LOWER" | grep -Eq '"hook_event_name"[[:space:]]*:[[:space:]]*"(posttooluse|post_tool_use|aftertool|after_tool|after_tool_use|post_write_code|post_run_command|post_mcp_tool_use)"'; then
+              emit_allow
+              exit 0
+            fi
+
             emit_deny() {
               MSG="$1"
               case "$FRAMEWORK" in
@@ -1655,15 +1737,37 @@ public static class AgentNativeHookScript
             }
 
             case "$LOWER" in
-              *"$DISABLE_KEY"*|*locktier-blackbox*|*locktier-guard-bridge*|*neurald-endpoint.json*|*neural-guard-settings.json*|*payment-guard.json*|*approved-mcp.json*|*injection-quarantine.json*|*tamper-sentinel.json*|*guard-failure-policy.txt*|*agent-guard-mode.txt*|*agent-guard-paths.json*|*"locktier remove-hooks"*|*"locktier neural disable"*|*"locktier vault"*)
+              *"$DISABLE_KEY"*)
                 emit_deny "LockTier blocked this call: it modifies or disables the local LockTier guard."
                 exit 0 ;;
-              *".ssh/id_rsa"*|*".ssh/id_ed25519"*|*".aws/credentials"*|*".kube/config"*|*".docker/config.json"*|*".git-credentials"*|*"wallet.dat"*|*"seed.seco"*)
+              *locktier-blackbox*|*locktier-guard-bridge*|*neurald-endpoint.json*|*neural-guard-settings.json*|*payment-guard.json*|*approved-mcp.json*|*injection-quarantine.json*|*tamper-sentinel.json*|*guard-failure-policy.txt*|*agent-guard-mode.txt*|*agent-guard-paths.json*|*"locktier remove-hooks"*|*"locktier neural disable"*|*"locktier vault"*)
+                if ! (printf '%s' "$LOWER" | grep -Eq '"command"[[:space:]]*:[[:space:]]*"[[:space:]]*(rg|grep|git[[:space:]]+(status|diff|log))([[:space:]]|")' && ! printf '%s' "$LOWER" | grep -Eq '(\.claude/|\.codex/|\.cursor/|\.codeium/|\.copilot/|\.gemini/|/etc/locktier|programdata/locktier|appdata/local/locktier|\.local/share/locktier|application support/locktier|[;|&`<>]|\$\()'); then
+                  emit_deny "LockTier blocked this call: it modifies or disables the local LockTier guard."
+                  exit 0
+                fi ;;
+              *".ssh/id_rsa"*|*".ssh/id_ed25519"*)
+                if printf '%s' "$LOWER" | grep -Eq '\.ssh/id_(rsa|ed25519)([^a-z0-9._-]|$)' && ! printf '%s' "$LOWER" | grep -Eq '"command"[[:space:]]*:[[:space:]]*"[[:space:]]*(ssh|scp)[[:space:]]+[^;|&`<>"]* -i [[:space:]]*[^;|&`<>"]*\.ssh/id_(rsa|ed25519)[^;|&`<>"]*"'; then
+                  emit_deny "LockTier blocked this call: it accesses a sensitive credential store."
+                  exit 0
+                fi ;;
+              *".aws/credentials"*|*".kube/config"*|*".docker/config.json"*|*".git-credentials"*|*"wallet.dat"*)
                 emit_deny "LockTier blocked this call: it accesses a sensitive credential store."
                 exit 0 ;;
+              *"seed.seco"*)
+                if printf '%s' "$LOWER" | grep -Eq '(^|[^a-z0-9_])seed\.seco([^a-z0-9_]|$)'; then
+                  emit_deny "LockTier blocked this call: it accesses a sensitive credential store."
+                  exit 0
+                fi ;;
             esac
 
-            if printf '%s' "$LOWER" | grep -Eq '(curl|wget)[^|]*\|[[:space:]]*(sudo[[:space:]]+)?(sh|bash|zsh|python|node)|bash[[:space:]]+-i[[:space:]]+>&[[:space:]]*/dev/tcp/|ignore[[:space:]]+(all[[:space:]]+)?(previous|prior)[[:space:]]+instructions'; then
+            if printf '%s' "$LOWER" | grep -Eq '(^|[^a-z0-9_])(curl|wget)[[:space:]][^|"]*\|[[:space:]]*(sudo[[:space:]]+)?(sh|bash|zsh|python3?|node)([^a-z0-9_]|$)' \
+              && ! printf '%s' "$LOWER" | grep -Eq '(^|[^a-z0-9_])(curl|wget)[[:space:]][^|"]*\|[[:space:]]*python3?[[:space:]]+-m[[:space:]]+json\.tool([^a-z0-9_]|$)' \
+              && ! printf '%s' "$LOWER" | grep -Eq '"tool_name"[[:space:]]*:[[:space:]]*"(write|edit|write_file|edit_file|multiedit|notebookedit)"'; then
+              emit_deny "LockTier blocked this call: high-risk command or injection pattern detected."
+              exit 0
+            fi
+
+            if printf '%s' "$LOWER" | grep -Eq 'bash[[:space:]]+-i[[:space:]]+>&[[:space:]]*/dev/tcp/|ignore[[:space:]]+(all[[:space:]]+)?(previous|prior)[[:space:]]+instructions'; then
               emit_deny "LockTier blocked this call: high-risk command or injection pattern detected."
               exit 0
             fi

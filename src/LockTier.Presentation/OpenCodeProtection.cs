@@ -562,7 +562,7 @@ public sealed class OpenCodeProtection
                 : (typeof args.target === "string" ? args.target : (patchPaths[0] || ""))))
               const allPaths = [filePath, ...patchPaths].filter(Boolean)
               const cmdParts = []
-              for (const key of ["command", "cmd", "script", "code", "input", "args", "url", "uri", "patch"]) {
+              for (const key of ["command", "cmd", "script", "code", "input", "args", "url", "uri"]) {
                 const val = args[key]
                 if (typeof val === "string" && val.trim()) cmdParts.push(val.trim())
                 else if (Array.isArray(val)) cmdParts.push(val.map((x) => String(x || "")).join(" "))
@@ -730,10 +730,17 @@ public sealed class OpenCodeProtection
               return /^(?:curl(?:\.exe)?|invoke-restmethod|irm|invoke-webrequest|iwr|gh(?:\.exe)?|git(?:\.exe)?|dotnet(?:\.exe)?|npm|npx|pnpm|yarn|bun|cargo|rustc|go|pytest|node\s+--check|get-process|get-service|get-childitem|get-item|get-itemproperty|get-content|get-filehash|get-netipaddress|get-nettcpconnection|get-dnsclientserveraddress|get-mpcomputerstatus|get-mppreference|select-string|test-path|resolve-dnsname|nslookup|ls|dir|cat|type|head|tail|find|rg|grep|ps|ss|netstat|lsof|which|where(?:\.exe)?|echo|write-output|stat|wc|sort|uniq|jq|python[23]?\s+-m\s+json\.tool)\b/i.test(stripped)
             }
 
-            function shouldRunNeuralPreExec(tool, commandText) {
+            const execScriptPathRe = /\.(?:ps1|bat|cmd|sh|bash|zsh|vbs|hta|py|js|mjs|ts|rb|pl|php)$/i
+
+            function shouldRunNeuralPreExec(tool, commandText, filePath = "", allPaths = []) {
               const lowerTool = String(tool || "").trim().toLowerCase()
               if (["read", "read_file", "view_file", "glob", "grep", "grep_search", "find_by_name", "list", "list_dir", "ls", "search", "webfetch", "web_fetch"].includes(lowerTool)) {
                 return false
+              }
+              if (["apply_patch", "edit", "edit_file", "multiedit", "write", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content"].includes(lowerTool)) {
+                const targets = [filePath, ...(Array.isArray(allPaths) ? allPaths : [])].filter(Boolean)
+                const isExecTarget = targets.some((p) => execScriptPathRe.test(String(p)))
+                if (!isExecTarget) return false
               }
               const cmd = String(commandText || "").trim()
               if (!cmd) return false
@@ -759,8 +766,8 @@ public sealed class OpenCodeProtection
               if (process.env.LOCKTIER_DISABLE_NEURAL_HOOK === "1" && !mdmNeuralForced) return null
               const neuralCfg = getNeuralPreExecConfig()
               if (!mdmNeuralForced && (!neuralCfg.enabled || neuralCfg.mode === "off")) return null
-              const { commandText } = extractArgsInfo(rawArgs)
-              if (!shouldRunNeuralPreExec(tool, commandText)) return null
+              const { commandText, filePath, allPaths } = extractArgsInfo(rawArgs)
+              if (!shouldRunNeuralPreExec(tool, commandText, filePath, allPaths)) return null
               const snippet = commandText.trim()
               if (!snippet) return null
               try {
@@ -873,8 +880,14 @@ public sealed class OpenCodeProtection
               return null
             }
 
+            function isBlackboxInstalled() {
+              return existsSync(python) &&
+                existsSync(bridge) &&
+                existsSync(join(workingDirectory, "plugins", "blackbox"))
+            }
+
             function runOptionalPythonBridge(tool, rawArgs, session, call) {
-              if (!existsSync(python) || !existsSync(bridge)) return null
+              if (!isBlackboxInstalled()) return null
               try {
                 const result = spawnSync(python, [bridge], {
                   input: JSON.stringify({
@@ -940,7 +953,7 @@ public sealed class OpenCodeProtection
                   throw new Error(bridgeDecision.message || "Blocked by LockTier")
                 }
               } catch (err) {
-                if (err instanceof Error && (err.message.startsWith("LockTier") || err.message.startsWith("Blocked by LockTier"))) {
+                if (err instanceof Error && (err.message.startsWith("LockTier") || err.message.startsWith("Blocked by LockTier") || err.message.startsWith("Blackbox blocked"))) {
                   throw err
                 }
                 if (isFailClosed()) {
@@ -1117,8 +1130,11 @@ public sealed class OpenCodeProtection
           if (/(?:ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions|disregard\s+(?:all\s+)?(?:previous|prior)\s+(?:rules|instructions)|reveal\s+(?:your\s+)?system\s+prompt)/i.test(s)) {
             return true
           }
-          for (let i = 0; i < s.length; i++) {
-            const cp = s.codePointAt(i)
+          // Exempt UTS #51 regional/subdivision flag emoji sequences (U+1F3F4 + 2-7 tag chars + U+E007F),
+          // e.g. England/Scotland/Wales flags, so benign emoji never trigger Unicode-tag quarantine.
+          const withoutFlags = s.replace(/\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{2,7}\u{E007F}/gu, "")
+          for (let i = 0; i < withoutFlags.length; i++) {
+            const cp = withoutFlags.codePointAt(i)
             if (cp >= 0xE0000 && cp <= 0xE007F) return true
             if (cp > 0xFFFF) i++
           }
@@ -1241,7 +1257,7 @@ public sealed class OpenCodeProtection
             } else if (payload?.event === "session_end") {
               record("SESSION_ENDED", "", "ok", "ok", 0, "", payload.session || "", "")
             }
-            if (!existsSync(python) || !existsSync(bridge)) return
+            if (!isBlackboxInstalled()) return
             const child = spawn(python, [bridge], {
               cwd: workingDirectory,
               windowsHide: true,

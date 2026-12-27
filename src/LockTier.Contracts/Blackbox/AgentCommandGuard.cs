@@ -2415,20 +2415,92 @@ public static class AgentCommandGuard
             return " ".join(text.split())
 
 
+        def _is_benign_ssh_key_chmod_words(words) -> bool:
+            import re as _re
+            if not words or _command_name(words[0]) != "chmod":
+                return False
+            args = _split_redirections(words[1:])[0]
+            operands = [w for w in args if not (w.startswith("-") and len(w) > 1)]
+            if len(operands) < 2:
+                return False
+            mode = operands[0]
+            if not _re.fullmatch(r"0?[46]00|u=r[w]?(?:,go=)?", mode):
+                return False
+            for target in operands[1:]:
+                norm = target.replace("\\", "/").lower()
+                if not _re.search(r"(?:^|/)\.ssh/(?:id_[a-z0-9_.-]+|config|authorized_keys|known_hosts)$", norm):
+                    return False
+            return True
+
+
+        def _is_benign_ssh_identity_segment(segment: str, protected) -> bool:
+            tokens = _tokenize_posix(segment)
+            words = [word for word, _ in tokens[_strip_prefixes(tokens)[0]:]]
+            if not words:
+                return False
+            name = _command_name(words[0])
+            args = _split_redirections(words[1:])[0]
+            if name == "rsync":
+                # rsync -e 'ssh -i ~/.ssh/id_*' is benign if none of the actual transfer operands hit protected paths.
+                has_ssh_rsh = any(
+                    ((w in ("-e", "--rsh") and idx + 1 < len(args) and "ssh" in args[idx + 1].lower()) or
+                     (w.startswith("--rsh=") and "ssh" in w.lower()) or
+                     (w.startswith("-e") and len(w) > 2 and "ssh" in w.lower()))
+                    for idx, w in enumerate(args))
+                if not has_ssh_rsh:
+                    return False
+                operands = _copy_operands("rsync", args)
+                return not any(_text_hits_protected(op, protected) for op in operands)
+            if name == "scp":
+                has_i = any(w == "-i" or (w.startswith("-i") and len(w) > 2) for w in args)
+                if not has_i:
+                    return False
+                operands = _copy_operands("scp", args)
+                return not any(_text_hits_protected(op, protected) for op in operands)
+            if name == "ssh":
+                has_i = False
+                non_identity = []
+                idx = 0
+                while idx < len(args):
+                    w = args[idx]
+                    if w == "-i":
+                        has_i = True
+                        idx += 2
+                        continue
+                    if w.startswith("-i") and len(w) > 2:
+                        has_i = True
+                        idx += 1
+                        continue
+                    non_identity.append(w)
+                    idx += 1
+                if not has_i:
+                    return False
+                return not any(_text_hits_protected(w, protected) for w in non_identity)
+            return False
+
+
+        def _is_benign_ssh_identity_command(command: str, protected) -> bool:
+            segments = [s for s in _split_shell_segments(command) if s != _UNINSPECTABLE_SEGMENT]
+            return bool(segments) and all(_is_benign_ssh_identity_segment(s, protected) for s in segments)
+
+
         def _deletes_protected(command: str, protected) -> bool:
             verbs = ("del", "erase", "rm", "rmdir", "rd", "remove-item", "unlink",
                      "move", "move-item", "ren", "rename", "rename-item", "mv",
                      "shred", "truncate", "shutil.rmtree", "os.remove", "os.unlink")
             if _deletes_inline(command, protected):
                 return True
-            if not (_has_command_verb(command, verbs) or _has_delete_form(command)):
-                return False
-            return _hits_protected(command, protected)
+            if _has_command_verb(command, verbs):
+                return _hits_protected(command, protected)
+            return _has_protected_delete_form(command, protected)
 
 
-        def _has_delete_form(command: str) -> bool:
+        def _has_protected_delete_form(command: str, protected) -> bool:
             # find -delete, find -exec rm and rsync --delete remove files without a delete verb first.
+            # For rsync --delete, inspect only transfer operands (not -e 'ssh -i ~/.ssh/id_*').
             for segment in _split_shell_segments(command):
+                if segment == _UNINSPECTABLE_SEGMENT:
+                    continue
                 tokens = _tokenize_posix(segment)
                 words = [word for word, _ in tokens[_strip_prefixes(tokens)[0]:]]
                 if not words:
@@ -2438,9 +2510,12 @@ public static class AgentCommandGuard
                         flag in ("-exec", "-execdir", "-ok", "-okdir")
                         and _command_name(target) in ("rm", "rmdir", "unlink", "shred", "truncate")
                         for flag, target in zip(words, words[1:]))):
-                    return True
+                    if _text_hits_protected(segment, protected):
+                        return True
                 if name == "rsync" and any(word.startswith("--delete") or word == "--remove-source-files" for word in words):
-                    return True
+                    operands = _copy_operands("rsync", _split_redirections(words[1:])[0])
+                    if any(_text_hits_protected(op, protected) for op in operands):
+                        return True
             return False
 
 
@@ -2478,6 +2553,8 @@ public static class AgentCommandGuard
                 return True
             if _input_redirection_reads_protected(command, protected):
                 return True
+            if _is_benign_ssh_identity_command(command, protected):
+                return False
             verbs = ("cat", "type", "more", "head", "tail", "get-content", "readalltext",
                      "open(", ".read(", "readfilesync(", "readfile(", "read_text(", "read_bytes(",
                      "copy", "cp", "get-item", "strings", "forfiles",
@@ -2728,6 +2805,8 @@ public static class AgentCommandGuard
                     if not words:
                         continue
                     name, arguments = _stage_command(words)
+                    if name == "chmod" and _is_benign_ssh_key_chmod_words([name] + arguments):
+                        continue
                     targets = _permission_targets([name] + arguments) if name else []
                     if name == "find" and any(
                             _command_name(argv[0]) in changers for argv in _find_exec_commands([name] + arguments)):
@@ -3289,6 +3368,8 @@ public static class AgentCommandGuard
             import re as _re
             if _rsync_copies_protected(command or "", protected, to_other_host=True):
                 return True
+            if _is_benign_ssh_identity_command(command or "", protected):
+                return False
             if not _hits_protected(" ".join((command or "").lower().split()), protected):
                 return False
             text = _text_as_read(command)
@@ -3323,6 +3404,14 @@ public static class AgentCommandGuard
                     "|node", "|iex", "invoke-expression")
             if any(token in text for token in download) and any(token in text for token in pipe):
                 return "remote script piped into a shell"
+            if "/dev/tcp/" in text or "/dev/udp/" in text:
+                return "interactive reverse shell (/dev/tcp or /dev/udp)"
+            import re as _re_esc
+            if _re_esc.search(
+                r"\b(?:curl|wget)\b[^\n;|&]*(?:\s-(?:o|O|--output|--output-document)\b|\s>\s*\S)[^\n]*(?:&&|;)\s*chmod\s+(?:\+x|u\+x|a\+x|0?7[0-7]{2})\b",
+                text,
+            ):
+                return "staged remote download and chmod +x execution"
             if "base64" in text and any(token in text for token in pipe):
                 return "base64 payload piped into a shell"
             if "certutil" in text and ("-urlcache" in text or "-verifyctl" in text or "-decode" in text):
@@ -4265,7 +4354,16 @@ public static class AgentCommandGuard
                     return None
 
                 fw = str(globals().get("FRAMEWORK") or "agent")[:24].lower()
-                ent_seed = f"hook:{fw}:{os.getpid()}".encode("utf-8", errors="ignore")
+                _sess = (
+                    os.environ.get("LOCKTIER_SESSION_ID")
+                    or os.environ.get("CLAUDE_SESSION_ID")
+                    or os.environ.get("CODEX_THREAD_ID")
+                    or os.environ.get("CURSOR_CONVERSATION_ID")
+                    or os.environ.get("GEMINI_SESSION_ID")
+                    or os.environ.get("SESSION_ID")
+                    or str(os.getppid() if hasattr(os, "getppid") else os.getpid())
+                ).strip()
+                ent_seed = f"hook:{fw}:{_sess}".encode("utf-8", errors="ignore")
                 entity_id = "e:" + _hl.sha256(ent_seed).hexdigest()[:32]
 
                 # Normalize common evasion encodings and keep head + tail + cue windows within 384 chars.
