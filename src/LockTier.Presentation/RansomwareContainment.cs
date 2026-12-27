@@ -49,27 +49,100 @@ public static class RansomwareContainment
             return true;
         }
 
+        if (string.IsNullOrWhiteSpace(executablePath))
+        {
+            // Do NOT trust attacker-controlled PE FileDescription (RM_PROCESS_INFO.strAppName)
+            // alone when the executable path could not be resolved.
+            return false;
+        }
+
+        var p = executablePath.Trim();
+        if (LocalQuarantineStore.IsProtectedSystemPath(p) || IsCanonicalLockTierInstallPath(p))
+        {
+            return true;
+        }
+
         var normalizedName = (processName ?? string.Empty).Trim();
         if (normalizedName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
         {
             normalizedName = normalizedName[..^4];
         }
 
-        if (normalizedName.Length > 0 && ProtectedProcessNames.Contains(normalizedName))
+        var exeName = Path.GetFileNameWithoutExtension(p);
+        if ((normalizedName.Length > 0 && ProtectedProcessNames.Contains(normalizedName)) ||
+            (!string.IsNullOrEmpty(exeName) && ProtectedProcessNames.Contains(exeName)))
         {
-            return true;
+            // Require the resolved executable path to live under a canonical Windows system
+            // directory (System32/SysWOW64/Windows) or Program Files, or carry a valid
+            // Authenticode signature on disk so a spoofed binary in %TEMP%/Downloads cannot
+            // evade containment by copying a protected name or PE FileDescription.
+            return IsCanonicalSystemOrTrustedRoot(p) || HasValidAuthenticodeSignature(p);
         }
 
-        if (!string.IsNullOrWhiteSpace(executablePath))
+        return false;
+    }
+
+    private static bool IsCanonicalSystemOrTrustedRoot(string executablePath)
+    {
+        string full;
+        try
         {
-            var p = executablePath.Trim();
-            if (LocalQuarantineStore.IsProtectedSystemPath(p) || IsCanonicalLockTierInstallPath(p))
+            full = Path.GetFullPath(executablePath);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+
+        string[] roots =
+        [
+            Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+            Environment.GetFolderPath(Environment.SpecialFolder.System),
+            Environment.GetFolderPath(Environment.SpecialFolder.SystemX86),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+        ];
+
+        foreach (var root in roots)
+        {
+            if (string.IsNullOrWhiteSpace(root))
+            {
+                continue;
+            }
+
+            var prefix = Path.GetFullPath(root)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            if (full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    private static bool HasValidAuthenticodeSignature(string executablePath)
+    {
+        if (!OperatingSystem.IsWindows() || !File.Exists(executablePath))
+        {
+            return false;
+        }
+
+        try
+        {
+#pragma warning disable SYSLIB0057 // Authenticode signer extraction has no non-obsolete equivalent.
+            using var cert = System.Security.Cryptography.X509Certificates.X509Certificate.CreateFromSignedFile(executablePath);
+#pragma warning restore SYSLIB0057
+            using var cert2 = new System.Security.Cryptography.X509Certificates.X509Certificate2(cert);
+            using var chain = new System.Security.Cryptography.X509Certificates.X509Chain();
+            chain.ChainPolicy.RevocationMode = System.Security.Cryptography.X509Certificates.X509RevocationMode.NoCheck;
+            return chain.Build(cert2);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static bool IsCanonicalLockTierInstallPath(string executablePath)
@@ -248,20 +321,23 @@ public static class RansomwareContainment
                     for (var i = 0; i < count; i++)
                     {
                         var pid = infos[i].Process.dwProcessId;
-                        var name = infos[i].strAppName ?? string.Empty;
+                        // Prefer the OS image process name over RM_PROCESS_INFO.strAppName, which
+                        // comes from the attacker-controlled PE FileDescription version resource.
+                        string name = string.Empty;
                         string? exePath = null;
                         try
                         {
                             using var p = Process.GetProcessById(pid);
-                            if (string.IsNullOrWhiteSpace(name))
-                            {
-                                name = p.ProcessName;
-                            }
-
+                            name = p.ProcessName;
                             exePath = p.MainModule?.FileName;
                         }
                         catch
                         {
+                        }
+
+                        if (string.IsNullOrWhiteSpace(name))
+                        {
+                            name = infos[i].strAppName ?? string.Empty;
                         }
 
                         results.Add((pid, name, exePath));

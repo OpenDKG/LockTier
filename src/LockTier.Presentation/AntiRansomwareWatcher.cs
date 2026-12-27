@@ -53,6 +53,8 @@ public sealed class AntiRansomwareWatcher : IDisposable
         string[] defaults =
         [
             "readme_for_decrypt",
+            "readme_decrypt",
+            "readme-decrypt",
             "how_to_decrypt",
             "decrypt_instructions",
             "restore_files",
@@ -251,7 +253,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
                     "Ransomware Extension Guard"));
             }
         }
-        else if (IsRansomNoteFileName(fullPath) && !fullPath.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
+        else if (IsRansomNoteFileName(fullPath))
         {
             alerts.Add(new RansomwareAlert(
                 $"ioc:behavior:ransomware-note:{Path.GetFileName(fullPath).ToLowerInvariant()}",

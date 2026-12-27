@@ -13,12 +13,32 @@ public sealed class RansomwareContainmentTests
         Assert.True(RansomwareContainment.IsProtectedFromTermination(4, "System", null));
         Assert.True(RansomwareContainment.IsProtectedFromTermination(Environment.ProcessId, "testhost", null));
         Assert.True(RansomwareContainment.IsProtectedFromTermination(1234, "explorer.exe", @"C:\Windows\explorer.exe"));
-        Assert.True(RansomwareContainment.IsProtectedFromTermination(2222, "LockTier.Desktop", @"C:\Users\u\AppData\Local\Programs\LockTier\LockTier.Desktop.exe"));
+        var localLockTierDesktop = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Programs",
+            "LockTier",
+            "LockTier.Desktop.exe");
+        Assert.True(RansomwareContainment.IsProtectedFromTermination(2222, "LockTier.Desktop", localLockTierDesktop));
         Assert.True(RansomwareContainment.IsProtectedFromTermination(3333, "devenv.exe", @"C:\Program Files\Microsoft Visual Studio\devenv.exe"));
         Assert.True(RansomwareContainment.IsProtectedFromTermination(4444, "svchost.exe", @"C:\Windows\System32\svchost.exe"));
 
         var attackerPath = Path.Combine(Path.GetTempPath(), "cryptolocker.exe");
         Assert.False(RansomwareContainment.IsProtectedFromTermination(9876, "cryptolocker.exe", attackerPath));
+
+        // Spoofed protected process name or PE FileDescription from a non-system path or unresolved path must NOT be protected.
+        var spoofedSvchostPath = Path.Combine(Path.GetTempPath(), "svchost.exe");
+        Assert.False(RansomwareContainment.IsProtectedFromTermination(9877, "svchost.exe", spoofedSvchostPath));
+        Assert.False(RansomwareContainment.IsProtectedFromTermination(9878, "explorer.exe", null));
+    }
+
+    [Fact]
+    public void AntiRansomwareWatcher_catches_markdown_ransom_notes_without_flagging_generic_readme()
+    {
+        using var watcher = new AntiRansomwareWatcher(_ => { }, watchedPaths: Array.Empty<string>());
+
+        Assert.NotNull(watcher.EvaluateFileEvent(@"C:\Users\demo\Documents\README_DECRYPT.md", isRename: false));
+        Assert.NotNull(watcher.EvaluateFileEvent(@"C:\Users\demo\Documents\HOW_TO_RECOVER.md", isRename: false));
+        Assert.Null(watcher.EvaluateFileEvent(@"C:\Users\demo\Documents\README.md", isRename: false));
     }
 
     [Fact]

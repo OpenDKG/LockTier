@@ -126,9 +126,10 @@ public sealed class PersistenceHostsR89HardeningTests : IDisposable
         Assert.NotNull(burst);
         Assert.Equal("Ransomware Burst Guard", burst!.Reason);
 
-        // Known extensions and ransom-note drops still alert; markdown recovery docs do not.
+        // Known extensions and ransom-note drops (including .md ransom notes) alert; generic README.md does not.
         Assert.NotNull(watcher.EvaluateFileEvent(@"C:\Users\demo\Documents\report.docx.lockbit", isRename: true));
         Assert.NotNull(watcher.EvaluateFileEvent(@"C:\Users\demo\Desktop\README_FOR_DECRYPT.txt", isRename: false));
-        Assert.Null(watcher.EvaluateFileEvent(@"C:\Users\demo\Desktop\how_to_recover.md", isRename: false));
+        Assert.NotNull(watcher.EvaluateFileEvent(@"C:\Users\demo\Desktop\how_to_recover.md", isRename: false));
+        Assert.Null(watcher.EvaluateFileEvent(@"C:\Users\demo\Desktop\README.md", isRename: false));
     }
 }
