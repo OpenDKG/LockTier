@@ -228,6 +228,28 @@ public sealed class EnterpriseManagedPolicyHardeningTests : IDisposable
         var secretPath = Path.Combine(subDir.FullName, "fleet-token.secret");
         File.WriteAllText(policyPath, """{"fleetEndpoint":"https://fleet.corp.example"}""");
         File.WriteAllText(secretPath, "short");
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(secretPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+
+        AssertFailClosed(EnterpriseManagedPolicy.Load(License("managed-policy"), policyPath));
+    }
+
+    [Fact]
+    public void Managed_policy_fails_closed_on_world_readable_sibling_secret_file()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var subDir = Directory.CreateDirectory(Path.Combine(_tempDir.FullName, "world-readable-secret"));
+        var policyPath = Path.Combine(subDir.FullName, "managed-policy.json");
+        var secretPath = Path.Combine(subDir.FullName, "fleet-token.secret");
+        File.WriteAllText(policyPath, """{"fleetEndpoint":"https://fleet.corp.example"}""");
+        File.WriteAllText(secretPath, "secret-file-token-9876543210\n");
+        File.SetUnixFileMode(secretPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
 
         AssertFailClosed(EnterpriseManagedPolicy.Load(License("managed-policy"), policyPath));
     }
