@@ -133,10 +133,13 @@ mkdir -p "$PAYLOAD" "$STAGE/usr/bin" "$STAGE/usr/share/applications" "$STAGE/usr
 cp -a "$APP/." "$PAYLOAD/"
 if [[ -x "$ROOT/artifacts/publish/companions/locktier-neurald" ]]; then
   install -m 0755 "$ROOT/artifacts/publish/companions/locktier-neurald" "$PAYLOAD/locktier-neurald"
-  for ort_so in "$ROOT/artifacts/publish/companions"/libonnxruntime*.so*; do
-    # Dereference symlinks and install regular 0644 files; locktier-neurald refuses symlinked ORT paths.
-    [[ -f "$ort_so" ]] && install -m 0644 -- "$ort_so" "$PAYLOAD/$(basename "$ort_so")"
-  done
+  # Install a single dereferenced regular libonnxruntime.so (avoid duplicating ~24 MB across versioned symlinks).
+  if [[ -f "$ROOT/artifacts/publish/companions/libonnxruntime.so" ]]; then
+    install -m 0644 -- "$ROOT/artifacts/publish/companions/libonnxruntime.so" "$PAYLOAD/libonnxruntime.so"
+  else
+    ort_first=$(find "$ROOT/artifacts/publish/companions" -maxdepth 1 -name 'libonnxruntime*.so*' | sort | head -n 1 || true)
+    [[ -n "$ort_first" && -f "$ort_first" ]] && install -m 0644 -- "$ort_first" "$PAYLOAD/libonnxruntime.so"
+  fi
   log "bundled locktier-neurald into $PAYLOAD"
 fi
 printf '1\n' > "$PAYLOAD/locktier-unix-agent-setup"
@@ -163,6 +166,10 @@ fi
 install -m 0644 "$PKG/com.locktier.firewall.policy" "$STAGE/usr/share/polkit-1/actions/"
 cp -a "$PKG/icons/hicolor/." "$STAGE/usr/share/icons/hicolor/"
 install -m 0644 "$PKG/debian/copyright" "$STAGE/usr/share/doc/locktier-firewall/copyright"
+[[ -f "$ROOT/LICENSE" ]] && install -m 0644 "$ROOT/LICENSE" "$STAGE/usr/share/doc/locktier-firewall/LICENSE"
+[[ -f "$ROOT/LICENSE-COMMERCIAL.md" ]] && install -m 0644 "$ROOT/LICENSE-COMMERCIAL.md" "$STAGE/usr/share/doc/locktier-firewall/LICENSE-COMMERCIAL.md"
+[[ -f "$ROOT/NOTICE" ]] && install -m 0644 "$ROOT/NOTICE" "$STAGE/usr/share/doc/locktier-firewall/NOTICE"
+[[ -f "$ROOT/THIRD_PARTY_NOTICES.md" ]] && install -m 0644 "$ROOT/THIRD_PARTY_NOTICES.md" "$STAGE/usr/share/doc/locktier-firewall/THIRD_PARTY_NOTICES.md"
 install -m 0644 "$ROOT/README.md" "$STAGE/usr/share/doc/locktier-firewall/README.md"
 [[ -f "$ROOT/docs/LINUX_PACKAGING.md" ]] && install -m 0644 "$ROOT/docs/LINUX_PACKAGING.md" "$STAGE/usr/share/doc/locktier-firewall/"
 # Changelog entry in the package metadata.

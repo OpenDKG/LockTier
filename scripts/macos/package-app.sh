@@ -154,6 +154,10 @@ if [[ -x "$ROOT/artifacts/publish/companions/locktier-neurald" ]]; then
   log "bundled locktier-neurald into $APP/Contents/MacOS"
 fi
 cp -R "$PUBLISH/service/." "$APP/Contents/Resources/service/"
+mkdir -p "$APP/Contents/Resources/licenses"
+for lic in LICENSE LICENSE-COMMERCIAL.md NOTICE AUTHORS.md THIRD_PARTY_NOTICES.md; do
+  [[ -f "$ROOT/$lic" ]] && install -m 0644 "$ROOT/$lic" "$APP/Contents/Resources/licenses/$lic"
+done
 printf '1\n' > "$APP/Contents/Resources/locktier-unix-agent-setup"
 # Debug symbols are not shipped.
 find "$APP/Contents" -name '*.pdb' -delete
