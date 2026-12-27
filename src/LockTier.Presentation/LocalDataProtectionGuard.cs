@@ -221,13 +221,15 @@ public static class LocalDataProtectionGuard
             return true;
         }
 
-        // 3. Whole-body placeholder check: strip known prefixes and URL query/host wrappers, then
-        //    exempt vault placeholders (lt_vault_*), template variables (${...}, {{...}}, <...>),
-        //    env-var references (process.env.*), or bodies consisting entirely of placeholder words,
+        // 3. Whole-body placeholder check: exempt vault aliases (lt_vault_<alias>), template
+        //    variables (${VAR}, {{VAR}}, <VAR>), and env-var references (process.env.VAR) ONLY
+        //    when the ENTIRE raw secret value is the placeholder itself (preserving case and
+        //    never allowing prefixed/concatenated real secrets like lt_vault_a_REAL_SECRET or
+        //    ${a}REAL_SECRET${b}). Also exempt bodies consisting entirely of placeholder words,
         //    repeating filler characters ('x', '0', '*'), or trivial monotonic sequences.
-        //    Appending "?dummy=1" or "_fake" to a real secret will never satisfy this check.
+        var rawSecretValue = ExtractRawSecretValue(secretType, rawMatch);
         var secretBody = ExtractSecretBody(secretType, rawMatch);
-        if (IsVaultOrTemplatePlaceholder(secretBody) || IsEntirelyPlaceholderBody(secretBody))
+        if (IsVaultOrTemplatePlaceholder(rawSecretValue) || IsEntirelyPlaceholderBody(secretBody))
         {
             return true;
         }
@@ -405,28 +407,94 @@ public static class LocalDataProtectionGuard
         "me", "my", "db", "to", "of", "in",
     };
 
-    private static bool IsVaultOrTemplatePlaceholder(string body)
+    private static readonly Regex VaultAliasExactRegex = new(
+        @"^lt_vault_[a-z0-9](?:[a-z0-9_-]{0,30}[a-z0-9])?$",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static readonly Regex ProcessEnvExactRegex = new(
+        @"^process\.env\.[A-Za-z_][A-Za-z0-9_]*$",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static readonly Regex DollarBraceTemplateExactRegex = new(
+        @"^\$\{[A-Za-z_][A-Za-z0-9_.:-]*\}$",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static readonly Regex MustacheTemplateExactRegex = new(
+        @"^\{\{\s*[A-Za-z_][A-Za-z0-9_.:-]*\s*\}\}$",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static readonly Regex AngleTemplateExactRegex = new(
+        @"^<[A-Za-z_][A-Za-z0-9_.: -]{1,48}>$",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static string ExtractRawSecretValue(string secretType, string rawMatch)
     {
-        if (string.IsNullOrWhiteSpace(body))
+        var trimmed = rawMatch.Trim();
+
+        if (string.Equals(secretType, "Database Connection String", StringComparison.Ordinal))
+        {
+            var schemeEnd = trimmed.IndexOf("://", StringComparison.Ordinal);
+            if (schemeEnd >= 0)
+            {
+                var authority = trimmed.AsSpan(schemeEnd + 3);
+                var authorityEnd = authority.IndexOfAny(['/', '?', '#', '\\']);
+                if (authorityEnd >= 0)
+                {
+                    authority = authority[..authorityEnd];
+                }
+
+                var atIdx = authority.LastIndexOf('@');
+                if (atIdx > 0)
+                {
+                    var userInfo = authority[..atIdx];
+                    var colonIdx = userInfo.IndexOf(':');
+                    if (colonIdx >= 0 && colonIdx + 1 < userInfo.Length)
+                    {
+                        return userInfo[(colonIdx + 1)..].ToString().Trim();
+                    }
+                }
+            }
+        }
+
+        if (string.Equals(secretType, "Authorization Bearer Token", StringComparison.Ordinal))
+        {
+            var bearerIdx = trimmed.IndexOf("Bearer", StringComparison.OrdinalIgnoreCase);
+            if (bearerIdx >= 0)
+            {
+                return trimmed[(bearerIdx + 6)..].Trim();
+            }
+        }
+
+        if (secretType is "Hardcoded Password / Secret" or "AWS Secret Access Key" or "Azure Storage Account Key")
+        {
+            var sepIdx = trimmed.IndexOfAny(['=', ':']);
+            if (sepIdx >= 0 && sepIdx + 1 < trimmed.Length)
+            {
+                return trimmed[(sepIdx + 1)..].Trim().Trim('"', '\'');
+            }
+        }
+
+        return trimmed;
+    }
+
+    private static bool IsVaultOrTemplatePlaceholder(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
         {
             return false;
         }
 
-        var trimmed = body.Trim();
-        if (trimmed.StartsWith("lt_vault_", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("process.env.", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        if ((trimmed.StartsWith("${", StringComparison.Ordinal) && trimmed.EndsWith('}')) ||
-            (trimmed.StartsWith("{{", StringComparison.Ordinal) && trimmed.EndsWith("}}", StringComparison.Ordinal)) ||
-            (trimmed.StartsWith('<') && trimmed.EndsWith('>') && trimmed.Length >= 3))
-        {
-            return true;
-        }
-
-        return false;
+        var trimmed = value.Trim();
+        return VaultAliasExactRegex.IsMatch(trimmed) ||
+               ProcessEnvExactRegex.IsMatch(trimmed) ||
+               DollarBraceTemplateExactRegex.IsMatch(trimmed) ||
+               MustacheTemplateExactRegex.IsMatch(trimmed) ||
+               AngleTemplateExactRegex.IsMatch(trimmed);
     }
 
     private static bool IsEntirelyPlaceholderBody(string body)

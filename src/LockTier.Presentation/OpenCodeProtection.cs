@@ -696,9 +696,9 @@ public sealed class OpenCodeProtection
                 }
               }
 
-              const isExecScriptTarget = /\.(?:ps1|bat|cmd|sh|bash|zsh|vbs|hta|py|js|mjs|ts|rb|pl|php)$/i.test(normPath)
+              const isExecScriptTarget = [normPath, ...normAllPaths].some((p) => /\.(?:ps1|bat|cmd|sh|bash|zsh|vbs|hta|py|js|mjs|ts|rb|pl|php)$/i.test(String(p || "")))
               const writtenScriptText = isExecScriptTarget
-                ? [args.content, args.Content, args.new_string, args.Replacement].filter((v) => typeof v === "string" && v.trim()).join("\n")
+                ? [args.content, args.Content, args.new_string, args.Replacement, args.patch, args.Patch].filter((v) => typeof v === "string" && v.trim()).join("\n")
                 : ""
               const escalationSurface = [commandText, writtenScriptText].filter(Boolean).join("\n")
               if (escalationSurface) {
@@ -766,9 +766,13 @@ public sealed class OpenCodeProtection
               if (process.env.LOCKTIER_DISABLE_NEURAL_HOOK === "1" && !mdmNeuralForced) return null
               const neuralCfg = getNeuralPreExecConfig()
               if (!mdmNeuralForced && (!neuralCfg.enabled || neuralCfg.mode === "off")) return null
-              const { commandText, filePath, allPaths } = extractArgsInfo(rawArgs)
-              if (!shouldRunNeuralPreExec(tool, commandText, filePath, allPaths)) return null
-              const snippet = commandText.trim()
+              const { args, commandText, filePath, allPaths } = extractArgsInfo(rawArgs)
+              const targets = [filePath, ...(Array.isArray(allPaths) ? allPaths : [])].filter(Boolean)
+              const isExecTarget = targets.some((p) => execScriptPathRe.test(String(p)))
+              const patchText = isExecTarget && typeof args.patch === "string" ? args.patch.trim() : ""
+              const neuralInput = [commandText, patchText].filter(Boolean).join("\n").trim()
+              if (!shouldRunNeuralPreExec(tool, neuralInput, filePath, allPaths)) return null
+              const snippet = neuralInput
               if (!snippet) return null
               try {
                 const st = lstatSync(neuraldDescriptorPath)

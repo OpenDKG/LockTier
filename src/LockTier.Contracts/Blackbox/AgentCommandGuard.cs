@@ -2399,15 +2399,28 @@ public static class AgentCommandGuard
 
 
         def _path_words(text: str) -> list:
-            # Path words for protected-token matching with Windows ADS and trailing dot/space removed.
+            # Path words for protected-token matching with Windows ADS, curl @/=/</> prefixes,
+            # and trailing dot/space removed.
             cleaned = (text or "").replace("\\", " ").replace("/", " ").replace('"', " ").replace("'", " ").replace(":", " ")
             words = []
             for word in cleaned.split():
-                words.append(word)
-                for candidate in (word.split(":", 1)[0], word.rstrip(". ")):
-                    trimmed = candidate.rstrip(". ")
-                    if trimmed and trimmed not in words:
-                        words.append(trimmed)
+                candidates = [word]
+                stripped = word.lstrip("@=<>")
+                if stripped and stripped != word:
+                    candidates.append(stripped)
+                if "=" in word:
+                    rhs = word.split("=", 1)[1].lstrip("@<>")
+                    if rhs:
+                        candidates.append(rhs)
+                if "@" in word:
+                    after_at = word.split("@", 1)[1].lstrip("@=<>")
+                    if after_at:
+                        candidates.append(after_at)
+                for base in candidates:
+                    for candidate in (base, base.split(":", 1)[0], base.rstrip(". ")):
+                        trimmed = candidate.rstrip(". ")
+                        if trimmed and trimmed not in words:
+                            words.append(trimmed)
             return words
 
 
@@ -3306,21 +3319,26 @@ public static class AgentCommandGuard
             raw_text = _re.sub(r"https?://[^\s\"'<>|;&)]+", " ", raw_text)
             # Skip quoted regex/script arguments to grep/rg/sed/awk/python -c/node -e/perl -e
             # so regex metacharacters like r'.*?src' do not glob-match dotfiles such as .aws.
+            # Never strip when grep/rg/sed already passed -e/--regexp/-f (making the quoted arg a path)
+            # or when python/node/perl code contains file/glob primitives (glob/readdir/open).
+            _script_fs_re = _re.compile(r"\b(?:glob|iglob|readdir|readdirsync|scandir|listdir|open|readfile|readfilesync|walk)\b", _re.IGNORECASE)
+            _has_pattern_flag_re = _re.compile(r"(?:^|\s)(?:-[A-Za-z]*[ef]\b|--(?:regexp|file)(?:=|\b))", _re.IGNORECASE)
             if _re.search(
                 r"(?:^|[;&|(\s])(?:(?:e|f)?grep|rg|sed|[gm]?awk)(?=\s)|(?:^|[;&|(\s])(?:python3?|node|perl)\s+(?:-[A-Za-z]*[ceEpP]\b|-[A-Za-z]*[ceEpP]['\"]|--(?:eval|print)\b)",
                 raw_text,
                 _re.IGNORECASE,
             ):
-                raw_text = _re.sub(r"(?<![A-Za-z0-9_])r(?:'[^']*'|\"[^\"]*\")", " ", raw_text)
+                if not _script_fs_re.search(raw_text):
+                    raw_text = _re.sub(r"(?<![A-Za-z0-9_])r(?:'[^']*'|\"[^\"]*\")", " ", raw_text)
                 raw_text = _re.sub(
-                    r"((?:^|[;&|(\s])(?:(?:e|f)?grep|rg|sed|[gm]?awk)(?:\s+(?:-[A-Za-z0-9-]+|--[A-Za-z0-9-]+(?:=\S+)?))*)\s+(?:'[^']*'|\"[^\"]*\")",
-                    r"\1 ",
+                    r"((?:^|[;&|(\s])(?:(?:e|f)?grep|rg|sed|[gm]?awk)(?:\s+(?:-[A-Za-z0-9-]+|--[A-Za-z0-9-]+(?:=\S+)?))*)\s+('[^']*'|\"[^\"]*\")",
+                    lambda m: m.group(0) if _has_pattern_flag_re.search(m.group(1)) else (m.group(1) + " "),
                     raw_text,
                     flags=_re.IGNORECASE,
                 )
                 raw_text = _re.sub(
-                    r"((?:^|[;&|(\s])(?:python3?|node|perl)(?:\s+-[A-Za-z]+)*\s+(?:-[A-Za-z]*[ceEpP]|--(?:eval|print)))(?:\s*=\s*|\s+)?(?:'[^']*'|\"[^\"]*\")",
-                    r"\1 ",
+                    r"((?:^|[;&|(\s])(?:python3?|node|perl)(?:\s+-[A-Za-z]+)*\s+(?:-[A-Za-z]*[ceEpP]|--(?:eval|print)))(?:\s*=\s*|\s+)?('[^']*'|\"[^\"]*\")",
+                    lambda m: m.group(0) if _script_fs_re.search(m.group(2)) else (m.group(1) + " "),
                     raw_text,
                     flags=_re.IGNORECASE,
                 )
@@ -3328,9 +3346,27 @@ public static class AgentCommandGuard
             spots = [index for index, char in enumerate(text) if char in "*?["][:64]
             if not spots:
                 return False
+            slash_words = None
             for needle in needles:
                 candidate = (needle or "").lstrip("*").lower()
-                if not candidate or "/" in candidate:
+                if not candidate:
+                    continue
+                if "/" in candidate:
+                    if slash_words is None:
+                        slash_words = [
+                            w for w in text.replace("\\", "/").lower().split()
+                            if any(ch in w for ch in "*?[") and "/" in w
+                        ]
+                    cand_segs = [s for s in candidate.split("/") if s]
+                    n_segs = len(cand_segs)
+                    for word in slash_words:
+                        word_segs = [s for s in word.lstrip("@=<>").split("/") if s]
+                        if len(word_segs) < n_segs:
+                            continue
+                        for start_seg in range(len(word_segs) - n_segs + 1):
+                            subpath = "/".join(word_segs[start_seg:start_seg + n_segs])
+                            if any(_ch not in "*?[]\\/" for _ch in subpath) and _glob_fullmatch(subpath, candidate):
+                                return True
                     continue
                 size = len(candidate)
                 for spot in spots:
@@ -3478,7 +3514,8 @@ public static class AgentCommandGuard
             if not (_re.search(client_pattern, text) or any(token in text for token in (
                     "openssl s_client", "requests.post", "fetch(", "socket("))):
                 return False
-            flags = (" -f", "--form", "-d @", "--data @", "--data-binary", "-t ", "--upload-file",
+            flags = (" -f", "--form", "-d @", "-d@", "--data @", "--data@", "--data=@", "--data-binary",
+                     "--data-raw", "--data-urlencode", "-t ", "--upload-file",
                      "-infile", "--post-file", "-encode", "upload", "requests.post", ".read()",
                      "readfilesync", "read_text(", "read_bytes(")
             if any(flag in text for flag in flags):
@@ -3509,15 +3546,19 @@ public static class AgentCommandGuard
                         "invoke-restmethod", "bitsadmin")
             pipe = ("|sh", "|bash", "|zsh", "|pwsh", "|powershell", "|python",
                     "|node", "|iex", "invoke-expression")
+            import re as _re_esc
+            _shell_pipe_re = _re_esc.compile(
+                r"\|(?:(?:sudo|doas|env|command|exec|nohup|timeout)\s+(?:-\S+\s+)*)*(?:(?:/usr)?/(?:local/)?s?bin/)?(?:sh|bash|zsh|dash|ksh|fish|pwsh|powershell|python3?|node|perl|ruby|iex)\b"
+            )
             for _pipe_seg in _split_pipelines(command):
                 _ptext = " ".join(_pipe_seg.lower().split()).replace(" |", "|").replace("| ", "|")
-                if any(token in _ptext for token in download) and any(token in _ptext for token in pipe):
+                _has_shell_pipe = any(token in _ptext for token in pipe) or bool(_shell_pipe_re.search(_ptext))
+                if any(token in _ptext for token in download) and _has_shell_pipe:
                     return "remote script piped into a shell"
-                if "base64" in _ptext and any(token in _ptext for token in pipe):
+                if "base64" in _ptext and _has_shell_pipe:
                     return "base64 payload piped into a shell"
             if "/dev/tcp/" in text or "/dev/udp/" in text:
                 return "interactive reverse shell (/dev/tcp or /dev/udp)"
-            import re as _re_esc
             if _re_esc.search(
                 r"\b(?:curl|wget)\b[^\n;|&]*(?:\s-(?:o|O|--output|--output-document)\b|\s>\s*\S)[^\n]*(?:&&|;)\s*chmod\s+(?:\+x|u\+x|a\+x|0?7[0-7]{2})\b",
                 text,

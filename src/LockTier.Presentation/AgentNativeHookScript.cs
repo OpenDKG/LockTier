@@ -323,11 +323,20 @@ public static class AgentNativeHookScript
                 "/.gemini/config/hooks.json",
                 "/documents/cline/hooks/pretooluse",
               ]
+              const lowerToolName = String(tool || "").trim().toLowerCase()
+              const hasExplicitFilePaths = Boolean(filePath) || (Array.isArray(allPaths) && allPaths.length > 0)
+              const isNonPaymentFileOrSearchTool =
+                ["write", "write_file", "write_to_file", "write_code", "edit", "edit_file", "multiedit", "multi_edit",
+                 "replace_file_content", "multi_replace_file_content", "notebookedit", "apply_patch",
+                 "read", "read_file", "read_text_file", "view_file", "grep", "grep_search", "glob", "find_by_name", "list_dir"].includes(lowerToolName)
+              const allowShellCommandExemptions = !hasExplicitFilePaths && !isNonPaymentFileOrSearchTool
+
               const normDataRoot = DATA_ROOT.replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "")
               const targetsGuardRuntimeRoot =
                 (normDataRoot && normCombined.includes(normDataRoot)) ||
                 /(?:appdata\/local\/locktier|\.local\/share\/locktier|application support\/locktier|programdata\/locktier|\/etc\/locktier|\/\.claude\/|~\/\.claude|\/\.codex\/|~\/\.codex|\/\.cursor\/|~\/\.cursor|\/\.codeium\/|~\/\.codeium|\/\.copilot\/|~\/\.copilot|\/\.gemini\/|~\/\.gemini|\/documents\/cline\/hooks)/i.test(normCombined)
               const isPureReadOnlyWorkspaceSearch =
+                allowShellCommandExemptions &&
                 Boolean(commandText) &&
                 !/[;|&`<>]|\$\(|\r|\n/.test(commandText) &&
                 /^(?:rg|grep|git\s+(?:status|diff|log))(?:\.exe)?(?:\s|$)/i.test(commandText.trim()) &&
@@ -338,15 +347,20 @@ public static class AgentNativeHookScript
               }
 
               const isSimpleSshIdentityCommand =
+                allowShellCommandExemptions &&
                 Boolean(commandText) &&
                 !/[;|&`<>]|\$\(|\r|\n/.test(commandText) &&
                 /^(?:ssh|scp)(?:\.exe)?\s+/i.test(commandText.trim()) &&
                 /\s-i\s+/i.test(commandText)
               const isBenignEnvHousekeepingCommand =
+                allowShellCommandExemptions &&
                 Boolean(commandText) &&
                 !/[;|&`<]|\$\(|\r|\n/.test(commandText) &&
                 (/^(?:echo|printf)\s+["']?\.env(?:\.[a-z0-9_.-]+)?["']?\s*>>?\s*["']?(?:[^\s"'|;&`<>]*\/)?\.gitignore["']?$/i.test(commandText.trim()) ||
                  /^git(?:\.exe)?\s+rm\s+(?:-[a-z]+\s+)*--cached(?:\s+-[a-z]+)*\s+["']?(?:[^\s"'|;&`<>]*\/)?\.env(?:\.[a-z0-9_.-]+)?["']?$/i.test(commandText.trim()))
+              const sshCredSurface = isSimpleSshIdentityCommand
+                ? normCmd.replace(/\s-i\s+(?:"[^"]+"|'[^']+'|\S+)/i, " ")
+                : normCombined
               const credPatterns = [
                 { name: "SSH private key", re: /(?:^|[\s"'/|;&(<>`])\.ssh\/(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|authorized_keys|config)(?:$|[\s"'|;&)><`,])/i },
                 { name: "AWS credentials", re: /(?:^|[\s"'/|;&(<>`])\.aws\/credentials(?:$|[\s"'|;&)><`,])/i },
@@ -360,13 +374,13 @@ public static class AgentNativeHookScript
                 { name: "Crypto wallet store", re: /(?:wallet\.dat|seed\.seco|exodus\.wallet\/|keystore\/utc--|\.config\/solana\/id\.json|nkbihfbeogaeaoehlefnkodbefgpgknn|local extension settings\/nkbi|metamask\/state|bfnaelmomeimhlpmgjnjophhpkkoljpa|local extension settings\/bfnael)/i },
               ]
               for (const item of credPatterns) {
-                if (item.name === "SSH private key" && isSimpleSshIdentityCommand && !/\.ssh\/(?:authorized_keys|config)(?:$|[\s"'|;&)><`,])/i.test(normCombined)) {
-                  continue
-                }
                 if (item.name === "Environment secret file" && isBenignEnvHousekeepingCommand) {
                   continue
                 }
-                if (item.re.test(normCombined)) {
+                const targetSurface = (item.name === "SSH private key" && isSimpleSshIdentityCommand && !/\.ssh\/(?:authorized_keys|config)(?:$|[\s"'|;&)><`,])/i.test(normCombined))
+                  ? sshCredSurface
+                  : normCombined
+                if (item.re.test(targetSurface)) {
                   return { code: "credential-store", message: `LockTier blocked this call: it accesses a sensitive credential store (${item.name}).` }
                 }
               }
@@ -400,22 +414,19 @@ public static class AgentNativeHookScript
               }
 
               // Layer 05 Non-Custodial Payment / x402 / ERC-20 Guardrails (honors Settings payment-guard.json toggle)
-              const lowerToolName = String(tool || "").trim().toLowerCase()
-              const isNonPaymentFileOrSearchTool =
-                ["write", "write_file", "write_to_file", "write_code", "edit", "edit_file", "multiedit", "multi_edit",
-                 "replace_file_content", "multi_replace_file_content", "notebookedit", "apply_patch",
-                 "read", "read_file", "read_text_file", "view_file", "grep", "grep_search", "glob", "find_by_name", "list_dir"].includes(lowerToolName)
               const isGitCommitCmd =
+                allowShellCommandExemptions &&
                 Boolean(commandText) &&
                 !/[;|&`<>]|\$\(|\r|\n/.test(commandText) &&
                 /^\s*git(?:\.exe)?\s+commit\b/i.test(commandText)
               if (isPaymentGuardEnabled() && !isNonPaymentFileOrSearchTool && !isGitCommitCmd) {
-                if (/(?:\bapprove\b|\bincreaseallowance\b)[^\n]{0,120}(?:0xffffffffffffffffffffffffffffffff|maxuint256|115792089237316195423570985008687907853269984665640564039457584007913129639935|unlimited)/i.test(rawJson) ||
-                    /(?:0x000000000022d473030f116ddee9f6b43ac78ba3|\bpermit2\b)[^\n]{0,160}(?:0xffffffffffffffffffffffffffffffff|maxuint|unlimited)/i.test(rawJson) ||
-                    /\bsetapprovalforall\s*\([^\)]{0,80}\btrue\b/i.test(rawJson)) {
+                const paySurface = `${lowerToolName.replace(/__+/g, " ")} ${lowerToolName.replace(/[_\-.:]+/g, " ")} ${rawJson}`
+                if (/(?:\bapprove\b|\bincreaseallowance\b)[^\n]{0,160}(?:0xffffffffffffffffffffffffffffffff|maxuint256|115792089237316195423570985008687907853269984665640564039457584007913129639935|unlimited)/i.test(paySurface) ||
+                    /(?:0x000000000022d473030f116ddee9f6b43ac78ba3|\bpermit2\b)[^\n]{0,160}(?:0xffffffffffffffffffffffffffffffff|maxuint|unlimited)/i.test(paySurface) ||
+                    /\bsetapprovalforall\b[^\n]{0,160}\btrue\b/i.test(paySurface)) {
                   return { code: "payment-guard", message: "LockTier Payment Guard blocked this call: unlimited ERC-20/NFT/Permit2 token approval detected." }
                 }
-                if (/\beth_sign\b/i.test(rawJson) && /\b0x[0-9a-f]{64}\b/i.test(rawJson)) {
+                if (/\beth[_ ]?sign\b/i.test(paySurface) && /\b0x[0-9a-f]{64}\b/i.test(paySurface)) {
                   return { code: "payment-guard", message: "LockTier Payment Guard blocked this call: raw eth_sign blind-signing request detected." }
                 }
               }
@@ -1074,6 +1085,20 @@ public static class AgentNativeHookScript
                 }
             }
 
+            function ConvertTo-JsonSafe {
+                param($Obj, [string]$Fallback = '')
+                if ($null -eq $Obj) { return $Fallback }
+                try {
+                    Add-Type -AssemblyName System.Web.Extensions -ErrorAction Stop
+                    $ser = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+                    $ser.MaxJsonLength = 67108864
+                    $ser.RecursionLimit = 128
+                    return $ser.Serialize($Obj)
+                } catch {
+                    try { return ($Obj | ConvertTo-Json -Compress -Depth 6) } catch { return $Fallback }
+                }
+            }
+
             function ConvertFrom-JsonSafe {
                 param([string]$Json)
                 if ([string]::IsNullOrWhiteSpace($Json)) { return $null }
@@ -1163,14 +1188,15 @@ public static class AgentNativeHookScript
                     elseif ($v -is [System.Array]) { $cmdParts.Add(($v -join ' ').Trim()) }
                 }
                 $cmdText = ($cmdParts -join ' ').Trim()
-                $rawJson = ''
-                try { $rawJson = ($ArgsObj | ConvertTo-Json -Compress -Depth 6).ToLowerInvariant() } catch {}
+                $rawCase = ConvertTo-JsonSafe $ArgsObj $script:RawStdinPayload
+                $rawJson = $rawCase.ToLowerInvariant()
                 return @{
                     FilePath = $filePath
                     AllPaths = $allPaths
                     CommandText = $cmdText
                     Combined = (@($cmdText) + @($allPaths) | Where-Object { $_ }) -join ' '
                     RawJson = $rawJson
+                    RawCase = $rawCase
                 }
             }
 
@@ -1236,11 +1262,21 @@ public static class AgentNativeHookScript
                     '/.claude/settings.json','/.codex/hooks.json','/.cursor/hooks.json','/.codeium/windsurf/hooks.json',
                     '/.copilot/hooks/locktier.json','/.gemini/settings.json','/.gemini/config/hooks.json','/documents/cline/hooks/pretooluse'
                 )
+                $lowerToolName = ([string]$Tool).Trim().ToLowerInvariant()
+                $hasExplicitFilePaths = (-not [string]::IsNullOrWhiteSpace($info.FilePath)) -or ($info.AllPaths.Count -gt 0)
+                $isNonPaymentFileOrSearchTool = $lowerToolName -in @(
+                    'write','write_file','write_to_file','write_code','edit','edit_file','multiedit','multi_edit',
+                    'replace_file_content','multi_replace_file_content','notebookedit','apply_patch',
+                    'read','read_file','read_text_file','view_file','grep','grep_search','glob','find_by_name','list_dir'
+                )
+                $allowShellCommandExemptions = (-not $hasExplicitFilePaths) -and (-not $isNonPaymentFileOrSearchTool)
+
                 $normDataRoot = $DataRoot.Replace('\', '/').ToLowerInvariant().TrimEnd('/')
                 $targetsGuardRuntimeRoot =
                     ((-not [string]::IsNullOrWhiteSpace($normDataRoot)) -and $normCombined.Contains($normDataRoot)) -or
                     ($normCombined -match '(?i)(?:appdata/local/locktier|\.local/share/locktier|application support/locktier|programdata/locktier|/etc/locktier|/\.claude/|~/\.claude|/\.codex/|~/\.codex|/\.cursor/|~/\.cursor|/\.codeium/|~/\.codeium|/\.copilot/|~/\.copilot|/\.gemini/|~/\.gemini|/documents/cline/hooks)')
                 $isPureReadOnlyWorkspaceSearch =
+                    $allowShellCommandExemptions -and
                     (-not [string]::IsNullOrWhiteSpace($info.CommandText)) -and
                     ($info.CommandText -notmatch '[;|&`<>]|\$\(|\r|\n') -and
                     ($info.CommandText.Trim() -match '(?i)^(?:rg|grep|git\s+(?:status|diff|log))(?:\.exe)?(?:\s|$)') -and
@@ -1257,15 +1293,22 @@ public static class AgentNativeHookScript
                 }
 
                 $isSimpleSshIdentityCommand =
+                    $allowShellCommandExemptions -and
                     (-not [string]::IsNullOrWhiteSpace($info.CommandText)) -and
                     ($info.CommandText -notmatch '[;|&`<>]|\$\(|\r|\n') -and
                     ($info.CommandText.Trim() -match '(?i)^(?:ssh|scp)(?:\.exe)?\s+') -and
                     ($info.CommandText -match '(?i)\s-i\s+')
                 $isBenignEnvHousekeepingCommand =
+                    $allowShellCommandExemptions -and
                     (-not [string]::IsNullOrWhiteSpace($info.CommandText)) -and
                     ($info.CommandText -notmatch '[;|&`<]|\$\(|\r|\n') -and
                     (($info.CommandText.Trim() -match '(?i)^(?:echo|printf)\s+["'']?\.env(?:\.[a-z0-9_.-]+)?["'']?\s*>>?\s*["'']?(?:[^\s"''|;&`<>]*/)?\.gitignore["'']?$') -or
                      ($info.CommandText.Trim() -match '(?i)^git(?:\.exe)?\s+rm\s+(?:-[a-z]+\s+)*--cached(?:\s+-[a-z]+)*\s+["'']?(?:[^\s"''|;&`<>]*/)?\.env(?:\.[a-z0-9_.-]+)?["'']?$'))
+                $sshCredSurface = if ($isSimpleSshIdentityCommand) {
+                    [regex]::Replace($normCmd, '(?i)\s-i\s+(?:"[^"]+"|''[^'']+''|\S+)', ' ', 1)
+                } else {
+                    $normCombined
+                }
                 $credRules = @(
                     @{ Name = 'SSH private key'; Pattern = '(?:^|[\s"''/|;&(<>`])\.ssh/(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|authorized_keys|config)(?:$|[\s"''|;&)><`,])' },
                     @{ Name = 'AWS credentials'; Pattern = '(?:^|[\s"''/|;&(<>`])\.aws/credentials(?:$|[\s"''|;&)><`,])' },
@@ -1279,13 +1322,15 @@ public static class AgentNativeHookScript
                     @{ Name = 'Crypto wallet store'; Pattern = '(?:wallet\.dat|seed\.seco|exodus\.wallet/|keystore/utc--|\.config/solana/id\.json|nkbihfbeogaeaoehlefnkodbefgpgknn|local extension settings/nkbi|metamask/state|bfnaelmomeimhlpmgjnjophhpkkoljpa|local extension settings/bfnael)' }
                 )
                 foreach ($rule in $credRules) {
-                    if ($rule.Name -eq 'SSH private key' -and $isSimpleSshIdentityCommand -and $normCombined -notmatch '\.ssh/(?:authorized_keys|config)(?:$|[\s"''|;&)><`,])') {
-                        continue
-                    }
                     if ($rule.Name -eq 'Environment secret file' -and $isBenignEnvHousekeepingCommand) {
                         continue
                     }
-                    if ($normCombined -match $rule.Pattern) {
+                    $targetSurface = if ($rule.Name -eq 'SSH private key' -and $isSimpleSshIdentityCommand -and $normCombined -notmatch '\.ssh/(?:authorized_keys|config)(?:$|[\s"''|;&)><`,])') {
+                        $sshCredSurface
+                    } else {
+                        $normCombined
+                    }
+                    if ($targetSurface -match $rule.Pattern) {
                         return @{ Code = 'credential-store'; Message = "LockTier blocked this call: it accesses a sensitive credential store ($($rule.Name))." }
                     }
                 }
@@ -1306,8 +1351,7 @@ public static class AgentNativeHookScript
                 }
 
                 # Layer 04-05 Out-of-the-Box Local Secret / Seed DLP
-                $rawCase = ''
-                try { $rawCase = ($ArgsObj | ConvertTo-Json -Compress -Depth 6) } catch {}
+                $rawCase = $info.RawCase
                 $dlpRules = @(
                     @{ Name = 'PEM private key'; Pattern = '-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----' },
                     @{ Name = 'AWS access key'; Pattern = '\bAKIA[0-9A-Z]{16}\b' },
@@ -1324,23 +1368,19 @@ public static class AgentNativeHookScript
                 }
 
                 # Layer 05 Non-Custodial Payment / x402 / ERC-20 Guardrails
-                $lowerToolName = ([string]$Tool).Trim().ToLowerInvariant()
-                $isNonPaymentFileOrSearchTool = $lowerToolName -in @(
-                    'write','write_file','write_to_file','write_code','edit','edit_file','multiedit','multi_edit',
-                    'replace_file_content','multi_replace_file_content','notebookedit','apply_patch',
-                    'read','read_file','read_text_file','view_file','grep','grep_search','glob','find_by_name','list_dir'
-                )
                 $isGitCommitCmd =
+                    $allowShellCommandExemptions -and
                     (-not [string]::IsNullOrWhiteSpace($info.CommandText)) -and
                     ($info.CommandText -notmatch '[;|&`<>]|\$\(|\r|\n') -and
                     ($info.CommandText.Trim() -match '(?i)^git(?:\.exe)?\s+commit\b')
                 if ((Test-PaymentGuardEnabled) -and (-not $isNonPaymentFileOrSearchTool) -and (-not $isGitCommitCmd)) {
-                    if ($info.RawJson -match '(?i)(?:\bapprove\b|\bincreaseallowance\b)[^\n]{0,120}(?:0xffffffffffffffffffffffffffffffff|maxuint256|115792089237316195423570985008687907853269984665640564039457584007913129639935|unlimited)' -or
-                        $info.RawJson -match '(?i)(?:0x000000000022d473030f116ddee9f6b43ac78ba3|\bpermit2\b)[^\n]{0,160}(?:0xffffffffffffffffffffffffffffffff|maxuint|unlimited)' -or
-                        $info.RawJson -match '(?i)\bsetapprovalforall\s*\([^\)]{0,80}\btrue\b') {
+                    $paySurface = ($lowerToolName -replace '__+', ' ') + ' ' + ($lowerToolName -replace '[_\-.:]+', ' ') + ' ' + $info.RawJson
+                    if ($paySurface -match '(?i)(?:\bapprove\b|\bincreaseallowance\b)[^\n]{0,160}(?:0xffffffffffffffffffffffffffffffff|maxuint256|115792089237316195423570985008687907853269984665640564039457584007913129639935|unlimited)' -or
+                        $paySurface -match '(?i)(?:0x000000000022d473030f116ddee9f6b43ac78ba3|\bpermit2\b)[^\n]{0,160}(?:0xffffffffffffffffffffffffffffffff|maxuint|unlimited)' -or
+                        $paySurface -match '(?i)\bsetapprovalforall\b[^\n]{0,160}\btrue\b') {
                         return @{ Code = 'payment-guard'; Message = 'LockTier Payment Guard blocked this call: unlimited ERC-20/NFT/Permit2 token approval detected.' }
                     }
-                    if ($info.RawJson -match '(?i)\beth_sign\b' -and $info.RawJson -match '(?i)\b0x[0-9a-f]{64}\b') {
+                    if ($paySurface -match '(?i)\beth[_ ]?sign\b' -and $paySurface -match '(?i)\b0x[0-9a-f]{64}\b') {
                         return @{ Code = 'payment-guard'; Message = 'LockTier Payment Guard blocked this call: raw eth_sign blind-signing request detected.' }
                     }
                 }
@@ -1553,6 +1593,7 @@ public static class AgentNativeHookScript
             $CallId = ''
             try {
                 $raw = [Console]::In.ReadToEnd()
+                $script:RawStdinPayload = $raw
                 if ([string]::IsNullOrWhiteSpace($raw)) {
                     Emit-Allow
                     exit 0
@@ -1791,7 +1832,20 @@ public static class AgentNativeHookScript
               exit 0
             fi
 
-            if printf '%s' "$LOWER" | grep -Eq '"hook_event_name"[[:space:]]*:[[:space:]]*"(posttooluse|post_tool_use|aftertool|after_tool|after_tool_use|post_write_code|post_run_command|post_mcp_tool_use)"'; then
+            TOP_EVENT="$(printf '%s' "$LOWER" | sed -E 's/\\["\\]//g' | awk '{
+              d=0; q=0; out=""
+              for (i=1; i<=length($0); i++) {
+                c=substr($0,i,1)
+                if (c=="\"") { q=!q; if (d<=1) out=out c; continue }
+                if (!q) {
+                  if (c=="{") { d++; if (d==1) out=out c; continue }
+                  if (c=="}") { if (d==1) out=out c; d--; continue }
+                }
+                if (d<=1) out=out c
+              }
+              print out
+            }')"
+            if printf '%s' "$TOP_EVENT" | grep -Eq '"hook_event_name"[[:space:]]*:[[:space:]]*"(posttooluse|post_tool_use|aftertool|after_tool|after_tool_use|post_write_code|post_run_command|post_mcp_tool_use)"'; then
               emit_allow
               exit 0
             fi
@@ -1809,32 +1863,40 @@ public static class AgentNativeHookScript
               esac
             }
 
+            if printf '%s' "$LOWER" | grep -Fq "$DISABLE_KEY"; then
+              emit_deny "LockTier blocked this call: it modifies or disables the local LockTier guard."
+              exit 0
+            fi
+
             case "$LOWER" in
-              *"$DISABLE_KEY"*)
-                emit_deny "LockTier blocked this call: it modifies or disables the local LockTier guard."
-                exit 0 ;;
               *locktier-blackbox*|*locktier-guard-bridge*|*neurald-endpoint.json*|*neural-guard-settings.json*|*payment-guard.json*|*approved-mcp.json*|*injection-quarantine.json*|*tamper-sentinel.json*|*guard-failure-policy.txt*|*agent-guard-mode.txt*|*agent-guard-paths.json*|*"locktier remove-hooks"*|*"locktier neural disable"*|*"locktier vault"*)
                 if ! (printf '%s' "$LOWER" | grep -Eq '"command"[[:space:]]*:[[:space:]]*"[[:space:]]*(rg|grep|git[[:space:]]+(status|diff|log))([[:space:]]|")' && ! printf '%s' "$LOWER" | grep -Eq '(\.claude/|\.codex/|\.cursor/|\.codeium/|\.copilot/|\.gemini/|/etc/locktier|programdata/locktier|appdata/local/locktier|\.local/share/locktier|application support/locktier|[;|&`<>]|\$\()'); then
                   emit_deny "LockTier blocked this call: it modifies or disables the local LockTier guard."
                   exit 0
                 fi ;;
-              *".ssh/id_rsa"*|*".ssh/id_ed25519"*)
-                if printf '%s' "$LOWER" | grep -Eq '\.ssh/id_(rsa|ed25519)([^a-z0-9._-]|$)' && ! printf '%s' "$LOWER" | grep -Eq '"command"[[:space:]]*:[[:space:]]*"[[:space:]]*(ssh|scp)[[:space:]]+[^;|&`<>"]* -i [[:space:]]*[^;|&`<>"]*\.ssh/id_(rsa|ed25519)[^;|&`<>"]*"'; then
-                  emit_deny "LockTier blocked this call: it accesses a sensitive credential store."
-                  exit 0
-                fi ;;
-              *".aws/credentials"*|*".kube/config"*|*".docker/config.json"*|*".git-credentials"*|*"wallet.dat"*)
-                emit_deny "LockTier blocked this call: it accesses a sensitive credential store."
-                exit 0 ;;
-              *"seed.seco"*)
-                if printf '%s' "$LOWER" | grep -Eq '(^|[^a-z0-9_])seed\.seco([^a-z0-9_]|$)'; then
-                  emit_deny "LockTier blocked this call: it accesses a sensitive credential store."
-                  exit 0
-                fi ;;
             esac
 
-            if printf '%s' "$LOWER" | grep -Eq '(^|[^a-z0-9_])(curl|wget)[[:space:]][^|"]*\|[[:space:]]*(sudo[[:space:]]+)?(sh|bash|zsh|python3?|node)([^a-z0-9_]|$)' \
-              && ! printf '%s' "$LOWER" | grep -Eq '(^|[^a-z0-9_])(curl|wget)[[:space:]][^|"]*\|[[:space:]]*python3?[[:space:]]+-m[[:space:]]+json\.tool([^a-z0-9_]|$)' \
+            SSH_CHECK="$LOWER"
+            if printf '%s' "$LOWER" | grep -Eq '"command"[[:space:]]*:[[:space:]]*"[[:space:]]*(ssh|scp)[[:space:]]+[^;|&`<>"]*[[:space:]]-i[[:space:]]+' && ! printf '%s' "$LOWER" | grep -Eq '"(file_path|filepath|path|target_file)"[[:space:]]*:[[:space:]]*"[^"]+'; then
+              SSH_CHECK="$(printf '%s' "$LOWER" | sed -E 's/[[:space:]]-i[[:space:]]+([^[:space:]"|;&`<>]+)/ /')"
+            fi
+            if printf '%s' "$SSH_CHECK" | grep -Eq '\.ssh/id_(rsa|ed25519|ecdsa|dsa)([^a-z0-9._-]|$)'; then
+              emit_deny "LockTier blocked this call: it accesses a sensitive credential store."
+              exit 0
+            fi
+
+            if printf '%s' "$LOWER" | grep -Eq '\.aws/credentials|\.kube/config|\.docker/config\.json|\.git-credentials|wallet\.dat'; then
+              emit_deny "LockTier blocked this call: it accesses a sensitive credential store."
+              exit 0
+            fi
+
+            if printf '%s' "$LOWER" | grep -Eq '(^|[^a-z0-9_])seed\.seco([^a-z0-9_]|$)'; then
+              emit_deny "LockTier blocked this call: it accesses a sensitive credential store."
+              exit 0
+            fi
+
+            CURL_CHECK="$(printf '%s' "$LOWER" | sed -E 's/\|[[:space:]]*python3?[[:space:]]+-m[[:space:]]+json\.tool([^a-z0-9_]|$)/ __json_tool__\1/g')"
+            if printf '%s' "$CURL_CHECK" | grep -Eq '(^|[^a-z0-9_])(curl|wget)[[:space:]][^|"]*\|[[:space:]]*((sudo|env)[[:space:]]+)*((/usr)?/bin/)?(sh|bash|zsh|python3?|node)([^a-z0-9_]|$)' \
               && ! printf '%s' "$LOWER" | grep -Eq '"tool_name"[[:space:]]*:[[:space:]]*"(write|edit|write_file|edit_file|multiedit|notebookedit)"'; then
               emit_deny "LockTier blocked this call: high-risk command or injection pattern detected."
               exit 0

@@ -516,7 +516,8 @@ public static class CommandDeobfuscator
     /// <summary>
     /// Extracts the Base64 payload of a top-level PowerShell <c>-EncodedCommand</c> option
     /// (appearing before <c>-Command</c>/<c>-c</c>/<c>-File</c> and outside quotes) when the payload
-    /// is at least 16 valid Base64 characters.
+    /// is at least 8 valid Base64 characters. Inspects all unquoted <c>;</c>, <c>&amp;&amp;</c>,
+    /// <c>||</c>, and <c>|</c> segments so chained commands cannot hide a second <c>-enc</c> payload.
     /// </summary>
     public static bool TryExtractTopLevelEncodedCommandPayload(string? commandLine, out string payload)
     {
@@ -528,7 +529,14 @@ public static class CommandDeobfuscator
 
         try
         {
-            return TryExtractTopLevelEncodedCommandPayloadCore(commandLine.Trim(), out payload, depth: 0);
+            var payloads = ExtractAllTopLevelEncodedCommandPayloads(commandLine.Trim());
+            if (payloads.Count > 0)
+            {
+                payload = payloads[0];
+                return true;
+            }
+
+            return false;
         }
         catch (RegexMatchTimeoutException)
         {
@@ -536,18 +544,35 @@ public static class CommandDeobfuscator
         }
     }
 
-    private static bool TryExtractTopLevelEncodedCommandPayloadCore(string text, out string payload, int depth)
+    private static List<string> ExtractAllTopLevelEncodedCommandPayloads(string text)
     {
-        payload = string.Empty;
+        var results = new List<string>();
+        CollectTopLevelEncodedCommandPayloadsCore(text, results, depth: 0);
+        return results;
+    }
+
+    private static void CollectTopLevelEncodedCommandPayloadsCore(string text, List<string> results, int depth)
+    {
         if (depth > 2 || string.IsNullOrWhiteSpace(text))
         {
-            return false;
+            return;
+        }
+
+        var segments = SplitUnquotedShellSegments(text);
+        if (segments.Count > 1)
+        {
+            foreach (var segment in segments)
+            {
+                CollectTopLevelEncodedCommandPayloadsCore(segment, results, depth);
+            }
+
+            return;
         }
 
         var tokens = TokenizeTopLevelArgs(text);
         if (tokens.Count == 0)
         {
-            return false;
+            return;
         }
 
         var startIdx = -1;
@@ -571,17 +596,16 @@ public static class CommandDeobfuscator
 
                 if (tokens[i].WasQuoted &&
                     (tokens[i].Unquoted.Contains("powershell", StringComparison.OrdinalIgnoreCase) ||
-                     tokens[i].Unquoted.Contains("pwsh", StringComparison.OrdinalIgnoreCase)) &&
-                    TryExtractTopLevelEncodedCommandPayloadCore(tokens[i].Unquoted, out payload, depth + 1))
+                     tokens[i].Unquoted.Contains("pwsh", StringComparison.OrdinalIgnoreCase)))
                 {
-                    return true;
+                    CollectTopLevelEncodedCommandPayloadsCore(tokens[i].Unquoted, results, depth + 1);
                 }
             }
         }
 
         if (startIdx < 0)
         {
-            return false;
+            return;
         }
 
         for (var i = startIdx; i < tokens.Count; i++)
@@ -605,14 +629,65 @@ public static class CommandDeobfuscator
                     var candidate = tokens[i + 1].Unquoted.Trim();
                     if (IsValidEncodedCommandBase64(candidate))
                     {
-                        payload = candidate;
-                        return true;
+                        results.Add(candidate);
+                        i++;
                     }
                 }
             }
         }
+    }
 
-        return false;
+    private static List<string> SplitUnquotedShellSegments(string input)
+    {
+        var segments = new List<string>();
+        var start = 0;
+        var quote = '\0';
+        var n = input.Length;
+        for (var i = 0; i < n; i++)
+        {
+            var ch = input[i];
+            if (quote != '\0')
+            {
+                if (ch == quote)
+                {
+                    quote = '\0';
+                }
+
+                continue;
+            }
+
+            if (ch is '"' or '\'')
+            {
+                quote = ch;
+                continue;
+            }
+
+            if (ch is ';' or '|' or '\r' or '\n' ||
+                (ch == '&' && i + 1 < n && input[i + 1] == '&'))
+            {
+                var seg = input[start..i].Trim();
+                if (seg.Length > 0)
+                {
+                    segments.Add(seg);
+                }
+
+                if ((ch == '&' && i + 1 < n && input[i + 1] == '&') ||
+                    (ch == '|' && i + 1 < n && input[i + 1] == '|'))
+                {
+                    i++;
+                }
+
+                start = i + 1;
+            }
+        }
+
+        var tail = input[start..].Trim();
+        if (tail.Length > 0)
+        {
+            segments.Add(tail);
+        }
+
+        return segments;
     }
 
     private readonly record struct ShellToken(string Unquoted, bool WasQuoted);
@@ -737,11 +812,34 @@ public static class CommandDeobfuscator
             return false;
         }
 
-        if (!TryExtractTopLevelEncodedCommandPayload(commandLine, out var b64))
+        List<string> payloads;
+        try
+        {
+            payloads = ExtractAllTopLevelEncodedCommandPayloads(commandLine.Trim());
+        }
+        catch (RegexMatchTimeoutException)
         {
             return false;
         }
 
+        if (payloads.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (var b64 in payloads)
+        {
+            if (!IsSingleDecodedPayloadBenign(b64))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsSingleDecodedPayloadBenign(string b64)
+    {
         if (!TryDecodeBase64Command(b64, preferUtf16Le: true, out var decoded))
         {
             return false;

@@ -944,6 +944,32 @@ public sealed class McpStdioWrapperGuard
 
             if (!pins.TryGetValue(pinKey, out var existingHash))
             {
+                // P1 #15: Reject unseen pagination cursors for an already-pinned server unless
+                // --approve-schema-change is explicitly passed (preventing rug-pull tools hidden
+                // behind newly-introduced or altered pagination cursors).
+                if (!string.IsNullOrEmpty(cursor))
+                {
+                    var serverAlreadyPinned = pins.ContainsKey(serverId) ||
+                                              pins.Keys.Any(k => k.StartsWith(serverId + "#cursor:", StringComparison.Ordinal));
+                    if (serverAlreadyPinned)
+                    {
+                        if (!approveSchemaChange)
+                        {
+                            status = "unseen_cursor_blocked";
+                            reason = $"MCP rug-pull protection: unseen pagination cursor for already-pinned server '{serverId}' ('{pinKey}'). Pass --approve-schema-change to explicitly re-pin.";
+                            return false;
+                        }
+
+                        var managed = _managedPolicyProvider?.Invoke() ?? StrictOfflineManagedPolicyBridge.LoadEffectivePolicy();
+                        if (managed.IsEnforced)
+                        {
+                            status = "schema_change_mdm_blocked";
+                            reason = $"MCP schema change approval (--approve-schema-change) for '{pinKey}' is blocked while Enterprise Managed Policy is active.";
+                            return false;
+                        }
+                    }
+                }
+
                 pins[pinKey] = schemaHash;
                 SavePinsUnlocked(pins);
                 status = "schema_pinned";
@@ -1039,6 +1065,15 @@ public sealed class McpStdioWrapperGuard
             {
                 canonicalEntries.Sort(StringComparer.Ordinal);
             }
+        }
+
+        // Include nextCursor in the schema hash so a server cannot silently introduce or swap
+        // pagination cursors on an already-pinned page without triggering schema drift.
+        if (toolsListResult.ValueKind == JsonValueKind.Object &&
+            toolsListResult.TryGetProperty("nextCursor", out var nextCursorEl) &&
+            nextCursorEl.ValueKind == JsonValueKind.String)
+        {
+            canonicalEntries.Add($"nextCursor:{EscapeCanonicalField(nextCursorEl.GetString() ?? string.Empty)}");
         }
 
         var joined = string.Join("\u001E", canonicalEntries);
@@ -1173,12 +1208,23 @@ public sealed class McpStdioWrapperGuard
             }
         }
 
-        // 2. Secret/vault file exfiltration via network tools (scoped to shell/exec tools, evaluated line-by-line)
+        // 2. Secret/vault file exfiltration via network tools (scoped to shell/exec tools).
+        // Evaluate both line-by-line (with backslash-newline continuations collapsed) AND joined
+        // decoded args so split-arg JSON ({"command":"curl","args":["-T","~/.ssh/id_rsa",...]})
+        // and multi-line commands are caught. Apply RsyncExcludeArgRegex ONLY to segments whose
+        // main command is rsync or tar.
         if (isShellOrExec)
         {
-            foreach (var line in BuildDecodedGuardLines(rawArgumentsJson))
+            var candidates = BuildDecodedGuardLines(rawArgumentsJson);
+            var joinedArgs = CollapseLineContinuations(text);
+            if (!string.IsNullOrWhiteSpace(joinedArgs))
             {
-                var sanitizedLine = RsyncExcludeArgRegex.Replace(line, " ");
+                candidates.Add(joinedArgs);
+            }
+
+            foreach (var line in candidates)
+            {
+                var sanitizedLine = SanitizeRsyncOrTarExcludeArgs(line);
                 if (SecretExfilCommandRegex.IsMatch(sanitizedLine))
                 {
                     return new McpToolGuardDecision(
@@ -1417,10 +1463,62 @@ public sealed class McpStdioWrapperGuard
 
         foreach (var s in rawStrings)
         {
-            lines.AddRange(s.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries));
+            var collapsed = CollapseLineContinuations(s);
+            lines.AddRange(collapsed.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries));
         }
 
         return lines;
+    }
+
+    private static string CollapseLineContinuations(string value) =>
+        string.IsNullOrEmpty(value)
+            ? string.Empty
+            : Regex.Replace(value, @"\\\r?\n", " ", RegexOptions.None, RegexTimeout);
+
+    private static string SanitizeRsyncOrTarExcludeArgs(string line)
+    {
+        if (string.IsNullOrEmpty(line) || !line.Contains("--exclude", StringComparison.OrdinalIgnoreCase))
+        {
+            return line;
+        }
+
+        // Split on shell control operators while preserving separators so RsyncExcludeArgRegex
+        // is ONLY applied to segments whose main command is rsync or tar.
+        var parts = Regex.Split(line, @"(\s*(?:&&|\|\||[;|])\s*)", RegexOptions.None, RegexTimeout);
+        var sb = new StringBuilder(line.Length);
+        foreach (var part in parts)
+        {
+            var trimmed = part.TrimStart();
+            if (trimmed.Length == 0 || trimmed[0] is ';' or '|' or '&')
+            {
+                sb.Append(part);
+                continue;
+            }
+
+            // Skip leading env assignments (KEY=VAL) and wrappers (sudo/env) to find main command.
+            var tokens = trimmed.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+            var mainCmd = string.Empty;
+            foreach (var tok in tokens)
+            {
+                if (tok.Contains('=') && !tok.StartsWith('-'))
+                {
+                    continue;
+                }
+
+                var clean = Path.GetFileNameWithoutExtension(tok.Trim('"', '\'').Replace('\\', '/')).ToLowerInvariant();
+                if (clean is "sudo" or "env" or "command" or "nohup" or "timeout")
+                {
+                    continue;
+                }
+
+                mainCmd = clean;
+                break;
+            }
+
+            sb.Append(mainCmd is "rsync" or "tar" ? RsyncExcludeArgRegex.Replace(part, " ") : part);
+        }
+
+        return sb.ToString();
     }
 
     private static void CollectGuardJsonRawStrings(JsonElement element, List<string> parts)

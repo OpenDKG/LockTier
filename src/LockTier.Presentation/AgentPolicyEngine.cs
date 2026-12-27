@@ -408,10 +408,75 @@ public static class AgentPolicyEngine
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         TimeSpan.FromMilliseconds(150));
 
-    private static readonly Regex FindTestsRootRegex = new(
-        @"(?:^|[\s;|&(])find\s+(?:\./)?(?:tests?|__tests__|spec)(?:/[^\s]*)?(?:\s|$)",
+    private static readonly Regex FindSingleTestsRootTokenRegex = new(
+        @"^(?:\./)?(?:tests?|__tests__|spec)(?:/[^\s]*)?$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         TimeSpan.FromMilliseconds(150));
+
+    private static bool AreAllFindRootsInsideTests(string slashNorm)
+    {
+        var segments = Regex.Split(slashNorm, @"(?:&&|\|\||[;|(\r\n])", RegexOptions.None, TimeSpan.FromMilliseconds(150));
+        var sawFind = false;
+        foreach (var rawSeg in segments)
+        {
+            var tokens = rawSeg.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+            var findIdx = -1;
+            for (var i = 0; i < tokens.Length; i++)
+            {
+                var cmd = tokens[i].Trim('"', '\'');
+                if (cmd.Equals("find", StringComparison.OrdinalIgnoreCase) ||
+                    cmd.EndsWith("/find", StringComparison.OrdinalIgnoreCase))
+                {
+                    findIdx = i;
+                    break;
+                }
+            }
+
+            if (findIdx < 0)
+            {
+                continue;
+            }
+
+            sawFind = true;
+            var rootCount = 0;
+            for (var i = findIdx + 1; i < tokens.Length; i++)
+            {
+                var tok = tokens[i].Trim('"', '\'');
+                if (tok.Length == 0) continue;
+
+                // Leading find traversal flags (-H, -L, -P, -O*, -D <opt>) precede roots.
+                if (rootCount == 0 && (tok is "-h" or "-l" or "-p" || tok.StartsWith("-o", StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+
+                if (rootCount == 0 && tok.Equals("-d", StringComparison.OrdinalIgnoreCase))
+                {
+                    i++;
+                    continue;
+                }
+
+                // Predicates/expressions start with '-', '!', '(', or ','.
+                if (tok[0] is '-' or '!' or '(' or ',')
+                {
+                    break;
+                }
+
+                rootCount++;
+                if (tok.Contains("..", StringComparison.Ordinal) || !FindSingleTestsRootTokenRegex.IsMatch(tok))
+                {
+                    return false;
+                }
+            }
+
+            if (rootCount == 0)
+            {
+                return false;
+            }
+        }
+
+        return sawFind;
+    }
 
     private static string? FindProtectedPathInCommand(string normalizedLower)
     {
@@ -500,7 +565,7 @@ public static class AgentPolicyEngine
         if (FindCommandBoundaryRegex.IsMatch(slashNorm) &&
             FindExecFlagBoundaryRegex.IsMatch(slashNorm) &&
             (FindSensitiveTokenRegex.IsMatch(slashNorm) ||
-             (FindCredentialsTokenRegex.IsMatch(slashNorm) && !FindTestsRootRegex.IsMatch(slashNorm))))
+             (FindCredentialsTokenRegex.IsMatch(slashNorm) && !AreAllFindRootsInsideTests(slashNorm))))
         {
             return "find -exec credential enumeration";
         }

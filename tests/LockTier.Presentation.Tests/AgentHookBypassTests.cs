@@ -600,7 +600,7 @@ public sealed class AgentHookBypassTests
         IReadOnlyList<string> args,
         string workingDir,
         string? stdin,
-        IReadOnlyDictionary<string, string>? envOverrides = null)
+        Dictionary<string, string>? envOverrides = null)
     {
         var start = new ProcessStartInfo(fileName)
         {
@@ -621,6 +621,21 @@ public sealed class AgentHookBypassTests
             foreach (var pair in envOverrides)
             {
                 start.Environment[pair.Key] = pair.Value;
+            }
+
+            if (!OperatingSystem.IsWindows() &&
+                envOverrides.TryGetValue("LOCALAPPDATA", out var localAppDataOverride) &&
+                !string.IsNullOrWhiteSpace(localAppDataOverride))
+            {
+                if (!envOverrides.ContainsKey("XDG_DATA_HOME"))
+                {
+                    start.Environment["XDG_DATA_HOME"] = localAppDataOverride;
+                }
+
+                if (!envOverrides.ContainsKey("HOME"))
+                {
+                    start.Environment["HOME"] = localAppDataOverride;
+                }
             }
         }
 

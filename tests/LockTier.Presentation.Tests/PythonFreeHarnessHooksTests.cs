@@ -456,6 +456,10 @@ public sealed class PythonFreeHarnessHooksTests : IDisposable
         if (!OperatingSystem.IsWindows())
         {
             psi.Environment["HOME"] = localAppData;
+            if (OperatingSystem.IsLinux())
+            {
+                psi.Environment["XDG_DATA_HOME"] = Path.Combine(localAppData, ".local", "share");
+            }
         }
         psi.Environment["LOCKTIER_DISABLE_NEURAL_HOOK"] = "1";
         foreach (var arg in args)

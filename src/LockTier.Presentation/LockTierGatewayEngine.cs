@@ -71,8 +71,8 @@ public sealed class LockTierGatewayEngine : IDisposable
 
     private static readonly (string Name, Regex Pattern)[] RedactablePatterns =
     [
-        ("PEM-PRIVATE-KEY", new Regex(@"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----(?:(?!-----BEGIN )(?:\\n|[\s\S])){0,8192}?-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----", RegexOptions.Compiled, RegexTimeout)),
-        ("PGP-PRIVATE-KEY", new Regex(@"-----BEGIN PGP PRIVATE KEY BLOCK-----(?:(?!-----BEGIN )(?:\\n|[\s\S])){0,16384}?-----END PGP PRIVATE KEY BLOCK-----", RegexOptions.Compiled, RegexTimeout)),
+        ("PEM-PRIVATE-KEY", new Regex(@"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----(?:(?!-----BEGIN )[\s\S]){0,8192}?-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----", RegexOptions.Compiled, RegexTimeout)),
+        ("PGP-PRIVATE-KEY", new Regex(@"-----BEGIN PGP PRIVATE KEY BLOCK-----(?:(?!-----BEGIN )[\s\S]){0,16384}?-----END PGP PRIVATE KEY BLOCK-----", RegexOptions.Compiled, RegexTimeout)),
         ("PUTTY-PRIVATE-KEY", new Regex(@"PuTTY-User-Key-File-\d+:[^\r\n""\\]*", RegexOptions.Compiled, RegexTimeout)),
         ("AI-API-KEY", new Regex(@"\bsk-(?:proj-|ant-api\d{2}-)?[A-Za-z0-9_-]{24,}\b", RegexOptions.NonBacktracking, RegexTimeout)),
         ("STRIPE-SECRET", new Regex(@"\b(?:sk|rk)_live_[A-Za-z0-9]{20,}\b", RegexOptions.Compiled, RegexTimeout)),
@@ -161,6 +161,36 @@ public sealed class LockTierGatewayEngine : IDisposable
         ".cognitiveservices.azure.com",
     ];
 
+    private static bool IsBedrockRuntimeHost(string host)
+    {
+        const string prefix = "bedrock-runtime.";
+        const string suffix = ".amazonaws.com";
+        if (!host.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+            !host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) ||
+            host.Length <= prefix.Length + suffix.Length)
+        {
+            return false;
+        }
+
+        var region = host.AsSpan(prefix.Length, host.Length - prefix.Length - suffix.Length);
+        return !region.IsEmpty && !region.Contains('.');
+    }
+
+    private static bool IsVertexAiPlatformHost(string host)
+    {
+        const string dashSuffix = "-aiplatform.googleapis.com";
+        if (host.EndsWith(dashSuffix, StringComparison.OrdinalIgnoreCase) &&
+            host.Length > dashSuffix.Length)
+        {
+            var region = host.AsSpan(0, host.Length - dashSuffix.Length);
+            return !region.IsEmpty && !region.Contains('.');
+        }
+
+        const string dotSuffix = ".aiplatform.googleapis.com";
+        return host.EndsWith(dotSuffix, StringComparison.OrdinalIgnoreCase) &&
+               host.Length > dotSuffix.Length;
+    }
+
     internal static bool IsMatchingProviderAuthHeader(
         string headerName,
         Uri upstreamBaseUri,
@@ -186,9 +216,8 @@ public sealed class LockTierGatewayEngine : IDisposable
         {
             return AuthorizationProviderHosts.Any(h => string.Equals(host, h, StringComparison.OrdinalIgnoreCase)) ||
                    AuthorizationProviderSuffixes.Any(s => host.EndsWith(s, StringComparison.OrdinalIgnoreCase) && host.Length > s.Length) ||
-                   (host.StartsWith("bedrock-runtime.", StringComparison.OrdinalIgnoreCase) &&
-                    host.EndsWith(".amazonaws.com", StringComparison.OrdinalIgnoreCase) &&
-                    host.Length > "bedrock-runtime..amazonaws.com".Length);
+                   IsVertexAiPlatformHost(host) ||
+                   IsBedrockRuntimeHost(host);
         }
 
         if (string.Equals(headerName, "X-Api-Key", StringComparison.OrdinalIgnoreCase))
@@ -204,8 +233,7 @@ public sealed class LockTierGatewayEngine : IDisposable
         if (string.Equals(headerName, "x-goog-api-key", StringComparison.OrdinalIgnoreCase))
         {
             return string.Equals(host, "generativelanguage.googleapis.com", StringComparison.OrdinalIgnoreCase) ||
-                   (host.EndsWith(".aiplatform.googleapis.com", StringComparison.OrdinalIgnoreCase) &&
-                    host.Length > ".aiplatform.googleapis.com".Length);
+                   IsVertexAiPlatformHost(host);
         }
 
         return false;
@@ -977,16 +1005,33 @@ public sealed class LockTierGatewayEngine : IDisposable
                 // \uXXXX/Base64/Hex so raw regexes cannot safely redact it, redactedCount stays 0
                 // and block mode blocks the obfuscated exfiltration attempt cleanly.
                 var target = processed;
+                var redactionTimedOut = false;
                 foreach (var (name, regex) in RedactablePatterns)
                 {
-                    target = regex.Replace(target, _ =>
+                    try
                     {
-                        redactedCount++;
-                        return $"[LOCKTIER-REDACTED:{name}]";
-                    });
+                        target = regex.Replace(target, _ =>
+                        {
+                            redactedCount++;
+                            return $"[LOCKTIER-REDACTED:{name}]";
+                        });
+                    }
+                    catch (RegexMatchTimeoutException)
+                    {
+                        redactionTimedOut = true;
+                        findings.Add($"DLP: Redaction regex timeout for {name} (fail-closed)");
+                        break;
+                    }
                 }
 
-                processed = target;
+                if (redactionTimedOut)
+                {
+                    redactedCount = 0;
+                }
+                else
+                {
+                    processed = target;
+                }
             }
         }
 
@@ -1078,13 +1123,33 @@ public sealed class LockTierGatewayEngine : IDisposable
 
             if (_redactSecrets)
             {
+                var redactionTimedOut = false;
+                var target = processed;
                 foreach (var (name, regex) in RedactablePatterns)
                 {
-                    processed = regex.Replace(processed, _ =>
+                    try
                     {
-                        redactedCount++;
-                        return $"[LOCKTIER-REDACTED:{name}]";
-                    });
+                        target = regex.Replace(target, _ =>
+                        {
+                            redactedCount++;
+                            return $"[LOCKTIER-REDACTED:{name}]";
+                        });
+                    }
+                    catch (RegexMatchTimeoutException)
+                    {
+                        redactionTimedOut = true;
+                        findings.Add($"Response DLP: Redaction regex timeout for {name} (fail-closed)");
+                        break;
+                    }
+                }
+
+                if (redactionTimedOut)
+                {
+                    redactedCount = 0;
+                }
+                else
+                {
+                    processed = target;
                 }
             }
         }
@@ -2688,11 +2753,19 @@ public sealed class LockTierGatewayEngine : IDisposable
         var current = input;
         foreach (var (name, regex) in RedactablePatterns)
         {
-            current = regex.Replace(current, _ =>
+            try
             {
-                redacted++;
-                return $"[LOCKTIER-REDACTED:{name}]";
-            });
+                current = regex.Replace(current, _ =>
+                {
+                    redacted++;
+                    return $"[LOCKTIER-REDACTED:{name}]";
+                });
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                count = redacted + 1;
+                return $"[LOCKTIER-REDACTED:{name}-TIMEOUT]";
+            }
         }
 
         count = redacted;

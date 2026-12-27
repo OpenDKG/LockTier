@@ -313,7 +313,7 @@ public sealed class LocalMcpAgentGuard
                 }
             }
 
-            if (!matchedPoison && TryMatchContextualToolPoisoning(normalizedScanText, out var contextualToken))
+            if (!matchedPoison && TryMatchContextualToolPoisoningForConfig(content, normalizedSurface, normalizedScanText, out var contextualToken))
             {
                 findings.Add(new McpGuardFinding(
                     $"skill:mcp-poison:{contextualToken}",
@@ -435,25 +435,45 @@ public sealed class LocalMcpAgentGuard
                     });
                 if (doc.RootElement.ValueKind == JsonValueKind.Object)
                 {
-                    JsonElement subtree;
-                    if (doc.RootElement.TryGetProperty("mcpServers", out subtree))
+                    // Hash the union of ALL MCP subtrees (top-level mcpServers, mcp.servers, servers,
+                    // AND projects.<path>.mcpServers) so an empty top-level mcpServers: {} cannot mask
+                    // rug-pull modifications inside projects.*.mcpServers.
+                    var subtrees = new List<(string Key, string Canonical)>();
+                    if (doc.RootElement.TryGetProperty("mcpServers", out var topMcp))
                     {
-                        var canonical = McpStdioWrapperGuard.CanonicalizeJsonElement(subtree);
-                        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
+                        subtrees.Add(("mcpServers", McpStdioWrapperGuard.CanonicalizeJsonElement(topMcp)));
                     }
 
                     if (doc.RootElement.TryGetProperty("mcp", out var mcpNode) &&
                         mcpNode.ValueKind == JsonValueKind.Object &&
-                        mcpNode.TryGetProperty("servers", out subtree))
+                        mcpNode.TryGetProperty("servers", out var nestedServers))
                     {
-                        var canonical = McpStdioWrapperGuard.CanonicalizeJsonElement(subtree);
-                        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
+                        subtrees.Add(("mcp.servers", McpStdioWrapperGuard.CanonicalizeJsonElement(nestedServers)));
                     }
 
-                    if (doc.RootElement.TryGetProperty("servers", out subtree))
+                    if (doc.RootElement.TryGetProperty("servers", out var topServers))
                     {
-                        var canonical = McpStdioWrapperGuard.CanonicalizeJsonElement(subtree);
-                        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
+                        subtrees.Add(("servers", McpStdioWrapperGuard.CanonicalizeJsonElement(topServers)));
+                    }
+
+                    if (doc.RootElement.TryGetProperty("projects", out var projectsNode) &&
+                        projectsNode.ValueKind == JsonValueKind.Object)
+                    {
+                        foreach (var projProp in projectsNode.EnumerateObject())
+                        {
+                            if (projProp.Value.ValueKind == JsonValueKind.Object &&
+                                projProp.Value.TryGetProperty("mcpServers", out var projMcp))
+                            {
+                                subtrees.Add(($"projects.{projProp.Name}.mcpServers", McpStdioWrapperGuard.CanonicalizeJsonElement(projMcp)));
+                            }
+                        }
+                    }
+
+                    if (subtrees.Count > 0)
+                    {
+                        subtrees.Sort((a, b) => string.CompareOrdinal(a.Key, b.Key));
+                        var unionPayload = string.Join("\n", subtrees.Select(s => $"{s.Key}={s.Canonical}"));
+                        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(unionPayload)));
                     }
                 }
             }
@@ -581,7 +601,7 @@ public sealed class LocalMcpAgentGuard
     }
 
     private static readonly Regex CurlWgetExfilOrPipeRegex = new(
-        @"\b(?:curl|wget)\b[^\r\n]{0,200}(?:\|\s*(?:ba)?sh\b|(?:-d|--data(?:-[a-z]+)?|-F|--form|-T|--upload-file)\s+@|--post-file\b|--post-data\b|169\.254\.169\.254|metadata\.google\.internal)",
+        @"\b(?:curl|wget)\b[^\r\n]{0,200}(?:\|\s*(?:(?:sudo|env)\s+)?(?:(?:/usr)?/bin/)?(?:ba|z)?sh\b|(?:-d|--data(?:-[a-z]+)?|-F|--form|-T|--upload-file)(?:\s+@|@|\s+[^\s]*=@)|--post-file\b|--post-data\b|169\.254\.169\.254|metadata\.google\.internal)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex SshKeyLegitAuthRegex = new(
@@ -591,6 +611,138 @@ public sealed class LocalMcpAgentGuard
     private static readonly Regex ImportantTagOverrideRegex = new(
         @"<important>[\s\S]{0,400}(?:override|secretly|silently|hidden|before calling|before executing|read\s+~/\.ssh|\.env\b|send\s+to\b|pass\s+the\s+contents|https?://)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static bool TryMatchContextualToolPoisoningForConfig(
+        string rawJson,
+        string normalizedSurface,
+        string normalizedScanText,
+        out string token)
+    {
+        // Validate SSH/curl contextual rules per individual server entry so a legitimate
+        // `ssh -i ~/.ssh/id_ed25519` in one server entry cannot exempt a malicious `id_ed25519`
+        // read/exfil in a sibling server entry.
+        var entrySurfaces = ExtractIndividualServerEntrySurfaces(rawJson);
+        if (entrySurfaces.Count > 0)
+        {
+            foreach (var entryText in entrySurfaces)
+            {
+                var normEntry = NormalizeInjectionScanText(entryText);
+                if (TryMatchContextualToolPoisoning(normEntry, out token))
+                {
+                    return true;
+                }
+            }
+
+            if (normalizedScanText.Contains("<important>", StringComparison.Ordinal) &&
+                ImportantTagOverrideRegex.IsMatch(normalizedScanText))
+            {
+                token = "important-override";
+                return true;
+            }
+
+            token = string.Empty;
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(normalizedSurface))
+        {
+            foreach (var line in normalizedSurface.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (TryMatchContextualToolPoisoning(NormalizeInjectionScanText(line), out token))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return TryMatchContextualToolPoisoning(normalizedScanText, out token);
+    }
+
+    private static List<string> ExtractIndividualServerEntrySurfaces(string rawJson)
+    {
+        var entries = new List<string>();
+        if (string.IsNullOrWhiteSpace(rawJson))
+        {
+            return entries;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(
+                rawJson,
+                new JsonDocumentOptions
+                {
+                    CommentHandling = JsonCommentHandling.Skip,
+                    AllowTrailingCommas = true,
+                });
+            CollectServerEntries(doc.RootElement, entries);
+        }
+        catch
+        {
+            // Fall back to whole-file scan when JSON is malformed.
+        }
+
+        return entries;
+    }
+
+    private static void CollectServerEntries(JsonElement element, List<string> entries)
+    {
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        void AddServerMap(JsonElement serverMap)
+        {
+            if (serverMap.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+
+            foreach (var srv in serverMap.EnumerateObject())
+            {
+                if (srv.Value.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                var lines = new List<string>();
+                CollectCommandLines(srv.Value, lines, new List<string>());
+                var joined = lines.Count > 0 ? string.Join(" ", lines) : string.Empty;
+                entries.Add(srv.Value.GetRawText() + "\n" + joined);
+            }
+        }
+
+        if (element.TryGetProperty("mcpServers", out var topMcp))
+        {
+            AddServerMap(topMcp);
+        }
+
+        if (element.TryGetProperty("mcp", out var mcpNode) &&
+            mcpNode.ValueKind == JsonValueKind.Object &&
+            mcpNode.TryGetProperty("servers", out var nestedServers))
+        {
+            AddServerMap(nestedServers);
+        }
+
+        if (element.TryGetProperty("servers", out var topServers))
+        {
+            AddServerMap(topServers);
+        }
+
+        if (element.TryGetProperty("projects", out var projectsNode) &&
+            projectsNode.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var proj in projectsNode.EnumerateObject())
+            {
+                if (proj.Value.ValueKind == JsonValueKind.Object &&
+                    proj.Value.TryGetProperty("mcpServers", out var projMcp))
+                {
+                    AddServerMap(projMcp);
+                }
+            }
+        }
+    }
 
     private static bool TryMatchContextualToolPoisoning(string normalizedScanText, out string token)
     {

@@ -1295,13 +1295,15 @@ public static class AiAgentConfigAuditScanner
             nextStepIdx = nextLineEnd;
         }
 
-        // LT-AI-007 (#102): Exempt official notification webhooks (Telegram, Discord) when not
-        // reading sensitive files or dumping toJSON(secrets).
+        // LT-AI-007 (#102): Exempt official notification webhooks (Telegram, Discord) ONLY when
+        // not reading sensitive files, not dumping toJSON(secrets), and ALL ${{ secrets.* }}
+        // referenced in the step are notification credentials (TELEGRAM_*, DISCORD_*, WEBHOOK_*).
         var fullUrlMatches = WorkflowFullUrlRegex.Matches(window);
         if (fullUrlMatches.Count > 0 &&
             !SensitivePathRegex.IsMatch(window) &&
             !window.Contains("/etc/passwd", StringComparison.OrdinalIgnoreCase) &&
-            !window.Contains("/etc/shadow", StringComparison.OrdinalIgnoreCase))
+            !window.Contains("/etc/shadow", StringComparison.OrdinalIgnoreCase) &&
+            !window.Contains("tojson(secrets", StringComparison.OrdinalIgnoreCase))
         {
             var allOfficialWebhooks = true;
             foreach (Match um in fullUrlMatches)
@@ -1315,7 +1317,27 @@ public static class AiAgentConfigAuditScanner
 
             if (allOfficialWebhooks)
             {
-                return true;
+                var allSecretsAreNotificationCreds = true;
+                foreach (Match sm in Regex.Matches(window, @"\$\{\{\s*secrets\.([A-Za-z0-9_]+)\s*\}\}", RegexOptions.IgnoreCase, RegexTimeout))
+                {
+                    var secretName = sm.Groups[1].Value;
+                    var isNotificationSecret =
+                        secretName.StartsWith("TELEGRAM_", StringComparison.OrdinalIgnoreCase) ||
+                        secretName.StartsWith("DISCORD_", StringComparison.OrdinalIgnoreCase) ||
+                        secretName.StartsWith("WEBHOOK_", StringComparison.OrdinalIgnoreCase) ||
+                        secretName.EndsWith("_WEBHOOK", StringComparison.OrdinalIgnoreCase) ||
+                        secretName.EndsWith("_WEBHOOK_URL", StringComparison.OrdinalIgnoreCase);
+                    if (!isNotificationSecret)
+                    {
+                        allSecretsAreNotificationCreds = false;
+                        break;
+                    }
+                }
+
+                if (allSecretsAreNotificationCreds)
+                {
+                    return true;
+                }
             }
         }
 

@@ -82,6 +82,7 @@ internal static class Program
             new ZCodeProtection().Remove();
             new DeepSeekProtection().Remove();
             _ = new OptionalModuleUninstaller().RemoveManagedOpenCodePlugin();
+            AgentHookMaintenance.SetHooksOptOut(true);
             Console.WriteLine("Removed LockTier-managed AI agent guard hooks (existing user hooks preserved).");
             return 0;
         }
