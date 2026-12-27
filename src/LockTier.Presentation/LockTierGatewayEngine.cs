@@ -195,10 +195,7 @@ public sealed class LockTierGatewayEngine : IDisposable
         _siemWebhookUri = _license.HasSiemExportEntitlement ? siemWebhookUri : null;
         _gatewayAuthToken = string.IsNullOrWhiteSpace(gatewayAuthToken) ? null : gatewayAuthToken.Trim();
         _secretVault = secretVault;
-        _paymentGuard = paymentGuard ?? new AgentPaymentGuardEngine(
-            new AgentPaymentGuardPolicyStore().LoadOrDefault(),
-            new PaymentSpendLedger(),
-            _bloom);
+        _paymentGuard = paymentGuard ?? AgentPaymentGuardEngine.CreateFromStore(bloom: _bloom);
         _ownsHttp = upstreamHttp is null;
         _upstreamHttp = upstreamHttp ?? new HttpClient(new SocketsHttpHandler
         {

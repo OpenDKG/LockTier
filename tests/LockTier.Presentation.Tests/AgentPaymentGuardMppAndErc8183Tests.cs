@@ -188,4 +188,55 @@ public sealed class AgentPaymentGuardMppAndErc8183Tests : IDisposable
         Assert.True(getSession.Allowed);
         Assert.False(getSession.IsPaymentContext);
     }
+
+    [Fact]
+    public void Truncated_calldata_erc8183_hooks_array_www_authenticate_and_conflicting_x402_asset_are_blocked()
+    {
+        var eval = "0x1111111111111111111111111111111111111111";
+        var provider = "0x2222222222222222222222222222222222222222";
+        var rogueHook = "0x4444444444444444444444444444444444444444";
+        var engine = CreateEngine(new AgentPaymentGuardPolicy
+        {
+            MaxPerTxUsd = 10m,
+            AllowlistEvaluators = [eval],
+        });
+
+        // 1. Short / truncated calldata for setApprovalForAll, permit, transfer, transferFrom, EIP-3009
+        foreach (var shortData in new[]
+        {
+            "0xa22cb4650000000000000000000000001111111111111111111111111111111111111111", // truncated setApprovalForAll
+            "0xd505accf0000000000000000000000001111111111111111111111111111111111111111", // truncated permit
+            "0x87517c450000000000000000000000001111111111111111111111111111111111111111", // truncated Permit2.approve
+            "0xa9059cbb0000000000000000000000001111111111111111111111111111111111111111", // truncated transfer
+            "0x23b872dd0000000000000000000000001111111111111111111111111111111111111111", // truncated transferFrom
+            "0xe3ee160e0000000000000000000000001111111111111111111111111111111111111111", // truncated EIP-3009
+        })
+        {
+            var res = engine.EvaluateMcpToolCall("wallet", "send_transaction", $"{{\"to\":\"{provider}\",\"data\":\"{shortData}\"}}");
+            Assert.False(res.Allowed);
+            Assert.Equal("LT-PAY-MALFORMED-CALLDATA", res.RuleId);
+        }
+
+        // 2. ERC-8183 hooks array with untrusted hook
+        var arrayHook = engine.EvaluateMcpToolCall("acp-escrow", "fund_job",
+            $"{{\"evaluator\":\"{eval}\",\"provider\":\"{provider}\",\"hooks\":[\"{rogueHook}\"],\"budget_usd\":2.00,\"expiredAt\":1893456000}}");
+        Assert.False(arrayHook.Allowed);
+        Assert.Equal("LT-PAY-ERC8183-UNTRUSTED-HOOK", arrayHook.RuleId);
+
+        // 3. HTTP 402 WWW-Authenticate over-cap challenge
+        var wwwDecision = engine.EvaluateInboundHttp402(
+            new Uri("https://api.merchant.example/resource"),
+            [("WWW-Authenticate", "Payment realm=\"api\", amount=\"99.50\", currency=\"USD\"")],
+            null);
+        Assert.False(wwwDecision.Allowed);
+
+        // 4. Outbound x402 conflicting asset fields
+        var x402Payload = "{\"asset\":\"USDC\",\"network\":\"base\",\"value\":\"1000000\",\"payload\":{\"token\":\"WBTC\"}}";
+        var x402B64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(x402Payload));
+        var x402Res = engine.EvaluateOutboundHttpPayment(
+            new Uri("https://api.merchant.example/pay"),
+            [("X-PAYMENT", x402B64)]);
+        Assert.False(x402Res.Allowed);
+        Assert.Equal("LT-PAY-AMBIGUOUS-FIELDS", x402Res.RuleId);
+    }
 }

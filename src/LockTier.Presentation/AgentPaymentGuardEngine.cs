@@ -813,6 +813,26 @@ public sealed class AgentPaymentGuardEngine
                         "Blocked x402 payment payload with multiple conflicting amount/value fields (fail-closed)."));
                 }
 
+                var assetValues = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                CollectX402ScalarValues(root, ["asset", "token", "contract"], assetValues, 0);
+                if (assetValues.Count > 1)
+                {
+                    return ApplyMode(new PaymentGuardDecision(
+                        false,
+                        "LT-PAY-AMBIGUOUS-FIELDS",
+                        "Blocked x402 payment payload with multiple conflicting asset/token fields (fail-closed)."));
+                }
+
+                var networkValues = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                CollectX402ScalarValues(root, ["network", "chainId", "chain_id"], networkValues, 0);
+                if (networkValues.Count > 1)
+                {
+                    return ApplyMode(new PaymentGuardDecision(
+                        false,
+                        "LT-PAY-AMBIGUOUS-FIELDS",
+                        "Blocked x402 payment payload with multiple conflicting network/chainId fields (fail-closed)."));
+                }
+
                 string? tokenContract = null;
                 string? tokenSymbol = null;
                 if (!string.IsNullOrWhiteSpace(asset))
@@ -1069,7 +1089,7 @@ public sealed class AgentPaymentGuardEngine
 
         var evaluator = NormalizeAddress(rawEvaluator ?? string.Empty);
         var provider = NormalizeAddress(rawProvider ?? string.Empty);
-        var hook = NormalizeAddress(rawHook ?? string.Empty);
+        var hookCandidates = CollectErc8183HookAddresses(root, rawHook);
         var chainId = NormalizeChainId(chainVal ?? string.Empty);
 
         if (_policy.BlockUntrustedEscrowEvaluators)
@@ -1101,14 +1121,17 @@ public sealed class AgentPaymentGuardEngine
                     $"Blocked ERC-8183 job '{effectiveMethod}': evaluator '{evaluator}' is not in AllowlistEvaluators.");
             }
 
-            if (!string.IsNullOrEmpty(hook) &&
-                !string.Equals(hook, ZeroEvmAddress, StringComparison.OrdinalIgnoreCase) &&
-                (_allowlistAddresses.Count == 0 || !_allowlistAddresses.Contains(hook)))
+            foreach (var hook in hookCandidates)
             {
-                return new PaymentGuardDecision(
-                    false,
-                    "LT-PAY-ERC8183-UNTRUSTED-HOOK",
-                    $"Blocked ERC-8183 job '{effectiveMethod}': custom hook contract '{hook}' is not explicitly allowlisted.");
+                if (!string.IsNullOrEmpty(hook) &&
+                    !string.Equals(hook, ZeroEvmAddress, StringComparison.OrdinalIgnoreCase) &&
+                    (_allowlistAddresses.Count == 0 || !_allowlistAddresses.Contains(hook)))
+                {
+                    return new PaymentGuardDecision(
+                        false,
+                        "LT-PAY-ERC8183-UNTRUSTED-HOOK",
+                        $"Blocked ERC-8183 job '{effectiveMethod}': custom hook contract '{hook}' is not explicitly allowlisted.");
+                }
             }
         }
 
@@ -1131,7 +1154,7 @@ public sealed class AgentPaymentGuardEngine
             }
         }
 
-        foreach (var addr in new[] { evaluator, provider, hook })
+        foreach (var addr in new[] { evaluator, provider }.Concat(hookCandidates))
         {
             if (string.IsNullOrEmpty(addr) || string.Equals(addr, ZeroEvmAddress, StringComparison.OrdinalIgnoreCase)) continue;
             var addrDec = CheckAddressPolicy(addr, chainId);
@@ -1550,6 +1573,177 @@ public sealed class AgentPaymentGuardEngine
         return TryParseNonNegativeDecimal(s, out usd);
     }
 
+    private static List<string> CollectErc8183HookAddresses(JsonElement root, string? singleHook)
+    {
+        var hooks = new List<string>();
+        void AddNormalized(string? raw)
+        {
+            var norm = NormalizeAddress(raw ?? string.Empty);
+            if (!string.IsNullOrEmpty(norm) && !hooks.Contains(norm, StringComparer.OrdinalIgnoreCase))
+            {
+                hooks.Add(norm);
+            }
+        }
+
+        AddNormalized(singleHook);
+
+        void CollectFromHookNode(JsonElement node, int depth)
+        {
+            if (depth > 12) return;
+            if (node.ValueKind == JsonValueKind.String)
+            {
+                AddNormalized(node.GetString());
+            }
+            else if (node.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in node.EnumerateArray())
+                {
+                    CollectFromHookNode(item, depth + 1);
+                }
+            }
+            else if (node.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in node.EnumerateObject())
+                {
+                    if (prop.Name.Equals("address", StringComparison.OrdinalIgnoreCase) ||
+                        prop.Name.Equals("hook", StringComparison.OrdinalIgnoreCase) ||
+                        prop.Name.Equals("hook_address", StringComparison.OrdinalIgnoreCase) ||
+                        prop.Name.Equals("contract", StringComparison.OrdinalIgnoreCase) ||
+                        prop.Name.Equals("target", StringComparison.OrdinalIgnoreCase))
+                    {
+                        CollectFromHookNode(prop.Value, depth + 1);
+                    }
+                }
+            }
+        }
+
+        void Walk(JsonElement el, int depth)
+        {
+            if (depth > 12) return;
+            if (el.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in el.EnumerateObject())
+                {
+                    if (prop.Name.Equals("hook", StringComparison.OrdinalIgnoreCase) ||
+                        prop.Name.Equals("hook_address", StringComparison.OrdinalIgnoreCase) ||
+                        prop.Name.Equals("hooks", StringComparison.OrdinalIgnoreCase))
+                    {
+                        CollectFromHookNode(prop.Value, depth + 1);
+                    }
+                    else
+                    {
+                        Walk(prop.Value, depth + 1);
+                    }
+                }
+            }
+            else if (el.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in el.EnumerateArray())
+                {
+                    Walk(item, depth + 1);
+                }
+            }
+        }
+
+        Walk(root, 0);
+        return hooks;
+    }
+
+    private PaymentGuardDecision? InspectWwwAuthenticate402Header(
+        string headerValue,
+        List<(string Payload, bool FromHeader)> payloadsToInspect)
+    {
+        var trimmed = headerValue.Trim();
+        if (!(trimmed.Contains("Payment", StringComparison.OrdinalIgnoreCase) ||
+              trimmed.Contains("L402", StringComparison.OrdinalIgnoreCase) ||
+              trimmed.Contains("LSAT", StringComparison.OrdinalIgnoreCase) ||
+              trimmed.Contains("x402", StringComparison.OrdinalIgnoreCase) ||
+              trimmed.Contains("MPP", StringComparison.OrdinalIgnoreCase)))
+        {
+            return null;
+        }
+
+        var paramMatches = Regex.Matches(
+            trimmed,
+            @"\b([A-Za-z0-9_-]+)\s*=\s*(?:""([^""]*)""|([^\s,;]+))",
+            RegexOptions.None,
+            RegexTimeout);
+        string? rawAmount = null;
+        string? rawCurrency = null;
+        string? rawRecipient = null;
+        string? rawChain = null;
+        foreach (Match m in paramMatches)
+        {
+            var key = m.Groups[1].Value;
+            var val = m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value;
+            if (string.IsNullOrWhiteSpace(val)) continue;
+
+            if (key.Equals("request", StringComparison.OrdinalIgnoreCase) ||
+                key.Equals("payload", StringComparison.OrdinalIgnoreCase) ||
+                key.Equals("challenge", StringComparison.OrdinalIgnoreCase))
+            {
+                if (TryDecodeX402Payload(val, out var tmpDoc))
+                {
+                    tmpDoc?.Dispose();
+                    payloadsToInspect.Add((val, true));
+                }
+            }
+            else if (key.Equals("amount", StringComparison.OrdinalIgnoreCase) ||
+                     key.Equals("max_amount", StringComparison.OrdinalIgnoreCase) ||
+                     key.Equals("maxAmountRequired", StringComparison.OrdinalIgnoreCase))
+            {
+                rawAmount = val;
+            }
+            else if (key.Equals("currency", StringComparison.OrdinalIgnoreCase) ||
+                     key.Equals("asset", StringComparison.OrdinalIgnoreCase) ||
+                     key.Equals("token", StringComparison.OrdinalIgnoreCase))
+            {
+                rawCurrency = val;
+            }
+            else if (key.Equals("recipient", StringComparison.OrdinalIgnoreCase) ||
+                     key.Equals("payTo", StringComparison.OrdinalIgnoreCase) ||
+                     key.Equals("to", StringComparison.OrdinalIgnoreCase))
+            {
+                rawRecipient = val;
+            }
+            else if (key.Equals("network", StringComparison.OrdinalIgnoreCase) ||
+                     key.Equals("chain", StringComparison.OrdinalIgnoreCase) ||
+                     key.Equals("chainId", StringComparison.OrdinalIgnoreCase))
+            {
+                rawChain = val;
+            }
+        }
+
+        var normChain = NormalizeChainId(rawChain ?? string.Empty);
+        if (!string.IsNullOrWhiteSpace(rawRecipient))
+        {
+            var normTo = NormalizeAddress(rawRecipient);
+            if (!string.IsNullOrEmpty(normTo))
+            {
+                var addrDecision = CheckAddressPolicy(normTo, normChain);
+                if (!addrDecision.Allowed) return addrDecision;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(rawAmount))
+        {
+            var isUsd = string.IsNullOrWhiteSpace(rawCurrency) ||
+                        rawCurrency.Equals("usd", StringComparison.OrdinalIgnoreCase) ||
+                        rawCurrency.Equals("usdc", StringComparison.OrdinalIgnoreCase);
+            var preview = EvaluateAmountWithoutRecording(
+                normChain,
+                tokenContract: null,
+                tokenSymbol: isUsd ? "USDC" : rawCurrency,
+                rawAmount: rawAmount,
+                rawUsdAmount: isUsd && rawAmount.Contains('.', StringComparison.Ordinal) ? rawAmount : null,
+                calldataRawUintAmount: null,
+                isBaseUnitDefault: !rawAmount.Contains('.', StringComparison.Ordinal));
+            if (!preview.Allowed) return preview;
+        }
+
+        return null;
+    }
+
     private static List<string> CollectX402StringValues(JsonElement element, params string[] names)
     {
         var values = new List<string>();
@@ -1661,7 +1855,7 @@ public sealed class AgentPaymentGuardEngine
             return ApplyMode(new PaymentGuardDecision(false, loopRule, loopReason));
         }
 
-        // 3. Inspect X-PAYMENT-REQUIRED / PAYMENT-REQUIRED header or JSON body `accepts[]`
+        // 3. Inspect X-PAYMENT-REQUIRED / PAYMENT-REQUIRED / WWW-Authenticate headers or JSON body `accepts[]`
         var payloadsToInspect = new List<(string Payload, bool FromHeader)>();
         foreach (var (name, val) in responseHeaders)
         {
@@ -1670,6 +1864,15 @@ public sealed class AgentPaymentGuardEngine
                 !string.IsNullOrWhiteSpace(val))
             {
                 payloadsToInspect.Add((val!, true));
+            }
+            else if (string.Equals(name, "WWW-Authenticate", StringComparison.OrdinalIgnoreCase) &&
+                     !string.IsNullOrWhiteSpace(val))
+            {
+                var authDecision = InspectWwwAuthenticate402Header(val!, payloadsToInspect);
+                if (authDecision is not null && !authDecision.Allowed)
+                {
+                    return ApplyMode(authDecision);
+                }
             }
         }
 
@@ -1815,10 +2018,15 @@ public sealed class AgentPaymentGuardEngine
         // 2. setApprovalForAll(address operator, bool approved)
         if (selector == SelectorSetApprovalForAll)
         {
-            if (TryReadAbiAddress(bodyHex, 0, out var op))
+            if (!TryReadAbiAddress(bodyHex, 0, out var op) || !TryReadAbiUint256(bodyHex, 1, out _))
             {
-                decodedRecipient = op;
+                return new PaymentGuardDecision(
+                    false,
+                    "LT-PAY-MALFORMED-CALLDATA",
+                    $"Blocked truncated ERC-721/1155 operator-approval calldata (selector 0x{selector}).");
             }
+
+            decodedRecipient = op;
 
             if (_policy.BlockUnlimitedApprovals &&
                 TryReadAbiUint256(bodyHex, 1, out var approvedFlag) &&
@@ -1866,21 +2074,22 @@ public sealed class AgentPaymentGuardEngine
         // 4. EIP-2612 permit & Permit2 approvals
         if (selector == SelectorPermitEip2612)
         {
-            if (TryReadAbiAddress(bodyHex, 1, out var spender))
+            if (!TryReadAbiAddress(bodyHex, 1, out var spender) || !TryReadAbiUint256(bodyHex, 2, out var value))
             {
-                decodedRecipient = spender;
+                return new PaymentGuardDecision(
+                    false,
+                    "LT-PAY-MALFORMED-CALLDATA",
+                    $"Blocked truncated EIP-2612 permit calldata (selector 0x{selector}).");
             }
 
-            if (TryReadAbiUint256(bodyHex, 2, out var value))
+            decodedRecipient = spender;
+            decodedRawAmount = value;
+            if (_policy.BlockUnlimitedApprovals && value >= UnlimitedApprovalThreshold)
             {
-                decodedRawAmount = value;
-                if (_policy.BlockUnlimitedApprovals && value >= UnlimitedApprovalThreshold)
-                {
-                    return new PaymentGuardDecision(
-                        false,
-                        "LT-PAY-UNLIMITED-PERMIT",
-                        $"Blocked unlimited EIP-2612 permit(value >= 2^255) for spender {decodedRecipient ?? "unknown"}.");
-                }
+                return new PaymentGuardDecision(
+                    false,
+                    "LT-PAY-UNLIMITED-PERMIT",
+                    $"Blocked unlimited EIP-2612 permit(value >= 2^255) for spender {decodedRecipient ?? "unknown"}.");
             }
 
             return new PaymentGuardDecision(true, "ALLOW", "Bounded EIP-2612 permit calldata.");
@@ -1888,54 +2097,81 @@ public sealed class AgentPaymentGuardEngine
 
         if (selector is SelectorPermit2Approve or SelectorPermit2Single or SelectorPermit2Batch)
         {
-            if (_policy.BlockUnlimitedApprovals)
+            if (selector == SelectorPermit2Approve)
             {
-                if (selector == SelectorPermit2Approve &&
-                    TryReadAbiAddress(bodyHex, 1, out var p2Spender) &&
-                    TryReadAbiUint256(bodyHex, 2, out var p2Amt))
+                if (!TryReadAbiAddress(bodyHex, 1, out var p2Spender) || !TryReadAbiUint256(bodyHex, 2, out var p2Amt))
                 {
-                    decodedRecipient = p2Spender;
-                    decodedRawAmount = p2Amt;
-                    var maxUint160Half = BigInteger.One << 159;
-                    if (p2Amt >= maxUint160Half)
-                    {
-                        return new PaymentGuardDecision(
-                            false,
-                            "LT-PAY-UNLIMITED-PERMIT",
-                            $"Blocked unlimited Permit2 approve (amount >= 2^159) for spender {p2Spender}.");
-                    }
+                    return new PaymentGuardDecision(
+                        false,
+                        "LT-PAY-MALFORMED-CALLDATA",
+                        $"Blocked truncated Permit2 approve calldata (selector 0x{selector}).");
                 }
-                else if (selector is SelectorPermit2Single or SelectorPermit2Batch)
+
+                decodedRecipient = p2Spender;
+                decodedRawAmount = p2Amt;
+                var maxUint160Half = BigInteger.One << 159;
+                if (_policy.BlockUnlimitedApprovals && p2Amt >= maxUint160Half)
                 {
                     return new PaymentGuardDecision(
                         false,
                         "LT-PAY-UNLIMITED-PERMIT",
-                        $"Blocked Permit2 batch/single signature selector 0x{selector} under strict non-custodial approval policy.");
+                        $"Blocked unlimited Permit2 approve (amount >= 2^159) for spender {p2Spender}.");
                 }
+            }
+            else if (_policy.BlockUnlimitedApprovals)
+            {
+                return new PaymentGuardDecision(
+                    false,
+                    "LT-PAY-UNLIMITED-PERMIT",
+                    $"Blocked Permit2 batch/single signature selector 0x{selector} under strict non-custodial approval policy.");
             }
         }
 
         // 5. ERC-20 transfer(address to, uint256 amount)
         if (selector == SelectorTransfer)
         {
-            if (TryReadAbiAddress(bodyHex, 0, out var to)) decodedRecipient = to;
-            if (TryReadAbiUint256(bodyHex, 1, out var amount)) decodedRawAmount = amount;
+            if (!TryReadAbiAddress(bodyHex, 0, out var to) || !TryReadAbiUint256(bodyHex, 1, out var amount))
+            {
+                return new PaymentGuardDecision(
+                    false,
+                    "LT-PAY-MALFORMED-CALLDATA",
+                    $"Blocked truncated ERC-20 transfer calldata (selector 0x{selector}).");
+            }
+
+            decodedRecipient = to;
+            decodedRawAmount = amount;
             return new PaymentGuardDecision(true, "ALLOW", "Decoded ERC-20 transfer calldata.");
         }
 
         // 6. ERC-20 transferFrom(address from, address to, uint256 amount)
         if (selector == SelectorTransferFrom)
         {
-            if (TryReadAbiAddress(bodyHex, 1, out var to)) decodedRecipient = to;
-            if (TryReadAbiUint256(bodyHex, 2, out var amount)) decodedRawAmount = amount;
+            if (!TryReadAbiAddress(bodyHex, 1, out var to) || !TryReadAbiUint256(bodyHex, 2, out var amount))
+            {
+                return new PaymentGuardDecision(
+                    false,
+                    "LT-PAY-MALFORMED-CALLDATA",
+                    $"Blocked truncated ERC-20 transferFrom calldata (selector 0x{selector}).");
+            }
+
+            decodedRecipient = to;
+            decodedRawAmount = amount;
             return new PaymentGuardDecision(true, "ALLOW", "Decoded ERC-20 transferFrom calldata.");
         }
 
         // 7. EIP-3009 transferWithAuthorization / receiveWithAuthorization (used by x402 USDC)
         if (selector is SelectorTransferWithAuth or SelectorReceiveWithAuth or SelectorTransferWithAuthBytes)
         {
-            if (TryReadAbiAddress(bodyHex, 1, out var to)) decodedRecipient = to;
-            if (TryReadAbiUint256(bodyHex, 2, out var value)) decodedRawAmount = value;
+            if (!TryReadAbiAddress(bodyHex, 1, out var to) || !TryReadAbiUint256(bodyHex, 2, out var value))
+            {
+                return new PaymentGuardDecision(
+                    false,
+                    "LT-PAY-MALFORMED-CALLDATA",
+                    $"Blocked truncated EIP-3009 transferWithAuthorization calldata (selector 0x{selector}).");
+            }
+
+            decodedRecipient = to;
+            decodedRawAmount = value;
             return new PaymentGuardDecision(true, "ALLOW", "Decoded EIP-3009 transferWithAuthorization calldata.");
         }
 

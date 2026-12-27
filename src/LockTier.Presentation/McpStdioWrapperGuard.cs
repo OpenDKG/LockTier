@@ -128,9 +128,7 @@ public sealed class McpStdioWrapperGuard
             }
         }
 
-        _paymentGuard = paymentGuard ?? new AgentPaymentGuardEngine(
-            new AgentPaymentGuardPolicyStore().LoadOrDefault(),
-            new PaymentSpendLedger(_stateDir));
+        _paymentGuard = paymentGuard ?? AgentPaymentGuardEngine.CreateFromStore(stateDirectory: _stateDir);
     }
 
     public string StateDirectory => _stateDir;
