@@ -138,8 +138,6 @@ internal static class ServiceInstaller
                      ?? Path.Combine(AppContext.BaseDirectory, "LockTier.Service.exe");
         var target = MachineStateSecurity.ServiceImagePath;
 
-        WriteTrustedClientHashes(Path.GetDirectoryName(source), target);
-
         try
         {
             ServiceInstallLog.Write($"install: source={source} target={target} sid={sid}");
@@ -174,16 +172,23 @@ internal static class ServiceInstaller
             return 7;
         }
 
-        var create = RunSc(
-            $"create {ServiceInfo.ServiceName} binPath= \"\\\"{target}\\\"\" start= auto " +
-            $"DisplayName= \"LockTier Service\"");
+        // Pin trusted client + service hashes AFTER replacing target so trusted-clients.json always
+        // records the newly installed LockTier.Service.exe SHA-256 instead of the previous version.
+        WriteTrustedClientHashes(Path.GetDirectoryName(source), target);
 
-        if (create is not 0 and not 1073)
+        if (RunSc($"query {ServiceInfo.ServiceName}") != 0)
         {
-            // 1073 = service already exists; keep going so install is idempotent.
-            Console.Error.WriteLine($"sc create failed with exit code {create}.");
-            ServiceInstallLog.Write($"install failed: sc create returned {create}");
-            return create;
+            var create = RunSc(
+                $"create {ServiceInfo.ServiceName} binPath= \"\\\"{target}\\\"\" start= auto " +
+                $"DisplayName= \"LockTier Service\"");
+
+            if (create is not 0 and not 1073)
+            {
+                // 1073 = service already exists; keep going so install is idempotent.
+                Console.Error.WriteLine($"sc create failed with exit code {create}.");
+                ServiceInstallLog.Write($"install failed: sc create returned {create}");
+                return create;
+            }
         }
 
         // Existing installs keep their old binPath after sc create returns 1073.
@@ -780,6 +785,21 @@ internal static class ServiceInstaller
                 "LockTier",
                 "bundle-extract");
             MachineStateSecurity.EnsureDirectory(extractDir, usersMayRead: false);
+            foreach (var legacyName in new[] { "Ironshroud.Service", "Axiom.Service", "Netpetra.Service" })
+            {
+                var legacyExtract = Path.Combine(extractDir, legacyName);
+                try
+                {
+                    if (Directory.Exists(legacyExtract) &&
+                        !File.GetAttributes(legacyExtract).HasFlag(FileAttributes.ReparsePoint))
+                    {
+                        Directory.Delete(legacyExtract, recursive: true);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
 
             var serviceKeyPath = $@"SYSTEM\CurrentControlSet\Services\{ServiceInfo.ServiceName}";
             using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(serviceKeyPath, writable: true);
