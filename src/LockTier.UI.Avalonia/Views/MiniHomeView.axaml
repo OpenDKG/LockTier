@@ -181,7 +181,8 @@
 
       <!-- Left Column: Radial Defense Ring + 2x3 Dynamic Parameter Tiles + Compact Throughput + Needs Attention -->
       <Border Grid.Column="0" Classes="card" Padding="10">
-        <Grid RowDefinitions="Auto,Auto,*,Auto,Auto" RowSpacing="7">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="7">
 
           <!-- 6-Segment Interactive Defense Ring -->
           <controls:MiniDefenseRingControl Grid.Row="0"
@@ -349,6 +350,7 @@
             </StackPanel>
           </Border>
         </Grid>
+        </ScrollViewer>
       </Border>
 
       <!-- Right Column: Full-Height Live Agent Activity Stream (up to 20 entries) -->

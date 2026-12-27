@@ -752,6 +752,15 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
     private void SyncFilteredAgentActivity()
     {
+        var expandedKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var existing in FilteredAgentActivity)
+        {
+            if (existing.IsExpanded)
+            {
+                expandedKeys.Add(AgentRowKey(existing));
+            }
+        }
+
         FilteredAgentActivity.Clear();
         foreach (var entry in RecentAgentActivity)
         {
@@ -764,13 +773,22 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
             if (include)
             {
-                FilteredAgentActivity.Add(new MiniAgentActivityRow(entry));
+                var row = new MiniAgentActivityRow(entry);
+                if (expandedKeys.Contains(AgentRowKey(row)))
+                {
+                    row.IsExpanded = true;
+                }
+
+                FilteredAgentActivity.Add(row);
             }
         }
 
         OnPropertyChanged(nameof(HasFilteredAgentActivity));
         OnPropertyChanged(nameof(FilteredAgentActivityCountText));
     }
+
+    private static string AgentRowKey(MiniAgentActivityRow row) =>
+        $"{row.DateTimeText}|{row.Agent}|{row.ToolOrAction}|{row.DetailLine}|{row.SecurityOutcome}";
 
     private static string NormalizeAgentFilter(string? filter) =>
         (filter ?? string.Empty).Trim().ToLowerInvariant() switch
@@ -931,6 +949,24 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
             ],
         };
 
+        if (SelectedShieldMetrics.Count == tiles.Length)
+        {
+            var unchanged = true;
+            for (var i = 0; i < tiles.Length; i++)
+            {
+                if (SelectedShieldMetrics[i] != tiles[i])
+                {
+                    unchanged = false;
+                    break;
+                }
+            }
+
+            if (unchanged)
+            {
+                return;
+            }
+        }
+
         SelectedShieldMetrics.Clear();
         foreach (var tile in tiles)
         {
@@ -945,8 +981,32 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
             return 0;
         }
 
-        var digits = new string(text.Where(char.IsDigit).ToArray());
-        return int.TryParse(digits, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? parsed : 0;
+        var trimmed = text.Trim().Replace(",", string.Empty, StringComparison.Ordinal);
+        double multiplier = 1.0;
+        if (trimmed.EndsWith("k", StringComparison.OrdinalIgnoreCase))
+        {
+            multiplier = 1_000.0;
+            trimmed = trimmed[..^1];
+        }
+        else if (trimmed.EndsWith("m", StringComparison.OrdinalIgnoreCase))
+        {
+            multiplier = 1_000_000.0;
+            trimmed = trimmed[..^1];
+        }
+        else if (trimmed.EndsWith("b", StringComparison.OrdinalIgnoreCase))
+        {
+            multiplier = 1_000_000_000.0;
+            trimmed = trimmed[..^1];
+        }
+
+        var numChars = new string(trimmed.Where(c => char.IsDigit(c) || c == '.').ToArray());
+        if (double.TryParse(numChars, NumberStyles.Float, CultureInfo.InvariantCulture, out var val) && val >= 0)
+        {
+            var scaled = Math.Round(val * multiplier);
+            return scaled >= int.MaxValue ? int.MaxValue : (int)scaled;
+        }
+
+        return 0;
     }
 
     internal void SyncAttentionItems()

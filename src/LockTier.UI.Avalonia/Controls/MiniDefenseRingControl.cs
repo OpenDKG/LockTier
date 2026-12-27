@@ -529,13 +529,20 @@ public sealed class MiniDefenseRingControl : Control
                 primarySize,
                 textPrimaryBrush);
 
+            var totalSafe = Math.Max(1, TotalCount);
+            var (statusLabel, statusBrush) = ActiveCount <= 0
+                ? ("OFF", criticalBrush)
+                : ActiveCount < totalSafe
+                    ? ("PARTIAL", warningBrush)
+                    : ("ENFORCING", successBrush);
+
             var subFt = new FormattedText(
-                "ENFORCING",
+                statusLabel,
                 CultureInfo.InvariantCulture,
                 FlowDirection.LeftToRight,
                 secondaryFace,
                 8.5,
-                accentBrush);
+                statusBrush);
 
             var blockedFt = new FormattedText(
                 $"{TotalBlocked.ToString("N0", CultureInfo.InvariantCulture)} blocked",
