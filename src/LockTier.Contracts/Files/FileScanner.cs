@@ -8,9 +8,16 @@ public static class FileHasher
 {
     public const long DefaultMaxFileBytes = 64L * 1024 * 1024;
 
-    public static async Task<string> ComputeSha256Async(string path, CancellationToken cancellationToken = default)
+    public static Task<string> ComputeSha256Async(string path, CancellationToken cancellationToken = default) =>
+        ComputeSha256Async(path, DefaultMaxFileBytes, cancellationToken);
+
+    public static async Task<string> ComputeSha256Async(
+        string path,
+        long maxBytes,
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
 
         await using var stream = new FileStream(
             path,
@@ -20,8 +27,22 @@ public static class FileHasher
             bufferSize: 81920,
             FileOptions.Asynchronous | FileOptions.SequentialScan);
 
-        var hash = await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);
-        return Convert.ToHexString(hash);
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[81920];
+        long totalRead = 0;
+        int read;
+        while ((read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+        {
+            totalRead += read;
+            if (totalRead > maxBytes)
+            {
+                throw new InvalidDataException($"File exceeded maximum hashable size of {maxBytes} bytes.");
+            }
+
+            hasher.AppendData(buffer, 0, read);
+        }
+
+        return Convert.ToHexString(hasher.GetHashAndReset());
     }
 }
 
@@ -135,6 +156,13 @@ public sealed class FileScanner
                     rejectionReason = "non-local or UNC/network path rejected";
                     return false;
                 }
+
+                var fullPath = Path.GetFullPath(path);
+                if (HasReparsePointAncestor(fullPath))
+                {
+                    rejectionReason = "symlink/junction path rejected";
+                    return false;
+                }
             }
 
             return true;
@@ -179,12 +207,17 @@ public sealed class FileScanner
             var current = fullPath;
             while (!string.IsNullOrEmpty(current))
             {
-                if (Directory.Exists(current) || File.Exists(current))
+                try
                 {
-                    if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                    if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0 &&
+                        !IsMacOsSystemSymlink(current))
                     {
                         return true;
                     }
+                }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                {
+                    // Segment does not exist yet; continue walking parents.
                 }
 
                 var parent = Path.GetDirectoryName(current);
@@ -202,6 +235,30 @@ public sealed class FileScanner
         }
 
         return false;
+    }
+
+    private static bool IsMacOsSystemSymlink(string path)
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            return false;
+        }
+
+        string? expectedTarget = path switch
+        {
+            "/var" => "private/var",
+            "/tmp" => "private/tmp",
+            "/etc" => "private/etc",
+            _ => null,
+        };
+        if (expectedTarget is null)
+        {
+            return false;
+        }
+
+        var target = new DirectoryInfo(path).LinkTarget;
+        return string.Equals(target, expectedTarget, StringComparison.Ordinal) ||
+               string.Equals(target, "/" + expectedTarget, StringComparison.Ordinal);
     }
 
     public static async Task<IReadOnlyList<FileScanEntry>> ScanAsync(
@@ -291,8 +348,12 @@ public sealed class FileScanner
 
                     try
                     {
-                        var hash = await FileHasher.ComputeSha256Async(entry, cancellationToken).ConfigureAwait(false);
+                        var hash = await FileHasher.ComputeSha256Async(entry, maxFileBytes, cancellationToken).ConfigureAwait(false);
                         results.Add(new FileScanEntry(entry, size, hash, null));
+                    }
+                    catch (InvalidDataException)
+                    {
+                        results.Add(new FileScanEntry(entry, size, null, "larger than limit"));
                     }
                     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                     {

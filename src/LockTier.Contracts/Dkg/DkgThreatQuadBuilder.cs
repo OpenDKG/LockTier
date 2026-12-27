@@ -17,10 +17,12 @@ public static partial class DkgThreatQuadBuilder
     private const string ProvGeneratedAtTime = "http://www.w3.org/ns/prov#generatedAtTime";
     private const string ProvWasAttributedTo = "http://www.w3.org/ns/prov#wasAttributedTo";
     private const string XsdDateTime = "http://www.w3.org/2001/XMLSchema#dateTime";
+    private const int MaxCategoryLength = 64;
+    private const int RegexTimeoutMs = 200;
 
     /// <summary>
     /// Redacts user home directories, bearer/API tokens and PEM blocks from the finding's
-    /// indicator, summary and optional redacted context.
+    /// indicator, category, summary and optional redacted context.
     /// </summary>
     /// <param name="finding">The finding to sanitize.</param>
     /// <returns>A copy of <paramref name="finding"/> with sensitive values redacted.</returns>
@@ -35,9 +37,35 @@ public static partial class DkgThreatQuadBuilder
         return finding with
         {
             Indicator = Redact(finding.Indicator),
+            Category = SanitizeCategory(finding.Category),
             Summary = Redact(finding.Summary),
             RedactedContext = redactedContext,
         };
+    }
+
+    private static string SanitizeCategory(string? category)
+    {
+        if (string.IsNullOrWhiteSpace(category))
+        {
+            return "uncategorized";
+        }
+
+        var redacted = Redact(category.Trim());
+        var builder = new StringBuilder(Math.Min(redacted.Length, MaxCategoryLength));
+        foreach (var ch in redacted)
+        {
+            if (builder.Length >= MaxCategoryLength)
+            {
+                break;
+            }
+
+            if (ch is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '.' or '_' or ':' or '-')
+            {
+                builder.Append(ch);
+            }
+        }
+
+        return builder.Length > 0 ? builder.ToString() : "uncategorized";
     }
 
     /// <summary>
@@ -132,14 +160,21 @@ public static partial class DkgThreatQuadBuilder
             return value;
         }
 
-        var result = PemBlockRegex().Replace(value, "<REDACTED_PEM>");
-        result = BearerTokenRegex().Replace(result, "<REDACTED_TOKEN>");
-        result = OpenAiTokenRegex().Replace(result, "<REDACTED_TOKEN>");
-        result = GitHubTokenRegex().Replace(result, "<REDACTED_TOKEN>");
-        result = GoogleApiKeyRegex().Replace(result, "<REDACTED_TOKEN>");
-        result = WindowsHomeRegex().Replace(result, "${1}<USER_HOME>");
-        result = UnixHomeRegex().Replace(result, "/$1/<USER_HOME>");
-        return result;
+        try
+        {
+            var result = PemBlockRegex().Replace(value, "<REDACTED_PEM>");
+            result = BearerTokenRegex().Replace(result, "<REDACTED_TOKEN>");
+            result = OpenAiTokenRegex().Replace(result, "<REDACTED_TOKEN>");
+            result = GitHubTokenRegex().Replace(result, "<REDACTED_TOKEN>");
+            result = GoogleApiKeyRegex().Replace(result, "<REDACTED_TOKEN>");
+            result = WindowsHomeRegex().Replace(result, "${1}<USER_HOME>");
+            result = UnixHomeRegex().Replace(result, "/$1/<USER_HOME>");
+            return result;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return "<REDACTED>";
+        }
     }
 
     private static string Literal(string value) => "\"" + EscapeLiteral(value) + "\"";
@@ -176,24 +211,24 @@ public static partial class DkgThreatQuadBuilder
         return builder?.ToString() ?? value;
     }
 
-    [GeneratedRegex("""-----BEGIN [A-Z ]+-----.*?-----END [A-Z ]+-----""", RegexOptions.Singleline)]
+    [GeneratedRegex("""-----BEGIN [A-Z ]+-----.*?-----END [A-Z ]+-----""", RegexOptions.Singleline, RegexTimeoutMs)]
     private static partial Regex PemBlockRegex();
 
-    [GeneratedRegex("""Bearer\s+[A-Za-z0-9._-]{8,}""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""Bearer\s+[A-Za-z0-9._-]{8,}""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
     private static partial Regex BearerTokenRegex();
 
-    [GeneratedRegex("""sk-[A-Za-z0-9_-]{8,}""")]
+    [GeneratedRegex("""sk-[A-Za-z0-9_-]{8,}""", RegexOptions.None, RegexTimeoutMs)]
     private static partial Regex OpenAiTokenRegex();
 
-    [GeneratedRegex("""ghp_[A-Za-z0-9]{20,}""")]
+    [GeneratedRegex("""ghp_[A-Za-z0-9]{20,}""", RegexOptions.None, RegexTimeoutMs)]
     private static partial Regex GitHubTokenRegex();
 
-    [GeneratedRegex("""AIza[0-9A-Za-z_-]{10,}""")]
+    [GeneratedRegex("""AIza[0-9A-Za-z_-]{10,}""", RegexOptions.None, RegexTimeoutMs)]
     private static partial Regex GoogleApiKeyRegex();
 
-    [GeneratedRegex("""([A-Z]:\\Users\\)[^\\/\s"']+""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""([A-Z]:\\Users\\)[^\\/\s"']+""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
     private static partial Regex WindowsHomeRegex();
 
-    [GeneratedRegex("""/(Users|home)/[^/\s"']+""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""/(Users|home)/[^/\s"']+""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
     private static partial Regex UnixHomeRegex();
 }

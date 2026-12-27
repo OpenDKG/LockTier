@@ -62,6 +62,7 @@ public sealed class LockTierDkgToolsTests
     {
         var originalFactory = DkgMemoryTools.ServiceFactory;
         var originalAudit = McpAuditLog.AuditPathResolver;
+        var originalWriteOverride = DkgMemoryTools.WriteEnabledOverrideForTests;
         var tempAudit = Path.Combine(Path.GetTempPath(), $"locktier-mcp-dkg-{Guid.NewGuid():N}.jsonl");
 
         using var handler = new StubHandler((req, _) =>
@@ -90,6 +91,21 @@ public sealed class LockTierDkgToolsTests
             Assert.Equal("OK", statusDoc.RootElement.GetProperty("status").GetString());
             Assert.Equal(1, statusDoc.RootElement.GetProperty("contextGraphCount").GetInt32());
 
+            // By default (without explicit opt-in), mutating DKG MCP tools must refuse with READ_ONLY.
+            DkgMemoryTools.WriteEnabledOverrideForTests = () => false;
+            using var readOnlyWmDoc = JsonDocument.Parse(await DkgMemoryTools.RecordThreatMemoryWm(
+                "locktier-cg",
+                "threat-1",
+                "evil.example",
+                "c2",
+                "Detected beacon",
+                "domain",
+                "high",
+                "blocked"));
+            Assert.Equal("READ_ONLY", readOnlyWmDoc.RootElement.GetProperty("status").GetString());
+
+            // With explicit opt-in enabled, WM record and SWM share proceed normally.
+            DkgMemoryTools.WriteEnabledOverrideForTests = () => true;
             using var wmDoc = JsonDocument.Parse(await DkgMemoryTools.RecordThreatMemoryWm(
                 "locktier-cg",
                 "threat-1",
@@ -118,6 +134,7 @@ public sealed class LockTierDkgToolsTests
         }
         finally
         {
+            DkgMemoryTools.WriteEnabledOverrideForTests = originalWriteOverride;
             DkgMemoryTools.ServiceFactory = originalFactory;
             McpAuditLog.AuditPathResolver = originalAudit;
             if (File.Exists(tempAudit))

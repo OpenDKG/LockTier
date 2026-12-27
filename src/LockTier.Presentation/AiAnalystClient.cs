@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using LockTier.Contracts;
 using LockTier.Contracts.Ai;
 
 namespace LockTier.Presentation;
@@ -63,9 +66,18 @@ public sealed class AiAnalystClient : IDisposable
     {
         if (httpClient is null)
         {
-            // Redirects are not followed: AiProviderCompliancePolicy validates only the configured
-            // endpoint, so an automatic redirect could reach a blocked host with the API key.
-            _http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false }, disposeHandler: true)
+            // Redirects and proxies are disabled: AiProviderCompliancePolicy validates only the
+            // configured endpoint, so redirects or proxy overrides could leak the API key or reach
+            // internal hosts. ConnectCallback additionally blocks private/loopback/metadata IPs
+            // when connecting to remote cloud endpoints.
+            _http = new HttpClient(
+                new SocketsHttpHandler
+                {
+                    AllowAutoRedirect = false,
+                    UseProxy = false,
+                    ConnectCallback = ConnectWithSsrfGuardAsync,
+                },
+                disposeHandler: true)
             {
                 Timeout = TimeSpan.FromSeconds(60),
             };
@@ -94,7 +106,7 @@ public sealed class AiAnalystClient : IDisposable
             return ErrorFinding("AI analyst is disabled or its endpoint/model is not configured.");
         }
 
-        if (LockTierGuardModeStore.IsStrictOfflineActive())
+        if (StrictOfflineGate.IsActive() || LockTierGuardModeStore.IsStrictOfflineActive())
         {
             if (settings.Provider == AiProviderKind.OpenChamberLocal)
             {
@@ -812,20 +824,150 @@ public sealed class AiAnalystClient : IDisposable
             return false;
         }
 
-        var isLocal = settings.Provider is AiProviderKind.LocalOpenAiCompatible or AiProviderKind.OpenChamberLocal;
+        if (settings.Provider == AiProviderKind.LocalOpenAiCompatible)
+        {
+            if ((parsed.Scheme == Uri.UriSchemeHttp || parsed.Scheme == Uri.UriSchemeHttps) &&
+                IsExplicitLoopbackHost(parsed.DnsSafeHost))
+            {
+                endpoint = parsed;
+                return true;
+            }
+
+            error = "Local OpenAI-compatible endpoints must target loopback only (127.0.0.1, ::1, or localhost).";
+            return false;
+        }
+
         if (parsed.Scheme == Uri.UriSchemeHttps)
         {
             endpoint = parsed;
             return true;
         }
 
-        if (isLocal && parsed.Scheme == Uri.UriSchemeHttp && parsed.IsLoopback)
+        error = "Cloud providers must use HTTPS; plain HTTP is allowed only for a loopback local endpoint.";
+        return false;
+    }
+
+    private static bool IsExplicitLoopbackHost(string host)
+    {
+        var normalized = host.Trim().Trim('[', ']');
+        return string.Equals(normalized, "localhost", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(normalized, "127.0.0.1", StringComparison.Ordinal) ||
+               string.Equals(normalized, "::1", StringComparison.Ordinal);
+    }
+
+    private static async ValueTask<Stream> ConnectWithSsrfGuardAsync(
+        SocketsHttpConnectionContext context,
+        CancellationToken cancellationToken)
+    {
+        var host = context.DnsEndPoint.Host;
+        var isExplicitLoopback = IsExplicitLoopbackHost(host);
+
+        IPAddress[] addresses;
+        if (IPAddress.TryParse(host.Trim('[', ']'), out var literalIp))
         {
-            endpoint = parsed;
+            addresses = [literalIp];
+        }
+        else
+        {
+            addresses = await Dns.GetHostAddressesAsync(host, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (addresses.Length == 0)
+        {
+            throw new HttpRequestException($"AI endpoint host '{host}' did not resolve to any IP address.");
+        }
+
+        Exception? lastError = null;
+        foreach (var address in addresses)
+        {
+            if (isExplicitLoopback)
+            {
+                if (!IPAddress.IsLoopback(address))
+                {
+                    throw new HttpRequestException(
+                        $"Loopback AI endpoint '{host}' resolved to a non-loopback address and was blocked.");
+                }
+            }
+            else if (IsBlockedRemoteAddress(address))
+            {
+                throw new HttpRequestException(
+                    $"Remote AI endpoint '{host}' resolved to a blocked non-public IP address.");
+            }
+
+            var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
+            {
+                NoDelay = true,
+            };
+            try
+            {
+                await socket.ConnectAsync(new IPEndPoint(address, context.DnsEndPoint.Port), cancellationToken)
+                    .ConfigureAwait(false);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch (Exception ex) when (ex is SocketException or OperationCanceledException)
+            {
+                socket.Dispose();
+                if (ex is OperationCanceledException)
+                {
+                    throw;
+                }
+
+                lastError = ex;
+            }
+        }
+
+        throw new HttpRequestException($"Could not connect to AI endpoint '{host}'.", lastError);
+    }
+
+    private static bool IsBlockedRemoteAddress(IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+
+        if (IPAddress.IsLoopback(address) ||
+            address.Equals(IPAddress.Any) ||
+            address.Equals(IPAddress.IPv6Any) ||
+            address.Equals(IPAddress.Broadcast) ||
+            address.Equals(IPAddress.None) ||
+            address.Equals(IPAddress.IPv6None))
+        {
             return true;
         }
 
-        error = "Cloud providers must use HTTPS; plain HTTP is allowed only for a loopback local endpoint.";
+        if (address.AddressFamily == AddressFamily.InterNetwork)
+        {
+            var bytes = address.GetAddressBytes();
+            return bytes[0] switch
+            {
+                0 => true, // 0.0.0.0/8
+                10 => true, // RFC 1918 10.0.0.0/8
+                100 => bytes[1] is >= 64 and <= 127, // CGNAT 100.64.0.0/10
+                127 => true, // Loopback 127.0.0.0/8
+                169 => bytes[1] == 254, // Link-local & cloud metadata 169.254.0.0/16
+                172 => bytes[1] is >= 16 and <= 31, // RFC 1918 172.16.0.0/12
+                192 => bytes[1] == 168, // RFC 1918 192.168.0.0/16
+                >= 224 => true, // Multicast & reserved 224.0.0.0/4+
+                _ => false,
+            };
+        }
+
+        if (address.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            if (address.IsIPv6LinkLocal || address.IsIPv6SiteLocal || address.IsIPv6Multicast)
+            {
+                return true;
+            }
+
+            var bytes = address.GetAddressBytes();
+            // Unique Local Address (fc00::/7)
+            if ((bytes[0] & 0xFE) == 0xFC)
+            {
+                return true;
+            }
+        }
+
         return false;
     }
 

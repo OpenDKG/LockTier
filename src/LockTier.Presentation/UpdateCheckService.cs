@@ -23,6 +23,7 @@ public sealed class UpdateCheckService : IDisposable
     private const string ChecksumsFileName = "SHA256SUMS.txt";
     private const string ChecksumsSignatureFileName = "SHA256SUMS.txt.sig";
     private const long MaxInstallerBytes = 512L * 1024 * 1024;
+    private const int MaxReleaseMetadataBytes = 1024 * 1024;
     private const int MaxChecksumsBytes = 256 * 1024;
     private const int MaxChecksumsSignatureChars = 512;
     public static readonly TimeSpan MinimumCheckInterval = TimeSpan.FromHours(6);
@@ -195,9 +196,20 @@ public sealed class UpdateCheckService : IDisposable
         var token = timeout.Token;
         var settingsDirectory = Path.GetDirectoryName(Path.GetFullPath(_settingsStore.SettingsPath))!;
         var directory = Path.Combine(settingsDirectory, "updates");
+        if (StorageSafety.IsReparsePointInPath(settingsDirectory) ||
+            StorageSafety.IsReparsePointInPath(directory))
+        {
+            throw new InvalidOperationException("The updates directory contains a symbolic link or junction.");
+        }
+
         Directory.CreateDirectory(directory);
         var installerPath = Path.Combine(directory, safeFileName);
         var partialPath = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".partial");
+        if (StorageSafety.IsReparsePointInPath(installerPath) ||
+            StorageSafety.IsReparsePointInPath(partialPath))
+        {
+            throw new InvalidOperationException("The installer destination path contains a symbolic link or junction.");
+        }
         progress?.Report(0);
         try
         {
@@ -270,6 +282,12 @@ public sealed class UpdateCheckService : IDisposable
             }
 
             token.ThrowIfCancellationRequested();
+            if (StorageSafety.IsReparsePointInPath(directory) ||
+                StorageSafety.IsReparsePointInPath(installerPath))
+            {
+                throw new InvalidOperationException("The installer destination path contains a symbolic link or junction.");
+            }
+
             File.Move(partialPath, installerPath, overwrite: true);
             return installerPath;
         }
@@ -334,7 +352,7 @@ public sealed class UpdateCheckService : IDisposable
 
     private async Task<bool> CheckCoreAsync(bool force, bool bypassCooldown, CancellationToken cancellationToken)
     {
-        if (_disposed)
+        if (_disposed || StrictOfflineGate.IsActive())
         {
             return false;
         }
@@ -344,7 +362,7 @@ public sealed class UpdateCheckService : IDisposable
         {
             await _checkGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             entered = true;
-            if (_disposed)
+            if (_disposed || StrictOfflineGate.IsActive())
             {
                 return false;
             }
@@ -353,7 +371,7 @@ public sealed class UpdateCheckService : IDisposable
             _checkForUpdates = settings.CheckForUpdates;
             _dismissedVersion = force ? string.Empty : NormalizeDismissed(settings.DismissedVersion);
 
-            if (LockTierGuardModeStore.IsStrictOfflineActive())
+            if (StrictOfflineGate.IsActive() || LockTierGuardModeStore.IsStrictOfflineActive())
             {
                 // Strict Offline Mode / LOCKTIER_OFFLINE=1: zero outbound network requests, including update checks.
                 return false;
@@ -392,7 +410,7 @@ public sealed class UpdateCheckService : IDisposable
                 request.Headers.TryAddWithoutValidation("If-None-Match", _lastEtag);
             }
 
-            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken)
+            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
                 .ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.NotModified)
             {
@@ -415,7 +433,8 @@ public sealed class UpdateCheckService : IDisposable
                 _lastEtag = etag;
             }
 
-            var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var json = await ReadBoundedStringAsync(response, MaxReleaseMetadataBytes, cancellationToken)
+                .ConfigureAwait(false);
             if (_disposed || (!force && !_checkForUpdates))
             {
                 return false;
@@ -425,7 +444,7 @@ public sealed class UpdateCheckService : IDisposable
         }
         catch (Exception exception) when (exception is
                      HttpRequestException or TaskCanceledException or OperationCanceledException or
-                     JsonException or ObjectDisposedException)
+                     JsonException or InvalidDataException or IOException or ObjectDisposedException)
         {
             _lastCheckSucceeded = false;
             return false;
@@ -561,7 +580,7 @@ public sealed class UpdateCheckService : IDisposable
         var htmlUrl = root.TryGetProperty("html_url", out var urlProp) &&
                       urlProp.ValueKind == JsonValueKind.String &&
                       urlProp.GetString() is { } candidateUrl &&
-                      candidateUrl.StartsWith(RepositoryWebPrefix, StringComparison.OrdinalIgnoreCase)
+                      IsSafeReleaseWebUrl(candidateUrl)
             ? candidateUrl
             : DefaultReleasesPageUrl;
 
@@ -610,7 +629,7 @@ public sealed class UpdateCheckService : IDisposable
         }
 
         var resolvedText = resolvedUri.AbsoluteUri;
-        if (!resolvedText.StartsWith(RepositoryWebPrefix, StringComparison.OrdinalIgnoreCase))
+        if (!IsSafeReleaseWebUrl(resolvedText))
         {
             return false;
         }
@@ -623,7 +642,7 @@ public sealed class UpdateCheckService : IDisposable
         }
 
         var tagName = Uri.UnescapeDataString(rawSegment).Trim();
-        if (!TryParseStableVersion(tagName, out var remoteVersion))
+        if (ContainsPathTraversal(tagName) || !TryParseStableVersion(tagName, out var remoteVersion))
         {
             _lastCheckSucceeded = true;
             ClearAvailableState();
@@ -722,14 +741,15 @@ public sealed class UpdateCheckService : IDisposable
             request.Headers.UserAgent.Clear();
             request.Headers.UserAgent.Add(new ProductInfoHeaderValue("LockTier", FormatVersion(_currentVersion)));
 
-            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken)
+            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
                 .ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 return null;
             }
 
-            var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var text = await ReadBoundedStringAsync(response, MaxChecksumsBytes, cancellationToken)
+                .ConfigureAwait(false);
             return ParsePlatformInstallerFromChecksums(
                 text,
                 tag,
@@ -738,7 +758,8 @@ public sealed class UpdateCheckService : IDisposable
                 OperatingSystem.IsMacOS());
         }
         catch (Exception exception) when (exception is
-                     HttpRequestException or TaskCanceledException or OperationCanceledException or ObjectDisposedException)
+                     HttpRequestException or TaskCanceledException or OperationCanceledException or
+                     InvalidDataException or IOException or ObjectDisposedException)
         {
             return null;
         }
@@ -751,7 +772,7 @@ public sealed class UpdateCheckService : IDisposable
         bool isLinux,
         bool isMacOS)
     {
-        if (string.IsNullOrWhiteSpace(checksumsText))
+        if (string.IsNullOrWhiteSpace(checksumsText) || ContainsPathTraversal(tag))
         {
             return null;
         }
@@ -780,6 +801,7 @@ public sealed class UpdateCheckService : IDisposable
             var safeFileName = Path.GetFileName(fileName);
             if (string.IsNullOrWhiteSpace(safeFileName) ||
                 !string.Equals(safeFileName, fileName, StringComparison.Ordinal) ||
+                ContainsPathTraversal(fileName) ||
                 !IsMatchingPlatformAsset(fileName, isWindows, isLinux, isMacOS))
             {
                 continue;
@@ -851,7 +873,9 @@ public sealed class UpdateCheckService : IDisposable
 
     private static InstallerAsset? ReadPlatformInstaller(JsonElement release, string tag)
     {
-        if (!release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
+        if (ContainsPathTraversal(tag) ||
+            !release.TryGetProperty("assets", out var assets) ||
+            assets.ValueKind != JsonValueKind.Array)
         {
             return null;
         }
@@ -874,7 +898,7 @@ public sealed class UpdateCheckService : IDisposable
             if (string.Equals(name, ChecksumsFileName, StringComparison.Ordinal))
             {
                 var expected = $"{DefaultReleasesPageUrl}/download/{Uri.EscapeDataString(tag)}/{ChecksumsFileName}";
-                if (string.Equals(rawUrl, expected, StringComparison.Ordinal))
+                if (IsSafeReleaseDownloadUrl(rawUrl, expected))
                 {
                     checksumsUri = new Uri(expected, UriKind.Absolute);
                 }
@@ -882,7 +906,7 @@ public sealed class UpdateCheckService : IDisposable
             else if (string.Equals(name, ChecksumsSignatureFileName, StringComparison.Ordinal))
             {
                 var expected = $"{DefaultReleasesPageUrl}/download/{Uri.EscapeDataString(tag)}/{ChecksumsSignatureFileName}";
-                if (string.Equals(rawUrl, expected, StringComparison.Ordinal))
+                if (IsSafeReleaseDownloadUrl(rawUrl, expected))
                 {
                     checksumsSigUri = new Uri(expected, UriKind.Absolute);
                 }
@@ -895,6 +919,7 @@ public sealed class UpdateCheckService : IDisposable
                 !asset.TryGetProperty("name", out var nameProp) ||
                 nameProp.ValueKind != JsonValueKind.String ||
                 nameProp.GetString() is not { } assetName ||
+                ContainsPathTraversal(assetName) ||
                 !IsMatchingPlatformAsset(
                     assetName,
                     OperatingSystem.IsWindows(),
@@ -908,7 +933,7 @@ public sealed class UpdateCheckService : IDisposable
                 $"{DefaultReleasesPageUrl}/download/{Uri.EscapeDataString(tag)}/{Uri.EscapeDataString(assetName)}");
             if (!asset.TryGetProperty("browser_download_url", out var url) ||
                 url.ValueKind != JsonValueKind.String ||
-                !string.Equals(url.GetString(), downloadUri.AbsoluteUri, StringComparison.Ordinal) ||
+                !IsSafeReleaseDownloadUrl(url.GetString(), downloadUri.AbsoluteUri) ||
                 !asset.TryGetProperty("size", out var length) ||
                 length.ValueKind != JsonValueKind.Number ||
                 !length.TryGetInt64(out var size) || size <= 0 || size > MaxInstallerBytes ||
@@ -940,19 +965,21 @@ public sealed class UpdateCheckService : IDisposable
         Uri checksumsSigUri,
         CancellationToken cancellationToken)
     {
-        using var sumsResp = await _http.GetAsync(checksumsUri, HttpCompletionOption.ResponseContentRead, cancellationToken)
+        using var sumsResp = await _http.GetAsync(checksumsUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
             .ConfigureAwait(false);
         sumsResp.EnsureSuccessStatusCode();
-        var sumsBytes = await sumsResp.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        var sumsBytes = await ReadBoundedBytesAsync(sumsResp, MaxChecksumsBytes, cancellationToken)
+            .ConfigureAwait(false);
         if (sumsBytes.Length == 0 || sumsBytes.Length > MaxChecksumsBytes)
         {
             throw new InvalidDataException("Release SHA256SUMS.txt size is out of bounds.");
         }
 
-        using var sigResp = await _http.GetAsync(checksumsSigUri, HttpCompletionOption.ResponseContentRead, cancellationToken)
+        using var sigResp = await _http.GetAsync(checksumsSigUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
             .ConfigureAwait(false);
         sigResp.EnsureSuccessStatusCode();
-        var sigText = await sigResp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        var sigText = await ReadBoundedStringAsync(sigResp, MaxChecksumsSignatureChars * 4, cancellationToken)
+            .ConfigureAwait(false);
         if (!VerifyChecksumsSignature(sumsBytes, sigText, _pinnedSpkiBase64))
         {
             throw new InvalidDataException("Release SHA256SUMS.txt failed ECDSA P-256 signature verification.");
@@ -992,6 +1019,86 @@ public sealed class UpdateCheckService : IDisposable
         {
             throw new InvalidDataException("Signed SHA256SUMS.txt does not contain an entry for the downloaded installer.");
         }
+    }
+
+    private static bool ContainsPathTraversal(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return false;
+        }
+
+        if (value.Contains("..", StringComparison.Ordinal) ||
+            value.Contains('\\', StringComparison.Ordinal) ||
+            value.Contains("%2e", StringComparison.OrdinalIgnoreCase) ||
+            value.Contains("%5c", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var unescaped = Uri.UnescapeDataString(value);
+        return unescaped.Contains("..", StringComparison.Ordinal) ||
+               unescaped.Contains('\\', StringComparison.Ordinal);
+    }
+
+    private static bool IsSafeReleaseWebUrl(string? candidateUrl)
+    {
+        if (string.IsNullOrWhiteSpace(candidateUrl) ||
+            ContainsPathTraversal(candidateUrl) ||
+            !candidateUrl.StartsWith(RepositoryWebPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (!Uri.TryCreate(candidateUrl, UriKind.Absolute, out var uri) ||
+            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+            !uri.AbsoluteUri.StartsWith(RepositoryWebPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return !ContainsPathTraversal(uri.AbsolutePath);
+    }
+
+    private static bool IsSafeReleaseDownloadUrl(string? candidateUrl, string expectedUrl) =>
+        !string.IsNullOrWhiteSpace(candidateUrl) &&
+        !ContainsPathTraversal(candidateUrl) &&
+        string.Equals(candidateUrl, expectedUrl, StringComparison.Ordinal);
+
+    private static async Task<byte[]> ReadBoundedBytesAsync(
+        HttpResponseMessage response,
+        int maxBytes,
+        CancellationToken cancellationToken)
+    {
+        if (response.Content.Headers.ContentLength is long contentLength && contentLength > maxBytes)
+        {
+            throw new InvalidDataException($"Response body exceeded the {maxBytes}-byte limit.");
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var memory = new MemoryStream();
+        var buffer = new byte[8192];
+        int read;
+        while ((read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+        {
+            if (memory.Length + read > maxBytes)
+            {
+                throw new InvalidDataException($"Response body exceeded the {maxBytes}-byte limit.");
+            }
+
+            memory.Write(buffer, 0, read);
+        }
+
+        return memory.ToArray();
+    }
+
+    private static async Task<string> ReadBoundedStringAsync(
+        HttpResponseMessage response,
+        int maxBytes,
+        CancellationToken cancellationToken)
+    {
+        var bytes = await ReadBoundedBytesAsync(response, maxBytes, cancellationToken).ConfigureAwait(false);
+        return System.Text.Encoding.UTF8.GetString(bytes);
     }
 
     private static Version NormalizeVersion(Version version) => new(

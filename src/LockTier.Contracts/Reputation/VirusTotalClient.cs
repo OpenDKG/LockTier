@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Text;
 using System.Text.Json;
 
 namespace LockTier.Contracts.Reputation;
@@ -27,6 +29,7 @@ public sealed record VirusTotalHashReport(
 public sealed class VirusTotalClient : IDisposable
 {
     private static readonly Uri BaseUri = new("https://www.virustotal.com/api/v3/files/");
+    private const int MaxResponseBytes = 256 * 1024;
 
     private readonly HttpClient _http;
 
@@ -34,8 +37,25 @@ public sealed class VirusTotalClient : IDisposable
 
     public VirusTotalClient(HttpClient? httpClient = null)
     {
-        _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
-        _ownsHttpClient = httpClient is null;
+        if (httpClient is null)
+        {
+            _http = new HttpClient(
+                new SocketsHttpHandler
+                {
+                    AllowAutoRedirect = false,
+                    UseProxy = false,
+                },
+                disposeHandler: true)
+            {
+                Timeout = TimeSpan.FromSeconds(15),
+            };
+            _ownsHttpClient = true;
+        }
+        else
+        {
+            _http = httpClient;
+            _ownsHttpClient = false;
+        }
     }
 
     public async Task<VirusTotalHashReport> LookupHashAsync(
@@ -58,16 +78,25 @@ public sealed class VirusTotalClient : IDisposable
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(BaseUri, sha256.ToUpperInvariant()));
         request.Headers.TryAddWithoutValidation("x-apikey", apiKey.Trim());
 
-        using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        using var response = await _http
+            .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
 
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
             return new VirusTotalHashReport(false, 0, 0, 0, 0, null, null, null);
         }
 
+        if ((int)response.StatusCode is >= 300 and < 400)
+        {
+            throw new HttpRequestException(
+                $"VirusTotal endpoint returned redirect HTTP {(int)response.StatusCode}; redirects are not followed.");
+        }
+
         response.EnsureSuccessStatusCode();
 
-        var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        var body = await ReadBoundedStringAsync(response, MaxResponseBytes, cancellationToken)
+            .ConfigureAwait(false);
         using var document = JsonDocument.Parse(body);
         var attributes = document.RootElement
             .GetProperty("data")
@@ -96,6 +125,33 @@ public sealed class VirusTotalClient : IDisposable
         {
             _http.Dispose();
         }
+    }
+
+    private static async Task<string> ReadBoundedStringAsync(
+        HttpResponseMessage response,
+        int maxBytes,
+        CancellationToken cancellationToken)
+    {
+        if (response.Content.Headers.ContentLength is long contentLength && contentLength > maxBytes)
+        {
+            throw new InvalidDataException($"VirusTotal response exceeded the {maxBytes}-byte limit.");
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var buffer = new MemoryStream();
+        var chunk = new byte[8192];
+        int read;
+        while ((read = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
+        {
+            if (buffer.Length + read > maxBytes)
+            {
+                throw new InvalidDataException($"VirusTotal response exceeded the {maxBytes}-byte limit.");
+            }
+
+            buffer.Write(chunk, 0, read);
+        }
+
+        return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
     }
 
     private static bool IsSha256(string value) =>

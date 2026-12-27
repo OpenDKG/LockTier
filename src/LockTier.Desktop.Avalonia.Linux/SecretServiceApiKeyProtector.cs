@@ -165,19 +165,23 @@ public static class SecretKeyStores
 {
     public const string SecretToolName = "secret-tool";
 
+    private static readonly string[] TrustedSecretToolPaths =
+    [
+        "/usr/bin/secret-tool",
+        "/bin/secret-tool",
+    ];
+
     public static ISecretKeyStore Default() =>
-        Choose(FindOnPath(SecretToolName), new FileSecretKeyStore());
+        Choose(FindTrustedSecretTool(), new FileSecretKeyStore());
 
     /// <summary>secret-tool when present (keyring first, file as fallback), else the file alone.</summary>
     internal static ISecretKeyStore Choose(string? secretToolPath, ISecretKeyStore fileStore) =>
         secretToolPath is null ? fileStore : new ChainedSecretKeyStore(new SecretToolKeyStore(secretToolPath), fileStore);
 
-    internal static string? FindOnPath(string name)
+    internal static string? FindTrustedSecretTool()
     {
-        var path = Environment.GetEnvironmentVariable("PATH") ?? "/usr/bin:/bin";
-        foreach (var directory in path.Split(':', StringSplitOptions.RemoveEmptyEntries))
+        foreach (var candidate in TrustedSecretToolPaths)
         {
-            var candidate = Path.Combine(directory, name);
             if (File.Exists(candidate))
             {
                 return candidate;
@@ -251,32 +255,68 @@ public sealed class FileSecretKeyStore(string? path = null) : ISecretKeyStore
     public bool Save(byte[] key)
     {
         ArgumentNullException.ThrowIfNull(key);
+        string? temporary = null;
+        byte[]? text = null;
         try
         {
             var directory = Path.GetDirectoryName(_path)!;
             Directory.CreateDirectory(directory);
-            File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+
             if (File.Exists(_path))
             {
                 // Another LockTier process created the key first; never overwrite it.
                 return false;
             }
 
-            var temporary = _path + ".tmp";
-            using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
+            temporary = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            var options = new FileStreamOptions
             {
-                File.SetUnixFileMode(temporary, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-                var text = Encoding.ASCII.GetBytes(Convert.ToBase64String(key) + "\n");
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+            };
+            if (!OperatingSystem.IsWindows())
+            {
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            }
+
+            using (var stream = new FileStream(temporary, options))
+            {
+                text = Encoding.ASCII.GetBytes(Convert.ToBase64String(key) + "\n");
                 stream.Write(text);
+                stream.Flush(flushToDisk: true);
             }
 
             File.Move(temporary, _path, overwrite: false);
+            temporary = null;
             return true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             StartupLog.Write("secrets", "file key store failed: " + exception.Message);
             return false;
+        }
+        finally
+        {
+            if (text is not null)
+            {
+                CryptographicOperations.ZeroMemory(text);
+            }
+
+            if (temporary is not null)
+            {
+                try
+                {
+                    File.Delete(temporary);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
         }
     }
 }
@@ -295,6 +335,8 @@ public sealed class SecretToolKeyStore(string secretToolPath) : ISecretKeyStore
     public static IReadOnlyList<string> StoreArguments =>
         ["store", "--label=LockTier secret protection key", "service", Service, "account", Account];
 
+    private const int MaxProcessOutputChars = 4096;
+
     public byte[]? Load()
     {
         try
@@ -305,13 +347,27 @@ public sealed class SecretToolKeyStore(string secretToolPath) : ISecretKeyStore
                 return null;
             }
 
-            var output = process.StandardOutput.ReadToEnd();
-            process.WaitForExit(10_000);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var stdoutTask = ReadBoundedAsync(process.StandardOutput, MaxProcessOutputChars, cts.Token);
+            var stderrTask = ReadBoundedAsync(process.StandardError, MaxProcessOutputChars, cts.Token);
+            var exitTask = process.WaitForExitAsync(cts.Token);
+
+            try
+            {
+                Task.WhenAll(stdoutTask, stderrTask, exitTask).GetAwaiter().GetResult();
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or InvalidDataException)
+            {
+                TryKillProcessTree(process);
+                return null;
+            }
+
             if (!process.HasExited || process.ExitCode != 0)
             {
                 return null;
             }
 
+            var output = stdoutTask.Result;
             try
             {
                 return Convert.FromBase64String(output.Trim());
@@ -343,12 +399,26 @@ public sealed class SecretToolKeyStore(string secretToolPath) : ISecretKeyStore
                 return false;
             }
 
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var stdoutTask = ReadBoundedAsync(process.StandardOutput, MaxProcessOutputChars, cts.Token);
+            var stderrTask = ReadBoundedAsync(process.StandardError, MaxProcessOutputChars, cts.Token);
+
             process.StandardInput.Write(Convert.ToBase64String(key));
             process.StandardInput.Close();
-            process.WaitForExit(30_000);
+
+            try
+            {
+                Task.WhenAll(stdoutTask, stderrTask, process.WaitForExitAsync(cts.Token)).GetAwaiter().GetResult();
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or InvalidDataException)
+            {
+                TryKillProcessTree(process);
+                return false;
+            }
+
             if (!process.HasExited)
             {
-                process.Kill();
+                TryKillProcessTree(process);
                 return false;
             }
 
@@ -362,6 +432,41 @@ public sealed class SecretToolKeyStore(string secretToolPath) : ISecretKeyStore
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
         {
             return false;
+        }
+    }
+
+    private static async Task<string> ReadBoundedAsync(
+        StreamReader reader,
+        int maxChars,
+        CancellationToken cancellationToken)
+    {
+        var sb = new StringBuilder();
+        var buffer = new char[1024];
+        int read;
+        while ((read = await reader.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken).ConfigureAwait(false)) > 0)
+        {
+            if (sb.Length + read > maxChars)
+            {
+                throw new InvalidDataException("secret-tool output exceeded bounded size limit.");
+            }
+
+            sb.Append(buffer, 0, read);
+        }
+
+        return sb.ToString();
+    }
+
+    private static void TryKillProcessTree(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
         }
     }
 

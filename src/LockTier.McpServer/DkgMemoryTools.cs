@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using LockTier.Contracts;
 using LockTier.Contracts.Dkg;
 using ModelContextProtocol.Server;
 
@@ -16,11 +17,14 @@ namespace LockTier.McpServer;
 /// Read-and-memory MCP tools bridging LockTier's cross-platform agent security findings with a local
 /// OriginTrail DKG v10 Edge Node over loopback HTTP (Working Memory and Shared Working Memory only).
 /// Never writes on-chain Verifiable Memory and never mutates firewall rules.
+/// Mutating Working Memory / Shared Working Memory tools require explicit opt-in via
+/// <c>LOCKTIER_MCP_ENABLE_DKG_WRITE=1</c> (and SWM promotion is additionally blocked in Strict Offline Mode).
 /// </summary>
 [McpServerToolType]
 public sealed class DkgMemoryTools
 {
     private const string SchemaVersion = "1";
+    public const string EnableDkgWriteEnvVar = "LOCKTIER_MCP_ENABLE_DKG_WRITE";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = false,
@@ -48,6 +52,20 @@ public sealed class DkgMemoryTools
     {
         get => _serviceFactory;
         set => _serviceFactory = value ?? (static () => new DkgMemoryToolService());
+    }
+
+    internal static Func<bool>? WriteEnabledOverrideForTests { get; set; }
+
+    internal static bool IsDkgWriteEnabled()
+    {
+        if (WriteEnabledOverrideForTests is { } testOverride)
+        {
+            return testOverride();
+        }
+
+        var value = Environment.GetEnvironmentVariable(EnableDkgWriteEnvVar);
+        return string.Equals(value, "1", StringComparison.Ordinal) ||
+               string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
     }
 
     [McpServerTool(Name = "locktier_dkg_status")]
@@ -111,7 +129,7 @@ public sealed class DkgMemoryTools
         });
 
     [McpServerTool(Name = "locktier_record_threat_memory_wm")]
-    [Description("Record and finalize a privacy-scrubbed PROV-O threat finding into private DKG v10 Working Memory (WM). Never writes on-chain Verifiable Memory.")]
+    [Description("Record and finalize a privacy-scrubbed PROV-O threat finding into private DKG v10 Working Memory (WM). Requires LOCKTIER_MCP_ENABLE_DKG_WRITE=1. Never writes on-chain Verifiable Memory.")]
     public static Task<string> RecordThreatMemoryWm(
         [Description("Target Context Graph id (created locally if missing).")] string contextGraphId,
         [Description("Knowledge asset name (1..120 chars matching [a-zA-Z0-9._-]).")] string assetName,
@@ -122,7 +140,7 @@ public sealed class DkgMemoryTools
         [Description("Severity: low, medium, high, or critical.")] string severity = "medium",
         [Description("Firewall/guard action: blocked, alerted, or advised.")] string actionTaken = "advised",
         [Description("Finalize the Working Memory assertion immediately (default true).")] bool finalize = true) =>
-        GuardDkgAsync("locktier_record_threat_memory_wm", async client =>
+        GuardDkgWriteAsync("locktier_record_threat_memory_wm", requireOnline: false, async client =>
         {
             if (string.IsNullOrWhiteSpace(contextGraphId))
             {
@@ -208,11 +226,11 @@ public sealed class DkgMemoryTools
         });
 
     [McpServerTool(Name = "locktier_share_threat_memory_swm")]
-    [Description("Explicitly promote/share a finalized Working Memory finding into Shared Working Memory (SWM) of a bound DKG Context Graph.")]
+    [Description("Explicitly promote/share a finalized Working Memory finding into Shared Working Memory (SWM) of a bound DKG Context Graph. Requires LOCKTIER_MCP_ENABLE_DKG_WRITE=1 and is blocked in Strict Offline Mode.")]
     public static Task<string> ShareThreatMemorySwm(
         [Description("Target Context Graph id.")] string contextGraphId,
         [Description("Finalized Working Memory knowledge asset name to share.")] string assetName) =>
-        GuardDkgAsync("locktier_share_threat_memory_swm", async client =>
+        GuardDkgWriteAsync("locktier_share_threat_memory_swm", requireOnline: true, async client =>
         {
             if (string.IsNullOrWhiteSpace(contextGraphId))
             {
@@ -244,6 +262,36 @@ public sealed class DkgMemoryTools
                 detail = result.Detail,
             };
         });
+
+    private static Task<string> GuardDkgWriteAsync(
+        string toolName,
+        bool requireOnline,
+        Func<DkgMemoryClient, Task<object?>> action)
+    {
+        if (!IsDkgWriteEnabled())
+        {
+            McpAuditLog.Record(toolName, "READ_ONLY", 0);
+            return Task.FromResult(Serialize(new
+            {
+                schemaVersion = SchemaVersion,
+                status = "READ_ONLY",
+                error = $"DKG memory writes are disabled by default (read-only MCP mode). Set {EnableDkgWriteEnvVar}=1 to explicitly opt in.",
+            }));
+        }
+
+        if (requireOnline && StrictOfflineGate.IsActive())
+        {
+            McpAuditLog.Record(toolName, "OFFLINE_BLOCKED", 0);
+            return Task.FromResult(Serialize(new
+            {
+                schemaVersion = SchemaVersion,
+                status = "OFFLINE_BLOCKED",
+                error = "Strict Offline Mode is active; sharing findings to Shared Working Memory (SWM) is blocked.",
+            }));
+        }
+
+        return GuardDkgAsync(toolName, action);
+    }
 
     private static async Task<string> GuardDkgAsync(string toolName, Func<DkgMemoryClient, Task<object?>> action)
     {

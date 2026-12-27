@@ -165,6 +165,20 @@ public static class AiProviderCompliancePolicy
     {
         ArgumentNullException.ThrowIfNull(settings);
 
+        if (settings.Provider == AiProviderKind.LocalOpenAiCompatible)
+        {
+            if (string.IsNullOrWhiteSpace(settings.Endpoint) ||
+                !Uri.TryCreate(settings.Endpoint.Trim(), UriKind.Absolute, out var localUri) ||
+                (localUri.Scheme != Uri.UriSchemeHttp && localUri.Scheme != Uri.UriSchemeHttps) ||
+                !IsLoopbackOnlyHost(localUri.DnsSafeHost))
+            {
+                error =
+                    "Local OpenAI-compatible endpoints must target loopback only (127.0.0.1, ::1, or localhost). " +
+                    "Use an official cloud provider or Custom HTTPS OpenAI-compatible API (BYOK) for remote endpoints.";
+                return false;
+            }
+        }
+
         if (!string.IsNullOrWhiteSpace(settings.Endpoint) &&
             Uri.TryCreate(settings.Endpoint.Trim(), UriKind.Absolute, out var endpointUri) &&
             (endpointUri.Scheme == Uri.UriSchemeHttp || endpointUri.Scheme == Uri.UriSchemeHttps))
@@ -271,6 +285,14 @@ public static class AiProviderCompliancePolicy
 
         error = string.Empty;
         return true;
+    }
+
+    private static bool IsLoopbackOnlyHost(string host)
+    {
+        var normalized = host.Trim().Trim('[', ']');
+        return string.Equals(normalized, "127.0.0.1", StringComparison.Ordinal) ||
+               string.Equals(normalized, "::1", StringComparison.Ordinal) ||
+               string.Equals(normalized, "localhost", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsHostOrSubdomain(string host, string domain) =>
