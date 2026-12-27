@@ -64,7 +64,7 @@ public static class LocalDataProtectionGuard
 
     private static readonly string[] ExfilUploadIndicators =
     [
-        " -d ", " --data", " -f ", " --form", " -t ", " --upload-file",
+        " -d ", " --data", " --form", " --upload-file",
         "-body", "-infile", " -method post", " -x post", " -x put",
         "post-file", "upload", "| nc ", "| ncat ", "| curl ",
     ];
@@ -222,11 +222,12 @@ public static class LocalDataProtectionGuard
         }
 
         // 3. Whole-body placeholder check: strip known prefixes and URL query/host wrappers, then
-        //    only exempt if the ENTIRE secret body consists of placeholder words, repeating filler
-        //    characters ('x', '0', '*'), or trivial monotonic sequences (e.g. 1234567890abcdef).
+        //    exempt vault placeholders (lt_vault_*), template variables (${...}, {{...}}, <...>),
+        //    env-var references (process.env.*), or bodies consisting entirely of placeholder words,
+        //    repeating filler characters ('x', '0', '*'), or trivial monotonic sequences.
         //    Appending "?dummy=1" or "_fake" to a real secret will never satisfy this check.
         var secretBody = ExtractSecretBody(secretType, rawMatch);
-        if (IsEntirelyPlaceholderBody(secretBody))
+        if (IsVaultOrTemplatePlaceholder(secretBody) || IsEntirelyPlaceholderBody(secretBody))
         {
             return true;
         }
@@ -403,6 +404,30 @@ public static class LocalDataProtectionGuard
     {
         "me", "my", "db", "to", "of", "in",
     };
+
+    private static bool IsVaultOrTemplatePlaceholder(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return false;
+        }
+
+        var trimmed = body.Trim();
+        if (trimmed.StartsWith("lt_vault_", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("process.env.", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if ((trimmed.StartsWith("${", StringComparison.Ordinal) && trimmed.EndsWith('}')) ||
+            (trimmed.StartsWith("{{", StringComparison.Ordinal) && trimmed.EndsWith("}}", StringComparison.Ordinal)) ||
+            (trimmed.StartsWith('<') && trimmed.EndsWith('>') && trimmed.Length >= 3))
+        {
+            return true;
+        }
+
+        return false;
+    }
 
     private static bool IsEntirelyPlaceholderBody(string body)
     {
@@ -651,8 +676,11 @@ public static class LocalDataProtectionGuard
         var hasExfilTool = ExfilCommandNeedles.Any(n => lower.Contains(n, StringComparison.Ordinal));
         if (!hasExfilTool) return null;
 
-        // Require an explicit upload/POST/pipe indicator so harmless scripts mentioning key names never false-positive
-        var hasUploadIntent = ExfilUploadIndicators.Any(u => lower.Contains(u, StringComparison.Ordinal));
+        // Require an explicit upload/POST/pipe indicator so harmless scripts mentioning key names never false-positive.
+        // Check -F (curl --form) and -T (curl --upload-file) case-sensitively so curl -f (--fail) and wget -t (--tries) are never flagged.
+        var hasUploadIntent = ExfilUploadIndicators.Any(u => lower.Contains(u, StringComparison.Ordinal)) ||
+                              commandLine.Contains(" -F ", StringComparison.Ordinal) ||
+                              commandLine.Contains(" -T ", StringComparison.Ordinal);
         if (!hasUploadIntent) return null;
 
         var matchedTarget = SensitiveTargetNeedles.FirstOrDefault(t => lower.Contains(t, StringComparison.Ordinal));

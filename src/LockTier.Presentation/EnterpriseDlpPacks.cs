@@ -50,7 +50,7 @@ public static class EnterpriseDlpPacks
             Rules:
             [
                 new("FIN_IBAN_CANDIDATE", "HIGH", @"\b(?:AD|AE|AL|AT|AZ|BA|BE|BG|BH|BR|BY|CH|CR|CY|CZ|DE|DK|DO|EE|EG|ES|FI|FO|FR|GB|GE|GI|GL|GR|GT|HR|HU|IE|IL|IQ|IS|IT|JO|KW|KZ|LB|LC|LI|LT|LU|LV|LY|MC|MD|ME|MK|MR|MT|MU|NL|NO|OM|PK|PL|PS|PT|QA|RO|RS|SA|SC|SD|SE|SI|SK|SM|SO|ST|SV|TL|TN|TR|UA|VA|VG|XK)[0-9]{2}(?:[A-Z0-9]{11,30}|(?: [A-Z0-9]{4}){2,7}(?: [A-Z0-9]{1,4})?)\b"),
-                new("FIN_SWIFT_BIC", "MEDIUM", @"(?i)\b(?:swift|bic)[#:\s-]{1,4}[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}(?:[A-Z0-9]{3})?\b"),
+                new("FIN_SWIFT_BIC", "MEDIUM", @"\b(?i:swift|bic)[#:\s-]{1,4}[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}(?:[A-Z0-9]{3})?\b"),
                 new("FIN_ROUTING_ACCOUNT", "HIGH", @"\b(?:routing|aba)[_\s:-]{1,3}[0-9]{9}\b"),
                 new("FIN_EXCHANGE_KEY", "CRITICAL", @"\b(?:binance|coinbase|kraken|okx)_(?:api|secret)_[A-Za-z0-9]{20,64}\b"),
             ]),

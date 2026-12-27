@@ -258,12 +258,13 @@ internal static class Program
         {
             Console.WriteLine("""
                 Usage:
-                  locktier vault set <alias> [--value <secret>] [--host <allowed-host>] [--vault-dir <dir>]
+                  locktier vault set <alias> [--value <secret>] [--host <allowed-host>] [--allow-body] [--vault-dir <dir>]
                   locktier vault list [--json] [--vault-dir <dir>]
                   locktier vault delete <alias> [--vault-dir <dir>]
 
                 Tip: Omit --value to pipe the secret safely via stdin (keeps secrets out of shell history).
                 Use placeholder `lt_vault_<alias>` in your AI agent headers/prompts; `locktier gateway` swaps it at the HTTPS boundary.
+                Pass --allow-body to explicitly permit body rehydration for unpinned secrets (headers-only by default when --host is omitted).
                 """);
             return 0;
         }
@@ -271,6 +272,7 @@ internal static class Program
         var sub = args[0].Trim().ToLowerInvariant();
         var rest = args.Skip(1).ToArray();
         var jsonOut = rest.Any(a => a is "--json" or "-j");
+        var allowBody = rest.Any(a => string.Equals(a, "--allow-body", StringComparison.OrdinalIgnoreCase));
         string? vaultDir = null;
         string? secretValue = null;
         string? allowedHost = null;
@@ -281,6 +283,7 @@ internal static class Program
             if (rest[i] == "--vault-dir" && i + 1 < rest.Length) vaultDir = rest[++i];
             else if (rest[i] == "--value" && i + 1 < rest.Length) secretValue = rest[++i];
             else if (rest[i] == "--host" && i + 1 < rest.Length) allowedHost = rest[++i];
+            else if (string.Equals(rest[i], "--allow-body", StringComparison.OrdinalIgnoreCase)) continue;
             else if (!rest[i].StartsWith('-') && alias is null) alias = rest[i];
         }
 
@@ -292,7 +295,7 @@ internal static class Program
                 case "set":
                     if (string.IsNullOrWhiteSpace(alias))
                     {
-                        Console.Error.WriteLine("Usage: locktier vault set <alias> [--value <secret>] [--host <allowed-host>]");
+                        Console.Error.WriteLine("Usage: locktier vault set <alias> [--value <secret>] [--host <allowed-host>] [--allow-body]");
                         return 1;
                     }
                     if (string.IsNullOrWhiteSpace(secretValue) && Console.IsInputRedirected)
@@ -304,7 +307,7 @@ internal static class Program
                         Console.Error.WriteLine("Provide --value <secret> or pipe the secret via stdin.");
                         return 1;
                     }
-                    var meta = vault.SetSecret(alias, secretValue, allowedHost);
+                    var meta = vault.SetSecret(alias, secretValue, allowedHost, allowBodyRehydration: allowBody);
                     if (jsonOut)
                     {
                         Console.WriteLine(JsonSerializer.Serialize(meta, PrettyJson));

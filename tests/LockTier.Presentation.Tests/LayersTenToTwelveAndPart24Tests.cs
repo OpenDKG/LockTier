@@ -156,6 +156,8 @@ public sealed class LayersTenToTwelveAndPart24Tests
                 Assert.Equal(1, mCount);
                 Assert.Equal("sk-legacy-secret-123456", migratedOut);
 
+                // Read-only substitution must NOT mutate vault.key (#74); migration happens on write.
+                migratedVault.SetSecret("legacy2", "val-after-write-987654", allowedHost: "api.openai.com");
                 var migratedKeyBytes = File.ReadAllBytes(Path.Combine(legacyDir, "vault.key"));
                 Assert.Equal("LTV2DPAPI", System.Text.Encoding.ASCII.GetString(migratedKeyBytes, 0, 9));
             }

@@ -107,12 +107,13 @@ public sealed class LockTierGatewayEngine : IDisposable
 
     private static readonly HashSet<string> UpstreamAuthHeaderNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Authorization", "X-Api-Key", "api-key",
+        "Authorization", "X-Api-Key", "api-key", "x-goog-api-key",
     };
 
     private static readonly string[] AuthorizationProviderHosts =
     [
         "api.openai.com",
+        "api.anthropic.com",
         "openrouter.ai",
         "api.groq.com",
         "api.together.xyz",
@@ -200,12 +201,21 @@ public sealed class LockTierGatewayEngine : IDisposable
             return AzureApiKeyProviderSuffixes.Any(s => host.EndsWith(s, StringComparison.OrdinalIgnoreCase) && host.Length > s.Length);
         }
 
+        if (string.Equals(headerName, "x-goog-api-key", StringComparison.OrdinalIgnoreCase))
+        {
+            return string.Equals(host, "generativelanguage.googleapis.com", StringComparison.OrdinalIgnoreCase) ||
+                   (host.EndsWith(".aiplatform.googleapis.com", StringComparison.OrdinalIgnoreCase) &&
+                    host.Length > ".aiplatform.googleapis.com".Length);
+        }
+
         return false;
     }
 
     private static readonly HashSet<string> AllowedUpstreamAuthSecretTypes = new(StringComparer.OrdinalIgnoreCase)
     {
         "OpenAI / AI API Key", "OpenAI / Anthropic API Key", "AI-API-KEY",
+        "Google API Key", "GOOGLE-API-KEY",
+        "GitHub Personal Access Token", "GITHUB-TOKEN",
         "Bearer Token", "Authorization Bearer Token", "BEARER-TOKEN",
         "JWT Token", "JWT-TOKEN",
     };
@@ -1381,7 +1391,9 @@ public sealed class LockTierGatewayEngine : IDisposable
             }
 
             var originHeader = req.Headers["Origin"];
-            if (!string.IsNullOrWhiteSpace(originHeader) && (_gatewayAuthToken is null || !IsLoopbackOrigin(originHeader)))
+            if (!string.IsNullOrWhiteSpace(originHeader) &&
+                !IsVsCodeWebviewOrigin(originHeader) &&
+                (_gatewayAuthToken is null || !IsLoopbackOrigin(originHeader)))
             {
                 Interlocked.Increment(ref _requestsBlocked);
                 var errJson = JsonSerializer.Serialize(new
@@ -1889,7 +1901,7 @@ public sealed class LockTierGatewayEngine : IDisposable
                         if (blockedRehydrationCount > 0)
                         {
                             await logOutput.WriteLineAsync(
-                                $"[REHYDRATION BOUNDARY] Blocked {blockedRehydrationCount} vault placeholder(s) inside tool_use/MCP/URL/Markdown context on {safeLogPath}.").ConfigureAwait(false);
+                                $"[REHYDRATION BOUNDARY] Blocked {blockedRehydrationCount} vault placeholder(s) on {safeLogPath} (unsafe tool_use/MCP/URL/Markdown context or AllowBodyRehydration=false on unpinned secret — pass --host <host> or --allow-body on 'locktier vault set').").ConfigureAwait(false);
                         }
                     }
                     else
@@ -3140,6 +3152,9 @@ public sealed class LockTierGatewayEngine : IDisposable
 
         return uri.IsLoopback;
     }
+
+    internal static bool IsVsCodeWebviewOrigin(string origin) =>
+        origin.Trim().StartsWith("vscode-webview://", StringComparison.OrdinalIgnoreCase);
 
     private sealed record BoundedInboundReadResult(
         bool Success,

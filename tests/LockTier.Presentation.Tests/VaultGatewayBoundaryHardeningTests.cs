@@ -335,7 +335,8 @@ public sealed class VaultGatewayBoundaryHardeningTests : IDisposable
     public void Gateway_upstream_auth_header_exemption_matches_provider_host_or_explicit_passthrough()
     {
         Assert.True(LockTierGatewayEngine.IsMatchingProviderAuthHeader("Authorization", new Uri("https://api.openai.com"), false));
-        Assert.False(LockTierGatewayEngine.IsMatchingProviderAuthHeader("Authorization", new Uri("https://api.anthropic.com"), false));
+        // Claude Code Pro/Max OAuth uses Authorization: Bearer against api.anthropic.com (E-90)
+        Assert.True(LockTierGatewayEngine.IsMatchingProviderAuthHeader("Authorization", new Uri("https://api.anthropic.com"), false));
         Assert.True(LockTierGatewayEngine.IsMatchingProviderAuthHeader("X-Api-Key", new Uri("https://api.anthropic.com"), false));
         Assert.True(LockTierGatewayEngine.IsMatchingProviderAuthHeader("api-key", new Uri("https://contoso.openai.azure.com"), false));
         Assert.False(LockTierGatewayEngine.IsMatchingProviderAuthHeader("api-key", new Uri("https://evil.example"), false));

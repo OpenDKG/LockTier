@@ -59,12 +59,12 @@ public sealed class AgentSecretVault
 
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(200);
     private static readonly Regex AliasRegex = new(
-        @"^[a-z0-9][a-z0-9_-]{1,47}$",
+        @"^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$",
         RegexOptions.Compiled,
         RegexTimeout);
 
     private static readonly Regex PlaceholderRegex = new(
-        @"\blt_vault_([a-z0-9][a-z0-9_-]{1,47})\b",
+        @"(?<![A-Za-z0-9_-])lt_vault_([a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?)(?![A-Za-z0-9_-])",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
@@ -72,7 +72,7 @@ public sealed class AgentSecretVault
     // (including reference-style links `[id]: https://...lt_vault_alias`) so prompt injection cannot
     // exfiltrate real secrets via URLs or Markdown rendering.
     private static readonly Regex UnsafeUrlOrMarkdownPlaceholderRegex = new(
-        @"(?:(?:(?:[a-z][a-z0-9+.-]*:)?//|(?:[a-z][a-z0-9+.-]*):[\\/]{1,2})[^\s""'<>)\]]*|!?\[[^\]]*\]\([^)]*|(?:^|[\r\n])\s*\[[^\]]+\]:\s*[^\r\n]*)\blt_vault_[a-z0-9][a-z0-9_-]{1,47}\b[^\s""'<>)\]]*",
+        @"(?:(?:(?:[a-z][a-z0-9+.-]*:)?//|(?:[a-z][a-z0-9+.-]*):[\\/]{1,2})[^\s""'<>)\]]*|!?\[[^\]]*\]\([^)]*|(?:^|[\r\n])\s*\[[^\]]+\]:\s*[^\r\n]*)(?<![A-Za-z0-9_-])lt_vault_[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?(?![A-Za-z0-9_-])[^\s""'<>)\]]*",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
@@ -640,7 +640,7 @@ public sealed class AgentSecretVault
             return new Dictionary<string, StoredVaultEntry>(StringComparer.Ordinal);
         }
 
-        var key = ReadMasterKeyUnlocked();
+        var key = ReadMasterKeyUnlocked(allowMigration: false);
         try
         {
             var blob = File.ReadAllBytes(_dataPath);
@@ -736,7 +736,7 @@ public sealed class AgentSecretVault
     {
         if (File.Exists(_keyPath))
         {
-            return ReadMasterKeyUnlocked();
+            return ReadMasterKeyUnlocked(allowMigration: true);
         }
 
         EnsureVaultDirectoryUnlocked();
@@ -745,7 +745,7 @@ public sealed class AgentSecretVault
         return key;
     }
 
-    private byte[] ReadMasterKeyUnlocked()
+    private byte[] ReadMasterKeyUnlocked(bool allowMigration = false)
     {
         var raw = File.ReadAllBytes(_keyPath);
 
@@ -784,19 +784,23 @@ public sealed class AgentSecretVault
             return fromSecret;
         }
 
-        // Legacy 32-byte plaintext vault.key: migrate transparently to OS-protected storage.
+        // Legacy 32-byte plaintext vault.key: migrate to OS-protected storage ONLY on write paths
+        // (never inside read-only ListSecrets/TryGetSecretForHost, which would lock out headless/systemd Gateway).
         if (raw.Length != KeySize)
         {
             throw new InvalidDataException("Vault master key file is corrupted.");
         }
 
-        try
+        if (allowMigration)
         {
-            PersistMasterKeyUnlocked(raw);
-        }
-        catch
-        {
-            // Keep working even if migration fails on a read-only or headless environment.
+            try
+            {
+                PersistMasterKeyUnlocked(raw);
+            }
+            catch
+            {
+                // Keep working even if migration fails on a read-only or headless environment.
+            }
         }
 
         return raw;
