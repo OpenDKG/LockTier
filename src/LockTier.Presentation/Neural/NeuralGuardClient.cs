@@ -1287,9 +1287,9 @@ public sealed class NeuralGuardClient : IDisposable
             name = name[..^4];
         }
 
-        // Linux /proc/<pid>/stat comm and .NET ProcessName truncate to 15 characters.
+        // Linux /proc/<pid>/stat comm and .NET ProcessName truncate to 15 characters ("locktier-neural").
         return string.Equals(name, "locktier-neurald", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(name, "locktier-neura", StringComparison.OrdinalIgnoreCase);
+               string.Equals(name, "locktier-neural", StringComparison.OrdinalIgnoreCase);
     }
 
     private bool TryWriteEndpointDescriptor(int port, string token, int pid)
@@ -1426,8 +1426,7 @@ public sealed class NeuralGuardClient : IDisposable
             try
             {
                 using var existing = Process.GetProcessById(desc.ProcessId);
-                alive = !existing.HasExited &&
-                        existing.ProcessName.Contains("neurald", StringComparison.OrdinalIgnoreCase);
+                alive = !existing.HasExited && IsNeuraldProcessImageName(existing.ProcessName);
             }
             catch
             {

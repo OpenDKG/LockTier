@@ -34,7 +34,8 @@ case "$OS" in
   Linux)
     case "$ARCH" in
       x86_64|amd64) ASSET="locktier-cli-linux-x64.tar.gz" ;;
-      *) echo "Unsupported Linux architecture: $ARCH (currently supported: x86_64)" >&2; exit 1 ;;
+      arm64|aarch64) ASSET="locktier-cli-linux-arm64.tar.gz" ;;
+      *) echo "Unsupported Linux architecture: $ARCH (supported: x86_64, arm64)" >&2; exit 1 ;;
     esac
     ;;
   Darwin)
@@ -69,7 +70,7 @@ if ! curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"; the
   exit 1
 fi
 
-EXPECTED="$(grep -E "[[:space:]]${ASSET}$" "${TMP_DIR}/SHA256SUMS.txt" | awk '{print $1}' | head -n 1 || true)"
+EXPECTED="$(tr -d '\r' < "${TMP_DIR}/SHA256SUMS.txt" | grep -E "[[:space:]]\*?${ASSET}$" | awk '{print $1}' | head -n 1 || true)"
 if [ -z "$EXPECTED" ]; then
   echo "ERROR: No SHA-256 checksum entry found for ${ASSET} in SHA256SUMS.txt. Refusing unverified install." >&2
   exit 1

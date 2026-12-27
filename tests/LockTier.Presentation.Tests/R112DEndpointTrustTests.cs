@@ -130,7 +130,8 @@ public sealed class R112DEndpointTrustTests
     [InlineData("locktier-neurald.exe", true)]
     [InlineData(@"C:\Program Files\LockTier\locktier-neurald.exe", true)]
     [InlineData("/usr/local/bin/locktier-neurald", true)]
-    [InlineData("locktier-neura", true)] // Linux comm / ProcessName 15-char truncation
+    [InlineData("locktier-neural", true)] // Linux comm / ProcessName 15-char truncation (TASK_COMM_LEN - 1)
+    [InlineData("locktier-neura", false)]
     [InlineData("cmd.exe", false)]
     [InlineData("locktier-neurald-evil.exe", false)]
     [InlineData("python3", false)]

@@ -1895,15 +1895,21 @@ public sealed class OptionalModuleInstaller
 
             foreach (var (term, args) in new[]
                      {
-                         ("x-terminal-emulator", $"-e bash \"{scriptPath}\""),
-                         ("gnome-terminal", $"-- bash \"{scriptPath}; read -p 'Press Enter to close...' _\""),
-                         ("konsole", $"-e bash \"{scriptPath}\""),
-                         ("xfce4-terminal", $"-e \"bash '{scriptPath}'\""),
+                         ("x-terminal-emulator", new[] { "-e", "bash", scriptPath }),
+                         ("gnome-terminal", new[] { "--", "bash", "-c", $"\"{scriptPath}\"; read -p 'Press Enter to close...' _" }),
+                         ("konsole", new[] { "-e", "bash", scriptPath }),
+                         ("xfce4-terminal", new[] { "-e", $"bash '{scriptPath}'" }),
                      })
             {
                 if (File.Exists($"/usr/bin/{term}") || File.Exists($"/bin/{term}"))
                 {
-                    using var _ = Process.Start(new ProcessStartInfo(term, args) { UseShellExecute = false });
+                    var psi = new ProcessStartInfo(term) { UseShellExecute = false };
+                    foreach (var arg in args)
+                    {
+                        psi.ArgumentList.Add(arg);
+                    }
+
+                    using var _ = Process.Start(psi);
                     return;
                 }
             }

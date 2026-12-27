@@ -75,7 +75,8 @@ public static class NftRuleCompiler
         var rejected = new List<NftRejectedRule>();
         var outAbove = new List<string>();
         var outBelow = new List<string>();
-        var inLines = new List<string>();
+        var inAbove = new List<string>();
+        var inBelow = new List<string>();
 
         // Block rules first so a block always wins over an allow of the same app (first match is final).
         var ordered = specs
@@ -95,7 +96,8 @@ public static class NftRuleCompiler
             applied.Add(compiled);
             if (spec.Direction == FirewallDirection.Inbound)
             {
-                inLines.AddRange(compiled.Lines);
+                inAbove.AddRange(loopbackLines);
+                inBelow.AddRange(compiled.Lines.Except(loopbackLines, StringComparer.Ordinal));
             }
             else
             {
@@ -126,9 +128,14 @@ public static class NftRuleCompiler
         script.Append("\t}\n");
         script.Append('\t').Append("chain ").Append(InputChain).Append(" {\n");
         script.Append("\t\ttype filter hook input priority filter; policy accept;\n");
+        foreach (var line in inAbove)
+        {
+            script.Append("\t\t").Append(line).Append('\n');
+        }
+
         script.Append("\t\tip saddr 127.0.0.0/8 accept\n");
         script.Append("\t\tip6 saddr ::1 accept\n");
-        foreach (var line in inLines)
+        foreach (var line in inBelow)
         {
             script.Append("\t\t").Append(line).Append('\n');
         }
@@ -236,12 +243,12 @@ public static class NftRuleCompiler
                 families.Add(("ip6", $"ip6 {addressField} {{ {string.Join(", ", addresses.V6)} }}", false));
             }
 
-            if (!inbound && addresses.LoopbackV4.Count > 0)
+            if (addresses.LoopbackV4.Count > 0)
             {
                 families.Add(("ip", $"ip {addressField} {{ {string.Join(", ", addresses.LoopbackV4)} }}", true));
             }
 
-            if (!inbound && addresses.LoopbackV6)
+            if (addresses.LoopbackV6)
             {
                 families.Add(("ip6", $"ip6 {addressField} ::1", true));
             }
