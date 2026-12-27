@@ -78,7 +78,13 @@ case "$OS" in
 esac
 
 if [ "$VERSION" = "latest" ]; then
-  BASE_URL="https://github.com/${REPO}/releases/latest/download"
+  RESOLVED_URL="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")"
+  TAG="${RESOLVED_URL##*/}"
+  if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$'; then
+    echo "ERROR: Could not resolve latest release tag from ${RESOLVED_URL}. Refusing unverified install." >&2
+    exit 1
+  fi
+  BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 else
   TAG="$VERSION"
   [[ "$TAG" == v* ]] || TAG="v${TAG}"
@@ -88,13 +94,40 @@ fi
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-echo "[LockTier CLI] Downloading ${ASSET} and SHA256SUMS.txt from ${REPO} (${VERSION})..."
+echo "[LockTier CLI] Downloading ${ASSET}, SHA256SUMS.txt and SHA256SUMS.txt.sig from ${REPO} (${TAG})..."
 curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
 
 if ! curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"; then
   echo "ERROR: Failed to download SHA256SUMS.txt from ${BASE_URL}/SHA256SUMS.txt. Refusing unverified install." >&2
   exit 1
 fi
+if ! curl -fsSL "${BASE_URL}/SHA256SUMS.txt.sig" -o "${TMP_DIR}/SHA256SUMS.txt.sig"; then
+  echo "ERROR: Failed to download SHA256SUMS.txt.sig from ${BASE_URL}/SHA256SUMS.txt.sig. Refusing unverified install." >&2
+  exit 1
+fi
+
+if ! command -v openssl >/dev/null 2>&1; then
+  echo "ERROR: openssl is required to verify the ECDSA P-256 release signature. Refusing unverified install." >&2
+  exit 1
+fi
+cat > "${TMP_DIR}/release-pub.pem" <<'EOF'
+-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAErYEzEoZDVWkcoho4W1QsmIYFFKQ3
+xxb5+oraqkYezPRkOMSy32PWNzkrzhvaZwsjsFn+Oi6X4/OjmE1T8xQVjQ==
+-----END PUBLIC KEY-----
+EOF
+base64 -d < "${TMP_DIR}/SHA256SUMS.txt.sig" > "${TMP_DIR}/SHA256SUMS.sig.der" 2>/dev/null || \
+  base64 -D < "${TMP_DIR}/SHA256SUMS.txt.sig" > "${TMP_DIR}/SHA256SUMS.sig.der"
+if ! openssl dgst -sha256 -verify "${TMP_DIR}/release-pub.pem" -signature "${TMP_DIR}/SHA256SUMS.sig.der" "${TMP_DIR}/SHA256SUMS.txt" >/dev/null 2>&1; then
+  echo "ERROR: ECDSA P-256 signature verification failed for SHA256SUMS.txt. Refusing unverified install." >&2
+  exit 1
+fi
+HEADER_LINE="$(head -n 1 "${TMP_DIR}/SHA256SUMS.txt" | tr -d '\r')"
+if [ "$HEADER_LINE" != "# locktier-release: ${TAG}" ]; then
+  echo "ERROR: Release tag binding mismatch: expected '# locktier-release: ${TAG}', got '${HEADER_LINE}'." >&2
+  exit 1
+fi
+echo "[LockTier CLI] ECDSA P-256 release signature and tag binding (${TAG}) verified."
 
 ASSET_REGEX="${ASSET//./\\.}"
 EXPECTED="$(tr -d '\r' < "${TMP_DIR}/SHA256SUMS.txt" | grep -E "[[:space:]]\*?${ASSET_REGEX}[[:space:]]*$" | awk '{print $1}' | head -n 1 | tr '[:upper:]' '[:lower:]' || true)"

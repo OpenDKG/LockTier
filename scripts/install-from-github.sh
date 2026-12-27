@@ -461,7 +461,7 @@ install_macos() {
         fail 'This account cannot write to /Applications. Run the installer as an administrator account.'
     [[ ! -L $application ]] ||
         fail 'Refusing to overwrite or execute symlinked /Applications/LockTier.app.'
-    download_package "^LockTier-[0-9]+\\.[0-9]+\\.[0-9]+-[0-9]+-${mac_rid}-adhoc\\.zip$" shasum "$applications_dir"
+    download_package "^LockTier-[0-9]+\\.[0-9]+\\.[0-9]+-[0-9]+-${mac_rid}(-adhoc)?\\.zip$" shasum "$applications_dir"
     ditto -x -k "$package" "$scratch/unpacked"
     local bundle="$scratch/unpacked/LockTier.app"
     [[ -d $bundle && ! -L $bundle ]] || fail 'The downloaded app bundle is invalid or a symlink.'

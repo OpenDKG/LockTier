@@ -31,7 +31,8 @@ param(
     [string]$Source = "",
     [string]$ServiceSource = "",
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "Programs\LockTier"),
-    [switch]$NoShortcut
+    [switch]$NoShortcut,
+    [switch]$RequireSignedRelease
 )
 
 $ErrorActionPreference = "Stop"
@@ -100,6 +101,45 @@ $target = Join-Path $InstallDir "LockTier.Desktop.exe"
 Copy-Item $sourceItem.FullName $target -Force
 
 $packageRoot = Split-Path -Parent $sourceItem.FullName
+
+# Verify ECDSA P-256 release signature when SHA256SUMS.txt.sig is present alongside the portable package (or when -RequireSignedRelease is passed).
+$localSums = Join-Path $packageRoot "SHA256SUMS.txt"
+$localSig = Join-Path $packageRoot "SHA256SUMS.txt.sig"
+if ($RequireSignedRelease -or (Test-Path -LiteralPath $localSig -PathType Leaf)) {
+    if (-not (Test-Path -LiteralPath $localSums -PathType Leaf) -or -not (Test-Path -LiteralPath $localSig -PathType Leaf)) {
+        throw "Signed release verification requested but SHA256SUMS.txt or SHA256SUMS.txt.sig is missing."
+    }
+    $spki = [Convert]::FromBase64String('MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAErYEzEoZDVWkcoho4W1QsmIYFFKQ3xxb5+oraqkYezPRkOMSy32PWNzkrzhvaZwsjsFn+Oi6X4/OjmE1T8xQVjQ==')
+    $blob = New-Object byte[] 72
+    $blob[0] = 0x45; $blob[1] = 0x43; $blob[2] = 0x53; $blob[3] = 0x31
+    $blob[4] = 32; $blob[5] = 0; $blob[6] = 0; $blob[7] = 0
+    [Array]::Copy($spki, 27, $blob, 8, 64)
+    $der = [Convert]::FromBase64String((Get-Content -LiteralPath $localSig -Raw).Trim())
+    $pos = 2; if (($der[1] -band 0x80) -ne 0) { $pos += ($der[1] -band 0x7F) }
+    $rLen = $der[$pos + 1]; $rStart = $pos + 2; $pos = $rStart + $rLen
+    $sLen = $der[$pos + 1]; $sStart = $pos + 2
+    $p1363 = New-Object byte[] 64
+    function Copy-Int32($src, $start, $len, $dst, $dstOff) {
+        while ($len -gt 0 -and $src[$start] -eq 0) { $start++; $len-- }
+        [Array]::Copy($src, $start, $dst, $dstOff + (32 - $len), $len)
+    }
+    Copy-Int32 $der $rStart $rLen $p1363 0
+    Copy-Int32 $der $sStart $sLen $p1363 32
+    $key = [System.Security.Cryptography.CngKey]::Import($blob, [System.Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob)
+    try {
+        $ecdsa = New-Object System.Security.Cryptography.ECDsaCng($key)
+        try {
+            $ecdsa.HashAlgorithm = [System.Security.Cryptography.CngAlgorithm]::Sha256
+            if (-not $ecdsa.VerifyData([IO.File]::ReadAllBytes($localSums), $p1363)) {
+                throw "ECDSA P-256 signature verification failed for portable SHA256SUMS.txt."
+            }
+        } finally { $ecdsa.Dispose() }
+    } finally { $key.Dispose() }
+    $firstLine = (Get-Content -LiteralPath $localSums -TotalCount 1).Trim()
+    if ($firstLine -notmatch '^# locktier-release: v[0-9]+\.[0-9]+\.[0-9]+') {
+        throw "Portable SHA256SUMS.txt is missing a valid '# locktier-release: vX.Y.Z' header."
+    }
+}
 
 # Copy required sibling native DLLs (e_sqlite3.dll, onnxruntime.dll, VC CRT) and bundled companions.
 Get-ChildItem -LiteralPath $packageRoot -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {

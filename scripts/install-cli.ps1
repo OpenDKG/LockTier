@@ -26,7 +26,56 @@ if (-not $asset) {
     throw "Release $($release.tag_name) does not contain locktier-cli-win-x64.zip."
 }
 
+function Test-LockTierReleaseSignature {
+    param(
+        [Parameter(Mandatory)][string]$SumsPath,
+        [Parameter(Mandatory)][string]$SigPath,
+        [Parameter(Mandatory)][string]$ExpectedTag
+    )
+    $spki = [Convert]::FromBase64String('MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAErYEzEoZDVWkcoho4W1QsmIYFFKQ3xxb5+oraqkYezPRkOMSy32PWNzkrzhvaZwsjsFn+Oi6X4/OjmE1T8xQVjQ==')
+    if ($spki.Length -ne 91 -or $spki[26] -ne 0x04) { throw 'Invalid pinned SPKI key.' }
+    $blob = New-Object byte[] 72
+    $blob[0] = 0x45; $blob[1] = 0x43; $blob[2] = 0x53; $blob[3] = 0x31
+    $blob[4] = 32; $blob[5] = 0; $blob[6] = 0; $blob[7] = 0
+    [Array]::Copy($spki, 27, $blob, 8, 64)
+
+    $der = [Convert]::FromBase64String((Get-Content -LiteralPath $SigPath -Raw).Trim())
+    if ($der.Length -lt 8 -or $der[0] -ne 0x30) { throw 'Invalid DER ECDSA signature.' }
+    $pos = 2
+    if (($der[1] -band 0x80) -ne 0) { $pos += ($der[1] -band 0x7F) }
+    if ($der[$pos] -ne 0x02) { throw 'Invalid DER signature (missing R).' }
+    $rLen = $der[$pos + 1]; $rStart = $pos + 2; $pos = $rStart + $rLen
+    if ($der[$pos] -ne 0x02) { throw 'Invalid DER signature (missing S).' }
+    $sLen = $der[$pos + 1]; $sStart = $pos + 2
+    $p1363 = New-Object byte[] 64
+    function Copy-Int32($src, $start, $len, $dst, $dstOff) {
+        while ($len -gt 0 -and $src[$start] -eq 0) { $start++; $len-- }
+        if ($len -gt 32) { throw 'DER integer overflow.' }
+        [Array]::Copy($src, $start, $dst, $dstOff + (32 - $len), $len)
+    }
+    Copy-Int32 $der $rStart $rLen $p1363 0
+    Copy-Int32 $der $sStart $sLen $p1363 32
+
+    $data = [IO.File]::ReadAllBytes($SumsPath)
+    $key = [System.Security.Cryptography.CngKey]::Import($blob, [System.Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob)
+    try {
+        $ecdsa = New-Object System.Security.Cryptography.ECDsaCng($key)
+        try {
+            $ecdsa.HashAlgorithm = [System.Security.Cryptography.CngAlgorithm]::Sha256
+            if (-not $ecdsa.VerifyData($data, $p1363)) {
+                throw 'ECDSA P-256 signature verification failed for SHA256SUMS.txt.'
+            }
+        } finally { $ecdsa.Dispose() }
+    } finally { $key.Dispose() }
+
+    $firstLine = (Get-Content -LiteralPath $SumsPath -TotalCount 1).Trim()
+    if ($firstLine -ne "# locktier-release: $ExpectedTag") {
+        throw "Release tag binding mismatch: expected '# locktier-release: $ExpectedTag', got '$firstLine'."
+    }
+}
+
 $sumsAsset = $release.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' } | Select-Object -First 1
+$sigAsset = $release.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt.sig' } | Select-Object -First 1
 $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("locktier-cli-install-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
 
@@ -35,12 +84,16 @@ try {
     Write-Host "[LockTier CLI] Downloading $($asset.name) ($($release.tag_name))..." -ForegroundColor Cyan
     Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath -Headers $headers -UseBasicParsing
 
-    if (-not $sumsAsset) {
-        throw "Release $($release.tag_name) is missing SHA256SUMS.txt. Refusing unverified install."
+    if (-not $sumsAsset -or -not $sigAsset) {
+        throw "Release $($release.tag_name) is missing SHA256SUMS.txt or SHA256SUMS.txt.sig. Refusing unverified install."
     }
 
     $sumsPath = Join-Path $tmpDir 'SHA256SUMS.txt'
+    $sigPath = Join-Path $tmpDir 'SHA256SUMS.txt.sig'
     Invoke-WebRequest -Uri $sumsAsset.browser_download_url -OutFile $sumsPath -Headers $headers -UseBasicParsing
+    Invoke-WebRequest -Uri $sigAsset.browser_download_url -OutFile $sigPath -Headers $headers -UseBasicParsing
+    Test-LockTierReleaseSignature -SumsPath $sumsPath -SigPath $sigPath -ExpectedTag ([string]$release.tag_name)
+    Write-Host "[LockTier CLI] ECDSA P-256 release signature and tag binding ($($release.tag_name)) verified." -ForegroundColor Green
     $expectedLine = Get-Content $sumsPath |
         ForEach-Object { $_.Trim("`r", ' ', "`t") } |
         Where-Object { $_ -match '\s+\*?locktier-cli-win-x64\.zip$' } |
