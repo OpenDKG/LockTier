@@ -91,10 +91,18 @@ public sealed class ShieldProcessFilterTests
     [Fact]
     public void Critical_system_processes_cannot_be_blocked()
     {
-        Assert.True(ShieldProcessFilter.IsCriticalSystemProcess("svchost.exe", @"C:\Windows\System32\svchost.exe"));
-        Assert.True(ShieldProcessFilter.IsCriticalSystemProcess("lsass", @"C:\Windows\System32\lsass.exe"));
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.True(ShieldProcessFilter.IsCriticalSystemProcess("svchost.exe", @"C:\Windows\System32\svchost.exe"));
+            Assert.True(ShieldProcessFilter.IsCriticalSystemProcess("lsass", @"C:\Windows\System32\lsass.exe"));
+            Assert.False(ShieldProcessFilter.IsCriticalSystemProcess("launchd", "/sbin/launchd"));
+        }
+        else
+        {
+            Assert.True(ShieldProcessFilter.IsCriticalSystemProcess("launchd", "/sbin/launchd"));
+        }
+
         Assert.True(ShieldProcessFilter.IsCriticalSystemProcess("System", null));
-        Assert.True(ShieldProcessFilter.IsCriticalSystemProcess("launchd", "/sbin/launchd"));
         Assert.False(ShieldProcessFilter.IsCriticalSystemProcess("curl.exe", @"C:\Tools\curl.exe"));
         // Spoofed system process names outside canonical OS directories must NOT be exempt.
         Assert.False(ShieldProcessFilter.IsCriticalSystemProcess("svchost.exe", @"C:\Temp\svchost.exe"));

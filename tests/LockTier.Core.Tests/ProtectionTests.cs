@@ -157,6 +157,43 @@ public sealed class ProtectionTests
     }
 
     [Fact]
+    public void Critical_system_process_is_separate_from_shield_ignore_list_and_blocks_traversal()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            var programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+
+            // Critical OS processes under WindowsRoot and LockTier's own binaries are protected.
+            Assert.True(ProtectedProcesses.IsCriticalSystemProcess("svchost.exe", Path.Combine(winDir, "System32", "svchost.exe")));
+            Assert.True(ProtectedProcesses.IsCriticalSystemProcess("lsass.exe", Path.Combine(winDir, "System32", "lsass.exe")));
+            Assert.True(ProtectedProcesses.IsCriticalSystemProcess(null, Path.Combine(programFiles, "LockTier", "LockTier.Service.exe")));
+
+            // Path traversal and Unix-style paths on Windows must NOT be treated as canonical system paths.
+            Assert.False(ProtectedProcesses.IsCriticalSystemProcess("svchost.exe", Path.Combine(winDir, "System32", "..", "..", "Temp", "svchost.exe")));
+            Assert.False(ProtectedProcesses.IsCriticalSystemProcess("launchd", "/sbin/launchd"));
+            Assert.False(ProtectedProcesses.IsCriticalSystemProcess("systemd-resolved", "/usr/lib/systemd/systemd-resolved"));
+
+            // Arbitrary Microsoft-signed user apps and CLI tools must NOT be hard-refused.
+            Assert.False(ProtectedProcesses.IsCriticalSystemProcess("curl.exe", Path.Combine(winDir, "System32", "curl.exe")));
+            Assert.False(ProtectedProcesses.IsCriticalSystemProcess("msedge.exe", Path.Combine(programFilesX86, "Microsoft", "Edge", "Application", "msedge.exe")));
+            Assert.False(ProtectedProcesses.IsCriticalSystemProcess("pwsh.exe", Path.Combine(programFiles, "PowerShell", "7", "pwsh.exe")));
+            Assert.False(ProtectedProcesses.IsCriticalSystemProcess("OneDrive.exe", @"C:\Users\alice\AppData\Local\Microsoft\OneDrive\OneDrive.exe"));
+            Assert.False(ProtectedProcesses.IsCriticalSystemProcess("Code.exe", @"C:\Users\alice\AppData\Local\Programs\Microsoft VS Code\Code.exe"));
+        }
+        else
+        {
+            // Canonical Unix system daemons are protected; traversal and /usr/bin/* tools are not.
+            Assert.True(ProtectedProcesses.IsCriticalSystemProcess("systemd-resolved", "/usr/lib/systemd/systemd-resolved"));
+            Assert.False(ProtectedProcesses.IsCriticalSystemProcess("systemd-resolved", "/usr/lib/systemd/../../../tmp/systemd-resolved"));
+            Assert.False(ProtectedProcesses.IsCriticalSystemProcess("curl", "/usr/bin/curl"));
+            Assert.False(ProtectedProcesses.IsCriticalSystemProcess("ssh", "/usr/bin/ssh"));
+            Assert.False(ProtectedProcesses.IsCriticalSystemProcess("python3", "/usr/bin/python3"));
+        }
+    }
+
+    [Fact]
     public void Agent_executable_detection_is_name_and_path_based()
     {
         if (!OperatingSystem.IsWindows())

@@ -187,6 +187,26 @@ public sealed class FirewallRuleCoordinatorTests : IDisposable
         Assert.Equal("rule.apply_canceled", stored.LastErrorCode);
     }
 
+    [Fact]
+    public async Task Apply_refuses_critical_process_but_allows_non_critical_cli_tools()
+    {
+        var criticalPath = OperatingSystem.IsWindows()
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "svchost.exe")
+            : "/usr/lib/systemd/systemd-resolved";
+        var cliToolPath = OperatingSystem.IsWindows()
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "curl.exe")
+            : "/usr/bin/curl";
+
+        var refused = await _coordinator.ApplyAsync(NewSpec() with { AppPath = criticalPath }, Actor, CancellationToken.None);
+        Assert.False(refused.Success);
+        Assert.Equal("rule.protected_process", refused.ErrorCode);
+        Assert.Equal(0, _adapter.UpsertCalls);
+
+        var allowed = await _coordinator.ApplyAsync(NewSpec() with { AppPath = cliToolPath }, Actor, CancellationToken.None);
+        Assert.True(allowed.Success);
+        Assert.Equal(1, _adapter.UpsertCalls);
+    }
+
     private static RuleSpec NewSpec() => new()
     {
         ManagedRuleId = Guid.NewGuid(),

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Text;
 using System.Text.Json;
+using LockTier.Contracts.Firewall;
 using LockTier.Contracts.Ipc;
 using LockTier.Contracts.Monitoring;
 using LockTier.Contracts.Protection;
@@ -21,13 +22,18 @@ public sealed class ProtectionDecideProtectedProcessTests
     /// <summary>A protected path native to the test host, named with a harmless file name.</summary>
     private static string ProtectedPath =>
         OperatingSystem.IsWindows()
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "dnsapi-helper.exe")
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "LockTier", "helper.exe")
             : OperatingSystem.IsMacOS()
-                ? "/usr/sbin/helper-tool"
+                ? "/System/Library/CoreServices/helper-tool"
                 : ProtectedProcesses.LinuxImageDirectory + "/locktierd";
 
     private static string OrdinaryPath =>
         OperatingSystem.IsWindows() ? @"C:\Tools\curl.exe" : "/opt/tools/curl";
+
+    private static string BlockableSystemToolPath =>
+        OperatingSystem.IsWindows()
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "curl.exe")
+            : "/usr/bin/curl";
 
     [Fact]
     public async Task Block_for_a_critical_process_name_is_refused_and_the_handler_never_runs()
@@ -103,6 +109,89 @@ public sealed class ProtectionDecideProtectedProcessTests
         Assert.True(response.Ok);
         var call = Assert.Single(calls);
         Assert.Equal(OrdinaryPath, call.AppPath);
+    }
+
+    [Fact]
+    public async Task Rule_apply_refuses_critical_process_and_allows_user_cli_tools()
+    {
+        var applied = new List<RuleSpec>();
+
+        var refusedResponse = await SendRuleApplyAsync(
+            applied,
+            new RuleSpec
+            {
+                ManagedRuleId = Guid.NewGuid(),
+                AppPath = ProtectedPath,
+                Direction = FirewallDirection.Outbound,
+                Action = FirewallAction.Block,
+                Profiles = FirewallProfile.All,
+                CreatedBy = Actor,
+            });
+
+        Assert.False(refusedResponse.Ok);
+        Assert.Equal(IpcErrorCodes.InvalidRequest, refusedResponse.Error!.Code);
+        Assert.Empty(applied);
+
+        var allowedResponse = await SendRuleApplyAsync(
+            applied,
+            new RuleSpec
+            {
+                ManagedRuleId = Guid.NewGuid(),
+                AppPath = BlockableSystemToolPath,
+                Direction = FirewallDirection.Outbound,
+                Action = FirewallAction.Block,
+                Profiles = FirewallProfile.All,
+                CreatedBy = Actor,
+            });
+
+        Assert.True(allowedResponse.Ok);
+        Assert.Equal(BlockableSystemToolPath, Assert.Single(applied).AppPath);
+    }
+
+    private static async Task<IpcResponse> SendRuleApplyAsync(
+        List<RuleSpec> applied,
+        RuleSpec spec)
+    {
+        var dispatcher = new IpcRequestDispatcher(
+            new IpcRequestHandlers
+            {
+                SnapshotProvider = () => (ConnectionSnapshot?)null,
+                HealthProvider = () => new ServiceHealth
+                {
+                    Status = "Running",
+                    UptimeSeconds = 1,
+                    SourceName = "test",
+                    PollIntervalSeconds = 2,
+                    ConnectionCount = 0,
+                    ProcessCount = 0,
+                },
+                RuleApply = (rule, _, _) =>
+                {
+                    applied.Add(rule);
+                    return Task.FromResult(new RuleApplyResult
+                    {
+                        Success = true,
+                        ManagedRuleId = rule.ManagedRuleId,
+                        State = RuleState.Applied,
+                    });
+                },
+            },
+            writeGateOpen: () => true);
+
+        var envelope = new IpcEnvelope
+        {
+            Type = IpcCommandTypes.RuleApply,
+            Payload = JsonSerializer.SerializeToElement(spec, IpcJson.Options),
+        };
+        var input = new MemoryStream(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(envelope, IpcJson.Options) + "\n"));
+        var output = new MemoryStream();
+        await using var stream = new DuplexStream(input, output);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await dispatcher.HandleConnectionAsync(stream, new IpcCaller(Actor, CanWrite: true), cts.Token);
+
+        var line = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries).Single();
+        return JsonSerializer.Deserialize<IpcResponse>(line, IpcJson.Options)!;
     }
 
     private static async Task<IpcResponse> SendAsync(

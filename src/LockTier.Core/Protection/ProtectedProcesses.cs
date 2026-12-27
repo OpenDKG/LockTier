@@ -68,11 +68,7 @@ public static class ProtectedProcesses
         // LockTier must never ask the user to block LockTier itself: the desktop, the service, and
         // its managed optional modules live under these roots. Do NOT exempt the entire user-writable
         // %LOCALAPPDATA%\LockTier data folder so arbitrary executables dropped there cannot bypass Shield.
-        if ((OperatingSystem.IsLinux() && IsLinuxOwnPath(path)) ||
-            IsUnder(path, Path.Combine(LocalAppData, "Programs", "LockTier")) ||
-            IsUnder(path, Path.Combine(LocalAppData, "LockTier", "modules")) ||
-            IsUnder(path, Path.Combine(ProgramFiles, "LockTier")) ||
-            IsUnder(path, Path.Combine(ProgramFilesX86, "LockTier")))
+        if (IsOwnPath(path))
         {
             return true;
         }
@@ -356,6 +352,14 @@ public static class ProtectedProcesses
     private static readonly string[] CanonicalUnixSystemRoots =
         ["/System", "/usr/libexec", "/usr/sbin", "/usr/bin", "/sbin", "/bin", "/lib/systemd", "/usr/lib/systemd"];
 
+    private static bool IsOwnPath(string normalizedPath) =>
+        (OperatingSystem.IsMacOS() && IsMacOwnPath(normalizedPath, OwnBundleRoot)) ||
+        (OperatingSystem.IsLinux() && IsLinuxOwnPath(normalizedPath)) ||
+        IsUnder(normalizedPath, Path.Combine(LocalAppData, "Programs", "LockTier")) ||
+        IsUnder(normalizedPath, Path.Combine(LocalAppData, "LockTier", "modules")) ||
+        IsUnder(normalizedPath, Path.Combine(ProgramFiles, "LockTier")) ||
+        IsUnder(normalizedPath, Path.Combine(ProgramFilesX86, "LockTier"));
+
     private static bool IsCanonicalSystemPath(string appPath)
     {
         string normalized;
@@ -373,14 +377,21 @@ public static class ProtectedProcesses
             return true;
         }
 
-        var unixPath = appPath.Trim().Replace('\\', '/');
+        if (OperatingSystem.IsWindows())
+        {
+            return false;
+        }
+
         return CanonicalUnixSystemRoots.Any(root =>
-            unixPath.StartsWith(root + "/", StringComparison.Ordinal));
+            normalized.StartsWith(root + "/", StringComparison.Ordinal));
     }
 
     /// <summary>
     /// True when the executable is a core OS/networking process or part of LockTier itself, where
     /// adding an outbound block rule would break DNS/DHCP/system connectivity or lock out LockTier.
+    /// Deliberately separate from <see cref="IsIgnored"/>: arbitrary Microsoft-signed user apps
+    /// (Edge, OneDrive, VS Code, curl.exe, pwsh.exe) and Unix <c>/usr/bin/*</c> tools are NOT
+    /// hard-refused here so users and policies can still block them explicitly via <c>rule.apply</c>.
     /// When an executable path is known, critical system process names are ONLY honored under
     /// canonical OS system directories so malware cannot bypass Shield by renaming itself svchost.exe.
     /// </summary>
@@ -388,13 +399,29 @@ public static class ProtectedProcesses
     {
         if (!string.IsNullOrWhiteSpace(appPath))
         {
-            if (IsIgnored(appPath))
+            string normalized;
+            try
+            {
+                normalized = Path.GetFullPath(appPath.Trim());
+            }
+            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return false;
+            }
+
+            if (IsOwnPath(normalized))
             {
                 return true;
             }
 
-            var fileName = Path.GetFileName(appPath.Trim());
-            if (CriticalSystemProcessNames.Contains(fileName) && IsCanonicalSystemPath(appPath))
+            if (OperatingSystem.IsMacOS() &&
+                normalized.StartsWith("/System/", StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            var fileName = Path.GetFileName(normalized);
+            if (CriticalSystemProcessNames.Contains(fileName) && IsCanonicalSystemPath(normalized))
             {
                 return true;
             }
@@ -419,7 +446,7 @@ public static class ProtectedProcesses
         var name = !string.IsNullOrWhiteSpace(appName)
             ? appName.Trim()
             : Path.GetFileName(appPath?.Trim() ?? string.Empty);
-        return $"Block refused for {name}: it is a core system process, a Microsoft-signed executable or part of LockTier; " +
+        return $"Block refused for {name}: it is a core system process or part of LockTier; " +
                "blocking it can interrupt DNS, DHCP, Windows Update, essential connectivity or LockTier itself.";
     }
 }
