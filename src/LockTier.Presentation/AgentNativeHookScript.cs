@@ -426,7 +426,7 @@ public static class AgentNativeHookScript
                     /\bsetapprovalforall\b[^\n]{0,160}\btrue\b/i.test(paySurface)) {
                   return { code: "payment-guard", message: "LockTier Payment Guard blocked this call: unlimited ERC-20/NFT/Permit2 token approval detected." }
                 }
-                if (/\beth[_ ]?sign\b/i.test(paySurface) && /\b0x[0-9a-f]{64}\b/i.test(paySurface)) {
+                if (/\beth[_ ]?sign\b/i.test(paySurface)) {
                   return { code: "payment-guard", message: "LockTier Payment Guard blocked this call: raw eth_sign blind-signing request detected." }
                 }
               }
@@ -1895,7 +1895,7 @@ public static class AgentNativeHookScript
               exit 0
             fi
 
-            CURL_CHECK="$(printf '%s' "$LOWER" | sed -E 's/\|[[:space:]]*python3?[[:space:]]+-m[[:space:]]+json\.tool([^a-z0-9_]|$)/ __json_tool__\1/g')"
+            CURL_CHECK="$(printf '%s' "$LOWER" | sed -E 's/\\t/ /g; s/\|[[:space:]]*python3?[[:space:]]+-m[[:space:]]+json\.tool([^a-z0-9_]|$)/ __json_tool__\1/g')"
             if printf '%s' "$CURL_CHECK" | grep -Eq '(^|[^a-z0-9_])(curl|wget)[[:space:]][^|"]*\|[[:space:]]*((sudo|env)[[:space:]]+)*((/usr)?/bin/)?(sh|bash|zsh|python3?|node)([^a-z0-9_]|$)' \
               && ! printf '%s' "$LOWER" | grep -Eq '"tool_name"[[:space:]]*:[[:space:]]*"(write|edit|write_file|edit_file|multiedit|notebookedit)"'; then
               emit_deny "LockTier blocked this call: high-risk command or injection pattern detected."
