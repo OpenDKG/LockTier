@@ -85,4 +85,76 @@ public sealed class RansomwareContainmentTests
             RansomwareContainment.ProcessTerminatorForTests = prevKill;
         }
     }
+
+    [Fact]
+    public void AntiRansomwareWatcher_detects_inplace_high_entropy_burst_and_preserves_benign_exemptions()
+    {
+        var tempDir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), $"locktier-rw-test-{Guid.NewGuid():N}"));
+        try
+        {
+            using var watcher = new AntiRansomwareWatcher(_ => { }, watchedPaths: Array.Empty<string>());
+            var t0 = DateTimeOffset.UtcNow;
+            var rng = new Random(42);
+            var randomBytes = new byte[4096];
+
+            // Benign build directory files should never trigger even with high entropy.
+            var buildDir = Directory.CreateDirectory(Path.Combine(tempDir.FullName, "obj"));
+            for (var i = 0; i < 15; i++)
+            {
+                var p = Path.Combine(buildDir.FullName, $"artifact-{i}.dat");
+                rng.NextBytes(randomBytes);
+                File.WriteAllBytes(p, randomBytes);
+                Assert.Null(watcher.EvaluateFileChanged(p, t0.AddMilliseconds(i * 50)));
+            }
+
+            // 12 distinct user documents overwritten with high-entropy data in <= 3s triggers alert.
+            RansomwareAlert? alert = null;
+            for (var i = 0; i < 12; i++)
+            {
+                var p = Path.Combine(tempDir.FullName, $"document-{i}.txt");
+                rng.NextBytes(randomBytes);
+                File.WriteAllBytes(p, randomBytes);
+                alert = watcher.EvaluateFileChanged(p, t0.AddMilliseconds(i * 100));
+                if (i < 11)
+                {
+                    Assert.Null(alert);
+                }
+            }
+
+            Assert.NotNull(alert);
+            Assert.Equal("ioc:behavior:ransomware-inplace-encrypt-burst", alert!.Indicator);
+        }
+        finally
+        {
+            if (tempDir.Exists) tempDir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void AntiRansomwareWatcher_detects_mass_deletion_burst_outside_benign_dirs()
+    {
+        using var watcher = new AntiRansomwareWatcher(_ => { }, watchedPaths: Array.Empty<string>());
+        var t0 = DateTimeOffset.UtcNow;
+
+        // Benign node_modules / temp deletions must be ignored.
+        for (var i = 0; i < 15; i++)
+        {
+            Assert.Null(watcher.EvaluateFileDeleted($@"C:\Users\demo\proj\node_modules\pkg\file{i}.js", t0.AddMilliseconds(i * 50)));
+            Assert.Null(watcher.EvaluateFileDeleted($@"C:\Users\demo\Documents\file{i}.tmp", t0.AddMilliseconds(i * 50)));
+        }
+
+        // 12 distinct user document deletions in <= 3s triggers mass-delete burst alert.
+        RansomwareAlert? alert = null;
+        for (var i = 0; i < 12; i++)
+        {
+            alert = watcher.EvaluateFileDeleted($@"C:\Users\demo\Documents\invoice-{i}.docx", t0.AddMilliseconds(i * 100));
+            if (i < 11)
+            {
+                Assert.Null(alert);
+            }
+        }
+
+        Assert.NotNull(alert);
+        Assert.Equal("ioc:behavior:ransomware-mass-delete-burst", alert!.Indicator);
+    }
 }

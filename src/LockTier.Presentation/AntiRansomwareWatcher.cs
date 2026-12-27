@@ -22,7 +22,14 @@ public sealed record RansomwareAlert(
 public sealed class AntiRansomwareWatcher : IDisposable
 {
     private const int BurstRenameThreshold = 8;
+    private const int InPlaceBurstThreshold = 12;
     private const int GenericExtensionBurstThreshold = 3;
+    private const int EntropyProbeBytes = 4096;
+    private const int MinEntropyFileBytes = 64;
+    private const double HighEntropyThreshold = 7.5;
+    private const double EntropyJumpFloor = 7.2;
+    private const double MinEntropyJumpDelta = 1.5;
+    private const int MaxEntropyBaselineEntries = 4096;
     private static readonly TimeSpan BurstWindow = TimeSpan.FromSeconds(3);
 
     private static readonly HashSet<string> GenericBurstOnlyExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -124,6 +131,9 @@ public sealed class AntiRansomwareWatcher : IDisposable
     private readonly List<FileSystemWatcher> _watchers = new();
     private readonly ConcurrentQueue<DateTimeOffset> _renameTimestamps = new();
     private readonly ConcurrentQueue<DateTimeOffset> _genericExtTimestamps = new();
+    private readonly ConcurrentQueue<(string Path, DateTimeOffset Timestamp)> _inPlaceModifyEvents = new();
+    private readonly ConcurrentQueue<(string Path, DateTimeOffset Timestamp)> _deleteEvents = new();
+    private readonly ConcurrentDictionary<string, double> _fileEntropyBaseline = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _alertCooldown = new(StringComparer.OrdinalIgnoreCase);
     private bool _disposed;
 
@@ -144,11 +154,13 @@ public sealed class AntiRansomwareWatcher : IDisposable
                 {
                     IncludeSubdirectories = true,
                     InternalBufferSize = 65536,
-                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.CreationTime,
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.CreationTime | NotifyFilters.LastWrite | NotifyFilters.Size,
                     EnableRaisingEvents = true,
                 };
                 watcher.Created += OnCreated;
                 watcher.Renamed += OnRenamed;
+                watcher.Changed += OnChanged;
+                watcher.Deleted += OnDeleted;
                 watcher.Error += OnWatcherError;
                 _watchers.Add(watcher);
             }
@@ -515,6 +527,187 @@ public sealed class AntiRansomwareWatcher : IDisposable
         return false;
     }
 
+    private static readonly HashSet<string> NaturallyCompressedExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".ico",
+        ".mp4", ".mkv", ".mov", ".avi", ".webm", ".mp3", ".flac", ".ogg", ".m4a",
+        ".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar",
+        ".pdf", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp",
+        ".woff", ".woff2", ".wasm", ".nupkg", ".jar", ".apk",
+    };
+
+    public RansomwareAlert? EvaluateFileChanged(string fullPath, DateTimeOffset? nowUtc = null)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath) || IsBenignDevOrTempRename(fullPath))
+        {
+            return null;
+        }
+
+        if (!TrySampleFileEntropy(fullPath, out var entropy, out var headerBytes, out var headerLen))
+        {
+            return null;
+        }
+
+        var hasBaseline = _fileEntropyBaseline.TryGetValue(fullPath, out var previousEntropy);
+        if (_fileEntropyBaseline.Count >= MaxEntropyBaselineEntries && !hasBaseline)
+        {
+            _fileEntropyBaseline.Clear();
+        }
+
+        var isHighEntropyJump = hasBaseline
+            ? entropy >= EntropyJumpFloor && (entropy - previousEntropy) >= MinEntropyJumpDelta
+            : entropy >= HighEntropyThreshold && !IsNaturallyCompressedWithValidHeader(fullPath, headerBytes.AsSpan(0, headerLen));
+
+        _fileEntropyBaseline[fullPath] = entropy;
+
+        if (!isHighEntropyJump)
+        {
+            return null;
+        }
+
+        var now = nowUtc ?? DateTimeOffset.UtcNow;
+        var distinctCount = RecordBurstAndCountDistinct(_inPlaceModifyEvents, fullPath, now);
+        if (distinctCount >= InPlaceBurstThreshold)
+        {
+            return new RansomwareAlert(
+                "ioc:behavior:ransomware-inplace-encrypt-burst",
+                $"Rapid in-place encryption burst ({distinctCount} distinct high-entropy files modified in <= 3s) near {Path.GetFileName(fullPath)}",
+                fullPath,
+                "Ransomware Burst Guard");
+        }
+
+        return null;
+    }
+
+    public RansomwareAlert? EvaluateFileDeleted(string fullPath, DateTimeOffset? nowUtc = null)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath) || IsBenignDevOrTempRename(fullPath))
+        {
+            return null;
+        }
+
+        _fileEntropyBaseline.TryRemove(fullPath, out _);
+
+        var now = nowUtc ?? DateTimeOffset.UtcNow;
+        var distinctCount = RecordBurstAndCountDistinct(_deleteEvents, fullPath, now);
+        if (distinctCount >= InPlaceBurstThreshold)
+        {
+            return new RansomwareAlert(
+                "ioc:behavior:ransomware-mass-delete-burst",
+                $"Rapid mass-deletion burst ({distinctCount} distinct files deleted in <= 3s) near {Path.GetFileName(fullPath)}",
+                fullPath,
+                "Ransomware Burst Guard");
+        }
+
+        return null;
+    }
+
+    private static int RecordBurstAndCountDistinct(
+        ConcurrentQueue<(string Path, DateTimeOffset Timestamp)> queue,
+        string fullPath,
+        DateTimeOffset now)
+    {
+        queue.Enqueue((fullPath, now));
+        while (queue.TryPeek(out var oldest) && now - oldest.Timestamp > BurstWindow)
+        {
+            queue.TryDequeue(out _);
+        }
+
+        var distinct = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in queue)
+        {
+            if (now - entry.Timestamp <= BurstWindow)
+            {
+                distinct.Add(entry.Path);
+            }
+        }
+
+        return distinct.Count;
+    }
+
+    private static bool TrySampleFileEntropy(string fullPath, out double entropy, out byte[] header, out int headerLen)
+    {
+        entropy = 0;
+        header = Array.Empty<byte>();
+        headerLen = 0;
+        try
+        {
+            if (!File.Exists(fullPath))
+            {
+                return false;
+            }
+
+            var info = new FileInfo(fullPath);
+            if (info.Length < MinEntropyFileBytes)
+            {
+                return false;
+            }
+
+            var toRead = (int)Math.Min(info.Length, EntropyProbeBytes);
+            var buffer = new byte[toRead];
+            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            var read = fs.Read(buffer, 0, toRead);
+            if (read < MinEntropyFileBytes)
+            {
+                return false;
+            }
+
+            Span<int> counts = stackalloc int[256];
+            for (var i = 0; i < read; i++)
+            {
+                counts[buffer[i]]++;
+            }
+
+            double h = 0;
+            double len = read;
+            for (var i = 0; i < 256; i++)
+            {
+                if (counts[i] == 0) continue;
+                var p = counts[i] / len;
+                h -= p * Math.Log2(p);
+            }
+
+            entropy = h;
+            headerLen = Math.Min(read, 16);
+            header = new byte[headerLen];
+            Buffer.BlockCopy(buffer, 0, header, 0, headerLen);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool IsNaturallyCompressedWithValidHeader(string fullPath, ReadOnlySpan<byte> header)
+    {
+        var ext = Path.GetExtension(fullPath);
+        if (string.IsNullOrEmpty(ext) || !NaturallyCompressedExtensions.Contains(ext))
+        {
+            return false;
+        }
+
+        if (header.Length < 4)
+        {
+            return false;
+        }
+
+        // Verify common magic signatures so encrypted .pdf/.docx/.jpg/.png/.zip are still caught.
+        return ext.ToLowerInvariant() switch
+        {
+            ".pdf" => header[0] == (byte)'%' && header[1] == (byte)'P' && header[2] == (byte)'D' && header[3] == (byte)'F',
+            ".zip" or ".docx" or ".xlsx" or ".pptx" or ".odt" or ".ods" or ".odp" or ".nupkg" or ".jar" or ".apk"
+                => header[0] == 0x50 && header[1] == 0x4B && (header[2] == 0x03 || header[2] == 0x05 || header[2] == 0x07),
+            ".png" => header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47,
+            ".jpg" or ".jpeg" => header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF,
+            ".gif" => header[0] == (byte)'G' && header[1] == (byte)'I' && header[2] == (byte)'F',
+            ".gz" or ".tgz" => header[0] == 0x1F && header[1] == 0x8B,
+            ".7z" => header[0] == 0x37 && header[1] == 0x7A && header[2] == 0xBC && header[3] == 0xAF,
+            ".rar" => header[0] == (byte)'R' && header[1] == (byte)'a' && header[2] == (byte)'r' && header[3] == (byte)'!',
+            _ => true,
+        };
+    }
+
     private void OnCreated(object sender, FileSystemEventArgs e)
     {
         if (_disposed) return;
@@ -531,6 +724,18 @@ public sealed class AntiRansomwareWatcher : IDisposable
         {
             DispatchIfAlert(alert);
         }
+    }
+
+    private void OnChanged(object sender, FileSystemEventArgs e)
+    {
+        if (_disposed) return;
+        DispatchIfAlert(EvaluateFileChanged(e.FullPath));
+    }
+
+    private void OnDeleted(object sender, FileSystemEventArgs e)
+    {
+        if (_disposed) return;
+        DispatchIfAlert(EvaluateFileDeleted(e.FullPath));
     }
 
     private void OnWatcherError(object sender, ErrorEventArgs e)
@@ -586,6 +791,8 @@ public sealed class AntiRansomwareWatcher : IDisposable
                 w.EnableRaisingEvents = false;
                 w.Created -= OnCreated;
                 w.Renamed -= OnRenamed;
+                w.Changed -= OnChanged;
+                w.Deleted -= OnDeleted;
                 w.Error -= OnWatcherError;
                 w.Dispose();
             }
