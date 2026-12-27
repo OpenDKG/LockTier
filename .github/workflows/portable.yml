@@ -60,5 +60,12 @@ jobs:
       - name: Build portable solution (Release)
         run: dotnet build LockTier.Portable.slnx -c Release --no-restore
 
+      - name: Build LockTier.Service (net10.0)
+        run: dotnet build src/LockTier.Service/LockTier.Service.csproj -c Release -f net10.0
+
       - name: Test portable solution
         run: dotnet test LockTier.Portable.slnx -c Release --no-build --no-restore -m:1
+
+      - name: Test locktier-neurald (Rust)
+        if: runner.os == 'Linux'
+        run: cargo test --manifest-path tools/locktier-neurald/Cargo.toml --locked
