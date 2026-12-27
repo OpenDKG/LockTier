@@ -187,12 +187,23 @@ jobs:
             -p:RestoreLockedMode=false -o "$env:RUNNER_TEMP/locktier-cli-win-x64"
           if ($LASTEXITCODE -ne 0) { throw 'Failed to publish LockTier.Cli (win-x64)' }
           Copy-Item "$env:RUNNER_TEMP/locktier-cli-win-x64/locktier.exe" "$companionDir/locktier.exe" -Force
-      - name: Stage inner executables for Authenticode signing (conditional)
-        if: ${{ secrets.ESIGNER_USERNAME != '' && secrets.ESIGNER_PASSWORD != '' && secrets.ESIGNER_CREDENTIAL_ID != '' && secrets.ESIGNER_TOTP_SECRET != '' }}
+      - name: Connect Certum OV Cloud (SimplySign, conditional)
+        id: certum
+        if: ${{ secrets.CERTUM_USER_ID != '' && secrets.CERTUM_TOTP_SECRET != '' }}
+        uses: jay0lee/certum-cloud-code-sign@a3324503499c49090869856eeeecfe95fb613d87 # main
+        with:
+          username: ${{ secrets.CERTUM_USER_ID }}
+          totp_secret: ${{ secrets.CERTUM_TOTP_SECRET }}
+          cert_sha1: ${{ secrets.CERTUM_CERT_THUMBPRINT }}
+      - name: Sign inner Windows executables with Certum OV Cloud (conditional)
+        if: ${{ secrets.CERTUM_USER_ID != '' && secrets.CERTUM_TOTP_SECRET != '' }}
+        env:
+          SIGNTOOL: ${{ steps.certum.outputs.signtool-path }}
+          CERT_SHA1: ${{ steps.certum.outputs.cert-thumbprint }}
         run: |
-          $signIn = "$env:RUNNER_TEMP/sign-inner-in"
-          $signOut = "$env:RUNNER_TEMP/sign-inner-out"
-          New-Item -ItemType Directory -Force -Path $signIn, $signOut | Out-Null
+          $thumb = if (-not [string]::IsNullOrWhiteSpace($env:CERT_SHA1)) { $env:CERT_SHA1 } else { '${{ secrets.CERTUM_CERT_THUMBPRINT }}' }
+          if ([string]::IsNullOrWhiteSpace($thumb)) { throw 'Certum certificate thumbprint not available.' }
+          $signtool = if (-not [string]::IsNullOrWhiteSpace($env:SIGNTOOL) -and (Test-Path $env:SIGNTOOL)) { $env:SIGNTOOL } else { 'signtool.exe' }
           $targets = @(
             'artifacts/publish/win-x64/LockTier.Desktop.exe',
             'artifacts/publish/service/LockTier.Service.exe',
@@ -203,38 +214,11 @@ jobs:
             'artifacts/publish/companions/membridge-mcp.exe'
           )
           foreach ($t in $targets) {
-            if (Test-Path $t) { Copy-Item $t (Join-Path $signIn (Split-Path $t -Leaf)) -Force }
-          }
-      - name: Sign inner Windows executables (SSL.com eSigner, conditional)
-        if: ${{ secrets.ESIGNER_USERNAME != '' && secrets.ESIGNER_PASSWORD != '' && secrets.ESIGNER_CREDENTIAL_ID != '' && secrets.ESIGNER_TOTP_SECRET != '' }}
-        uses: SSLcom/esigner-codesign@cf5f6c1d38ad10f47e3ed9aca873f429b1a8d85b # v1.3.2
-        with:
-          command: batch_sign
-          username: ${{ secrets.ESIGNER_USERNAME }}
-          password: ${{ secrets.ESIGNER_PASSWORD }}
-          credential_id: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
-          totp_secret: ${{ secrets.ESIGNER_TOTP_SECRET }}
-          dir_path: ${{ runner.temp }}/sign-inner-in
-          output_path: ${{ runner.temp }}/sign-inner-out
-      - name: Restore signed inner executables before Setup bundling (conditional)
-        if: ${{ secrets.ESIGNER_USERNAME != '' && secrets.ESIGNER_PASSWORD != '' && secrets.ESIGNER_CREDENTIAL_ID != '' && secrets.ESIGNER_TOTP_SECRET != '' }}
-        run: |
-          $signOut = "$env:RUNNER_TEMP/sign-inner-out"
-          $map = @{
-            'LockTier.Desktop.exe' = 'artifacts/publish/win-x64/LockTier.Desktop.exe'
-            'LockTier.Service.exe' = 'artifacts/publish/service/LockTier.Service.exe'
-            'locktier.exe'         = 'artifacts/publish/companions/locktier.exe'
-            'locktier-neurald.exe' = 'artifacts/publish/companions/locktier-neurald.exe'
-            'LockTier.McpGuard.exe'= 'artifacts/publish/companions/LockTier.McpGuard.exe'
-            'membridged.exe'       = 'artifacts/publish/companions/membridged.exe'
-            'membridge-mcp.exe'    = 'artifacts/publish/companions/membridge-mcp.exe'
-          }
-          foreach ($kv in $map.GetEnumerator()) {
-            $signed = Join-Path $signOut $kv.Key
-            if (Test-Path $signed) {
-              $sig = Get-AuthenticodeSignature -LiteralPath $signed
-              if ($sig.Status -ne 'Valid') { throw "Inner binary signature invalid for $($kv.Key): $($sig.Status)" }
-              Copy-Item $signed $kv.Value -Force
+            if (Test-Path $t) {
+              & $signtool sign /sha1 $thumb /fd sha256 /tr http://time.certum.pl /td sha256 /d 'LockTier' /du 'https://opendkg.org/locktier/' $t
+              if ($LASTEXITCODE -ne 0) { throw "signtool failed for $t (exit $LASTEXITCODE)" }
+              $sig = Get-AuthenticodeSignature -LiteralPath $t
+              if ($sig.Status -ne 'Valid') { throw "Inner binary signature invalid for $t : $($sig.Status)" }
             }
           }
           Copy-Item 'artifacts/publish/companions/locktier.exe' "$env:RUNNER_TEMP/locktier-cli-win-x64/locktier.exe" -Force
@@ -247,23 +231,26 @@ jobs:
           if ($setup.VersionInfo.ProductVersion -ne $version) { throw 'Windows setup version does not match source' }
           Compress-Archive -Path "$env:RUNNER_TEMP/locktier-cli-win-x64/locktier.exe" -DestinationPath "$PWD/release/locktier-cli-win-x64.zip" -Force
           git rev-parse HEAD | Set-Content release/SOURCE-COMMIT.txt -Encoding ascii
-      - name: Sign LockTier-Setup.exe (SSL.com eSigner, conditional)
-        if: ${{ secrets.ESIGNER_USERNAME != '' && secrets.ESIGNER_PASSWORD != '' && secrets.ESIGNER_CREDENTIAL_ID != '' && secrets.ESIGNER_TOTP_SECRET != '' }}
-        uses: SSLcom/esigner-codesign@cf5f6c1d38ad10f47e3ed9aca873f429b1a8d85b # v1.3.2
-        with:
-          command: sign
-          username: ${{ secrets.ESIGNER_USERNAME }}
-          password: ${{ secrets.ESIGNER_PASSWORD }}
-          credential_id: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
-          totp_secret: ${{ secrets.ESIGNER_TOTP_SECRET }}
-          file_path: release/LockTier-Setup.exe
-          output_path: release
-      - name: Verify LockTier-Setup.exe signature and refresh SHA256SUMS.txt
+      - name: Sign LockTier-Setup.exe with Certum OV Cloud (conditional)
+        if: ${{ secrets.CERTUM_USER_ID != '' && secrets.CERTUM_TOTP_SECRET != '' }}
+        env:
+          SIGNTOOL: ${{ steps.certum.outputs.signtool-path }}
+          CERT_SHA1: ${{ steps.certum.outputs.cert-thumbprint }}
         run: |
-          if ('${{ secrets.ESIGNER_USERNAME != '' && secrets.ESIGNER_PASSWORD != '' && secrets.ESIGNER_CREDENTIAL_ID != '' && secrets.ESIGNER_TOTP_SECRET != '' }}' -eq 'true') {
-            $sig = Get-AuthenticodeSignature -LiteralPath 'release/LockTier-Setup.exe'
-            if ($sig.Status -ne 'Valid') { throw "LockTier-Setup.exe Authenticode signature invalid: $($sig.Status)" }
+          $thumb = if (-not [string]::IsNullOrWhiteSpace($env:CERT_SHA1)) { $env:CERT_SHA1 } else { '${{ secrets.CERTUM_CERT_THUMBPRINT }}' }
+          $signtool = if (-not [string]::IsNullOrWhiteSpace($env:SIGNTOOL) -and (Test-Path $env:SIGNTOOL)) { $env:SIGNTOOL } else { 'signtool.exe' }
+          & $signtool sign /sha1 $thumb /fd sha256 /tr http://time.certum.pl /td sha256 /d 'LockTier Setup' /du 'https://opendkg.org/locktier/' 'release/LockTier-Setup.exe'
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed for release/LockTier-Setup.exe (exit $LASTEXITCODE)" }
+          $sig = Get-AuthenticodeSignature -LiteralPath 'release/LockTier-Setup.exe'
+          if ($sig.Status -ne 'Valid') { throw "LockTier-Setup.exe Authenticode signature invalid: $($sig.Status)" }
+      - name: Disconnect Certum SimplySign session (conditional)
+        if: ${{ always() && steps.certum.outputs.teardown-script != '' }}
+        run: |
+          if (Test-Path '${{ steps.certum.outputs.teardown-script }}') {
+            & '${{ steps.certum.outputs.teardown-script }}'
           }
+      - name: Refresh Windows SHA256SUMS.txt
+        run: |
           $lines = Get-ChildItem -Path "$PWD/release" -File |
             Where-Object { $_.Name -notin @('SHA256SUMS.txt', 'SOURCE-COMMIT.txt') } |
             Sort-Object Name |
