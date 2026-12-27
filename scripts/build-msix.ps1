@@ -202,10 +202,10 @@ Copy-Item (Join-Path $root "THIRD_PARTY_NOTICES.md") $staging
     -OutputDir (Join-Path $staging "licenses")
 
 $manifest = Get-Content $manifestTemplate -Raw
-$manifest = $manifest.Replace("__IDENTITY_NAME__", $IdentityName)
-$manifest = $manifest.Replace("__PUBLISHER__", $Publisher)
-$manifest = $manifest.Replace("__PUBLISHER_DISPLAY_NAME__", $PublisherDisplayName)
-$manifest = $manifest.Replace("__VERSION__", $packageVersion)
+$manifest = $manifest.Replace("__IDENTITY_NAME__", [System.Security.SecurityElement]::Escape($IdentityName))
+$manifest = $manifest.Replace("__PUBLISHER__", [System.Security.SecurityElement]::Escape($Publisher))
+$manifest = $manifest.Replace("__PUBLISHER_DISPLAY_NAME__", [System.Security.SecurityElement]::Escape($PublisherDisplayName))
+$manifest = $manifest.Replace("__VERSION__", [System.Security.SecurityElement]::Escape($packageVersion))
 [IO.File]::WriteAllText(
     (Join-Path $staging "AppxManifest.xml"),
     $manifest,

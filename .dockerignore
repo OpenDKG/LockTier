@@ -1,0 +1,10 @@
+.git
+branding
+docs
+tests
+artifacts
+build
+**/bin
+**/obj
+*.zip
+*.exe

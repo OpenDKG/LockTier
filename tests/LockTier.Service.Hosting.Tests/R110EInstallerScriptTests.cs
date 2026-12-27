@@ -100,14 +100,14 @@ public sealed class R110EInstallerScriptTests
         var body = script[start..end];
 
         Assert.Contains("[[ -L /etc/locktier ||", body, StringComparison.Ordinal);
-        Assert.Contains("[[ -f $license_file && ! -L $license_file ]]", body, StringComparison.Ordinal);
-        Assert.Contains("[[ -f $policy_file && ! -L $policy_file ]]", body, StringComparison.Ordinal);
+        Assert.Contains("[[ -r $license_file && -f $license_file && ! -L $license_file ]]", body, StringComparison.Ordinal);
+        Assert.Contains("[[ -r $policy_file && -f $policy_file && ! -L $policy_file ]]", body, StringComparison.Ordinal);
         Assert.Contains("[[ ! -L /etc/locktier/license.key ]]", body, StringComparison.Ordinal);
         Assert.Contains("[[ ! -L /etc/locktier/managed-policy.json ]]", body, StringComparison.Ordinal);
         Assert.Contains("[[ $license_src == /* ]] || license_src=\"./$license_src\"", body, StringComparison.Ordinal);
         Assert.Contains("[[ $policy_src == /* ]] || policy_src=\"./$policy_src\"", body, StringComparison.Ordinal);
-        Assert.Contains("sudo install -m 0644 \"$license_src\" /etc/locktier/license.key", body, StringComparison.Ordinal);
-        Assert.Contains("sudo install -m 0644 \"$policy_src\" /etc/locktier/managed-policy.json", body, StringComparison.Ordinal);
+        Assert.Contains("sudo install -o root -g root -m 0600 \"$license_src\" /etc/locktier/license.key", body, StringComparison.Ordinal);
+        Assert.Contains("sudo install -o root -g root -m 0600 \"$policy_src\" /etc/locktier/managed-policy.json", body, StringComparison.Ordinal);
     }
 
     private static string? FindBash()

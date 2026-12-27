@@ -180,6 +180,7 @@ gzip -9n <"$PKG/man/locktier-firewall.1" >"$STAGE/usr/share/man/man1/locktier-fi
 find "$STAGE" -type d -exec chmod 0755 {} +
 find "$STAGE" -type f -exec chmod 0644 {} +
 chmod 0755 "$PAYLOAD/LockTier" "$PAYLOAD/locktierd/locktierd" "$PAYLOAD/bpf-pins.sh"
+[[ -f "$PAYLOAD/locktier-neurald" ]] && chmod 0755 "$PAYLOAD/locktier-neurald"
 [[ -f "$PAYLOAD/locktierd/bpf/locktier-bpf-events" ]] && chmod 0755 "$PAYLOAD/locktierd/bpf/locktier-bpf-events"
 find "$PAYLOAD" -type f -name 'createdump' -exec chmod 0755 {} +
 # The .NET publish ships these five with a symbol table lintian reports. --strip-unneeded keeps
@@ -206,6 +207,8 @@ fi
 # ---------------------------------------------------------------------------------------------
 DLOPEN_DEPENDS='libicu76 | libicu74 | libicu72 | libicu70, libssl3t64 | libssl3, zlib1g, libx11-6, libxext6, libxrender1, libxi6, libxcursor1, libxrandr2, libice6, libsm6, libfontconfig1, libfreetype6'
 SHLIBS_DEPENDS=""
+SHLIBDEPS_DIR=""
+trap '[[ -n "${SHLIBDEPS_DIR:-}" ]] && rm -rf -- "$SHLIBDEPS_DIR"' EXIT
 if command -v dpkg-shlibdeps >/dev/null 2>&1; then
   SHLIBDEPS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/locktier-shlibdeps.XXXXXX")
   mkdir -p "$SHLIBDEPS_DIR/debian"
@@ -214,7 +217,8 @@ if command -v dpkg-shlibdeps >/dev/null 2>&1; then
   mapfile -t ELF_FILES < <(find "$PAYLOAD" -type f -not -name '*.bpf.o' -exec sh -c 'head -c 4 "$1" | grep -q "^.ELF" && echo "$1"' _ {} \;)
   SHLIBS_DEPENDS=$(cd "$SHLIBDEPS_DIR" && dpkg-shlibdeps -O --ignore-missing-info --warnings=0 \
       -l"$PAYLOAD" -l"$PAYLOAD/locktierd" "${ELF_FILES[@]}" 2>/dev/null | sed -n 's/^shlibs:Depends=//p') || true
-  rm -rf "$SHLIBDEPS_DIR"
+  rm -rf -- "$SHLIBDEPS_DIR"
+  SHLIBDEPS_DIR=""
 fi
 if [[ -z "$SHLIBS_DEPENDS" ]]; then
   log "dpkg-shlibdeps unavailable or empty; using the static dependency list"
@@ -235,7 +239,7 @@ build_deb() {
   sed -e "s#@VERSION@#$VERSION#" -e "s#@ARCH@#$DEB_ARCH#" -e "s#@INSTALLED_SIZE@#$installed_size#" \
       -e "s#@SHLIBS_DEPENDS@#$DEPENDS#" "$PKG/debian/control.in" >"$STAGE/DEBIAN/control"
   for script in postinst prerm postrm; do
-    bash -n "$PKG/debian/$script"
+    sh -n "$PKG/debian/$script"
     install -m 0755 "$PKG/debian/$script" "$STAGE/DEBIAN/$script"
   done
   (cd "$STAGE" && find . -type f -not -path './DEBIAN/*' -printf '%P\n' | sort | xargs -d '\n' md5sum >DEBIAN/md5sums)
@@ -271,7 +275,7 @@ build_rpm() {
   [[ -f "$PAYLOAD/locktierd/bpf/locktier-bpf-events" ]] || bpf_line='/@IF_BPF@/d'
   sed -e "s|@VERSION@|${VERSION//\~/_}|" -e "s|@ARCH@|$DEB_ARCH|" -e "s|@STAGE@|$STAGE|" -e "s|@PKG@|$PKG|" \
       -e "$bpf_line" "$PKG/nfpm.yaml.in" >"$cfg"
-  for script in postinstall preremove postremove; do bash -n "$PKG/rpm/$script"; done
+  for script in postinstall preremove postremove; do sh -n "$PKG/rpm/$script"; done
   log "nfpm package -p rpm -> $OUT"
   nfpm package -f "$cfg" -p rpm -t "$OUT/"
 }

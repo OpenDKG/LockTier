@@ -2,14 +2,14 @@
 # Minimal multi-stage Dockerfile for LockTier AI Security Gateway (Azure Container Apps / Kubernetes / Docker)
 #
 # Build:
-#   docker build -f Dockerfile.gateway -t locktier-gateway:2.1.0 .
+#   docker build -f Dockerfile.gateway -t locktier-gateway:latest .
 #
 # Run (Community):
-#   docker run --rm -p 8787:8787 locktier-gateway:2.1.0 \
+#   docker run --rm -p 8787:8787 locktier-gateway:latest \
 #     gateway --upstream https://<your-resource>.openai.azure.com --listen http://+:8787/ --mode block --redact
 #
-# Run (Enterprise with PII DLP + SIEM):
-#   docker run --rm -p 8787:8787 -e LOCKTIER_LICENSE_KEY="islic1...." locktier-gateway:2.1.0 \
+# Run (Enterprise with PII DLP + SIEM — mount license file read-only instead of passing secrets in env):
+#   docker run --rm -p 8787:8787 -v /path/to/license.key:/etc/locktier/license.key:ro locktier-gateway:latest \
 #     gateway --upstream https://<your-resource>.openai.azure.com --listen http://+:8787/ --mode block --redact --pii-dlp --siem-webhook https://<siem-endpoint>
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
@@ -22,6 +22,7 @@ RUN dotnet publish src/LockTier.Cli/LockTier.Cli.csproj -c Release -r linux-x64 
 FROM mcr.microsoft.com/dotnet/runtime-deps:10.0-noble-chiseled AS runtime
 WORKDIR /app
 COPY --from=build /out/locktier /app/locktier
+USER $APP_UID
 EXPOSE 8787
 ENTRYPOINT ["/app/locktier"]
 CMD ["--help"]

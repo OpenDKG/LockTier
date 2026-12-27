@@ -24,7 +24,7 @@ URL=${LOCKTIER_E2E_URL:-http://example.com}
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 PROJ="$ROOT/tests/LockTier.Infrastructure.Linux.Nft.Tests"
 EXE="$PROJ/bin/Release/net10.0/LockTier.Infrastructure.Linux.Nft.Tests"
-STATE=${LOCKTIER_E2E_STATE:-/tmp/locktier-nft-e2e}
+STATE=${LOCKTIER_E2E_STATE:-}
 # A private copy of the shell: a rule on /bin/sh itself would herd every shell on the box (verified:
 # it caught pm2's and the gateway's dash processes), so the "already-running app" is this copy.
 # It lives next to the test exe because /tmp is mounted noexec on Ubuntu.
@@ -43,7 +43,25 @@ if [ "$(id -u)" != 0 ]; then
 fi
 
 echo "## host: $(. /etc/os-release; echo "$PRETTY_NAME") kernel $(uname -r) $(nft --version) cgroup $(stat -fc %T /sys/fs/cgroup) shell $SHELL_BIN"
-rm -rf "$STATE"; mkdir -p "$STATE"
+STATE_OWNED=0
+SCOPE_OUT=''
+TRACE_OUT=''
+RUN_OUT=''
+cleanup() {
+  rm -f -- "${SCOPE_OUT:-}" "${TRACE_OUT:-}" "${RUN_OUT:-}"
+  if [ "$STATE_OWNED" -eq 1 ] && [ -n "${STATE:-}" ]; then
+    rm -rf -- "$STATE"
+  fi
+}
+trap cleanup EXIT
+if [ -z "$STATE" ]; then
+  STATE=$(mktemp -d "${TMPDIR:-/tmp}/locktier-nft-e2e.XXXXXX")
+  chmod 700 "$STATE"
+  STATE_OWNED=1
+else
+  mkdir -p "$STATE"
+  chmod 700 "$STATE"
+fi
 cp "$(readlink -f /bin/sh)" "$SHELL_BIN"; chmod 0755 "$SHELL_BIN"
 nft list table inet locktier >/dev/null 2>&1 && { echo "table inet locktier already exists; refusing to run"; exit 1; }
 

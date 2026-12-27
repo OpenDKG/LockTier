@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
+umask 077
 
 # Prefer system tool locations first so user-writable PATH entries cannot hijack curl/shasum/tar.
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin:${PATH:-}"
 
 release_url='https://github.com/OpenDKG/LockTier/releases/latest/download'
 scratch=''
+prereq_tmp=''
 package=''
 mode='full'
 install_blackbox=false
@@ -43,12 +45,12 @@ provision_enterprise_unix_files() {
     # Validate every source before writing anything, and prefix leading-dash names so they cannot be parsed as install options.
     local license_src='' policy_src=''
     if [[ -n $license_file ]]; then
-        [[ -f $license_file && ! -L $license_file ]] || fail "License file not found or is a symlink: $license_file"
+        [[ -r $license_file && -f $license_file && ! -L $license_file ]] || fail "License file not readable, not found, or is a symlink: $license_file"
         license_src=$license_file
         [[ $license_src == /* ]] || license_src="./$license_src"
     fi
     if [[ -n $policy_file ]]; then
-        [[ -f $policy_file && ! -L $policy_file ]] || fail "Managed policy file not found or is a symlink: $policy_file"
+        [[ -r $policy_file && -f $policy_file && ! -L $policy_file ]] || fail "Managed policy file not readable, not found, or is a symlink: $policy_file"
         policy_src=$policy_file
         [[ $policy_src == /* ]] || policy_src="./$policy_src"
     fi
@@ -56,12 +58,20 @@ provision_enterprise_unix_files() {
     [[ -d /etc/locktier && ! -L /etc/locktier ]] || fail 'Refusing to deploy Enterprise files: /etc/locktier is not a real directory.'
     if [[ -n $license_src ]]; then
         [[ ! -L /etc/locktier/license.key ]] || fail 'Refusing to overwrite symlinked /etc/locktier/license.key.'
-        sudo install -m 0644 "$license_src" /etc/locktier/license.key
+        if [[ $(uname -s) == Darwin ]]; then
+            sudo install -o root -g wheel -m 0600 "$license_src" /etc/locktier/license.key
+        else
+            sudo install -o root -g root -m 0600 "$license_src" /etc/locktier/license.key
+        fi
         printf 'Deployed Enterprise license to /etc/locktier/license.key\n'
     fi
     if [[ -n $policy_src ]]; then
         [[ ! -L /etc/locktier/managed-policy.json ]] || fail 'Refusing to overwrite symlinked /etc/locktier/managed-policy.json.'
-        sudo install -m 0644 "$policy_src" /etc/locktier/managed-policy.json
+        if [[ $(uname -s) == Darwin ]]; then
+            sudo install -o root -g wheel -m 0600 "$policy_src" /etc/locktier/managed-policy.json
+        else
+            sudo install -o root -g root -m 0600 "$policy_src" /etc/locktier/managed-policy.json
+        fi
         printf 'Deployed Enterprise managed policy to /etc/locktier/managed-policy.json\n'
     fi
 }
@@ -70,7 +80,7 @@ ensure_unix_prerequisites() {
     # Keep user-owned tool folders at the end: system tools must win against planted
     # curl/tar/shasum/sudo binaries while still allowing a user-installed Node/Python.
     export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/opt/node@22/bin:/opt/homebrew/opt/python@3.12/bin:/usr/local/opt/node@22/bin:/usr/local/opt/python@3.12/bin:/Library/Frameworks/Python.framework/Versions/3.12/bin:$HOME/.local/nodejs/bin:$HOME/.local/bin:${PATH:-}"
-    local os_name arch_name prereq_tmp url sha tar_flags archive node_dir bin_dir py_pkg brew_bin=''
+    local os_name arch_name url sha tar_flags archive node_dir bin_dir py_pkg brew_bin=''
     local need_node=false need_git=false need_python=false node_major='' py_ver=''
     os_name=$(uname -s)
     arch_name=$(uname -m)
@@ -149,19 +159,20 @@ ensure_unix_prerequisites() {
 
     if $need_git || $need_python; then
         if [[ $os_name == Darwin ]]; then
-            if command -v brew >/dev/null 2>&1; then
-                brew_bin=$(command -v brew)
-            elif [[ -x /opt/homebrew/bin/brew ]]; then
+            if [[ -x /opt/homebrew/bin/brew ]]; then
                 brew_bin=/opt/homebrew/bin/brew
             elif [[ -x /usr/local/bin/brew ]]; then
                 brew_bin=/usr/local/bin/brew
             fi
             if [[ -n $brew_bin ]]; then
-                eval "$("$brew_bin" shellenv)"
+                case "$brew_bin" in
+                    /opt/homebrew/bin/brew) export PATH="${PATH}:/opt/homebrew/bin" ;;
+                    /usr/local/bin/brew) export PATH="${PATH}:/usr/local/bin" ;;
+                esac
                 local -a brew_pkgs=()
                 $need_git && brew_pkgs+=(git)
                 $need_python && brew_pkgs+=(python@3.12)
-                brew install "${brew_pkgs[@]}"
+                "$brew_bin" install "${brew_pkgs[@]}"
             else
                 if $need_python; then
                     printf 'Installing verified Python 3.12.10...\n'
@@ -216,6 +227,7 @@ ensure_unix_prerequisites() {
     fi
 
     rm -rf -- "$prereq_tmp"
+    prereq_tmp=''
 }
 
 install_agent_modules() (
@@ -232,7 +244,7 @@ install_agent_modules() (
     lock="$parent/.locktier-complete.lock"
     mkdir "$lock" ||
         fail "Agent module setup is already running. If it was interrupted, remove the empty lock directory at $lock and retry."
-    trap '[[ -z $stage ]] || rm -rf -- "$stage"; [[ -z $launcher ]] || rm -f -- "$launcher"; rmdir -- "$lock"' EXIT
+    trap '[[ -z ${prereq_tmp:-} ]] || rm -rf -- "$prereq_tmp"; [[ -z $stage ]] || rm -rf -- "$stage"; [[ -z $launcher ]] || rm -f -- "$launcher"; rmdir -- "$lock"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
 
@@ -264,6 +276,7 @@ install_agent_modules() (
                 mv -n "$checkout" "$parent/"
                 [[ ! -e $checkout ]] || fail 'Another Blackbox installation started. Retry setup.'
             fi
+            sudo -k 2>/dev/null || true
             (
                 cd "$runtime"
                 BLACKBOX_SETUP_ONLY=false BLACKBOX_USE_EXISTING_HERMES=0 BLACKBOX_MODE=block \

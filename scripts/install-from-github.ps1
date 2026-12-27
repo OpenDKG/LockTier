@@ -42,16 +42,53 @@
     .\install-from-github.ps1 -Repository OpenDKG/LockTier
 #>
 param(
+    [ValidatePattern('^$|^latest$|^v?[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$')]
     [string]$Version = "",
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "Programs\LockTier"),
     [switch]$NoLaunch,
     [string]$Token = "",
     [switch]$PublicRelease,
+    [Alias('Repo')]
     [ValidatePattern('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')]
     [string]$Repository = "OpenDKG/LockTier"
 )
 
 $ErrorActionPreference = "Stop"
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+function Expand-ZipSafely {
+    param(
+        [Parameter(Mandatory)][string]$ZipPath,
+        [Parameter(Mandatory)][string]$DestinationDir
+    )
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $fullDest = [IO.Path]::GetFullPath($DestinationDir)
+    if (-not $fullDest.EndsWith([IO.Path]::DirectorySeparatorChar)) {
+        $fullDest += [IO.Path]::DirectorySeparatorChar
+    }
+    $archive = [IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        foreach ($entry in $archive.Entries) {
+            $destPath = [IO.Path]::GetFullPath((Join-Path $fullDest $entry.FullName))
+            if (-not $destPath.StartsWith($fullDest, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Zip entry escapes destination directory: $($entry.FullName)"
+            }
+            if ([string]::IsNullOrEmpty($entry.Name) -or $entry.FullName.EndsWith("/") -or $entry.FullName.EndsWith("\")) {
+                New-Item -ItemType Directory -Force -Path $destPath | Out-Null
+            }
+            else {
+                $parentDir = [IO.Path]::GetDirectoryName($destPath)
+                if ($parentDir) {
+                    New-Item -ItemType Directory -Force -Path $parentDir | Out-Null
+                }
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destPath, $true)
+            }
+        }
+    }
+    finally {
+        $archive.Dispose()
+    }
+}
 $repo = if ($PublicRelease) { "OpenDKG/LockTier" } else { $Repository }
 $isPublicRepository = $repo -eq "OpenDKG/LockTier"
 $headers = @{
@@ -84,8 +121,9 @@ if ($usingToken) {
     $headers["Authorization"] = "Bearer $tokenValue"
 }
 
-$releaseUri = if ($Version) {
-    "https://api.github.com/repos/$repo/releases/tags/v$Version"
+$releaseUri = if ($Version -and $Version -ne "latest") {
+    $tag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
+    "https://api.github.com/repos/$repo/releases/tags/$tag"
 }
 else {
     "https://api.github.com/repos/$repo/releases/latest"
@@ -154,7 +192,7 @@ try {
     }
 
     Write-Host "Checksum verified." -ForegroundColor Green
-    Expand-Archive -Path $zipPath -DestinationPath $temp -Force
+    Expand-ZipSafely -ZipPath $zipPath -DestinationDir $temp
 
     $desktop = Join-Path $temp "LockTier.Desktop.exe"
     $installer = Join-Path $temp "install-portable.ps1"
