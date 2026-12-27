@@ -459,7 +459,6 @@ internal static class SetupDefaults
         try
         {
             var neuralStore = new NeuralGuardSettingsStore(baseLocalAppData);
-            var edgeMigrationMarker = Path.Combine(lockTierDataDir, "edge-judge-optin-migrated-v131.marker");
             if (!File.Exists(neuralStore.SettingsPath) && !StorageSafety.IsReparsePointInPath(neuralStore.SettingsPath))
             {
                 var neuralSettings = new NeuralGuardSettings(
@@ -469,22 +468,16 @@ internal static class SetupDefaults
                     CommunitySharingEnabled: false,
                     AutoSyncModel: options.EffectiveNeuralGuard && !options.ForceStrictOfflinePreset,
                     EdgeJudgeEnabled: false);
-                neuralStore.Save(neuralSettings);
-                TryWriteMigrationMarker(edgeMigrationMarker);
-            }
-            else if (!File.Exists(edgeMigrationMarker) &&
-                     !StorageSafety.IsReparsePointInPath(neuralStore.SettingsPath) &&
-                     !StorageSafety.IsReparsePointInPath(edgeMigrationMarker))
-            {
-                // One-time upgrade migration from <= v1.3.0 where EdgeJudgeEnabled defaulted to true:
-                // switch existing installations to opt-in false unless they re-enable it afterward.
-                var existing = neuralStore.Load();
-                if (existing.EdgeJudgeEnabled)
+                if (neuralStore.Save(neuralSettings))
                 {
-                    neuralStore.Save(existing with { EdgeJudgeEnabled = false });
+                    neuralStore.MarkEdgeJudgeOptInMigrated();
                 }
-
-                TryWriteMigrationMarker(edgeMigrationMarker);
+            }
+            else
+            {
+                // One-time trim-safe upgrade migration: switches legacy EdgeJudgeEnabled=true to
+                // opt-in false only after Save() succeeds, without altering Enabled or other settings.
+                neuralStore.TryMigrateEdgeJudgeToOptIn();
             }
 
             report(options.EffectiveNeuralGuard
@@ -922,23 +915,6 @@ internal static class SetupDefaults
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             // The install itself succeeded; the marker is diagnostic only.
-        }
-    }
-
-    private static void TryWriteMigrationMarker(string path)
-    {
-        try
-        {
-            var dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir))
-            {
-                Directory.CreateDirectory(dir);
-            }
-
-            File.WriteAllText(path, DateTimeOffset.UtcNow.ToString("O"));
-        }
-        catch
-        {
         }
     }
 }

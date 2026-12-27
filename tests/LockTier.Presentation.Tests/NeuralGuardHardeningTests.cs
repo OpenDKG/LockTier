@@ -403,4 +403,85 @@ public sealed class NeuralGuardHardeningTests
             try { Directory.Delete(tempRoot, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public void EdgeJudge_upgrade_migration_flips_legacy_true_preserves_disabled_and_respects_later_opt_in()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"locktier-neural-migrate-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var store = new NeuralGuardSettingsStore(tempRoot);
+            // Simulate legacy v1.3.0/v1.3.1 config with Enabled=false and EdgeJudgeEnabled=true
+            Assert.True(store.Save(new NeuralGuardSettings(
+                Enabled: false,
+                StartWithWindows: true,
+                Mode: NeuralGuardMode.HighConfidenceAlert,
+                CommunitySharingEnabled: false,
+                AutoSyncModel: true,
+                EdgeJudgeEnabled: true,
+                PreExecutionAgentGuardEnabled: true,
+                PreExecutionMode: "audit",
+                HybridClickFixEscalationEnabled: true)));
+
+            // First migration flips EdgeJudgeEnabled to false and preserves Enabled=false and PreExecutionMode="audit"
+            Assert.True(store.TryMigrateEdgeJudgeToOptIn());
+            Assert.True(File.Exists(store.EdgeJudgeMigrationMarkerPath));
+
+            var migrated = store.Load();
+            Assert.False(migrated.Enabled);
+            Assert.False(migrated.EdgeJudgeEnabled);
+            Assert.Equal("audit", migrated.PreExecutionMode);
+            Assert.Equal(NeuralGuardMode.HighConfidenceAlert, migrated.Mode);
+
+            // If user explicitly re-enables EdgeJudge later, migration does NOT overwrite it again
+            Assert.True(store.Save(migrated with { EdgeJudgeEnabled = true }));
+            Assert.False(store.TryMigrateEdgeJudgeToOptIn());
+            Assert.True(store.Load().EdgeJudgeEnabled);
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void EdgeJudge_migration_does_not_write_marker_when_settings_json_is_corrupt()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"locktier-neural-corrupt-{Guid.NewGuid():N}");
+        var dataDir = Path.Combine(tempRoot, "LockTier");
+        Directory.CreateDirectory(dataDir);
+        try
+        {
+            var store = new NeuralGuardSettingsStore(tempRoot);
+            File.WriteAllText(store.SettingsPath, "{ not valid json");
+
+            Assert.False(store.TryLoadRaw(out _));
+            Assert.False(store.TryMigrateEdgeJudgeToOptIn());
+            Assert.False(File.Exists(store.EdgeJudgeMigrationMarkerPath));
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void TryStopRunningSidecarByDescriptor_removes_stale_descriptor_file()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"locktier-neural-stop-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var descPath = Path.Combine(tempRoot, "neurald-endpoint.json");
+            File.WriteAllText(descPath, "{\"port\":59999,\"token\":\"" + new string('a', 64) + "\",\"processId\":999999,\"startedUtc\":\"2026-12-26T00:00:00Z\"}");
+
+            Assert.False(NeuralGuardClient.TryStopRunningSidecarByDescriptor(descPath));
+            Assert.False(File.Exists(descPath));
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
 }
