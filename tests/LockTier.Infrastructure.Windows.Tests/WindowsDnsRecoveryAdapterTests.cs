@@ -37,11 +37,24 @@ public sealed class WindowsDnsRecoveryAdapterTests
     {
         var adapter = new WindowsDnsRecoveryAdapter();
 
-        _ = adapter.CaptureDns();
+        var before = adapter.CaptureDns();
         _ = adapter.AnyAdapterUsesLoopbackDns();
+        var after = adapter.CaptureDns();
 
-        // The assertions above are the verification: these calls are read-only by contract, and a
-        // write would require the explicit ApplyDns path with a validated snapshot.
+        Assert.NotNull(before);
+        Assert.NotNull(after);
+        Assert.Equal(before.Count, after.Count);
+
+        var afterById = after.ToDictionary(state => state.AdapterId);
+        foreach (var expected in before)
+        {
+            Assert.True(afterById.TryGetValue(expected.AdapterId, out var actual));
+            Assert.Equal(expected.InterfaceAlias, actual!.InterfaceAlias);
+            Assert.Equal(expected.Ipv4Mode, actual.Ipv4Mode);
+            Assert.Equal(expected.Ipv4Servers, actual.Ipv4Servers);
+            Assert.Equal(expected.Ipv6Mode, actual.Ipv6Mode);
+            Assert.Equal(expected.Ipv6Servers, actual.Ipv6Servers);
+        }
     }
 
     private static void AssertAutomaticOrStatic(

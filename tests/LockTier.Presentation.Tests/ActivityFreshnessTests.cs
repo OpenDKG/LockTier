@@ -46,6 +46,11 @@ public sealed class ActivityFreshnessTests
         Assert.Contains("no active agent session", text, StringComparison.Ordinal);
     }
 
+    private static string GetFallbackTempRoot() =>
+        Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            ".locktier-test-tmp");
+
     /// <summary>
     /// A temporary directory whose path has no symlinked ancestors. macOS runs its
     /// temp directory under /var, which links to /private/var, and the hook installer
@@ -61,13 +66,38 @@ public sealed class ActivityFreshnessTests
         }
 
         Directory.Delete(candidate, recursive: true);
-        var fallbackRoot = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            ".locktier-test-tmp");
+        var fallbackRoot = GetFallbackTempRoot();
         Directory.CreateDirectory(fallbackRoot);
         var fallback = Path.Combine(fallbackRoot, $"{prefix}-{Guid.NewGuid():N}");
         Directory.CreateDirectory(fallback);
         return fallback;
+    }
+
+    private static void DeleteLinkFreeTempRoot(string root)
+    {
+        if (Directory.Exists(root))
+        {
+            Directory.Delete(root, recursive: true);
+        }
+
+        var fallbackRoot = GetFallbackTempRoot();
+        var parent = Path.GetDirectoryName(root);
+        if (parent is not null &&
+            string.Equals(Path.GetFullPath(parent), Path.GetFullPath(fallbackRoot), StringComparison.OrdinalIgnoreCase) &&
+            Directory.Exists(fallbackRoot))
+        {
+            try
+            {
+                if (!Directory.EnumerateFileSystemEntries(fallbackRoot).Any())
+                {
+                    Directory.Delete(fallbackRoot, recursive: false);
+                }
+            }
+            catch (IOException)
+            {
+                // Another concurrent test may still be using a sibling directory.
+            }
+        }
     }
 
     [Fact]
@@ -106,10 +136,7 @@ public sealed class ActivityFreshnessTests
         }
         finally
         {
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
+            DeleteLinkFreeTempRoot(root);
         }
     }
 
@@ -164,10 +191,7 @@ public sealed class ActivityFreshnessTests
         }
         finally
         {
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
+            DeleteLinkFreeTempRoot(root);
         }
     }
 

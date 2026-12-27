@@ -134,6 +134,14 @@ jobs:
             throw "Strict test gate failed: executed=$totalExecuted passed=$totalPassed failed=$totalFailed skipped=$totalSkipped"
           }
 
+      - name: Run Rust locktier-neurald tests
+        shell: powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -command ". '{0}'"
+        run: |
+          cargo test --locked --manifest-path tools/locktier-neurald/Cargo.toml
+          if ($LASTEXITCODE -ne 0) {
+            throw "Rust locktier-neurald tests failed with exit code $LASTEXITCODE"
+          }
+
       - name: Check for vulnerable NuGet packages
         shell: powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -command ". '{0}'"
         run: |

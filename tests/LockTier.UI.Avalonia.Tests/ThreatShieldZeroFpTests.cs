@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using LockTier.Presentation;
 using Xunit;
@@ -325,19 +328,50 @@ public sealed class ThreatShieldZeroFpTests
     [Fact]
     public void LockTierGuardTrustVerifier_verifies_live_ecdsa_manifest_and_blocks_tamper_and_rollback()
     {
-        var liveManifest = @"F:\AI-Storage\LockTier-Guard\data\relay-bundle\feed-trust.json";
-        if (!File.Exists(liveManifest))
-        {
-            return;
-        }
-
         var seqFile = Path.Combine(Path.GetTempPath(), "locktier-tuf-seq-" + Guid.NewGuid().ToString("N") + ".txt");
         try
         {
-            var raw = File.ReadAllText(liveManifest);
-            var verifier = new LockTierGuardTrustVerifier(seqFile);
+            using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var spkiBase64 = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+            var now = new DateTimeOffset(2026, 12, 14, 12, 0, 0, TimeSpan.Zero);
 
-            var ok = verifier.VerifyManifestJson(raw);
+            var payload = new SortedDictionary<string, object>(StringComparer.Ordinal)
+            {
+                ["expires_utc"] = "2026-12-21T00:00:00+00:00",
+                ["issued_utc"] = "2026-12-14T00:00:00+00:00",
+                ["schema"] = "locktierguard.tuf.v1",
+                ["sequence"] = 2026121401L,
+                ["targets"] = new SortedDictionary<string, object>(StringComparer.Ordinal)
+                {
+                    ["bloom.bin"] = new SortedDictionary<string, object>(StringComparer.Ordinal)
+                    {
+                        ["sha256"] = "aabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccdd",
+                    },
+                },
+            };
+
+            var serializerOptions = new JsonSerializerOptions
+            {
+                WriteIndented = false,
+                Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+            };
+            var canonicalPayload = JsonSerializer.Serialize(payload, serializerOptions);
+            var signature = key.SignData(
+                Encoding.UTF8.GetBytes(canonicalPayload),
+                HashAlgorithmName.SHA256,
+                DSASignatureFormat.Rfc3279DerSequence);
+
+            var raw = JsonSerializer.Serialize(
+                new Dictionary<string, object>
+                {
+                    ["payload"] = payload,
+                    ["signature_b64"] = Convert.ToBase64String(signature),
+                },
+                serializerOptions);
+
+            var verifier = new LockTierGuardTrustVerifier(seqFile, spkiBase64);
+
+            var ok = verifier.VerifyManifestJson(raw, now);
             Assert.True(ok.IsValid, ok.Reason);
             Assert.True(ok.Sequence >= 2026121401);
             Assert.False(string.IsNullOrWhiteSpace(ok.BloomSha256));
@@ -345,12 +379,12 @@ public sealed class ThreatShieldZeroFpTests
             // Tampered payload must fail ECDSA verification
             var tampered = raw.Replace("\"sequence\":", "\"sequence\": ", StringComparison.Ordinal)
                 .Replace("locktierguard.tuf.v1", "locktierguard.tuf.v9", StringComparison.Ordinal);
-            var badSig = verifier.VerifyManifestJson(tampered);
+            var badSig = verifier.VerifyManifestJson(tampered, now);
             Assert.False(badSig.IsValid);
 
             // Rollback (pinned sequence higher than manifest) must fail
             File.WriteAllText(seqFile, (ok.Sequence + 10).ToString(System.Globalization.CultureInfo.InvariantCulture));
-            var rollback = verifier.VerifyManifestJson(raw);
+            var rollback = verifier.VerifyManifestJson(raw, now);
             Assert.False(rollback.IsValid);
             Assert.Contains("Rollback", rollback.Reason, StringComparison.OrdinalIgnoreCase);
         }
