@@ -1318,6 +1318,47 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     private bool _hasActionStatus;
 
     [ObservableProperty]
+    private bool _isModelUpdateAvailable;
+
+    [ObservableProperty]
+    private string _availableModelVersion = string.Empty;
+
+    [ObservableProperty]
+    private string _modelUpdateBannerText = string.Empty;
+
+    public string UpdateModelButtonText =>
+        IsModelUpdateAvailable && !string.IsNullOrWhiteSpace(AvailableModelVersion)
+            ? $"Update to v{AvailableModelVersion}"
+            : "Update Model";
+
+    partial void OnIsModelUpdateAvailableChanged(bool value) => OnPropertyChanged(nameof(UpdateModelButtonText));
+    partial void OnAvailableModelVersionChanged(string value) => OnPropertyChanged(nameof(UpdateModelButtonText));
+
+    private void SetModelUpdateNotice(string latestVersion)
+    {
+        var cleanLatest = latestVersion.Trim().TrimStart('v', 'V');
+        if (string.IsNullOrWhiteSpace(cleanLatest))
+        {
+            return;
+        }
+
+        AvailableModelVersion = cleanLatest;
+        var installedLabel = string.IsNullOrWhiteSpace(_activeModelVersion)
+            ? "none"
+            : $"v{_activeModelVersion}";
+        ModelUpdateBannerText =
+            $"New ECDSA P-256 signed Neural model v{cleanLatest} is available (installed: {installedLabel}). Click Update Now to upgrade.";
+        IsModelUpdateAvailable = true;
+    }
+
+    private void ClearModelUpdateNotice()
+    {
+        IsModelUpdateAvailable = false;
+        AvailableModelVersion = string.Empty;
+        ModelUpdateBannerText = string.Empty;
+    }
+
+    [ObservableProperty]
     private string _eventsScoredText = "0";
 
     [ObservableProperty]
@@ -1462,9 +1503,10 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             _ = StartNeuralAsync();
         }
 
-        if (saved.Enabled && saved.AutoSyncModel && NeuralGuardClient.CanDownloadModelBundle(out _))
+        if (NeuralGuardClient.CanDownloadModelBundle(out _))
         {
-            _ = CheckAndAutoSyncModelAsync(hasValidLocalBundle: verify.IsValid);
+            var autoDownload = saved.Enabled && saved.AutoSyncModel;
+            _ = CheckAndAutoSyncModelAsync(hasValidLocalBundle: verify.IsValid, autoDownload: autoDownload);
         }
     }
 
@@ -1616,11 +1658,17 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             var (updateAvailable, latestVersion, baseUrl) = await _client.CheckForModelUpdateAsync(_activeModelVersion).ConfigureAwait(true);
             if (!updateAvailable)
             {
+                ClearModelUpdateNotice();
                 ModelBundleSummaryText = $"ECDSA P-256 verified · {localVerify.Summary}";
                 StatusBadge = _client.IsRunning ? $"RUNNING · v{_activeModelVersion}" : $"READY · v{_activeModelVersion}";
                 ActionStatus = $"LockTier Neural model v{_activeModelVersion} is already up to date (no restart needed; live counters preserved).";
                 HasActionStatus = true;
                 return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(latestVersion))
+            {
+                SetModelUpdateNotice(latestVersion);
             }
 
             StatusBadge = "DOWNLOADING…";
@@ -1635,6 +1683,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
                     _activeModelVersion = latestVersion;
                 }
 
+                ClearModelUpdateNotice();
                 ModelBundleSummaryText = msgUpd;
                 StatusBadge = NeuralEnabled ? "STARTING" : $"VERIFIED · v{_activeModelVersion}";
                 if (NeuralEnabled)
@@ -2188,13 +2237,28 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         }
     }
 
-    private async Task CheckAndAutoSyncModelAsync(bool hasValidLocalBundle)
+    private async Task CheckAndAutoSyncModelAsync(bool hasValidLocalBundle, bool autoDownload = true)
     {
         try
         {
             var currentVer = hasValidLocalBundle ? _activeModelVersion : string.Empty;
             var (updateAvailable, latestVersion, baseUrl) = await _client.CheckForModelUpdateAsync(currentVer).ConfigureAwait(true);
             if (!updateAvailable || string.IsNullOrWhiteSpace(baseUrl) || _disposed)
+            {
+                if (!_disposed)
+                {
+                    ClearModelUpdateNotice();
+                }
+
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(latestVersion))
+            {
+                SetModelUpdateNotice(latestVersion);
+            }
+
+            if (!autoDownload)
             {
                 return;
             }
@@ -2207,6 +2271,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
                     _activeModelVersion = latestVersion;
                 }
 
+                ClearModelUpdateNotice();
                 ModelBundleSummaryText = message;
                 ActionStatus = $"Auto-synced signed LockTier Neural v{_activeModelVersion}.";
                 HasActionStatus = true;

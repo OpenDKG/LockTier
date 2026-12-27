@@ -58,12 +58,24 @@
                         Command="{Binding SetNotificationsOffCommand}" Padding="8,4" FontSize="10.5" />
               </StackPanel>
             </Border>
-            <Button Content="Update Model" Command="{Binding DownloadSignedModelCommand}" Padding="10,5" Margin="0,2,8,2" Cursor="Hand"
-                    ToolTip.Tip="Sync the ECDSA P-256 signed LockTier Neural model package (~4.9 MB)" />
+            <Button Content="{Binding UpdateModelButtonText}" Classes.primary="{Binding IsModelUpdateAvailable}"
+                    Command="{Binding DownloadSignedModelCommand}" Padding="10,5" Margin="0,2,8,2" Cursor="Hand"
+                    ToolTip.Tip="Sync the ECDSA P-256 signed LockTier Neural model package (~4.7 MB)" />
             <Button Content="Test Neural" Classes="primary" Command="{Binding TestNeuralCommand}" Padding="11,5" Margin="0,2,8,2" Cursor="Hand" />
             <Button Content="Open Full Observatory" Command="{Binding OpenObservatoryCommand}" Padding="10,5" Margin="0,2,0,2" Cursor="Hand"
                     ToolTip.Tip="Open the live LockTier Neural AI behavioral cluster in the Guard Observatory (guard.opendkg.org)" />
           </WrapPanel>
+          <Border IsVisible="{Binding IsModelUpdateAvailable}"
+                  Background="{DynamicResource LockTier.AccentSoft}"
+                  BorderBrush="{DynamicResource LockTier.Accent}"
+                  BorderThickness="1" CornerRadius="6" Padding="10,8">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+              <controls:LockTierSelectableTextBlock Grid.Column="0" Text="{Binding ModelUpdateBannerText}" FontSize="11" FontWeight="SemiBold"
+                                                      Foreground="{DynamicResource LockTier.TextPrimary}" TextWrapping="Wrap" VerticalAlignment="Center" />
+              <Button Grid.Column="1" Content="Update Now" Classes="primary" Command="{Binding DownloadSignedModelCommand}"
+                      Padding="11,4" FontSize="10.5" VerticalAlignment="Center" Cursor="Hand" />
+            </Grid>
+          </Border>
           <Border IsVisible="{Binding HasActionStatus}"
                   Background="{DynamicResource LockTier.SurfaceAlt}"
                   BorderBrush="{DynamicResource LockTier.BorderStrong}"
