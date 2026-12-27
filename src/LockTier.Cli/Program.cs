@@ -821,16 +821,19 @@ internal static class Program
         }
 
         var allowInsecureUpstream = args.Any(a => string.Equals(a, "--allow-insecure-upstream", StringComparison.OrdinalIgnoreCase));
-        if (!string.Equals(upstreamUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
-            !(upstreamUri.IsLoopback && allowInsecureUpstream))
+        if (!string.Equals(upstreamUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
         {
-            if (string.Equals(upstreamUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && allowInsecureUpstream)
+            if (string.Equals(upstreamUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && upstreamUri.IsLoopback)
+            {
+                Console.Error.WriteLine($"[LockTier Gateway] Using local loopback HTTP upstream '{upstreamUri}'. Vault secret rehydration remains restricted to HTTPS upstreams.");
+            }
+            else if (string.Equals(upstreamUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && allowInsecureUpstream)
             {
                 Console.Error.WriteLine($"[WARN] Using plaintext HTTP upstream '{upstreamUri}' (--allow-insecure-upstream). Vault secret rehydration remains restricted to HTTPS upstreams.");
             }
             else
             {
-                Console.Error.WriteLine($"[ERROR] Refusing non-HTTPS --upstream '{upstreamUri}'. Use an https:// endpoint (or pass --allow-insecure-upstream for local testing).");
+                Console.Error.WriteLine($"[ERROR] Refusing non-HTTPS --upstream '{upstreamUri}'. Use an https:// endpoint (or pass --allow-insecure-upstream for remote HTTP testing).");
                 return 1;
             }
         }
@@ -1035,22 +1038,34 @@ internal static class Program
         };
 
         var noVault = args.Any(a => string.Equals(a, "--no-vault", StringComparison.OrdinalIgnoreCase));
+        var enableVault = args.Any(a => string.Equals(a, "--enable-vault", StringComparison.OrdinalIgnoreCase));
         var allowUnauthVault = args.Any(a => string.Equals(a, "--allow-unauthenticated-vault", StringComparison.OrdinalIgnoreCase));
         var secretVault = noVault ? null : new AgentSecretVault();
         if (secretVault is not null)
         {
             var vaultCount = secretVault.ListSecrets().Count;
-            // Always require a gateway auth token whenever the live Secret Vault is attached (even
-            // if empty at startup) so secrets added later cannot be rehydrated by unauthenticated
-            // local processes.
-            if (string.IsNullOrWhiteSpace(authToken) && !allowUnauthVault)
+            if (vaultCount == 0 && !enableVault && string.IsNullOrWhiteSpace(authToken) && !allowUnauthVault)
             {
-                authToken = "ltgw_" + Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
-                Console.Error.WriteLine($"[LockTier Vault] Auto-generated mandatory Gateway auth token for Vault rehydration (send via X-LockTier-Gateway-Token or Authorization: Bearer; override with --auth-token or --allow-unauthenticated-vault): {authToken}");
+                // Preserve backward compatibility for unauthenticated local gateway sessions with 0 Vault
+                // secrets by detaching the Vault completely so secrets added later cannot be rehydrated
+                // without an authenticated gateway session.
+                secretVault = null;
             }
-            if (vaultCount > 0)
+            else
             {
-                Console.Error.WriteLine($"[LockTier Vault] Layer 11 Zero-Knowledge Proxy active ({vaultCount} encrypted placeholder(s) ready).");
+                if (string.IsNullOrWhiteSpace(authToken) && !allowUnauthVault)
+                {
+                    authToken = "ltgw_" + Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
+                    Console.Error.WriteLine($"[LockTier Vault] Auto-generated mandatory Gateway auth token for Vault rehydration (send via X-LockTier-Gateway-Token or Authorization: Bearer; override with --auth-token or --allow-unauthenticated-vault): {authToken}");
+                }
+                if (vaultCount > 0)
+                {
+                    Console.Error.WriteLine($"[LockTier Vault] Layer 11 Zero-Knowledge Proxy active ({vaultCount} encrypted placeholder(s) ready).");
+                }
+                else if (enableVault)
+                {
+                    Console.Error.WriteLine("[LockTier Vault] Layer 11 Zero-Knowledge Proxy enabled (--enable-vault; 0 secrets currently stored).");
+                }
             }
         }
 
