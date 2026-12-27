@@ -363,15 +363,9 @@ public static class LiteModuleRuntime
         var tokenFile = !string.IsNullOrWhiteSpace(settings.RemoteNodeTokenFile)
             ? settings.RemoteNodeTokenFile.Trim()
             : Environment.GetEnvironmentVariable("LOCKTIER_DKG_TOKEN_FILE")?.Trim();
-        if (string.IsNullOrWhiteSpace(token) && !string.IsNullOrWhiteSpace(tokenFile) && File.Exists(tokenFile))
+        if (string.IsNullOrWhiteSpace(token) && !string.IsNullOrWhiteSpace(tokenFile))
         {
-            try
-            {
-                token = File.ReadAllText(tokenFile).Trim();
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            {
-            }
+            token = TryReadValidatedRemoteDkgTokenFile(tokenFile);
         }
 
         try
@@ -669,7 +663,158 @@ public static class LiteModuleRuntime
                string.Equals(host, "::1", StringComparison.Ordinal);
     }
 
-    private static string? FindBundledBinary(string binaryName, string? installDir, string? subDirectory)
+    private const long MaxRemoteDkgTokenFileBytes = 4096;
+
+    internal static string? TryReadValidatedRemoteDkgTokenFile(
+        string? tokenFilePath,
+        IEnumerable<string>? allowedRootsOverride = null)
+    {
+        if (string.IsNullOrWhiteSpace(tokenFilePath))
+        {
+            return null;
+        }
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(tokenFilePath.Trim());
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+
+        var comparison = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        var allowedRoots = allowedRootsOverride ??
+        [
+            LockTierPaths.UserDataDirectory,
+            DefaultMembridgeDataDirectory,
+            LockTierPaths.MachineDataDirectory,
+        ];
+
+        var inAllowedConfigDir = false;
+        foreach (var rawRoot in allowedRoots)
+        {
+            if (string.IsNullOrWhiteSpace(rawRoot))
+            {
+                continue;
+            }
+
+            try
+            {
+                var rootPrefix = Path.GetFullPath(rawRoot)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    + Path.DirectorySeparatorChar;
+                if (fullPath.StartsWith(rootPrefix, comparison))
+                {
+                    inAllowedConfigDir = true;
+                    break;
+                }
+            }
+            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+            }
+        }
+
+        if (!inAllowedConfigDir || StorageSafety.IsReparsePointInPath(fullPath) || !File.Exists(fullPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            var info = new FileInfo(fullPath);
+            if (info.Length is <= 0 or > MaxRemoteDkgTokenFileBytes)
+            {
+                return null;
+            }
+
+            var raw = File.ReadAllText(fullPath);
+            var trimmed = raw.Trim();
+            if (string.IsNullOrEmpty(trimmed) || trimmed.IndexOfAny(['\r', '\n']) >= 0)
+            {
+                return null;
+            }
+
+            return trimmed;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    internal static bool IsProtectedSystemOrProgramFilesDirectory(string? directoryPath)
+    {
+        if (string.IsNullOrWhiteSpace(directoryPath))
+        {
+            return false;
+        }
+
+        string full;
+        try
+        {
+            full = Path.GetFullPath(directoryPath.Trim())
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            string[] protectedRoots =
+            [
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                Environment.GetFolderPath(Environment.SpecialFolder.System),
+                Environment.GetFolderPath(Environment.SpecialFolder.SystemX86),
+            ];
+
+            foreach (var root in protectedRoots)
+            {
+                if (string.IsNullOrWhiteSpace(root))
+                {
+                    continue;
+                }
+
+                var prefix = Path.GetFullPath(root)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    + Path.DirectorySeparatorChar;
+                if (full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        string[] unixProtectedPrefixes = ["/usr/", "/opt/", "/bin/", "/sbin/", "/lib/", "/Applications/"];
+        var unixComparison = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        return unixProtectedPrefixes.Any(prefix => full.StartsWith(prefix, unixComparison));
+    }
+
+    private static string? FindBundledBinary(string binaryName, string? installDir, string? subDirectory) =>
+        FindBundledBinaryCore(
+            binaryName,
+            installDir,
+            subDirectory,
+            AppContext.BaseDirectory,
+            Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Programs",
+                "LockTier"));
+
+    internal static string? FindBundledBinaryCore(
+        string binaryName,
+        string? installDir,
+        string? subDirectory,
+        string? baseDir,
+        string? localProgramsDir)
     {
         var candidates = new List<string>();
         if (!string.IsNullOrWhiteSpace(installDir))
@@ -682,7 +827,6 @@ public static class LiteModuleRuntime
         }
         else
         {
-            var baseDir = AppContext.BaseDirectory;
             if (!string.IsNullOrWhiteSpace(baseDir))
             {
                 candidates.Add(Path.Combine(baseDir, binaryName));
@@ -692,14 +836,16 @@ public static class LiteModuleRuntime
                 }
             }
 
-            var localPrograms = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Programs",
-                "LockTier");
-            candidates.Add(Path.Combine(localPrograms, binaryName));
-            if (!string.IsNullOrWhiteSpace(subDirectory))
+            // Do not silently fall back to user-writable %LOCALAPPDATA%\Programs\LockTier
+            // when running from a protected Program Files / system installation directory.
+            if (!IsProtectedSystemOrProgramFilesDirectory(baseDir) &&
+                !string.IsNullOrWhiteSpace(localProgramsDir))
             {
-                candidates.Add(Path.Combine(localPrograms, subDirectory, binaryName));
+                candidates.Add(Path.Combine(localProgramsDir, binaryName));
+                if (!string.IsNullOrWhiteSpace(subDirectory))
+                {
+                    candidates.Add(Path.Combine(localProgramsDir, subDirectory, binaryName));
+                }
             }
         }
 
