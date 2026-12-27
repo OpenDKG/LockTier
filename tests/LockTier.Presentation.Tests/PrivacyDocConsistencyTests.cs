@@ -56,7 +56,7 @@ public sealed class PrivacyDocConsistencyTests
         Assert.Equal(2, offByDefault.Count);
         Assert.All(offByDefault, item => Assert.DoesNotContain("Community Feed", item, StringComparison.OrdinalIgnoreCase));
         Assert.Contains(
-            "| Community feed | **Enabled by a Complete or Light install**", SecurityModel, StringComparison.Ordinal);
+            "| Community feed | **Enabled by a `Full`, `Partial`, or `Slim` install**", SecurityModel, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -75,7 +75,7 @@ public sealed class PrivacyDocConsistencyTests
 
         var onByDefault = Section(Privacy, "On by Default After a Full, Partial, or Slim Install**");
         Assert.Contains("**Optional DKG node and Blackbox (NOT installed by default):**", onByDefault, StringComparison.Ordinal);
-        Assert.Contains("strictly opt-in", onByDefault, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("explicitly choose to install them later", onByDefault, StringComparison.OrdinalIgnoreCase);
 
         var sharing = Assert.Single(
             Items(Privacy), item => FirstLine(item).Contains("Automatic Threat Sharing", StringComparison.Ordinal));

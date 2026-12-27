@@ -9,6 +9,7 @@ using Xunit;
 
 namespace LockTier.Presentation.Tests;
 
+[Collection("R95StrictOffline")]
 public sealed class GatewaySseDlpHardeningTests
 {
     private sealed class FnHandler(Func<HttpResponseMessage> factory) : HttpMessageHandler
