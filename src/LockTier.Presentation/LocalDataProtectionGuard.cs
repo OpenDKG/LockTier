@@ -434,6 +434,11 @@ public static class LocalDataProtectionGuard
 
     public static int LastSkippedLargeFiles { get; private set; }
 
+    private static bool HasUtf16Bom(byte[] raw) =>
+        raw.Length >= 2 &&
+        ((raw[0] == 0xFF && raw[1] == 0xFE) ||
+         (raw[0] == 0xFE && raw[1] == 0xFF));
+
     private static string? TryReadScannableText(string filePath, long fileLength)
     {
         if (fileLength <= 0)
@@ -446,7 +451,7 @@ public static class LocalDataProtectionGuard
         if (fileLength <= MaxFullReadBytes)
         {
             var raw = File.ReadAllBytes(filePath);
-            if (IsLikelyBinary(raw)) return null;
+            if (!HasUtf16Bom(raw) && IsLikelyBinary(raw)) return null;
             return DecodeUtfText(raw);
         }
 
@@ -457,13 +462,35 @@ public static class LocalDataProtectionGuard
         var headRead = fs.Read(head, 0, head.Length);
         if (headRead <= 0) return null;
         if (headRead < head.Length) Array.Resize(ref head, headRead);
-        if (IsLikelyBinary(head)) return null;
+        var isUtf16 = HasUtf16Bom(head);
+        if (!isUtf16 && IsLikelyBinary(head)) return null;
 
-        var tail = new byte[WindowChunkBytes];
-        fs.Seek(-WindowChunkBytes, SeekOrigin.End);
-        var tailRead = fs.Read(tail, 0, tail.Length);
+        var tailOffset = Math.Max(0L, fileLength - WindowChunkBytes);
+        if (isUtf16 && (tailOffset & 1) != 0)
+        {
+            tailOffset++;
+        }
+        var tailLength = (int)Math.Min(WindowChunkBytes, Math.Max(0L, fileLength - tailOffset));
+        var tail = new byte[tailLength];
+        fs.Seek(tailOffset, SeekOrigin.Begin);
+        var tailRead = tailLength > 0 ? fs.Read(tail, 0, tail.Length) : 0;
         if (tailRead < tail.Length) Array.Resize(ref tail, Math.Max(0, tailRead));
-        return DecodeUtfText(head) + "\n" + (tailRead > 0 ? DecodeUtfText(tail) : string.Empty);
+
+        string tailText = string.Empty;
+        if (tailRead > 0)
+        {
+            if (isUtf16)
+            {
+                var encoding = head[0] == 0xFF && head[1] == 0xFE ? Encoding.Unicode : Encoding.BigEndianUnicode;
+                tailText = encoding.GetString(tail, 0, tail.Length - (tail.Length & 1));
+            }
+            else
+            {
+                tailText = DecodeUtfText(tail);
+            }
+        }
+
+        return DecodeUtfText(head) + "\n" + tailText;
     }
 
     private static string DecodeUtfText(byte[] raw)

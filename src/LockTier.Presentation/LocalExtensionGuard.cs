@@ -62,6 +62,13 @@ public sealed class LocalExtensionGuard
             chromiumRoots.Add(("Vivaldi", Path.Combine(home, ".config", "vivaldi")));
             chromiumRoots.Add(("Opera", Path.Combine(home, ".config", "opera")));
             chromiumRoots.Add(("Chromium", Path.Combine(home, ".config", "chromium")));
+
+            // Linux Snap & Flatpak
+            chromiumRoots.Add(("Chromium", Path.Combine(home, "snap", "chromium", "common", "chromium")));
+            chromiumRoots.Add(("Brave", Path.Combine(home, "snap", "brave", "current", ".config", "BraveSoftware", "Brave-Browser")));
+            chromiumRoots.Add(("Chrome", Path.Combine(home, ".var", "app", "com.google.Chrome", "config", "google-chrome")));
+            chromiumRoots.Add(("Chromium", Path.Combine(home, ".var", "app", "org.chromium.Chromium", "config", "chromium")));
+            chromiumRoots.Add(("Brave", Path.Combine(home, ".var", "app", "com.brave.Browser", "config", "BraveSoftware", "Brave-Browser")));
         }
 
         foreach (var (name, root) in chromiumRoots)
@@ -350,7 +357,8 @@ public sealed class LocalExtensionGuard
             using var doc = System.Text.Json.JsonDocument.Parse(raw);
             var root = doc.RootElement;
 
-            var displayName = ResolveExtensionDisplayName(root, Path.GetDirectoryName(manifestPath) ?? extDir, extId);
+            var manifestDir = Path.GetDirectoryName(manifestPath) ?? extDir;
+            var displayName = ResolveExtensionDisplayName(root, manifestDir, extId);
             var extLabel = string.Equals(displayName, extId, StringComparison.OrdinalIgnoreCase)
                 ? $"({extId})"
                 : $"\"{displayName}\" ({extId})";
@@ -415,6 +423,12 @@ public sealed class LocalExtensionGuard
             var hasHighRiskCombo =
                 hasAllUrls &&
                 (hasNative || hasWebRequestBlocking || (hasIntercept && hasSensitiveRead) || (hasSensitiveRead && perms.Contains("cookies") && perms.Contains("clipboardRead")));
+            var obfuscatedScript = InspectExtensionObfuscatedScripts(browser, extId, extLabel, manifestDir, root);
+            if (obfuscatedScript is not null)
+            {
+                return obfuscatedScript;
+            }
+
             if (hasHighRiskCombo && !storeTrusted)
             {
                 return new ExtensionGuardFinding(
@@ -423,12 +437,6 @@ public sealed class LocalExtensionGuard
                     "medium",
                     $"{storeLabel} {browser} extension {extLabel} requests high-risk permission combination (all_urls + nativeMessaging/webRequestBlocking/cookies/clipboardRead).",
                     manifestPath);
-            }
-
-            var obfuscatedScript = InspectExtensionObfuscatedScripts(browser, extId, extLabel, extDir, root);
-            if (obfuscatedScript is not null)
-            {
-                return obfuscatedScript;
             }
         }
         catch

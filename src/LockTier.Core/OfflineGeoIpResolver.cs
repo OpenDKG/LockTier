@@ -204,12 +204,12 @@ public static class OfflineGeoIpResolver
     {
         // RIPE NCC (Europe, Middle East, Central Asia)
         2 or 5 or 31 or 37 or 46 or 51 or 62 or (>= 77 and <= 95) or 109 or 141 or 145
-            or (>= 176 and <= 178) or 185 or 188 or (>= 193 and <= 195) or (>= 212 and <= 213) or 217
+            or 176 or 178 or 185 or 188 or (>= 193 and <= 195) or (>= 212 and <= 213) or 217
             => new("EU", "🇪🇺", "Europe (RIPE)"),
 
         // APNIC (Asia-Pacific)
         1 or 14 or 27 or 36 or 39 or 42 or 43 or 49 or (>= 58 and <= 61) or 101 or 103 or 106
-            or (>= 110 and <= 126) or 150 or 153 or 163 or 171 or 175 or (>= 180 and <= 183)
+            or (>= 110 and <= 126) or 150 or 153 or 163 or 171 or 175 or 180 or 182 or 183
             or 202 or 203 or (>= 210 and <= 211) or (>= 218 and <= 223)
             => new("APAC", "🌏", "Asia-Pacific (APNIC)"),
 
