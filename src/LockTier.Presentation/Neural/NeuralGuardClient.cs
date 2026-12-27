@@ -1491,7 +1491,7 @@ public sealed class NeuralGuardClient : IDisposable
                     using var existing = Process.GetProcessById(desc.ProcessId);
                     if (!existing.HasExited &&
                         existing.SessionId == currentProc.SessionId &&
-                        existing.ProcessName.Contains("neurald", StringComparison.OrdinalIgnoreCase))
+                        IsNeuraldProcessImageName(existing.ProcessName))
                     {
                         existing.Kill(entireProcessTree: false);
                         existing.WaitForExit(2000);

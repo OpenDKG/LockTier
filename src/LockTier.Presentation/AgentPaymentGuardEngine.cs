@@ -1663,55 +1663,93 @@ public sealed class AgentPaymentGuardEngine
             return null;
         }
 
-        var paramMatches = Regex.Matches(
-            trimmed,
-            @"\b([A-Za-z0-9_-]+)\s*=\s*(?:""([^""]*)""|([^\s,;]+))",
-            RegexOptions.None,
-            RegexTimeout);
         string? rawAmount = null;
         string? rawCurrency = null;
         string? rawRecipient = null;
         string? rawChain = null;
-        foreach (Match m in paramMatches)
+        try
         {
-            var key = m.Groups[1].Value;
-            var val = m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value;
-            if (string.IsNullOrWhiteSpace(val)) continue;
-
-            if (key.Equals("request", StringComparison.OrdinalIgnoreCase) ||
-                key.Equals("payload", StringComparison.OrdinalIgnoreCase) ||
-                key.Equals("challenge", StringComparison.OrdinalIgnoreCase))
+            var paramMatches = Regex.Matches(
+                trimmed,
+                @"\b([A-Za-z0-9_-]+)\s*=\s*(?:""([^""]*)""|([^\s,;]+))",
+                RegexOptions.None,
+                RegexTimeout);
+            foreach (Match m in paramMatches)
             {
-                if (TryDecodeX402Payload(val, out var tmpDoc))
+                var key = m.Groups[1].Value;
+                var val = m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value;
+                if (string.IsNullOrWhiteSpace(val)) continue;
+
+                if (key.Equals("request", StringComparison.OrdinalIgnoreCase) ||
+                    key.Equals("payload", StringComparison.OrdinalIgnoreCase) ||
+                    key.Equals("challenge", StringComparison.OrdinalIgnoreCase))
                 {
-                    tmpDoc?.Dispose();
-                    payloadsToInspect.Add((val, true));
+                    if (TryDecodeX402Payload(val, out var tmpDoc))
+                    {
+                        tmpDoc?.Dispose();
+                        payloadsToInspect.Add((val, true));
+                    }
+                }
+                else if (key.Equals("amount", StringComparison.OrdinalIgnoreCase) ||
+                         key.Equals("max_amount", StringComparison.OrdinalIgnoreCase) ||
+                         key.Equals("maxAmountRequired", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (rawAmount is not null)
+                    {
+                        return new PaymentGuardDecision(
+                            false,
+                            "LT-PAY-AMBIGUOUS-FIELDS",
+                            "Blocked HTTP 402 WWW-Authenticate header with duplicate or conflicting 'amount' parameters (fail-closed).");
+                    }
+                    rawAmount = val;
+                }
+                else if (key.Equals("currency", StringComparison.OrdinalIgnoreCase) ||
+                         key.Equals("asset", StringComparison.OrdinalIgnoreCase) ||
+                         key.Equals("token", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (rawCurrency is not null)
+                    {
+                        return new PaymentGuardDecision(
+                            false,
+                            "LT-PAY-AMBIGUOUS-FIELDS",
+                            "Blocked HTTP 402 WWW-Authenticate header with duplicate or conflicting 'currency' parameters (fail-closed).");
+                    }
+                    rawCurrency = val;
+                }
+                else if (key.Equals("recipient", StringComparison.OrdinalIgnoreCase) ||
+                         key.Equals("payTo", StringComparison.OrdinalIgnoreCase) ||
+                         key.Equals("to", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (rawRecipient is not null)
+                    {
+                        return new PaymentGuardDecision(
+                            false,
+                            "LT-PAY-AMBIGUOUS-FIELDS",
+                            "Blocked HTTP 402 WWW-Authenticate header with duplicate or conflicting 'recipient' parameters (fail-closed).");
+                    }
+                    rawRecipient = val;
+                }
+                else if (key.Equals("network", StringComparison.OrdinalIgnoreCase) ||
+                         key.Equals("chain", StringComparison.OrdinalIgnoreCase) ||
+                         key.Equals("chainId", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (rawChain is not null)
+                    {
+                        return new PaymentGuardDecision(
+                            false,
+                            "LT-PAY-AMBIGUOUS-FIELDS",
+                            "Blocked HTTP 402 WWW-Authenticate header with duplicate or conflicting 'network' parameters (fail-closed).");
+                    }
+                    rawChain = val;
                 }
             }
-            else if (key.Equals("amount", StringComparison.OrdinalIgnoreCase) ||
-                     key.Equals("max_amount", StringComparison.OrdinalIgnoreCase) ||
-                     key.Equals("maxAmountRequired", StringComparison.OrdinalIgnoreCase))
-            {
-                rawAmount = val;
-            }
-            else if (key.Equals("currency", StringComparison.OrdinalIgnoreCase) ||
-                     key.Equals("asset", StringComparison.OrdinalIgnoreCase) ||
-                     key.Equals("token", StringComparison.OrdinalIgnoreCase))
-            {
-                rawCurrency = val;
-            }
-            else if (key.Equals("recipient", StringComparison.OrdinalIgnoreCase) ||
-                     key.Equals("payTo", StringComparison.OrdinalIgnoreCase) ||
-                     key.Equals("to", StringComparison.OrdinalIgnoreCase))
-            {
-                rawRecipient = val;
-            }
-            else if (key.Equals("network", StringComparison.OrdinalIgnoreCase) ||
-                     key.Equals("chain", StringComparison.OrdinalIgnoreCase) ||
-                     key.Equals("chainId", StringComparison.OrdinalIgnoreCase))
-            {
-                rawChain = val;
-            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return new PaymentGuardDecision(
+                false,
+                "LT-PAY-HEADER-TIMEOUT",
+                "Blocked HTTP 402 WWW-Authenticate header: parameter inspection timed out (fail-closed).");
         }
 
         var normChain = NormalizeChainId(rawChain ?? string.Empty);

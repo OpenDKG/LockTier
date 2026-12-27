@@ -1896,9 +1896,9 @@ public sealed class OptionalModuleInstaller
             foreach (var (term, args) in new[]
                      {
                          ("x-terminal-emulator", new[] { "-e", "bash", scriptPath }),
-                         ("gnome-terminal", new[] { "--", "bash", "-c", $"\"{scriptPath}\"; read -p 'Press Enter to close...' _" }),
+                         ("gnome-terminal", new[] { "--", "bash", "-c", $"bash '{EscapeBash(scriptPath)}'; read -p 'Press Enter to close...' _" }),
                          ("konsole", new[] { "-e", "bash", scriptPath }),
-                         ("xfce4-terminal", new[] { "-e", $"bash '{scriptPath}'" }),
+                         ("xfce4-terminal", new[] { "-e", $"bash '{EscapeBash(scriptPath)}'" }),
                      })
             {
                 if (File.Exists($"/usr/bin/{term}") || File.Exists($"/bin/{term}"))

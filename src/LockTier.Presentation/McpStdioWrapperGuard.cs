@@ -1506,7 +1506,7 @@ public sealed class McpStdioWrapperGuard
 
         var pendingToolsListIds = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>(JsonRpcIdKeyComparer.Instance);
         var pendingToolCalls = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(JsonRpcIdKeyComparer.Instance);
-        using var stdoutLock = new SemaphoreSlim(1, 1);
+        var stdoutLock = new SemaphoreSlim(1, 1);
         var stderrReader = new BoundedLineReader(proc.StandardError);
         var stdoutReader = new BoundedLineReader(proc.StandardOutput);
         var clientInputReader = new BoundedLineReader(clientInput);
@@ -1839,6 +1839,21 @@ public sealed class McpStdioWrapperGuard
                 {
                     // Best-effort cleanup of cancelled MCP child process.
                 }
+            }
+
+            var allPipeTasks = Task.WhenAll(clientToChildTask, childToClientTask, stderrTask);
+            try
+            {
+                await allPipeTasks.WaitAsync(TimeSpan.FromSeconds(2), CancellationToken.None).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignore cancellation, fault, or drain timeout from background pipe tasks.
+            }
+
+            if (allPipeTasks.IsCompleted)
+            {
+                stdoutLock.Dispose();
             }
         }
     }

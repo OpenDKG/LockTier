@@ -386,6 +386,9 @@ public sealed class OpenCodeProtection
             const paymentGuardPolicyPath = join(dataDir, "payment-guard.json")
             const neuralSettingsPath = join(dataDir, "neural-guard-settings.json")
             const neuraldDescriptorPath = join(dataDir, "neurald-endpoint.json")
+            const managedPolicyPath = process.platform === "win32"
+              ? join(process.env.PROGRAMDATA || "C:\\ProgramData", "LockTier", "managed-policy.json")
+              : "/etc/locktier/managed-policy.json"
             const disableHookKey = ["disable", "all", "hooks"].join("")
 
             function detectHostFramework() {
@@ -431,7 +434,20 @@ public sealed class OpenCodeProtection
               return null
             }
 
+            function isMdmProtectionLocked() {
+              try {
+                const parsed = JSON.parse(readFileSync(managedPolicyPath, "utf8"))
+                if (!parsed || typeof parsed !== "object") return false
+                for (const [k, v] of Object.entries(parsed)) {
+                  if (k.toLowerCase() === "lockprotectionon" && v === true) return true
+                }
+              } catch {
+              }
+              return false
+            }
+
             function getGuardMode() {
+              if (isMdmProtectionLocked()) return "block"
               const rank = { off: 0, audit: 1, block: 2 }
               let diskMode = "block"
               for (const candidate of [modePath, legacyModePath]) {
@@ -662,6 +678,7 @@ public sealed class OpenCodeProtection
             }
 
             function isBenignReadOnlyDevCommand(cmd) {
+              if (/(?:&&|\|\||[;`\r\n]|\$\()/.test(cmd)) return false
               const highRiskRe = /\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|python[23]?|node|perl|ruby|php|lua|iex|invoke-expression)\b|\b(?:iex|invoke-expression|downloadstring|downloadfile|frombase64string|base64\s+-d|-enc(?:odedcommand)?|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass|mshta|certutil|regsvr32|rundll32|bitsadmin|wmic|schtasks|vssadmin|wbadmin|cipher\s+\/w|reg\s+save|netsh\s+advfirewall|cmdkey|nc\s+-e|ncat|netcat|socat|\/dev\/tcp|chmod\s+\+x|eval\b|exec\b|ssh\b|scp\b|sftp\b)\b|(?:^|\s)(?:-o|-O|--output|-OutFile|-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file|-X\s*(?:POST|PUT|PATCH|DELETE)|--request\s+(?:POST|PUT|PATCH|DELETE)|-Method\s+(?:Post|Put|Patch|Delete))\b|https?:\/\/(?:\d{1,3}\.){3}\d{1,3}\b|(?:^|[^2&])>>?\s*(?!\/dev\/null\b|\$null\b|&\d\b)[^\s&|;]+/i
               if (highRiskRe.test(cmd)) return false
               const stripped = cmd
@@ -1045,6 +1062,7 @@ public sealed class OpenCodeProtection
 
     private static string BuildLifecycleScript() => """
         const __seenLifecycleSessions = globalThis.__locktierSeenSessions || (globalThis.__locktierSeenSessions = new Set())
+        const __messageRoles = globalThis.__locktierMessageRoles || (globalThis.__locktierMessageRoles = new Map())
 
         function hasNativePromptInjection(text) {
           const s = String(text || "")
@@ -1146,7 +1164,7 @@ public sealed class OpenCodeProtection
             lowerTool.includes("http") ||
             lowerTool.includes("browser") ||
             lowerTool.startsWith("mcp") ||
-            lowerTool.includes("search")
+            ["web_search", "websearch", "internet_search", "google_search", "brave_search"].includes(lowerTool)
           if (!isExternalSurface) return
           const text = String(outText || "")
           if (!text || !hasNativePromptInjection(text)) return
@@ -1206,10 +1224,23 @@ public sealed class OpenCodeProtection
             markSessionStarted(session, data.info?.directory || "")
           }
 
+          if (type === "message.updated") {
+            const msgId = data.info?.id || data.message?.id || data.messageID || data.id || ""
+            const msgRole = String(data.info?.role || data.message?.role || data.role || "").toLowerCase()
+            if (msgId && msgRole) {
+              if (__messageRoles.size > 500) {
+                const firstKey = __messageRoles.keys().next().value
+                if (firstKey !== undefined) __messageRoles.delete(firstKey)
+              }
+              __messageRoles.set(String(msgId), msgRole)
+            }
+          }
+
           if (type === "message.part.updated") {
             const part = data.part || {}
-            const role = String(data.role || data.info?.role || part.role || "").toLowerCase()
-            if (part.type === "text" && typeof part.text === "string" && part.text.trim() && role !== "assistant") {
+            const partMsgId = String(part.messageID || data.messageID || data.info?.id || "")
+            const role = String(data.role || data.info?.role || part.role || (partMsgId ? (__messageRoles.get(partMsgId) || "") : "")).toLowerCase()
+            if (part.type === "text" && typeof part.text === "string" && part.text.trim() && role === "user") {
               try {
                 evaluateIncomingPrompt(part.text, session, data.model, data.info?.directory || "")
               } catch {

@@ -54,6 +54,9 @@ public static class AgentNativeHookScript
             const PAYMENT_GUARD_POLICY_PATH = join(DATA_ROOT, "payment-guard.json")
             const NEURAL_SETTINGS_PATH = join(DATA_ROOT, "neural-guard-settings.json")
             const NEURALD_DESCRIPTOR = join(DATA_ROOT, "neurald-endpoint.json")
+            const MANAGED_POLICY_PATH = process.platform === "win32"
+              ? join(process.env.PROGRAMDATA || "C:\\ProgramData", "LockTier", "managed-policy.json")
+              : "/etc/locktier/managed-policy.json"
             const DISABLE_HOOK_KEY = ["disable", "all", "hooks"].join("")
             const PATCH_PATH_RE = /^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+?)\s*$/gm
 
@@ -84,7 +87,20 @@ public static class AgentNativeHookScript
               return null
             }
 
+            function isMdmProtectionLocked() {
+              try {
+                const parsed = JSON.parse(readFileSync(MANAGED_POLICY_PATH, "utf8"))
+                if (!parsed || typeof parsed !== "object") return false
+                for (const [k, v] of Object.entries(parsed)) {
+                  if (k.toLowerCase() === "lockprotectionon" && v === true) return true
+                }
+              } catch {
+              }
+              return false
+            }
+
             function getGuardMode() {
+              if (isMdmProtectionLocked()) return "block"
               const rank = { off: 0, audit: 1, block: 2 }
               let diskMode = "block"
               for (const candidate of [MODE_PATH, LEGACY_MODE_PATH]) {
@@ -348,6 +364,7 @@ public static class AgentNativeHookScript
             }
 
             function isBenignReadOnlyDevCommand(cmd) {
+              if (/(?:&&|\|\||[;`\r\n]|\$\()/.test(cmd)) return false
               const highRiskRe = /\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|python[23]?|node|perl|ruby|php|lua|iex|invoke-expression)\b|\b(?:iex|invoke-expression|downloadstring|downloadfile|frombase64string|base64\s+-d|-enc(?:odedcommand)?|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass|mshta|certutil|regsvr32|rundll32|bitsadmin|wmic|schtasks|vssadmin|wbadmin|cipher\s+\/w|reg\s+save|netsh\s+advfirewall|cmdkey|nc\s+-e|ncat|netcat|socat|\/dev\/tcp|chmod\s+\+x|eval\b|exec\b|ssh\b|scp\b|sftp\b)\b|(?:^|\s)(?:-o|-O|--output|-OutFile|-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file|-X\s*(?:POST|PUT|PATCH|DELETE)|--request\s+(?:POST|PUT|PATCH|DELETE)|-Method\s+(?:Post|Put|Patch|Delete))\b|https?:\/\/(?:\d{1,3}\.){3}\d{1,3}\b|(?:^|[^2&])>>?\s*(?!\/dev\/null\b|\$null\b|&\d\b)[^\s&|;]+/i
               if (highRiskRe.test(cmd)) return false
               const stripped = cmd
@@ -780,6 +797,7 @@ public static class AgentNativeHookScript
             $PaymentGuardPolicyPath = Join-Path $DataRoot 'payment-guard.json'
             $NeuralSettingsPath = Join-Path $DataRoot 'neural-guard-settings.json'
             $NeuraldDescriptor = Join-Path $DataRoot 'neurald-endpoint.json'
+            $ManagedPolicyPath = if ($env:ProgramData) { Join-Path $env:ProgramData 'LockTier\managed-policy.json' } elseif ($IsLinux -or $IsMacOS) { '/etc/locktier/managed-policy.json' } else { 'C:\ProgramData\LockTier\managed-policy.json' }
             $DisableHookKey = ('disable' + 'all' + 'hooks')
             $StartedAt = [System.Diagnostics.Stopwatch]::StartNew()
 
@@ -813,7 +831,21 @@ public static class AgentNativeHookScript
                 return $null
             }
 
+            function Test-MdmProtectionLocked {
+                if (-not (Test-Path -LiteralPath $ManagedPolicyPath)) { return $false }
+                try {
+                    $parsed = [System.IO.File]::ReadAllText($ManagedPolicyPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+                    if ($null -eq $parsed) { return $false }
+                    foreach ($prop in $parsed.PSObject.Properties) {
+                        if ($prop.Name -ieq 'lockProtectionOn' -and $prop.Value -eq $true) { return $true }
+                    }
+                } catch {
+                }
+                return $false
+            }
+
             function Get-GuardMode {
+                if (Test-MdmProtectionLocked) { return 'block' }
                 $rank = @{ 'off' = 0; 'audit' = 1; 'block' = 2 }
                 $diskMode = 'block'
                 foreach ($candidate in @($ModePath, $LegacyModePath)) {
@@ -1136,6 +1168,7 @@ public static class AgentNativeHookScript
 
             function Test-BenignReadOnlyDevCommand {
                 param([string]$Cmd)
+                if ($Cmd -match '(?:&&|\|\||[;`\r\n]|\$\()') { return $false }
                 $highRisk = '(?i)\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|python[23]?|node|perl|ruby|php|lua|iex|invoke-expression)\b|\b(?:iex|invoke-expression|downloadstring|downloadfile|frombase64string|base64\s+-d|-enc(?:odedcommand)?|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass|mshta|certutil|regsvr32|rundll32|bitsadmin|wmic|schtasks|vssadmin|wbadmin|cipher\s+/w|reg\s+save|netsh\s+advfirewall|cmdkey|nc\s+-e|ncat|netcat|socat|/dev/tcp|chmod\s+\+x|eval\b|exec\b|ssh\b|scp\b|sftp\b)\b|(?:^|\s)(?:-o|-O|--output|-OutFile|-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file|-X\s*(?:POST|PUT|PATCH|DELETE)|--request\s+(?:POST|PUT|PATCH|DELETE)|-Method\s+(?:Post|Put|Patch|Delete))\b|https?://(?:\d{1,3}\.){3}\d{1,3}\b|(?:^|[^2&])>>?\s*(?!/dev/null\b|\$null\b|&\d\b)[^\s&|;]+'
                 if ($Cmd -match $highRisk) { return $false }
                 $stripped = $Cmd -replace '(?i)^(?:\(\s*)?(?:(?:powershell|pwsh|bash|sh|zsh|cmd)(?:\.exe)?\s+(?:-(?:noprofile|nop|noninteractive|command|c|lc|l)\s+|/c\s+)*["'']?)?', ''
@@ -1470,11 +1503,10 @@ public static class AgentNativeHookScript
             FRAMEWORK="{{{fw}}}"
             if [ "$(uname -s)" = "Darwin" ]; then
               DATA_ROOT="$HOME/Library/Application Support/LockTier"
-              MANAGED_POLICY_FILE="/Library/Application Support/LockTier/managed-policy.json"
             else
               DATA_ROOT="${LOCALAPPDATA:-${XDG_DATA_HOME:-$HOME/.local/share}}/LockTier"
-              MANAGED_POLICY_FILE="/etc/locktier/managed-policy.json"
             fi
+            MANAGED_POLICY_FILE="/etc/locktier/managed-policy.json"
             DISK_MODE="block"
             if [ -f "$DATA_ROOT/agent-guard-mode.txt" ]; then
               RAW_DISK="$(tr -d '\r\n ' < "$DATA_ROOT/agent-guard-mode.txt" 2>/dev/null | tr '[:upper:]' '[:lower:]')"
@@ -1483,12 +1515,18 @@ public static class AgentNativeHookScript
               RAW_DISK="$(tr -d '\r\n ' < "$DATA_ROOT/guard-mode.txt" 2>/dev/null | tr '[:upper:]' '[:lower:]')"
               [ -n "$RAW_DISK" ] && DISK_MODE="$RAW_DISK"
             fi
+            case "$DISK_MODE" in
+              off|disabled|pause|paused) DISK_MODE="off" ;;
+              audit|monitor|observe|log) DISK_MODE="audit" ;;
+              block|enforce|strict) DISK_MODE="block" ;;
+              *) DISK_MODE="block" ;;
+            esac
             ENV_MODE="$(printf '%s' "${LOCKTIER_GUARD_MODE:-}" | tr '[:upper:]' '[:lower:]')"
             # Environment variable may upgrade strictness (block > audit > off), never downgrade disk/default block mode.
             MODE_VAL="$DISK_MODE"
             if [ "$ENV_MODE" = "block" ] || [ "$ENV_MODE" = "enforce" ] || [ "$ENV_MODE" = "strict" ]; then
               MODE_VAL="block"
-            elif [ "$DISK_MODE" = "off" ] && { [ "$ENV_MODE" = "audit" ] || [ "$ENV_MODE" = "monitor" ]; }; then
+            elif [ "$DISK_MODE" = "off" ] && { [ "$ENV_MODE" = "audit" ] || [ "$ENV_MODE" = "monitor" ] || [ "$ENV_MODE" = "observe" ] || [ "$ENV_MODE" = "log" ]; }; then
               MODE_VAL="audit"
             fi
             if [ -f "$MANAGED_POLICY_FILE" ]; then
