@@ -201,8 +201,6 @@ public static class LocalDataProtectionGuard
     {
         if (string.IsNullOrWhiteSpace(rawMatch)) return true;
 
-        var lower = rawMatch.ToLowerInvariant();
-
         // 1. Official public documentation examples (AWS docs, jwt.io sample)
         if (rawMatch.Equals("AKIAIOSFODNN7EXAMPLE", StringComparison.Ordinal) ||
             rawMatch.Contains("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", StringComparison.Ordinal) ||
@@ -211,45 +209,19 @@ public static class LocalDataProtectionGuard
             return true;
         }
 
-        // 2. Explicit placeholder words, test fixtures and repeated/dummy runs
-        if (lower.Contains("xxxxxxxx", StringComparison.Ordinal) ||
-            lower.Contains("00000000", StringComparison.Ordinal) ||
-            lower.Contains("qwerty", StringComparison.Ordinal) ||
-            lower.Contains("placeholder", StringComparison.Ordinal) ||
-            lower.Contains("exampleplaceholder", StringComparison.Ordinal) ||
-            lower.Contains("your_access_token", StringComparison.Ordinal) ||
-            lower.Contains("your-bot-token", StringComparison.Ordinal) ||
-            lower.Contains("your_api_key", StringComparison.Ordinal) ||
-            lower.Contains("your-api-key", StringComparison.Ordinal) ||
-            lower.Contains("with_your", StringComparison.Ordinal) ||
-            lower.Contains("your_", StringComparison.Ordinal) ||
-            lower.Contains("your-", StringComparison.Ordinal) ||
-            lower.Contains("replace", StringComparison.Ordinal) ||
-            lower.Contains("changeme", StringComparison.Ordinal) ||
-            lower.Contains("change-me", StringComparison.Ordinal) ||
-            lower.Contains("change_me", StringComparison.Ordinal) ||
-            lower.Contains("changeit", StringComparison.Ordinal) ||
-            lower.Contains("dummy", StringComparison.Ordinal) ||
-            lower.Contains("fake", StringComparison.Ordinal) ||
-            lower.Contains("mock", StringComparison.Ordinal) ||
-            lower.Contains("sample", StringComparison.Ordinal) ||
-            lower.Contains("not-real", StringComparison.Ordinal) ||
-            lower.Contains("notreal", StringComparison.Ordinal) ||
-            lower.Contains("redacted", StringComparison.Ordinal) ||
-            lower.Contains("fixture", StringComparison.Ordinal) ||
-            lower.Contains("test-", StringComparison.Ordinal) ||
-            lower.Contains("-test", StringComparison.Ordinal) ||
-            lower.Contains("test_", StringComparison.Ordinal) ||
-            lower.Contains("_test", StringComparison.Ordinal))
+        // 2. Local-dev database connection strings (strictly host portion: localhost / 127.0.0.1 / example.com)
+        if (string.Equals(secretType, "Database Connection String", StringComparison.Ordinal) &&
+            IsLocalDevDatabaseHost(rawMatch))
         {
             return true;
         }
 
-        // 3. Local-dev database connection strings (localhost / 127.0.0.1 / example.com)
-        if (string.Equals(secretType, "Database Connection String", StringComparison.Ordinal) &&
-            (lower.Contains("@localhost", StringComparison.Ordinal) ||
-             lower.Contains("@127.0.0.1", StringComparison.Ordinal) ||
-             lower.Contains("@example.com", StringComparison.Ordinal)))
+        // 3. Whole-body placeholder check: strip known prefixes and URL query/host wrappers, then
+        //    only exempt if the ENTIRE secret body consists of placeholder words, repeating filler
+        //    characters ('x', '0', '*'), or trivial monotonic sequences (e.g. 1234567890abcdef).
+        //    Appending "?dummy=1" or "_fake" to a real secret will never satisfy this check.
+        var secretBody = ExtractSecretBody(secretType, rawMatch);
+        if (IsEntirelyPlaceholderBody(secretBody))
         {
             return true;
         }
@@ -280,6 +252,249 @@ public static class LocalDataProtectionGuard
         }
 
         return false;
+    }
+
+    private static bool IsLocalDevDatabaseHost(string rawUri)
+    {
+        var schemeEnd = rawUri.IndexOf("://", StringComparison.Ordinal);
+        var authorityStart = schemeEnd >= 0 ? schemeEnd + 3 : 0;
+        var authority = rawUri.AsSpan(authorityStart);
+        var authorityEnd = authority.IndexOfAny('/', '?', '#');
+        if (authorityEnd >= 0)
+        {
+            authority = authority[..authorityEnd];
+        }
+
+        var atIdx = authority.LastIndexOf('@');
+        if (atIdx < 0 || atIdx + 1 >= authority.Length)
+        {
+            return false;
+        }
+
+        var hostPart = authority[(atIdx + 1)..];
+        if (hostPart.StartsWith("[", StringComparison.Ordinal))
+        {
+            var closeBracket = hostPart.IndexOf(']');
+            if (closeBracket > 1)
+            {
+                hostPart = hostPart[1..closeBracket];
+            }
+        }
+        else
+        {
+            var colonIdx = hostPart.IndexOf(':');
+            if (colonIdx >= 0)
+            {
+                hostPart = hostPart[..colonIdx];
+            }
+        }
+
+        var host = hostPart.ToString().Trim().ToLowerInvariant();
+        return host is "localhost" or "127.0.0.1" or "::1" or "example.com" ||
+               host.EndsWith(".localhost", StringComparison.Ordinal) ||
+               host.EndsWith(".example.com", StringComparison.Ordinal);
+    }
+
+    private static string ExtractSecretBody(string secretType, string rawMatch)
+    {
+        var trimmed = rawMatch.Trim();
+
+        if (string.Equals(secretType, "Database Connection String", StringComparison.Ordinal))
+        {
+            var schemeEnd = trimmed.IndexOf("://", StringComparison.Ordinal);
+            if (schemeEnd >= 0)
+            {
+                var authority = trimmed.AsSpan(schemeEnd + 3);
+                var authorityEnd = authority.IndexOfAny('/', '?', '#');
+                if (authorityEnd >= 0)
+                {
+                    authority = authority[..authorityEnd];
+                }
+
+                var atIdx = authority.LastIndexOf('@');
+                if (atIdx > 0)
+                {
+                    var userInfo = authority[..atIdx];
+                    var colonIdx = userInfo.IndexOf(':');
+                    if (colonIdx >= 0 && colonIdx + 1 < userInfo.Length)
+                    {
+                        return userInfo[(colonIdx + 1)..].ToString().Trim().ToLowerInvariant();
+                    }
+                }
+            }
+        }
+
+        if (string.Equals(secretType, "Authorization Bearer Token", StringComparison.Ordinal))
+        {
+            var bearerIdx = trimmed.IndexOf("Bearer", StringComparison.OrdinalIgnoreCase);
+            if (bearerIdx >= 0)
+            {
+                return trimmed[(bearerIdx + 6)..].Trim().ToLowerInvariant();
+            }
+        }
+
+        if (secretType is "Hardcoded Password / Secret" or "AWS Secret Access Key" or "Azure Storage Account Key")
+        {
+            var sepIdx = trimmed.IndexOfAny(['=', ':']);
+            if (sepIdx >= 0 && sepIdx + 1 < trimmed.Length)
+            {
+                return trimmed[(sepIdx + 1)..].Trim().Trim('"', '\'').ToLowerInvariant();
+            }
+        }
+
+        var lower = trimmed.ToLowerInvariant();
+        if (lower.StartsWith("sk-proj-", StringComparison.Ordinal)) return lower[8..];
+        if (lower.StartsWith("sk-ant-api", StringComparison.Ordinal))
+        {
+            var dash = lower.IndexOf('-', 10);
+            if (dash >= 0 && dash + 1 < lower.Length) return lower[(dash + 1)..];
+        }
+        if (lower.StartsWith("sk_live_", StringComparison.Ordinal) || lower.StartsWith("rk_live_", StringComparison.Ordinal)) return lower[8..];
+        if (lower.StartsWith("github_pat_", StringComparison.Ordinal)) return lower[11..];
+        if (lower.StartsWith("whsec_", StringComparison.Ordinal)) return lower[6..];
+        if (lower.StartsWith("glpat-", StringComparison.Ordinal)) return lower[6..];
+        if (lower.StartsWith("pypi-", StringComparison.Ordinal)) return lower[5..];
+        if (lower.StartsWith("akia", StringComparison.Ordinal)) return lower[4..];
+        if (lower.StartsWith("aiza", StringComparison.Ordinal)) return lower[4..];
+        if (lower.StartsWith("npm_", StringComparison.Ordinal) || lower.StartsWith("opd_", StringComparison.Ordinal)) return lower[4..];
+        if (lower.StartsWith("hf_", StringComparison.Ordinal) || lower.StartsWith("sk-", StringComparison.Ordinal)) return lower[3..];
+        if (lower.Length > 4 && lower.StartsWith("gh", StringComparison.Ordinal) && lower[3] == '_') return lower[4..];
+        if (lower.Length > 5 && lower.StartsWith("xox", StringComparison.Ordinal) && lower[4] == '-') return lower[5..];
+        if (string.Equals(secretType, "Telegram Bot Token", StringComparison.Ordinal))
+        {
+            var colonIdx = lower.IndexOf(":aa", StringComparison.Ordinal);
+            if (colonIdx >= 0 && colonIdx + 3 < lower.Length) return lower[(colonIdx + 3)..];
+        }
+
+        return lower;
+    }
+
+    private static readonly string[] PlaceholderWords =
+    [
+        "exampleplaceholder", "placeholder", "development", "password", "changeme", "changeit",
+        "redacted", "postgres", "database", "example", "replace", "notreal", "fixture", "testing",
+        "openai", "github", "stripe", "sample", "secret", "access", "client", "passwd", "insert",
+        "qwerty", "token", "value", "dummy", "yours", "enter", "local", "change", "test", "mock",
+        "fake", "your", "here", "goes", "with", "pass", "user", "todo", "key", "api", "bot",
+        "app", "jwt", "pwd", "not", "real", "dev", "put",
+    ];
+
+    private static readonly HashSet<string> StandaloneShortPlaceholderWords = new(StringComparer.Ordinal)
+    {
+        "me", "my", "db", "to", "of", "in",
+    };
+
+    private static bool IsEntirelyPlaceholderBody(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return true;
+        }
+
+        var segments = body.Split(['_', '-', '.', '/', ':', ' ', '+', '='], StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0)
+        {
+            return true;
+        }
+
+        var sawExplicitPlaceholderOrFiller = false;
+        foreach (var seg in segments)
+        {
+            if (StandaloneShortPlaceholderWords.Contains(seg))
+            {
+                sawExplicitPlaceholderOrFiller = true;
+                continue;
+            }
+
+            if (!IsPlaceholderSegment(seg, ref sawExplicitPlaceholderOrFiller))
+            {
+                return false;
+            }
+        }
+
+        return sawExplicitPlaceholderOrFiller;
+    }
+
+    private static bool IsPlaceholderSegment(string seg, ref bool sawExplicitPlaceholderOrFiller)
+    {
+        var i = 0;
+        while (i < seg.Length)
+        {
+            // 1. Repeated placeholder filler characters ('x', '0', '*') of length >= 3
+            if (seg[i] is 'x' or '0' or '*')
+            {
+                var start = i;
+                var ch = seg[i];
+                while (i < seg.Length && seg[i] == ch) i++;
+                if (i - start >= 3)
+                {
+                    sawExplicitPlaceholderOrFiller = true;
+                    continue;
+                }
+
+                i = start;
+            }
+
+            // 2. Known placeholder word prefix (longest match first)
+            var matchedWord = false;
+            foreach (var word in PlaceholderWords)
+            {
+                if (seg.AsSpan(i).StartsWith(word, StringComparison.Ordinal))
+                {
+                    i += word.Length;
+                    matchedWord = true;
+                    sawExplicitPlaceholderOrFiller = true;
+                    break;
+                }
+            }
+
+            if (matchedWord)
+            {
+                continue;
+            }
+
+            // 3. Monotonic sequential digits (e.g., 123, 1234567890, 123456789012) of length >= 3
+            if (seg[i] is >= '0' and <= '9')
+            {
+                var start = i;
+                i++;
+                while (i < seg.Length && seg[i] is >= '0' and <= '9' &&
+                       ((seg[i] - '0') == ((seg[i - 1] - '0' + 1) % 10)))
+                {
+                    i++;
+                }
+
+                if (i - start >= 3)
+                {
+                    continue;
+                }
+
+                i = start;
+            }
+
+            // 4. Monotonic sequential lowercase letters (e.g., abcd, abcdefghijklmnop) of length >= 4
+            if (seg[i] is >= 'a' and <= 'z')
+            {
+                var start = i;
+                i++;
+                while (i < seg.Length && seg[i] is >= 'a' and <= 'z' &&
+                       seg[i] == seg[i - 1] + 1)
+                {
+                    i++;
+                }
+
+                if (i - start >= 4)
+                {
+                    continue;
+                }
+
+                i = start;
+            }
+
+            return false;
+        }
+
+        return true;
     }
 
     private static bool StartsWithPemKeyMaterialAfterBreak(ReadOnlySpan<char> tail)
