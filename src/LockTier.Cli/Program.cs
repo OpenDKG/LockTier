@@ -1425,7 +1425,9 @@ internal static class Program
 
             case "sync":
             {
+                var (_, _, latestBaseUrl) = await client.CheckForModelUpdateAsync("0.0.0");
                 var (ok, message, syncedDir) = await client.DownloadSignedBundleAsync(
+                    baseUrlOverride: latestBaseUrl,
                     destinationDirectory: string.IsNullOrWhiteSpace(bundleOverride) ? null : modelDir);
                 if (jsonMode)
                 {
@@ -1480,13 +1482,16 @@ internal static class Program
                     return ReportNeuralSaveFailure(jsonMode, settings.Enabled);
                 }
 
+                var sidecarStopped = NeuralGuardClient.TryStopRunningSidecarByDescriptor();
                 if (jsonMode)
                 {
-                    Console.WriteLine(JsonSerializer.Serialize(new { enabled = false }, PrettyJson));
+                    Console.WriteLine(JsonSerializer.Serialize(new { enabled = false, sidecarStopped }, PrettyJson));
                 }
                 else
                 {
-                    Console.WriteLine("[OK] LockTier Neural AI disabled.");
+                    Console.WriteLine(sidecarStopped
+                        ? "[OK] LockTier Neural AI disabled and running locktier-neurald sidecar stopped."
+                        : "[OK] LockTier Neural AI disabled.");
                 }
 
                 return 0;
@@ -1502,6 +1507,7 @@ internal static class Program
                     Console.WriteLine(JsonSerializer.Serialize(new
                     {
                         enabled = settings.Enabled,
+                        edgeJudgeEnabled = settings.EdgeJudgeEnabled,
                         autoSyncModel = settings.AutoSyncModel,
                         communitySharingEnabled = settings.CommunitySharingEnabled,
                         mdmLocked,
@@ -1516,6 +1522,7 @@ internal static class Program
                 else
                 {
                     Console.WriteLine($"LockTier Neural AI: {(settings.Enabled ? "ON" : "OFF")}{(mdmLocked ? " (MDM LOCKED)" : "")}");
+                    Console.WriteLine($"  Edge Neural Judge:       {(settings.EdgeJudgeEnabled ? "ON (opt-in)" : "OFF (default)")}");
                     Console.WriteLine($"  Auto-sync signed models: {(settings.AutoSyncModel ? "ON" : "OFF")}");
                     Console.WriteLine($"  Anonymous sharing:       {(settings.CommunitySharingEnabled ? "ON (opt-in)" : "OFF (default)")}");
                     Console.WriteLine($"  Sidecar binary:          {(string.IsNullOrWhiteSpace(sidecarPath) ? "not found" : sidecarPath)}");

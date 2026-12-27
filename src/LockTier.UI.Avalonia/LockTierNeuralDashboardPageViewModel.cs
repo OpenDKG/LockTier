@@ -1165,6 +1165,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         _initializing = true;
         try
         {
+            _settingsStore.TryMigrateEdgeJudgeToOptIn();
             var saved = _settingsStore.Load();
             NeuralEnabled = saved.Enabled;
             StartWithWindows = saved.StartWithWindows;
@@ -1528,6 +1529,39 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     [RelayCommand]
     private async Task RefreshHealthAsync()
     {
+        // Reconcile external CLI toggles (e.g., `locktier neural disable` or `enable`) so Desktop
+        // never resurrects a sidecar that the user explicitly turned off from the CLI.
+        var persisted = _settingsStore.Load();
+        if (persisted.Enabled != NeuralEnabled ||
+            persisted.EdgeJudgeEnabled != EdgeJudgeEnabled ||
+            persisted.CommunitySharingEnabled != SharingEnabled)
+        {
+            _initializing = true;
+            try
+            {
+                NeuralEnabled = persisted.Enabled;
+                EdgeJudgeEnabled = persisted.EdgeJudgeEnabled;
+                SharingEnabled = persisted.CommunitySharingEnabled;
+            }
+            finally
+            {
+                _initializing = false;
+            }
+
+            OnPropertyChanged(nameof(EnginePairText));
+            RaiseSharingProperties();
+            if (!persisted.Enabled)
+            {
+                _client.Stop();
+                StatusBadge = "OFF";
+                StatusText = "LockTier Neural paused. Zero background CPU or RAM is being used.";
+                LatencyP50Text = "—";
+                TrackedEntitiesText = "0 / 4,096";
+                RaiseModeProperties();
+                return;
+            }
+        }
+
         var health = await _client.GetHealthAsync().ConfigureAwait(true);
         if (health.Running)
         {
@@ -1563,6 +1597,11 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     {
         try
         {
+            if (!_settingsStore.Load().Enabled)
+            {
+                return;
+            }
+
             await StartNeuralAsync().ConfigureAwait(true);
         }
         finally

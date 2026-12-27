@@ -1436,6 +1436,84 @@ public sealed class NeuralGuardClient : IDisposable
         }
     }
 
+    /// <summary>
+    /// Stops any running <c>locktier-neurald</c> process referenced by the loopback endpoint descriptor
+    /// and removes the descriptor file so <c>locktier neural disable</c> frees sidecar RAM immediately.
+    /// </summary>
+    public static bool TryStopRunningSidecarByDescriptor(string? descriptorPath = null)
+    {
+        var stoppedProcess = false;
+        try
+        {
+            var path = string.IsNullOrWhiteSpace(descriptorPath)
+                ? DefaultEndpointDescriptorPath()
+                : Path.GetFullPath(descriptorPath);
+            if (!File.Exists(path) || StorageSafety.IsReparsePointInPath(path))
+            {
+                return false;
+            }
+
+            string? raw = null;
+            if (!TryReadBoundedUtf8File(path, EndpointDescriptorMaxBytes, out var strictRaw))
+            {
+                try
+                {
+                    var fi = new FileInfo(path);
+                    if (fi.Exists && fi.Length > 0 && fi.Length <= EndpointDescriptorMaxBytes && !StorageSafety.IsReparsePointInPath(path))
+                    {
+                        raw = File.ReadAllText(path, Encoding.UTF8).TrimStart('\uFEFF');
+                    }
+                }
+                catch
+                {
+                }
+            }
+            else
+            {
+                raw = strictRaw.TrimStart('\uFEFF');
+            }
+
+            if (!string.IsNullOrWhiteSpace(raw) &&
+                TryParseEndpointDescriptor(raw, out var desc) &&
+                desc is not null &&
+                desc.ProcessId > 0)
+            {
+                try
+                {
+                    using var currentProc = Process.GetCurrentProcess();
+                    using var existing = Process.GetProcessById(desc.ProcessId);
+                    if (!existing.HasExited &&
+                        existing.SessionId == currentProc.SessionId &&
+                        existing.ProcessName.Contains("neurald", StringComparison.OrdinalIgnoreCase))
+                    {
+                        existing.Kill(entireProcessTree: false);
+                        existing.WaitForExit(2000);
+                        stoppedProcess = true;
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            try
+            {
+                if (File.Exists(path) && !StorageSafety.IsReparsePointInPath(path))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch
+            {
+            }
+        }
+        catch
+        {
+        }
+
+        return stoppedProcess;
+    }
+
     public const string DefaultSignedBundleBaseUrl = "https://guard.opendkg.org/v1/neural/v1.1.0";
     public const string DefaultLatestCatalogUrl = "https://guard.opendkg.org/v1/neural/latest.json";
     public const string DefaultTelemetryEndpointUrl = "https://guard.opendkg.org/v1/neural/telemetry";
