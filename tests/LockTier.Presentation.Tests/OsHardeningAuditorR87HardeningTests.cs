@@ -163,4 +163,58 @@ public sealed class OsHardeningAuditorR87HardeningTests : IDisposable
         Assert.NotNull(ok);
         Assert.Contains("bounded-ok", ok, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Windows_audit_accepts_third_party_av_and_runaspplboot()
+    {
+        var checks = OsHardeningAuditor.BuildWindowsChecks(
+            (_, value) => value switch
+            {
+                "DisableRealtimeMonitoring" => new WindowsRegistryRead(true, 1),
+                "EnableControlledFolderAccess" => new WindowsRegistryRead(true, 1),
+                "RunAsPPL" => new WindowsRegistryRead(false, null),
+                "RunAsPPLBoot" => new WindowsRegistryRead(true, 2),
+                "SMB1" => new WindowsRegistryRead(true, 0),
+                _ => new WindowsRegistryRead(false, null),
+            },
+            privacyShieldActive: () => true,
+            readCfaFallback: null,
+            detectThirdPartyAv: () => "CrowdStrike Falcon Sensor");
+
+        Assert.Equal("PASS", Check(checks, "win.defender.rtp").Status);
+        Assert.Contains("CrowdStrike", Check(checks, "win.defender.rtp").Detail, StringComparison.Ordinal);
+        Assert.Equal("PASS", Check(checks, "win.lsa.ppl").Status);
+    }
+
+    [Fact]
+    public void Linux_audit_accepts_firewalld_or_nftables_service_and_skips_inactive_sshd_warning()
+    {
+        var withFirewalld = OsHardeningAuditor.BuildLinuxChecks(
+            ufwOutput: null,
+            nftOutput: null,
+            rootLoginAllowed: true,
+            sshdUnreadable: false,
+            daemonStatusOutput: "active",
+            isRoot: true,
+            firewalldStatusOutput: "active",
+            nftablesServiceStatusOutput: "inactive",
+            sshdActive: false);
+
+        Assert.Equal("PASS", Check(withFirewalld, "linux.firewall").Status);
+        Assert.Equal("PASS", Check(withFirewalld, "linux.sshd.root").Status);
+
+        var withNftService = OsHardeningAuditor.BuildLinuxChecks(
+            ufwOutput: null,
+            nftOutput: null,
+            rootLoginAllowed: false,
+            sshdUnreadable: true,
+            daemonStatusOutput: "active",
+            isRoot: true,
+            firewalldStatusOutput: "inactive",
+            nftablesServiceStatusOutput: "active",
+            sshdActive: false);
+
+        Assert.Equal("PASS", Check(withNftService, "linux.firewall").Status);
+        Assert.Equal("PASS", Check(withNftService, "linux.sshd.root").Status);
+    }
 }

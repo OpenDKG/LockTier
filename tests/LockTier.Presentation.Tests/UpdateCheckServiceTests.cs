@@ -581,7 +581,7 @@ public sealed class UpdateCheckServiceTests : IDisposable
         var spkiB64 = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
         var installerBytes = Encoding.UTF8.GetBytes("fake-locktier-setup-binary-v133");
         var shaHex = Convert.ToHexString(SHA256.HashData(installerBytes)).ToLowerInvariant();
-        var sumsText = $"{shaHex}  LockTier-Setup.exe\n";
+        var sumsText = $"# locktier-release: v1.3.3\n{shaHex}  LockTier-Setup.exe\n";
         var sumsBytes = Encoding.UTF8.GetBytes(sumsText);
         var validSigB64 = Convert.ToBase64String(
             key.SignData(sumsBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence));
@@ -696,6 +696,23 @@ public sealed class UpdateCheckServiceTests : IDisposable
         Assert.True(await svcWrongTag.CheckNowAsync());
         await Assert.ThrowsAsync<InvalidDataException>(() => svcWrongTag.DownloadWindowsInstallerAsync(CancellationToken.None));
         Assert.False(svcWrongTag.LastDownloadSignatureVerified);
+
+        // 5. Signed SHA256SUMS.txt missing # locktier-release tag (legacy unsigned-tag downgrade replay) fails closed
+        var missingTagSumsBytes = Encoding.UTF8.GetBytes($"{shaHex}  LockTier-Setup.exe\n");
+        var missingTagSigB64 = Convert.ToBase64String(
+            key.SignData(missingTagSumsBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence));
+        var storeMissingTag = new UpdateSettingsStore(Path.Combine(_tempDir.FullName, "missingtag", "updates.json"));
+        using var handlerMissingTag = new QueueHandler();
+        handlerMissingTag.EnqueueJson(releaseJson);
+        handlerMissingTag.EnqueueBytes(installerBytes);
+        handlerMissingTag.EnqueueBytes(missingTagSumsBytes);
+        handlerMissingTag.EnqueueBytes(Encoding.UTF8.GetBytes(missingTagSigB64));
+        using var httpMissingTag = new HttpClient(handlerMissingTag);
+        using var svcMissingTag = new UpdateCheckService(new Version(1, 3, 2), storeMissingTag, httpMissingTag, overrideReleaseSpkiBase64: spkiB64);
+
+        Assert.True(await svcMissingTag.CheckNowAsync());
+        await Assert.ThrowsAsync<InvalidDataException>(() => svcMissingTag.DownloadWindowsInstallerAsync(CancellationToken.None));
+        Assert.False(svcMissingTag.LastDownloadSignatureVerified);
     }
 
     private sealed class RecordedProgress : IProgress<int>

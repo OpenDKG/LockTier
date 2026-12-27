@@ -1095,8 +1095,13 @@ public sealed class UpdateCheckService : IDisposable
             }
         }
 
-        if (signedReleaseTag is not null &&
-            !string.IsNullOrWhiteSpace(expectedReleaseTag) &&
+        if (string.IsNullOrWhiteSpace(signedReleaseTag))
+        {
+            throw new InvalidDataException(
+                "Signed SHA256SUMS.txt is missing the required '# locktier-release:' tag header.");
+        }
+
+        if (string.IsNullOrWhiteSpace(expectedReleaseTag) ||
             !string.Equals(signedReleaseTag, expectedReleaseTag.Trim(), StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidDataException(

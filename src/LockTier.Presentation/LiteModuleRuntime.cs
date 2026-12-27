@@ -569,11 +569,16 @@ public static class LiteModuleRuntime
             : !string.IsNullOrWhiteSpace(saved.RemoteNodeTokenFile)
                 ? saved.RemoteNodeTokenFile.Trim()
                 : Environment.GetEnvironmentVariable("LOCKTIER_DKG_TOKEN_FILE")?.Trim();
-        if (!string.IsNullOrWhiteSpace(effectiveTokenFile) &&
-            (effectiveTokenFile.StartsWith('-') || StorageSafety.IsReparsePointInPath(effectiveTokenFile)))
+        if (!string.IsNullOrWhiteSpace(effectiveTokenFile))
         {
-            LastMembridgeUnavailableReason = "Rejected unsafe DKG node token file path.";
-            return false;
+            if (!TryValidateRemoteDkgTokenFilePath(effectiveTokenFile, out var validatedTokenFile))
+            {
+                LastMembridgeUnavailableReason =
+                    "Rejected unsafe DKG node token file path (must resolve inside the LockTier config/data directory without reparse points).";
+                return false;
+            }
+
+            effectiveTokenFile = validatedTokenFile;
         }
 
         lock (s_membridgeLock)
@@ -665,23 +670,30 @@ public static class LiteModuleRuntime
 
     private const long MaxRemoteDkgTokenFileBytes = 4096;
 
-    internal static string? TryReadValidatedRemoteDkgTokenFile(
+    internal static bool TryValidateRemoteDkgTokenFilePath(
         string? tokenFilePath,
+        out string fullPath,
         IEnumerable<string>? allowedRootsOverride = null)
     {
+        fullPath = string.Empty;
         if (string.IsNullOrWhiteSpace(tokenFilePath))
         {
-            return null;
+            return false;
         }
 
-        string fullPath;
+        var trimmed = tokenFilePath.Trim();
+        if (trimmed.StartsWith('-'))
+        {
+            return false;
+        }
+
         try
         {
-            fullPath = Path.GetFullPath(tokenFilePath.Trim());
+            fullPath = Path.GetFullPath(trimmed);
         }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
         {
-            return null;
+            return false;
         }
 
         var comparison = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
@@ -692,7 +704,7 @@ public static class LiteModuleRuntime
             LockTierPaths.MachineDataDirectory,
         ];
 
-        var inAllowedConfigDir = false;
+        var normalizedRoots = new List<string>();
         foreach (var rawRoot in allowedRoots)
         {
             if (string.IsNullOrWhiteSpace(rawRoot))
@@ -702,21 +714,41 @@ public static class LiteModuleRuntime
 
             try
             {
-                var rootPrefix = Path.GetFullPath(rawRoot)
-                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                    + Path.DirectorySeparatorChar;
-                if (fullPath.StartsWith(rootPrefix, comparison))
-                {
-                    inAllowedConfigDir = true;
-                    break;
-                }
+                normalizedRoots.Add(
+                    Path.GetFullPath(rawRoot)
+                        .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    + Path.DirectorySeparatorChar);
             }
             catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
             {
             }
         }
 
-        if (!inAllowedConfigDir || StorageSafety.IsReparsePointInPath(fullPath) || !File.Exists(fullPath))
+        var candidateFullPath = fullPath;
+        var inAllowedConfigDir = normalizedRoots.Any(rootPrefix => candidateFullPath.StartsWith(rootPrefix, comparison));
+        if (!inAllowedConfigDir || StorageSafety.IsReparsePointInPath(candidateFullPath))
+        {
+            fullPath = string.Empty;
+            return false;
+        }
+
+        var resolvedTarget = TryResolveFinalLinkTarget(candidateFullPath);
+        if (resolvedTarget is not null &&
+            !normalizedRoots.Any(rootPrefix => resolvedTarget.StartsWith(rootPrefix, comparison)))
+        {
+            fullPath = string.Empty;
+            return false;
+        }
+
+        return true;
+    }
+
+    internal static string? TryReadValidatedRemoteDkgTokenFile(
+        string? tokenFilePath,
+        IEnumerable<string>? allowedRootsOverride = null)
+    {
+        if (!TryValidateRemoteDkgTokenFilePath(tokenFilePath, out var fullPath, allowedRootsOverride) ||
+            !File.Exists(fullPath))
         {
             return null;
         }

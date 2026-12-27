@@ -51,15 +51,22 @@ public static class OsHardeningAuditor
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         TimeSpan.FromMilliseconds(200));
 
-    public static HardeningPostureSummary RunAuditWithScore()
+    internal static bool IsNonScorableStatus(string? status) =>
+        string.Equals(status, "SKIPPED", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(status, "UNKNOWN", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(status, "INFO", StringComparison.OrdinalIgnoreCase);
+
+    internal static HardeningPostureSummary ComputeScore(IReadOnlyList<HardeningCheckItem> checks)
     {
-        var checks = RunAudit();
         var passed = checks.Count(c => string.Equals(c.Status, "PASS", StringComparison.OrdinalIgnoreCase));
         var warnings = checks.Count(c => string.Equals(c.Status, "WARN", StringComparison.OrdinalIgnoreCase));
+        var scorableTotal = checks.Count(c => !IsNonScorableStatus(c.Status));
         var total = checks.Count;
-        var score = total > 0 ? (int)Math.Round(100.0 * passed / total) : 100;
+        var score = scorableTotal > 0 ? (int)Math.Round(100.0 * passed / scorableTotal) : 100;
         return new HardeningPostureSummary(score, passed, warnings, total, checks);
     }
+
+    public static HardeningPostureSummary RunAuditWithScore() => ComputeScore(RunAudit());
 
     /// <summary>
     /// Applies a single safe, reversible OS hardening remediation for <paramref name="checkId"/>
@@ -446,12 +453,19 @@ public static class OsHardeningAuditor
         BuildWindowsChecks(
             ReadWindowsDword,
             () => IsPrivacyShieldConfigured(Environment.GetEnvironmentVariable("LOCKTIER_DATA_DIR")),
-            ReadWindowsCfaViaPowerShell);
+            ReadWindowsCfaViaPowerShell,
+            DetectActiveThirdPartyAntivirus);
 
     internal static List<HardeningCheckItem> BuildWindowsChecks(
         Func<string, string, WindowsRegistryRead> readDword,
         Func<bool> privacyShieldActive) =>
-        BuildWindowsChecks(readDword, privacyShieldActive, readCfaFallback: null);
+        BuildWindowsChecks(readDword, privacyShieldActive, readCfaFallback: null, detectThirdPartyAv: null);
+
+    internal static List<HardeningCheckItem> BuildWindowsChecks(
+        Func<string, string, WindowsRegistryRead> readDword,
+        Func<bool> privacyShieldActive,
+        Func<int?>? readCfaFallback) =>
+        BuildWindowsChecks(readDword, privacyShieldActive, readCfaFallback, detectThirdPartyAv: null);
 
     internal static WindowsRegistryRead ReadWindowsCfaEffectiveValue(
         Func<string, string, WindowsRegistryRead> readDword,
@@ -489,7 +503,7 @@ public static class OsHardeningAuditor
         var output = TryRunOutput(
             powershellPath,
             "-NoProfile -NonInteractive -Command \"(Get-MpPreference).EnableControlledFolderAccess\"",
-            TimeSpan.FromSeconds(2));
+            TimeSpan.FromSeconds(8));
         if (string.IsNullOrWhiteSpace(output))
         {
             return null;
@@ -499,42 +513,81 @@ public static class OsHardeningAuditor
         return int.TryParse(token, out var value) ? value : null;
     }
 
+    [SupportedOSPlatform("windows")]
+    private static string? DetectActiveThirdPartyAntivirus()
+    {
+        var powershellPath = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+        const string cmd =
+            "-NoProfile -NonInteractive -Command \"" +
+            "try { Get-CimInstance -Namespace root\\SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop | " +
+            "Where-Object { $_.displayName -and $_.displayName -notmatch 'Windows Defender|Microsoft Defender' -and (($_.productState -band 0x1000) -ne 0) } | " +
+            "Select-Object -ExpandProperty displayName -First 1 } catch {}\"";
+        var output = TryRunOutput(powershellPath, cmd, TimeSpan.FromSeconds(5));
+        if (string.IsNullOrWhiteSpace(output))
+        {
+            return null;
+        }
+
+        var firstLine = output
+            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.Trim())
+            .FirstOrDefault(line => line.Length > 0);
+        return string.IsNullOrWhiteSpace(firstLine) ? null : firstLine;
+    }
+
     internal static List<HardeningCheckItem> BuildWindowsChecks(
         Func<string, string, WindowsRegistryRead> readDword,
         Func<bool> privacyShieldActive,
-        Func<int?>? readCfaFallback)
+        Func<int?>? readCfaFallback,
+        Func<string?>? detectThirdPartyAv)
     {
         var items = new List<HardeningCheckItem>();
 
-        // 1. Windows Defender Real-Time Protection
+        // 1. Windows Defender Real-Time Protection (or active 3rd-party AV/EDR via SecurityCenter2)
         var rtp = readDword(@"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection", "DisableRealtimeMonitoring");
-        if (!rtp.Succeeded)
+        if (!rtp.Succeeded || rtp.Value == 1)
         {
-            items.Add(new HardeningCheckItem(
-                "win.defender.rtp",
-                "Windows Defender Real-Time Protection",
-                "WARN",
-                "Could not verify Windows Defender Real-Time Protection (registry key missing or unreadable; a third-party AV or hardened baseline may be in use).",
-                "Open Windows Security -> Virus & threat protection and confirm real-time protection is on.",
-                PlainExplanation: "Scans files and processes for malware alongside LockTier's network and AI-agent shields."));
-        }
-        else
-        {
-            items.Add(rtp.Value == 1
-                ? new HardeningCheckItem(
+            var thirdPartyAv = detectThirdPartyAv?.Invoke();
+            if (!string.IsNullOrWhiteSpace(thirdPartyAv))
+            {
+                items.Add(new HardeningCheckItem(
+                    "win.defender.rtp",
+                    "Windows Defender Real-Time Protection",
+                    "PASS",
+                    $"Third-party antivirus/EDR is active ({thirdPartyAv.Trim()}).",
+                    "Keep your antivirus/EDR real-time protection active alongside LockTier.",
+                    PlainExplanation: "Scans files and processes for malware alongside LockTier's network and AI-agent shields."));
+            }
+            else if (!rtp.Succeeded)
+            {
+                items.Add(new HardeningCheckItem(
+                    "win.defender.rtp",
+                    "Windows Defender Real-Time Protection",
+                    "WARN",
+                    "Could not verify Windows Defender Real-Time Protection (registry key missing or unreadable; a third-party AV or hardened baseline may be in use).",
+                    "Open Windows Security -> Virus & threat protection and confirm real-time protection is on.",
+                    PlainExplanation: "Scans files and processes for malware alongside LockTier's network and AI-agent shields."));
+            }
+            else
+            {
+                items.Add(new HardeningCheckItem(
                     "win.defender.rtp",
                     "Windows Defender Real-Time Protection",
                     "WARN",
                     "Real-Time Protection appears disabled.",
                     "Open Windows Security -> Virus & threat protection -> Manage settings -> turn on Real-time protection.",
-                    PlainExplanation: "Scans files and processes for malware alongside LockTier's network and AI-agent shields.")
-                : new HardeningCheckItem(
-                    "win.defender.rtp",
-                    "Windows Defender Real-Time Protection",
-                    "PASS",
-                    "Real-Time Protection is active.",
-                    "Keep Defender Real-Time Protection active alongside LockTier.",
                     PlainExplanation: "Scans files and processes for malware alongside LockTier's network and AI-agent shields."));
+            }
+        }
+        else
+        {
+            items.Add(new HardeningCheckItem(
+                "win.defender.rtp",
+                "Windows Defender Real-Time Protection",
+                "PASS",
+                "Real-Time Protection is active.",
+                "Keep Defender Real-Time Protection active alongside LockTier.",
+                PlainExplanation: "Scans files and processes for malware alongside LockTier's network and AI-agent shields."));
         }
 
         // 2. Controlled Folder Access (Ransomware Protection)
@@ -563,9 +616,12 @@ public static class OsHardeningAuditor
                 RollbackCommand: "powershell -Command \"Set-MpPreference -EnableControlledFolderAccess Disabled\"",
                 PlainExplanation: "Blocks untrusted apps and ransomware from modifying or encrypting files in Documents and Desktop."));
 
-        // 3. LSA Protection (RunAsPPL)
+        // 3. LSA Protection (RunAsPPL / RunAsPPLBoot)
         var ppl = readDword(@"SYSTEM\CurrentControlSet\Control\Lsa", "RunAsPPL");
-        items.Add(ppl.Succeeded && ppl.Value is 1 or 2
+        var pplBoot = readDword(@"SYSTEM\CurrentControlSet\Control\Lsa", "RunAsPPLBoot");
+        var pplEnabled = (ppl.Succeeded && ppl.Value is 1 or 2) ||
+                         (pplBoot.Succeeded && pplBoot.Value is 1 or 2);
+        items.Add(pplEnabled
             ? new HardeningCheckItem(
                 "win.lsa.ppl",
                 "LSA Credential Protection (RunAsPPL)",
@@ -580,7 +636,7 @@ public static class OsHardeningAuditor
                 "win.lsa.ppl",
                 "LSA Credential Protection (RunAsPPL)",
                 "WARN",
-                ppl.Succeeded
+                ppl.Succeeded || pplBoot.Succeeded
                     ? "LSA Protection is off."
                     : "Could not verify LSA Protection (registry key missing or unreadable).",
                 @"reg add HKLM\SYSTEM\CurrentControlSet\Control\Lsa /v RunAsPPL /t REG_DWORD /d 1 /f",
@@ -742,17 +798,19 @@ public static class OsHardeningAuditor
         }
     }
 
+    private static bool IsPermissionDeniedOutput(string? output) =>
+        !string.IsNullOrWhiteSpace(output) &&
+        (output.Contains("need to be root", StringComparison.OrdinalIgnoreCase) ||
+         output.Contains("must be root", StringComparison.OrdinalIgnoreCase) ||
+         output.Contains("operation not permitted", StringComparison.OrdinalIgnoreCase) ||
+         output.Contains("permission denied", StringComparison.OrdinalIgnoreCase));
+
     private static List<HardeningCheckItem> RunLinuxAudit()
     {
-        var items = new List<HardeningCheckItem>();
-
         var ufw = TryRunOutput(ResolveExistingTool("/usr/sbin/ufw", "/usr/bin/ufw", "/sbin/ufw", "/bin/ufw"), "status");
-        var nft = string.IsNullOrWhiteSpace(ufw) ? TryRunOutput(ResolveExistingTool("/usr/sbin/nft", "/usr/bin/nft", "/sbin/nft", "/bin/nft"), "list ruleset") : null;
-        var fwActive = (!string.IsNullOrWhiteSpace(ufw) && ufw.Contains("Status: active", StringComparison.OrdinalIgnoreCase)) ||
-                       (!string.IsNullOrWhiteSpace(nft) && nft.Contains("chain ", StringComparison.OrdinalIgnoreCase));
-        items.Add(fwActive
-            ? new HardeningCheckItem("linux.firewall", "Host Firewall (ufw / nftables)", "PASS", "Active host firewall rules detected.", "None required.")
-            : new HardeningCheckItem("linux.firewall", "Host Firewall (ufw / nftables)", "WARN", "Could not confirm active ufw/nftables rules (may require root).", "Verify with `sudo ufw status` or `sudo nft list ruleset`."));
+        var nft = string.IsNullOrWhiteSpace(ufw) || IsPermissionDeniedOutput(ufw)
+            ? TryRunOutput(ResolveExistingTool("/usr/sbin/nft", "/usr/bin/nft", "/sbin/nft", "/bin/nft"), "list ruleset")
+            : null;
 
         var rootLoginAllowed = false;
         var sshdUnreadable = false;
@@ -804,13 +862,123 @@ public static class OsHardeningAuditor
             }
         }
 
-        items.Add(rootLoginAllowed
-            ? new HardeningCheckItem("linux.sshd.root", "SSH Root Login", "WARN", "PermitRootLogin yes found in SSH daemon configuration.", "Set `PermitRootLogin no` and restart sshd.")
-            : sshdUnreadable
-                ? new HardeningCheckItem("linux.sshd.root", "SSH Root Login", "WARN", "Could not read /etc/ssh/sshd_config or sshd_config.d (may require root).", "Verify `PermitRootLogin no` with `sudo sshd -T | grep permitrootlogin`.")
-                : new HardeningCheckItem("linux.sshd.root", "SSH Root Login", "PASS", "SSH root login is not explicitly enabled.", "None required."));
+        var systemctl = ResolveExistingTool("/usr/bin/systemctl", "/bin/systemctl");
+        var firewalldStatus = TryRunOutput(systemctl, "is-active firewalld");
+        var nftablesServiceStatus = TryRunOutput(systemctl, "is-active nftables");
 
-        var daemonActive = string.Equals(TryRunOutput(ResolveExistingTool("/usr/bin/systemctl", "/bin/systemctl"), "is-active locktierd")?.Trim(), "active", StringComparison.OrdinalIgnoreCase);
+        var sshdBinaryPresent = File.Exists("/usr/sbin/sshd") || File.Exists("/sbin/sshd") || File.Exists("/usr/bin/sshd");
+        bool? sshdActive;
+        if (!sshdBinaryPresent)
+        {
+            sshdActive = false;
+        }
+        else
+        {
+            var sshdSvc = TryRunOutput(systemctl, "is-active sshd")?.Trim();
+            var sshSvc = TryRunOutput(systemctl, "is-active ssh")?.Trim();
+            if (string.Equals(sshdSvc, "active", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sshSvc, "active", StringComparison.OrdinalIgnoreCase))
+            {
+                sshdActive = true;
+            }
+            else if (!string.IsNullOrWhiteSpace(sshdSvc) || !string.IsNullOrWhiteSpace(sshSvc))
+            {
+                sshdActive = false;
+            }
+            else
+            {
+                sshdActive = null;
+            }
+        }
+
+        var daemonOutput = TryRunOutput(systemctl, "is-active locktierd");
+        return BuildLinuxChecks(
+            ufw,
+            nft,
+            rootLoginAllowed,
+            sshdUnreadable,
+            daemonOutput,
+            isRoot: Environment.IsPrivilegedProcess,
+            firewalldStatusOutput: firewalldStatus,
+            nftablesServiceStatusOutput: nftablesServiceStatus,
+            sshdActive: sshdActive);
+    }
+
+    internal static List<HardeningCheckItem> BuildLinuxChecks(
+        string? ufwOutput,
+        string? nftOutput,
+        bool rootLoginAllowed,
+        bool sshdUnreadable,
+        string? daemonStatusOutput,
+        bool isRoot,
+        string? firewalldStatusOutput = null,
+        string? nftablesServiceStatusOutput = null,
+        bool? sshdActive = null)
+    {
+        var items = new List<HardeningCheckItem>();
+
+        var firewalldActive = string.Equals(firewalldStatusOutput?.Trim(), "active", StringComparison.OrdinalIgnoreCase);
+        var nftablesServiceActive = string.Equals(nftablesServiceStatusOutput?.Trim(), "active", StringComparison.OrdinalIgnoreCase);
+        var fwActive = (!string.IsNullOrWhiteSpace(ufwOutput) && ufwOutput.Contains("Status: active", StringComparison.OrdinalIgnoreCase)) ||
+                       (!string.IsNullOrWhiteSpace(nftOutput) && nftOutput.Contains("chain ", StringComparison.OrdinalIgnoreCase)) ||
+                       firewalldActive ||
+                       nftablesServiceActive;
+        var fwConfirmedInactive = !fwActive &&
+                                  !string.IsNullOrWhiteSpace(ufwOutput) &&
+                                  ufwOutput.Contains("Status: inactive", StringComparison.OrdinalIgnoreCase);
+        var fwRequiresRoot = !isRoot &&
+                             !fwActive &&
+                             !fwConfirmedInactive &&
+                             (IsPermissionDeniedOutput(ufwOutput) ||
+                              IsPermissionDeniedOutput(nftOutput) ||
+                              (string.IsNullOrWhiteSpace(ufwOutput) && string.IsNullOrWhiteSpace(nftOutput)));
+
+        if (fwActive)
+        {
+            items.Add(new HardeningCheckItem("linux.firewall", "Host Firewall (ufw / firewalld / nftables)", "PASS", "Active host firewall rules detected.", "None required."));
+        }
+        else if (fwRequiresRoot)
+        {
+            items.Add(new HardeningCheckItem(
+                "linux.firewall",
+                "Host Firewall (ufw / firewalld / nftables)",
+                "SKIPPED",
+                "Skipped (requires root): unable to read ufw/nftables rules as a non-root user.",
+                "Re-run with `sudo locktier harden` or verify with `sudo ufw status` / `sudo nft list ruleset`."));
+        }
+        else
+        {
+            items.Add(new HardeningCheckItem(
+                "linux.firewall",
+                "Host Firewall (ufw / firewalld / nftables)",
+                "WARN",
+                fwConfirmedInactive
+                    ? "UFW host firewall is inactive."
+                    : "No active ufw, firewalld, or nftables rules detected.",
+                "Enable with `sudo ufw enable` or verify with `sudo systemctl status firewalld nftables`."));
+        }
+
+        if (sshdActive == false)
+        {
+            items.Add(new HardeningCheckItem("linux.sshd.root", "SSH Root Login", "PASS", "SSH daemon (sshd) is not installed or active.", "None required."));
+        }
+        else
+        {
+            items.Add(rootLoginAllowed
+                ? new HardeningCheckItem("linux.sshd.root", "SSH Root Login", "WARN", "PermitRootLogin yes found in SSH daemon configuration.", "Set `PermitRootLogin no` and restart sshd.")
+                : sshdUnreadable
+                    ? new HardeningCheckItem(
+                        "linux.sshd.root",
+                        "SSH Root Login",
+                        isRoot ? "WARN" : "SKIPPED",
+                        isRoot
+                            ? "Could not read /etc/ssh/sshd_config or sshd_config.d."
+                            : "Skipped (requires root): could not read /etc/ssh/sshd_config or sshd_config.d as a non-root user.",
+                        "Verify `PermitRootLogin no` with `sudo sshd -T | grep permitrootlogin`.")
+                    : new HardeningCheckItem("linux.sshd.root", "SSH Root Login", "PASS", "SSH root login is not explicitly enabled.", "None required."));
+        }
+
+        var daemonActive = string.Equals(daemonStatusOutput?.Trim(), "active", StringComparison.OrdinalIgnoreCase);
         items.Add(daemonActive
             ? new HardeningCheckItem("locktier.daemon", "LockTier Systemd Daemon (locktierd)", "PASS", "locktierd service is active.", "None required.")
             : new HardeningCheckItem("locktier.daemon", "LockTier Systemd Daemon (locktierd)", "WARN", "locktierd is not active.", "Start with `sudo systemctl enable --now locktierd`."));

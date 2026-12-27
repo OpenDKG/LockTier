@@ -125,6 +125,7 @@ internal static class Program
               --upstream <url>                  Upstream AI API base URL (e.g. https://<resource>.openai.azure.com)
               --listen <url>                    Local listen prefix (default: http://127.0.0.1:8787/)
               --allow-remote                    Explicitly allow binding --listen to a non-loopback interface (requires --auth-token)
+              --allow-upstream-auth             Allow forwarding Authorization/X-Api-Key/api-key headers to a custom --upstream proxy (e.g. LiteLLM)
               --auth-token <token>              Bearer/header token required on gateway requests (or set LOCKTIER_GATEWAY_TOKEN env var)
               --mode <block|audit>              Enforcement mode (default: block)
               --redact                          Automatically mask/redact leaked secrets in outbound prompts instead of blocking
@@ -405,10 +406,10 @@ internal static class Program
             Console.WriteLine($"LockTier OS Security Posture Audit (Score: {summary.ScorePercent}% · {summary.PassedCount}/{summary.TotalCount} passed):");
             foreach (var item in summary.Checks)
             {
-                Console.WriteLine($"  [{item.Status,-4}] {item.Title} ({item.Id}): {item.Detail}");
+                Console.WriteLine($"  [{item.Status,-7}] {item.Title} ({item.Id}): {item.Detail}");
                 if (!string.Equals(item.Status, "PASS", StringComparison.OrdinalIgnoreCase))
                 {
-                    Console.WriteLine($"         Fix: {item.Remediation}");
+                    Console.WriteLine($"            Fix: {item.Remediation}");
                 }
             }
         }
@@ -732,6 +733,8 @@ internal static class Program
             shields.GetMaliciousIdeExtensionMarkers(),
             isFlaggedByBloom: null);
 
+        var actionableFindingsCount = findings.Count(f => !string.Equals(f.Severity, "info", StringComparison.OrdinalIgnoreCase));
+
         if (jsonMode)
         {
             Console.WriteLine(JsonSerializer.Serialize(new
@@ -741,18 +744,24 @@ internal static class Program
                 scanned_profiles = guard.LastScannedProfilesCount,
                 scanned_extensions = guard.LastScannedExtensionsCount,
                 findings_count = findings.Count,
+                actionable_findings_count = actionableFindingsCount,
                 findings,
             }, PrettyJson));
-            return findings.Count > 0 ? 2 : 0;
+            return actionableFindingsCount > 0 ? 2 : 0;
         }
 
-        if (findings.Count == 0)
+        if (actionableFindingsCount == 0)
         {
             Console.WriteLine($"[CLEAN] Scanned {guard.LastScannedExtensionsCount} extension(s) across {guard.LastScannedProfilesCount} browser/IDE profile(s) — 0 threats ({shields.ActiveCount} signed shields).");
+            foreach (var f in findings)
+            {
+                Console.WriteLine($"  - [{f.Severity.ToUpperInvariant()}] {f.Indicator} :: {f.Summary} ({f.ExtensionPath})");
+            }
+
             return 0;
         }
 
-        Console.WriteLine($"[FOUND {findings.Count}] Malicious browser/IDE extension(s) detected:");
+        Console.WriteLine($"[FOUND {actionableFindingsCount}] Malicious/risky browser/IDE extension(s) detected:");
         foreach (var f in findings)
         {
             Console.WriteLine($"  - [{f.Severity.ToUpperInvariant()}] {f.Indicator} :: {f.Summary} ({f.ExtensionPath})");
@@ -1111,6 +1120,8 @@ internal static class Program
             paymentGuard = new AgentPaymentGuardEngine(new AgentPaymentGuardPolicy { Enabled = false });
         }
 
+        var allowUpstreamAuth = args.Contains("--allow-upstream-auth", StringComparer.OrdinalIgnoreCase);
+
         using var gateway = new LockTierGatewayEngine(
             upstreamUri,
             mode,
@@ -1125,7 +1136,8 @@ internal static class Program
             secretVault: secretVault,
             paymentGuard: paymentGuard,
             enableInboundPiiDlp: wantInboundPiiDlp,
-            enableSemanticShield: enableSemanticShield);
+            enableSemanticShield: enableSemanticShield,
+            allowUpstreamAuthPassthrough: allowUpstreamAuth);
         await gateway.RunHttpListenerAsync(listen, Console.Error, cts.Token);
         return 0;
     }
