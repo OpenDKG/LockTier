@@ -25,6 +25,9 @@ public static class PrivacyDnsFailSafe
 
     public static string? LastError { get; private set; }
 
+    /// <summary>True when a Privacy Shield DNS backup file created by LockTier is present on disk.</summary>
+    public static bool HasBackupFile() => File.Exists(BackupPath);
+
     /// <summary>True when any non-loopback adapter still sends DNS to the loopback resolver.</summary>
     public static bool AnyAdapterUsesLoopbackDns()
     {
@@ -410,6 +413,9 @@ public static class PrivacyDnsFailSafe
               }
             }
             ipconfig /flushdns | Out-Null
+            if (Test-Path -LiteralPath $backup) {
+              Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+            }
             Write-Host "Privacy Shield DNS failsafe processed $($targets.Count) adapter(s)."
             """;
 

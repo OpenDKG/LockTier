@@ -494,9 +494,10 @@ public static class LocalThreatHeuristics
 
         // R36: A bare allowlisted filename (update.exe, setup.exe, svchost.exe, installer.exe,
         // ...) must not exempt a binary running from a staging folder: malware can simply copy
-        // itself under a trusted updater name. Only the vendor setup service folder is exempt
-        // by path, because Windows Installer/VS/OneDrive updaters legitimately execute there.
-        if (normPath.Contains("microsoft.visualstudio.setup.service", StringComparison.Ordinal))
+        // itself under a trusted updater name. Only the vendor setup service folder and Linux
+        // AppImage FUSE mounts (/tmp/.mount_*) are exempt by path.
+        if (normPath.Contains("microsoft.visualstudio.setup.service", StringComparison.Ordinal) ||
+            normPath.Contains("\\tmp\\.mount_", StringComparison.Ordinal))
         {
             return null;
         }
@@ -693,6 +694,10 @@ public static class LocalThreatHeuristics
         "wikipedia.org", "stackoverflow.com", "stackexchange.com", "reddit.com", "linkedin.com", "zoom.com",
         "npmjs.com", "maven.org", "gradle.org", "packagist.org", "rubygems.org",
         "terraform.io", "hashicorp.com", "pulumi.com", "postman.com", "mongodb.com", "mongodb.net", "redis.io", "supabase.com",
+        // AV / threat-intel / cloud / gaming / dev DNS lookup roots (avoid DGA/tunnel FPs on hash labels)
+        "e5.sk", "sophosxl.net", "kaspersky-labs.com", "nimbus.bitdefender.net", "spamhaus.org", "cymru.com",
+        "a.run.app", "svc.cluster.local", "plex.direct", "ts.net", "mwbsys.com",
+        "cfx.re", "eac-cdn.com", "rgpub.io",
     ];
 
     /// <summary>
@@ -712,7 +717,7 @@ public static class LocalThreatHeuristics
     // protected infrastructure. Arbitrary sibling subdomains remain untrusted.
     private static readonly HashSet<string> ProtectedSharedHostingHosts = new(StringComparer.OrdinalIgnoreCase)
     {
-        "app.vercel.app", "render.com", "www.render.com",
+        "app.vercel.app", "render.com", "www.render.com", "pages.dev",
     };
 
     private static readonly string[] ProtectedIpv6Prefixes =
@@ -1049,15 +1054,23 @@ public static class LocalThreatHeuristics
     private static bool IsPrivateIp(IPAddress ip)
     {
         var b = ip.GetAddressBytes();
+        if (b.Length == 16)
+        {
+            // IPv6 ULA (fc00::/7)
+            return (b[0] & 0xFE) == 0xFC;
+        }
+
         if (b.Length != 4)
         {
             return false;
         }
 
         return b[0] == 10
+            || (b[0] == 100 && b[1] >= 64 && b[1] <= 127) // CGNAT / Tailscale 100.64.0.0/10
             || (b[0] == 172 && b[1] >= 16 && b[1] <= 31)
             || (b[0] == 192 && b[1] == 168)
-            || (b[0] == 169 && b[1] == 254);
+            || (b[0] == 169 && b[1] == 254)
+            || (b[0] >= 224 && b[0] <= 239); // IPv4 multicast 224.0.0.0/4
     }
 
     private static double ShannonEntropy(string input)

@@ -22,7 +22,22 @@ public sealed partial class NetworkRecoveryWorker(
 
     private bool _restartAttempted;
 
+    private bool _dnsRedirectOwnedByLockTier;
+
     private DateTimeOffset _lastRestoreUtc = DateTimeOffset.MinValue;
+
+    /// <summary>
+    /// True when LockTier Privacy Shield owns (or previously initiated) the host loopback DNS
+    /// redirect. Prevents the watchdog from overwriting third-party loopback DNS resolvers
+    /// (Cloudflare WARP 127.0.2.2, NextDNS CLI, AdGuard, Mullvad/ProtonVPN) when LockTier never
+    /// redirected the adapter.
+    /// </summary>
+    public bool DnsRedirectOwnedByLockTier =>
+        _dnsRedirectOwnedByLockTier ||
+        privacyShield.IsEnabled ||
+        privacyShield.IsResolverRunning ||
+        privacyShield.ShouldAutoPointAdapterDns ||
+        PrivacyDnsFailSafe.HasBackupFile();
 
     [LoggerMessage(EventId = 4310, Level = LogLevel.Information,
         Message = "Network recovery baseline check finished with {Status}")]
@@ -106,11 +121,17 @@ public sealed partial class NetworkRecoveryWorker(
                 return;
             }
 
+            if (privacyShield.IsEnabled || privacyShield.IsResolverRunning || privacyShield.ShouldAutoPointAdapterDns)
+            {
+                _dnsRedirectOwnedByLockTier = true;
+            }
+
             var action = NetworkWatchdog.Decide(
                 privacyShield.IsEnabled,
                 privacyShield.IsResolverRunning,
                 dns.AnyAdapterUsesLoopbackDns(),
-                _restartAttempted);
+                _restartAttempted,
+                DnsRedirectOwnedByLockTier);
 
             switch (action)
             {
@@ -141,6 +162,11 @@ public sealed partial class NetworkRecoveryWorker(
                     var result = await controller
                         .RestoreDnsOnlyAsync("service-watchdog", cancellationToken)
                         .ConfigureAwait(false);
+                    if (result.Status == NetworkRecoveryStatus.Succeeded)
+                    {
+                        _dnsRedirectOwnedByLockTier = false;
+                    }
+
                     LogWatchdogRestore(
                         logger,
                         result.Status,

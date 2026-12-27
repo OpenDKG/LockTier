@@ -21,15 +21,21 @@ public static class NetworkWatchdog
         bool resolverEnabled,
         bool resolverRunning,
         bool loopbackDns,
-        bool resolverRestartAttempted)
+        bool resolverRestartAttempted,
+        bool dnsRedirectOwnedByLockTier = true)
     {
         if (resolverRunning || !loopbackDns)
         {
             return NetworkWatchdogAction.None;
         }
 
-        return resolverEnabled && !resolverRestartAttempted
-            ? NetworkWatchdogAction.RestartResolver
-            : NetworkWatchdogAction.RestoreDns;
+        if (resolverEnabled && !resolverRestartAttempted)
+        {
+            return NetworkWatchdogAction.RestartResolver;
+        }
+
+        return dnsRedirectOwnedByLockTier
+            ? NetworkWatchdogAction.RestoreDns
+            : NetworkWatchdogAction.None;
     }
 }

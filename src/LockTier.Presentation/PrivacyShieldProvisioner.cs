@@ -19,17 +19,30 @@ public static class PrivacyShieldProvisioner
         WriteIndented = true,
     };
 
-    /// <summary>The settings a complete install uses.</summary>
+    /// <summary>
+    /// Default source IDs for fresh installs under the Balanced profile. <c>windowsspyblocker</c>
+    /// remains opt-in so enterprise/consumer Windows services (Store, Xbox, Office telemetry) are
+    /// not disrupted out of the box.
+    /// </summary>
+    public static IReadOnlyList<string> DefaultBalancedSourceIds { get; } =
+        PrivacyShieldSourceCatalog.All
+            .Where(source => !string.Equals(source.Id, "windowsspyblocker", StringComparison.OrdinalIgnoreCase))
+            .Select(source => source.Id)
+            .ToArray();
+
+    /// <summary>The settings a complete install uses (Balanced profile; windowsspyblocker opt-in).</summary>
     public static PrivacyShieldSettings CompleteProfileSettings() => new()
     {
         Enabled = true,
-        Profile = PrivacyShieldProfile.Strict,
-        Categories = PrivacyShieldCategories.ForProfile(PrivacyShieldProfile.Strict)
+        Profile = PrivacyShieldProfile.Balanced,
+        Categories = PrivacyShieldCategories.ForProfile(PrivacyShieldProfile.Balanced)
+                     | PrivacyCategory.Malware
+                     | PrivacyCategory.Phishing
                      | PrivacyCategory.Custom,
         Port = 53,
         UpstreamDns = PrivacyShieldPolicy.DefaultDohUpstream,
         EncryptDnsViaDoh = true,
-        EnabledSourceIds = PrivacyShieldSourceCatalog.All.Select(source => source.Id).ToArray(),
+        EnabledSourceIds = DefaultBalancedSourceIds,
         LogQueries = false,
         AutoPointAdapterDns = true,
         AutoUpdateSources = true,
@@ -74,15 +87,15 @@ public static class PrivacyShieldProvisioner
 
         return settings with
         {
-            Profile = PrivacyShieldProfile.Strict,
-            Categories = PrivacyShieldCategories.ForProfile(PrivacyShieldProfile.Strict)
+            Profile = PrivacyShieldProfile.Balanced,
+            Categories = PrivacyShieldCategories.ForProfile(PrivacyShieldProfile.Balanced)
                          | PrivacyCategory.Custom,
             Port = settings.Port <= 0 ? 53 : settings.Port,
             UpstreamDns = string.IsNullOrWhiteSpace(settings.UpstreamDns)
                 ? PrivacyShieldPolicy.DefaultDohUpstream
                 : settings.UpstreamDns,
             EncryptDnsViaDoh = true,
-            EnabledSourceIds = PrivacyShieldSourceCatalog.All.Select(source => source.Id).ToArray(),
+            EnabledSourceIds = DefaultBalancedSourceIds,
             AutoPointAdapterDns = true,
             AutoUpdateSources = true,
             AutoUpdateIntervalHours = settings.AutoUpdateIntervalHours > 0 ? settings.AutoUpdateIntervalHours : 24,
@@ -212,7 +225,7 @@ public static class PrivacyShieldProvisioner
         return await ApplyAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>True when the settings file asks for the Strict profile with all sources enabled.</summary>
+    /// <summary>True when the settings file asks for an enabled Balanced or Strict profile with sources enabled.</summary>
     public static bool IsCompleteProfile(string? json)
     {
         if (string.IsNullOrWhiteSpace(json))
@@ -227,7 +240,9 @@ public static class PrivacyShieldProvisioner
             var enabled = root.TryGetProperty("enabled", out var enabledElement) && enabledElement.GetBoolean();
             var profile = root.TryGetProperty("profile", out var profileElement) ? profileElement.GetInt32() : -1;
             var sources = root.TryGetProperty("enabledSourceIds", out var sourcesElement) && sourcesElement.GetArrayLength() > 0;
-            return enabled && profile == (int)PrivacyShieldProfile.Strict && sources;
+            return enabled
+                && (profile == (int)PrivacyShieldProfile.Balanced || profile == (int)PrivacyShieldProfile.Strict)
+                && sources;
         }
         catch (JsonException)
         {

@@ -10,17 +10,19 @@ namespace LockTier.Presentation.Tests;
 public sealed class PrivacyShieldProvisionerTests
 {
     [Fact]
-    public void Complete_profile_uses_strict_every_category_and_every_source()
+    public void Complete_profile_uses_balanced_default_with_windowsspyblocker_opt_in()
     {
         var settings = PrivacyShieldProvisioner.CompleteProfileSettings();
 
         Assert.True(settings.Enabled);
-        Assert.Equal(PrivacyShieldProfile.Strict, settings.Profile);
-        Assert.True(settings.Categories.HasFlag(PrivacyCategory.Telemetry));
+        Assert.Equal(PrivacyShieldProfile.Balanced, settings.Profile);
+        Assert.True(settings.Categories.HasFlag(PrivacyCategory.Ads));
+        Assert.True(settings.Categories.HasFlag(PrivacyCategory.Tracking));
         Assert.True(settings.Categories.HasFlag(PrivacyCategory.Malware));
         Assert.True(settings.Categories.HasFlag(PrivacyCategory.Phishing));
         Assert.True(settings.Categories.HasFlag(PrivacyCategory.Custom));
-        Assert.Equal(PrivacyShieldSourceCatalog.All.Count, settings.EnabledSourceIds.Count);
+        Assert.Equal(PrivacyShieldSourceCatalog.All.Count - 1, settings.EnabledSourceIds.Count);
+        Assert.DoesNotContain("windowsspyblocker", settings.EnabledSourceIds);
         Assert.Contains("urlhaus-domains", settings.EnabledSourceIds);
         Assert.Equal(53, settings.Port);
         Assert.Equal(PrivacyShieldPolicy.DefaultDohUpstream, settings.UpstreamDns);
@@ -55,10 +57,11 @@ public sealed class PrivacyShieldProvisionerTests
     [Theory]
     [InlineData("", false)]
     [InlineData("{}", false)]
-    [InlineData("""{"enabled":true,"profile":1,"enabledSourceIds":["x"]}""", false)]
+    [InlineData("""{"enabled":true,"profile":0,"enabledSourceIds":["x"]}""", false)]
+    [InlineData("""{"enabled":true,"profile":1,"enabledSourceIds":["x"]}""", true)]
     [InlineData("""{"enabled":true,"profile":2,"enabledSourceIds":["x"]}""", true)]
     [InlineData("""{"enabled":false,"profile":2,"enabledSourceIds":["x"]}""", false)]
-    public void IsCompleteProfile_requires_strict_enabled_with_sources(string json, bool expected)
+    public void IsCompleteProfile_requires_balanced_or_strict_enabled_with_sources(string json, bool expected)
     {
         Assert.Equal(expected, PrivacyShieldProvisioner.IsCompleteProfile(json));
     }
@@ -70,8 +73,9 @@ public sealed class PrivacyShieldProvisionerTests
         var upgraded = PrivacyShieldProvisioner.ApplySeamlessDefaultsIfUnconfigured(unconfigured);
 
         Assert.True(upgraded.Enabled);
-        Assert.Equal(PrivacyShieldProfile.Strict, upgraded.Profile);
-        Assert.Equal(PrivacyShieldSourceCatalog.All.Count, upgraded.EnabledSourceIds.Count);
+        Assert.Equal(PrivacyShieldProfile.Balanced, upgraded.Profile);
+        Assert.Equal(PrivacyShieldSourceCatalog.All.Count - 1, upgraded.EnabledSourceIds.Count);
+        Assert.DoesNotContain("windowsspyblocker", upgraded.EnabledSourceIds);
         Assert.True(upgraded.AutoPointAdapterDns);
         Assert.True(upgraded.AutoUpdateSources);
         Assert.True(upgraded.EncryptDnsViaDoh);

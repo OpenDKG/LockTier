@@ -122,7 +122,7 @@ public sealed class ResolvedDnsBackend : ILinuxDnsBackend
         var domains = _runner.Run(Resolvectl, ["domain"], ToolTimeout);
         var domainMap = domains.Succeeded ? ParseLinks(domains.StandardOutput) : new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
         return ParseLinks(dns.StandardOutput)
-            .Where(pair => pair.Value.Count > 0)
+            .Where(pair => pair.Value.Count > 0 && !NetworkManagerDnsBackend.IsIgnoredInterface(pair.Key))
             .Select(pair => new LinuxDnsLink(pair.Key, "systemd-resolved link", pair.Value, domainMap.GetValueOrDefault(pair.Key, [])))
             .ToList();
     }
@@ -187,7 +187,21 @@ public sealed class NetworkManagerDnsBackend : ILinuxDnsBackend
 
     private static readonly TimeSpan ToolTimeout = TimeSpan.FromSeconds(20);
 
-    private static readonly string[] IgnoredTypes = ["loopback", "bridge", "tun", "veth", "dummy", "wireguard"];
+    private static readonly string[] IgnoredTypes = ["loopback", "bridge", "tun", "veth", "dummy", "wireguard", "vpn"];
+
+    private static readonly string[] IgnoredInterfacePrefixes = ["tailscale", "wg", "tun", "docker", "virbr"];
+
+    public static bool IsIgnoredInterface(string? interfaceName)
+    {
+        if (string.IsNullOrWhiteSpace(interfaceName))
+        {
+            return false;
+        }
+
+        var trimmed = interfaceName.Trim();
+        return IgnoredInterfacePrefixes.Any(prefix =>
+            trimmed.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+    }
 
     private readonly IProcessRunner _runner;
 
@@ -209,7 +223,7 @@ public sealed class NetworkManagerDnsBackend : ILinuxDnsBackend
         var links = new List<LinuxDnsLink>();
         foreach (var (name, uuid, device, type) in ParseActiveConnections(active.StandardOutput))
         {
-            if (IgnoredTypes.Contains(type, StringComparer.OrdinalIgnoreCase))
+            if (IgnoredTypes.Contains(type, StringComparer.OrdinalIgnoreCase) || IsIgnoredInterface(device))
             {
                 continue;
             }
