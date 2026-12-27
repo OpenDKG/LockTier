@@ -18,8 +18,8 @@ the license terms are respected.
 
 LockTier follows an **Open-Core + Signed Threat Intelligence** model:
 - **Open-Source Core (`GPL-3.0-or-later`):** Desktop app, services, CLI, `locktier-neurald` inference sidecar, and core libraries in this repository.
-- **Signed Neural ONNX Model Weights:** Distributed free for personal, educational, and non-commercial use under [`docs/NEURAL_MODEL_LICENSE.md`](NEURAL_MODEL_LICENSE.md); commercial deployment requires a commercial license.
-- **Commercial / Enterprise Overlay (`Pro`, `Team`, `Enterprise`):** Proprietary enterprise overlay features (2-Way PII DLP, custom org DLP packs, SIEM export, Fleet Console, MDM locks, and commercial model rights) are governed separately by [`LICENSE-COMMERCIAL.md`](../LICENSE-COMMERCIAL.md).
+- **Signed Neural ONNX Model Weights (Not GPL):** Pre-trained Layer 13 model weights are **not** under `GPL-3.0-or-later`; they are distributed free only for personal, educational, and non-commercial use under [`docs/NEURAL_MODEL_LICENSE.md`](NEURAL_MODEL_LICENSE.md). Businesses and commercial deployments cannot rely on the Community Edition for Layer 13 model weights and require a commercial license (`Pro`, `Team`, or `Enterprise`).
+- **Commercial / Enterprise Overlay (`Pro`, `Team`, `Enterprise`):** Proprietary enterprise overlay features (2-Way PII DLP, custom org DLP packs, SIEM export, Fleet Console, MDM locks, and commercial Layer 13 model rights) are governed separately by [`LICENSE-COMMERCIAL.md`](../LICENSE-COMMERCIAL.md).
 
 ## SPDX
 

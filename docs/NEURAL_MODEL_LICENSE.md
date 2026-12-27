@@ -11,8 +11,8 @@ All code running on your machine to inspect, redact, verify, and score local beh
 
 Anyone can audit every line of code that runs locally and verify that no analytics telemetry or user data leaves the device (`AutoSyncModel` performs read-only signed `GET` checks by default unless disabled or in Strict Offline Mode; `EdgeJudgeEnabled` and `CommunitySharingEnabled` are both OFF by default).
 
-## 2. Signed Behavioral Model Weights (`guard.opendkg.org/v1/neural/*`)
-Pre-trained, ECDSA P-256 signed LockTier Neural ONNX model bundles (including signed weights, tokenizer, calibration, and manifest artifacts) are distributed free of charge for **personal, educational, and non-commercial use** inside official LockTier builds.
+## 2. Signed Behavioral Model Weights (`guard.opendkg.org/v1/neural/*`) — Not GPL
+Pre-trained, ECDSA P-256 signed LockTier Neural ONNX model bundles (including signed weights, tokenizer, calibration, and manifest artifacts) are **not** licensed under `GPL-3.0-or-later`. They are distributed free of charge **only for personal, educational, and non-commercial use** inside official LockTier builds; commercial organizations cannot rely on the Community Edition for commercial Layer 13 model deployment.
 
 - **Permitted (Free):** Downloading and running signed LockTier Neural model bundles locally in LockTier for personal or non-commercial endpoint protection.
 - **Commercial / Enterprise Use & Redistribution:** Commercial deployment (Pro `$8/mo`, Team `$15/seat/mo`, or Enterprise Custom SLA — including 2-Way PII DLP, higher opt-in Edge Judge quotas, MDM `ForceNeuralGuardOn` policy enforcement, OCSF v1.1/CEF SIEM export, and managed model rollouts) requires a LockTier Commercial / Enterprise license. Repackaging, mirroring, reselling, or embedding LockTier Neural model weights into competing commercial products or SaaS offerings without written permission is prohibited.

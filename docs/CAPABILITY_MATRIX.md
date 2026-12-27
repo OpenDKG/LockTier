@@ -1,14 +1,17 @@
-# LockTier v1.3.1+ — Honest Capability & Boundary Matrix
+# LockTier v1.3.2+ — Honest Capability & Boundary Matrix
 
-**Scope:** Community Edition and Enterprise overlay as verified through Rounds `R1–R116` (including Layer 10–13 hardening, Native Neural Pre-Execution across all 11 AI harnesses, Hybrid ClickFix, Enterprise MDM/OCSF/CEF SIEM, Setup custom-path safety, Total Scan/Quarantine UI, CLI/Unix installer parity, and anti-disk-thrashing soak verification). Evidence tags: `[LOCAL-HARNESS]`, `[FUZZ-CORPUS]`, `[HEADLESS-UI]`, `[SOAK]`; no live OS firewall/registry/Defender mutation tests were performed in automated unit runs.
+**Scope:** Community Edition (`GPL-3.0-or-later` code; non-GPL personal/non-commercial Layer 13 ONNX model weights) and Commercial/Enterprise overlay (`v1.3.2`) as verified through Rounds `R1–R116` (including Layer 10–13 hardening, Native Neural Pre-Execution across all 11 AI harnesses, Hybrid ClickFix, Enterprise MDM/OCSF/CEF SIEM, Setup custom-path safety, Total Scan/Quarantine UI, CLI/Unix installer parity, and anti-disk-thrashing soak verification). Evidence tags: `[LOCAL-HARNESS]`, `[FUZZ-CORPUS]`, `[HEADLESS-UI]`, `[SOAK]`; no live OS firewall/registry/Defender mutation tests were performed in automated unit runs.
 
-> **Boundary statement:** LockTier is a **cooperative, user-mode security layer** plus OS-firewall/IPC adapters. "Deterministic block" below means the LockTier path reliably returns a block/deny verdict or refuses the action **when that path is actually used** (hook, bridge, proxy, scanner, wrapper, or service API). It is not a kernel sandbox and cannot stop code that bypasses those paths. Items that require OS/container/kernel enforcement are listed separately in Section 3.
+> **Boundary statement:** LockTier is a **cooperative, user-mode security layer** plus OS-firewall/IPC adapters. "Deterministic block" below means the LockTier path reliably returns a block/deny verdict or refuses the action **when that path is actually used and healthy** (hook, bridge, proxy, scanner, wrapper, or service API). **Important default:** Cooperative IDE/agent hooks default to **fail-open** on unexpected guard errors so a crashed hook does not freeze the IDE (opt in to **Strict Fail-Closed** via UI / `guard-failure-policy.txt` or `LOCKTIER_GUARD_FAIL_CLOSED=1`); by contrast, stdio `locktier mcp-wrap` is **fail-closed** for deterministic `PreToolUse` rules and SHA-256 schema pinning. LockTier is not a kernel sandbox and cannot stop code that bypasses those paths. Items that require OS/container/kernel enforcement are listed separately in Section 3.
 
 ---
 
 ## 1. What LockTier deterministically blocks
 
 ### 1.1 AI agent hooks, command guard & shell deobfuscation
+
+> **Failure mode note:** Native IDE hooks are **fail-open by default** on unexpected guard crashes/errors to preserve IDE availability (enable **Strict Fail-Closed** via UI / `guard-failure-policy.txt` or `LOCKTIER_GUARD_FAIL_CLOSED=1`). Stdio **`locktier mcp-wrap` is fail-closed** for deterministic `PreToolUse` rules, schema pinning, and wrapper errors.
+
 | Capability | Where | Verified behavior |
 |---|---|---|
 | Protected credential/secret/hook path **reads, writes, deletes, permission changes, execution, exfiltration** | **100% Python-free native hooks** (Node.js / PowerShell / POSIX sh across all 11 AI harnesses via `OpenCodeProtection` & `AgentNativeHookScript`), `AgentPolicyEngine`, native runner (optional legacy Python bridge if installed) | Enforces tamper protection, sensitive credential-store paths (`.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`, Chromium `User Data/Local State`, crypto wallets), user-configured `agent-guard-paths.json`, executable script write checks, inline secret DLP, Permit2/ERC-20/blind-sign guardrails, and native `UserPromptSubmit` prompt-injection quarantine without requiring Python; `AgentCommandGuard` canonicalizes deeper shell nesting when invoked via CLI/bridge. |
@@ -71,6 +74,9 @@
 | IPC/service authorization | `IpcRequestDispatcher`, Windows pipe DACL/SID + Unix peer-uid checks | Bounded read/write timeouts, max frame size/rate, duplicate-JSON-key rejection, read-only/public redaction; write/private commands require verified installed client/elevated admin (Windows) or root/admin group (Unix). |
 
 ### 1.7 Layer 13: LockTier Neural Behavioral AI (`locktier-neurald`)
+
+> **Licensing note:** The `locktier-neurald` sidecar and client integration code are open-source (`GPL-3.0-or-later`), while pre-trained signed ONNX model weights are **not** GPL and are free only for personal, educational, and non-commercial use ([`NEURAL_MODEL_LICENSE.md`](NEURAL_MODEL_LICENSE.md)). Commercial deployments require a `Pro`, `Team`, or `Enterprise` license.
+
 | Capability | Where | Verified behavior |
 |---|---|---|
 | Signed ONNX model bundle verification | `NeuralModelVerifier` + `locktier-neurald` + `locktier neural verify` | Fail-closed verification of ECDSA P-256 signature, SHA-256 file digests, anti-rollback minimum version floor, and RFC 3339 expiry in `manifest.json` against the pinned public key; `locktier-neurald` loads verified files directly from memory to eliminate post-verify TOCTOU swaps. |
