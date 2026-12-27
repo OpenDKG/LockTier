@@ -238,6 +238,24 @@ public sealed class IpcRequestDispatcher
         }
     }
 
+    private static bool IsValidCommandType(string? commandType)
+    {
+        if (string.IsNullOrEmpty(commandType) || commandType.Length > 64)
+        {
+            return false;
+        }
+
+        foreach (var ch in commandType)
+        {
+            if (!char.IsAsciiLetterOrDigit(ch) && ch is not '.' and not '_' and not '-')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static bool HasDuplicateJsonKeys(JsonElement element)
     {
         if (element.ValueKind == JsonValueKind.Object)
@@ -331,6 +349,17 @@ public sealed class IpcRequestDispatcher
                 envelope.Id,
                 IpcErrorCodes.InvalidRequest,
                 $"Unsupported protocol version {envelope.Version}.",
+                cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+
+        if (!IsValidCommandType(envelope.Type))
+        {
+            await WriteErrorAsync(
+                stream,
+                envelope.Id,
+                IpcErrorCodes.InvalidRequest,
+                "Command type is invalid.",
                 cancellationToken).ConfigureAwait(false);
             return true;
         }
@@ -514,6 +543,21 @@ public sealed class IpcRequestDispatcher
                         break;
                     }
 
+                    if (spec.Direction == FirewallDirection.Outbound &&
+                        spec.Action == FirewallAction.Block &&
+                        ProtectedProcesses.IsCriticalSystemProcess(null, spec.AppPath))
+                    {
+                        _log?.Invoke($"Refused '{envelope.Type}' outbound block for a protected executable from {actorSid}.");
+                        await WriteErrorAsync(
+                            stream,
+                            envelope.Id,
+                            IpcErrorCodes.InvalidRequest,
+                            ProtectedProcesses.BlockRefusal(null, spec.AppPath),
+                            cancellationToken).ConfigureAwait(false);
+                        break;
+                    }
+
+                    spec = spec with { CreatedBy = actorSid };
                     var applied = await _ruleApply(spec, actorSid, cancellationToken).ConfigureAwait(false);
                     await WriteResultAsync(stream, envelope.Id, applied, cancellationToken).ConfigureAwait(false);
                     break;

@@ -176,7 +176,8 @@ public sealed class EnforcementController
                 kind,
                 verdict,
                 EnforcementBoundaryKind.None,
-                EnforcementReceiptResult.GuardUnavailable);
+                EnforcementReceiptResult.GuardUnavailable,
+                appendToJournal: false);
             return Task.FromResult(verdict with { ReceiptResult = receipt.ResultToken });
         }
 
@@ -191,7 +192,8 @@ public sealed class EnforcementController
                 kind,
                 verdict,
                 EnforcementBoundaryKind.None,
-                EnforcementReceiptResult.GuardUnavailable);
+                EnforcementReceiptResult.GuardUnavailable,
+                appendToJournal: false);
             return Task.FromResult(verdict with { ReceiptResult = receipt.ResultToken });
         }
 
@@ -312,15 +314,35 @@ public sealed class EnforcementController
 
         if (evaluated.Decision == EnforcementDecision.Block)
         {
-            var budget = _denialBudget.RecordBlock(request.AgentId, request.SessionId, timestamp);
-            var handler = _onDenialBudgetTripped;
-            if (budget.NewlyTripped && handler is not null)
+            // Do not trigger OS-level Agent Lockdown solely from uncorroborated client-supplied
+            // GuardAvailable=true / GuardBlock=true flags without server-side policy corroboration.
+            var serverCorroborated = !string.Equals(
+                evaluated.ReasonCode,
+                EnforcementReasonCodes.GuardBlock,
+                StringComparison.Ordinal);
+            if (!serverCorroborated)
             {
-                return CompleteWithCircuitBreakerAsync(
-                    verdictDto with { ReceiptResult = recordedReceipt.ResultToken },
-                    budget,
-                    handler,
-                    cancellationToken);
+                var withoutClientGuard = policy.Evaluator.Evaluate(
+                    action,
+                    capabilities,
+                    new BlackboxGuardSignal { IsAvailable = false, IsBlock = false });
+                serverCorroborated = withoutClientGuard.Decision == EnforcementDecision.Block;
+            }
+
+            if (serverCorroborated)
+            {
+                // Always use server UTC time (never client-supplied UtcTime) for denial-budget
+                // sliding window accounting to prevent MinValue crashes and clock-skew bypasses.
+                var budget = _denialBudget.RecordBlock(request.AgentId, request.SessionId, DateTimeOffset.UtcNow);
+                var handler = _onDenialBudgetTripped;
+                if (budget.NewlyTripped && handler is not null)
+                {
+                    return CompleteWithCircuitBreakerAsync(
+                        verdictDto with { ReceiptResult = recordedReceipt.ResultToken },
+                        budget,
+                        handler,
+                        cancellationToken);
+                }
             }
         }
 
@@ -359,22 +381,24 @@ public sealed class EnforcementController
         AgentActionKind kind,
         EnforcementVerdictDto verdict,
         EnforcementBoundaryKind boundary,
-        EnforcementReceiptResult result)
+        EnforcementReceiptResult result,
+        bool appendToJournal = true)
     {
         var requestedDecision = Enum.TryParse<EnforcementDecision>(
             verdict.Decision, ignoreCase: true, out var parsed)
             ? parsed
             : EnforcementDecision.Unavailable;
 
-        var safeRequestId = string.IsNullOrWhiteSpace(request.RequestId) ? "invalid" : request.RequestId;
-        var safeHost = string.IsNullOrWhiteSpace(hostAdapter) ? "unknown" : hostAdapter;
+        var safeRequestId = BoundIdentity(request.RequestId, "invalid");
+        var safeHost = BoundIdentity(hostAdapter, "unknown");
+        var safeHostVersion = request.HostVersion is null ? null : Truncate(request.HostVersion, MaximumIdentityLength);
 
         var receipt = EnforcementReceiptV1.Create(
             eventId: $"{safeRequestId}:{verdict.ReasonCode}",
             requestId: safeRequestId,
             policyRevision: policyDigest,
             hostAdapter: safeHost,
-            hostVersion: request.HostVersion,
+            hostVersion: safeHostVersion,
             actionKind: kind,
             decisionSource: string.Equals(verdict.ReasonCode, EnforcementReasonCodes.CommunityAdvisoryOnly, StringComparison.Ordinal)
                 ? "community_advisory"
@@ -387,9 +411,21 @@ public sealed class EnforcementController
             verifiedBy: null,
             timestampUtc: verdict.EvaluatedUtc);
 
-        _journal.TryAppend(receipt);
+        if (appendToJournal)
+        {
+            _journal.TryAppend(receipt);
+        }
+
         return receipt;
     }
+
+    private static string BoundIdentity(string? value, string fallback) =>
+        string.IsNullOrWhiteSpace(value)
+            ? fallback
+            : Truncate(value, MaximumIdentityLength);
+
+    private static string Truncate(string value, int maxLength) =>
+        value.Length <= maxLength ? value : value[..maxLength];
 
     private static (EnforcementBoundaryKind Boundary, EnforcementReceiptResult Result) ClassifyVerdict(
         AgentActionVerdict verdict)
@@ -494,6 +530,8 @@ public sealed class EnforcementController
         IsBounded(request.RequestId, MaximumIdentityLength, required: true) &&
         IsBounded(request.AgentId, MaximumIdentityLength, required: true) &&
         IsBounded(request.SessionId, MaximumIdentityLength, required: false) &&
+        IsBounded(request.HostAdapter, MaximumIdentityLength, required: false) &&
+        IsBounded(request.HostVersion, MaximumIdentityLength, required: false) &&
         IsBounded(request.ParentRequestId, MaximumIdentityLength, required: false) &&
         IsBounded(request.GuardSignalId, MaximumIdentityLength, required: false) &&
         IsBounded(request.Target, MaximumTargetLength, required: false) &&

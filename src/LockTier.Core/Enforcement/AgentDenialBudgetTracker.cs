@@ -87,7 +87,7 @@ public sealed class AgentDenialBudgetTracker
 
     private void PruneWindow(BucketState state, DateTimeOffset utcNow)
     {
-        var cutoff = utcNow - _window;
+        var cutoff = SafeCutoff(utcNow);
         while (state.Timestamps.Count > 0 && state.Timestamps.Peek() < cutoff)
         {
             state.Timestamps.Dequeue();
@@ -106,7 +106,7 @@ public sealed class AgentDenialBudgetTracker
             return;
         }
 
-        var cutoff = utcNow - _window;
+        var cutoff = SafeCutoff(utcNow);
         var staleKeys = new List<string>();
         foreach (var pair in _buckets)
         {
@@ -120,7 +120,36 @@ public sealed class AgentDenialBudgetTracker
         {
             _buckets.Remove(key);
         }
+
+        // Enforce a hard upper bound of MaxTrackedBuckets even when all entries are within the
+        // active window, evicting the oldest entries first so unique session floods cannot grow
+        // memory unboundedly.
+        while (_buckets.Count >= MaxTrackedBuckets)
+        {
+            string? oldestKey = null;
+            var oldestTime = DateTimeOffset.MaxValue;
+            foreach (var pair in _buckets)
+            {
+                if (oldestKey is null || pair.Value.LastSeenUtc < oldestTime)
+                {
+                    oldestKey = pair.Key;
+                    oldestTime = pair.Value.LastSeenUtc;
+                }
+            }
+
+            if (oldestKey is null)
+            {
+                break;
+            }
+
+            _buckets.Remove(oldestKey);
+        }
     }
+
+    private DateTimeOffset SafeCutoff(DateTimeOffset utcNow) =>
+        utcNow > DateTimeOffset.MinValue + _window
+            ? utcNow - _window
+            : DateTimeOffset.MinValue;
 
     private static string BuildKey(string agentId, string? sessionId)
     {

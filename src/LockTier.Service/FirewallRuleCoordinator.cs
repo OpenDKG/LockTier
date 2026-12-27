@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using LockTier.Contracts.Firewall;
 using LockTier.Core.Firewall;
+using LockTier.Core.Protection;
 using LockTier.Persistence;
 using Microsoft.Extensions.Logging;
 
@@ -33,6 +34,8 @@ public sealed partial class FirewallRuleCoordinator(
         ArgumentNullException.ThrowIfNull(spec);
         ArgumentException.ThrowIfNullOrWhiteSpace(actorSid);
 
+        spec = spec with { CreatedBy = actorSid };
+
         var validation = RuleSpecValidator.Validate(spec);
         if (!validation.IsValid)
         {
@@ -40,6 +43,17 @@ public sealed partial class FirewallRuleCoordinator(
                 spec.ManagedRuleId,
                 "rule.invalid",
                 string.Join("; ", validation.Errors.Select(error => $"{error.Code}: {error.Message}")));
+        }
+
+        if (spec.Direction == FirewallDirection.Outbound &&
+            spec.Action == FirewallAction.Block &&
+            ProtectedProcesses.IsCriticalSystemProcess(null, spec.AppPath) &&
+            !IsInternalOsBoundaryCanary(spec))
+        {
+            return Failed(
+                spec.ManagedRuleId,
+                "rule.protected_process",
+                ProtectedProcesses.BlockRefusal(null, spec.AppPath));
         }
 
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -239,6 +253,14 @@ public sealed partial class FirewallRuleCoordinator(
 
     public Task<IReadOnlyList<ManagedRule>> ListAsync(CancellationToken cancellationToken) =>
         store.ListFirewallRulesAsync(cancellationToken);
+
+    private static bool IsInternalOsBoundaryCanary(RuleSpec spec) =>
+        spec.Protocol == NetworkProtocol.Tcp &&
+        spec.RemoteAddresses is [OsBoundaryCanary.CanaryRemoteAddress] &&
+        string.Equals(
+            spec.RemotePorts,
+            OsBoundaryCanary.CanaryRemotePort.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            StringComparison.Ordinal);
 
     private static RuleApplyResult Failed(Guid id, string code, string message) => new()
     {
