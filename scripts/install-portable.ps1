@@ -102,7 +102,7 @@ Copy-Item $sourceItem.FullName $target -Force
 
 $packageRoot = Split-Path -Parent $sourceItem.FullName
 
-# Verify ECDSA P-256 release signature when SHA256SUMS.txt.sig is present alongside the portable package (or when -RequireSignedRelease is passed).
+# Verify ECDSA P-256 release signature and binary SHA-256 hashes when SHA256SUMS.txt.sig is present alongside the portable package (or when -RequireSignedRelease is passed).
 $localSums = Join-Path $packageRoot "SHA256SUMS.txt"
 $localSig = Join-Path $packageRoot "SHA256SUMS.txt.sig"
 if ($RequireSignedRelease -or (Test-Path -LiteralPath $localSig -PathType Leaf)) {
@@ -110,17 +110,23 @@ if ($RequireSignedRelease -or (Test-Path -LiteralPath $localSig -PathType Leaf))
         throw "Signed release verification requested but SHA256SUMS.txt or SHA256SUMS.txt.sig is missing."
     }
     $spki = [Convert]::FromBase64String('MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAErYEzEoZDVWkcoho4W1QsmIYFFKQ3xxb5+oraqkYezPRkOMSy32PWNzkrzhvaZwsjsFn+Oi6X4/OjmE1T8xQVjQ==')
+    if ($spki.Length -ne 91 -or $spki[26] -ne 0x04) { throw "Invalid pinned SPKI key." }
     $blob = New-Object byte[] 72
     $blob[0] = 0x45; $blob[1] = 0x43; $blob[2] = 0x53; $blob[3] = 0x31
     $blob[4] = 32; $blob[5] = 0; $blob[6] = 0; $blob[7] = 0
     [Array]::Copy($spki, 27, $blob, 8, 64)
     $der = [Convert]::FromBase64String((Get-Content -LiteralPath $localSig -Raw).Trim())
+    if ($der.Length -lt 8 -or $der[0] -ne 0x30) { throw "Invalid DER ECDSA signature." }
     $pos = 2; if (($der[1] -band 0x80) -ne 0) { $pos += ($der[1] -band 0x7F) }
+    if ($pos + 2 -gt $der.Length -or $der[$pos] -ne 0x02) { throw "Invalid DER signature (missing R)." }
     $rLen = $der[$pos + 1]; $rStart = $pos + 2; $pos = $rStart + $rLen
+    if ($pos + 2 -gt $der.Length -or $der[$pos] -ne 0x02) { throw "Invalid DER signature (missing S)." }
     $sLen = $der[$pos + 1]; $sStart = $pos + 2
+    if ($sStart + $sLen -gt $der.Length) { throw "Truncated DER ECDSA signature." }
     $p1363 = New-Object byte[] 64
     function Copy-Int32($src, $start, $len, $dst, $dstOff) {
         while ($len -gt 0 -and $src[$start] -eq 0) { $start++; $len-- }
+        if ($len -gt 32) { throw "DER integer overflow." }
         [Array]::Copy($src, $start, $dst, $dstOff + (32 - $len), $len)
     }
     Copy-Int32 $der $rStart $rLen $p1363 0
@@ -138,6 +144,23 @@ if ($RequireSignedRelease -or (Test-Path -LiteralPath $localSig -PathType Leaf))
     $firstLine = (Get-Content -LiteralPath $localSums -TotalCount 1).Trim()
     if ($firstLine -notmatch '^# locktier-release: v[0-9]+\.[0-9]+\.[0-9]+') {
         throw "Portable SHA256SUMS.txt is missing a valid '# locktier-release: vX.Y.Z' header."
+    }
+    $sumMap = @{}
+    foreach ($line in (Get-Content -LiteralPath $localSums)) {
+        if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(\S+)\s*$') {
+            $sumMap[$Matches[2]] = $Matches[1].ToLowerInvariant()
+        }
+    }
+    foreach ($binPath in @($sourceItem.FullName, $ServiceSource)) {
+        if (-not [string]::IsNullOrWhiteSpace($binPath) -and (Test-Path -LiteralPath $binPath -PathType Leaf)) {
+            $binName = [IO.Path]::GetFileName($binPath)
+            if ($sumMap.ContainsKey($binName)) {
+                $actualBinHash = (Get-FileHash -LiteralPath $binPath -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($actualBinHash -ne $sumMap[$binName]) {
+                    throw "SHA-256 mismatch for ${binName}: expected $($sumMap[$binName]), got $actualBinHash."
+                }
+            }
+        }
     }
 }
 
