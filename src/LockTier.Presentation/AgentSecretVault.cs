@@ -996,7 +996,28 @@ public sealed class AgentSecretVault
             proc.StandardInput.WriteLine($"add-generic-password -U -s \"{safeService}\" -a \"{safeAccount}\" -w \"{b64}\"");
             proc.StandardInput.Flush();
             proc.StandardInput.Close();
-            return proc.WaitForExit(3000) && proc.ExitCode == 0;
+            if (!proc.WaitForExit(3000) || proc.ExitCode != 0)
+            {
+                return false;
+            }
+
+            // `/usr/bin/security -i` exits 0 on EOF even when an interactive command fails
+            // (e.g. locked keychain on headless macOS). Verify non-interactive readback before
+            // replacing vault.key with a Keychain marker.
+            var verified = TryReadMacOsKeychain(account);
+            if (verified is null)
+            {
+                return false;
+            }
+
+            try
+            {
+                return CryptographicOperations.FixedTimeEquals(verified, key);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(verified);
+            }
         }
         catch
         {
