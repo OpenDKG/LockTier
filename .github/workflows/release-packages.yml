@@ -41,7 +41,9 @@ jobs:
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           global-json-file: global.json
-      - name: Cache Cargo registry for membridged companion
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+      - name: Cache Cargo registry & target for companions
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -49,9 +51,10 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-membridge-${{ hashFiles('**/Directory.Build.props') }}
+            tools/locktier-neurald/target
+          key: ${{ runner.os }}-cargo-companions-${{ hashFiles('tools/locktier-neurald/Cargo.lock', '**/Directory.Build.props') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-membridge-
+            ${{ runner.os }}-cargo-companions-
       - name: Build bundled LockTier.McpGuard companion (win-x64, SHA-pinned, isolated)
         run: |
           $companionDir = "$PWD/artifacts/publish/companions"
@@ -94,6 +97,36 @@ jobs:
           } finally {
             Pop-Location
           }
+      - name: Build bundled locktier-neurald sidecar & ONNX Runtime (win-x64)
+        run: |
+          $companionDir = "$PWD/artifacts/publish/companions"
+          New-Item -ItemType Directory -Force -Path $companionDir | Out-Null
+          cargo build --release --locked --manifest-path tools/locktier-neurald/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to build locktier-neurald' }
+          Copy-Item "tools/locktier-neurald/target/release/locktier-neurald.exe" "$companionDir/locktier-neurald.exe" -Force
+          # Bundle official Microsoft ONNX Runtime v1.32.0 (SHA-256 verified) so Windows 11's inbox System32\onnxruntime.dll stub never hijacks locktier-neurald.
+          $ortZip = "$env:RUNNER_TEMP/onnxruntime-win-x64-1.32.0.zip"
+          Invoke-WebRequest -Uri 'https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-win-x64-1.32.0.zip' -OutFile $ortZip
+          $ortHash = (Get-FileHash -LiteralPath $ortZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($ortHash -ne 'aaa1d04fcf86bd31e84b90bc0cbde80e632bd0720dcc5d8ba05c4fe45c09d127') { throw "Unexpected ONNX Runtime win-x64 SHA-256: $ortHash" }
+          $ortExtract = "$env:RUNNER_TEMP/onnxruntime-win-x64"
+          Expand-Archive -Path $ortZip -DestinationPath $ortExtract -Force
+          $ortDll = Get-ChildItem -Path $ortExtract -Filter 'onnxruntime.dll' -Recurse | Select-Object -First 1
+          if (-not $ortDll) { throw 'onnxruntime.dll not found in official win-x64 archive' }
+          Copy-Item $ortDll.FullName "$companionDir/onnxruntime.dll" -Force
+          # Bundle Microsoft Visual C++ App-Local CRT DLLs next to onnxruntime.dll so fresh Windows 10/11
+          # machines without VC++ Redistributable installed can load ONNX Runtime out-of-the-box.
+          $crtDirs = @(
+            Get-ChildItem -Path "C:\Program Files\Microsoft Visual Studio","C:\Program Files (x86)\Microsoft Visual Studio" -Recurse -Directory -Filter "Microsoft.VC*.CRT" -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match '\\x64\\' } |
+              Sort-Object FullName -Descending |
+              Select-Object -ExpandProperty FullName
+          ) + @("$env:SystemRoot\System32")
+          foreach ($crtDll in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll') {
+            $src = $crtDirs | ForEach-Object { Join-Path $_ $crtDll } | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if (-not $src) { throw "Required VC++ App-Local CRT DLL not found on runner: $crtDll" }
+            Copy-Item $src "$companionDir/$crtDll" -Force
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: locktier-windows-companions
@@ -132,63 +165,110 @@ jobs:
           global-json-file: global.json
           cache: true
           cache-dependency-path: '**/packages.lock.json'
-      - name: Cache Cargo registry for locktier-neurald
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-neurald-${{ hashFiles('tools/locktier-neurald/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-neurald-
-      - name: Build bundled locktier-neurald sidecar (win-x64)
+      - name: Publish inner Windows x64 binaries (Desktop, Service, CLI)
         run: |
           $companionDir = "$PWD/artifacts/publish/companions"
           New-Item -ItemType Directory -Force -Path $companionDir | Out-Null
-          cargo build --release --locked --manifest-path tools/locktier-neurald/Cargo.toml
-          if ($LASTEXITCODE -ne 0) { throw 'Failed to build locktier-neurald' }
-          Copy-Item "tools/locktier-neurald/target/release/locktier-neurald.exe" "$companionDir/locktier-neurald.exe" -Force
-          # Bundle official Microsoft ONNX Runtime v1.32.0 (SHA-256 verified) so Windows 11's inbox System32\onnxruntime.dll stub never hijacks locktier-neurald.
-          $ortZip = "$env:RUNNER_TEMP/onnxruntime-win-x64-1.32.0.zip"
-          Invoke-WebRequest -Uri 'https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-win-x64-1.32.0.zip' -OutFile $ortZip
-          $ortHash = (Get-FileHash -LiteralPath $ortZip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($ortHash -ne 'aaa1d04fcf86bd31e84b90bc0cbde80e632bd0720dcc5d8ba05c4fe45c09d127') { throw "Unexpected ONNX Runtime win-x64 SHA-256: $ortHash" }
-          $ortExtract = "$env:RUNNER_TEMP/onnxruntime-win-x64"
-          Expand-Archive -Path $ortZip -DestinationPath $ortExtract -Force
-          $ortDll = Get-ChildItem -Path $ortExtract -Filter 'onnxruntime.dll' -Recurse | Select-Object -First 1
-          if (-not $ortDll) { throw 'onnxruntime.dll not found in official win-x64 archive' }
-          Copy-Item $ortDll.FullName "$companionDir/onnxruntime.dll" -Force
-          # Bundle Microsoft Visual C++ App-Local CRT DLLs next to onnxruntime.dll so fresh Windows 10/11
-          # machines without VC++ Redistributable installed can load ONNX Runtime out-of-the-box.
-          $crtDirs = @(
-            Get-ChildItem -Path "C:\Program Files\Microsoft Visual Studio","C:\Program Files (x86)\Microsoft Visual Studio" -Recurse -Directory -Filter "Microsoft.VC*.CRT" -ErrorAction SilentlyContinue |
-              Where-Object { $_.FullName -match '\\x64\\' } |
-              Sort-Object FullName -Descending |
-              Select-Object -ExpandProperty FullName
-          ) + @("$env:SystemRoot\System32")
-          foreach ($crtDll in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll') {
-            $src = $crtDirs | ForEach-Object { Join-Path $_ $crtDll } | Where-Object { Test-Path $_ } | Select-Object -First 1
-            if (-not $src) { throw "Required VC++ App-Local CRT DLL not found on runner: $crtDll" }
-            Copy-Item $src "$companionDir/$crtDll" -Force
-          }
-      - name: Package Windows x64
-        run: |
-          $companionDir = "$PWD/artifacts/publish/companions"
-          New-Item -ItemType Directory -Force -Path $companionDir | Out-Null
+          Get-ChildItem -Path "$PWD/src" -Recurse -File -Filter "publish.packages.lock.json" |
+            Where-Object { $_.Directory.Name -eq "obj" } | Remove-Item -Force
+          dotnet publish src/LockTier.Desktop.Avalonia.Windows/LockTier.Desktop.Avalonia.Windows.csproj -c Release `
+            -p:PublishProfile=win-x64-selfcontained -p:RestoreLockedMode=false -p:RestorePackagesWithLockFile=true `
+            -p:NuGetLockFilePath=obj/publish.packages.lock.json
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to publish LockTier.Desktop (win-x64)' }
+          $serviceOut = "$PWD/artifacts/publish/service"
+          Remove-Item $serviceOut -Recurse -Force -ErrorAction SilentlyContinue
+          dotnet publish src/LockTier.Service/LockTier.Service.csproj -c Release -f net10.0-windows -r win-x64 --self-contained true `
+            -p:RestoreLockedMode=false -p:RestorePackagesWithLockFile=true -p:NuGetLockFilePath=obj/publish.packages.lock.json `
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=false -p:EnableCompressionInSingleFile=false `
+            -p:DebugType=None -p:DebugSymbols=false -p:AllowedReferenceRelatedFileExtensions=none -o $serviceOut
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to publish LockTier.Service (win-x64)' }
           dotnet publish src/LockTier.Cli/LockTier.Cli.csproj -c Release -r win-x64 --self-contained true `
             -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false `
             -p:RestoreLockedMode=false -o "$env:RUNNER_TEMP/locktier-cli-win-x64"
           if ($LASTEXITCODE -ne 0) { throw 'Failed to publish LockTier.Cli (win-x64)' }
           Copy-Item "$env:RUNNER_TEMP/locktier-cli-win-x64/locktier.exe" "$companionDir/locktier.exe" -Force
-          ./scripts/build-release.ps1 -OutputDir "$PWD/release"
+      - name: Stage inner executables for Authenticode signing (conditional)
+        if: ${{ secrets.ESIGNER_USERNAME != '' && secrets.ESIGNER_PASSWORD != '' && secrets.ESIGNER_CREDENTIAL_ID != '' && secrets.ESIGNER_TOTP_SECRET != '' }}
+        run: |
+          $signIn = "$env:RUNNER_TEMP/sign-inner-in"
+          $signOut = "$env:RUNNER_TEMP/sign-inner-out"
+          New-Item -ItemType Directory -Force -Path $signIn, $signOut | Out-Null
+          $targets = @(
+            'artifacts/publish/win-x64/LockTier.Desktop.exe',
+            'artifacts/publish/service/LockTier.Service.exe',
+            'artifacts/publish/companions/locktier.exe',
+            'artifacts/publish/companions/locktier-neurald.exe',
+            'artifacts/publish/companions/LockTier.McpGuard.exe',
+            'artifacts/publish/companions/membridged.exe',
+            'artifacts/publish/companions/membridge-mcp.exe'
+          )
+          foreach ($t in $targets) {
+            if (Test-Path $t) { Copy-Item $t (Join-Path $signIn (Split-Path $t -Leaf)) -Force }
+          }
+      - name: Sign inner Windows executables (SSL.com eSigner, conditional)
+        if: ${{ secrets.ESIGNER_USERNAME != '' && secrets.ESIGNER_PASSWORD != '' && secrets.ESIGNER_CREDENTIAL_ID != '' && secrets.ESIGNER_TOTP_SECRET != '' }}
+        uses: SSLcom/esigner-codesign@cf5f6c1d38ad10f47e3ed9aca873f429b1a8d85b # v1.3.2
+        with:
+          command: batch_sign
+          username: ${{ secrets.ESIGNER_USERNAME }}
+          password: ${{ secrets.ESIGNER_PASSWORD }}
+          credential_id: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.ESIGNER_TOTP_SECRET }}
+          dir_path: ${{ runner.temp }}/sign-inner-in
+          output_path: ${{ runner.temp }}/sign-inner-out
+      - name: Restore signed inner executables before Setup bundling (conditional)
+        if: ${{ secrets.ESIGNER_USERNAME != '' && secrets.ESIGNER_PASSWORD != '' && secrets.ESIGNER_CREDENTIAL_ID != '' && secrets.ESIGNER_TOTP_SECRET != '' }}
+        run: |
+          $signOut = "$env:RUNNER_TEMP/sign-inner-out"
+          $map = @{
+            'LockTier.Desktop.exe' = 'artifacts/publish/win-x64/LockTier.Desktop.exe'
+            'LockTier.Service.exe' = 'artifacts/publish/service/LockTier.Service.exe'
+            'locktier.exe'         = 'artifacts/publish/companions/locktier.exe'
+            'locktier-neurald.exe' = 'artifacts/publish/companions/locktier-neurald.exe'
+            'LockTier.McpGuard.exe'= 'artifacts/publish/companions/LockTier.McpGuard.exe'
+            'membridged.exe'       = 'artifacts/publish/companions/membridged.exe'
+            'membridge-mcp.exe'    = 'artifacts/publish/companions/membridge-mcp.exe'
+          }
+          foreach ($kv in $map.GetEnumerator()) {
+            $signed = Join-Path $signOut $kv.Key
+            if (Test-Path $signed) {
+              $sig = Get-AuthenticodeSignature -LiteralPath $signed
+              if ($sig.Status -ne 'Valid') { throw "Inner binary signature invalid for $($kv.Key): $($sig.Status)" }
+              Copy-Item $signed $kv.Value -Force
+            }
+          }
+          Copy-Item 'artifacts/publish/companions/locktier.exe' "$env:RUNNER_TEMP/locktier-cli-win-x64/locktier.exe" -Force
+      - name: Package Windows x64 (Setup + Portable ZIP + CLI)
+        run: |
+          ./scripts/build-release.ps1 -OutputDir "$PWD/release" -ReuseInnerBinaries
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $version = ([xml](Get-Content -Raw Directory.Build.props)).Project.PropertyGroup.Version
           $setup = Get-Item -LiteralPath release/LockTier-Setup.exe
           if ($setup.VersionInfo.ProductVersion -ne $version) { throw 'Windows setup version does not match source' }
           Compress-Archive -Path "$env:RUNNER_TEMP/locktier-cli-win-x64/locktier.exe" -DestinationPath "$PWD/release/locktier-cli-win-x64.zip" -Force
           git rev-parse HEAD | Set-Content release/SOURCE-COMMIT.txt -Encoding ascii
+      - name: Sign LockTier-Setup.exe (SSL.com eSigner, conditional)
+        if: ${{ secrets.ESIGNER_USERNAME != '' && secrets.ESIGNER_PASSWORD != '' && secrets.ESIGNER_CREDENTIAL_ID != '' && secrets.ESIGNER_TOTP_SECRET != '' }}
+        uses: SSLcom/esigner-codesign@cf5f6c1d38ad10f47e3ed9aca873f429b1a8d85b # v1.3.2
+        with:
+          command: sign
+          username: ${{ secrets.ESIGNER_USERNAME }}
+          password: ${{ secrets.ESIGNER_PASSWORD }}
+          credential_id: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.ESIGNER_TOTP_SECRET }}
+          file_path: release/LockTier-Setup.exe
+          output_path: release
+      - name: Verify LockTier-Setup.exe signature and refresh SHA256SUMS.txt
+        run: |
+          if ('${{ secrets.ESIGNER_USERNAME != '' && secrets.ESIGNER_PASSWORD != '' && secrets.ESIGNER_CREDENTIAL_ID != '' && secrets.ESIGNER_TOTP_SECRET != '' }}' -eq 'true') {
+            $sig = Get-AuthenticodeSignature -LiteralPath 'release/LockTier-Setup.exe'
+            if ($sig.Status -ne 'Valid') { throw "LockTier-Setup.exe Authenticode signature invalid: $($sig.Status)" }
+          }
+          $lines = Get-ChildItem -Path "$PWD/release" -File |
+            Where-Object { $_.Name -notin @('SHA256SUMS.txt', 'SOURCE-COMMIT.txt') } |
+            Sort-Object Name |
+            ForEach-Object { "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" }
+          $lines | Set-Content -LiteralPath "$PWD/release/SHA256SUMS.txt" -Encoding ascii
       - name: Generate CycloneDX SBOM (locktier-sbom.cdx.json)
         run: |
           dotnet tool install --tool-path "$env:RUNNER_TEMP/sbom-tools" CycloneDX --version 6.3.2
@@ -237,7 +317,7 @@ jobs:
           global-json-file: global.json
           cache: true
           cache-dependency-path: '**/packages.lock.json'
-      - name: Cache Cargo registry for membridged companion
+      - name: Cache Cargo registry & target for locktier-neurald
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -245,9 +325,10 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-membridge-${{ hashFiles('**/Directory.Build.props') }}
+            tools/locktier-neurald/target
+          key: ${{ runner.os }}-cargo-neurald-${{ hashFiles('tools/locktier-neurald/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-membridge-
+            ${{ runner.os }}-cargo-neurald-
       - name: Install native build tools
         run: |
           sudo apt-get update
@@ -263,15 +344,12 @@ jobs:
           chmod u+x "$bpftool"
           "$bpftool" version
           echo "BPFTOOL=$bpftool" >> "$GITHUB_ENV"
-      - name: Full portable and Linux test suites
+      - name: Linux-specific & Enterprise overlay test suites
         run: |
-          dotnet restore LockTier.Portable.slnx --locked-mode
-          dotnet build LockTier.Portable.slnx -c Release --no-restore
-          dotnet test LockTier.Portable.slnx -c Release --no-build --no-restore -m:1
-          dotnet test tests/LockTier.Desktop.Avalonia.Linux.Tests -c Release
-          dotnet test tests/LockTier.Infrastructure.Linux.Tests -c Release
-          dotnet test tests/LockTier.Service.Unix.Tests -c Release
-          dotnet test tests/LockTier.UI.Avalonia.Tests -c Release --filter 'FullyQualifiedName~AgentsViewLogoTests|FullyQualifiedName~UpdateIndicatorAndContactTests'
+          dotnet test tests/LockTier.Desktop.Avalonia.Linux.Tests -c Release -m:1
+          dotnet test tests/LockTier.Infrastructure.Linux.Tests -c Release -m:1
+          dotnet test tests/LockTier.Service.Unix.Tests -c Release -m:1
+          dotnet test tests/LockTier.UI.Avalonia.Tests -c Release -m:1
       - name: Build bundled locktier-neurald sidecar (linux-x64)
         run: |
           mkdir -p artifacts/publish/companions
@@ -284,8 +362,10 @@ jobs:
             "$RUNNER_TEMP/onnxruntime-linux-x64-1.32.0.tgz" | sha256sum --check
           mkdir -p "$RUNNER_TEMP/ort-linux"
           tar -xzf "$RUNNER_TEMP/onnxruntime-linux-x64-1.32.0.tgz" -C "$RUNNER_TEMP/ort-linux"
-          find "$RUNNER_TEMP/ort-linux" -name 'libonnxruntime.so*' -exec cp -a {} artifacts/publish/companions/ \;
-          test -f artifacts/publish/companions/libonnxruntime.so
+          real_ort=$(find "$RUNNER_TEMP/ort-linux" -type f -name 'libonnxruntime.so*' | head -n 1)
+          test -n "$real_ort"
+          install -m 0644 "$real_ort" artifacts/publish/companions/libonnxruntime.so
+          ./artifacts/publish/companions/locktier-neurald --check-ort --ort-dylib artifacts/publish/companions/libonnxruntime.so
       - name: Package and verify Ubuntu amd64
         run: |
           version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props)
@@ -296,6 +376,7 @@ jobs:
           test "$(dpkg-deb -f "$package" Architecture)" = amd64
           dpkg-deb -c "$package" > package-contents.txt
           grep -F './usr/lib/locktier-firewall/locktierd/bpf/locktier_connect.bpf.o' package-contents.txt
+          grep -F './usr/share/doc/locktier-firewall/LICENSE-COMMERCIAL.md' package-contents.txt
           mkdir -p release
           git rev-parse HEAD > release/SOURCE-COMMIT.txt
           cp "$package" release/
@@ -359,7 +440,7 @@ jobs:
           global-json-file: global.json
           cache: true
           cache-dependency-path: '**/packages.lock.json'
-      - name: Cache Cargo registry for membridged companion
+      - name: Cache Cargo registry & target for locktier-neurald
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -367,25 +448,43 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-membridge-${{ hashFiles('**/Directory.Build.props') }}
+            tools/locktier-neurald/target
+          key: ${{ runner.os }}-${{ matrix.rid }}-cargo-neurald-${{ hashFiles('tools/locktier-neurald/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-membridge-
-      - name: Full portable and macOS test suites (Apple Silicon)
-        if: ${{ matrix.rid == 'osx-arm64' }}
-        run: |
-          dotnet restore LockTier.Portable.slnx --locked-mode
-          dotnet build LockTier.Portable.slnx -c Release --no-restore
-          dotnet test LockTier.Portable.slnx -c Release --no-build --no-restore -m:1
-          mkdir -p /private/tmp/locktier-ci
-          export TMPDIR=/private/tmp/locktier-ci
-          bash macos/build.sh test
-          dotnet test tests/LockTier.UI.Avalonia.Tests -c Release --filter 'FullyQualifiedName~AgentsViewLogoTests|FullyQualifiedName~UpdateIndicatorAndContactTests'
-      - name: Native Swift filter tests (Intel x64 — portable .NET suite already verified on Apple Silicon, Linux & Windows)
-        if: ${{ matrix.rid == 'osx-x64' }}
+            ${{ runner.os }}-${{ matrix.rid }}-cargo-neurald-
+      - name: Native Swift filter & macOS Enterprise tests
         run: |
           mkdir -p /private/tmp/locktier-ci
           export TMPDIR=/private/tmp/locktier-ci
           bash macos/build.sh test
+          if [ "${{ matrix.rid }}" = "osx-arm64" ]; then
+            dotnet test tests/LockTier.UI.Avalonia.Tests -c Release -m:1
+          fi
+      - name: Import Apple Developer ID signing certificate (conditional)
+        if: ${{ secrets.APPLE_CERT_P12_BASE64 != '' && secrets.APPLE_CERT_PASSWORD != '' && secrets.APPLE_SIGN_IDENTITY != '' }}
+        env:
+          CERT_B64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          CERT_PW: ${{ secrets.APPLE_CERT_PASSWORD }}
+          SIGN_ID: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN="$RUNNER_TEMP/locktier-signing.keychain-db"
+          KC_PASS="$(openssl rand -hex 24)"
+          security create-keychain -p "$KC_PASS" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KC_PASS" "$KEYCHAIN"
+          printf '%s' "$CERT_B64" | base64 --decode > "$RUNNER_TEMP/dev-id.p12"
+          security import "$RUNNER_TEMP/dev-id.p12" -P "$CERT_PW" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          rm -f "$RUNNER_TEMP/dev-id.p12"
+          security list-keychain -d user -s "$KEYCHAIN" login.keychain-db
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KEYCHAIN"
+          {
+            echo "LOCKTIER_SIGN_IDENTITY=$SIGN_ID"
+            echo "LOCKTIER_TEAM_ID=$TEAM_ID"
+            echo "LOCKTIER_MACOS_SIGNED=1"
+            echo "LOCKTIER_KEYCHAIN=$KEYCHAIN"
+          } >> "$GITHUB_ENV"
       - name: Build bundled locktier-neurald sidecar (${{ matrix.rid }})
         run: |
           mkdir -p artifacts/publish/companions
@@ -403,9 +502,6 @@ jobs:
             test -n "$real_ort"
             cp "$real_ort" artifacts/publish/companions/libonnxruntime.dylib
           else
-            # Homebrew dropped macOS Intel bottles (Sept 2026), causing brew install onnxruntime to
-            # compile protobuf + onnxruntime from source and hit the 45-minute CI timeout. Download
-            # Microsoft's official prebuilt SHA-256-verified osx-x86_64 archive directly instead.
             curl --fail --silent --show-error --location \
               https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-osx-x86_64-1.23.2.tgz \
               -o "$RUNNER_TEMP/onnxruntime-osx-x86_64-1.23.2.tgz"
@@ -428,6 +524,7 @@ jobs:
           LOCKTIER_BUILD="$build" bash scripts/macos/package-app.sh ${{ matrix.rid }} --build-filter
           app=build/macos/${{ matrix.rid }}/LockTier.app
           codesign --verify --deep --strict "$app"
+          test -f "$app/Contents/Resources/licenses/LICENSE-COMMERCIAL.md"
           test -d "$app/Contents/Library/SystemExtensions/com.locktier.firewall.filter.systemextension"
           test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$version"
           test "$(lipo -archs "$app/Contents/MacOS/LockTier")" = "${{ matrix.expected_arch }}"
@@ -447,28 +544,61 @@ jobs:
           fi
           kill "$app_pid" || true
           wait "$app_pid" 2>/dev/null || true
-      - name: Zip, checksum and hand off the bundle
+      - name: Zip, notarize (conditional), sign CLI and write checksums
+        env:
+          NOTARY_KEY_B64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: |
+          set -euo pipefail
           version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props)
           test -n "$version"
           build=28
           app=build/macos/${{ matrix.rid }}/LockTier.app
-          package="LockTier-$version-$build-${{ matrix.rid }}-adhoc.zip"
+          if [ "${LOCKTIER_MACOS_SIGNED:-0}" = "1" ]; then
+            package="LockTier-$version-$build-${{ matrix.rid }}.zip"
+          else
+            package="LockTier-$version-$build-${{ matrix.rid }}-adhoc.zip"
+          fi
           mkdir -p release
           git rev-parse HEAD > release/SOURCE-COMMIT.txt
           ditto -c -k --sequesterRsrc --keepParent "$app" "release/$package"
+
+          if [ "${LOCKTIER_MACOS_SIGNED:-0}" = "1" ] && [ -n "${NOTARY_KEY_B64:-}" ] && [ -n "${NOTARY_KEY_ID:-}" ] && [ -n "${NOTARY_ISSUER_ID:-}" ]; then
+            printf '%s' "$NOTARY_KEY_B64" | base64 --decode > "$RUNNER_TEMP/notary-key.p8"
+            chmod 600 "$RUNNER_TEMP/notary-key.p8"
+            xcrun notarytool submit "release/$package" \
+              --key "$RUNNER_TEMP/notary-key.p8" \
+              --key-id "$NOTARY_KEY_ID" \
+              --issuer "$NOTARY_ISSUER_ID" \
+              --wait
+            rm -f "$RUNNER_TEMP/notary-key.p8"
+            xcrun stapler staple "$app"
+            xcrun stapler validate "$app"
+            rm -f "release/$package"
+            ditto -c -k --sequesterRsrc --keepParent "$app" "release/$package"
+          fi
+
           dotnet publish src/LockTier.Cli/LockTier.Cli.csproj -c Release -r ${{ matrix.rid }} --self-contained true \
             -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false \
             -p:RestoreLockedMode=false -o "$RUNNER_TEMP/locktier-cli-${{ matrix.rid }}"
+          cli_bin="$RUNNER_TEMP/locktier-cli-${{ matrix.rid }}/locktier"
+          if [ "${LOCKTIER_MACOS_SIGNED:-0}" = "1" ]; then
+            codesign --force --sign "$LOCKTIER_SIGN_IDENTITY" --options runtime --timestamp "$cli_bin"
+            codesign --verify --strict "$cli_bin"
+          fi
           tar -czf "release/locktier-cli-${{ matrix.rid }}.tar.gz" -C "$RUNNER_TEMP/locktier-cli-${{ matrix.rid }}" locktier
           cd release
           shasum -a 256 "$package" "locktier-cli-${{ matrix.rid }}.tar.gz" > SHA256SUMS.txt
+      - name: Clean up ephemeral macOS signing keychain
+        if: always() && env.LOCKTIER_KEYCHAIN != ''
+        run: security delete-keychain "$LOCKTIER_KEYCHAIN" || true
       - name: Attest macOS release artifacts (SLSA Build Provenance)
         if: ${{ github.repository == 'a-51-50/LockTier' || github.repository == 'OpenDKG/LockTier' }}
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: |
-            release/LockTier-*-adhoc.zip
+            release/LockTier-*.zip
             release/locktier-cli-*.tar.gz
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

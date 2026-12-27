@@ -22,7 +22,8 @@
 #>
 param(
     [string]$Version = "",
-    [string]$OutputDir = ""
+    [string]$OutputDir = "",
+    [switch]$ReuseInnerBinaries
 )
 
 $ErrorActionPreference = "Stop"
@@ -66,28 +67,32 @@ if ([version]::TryParse($Version, [ref]$currentVersion) -and
 }
 
 $dotnet = Resolve-Dotnet
-# Publish locks from an earlier run would be checked as if they came from this one.
-Get-ChildItem -Path (Join-Path $root "src") -Recurse -File -Filter "publish.packages.lock.json" |
-    Where-Object { $_.Directory.Name -eq "obj" } | Remove-Item -Force
-$project = Join-Path $root "src\LockTier.Desktop.Avalonia.Windows\LockTier.Desktop.Avalonia.Windows.csproj"
-$serviceProject = Join-Path $root "src\LockTier.Service\LockTier.Service.csproj"
-
-Write-Host "Publishing LockTier $Version (win-x64)..." -ForegroundColor Cyan
-& $dotnet publish $project -c Release -p:PublishProfile=win-x64-selfcontained `
-    -p:RestoreLockedMode=false -p:RestorePackagesWithLockFile=true -p:NuGetLockFilePath=obj/publish.packages.lock.json
-if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE." }
-
-Write-Host "Publishing LockTier service $Version (win-x64, self-contained)..." -ForegroundColor Cyan
 $serviceOutput = Join-Path $root "artifacts\publish\service"
-Remove-Item $serviceOutput -Recurse -Force -ErrorAction SilentlyContinue
-& $dotnet publish $serviceProject -c Release -f net10.0-windows -r win-x64 --self-contained true `
-    -p:RestoreLockedMode=false -p:RestorePackagesWithLockFile=true -p:NuGetLockFilePath=obj/publish.packages.lock.json `
-    -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=false `
-    -p:EnableCompressionInSingleFile=false `
-    -p:DebugType=None -p:DebugSymbols=false `
-    -p:AllowedReferenceRelatedFileExtensions=none `
-    -o $serviceOutput
-if ($LASTEXITCODE -ne 0) { throw "dotnet publish (service) failed with exit code $LASTEXITCODE." }
+if (-not $ReuseInnerBinaries) {
+    # Publish locks from an earlier run would be checked as if they came from this one.
+    Get-ChildItem -Path (Join-Path $root "src") -Recurse -File -Filter "publish.packages.lock.json" |
+        Where-Object { $_.Directory.Name -eq "obj" } | Remove-Item -Force
+    $project = Join-Path $root "src\LockTier.Desktop.Avalonia.Windows\LockTier.Desktop.Avalonia.Windows.csproj"
+    $serviceProject = Join-Path $root "src\LockTier.Service\LockTier.Service.csproj"
+
+    Write-Host "Publishing LockTier $Version (win-x64)..." -ForegroundColor Cyan
+    & $dotnet publish $project -c Release -p:PublishProfile=win-x64-selfcontained `
+        -p:RestoreLockedMode=false -p:RestorePackagesWithLockFile=true -p:NuGetLockFilePath=obj/publish.packages.lock.json
+    if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE." }
+
+    Write-Host "Publishing LockTier service $Version (win-x64, self-contained)..." -ForegroundColor Cyan
+    Remove-Item $serviceOutput -Recurse -Force -ErrorAction SilentlyContinue
+    & $dotnet publish $serviceProject -c Release -f net10.0-windows -r win-x64 --self-contained true `
+        -p:RestoreLockedMode=false -p:RestorePackagesWithLockFile=true -p:NuGetLockFilePath=obj/publish.packages.lock.json `
+        -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=false `
+        -p:EnableCompressionInSingleFile=false `
+        -p:DebugType=None -p:DebugSymbols=false `
+        -p:AllowedReferenceRelatedFileExtensions=none `
+        -o $serviceOutput
+    if ($LASTEXITCODE -ne 0) { throw "dotnet publish (service) failed with exit code $LASTEXITCODE." }
+} else {
+    Write-Host "Reusing pre-published (and signed, if configured) Desktop & Service binaries..." -ForegroundColor Cyan
+}
 
 $exe = Join-Path $root "artifacts\publish\win-x64\LockTier.Desktop.exe"
 if (-not (Test-Path $exe)) { throw "Published executable not found: $exe" }

@@ -35,8 +35,11 @@ jobs:
   publish:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Validate workflow run and tag provenance
+        id: meta
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_ID: ${{ inputs.run_id }}
@@ -66,6 +69,7 @@ jobs:
           if [ -z "$TAG_SHA" ] || [ "$RUN_SHA" != "$TAG_SHA" ]; then
             echo "Refusing run $RUN_ID: head_sha '$RUN_SHA' does not match tag '$TAG' commit '$TAG_SHA'" >&2; exit 1
           fi
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
           echo "Verified run $RUN_ID (.github/workflows/release-packages.yml, success, SHA=$RUN_SHA == tag $TAG)"
       - name: Download verified release artifacts and publish GitHub Release
         env:
@@ -119,3 +123,168 @@ jobs:
               gh release create "$TAG" /tmp/stage/* --repo "$GITHUB_REPOSITORY" --title "$REL_TITLE" --generate-notes --latest
             fi
           fi
+
+  publish-apt:
+    name: Publish Debian/Ubuntu APT repository (conditional)
+    needs: publish
+    if: ${{ github.repository == 'OpenDKG/LockTier' && secrets.APT_REPO_DEPLOY_KEY != '' && secrets.APT_GPG_PRIVATE_KEY != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout OpenDKG/locktier-apt (gh-pages)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: OpenDKG/locktier-apt
+          ref: gh-pages
+          path: apt-repo
+          ssh-key: ${{ secrets.APT_REPO_DEPLOY_KEY }}
+          persist-credentials: true
+      - name: Update signed APT pool & metadata
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+          TAG: ${{ inputs.tag }}
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev apt-utils gnupg
+          mkdir -p /tmp/apt-deb
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n locktier-linux-amd64 -D /tmp/apt-deb
+          deb_file=$(find /tmp/apt-deb -name 'locktier-firewall_*_amd64.deb' | head -n 1)
+          test -n "$deb_file"
+
+          export GNUPGHOME="$(mktemp -d)"
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+          chmod 700 "$GNUPGHOME"
+          printf '%s\n' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
+          KEY_FP=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/{print $10; exit}')
+          test -n "$KEY_FP"
+
+          cd apt-repo
+          mkdir -p pool/main/l/locktier-firewall dists/stable/main/binary-amd64
+          cp -f "$deb_file" pool/main/l/locktier-firewall/
+          gpg --armor --export "$KEY_FP" > locktier-apt.gpg
+
+          dpkg-scanpackages --multiversion pool/main > dists/stable/main/binary-amd64/Packages
+          gzip -9nc dists/stable/main/binary-amd64/Packages > dists/stable/main/binary-amd64/Packages.gz
+
+          cat > /tmp/apt-ftparchive.conf <<'EOF'
+          APT::FTPArchive::Release {
+            Origin "OpenDKG LockTier";
+            Label "LockTier";
+            Suite "stable";
+            Codename "stable";
+            Architectures "amd64";
+            Components "main";
+            Description "Official LockTier Debian/Ubuntu APT repository";
+          };
+          EOF
+          apt-ftparchive -c /tmp/apt-ftparchive.conf release dists/stable > dists/stable/Release
+
+          GPG_PASS_ARGS=()
+          if [ -n "${APT_GPG_PASSPHRASE:-}" ]; then
+            GPG_PASS_ARGS=(--pinentry-mode loopback --passphrase "$APT_GPG_PASSPHRASE")
+          fi
+          gpg --batch --yes "${GPG_PASS_ARGS[@]}" --default-key "$KEY_FP" -abs -o dists/stable/Release.gpg dists/stable/Release
+          gpg --batch --yes "${GPG_PASS_ARGS[@]}" --default-key "$KEY_FP" --clearsign -o dists/stable/InRelease dists/stable/Release
+
+          git config user.name 'a-51-50'
+          git config user.email '51213010+a-51-50@users.noreply.github.com'
+          git add pool dists locktier-apt.gpg
+          if ! git diff --cached --quiet; then
+            git commit -m "apt: publish locktier-firewall $TAG"
+            git push origin gh-pages
+          fi
+
+  publish-homebrew-tap:
+    name: Update Homebrew Tap (conditional)
+    needs: publish
+    if: ${{ github.repository == 'OpenDKG/LockTier' && secrets.HOMEBREW_TAP_DEPLOY_KEY != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout OpenDKG/homebrew-tap
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: OpenDKG/homebrew-tap
+          path: tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          persist-credentials: true
+      - name: Update LockTier CLI formula & macOS cask
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          VERSION: ${{ needs.publish.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/hb
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p 'SHA256SUMS.txt' -D /tmp/hb
+          cli_arm_sha=$(awk '/locktier-cli-osx-arm64\.tar\.gz$/{print $1}' /tmp/hb/SHA256SUMS.txt)
+          cli_x64_sha=$(awk '/locktier-cli-osx-x64\.tar\.gz$/{print $1}' /tmp/hb/SHA256SUMS.txt)
+          cli_lin_sha=$(awk '/locktier-cli-linux-x64\.tar\.gz$/{print $1}' /tmp/hb/SHA256SUMS.txt)
+          test -n "$cli_arm_sha" && test -n "$cli_x64_sha" && test -n "$cli_lin_sha"
+
+          mkdir -p tap/Formula
+          cat > tap/Formula/locktier.rb <<EOF
+          class Locktier < Formula
+            desc "Local-first 13-layer endpoint shield, AI agent & MCP guard, and AI Security Gateway CLI"
+            homepage "https://opendkg.org/locktier/"
+            version "$VERSION"
+            license "GPL-3.0-or-later"
+
+            on_macos do
+              if Hardware::CPU.arm?
+                url "https://github.com/OpenDKG/LockTier/releases/download/$TAG/locktier-cli-osx-arm64.tar.gz"
+                sha256 "$cli_arm_sha"
+              else
+                url "https://github.com/OpenDKG/LockTier/releases/download/$TAG/locktier-cli-osx-x64.tar.gz"
+                sha256 "$cli_x64_sha"
+              end
+            end
+
+            on_linux do
+              url "https://github.com/OpenDKG/LockTier/releases/download/$TAG/locktier-cli-linux-x64.tar.gz"
+              sha256 "$cli_lin_sha"
+            end
+
+            def install
+              bin.install "locktier"
+            end
+
+            test do
+              assert_match "$VERSION", shell_output("#{bin}/locktier --version")
+            end
+          end
+          EOF
+
+          cd tap
+          git config user.name 'a-51-50'
+          git config user.email '51213010+a-51-50@users.noreply.github.com'
+          git add Formula/locktier.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "locktier $VERSION"
+            git push origin HEAD
+          fi
+
+  publish-winget:
+    name: Submit Winget manifest PR (conditional)
+    needs: publish
+    if: ${{ github.repository == 'OpenDKG/LockTier' && secrets.WINGET_TOKEN != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Submit OpenDKG.LockTier to winget-pkgs
+        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
+        with:
+          identifier: OpenDKG.LockTier
+          version: ${{ needs.publish.outputs.version }}
+          installers-regex: '^LockTier-Setup\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}
