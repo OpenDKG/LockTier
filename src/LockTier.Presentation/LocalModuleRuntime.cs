@@ -243,8 +243,16 @@ public static class LocalModuleRuntime
             var escapedMarkers = string.Join(" ", unixMarkers.Select(m => "'" + m.Replace("'", "'\\''", StringComparison.Ordinal) + "'"));
             var unixScript = $$"""
                 pids=""
+                my_uid=$(id -u)
                 for m in {{escapedMarkers}}; do
-                  matched=$(ps -u "$(id -u)" -o pid=,args= 2>/dev/null | awk -v m="$m" -v self="$$" 'index(tolower($0), tolower(m)) > 0 && $1 != self {print $1}')
+                  matched=$(ps -axo uid=,pid=,args= 2>/dev/null | awk -v uid="$my_uid" -v m="$m" -v self="$$" '
+                    $1 == uid && $2 != self {
+                      cmd = $0
+                      sub(/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]+/, "", cmd)
+                      if (index(tolower(cmd), "awk -v uid=") == 0 && index(tolower(cmd), tolower(m)) > 0) {
+                        print $2
+                      }
+                    }')
                   pids="$pids $matched"
                 done
                 uniq_pids=$(printf '%s\n' $pids | awk 'NF && !seen[$1]++')

@@ -815,12 +815,15 @@ public sealed class UpdateCheckService : IDisposable
         string? assetName,
         bool isWindows,
         bool isLinux,
-        bool isMacOS)
+        bool isMacOS,
+        System.Runtime.InteropServices.Architecture? architecture = null)
     {
         if (string.IsNullOrWhiteSpace(assetName))
         {
             return false;
         }
+
+        var arch = architecture ?? System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture;
 
         if (isWindows)
         {
@@ -829,14 +832,18 @@ public sealed class UpdateCheckService : IDisposable
 
         if (isLinux)
         {
+            var debSuffix = arch == System.Runtime.InteropServices.Architecture.Arm64 ? "_arm64.deb" : "_amd64.deb";
             return assetName.StartsWith("locktier-firewall_", StringComparison.Ordinal) &&
-                   assetName.EndsWith("_amd64.deb", StringComparison.Ordinal);
+                   assetName.EndsWith(debSuffix, StringComparison.Ordinal);
         }
 
         if (isMacOS)
         {
+            var macSuffix = arch == System.Runtime.InteropServices.Architecture.Arm64
+                ? "-osx-arm64-adhoc.zip"
+                : "-osx-x64-adhoc.zip";
             return assetName.StartsWith("LockTier-", StringComparison.Ordinal) &&
-                   assetName.EndsWith("-osx-x64-adhoc.zip", StringComparison.Ordinal);
+                   assetName.EndsWith(macSuffix, StringComparison.Ordinal);
         }
 
         return false;

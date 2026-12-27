@@ -340,14 +340,21 @@ public sealed class MacDoctor
     private void CheckFilterExtension(List<DoctorCheck> checks)
     {
         var result = _runner.Run(SystemExtensionsCtl, ["list"], ToolTimeout);
-        var line = result.StandardOutput
+        var matchingLines = result.StandardOutput
             .Split('\n')
-            .FirstOrDefault(candidate => candidate.Contains("com.locktier.firewall.filter", StringComparison.Ordinal));
-        if (line is null)
+            .Where(candidate => candidate.Contains("com.locktier.firewall.filter", StringComparison.Ordinal))
+            .ToArray();
+        if (matchingLines.Length == 0)
         {
             checks.Add(new DoctorCheck(DoctorCheck.Warn, "filter extension", "com.locktier.firewall.filter is not listed by systemextensionsctl"));
             return;
         }
+
+        // Upgrades often leave an older "[terminated waiting to uninstall on reboot]" row ahead of
+        // the newly activated "[activated enabled]" entry; prefer any active entry.
+        var line = matchingLines.FirstOrDefault(candidate =>
+                       candidate.Contains("activated enabled", StringComparison.Ordinal))
+                   ?? matchingLines[0];
 
         var state = line[(line.LastIndexOf('[') is var start && start >= 0 ? start : 0)..].Trim();
         var active = state.Contains("activated enabled", StringComparison.Ordinal);
