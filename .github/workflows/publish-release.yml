@@ -232,9 +232,9 @@ jobs:
           cli_lin_sha=$(awk '/locktier-cli-linux-x64\.tar\.gz$/{print $1}' /tmp/hb/SHA256SUMS.txt)
           test -n "$cli_arm_sha" && test -n "$cli_x64_sha" && test -n "$cli_lin_sha"
 
-          mkdir -p tap/Formula
-          cat > tap/Formula/locktier.rb <<EOF
-          class Locktier < Formula
+          mkdir -p tap/Formula tap/Casks
+          cat > tap/Formula/locktier-cli.rb <<EOF
+          class LocktierCli < Formula
             desc "Local-first 13-layer endpoint shield, AI agent & MCP guard, and AI Security Gateway CLI"
             homepage "https://opendkg.org/locktier/"
             version "$VERSION"
@@ -260,15 +260,117 @@ jobs:
             end
 
             test do
-              assert_match "$VERSION", shell_output("#{bin}/locktier --version")
+              assert_match "$VERSION", shell_output("#{bin}/locktier version")
             end
           end
           EOF
 
+          mac_arm_line=$(grep -E "LockTier-${VERSION}-[0-9]+-osx-arm64(-adhoc)?\.zip$" /tmp/hb/SHA256SUMS.txt | head -n 1 || true)
+          mac_x64_line=$(grep -E "LockTier-${VERSION}-[0-9]+-osx-x64(-adhoc)?\.zip$" /tmp/hb/SHA256SUMS.txt | head -n 1 || true)
+          if [ -n "$mac_arm_line" ] && [ -n "$mac_x64_line" ]; then
+            mac_arm_sha=$(printf '%s' "$mac_arm_line" | awk '{print $1}')
+            mac_arm_file=$(printf '%s' "$mac_arm_line" | awk '{print $2}' | sed 's/^\*//')
+            mac_x64_sha=$(printf '%s' "$mac_x64_line" | awk '{print $1}')
+            mac_build=$(printf '%s' "$mac_arm_file" | sed -E "s/^LockTier-${VERSION}-([0-9]+)-.*/\1/")
+            if printf '%s' "$mac_arm_file" | grep -q -- '-adhoc\.zip$'; then
+              suffix="-adhoc.zip"
+              caveat_block=$'\n  caveats <<~EOS\n    This build is ad-hoc signed while Apple Developer ID notarization is pending.\n    If macOS Gatekeeper blocks first launch, run: xattr -dr com.apple.quarantine /Applications/LockTier.app\n  EOS'
+            else
+              suffix=".zip"
+              caveat_block=""
+            fi
+            cat > tap/Casks/locktier.rb <<EOF
+          cask "locktier" do
+            arch arm: "osx-arm64", intel: "osx-x64"
+            version "${VERSION},${mac_build}"
+
+            sha256 arm:   "${mac_arm_sha}",
+                   intel: "${mac_x64_sha}"
+
+            url "https://github.com/OpenDKG/LockTier/releases/download/v#{version.csv.first}/LockTier-#{version.csv.first}-#{version.csv.second}-#{arch}${suffix}"
+            name "LockTier"
+            desc "Local-first 13-layer endpoint shield, AI agent & MCP guard, and AI Security Gateway"
+            homepage "https://opendkg.org/locktier/"
+
+            app "LockTier.app"${caveat_block}
+          end
+          EOF
+          fi
+
           cd tap
           git config user.name 'a-51-50'
           git config user.email '51213010+a-51-50@users.noreply.github.com'
-          git add Formula/locktier.rb
+          git add Formula/locktier-cli.rb Casks/locktier.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "locktier $VERSION"
+            git push origin HEAD
+          fi
+
+  publish-scoop:
+    name: Update Windows Scoop Bucket (conditional)
+    needs: publish
+    if: ${{ github.repository == 'OpenDKG/LockTier' && secrets.SCOOP_BUCKET_DEPLOY_KEY != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout OpenDKG/scoop-bucket
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: OpenDKG/scoop-bucket
+          path: scoop
+          ssh-key: ${{ secrets.SCOOP_BUCKET_DEPLOY_KEY }}
+          persist-credentials: true
+      - name: Update locktier-cli & locktier-portable Scoop manifests
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          VERSION: ${{ needs.publish.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/sc scoop/bucket
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p 'SHA256SUMS.txt' -D /tmp/sc
+          cli_sha=$(awk '/locktier-cli-win-x64\.zip$/{print $1}' /tmp/sc/SHA256SUMS.txt)
+          port_sha=$(awk "/LockTier-${VERSION}-win-x64\\.zip$/{print \$1}" /tmp/sc/SHA256SUMS.txt)
+          test -n "$cli_sha" && test -n "$port_sha"
+
+          jq -n --arg ver "$VERSION" --arg tag "$TAG" --arg sha "$cli_sha" '{
+            version: $ver,
+            description: "Local-first 13-layer endpoint shield, AI agent & MCP guard, and AI Security Gateway CLI",
+            homepage: "https://opendkg.org/locktier/",
+            license: "GPL-3.0-or-later",
+            architecture: {
+              "64bit": {
+                url: ("https://github.com/OpenDKG/LockTier/releases/download/" + $tag + "/locktier-cli-win-x64.zip"),
+                hash: $sha
+              }
+            },
+            bin: "locktier.exe",
+            checkver: { github: "https://github.com/OpenDKG/LockTier" }
+          }' > scoop/bucket/locktier-cli.json
+
+          jq -n --arg ver "$VERSION" --arg tag "$TAG" --arg sha "$port_sha" '{
+            version: $ver,
+            description: "LockTier Desktop & Service portable bundle (Windows x64)",
+            homepage: "https://opendkg.org/locktier/",
+            license: "GPL-3.0-or-later",
+            architecture: {
+              "64bit": {
+                url: ("https://github.com/OpenDKG/LockTier/releases/download/" + $tag + "/LockTier-" + $ver + "-win-x64.zip"),
+                hash: $sha
+              }
+            },
+            bin: ["locktier.exe", "LockTier.Desktop.exe"],
+            shortcuts: [["LockTier.Desktop.exe", "LockTier"]],
+            checkver: { github: "https://github.com/OpenDKG/LockTier" }
+          }' > scoop/bucket/locktier-portable.json
+
+          cd scoop
+          git config user.name 'a-51-50'
+          git config user.email '51213010+a-51-50@users.noreply.github.com'
+          git add bucket/locktier-cli.json bucket/locktier-portable.json
           if ! git diff --cached --quiet; then
             git commit -m "locktier $VERSION"
             git push origin HEAD
