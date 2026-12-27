@@ -164,8 +164,22 @@ public static class EnforcementPolicyValidator
 /// <summary>Scope matching shared by rules and protected resources.</summary>
 internal static class EnforcementScopeMatcher
 {
-    internal static bool MatchesTarget(string? scope, AgentActionRequest request) =>
-        MatchesScope(scope, request.Target) || MatchesScope(scope, request.ProcessPath);
+    internal static bool MatchesTarget(string? scope, AgentActionRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(scope))
+        {
+            return false;
+        }
+
+        if (!LooksLikePath(scope))
+        {
+            return request.Kind is AgentActionKind.NetworkConnect or AgentActionKind.HttpRequest
+                && MatchesHost(scope, request.Target ?? string.Empty);
+        }
+
+        return MatchesPath(scope, request.Target ?? string.Empty)
+            || MatchesPath(scope, request.ProcessPath ?? string.Empty);
+    }
 
     internal static bool MatchesScope(string? scope, string? candidate)
     {
@@ -177,17 +191,46 @@ internal static class EnforcementScopeMatcher
         return LooksLikePath(scope) ? MatchesPath(scope, candidate) : MatchesHost(scope, candidate);
     }
 
-    private static bool LooksLikePath(string scope) =>
-        scope.Contains('/', StringComparison.Ordinal)
-        || scope.Contains('\\', StringComparison.Ordinal)
-        || (scope.Length > 1 && scope[1] == ':');
+    private static bool LooksLikePath(string scope)
+    {
+        var trimmed = scope.Trim().Trim('"', '\'');
+        if (trimmed.Length == 0)
+        {
+            return false;
+        }
+
+        if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (System.Net.IPAddress.TryParse(trimmed, out _))
+        {
+            return false;
+        }
+
+        return trimmed.Contains('/', StringComparison.Ordinal)
+            || trimmed.Contains('\\', StringComparison.Ordinal)
+            || (trimmed.Length >= 2 && char.IsAsciiLetter(trimmed[0]) && trimmed[1] == ':' &&
+                (trimmed.Length == 2 || trimmed[2] is '\\' or '/'));
+    }
 
     private static bool MatchesPath(string scope, string candidate)
     {
+        if (string.IsNullOrWhiteSpace(candidate))
+        {
+            return false;
+        }
+
         var normalizedScope = NormalizePath(scope);
+        var resolvedScope = TryResolveRealFilesystemPath(scope);
+        var normalizedResolvedScope = !string.IsNullOrWhiteSpace(resolvedScope)
+            ? NormalizePath(resolvedScope)
+            : null;
         var normalizedCandidate = NormalizePath(candidate);
 
-        if (MatchesNormalizedPath(normalizedScope, normalizedCandidate))
+        if (MatchesNormalizedScopeVariants(normalizedScope, normalizedResolvedScope, normalizedCandidate))
         {
             return true;
         }
@@ -195,16 +238,30 @@ internal static class EnforcementScopeMatcher
         // K61: Resolve real filesystem junctions/symlinks and Windows 8.3 short paths when present on disk.
         var resolvedReal = TryResolveRealFilesystemPath(candidate);
         if (!string.IsNullOrWhiteSpace(resolvedReal) &&
-            MatchesNormalizedPath(normalizedScope, NormalizePath(resolvedReal)))
+            MatchesNormalizedScopeVariants(normalizedScope, normalizedResolvedScope, NormalizePath(resolvedReal)))
         {
             return true;
         }
 
         // NTFS hard links have no textual relation to the protected path: the same file is reachable
-        // from any directory on the volume. Compare file identities when the candidate has more than
-        // one link (single-link files, the common case, pay only for one open/info call).
-        return IsHardLinkAliasOfScope(normalizedScope, candidate);
+        // from any directory on the volume. Enumerate the candidate file's hard-link names directly
+        // via FindFirstFileNameW/FindNextFileNameW (O(linkCount), zero directory traversal).
+        if (IsHardLinkAliasOfScope(normalizedScope, candidate))
+        {
+            return true;
+        }
+
+        return normalizedResolvedScope is not null
+            && !string.Equals(normalizedResolvedScope, normalizedScope, StringComparison.OrdinalIgnoreCase)
+            && IsHardLinkAliasOfScope(normalizedResolvedScope, candidate);
     }
+
+    private static bool MatchesNormalizedScopeVariants(
+        string normalizedScope,
+        string? normalizedResolvedScope,
+        string normalizedCandidate) =>
+        MatchesNormalizedPath(normalizedScope, normalizedCandidate)
+        || (normalizedResolvedScope is not null && MatchesNormalizedPath(normalizedResolvedScope, normalizedCandidate));
 
     private static bool MatchesNormalizedPath(string normalizedScope, string normalizedCandidate)
     {
@@ -397,37 +454,71 @@ internal static class EnforcementScopeMatcher
                 return false;
             }
 
-            var scopePath = normalizedScope.Replace('/', '\\');
-            if (File.Exists(scopePath))
-            {
-                return HasSameFileIdentity(candidateInfo, scopePath);
-            }
-
-            if (!Directory.Exists(scopePath))
+            var fullCandidate = Path.GetFullPath(expanded);
+            var volumeRoot = Path.GetPathRoot(fullCandidate)?.TrimEnd('\\');
+            if (string.IsNullOrEmpty(volumeRoot))
             {
                 return false;
             }
 
-            var scanned = 0;
-            var options = new EnumerationOptions
-            {
-                RecurseSubdirectories = true,
-                IgnoreInaccessible = true,
-                AttributesToSkip = FileAttributes.ReparsePoint,
-                MaxRecursionDepth = 4,
-                ReturnSpecialDirectories = false,
-            };
-            foreach (var file in Directory.EnumerateFiles(scopePath, "*", options))
-            {
-                if (++scanned > 4096)
-                {
-                    break;
-                }
+            const int ErrorMoreData = 234;
+            const int MaxLinksToInspect = 1024;
+            var invalidHandle = new IntPtr(-1);
 
-                if (HasSameFileIdentity(candidateInfo, file))
+            var buffer = new char[512];
+            var length = (uint)buffer.Length;
+            var findHandle = FindFirstFileNameW(fullCandidate, 0, ref length, buffer);
+            if (findHandle == invalidHandle && Marshal.GetLastWin32Error() == ErrorMoreData && length > 0 && length <= 32768)
+            {
+                buffer = new char[length];
+                findHandle = FindFirstFileNameW(fullCandidate, 0, ref length, buffer);
+            }
+
+            if (findHandle == invalidHandle)
+            {
+                return false;
+            }
+
+            try
+            {
+                var inspected = 0;
+                while (inspected++ < MaxLinksToInspect)
                 {
-                    return true;
+                    var nullIndex = Array.IndexOf(buffer, '\0');
+                    var linkLength = nullIndex >= 0 ? nullIndex : (int)Math.Min(length, (uint)buffer.Length);
+                    if (linkLength > 0)
+                    {
+                        var relativeLink = new string(buffer, 0, linkLength);
+                        var fullLink = relativeLink.StartsWith('\\')
+                            ? volumeRoot + relativeLink
+                            : volumeRoot + "\\" + relativeLink;
+                        if (MatchesNormalizedPath(normalizedScope, NormalizePath(fullLink)))
+                        {
+                            return true;
+                        }
+                    }
+
+                    length = (uint)buffer.Length;
+                    if (!FindNextFileNameW(findHandle, ref length, buffer))
+                    {
+                        if (Marshal.GetLastWin32Error() == ErrorMoreData && length > 0 && length <= 32768)
+                        {
+                            buffer = new char[length];
+                            if (!FindNextFileNameW(findHandle, ref length, buffer))
+                            {
+                                break;
+                            }
+                        }
+                        else
+                        {
+                            break;
+                        }
+                    }
                 }
+            }
+            finally
+            {
+                FindClose(findHandle);
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
@@ -435,27 +526,6 @@ internal static class EnforcementScopeMatcher
         }
 
         return false;
-    }
-
-    [SupportedOSPlatform("windows")]
-    private static bool HasSameFileIdentity(ByHandleFileInformation candidateInfo, string scopePath)
-    {
-        try
-        {
-            using var scopeHandle = File.OpenHandle(
-                scopePath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete);
-            return GetFileInformationByHandle(scopeHandle, out var scopeInfo) &&
-                   scopeInfo.VolumeSerialNumber == candidateInfo.VolumeSerialNumber &&
-                   scopeInfo.FileIndexHigh == candidateInfo.FileIndexHigh &&
-                   scopeInfo.FileIndexLow == candidateInfo.FileIndexLow;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-        {
-            return false;
-        }
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -478,6 +548,22 @@ internal static class EnforcementScopeMatcher
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetFileInformationByHandle(SafeFileHandle hFile, out ByHandleFileInformation fileInformation);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr FindFirstFileNameW(
+        string lpFileName,
+        uint dwFlags,
+        ref uint stringLength,
+        [Out] char[] linkName);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool FindNextFileNameW(
+        IntPtr hFindStream,
+        ref uint stringLength,
+        [Out] char[] linkName);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool FindClose(IntPtr hFindFile);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern uint QueryDosDeviceW(string lpDeviceName, [Out] char[] lpTargetPath, uint ucchMax);
@@ -541,16 +627,18 @@ internal static class EnforcementScopeMatcher
         }
 
         var isDriveRoot = !isUnc && !isUnixRoot && parts[0].Length == 2 && parts[0][1] == ':';
-        var anchorCount = isDriveRoot ? 1 : 0;
+        var anchorCount = isUnc ? Math.Min(2, parts.Length) : (isDriveRoot ? 1 : 0);
         var stripStreams = isDriveRoot || isUnc;
         var resolved = new List<string>(parts.Length);
 
         for (var index = 0; index < parts.Length; index++)
         {
             var part = parts[index];
+            var isProtectedAnchor = (isDriveRoot && index == 0) || (isUnc && index < 2);
             // NTFS alternate data streams ("file::$DATA" / "file:stream:$DATA") open the same file;
             // strip the stream suffix so protected-scope matching cannot be bypassed with it.
-            if (stripStreams && !(isDriveRoot && index == 0))
+            // Preserve UNC server/share anchors (including WSL \\wsl.localhost\<distro>\...).
+            if (stripStreams && !isProtectedAnchor)
             {
                 var colon = part.IndexOf(':', StringComparison.Ordinal);
                 if (colon >= 0)
@@ -584,7 +672,7 @@ internal static class EnforcementScopeMatcher
 
             // Windows strips trailing dots and spaces on NTFS path components; normalize them
             // so "id_rsa." or ".ssh /id_rsa " cannot evade protected-scope matching.
-            if (stripStreams && !(isDriveRoot && index == 0))
+            if (stripStreams && !isProtectedAnchor)
             {
                 part = part.TrimEnd('.', ' ');
                 if (part.Length == 0)

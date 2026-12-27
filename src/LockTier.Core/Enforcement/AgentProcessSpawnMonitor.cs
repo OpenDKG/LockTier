@@ -17,15 +17,17 @@ public sealed class AgentProcessSpawnMonitor
 
     private readonly HashSet<string> _seen = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<string> _order = new();
-    private readonly Dictionary<int, long> _agentDescendants = new();
-    private readonly Queue<(int Pid, long Sequence)> _agentLineageOrder = new();
+    private readonly Dictionary<(int Pid, DateTimeOffset StartTimeUtc), long> _agentDescendants = new();
+    private readonly Queue<((int Pid, DateTimeOffset StartTimeUtc) Key, long Sequence)> _agentLineageOrder = new();
     private readonly int _capacity;
+    private readonly Func<int, DateTimeOffset?>? _resolveProcessStartTimeUtc;
     private long _agentLineageSequence;
 
-    public AgentProcessSpawnMonitor(int capacity = 256)
+    public AgentProcessSpawnMonitor(int capacity = 256, Func<int, DateTimeOffset?>? resolveProcessStartTimeUtc = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
         _capacity = capacity;
+        _resolveProcessStartTimeUtc = resolveProcessStartTimeUtc;
     }
 
     /// <summary>Number of distinct non-allowed observations currently remembered.</summary>
@@ -41,13 +43,19 @@ public sealed class AgentProcessSpawnMonitor
     {
         ArgumentNullException.ThrowIfNull(spawn);
 
+        var parentStartTime = spawn.ParentStartTimeUtc
+                              ?? (spawn.ParentProcessId > 0 ? _resolveProcessStartTimeUtc?.Invoke(spawn.ParentProcessId) : null)
+                              ?? DateTimeOffset.MinValue;
         var parentInLineage = spawn.ParentProcessId > 0 &&
-                              _agentDescendants.ContainsKey(spawn.ParentProcessId);
+                              _agentDescendants.ContainsKey((spawn.ParentProcessId, parentStartTime));
         var parentIsAgent = AgentProcessSpawnPolicy.IsAgentImage(spawn.ParentImagePath);
         var decision = AgentProcessSpawnPolicy.Evaluate(spawn, allowlist, parentInLineage);
         if ((parentInLineage || parentIsAgent) && spawn.ProcessId > 0)
         {
-            RememberAgentDescendant(spawn.ProcessId);
+            var childStartTime = spawn.ProcessStartTimeUtc
+                                 ?? _resolveProcessStartTimeUtc?.Invoke(spawn.ProcessId)
+                                 ?? DateTimeOffset.MinValue;
+            RememberAgentDescendant(spawn.ProcessId, childStartTime);
         }
 
         if (decision.Verdict == ProcessSpawnVerdict.Allow)
@@ -72,17 +80,18 @@ public sealed class AgentProcessSpawnMonitor
         return new ProcessSpawnAudit(spawn, decision);
     }
 
-    private void RememberAgentDescendant(int processId)
+    private void RememberAgentDescendant(int processId, DateTimeOffset startTimeUtc)
     {
+        var key = (processId, startTimeUtc);
         var sequence = ++_agentLineageSequence;
-        _agentDescendants[processId] = sequence;
-        _agentLineageOrder.Enqueue((processId, sequence));
+        _agentDescendants[key] = sequence;
+        _agentLineageOrder.Enqueue((key, sequence));
         while (_agentLineageOrder.Count > MaxAgentLineagePids)
         {
             var oldest = _agentLineageOrder.Dequeue();
-            if (_agentDescendants.TryGetValue(oldest.Pid, out var current) && current == oldest.Sequence)
+            if (_agentDescendants.TryGetValue(oldest.Key, out var current) && current == oldest.Sequence)
             {
-                _agentDescendants.Remove(oldest.Pid);
+                _agentDescendants.Remove(oldest.Key);
             }
         }
     }

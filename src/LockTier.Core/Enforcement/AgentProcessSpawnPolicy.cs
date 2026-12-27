@@ -18,7 +18,14 @@ public sealed record ProcessSpawnEvent(
     int ParentProcessId,
     string ImagePath,
     string ParentImagePath,
-    DateTimeOffset At);
+    DateTimeOffset At)
+{
+    /// <summary>Optional OS start time of the child process (prevents PID recycling lineage poisoning).</summary>
+    public DateTimeOffset? ProcessStartTimeUtc { get; init; }
+
+    /// <summary>Optional OS start time of the parent process (prevents PID recycling lineage poisoning).</summary>
+    public DateTimeOffset? ParentStartTimeUtc { get; init; }
+}
 
 /// <summary>
 /// F-19 part B: decides what an agent child process means before the service records or stops it.
@@ -67,7 +74,7 @@ public static class AgentProcessSpawnPolicy
         "httpd.exe", "httpd",
         "apache2", "apache2.exe",
         "caddy.exe", "caddy", "iisexpress.exe", "iisexpress",
-        "php.exe", "php", "php-fpm", "php-cgi.exe", "php-cgi",
+        "php-fpm", "php-cgi.exe", "php-cgi",
         "tomcat.exe", "tomcat", "tomcat9.exe", "tomcat10.exe",
         "uvicorn", "gunicorn",
     ];
@@ -77,7 +84,7 @@ public static class AgentProcessSpawnPolicy
         "cmd.exe", "cmd",
         "powershell.exe", "powershell", "pwsh.exe", "pwsh",
         "sh", "bash", "zsh", "dash", "ash",
-        "conhost.exe", "conhost", "rundll32.exe", "rundll32", "svchost.exe", "svchost",
+        "rundll32.exe", "rundll32", "svchost.exe", "svchost",
         "whoami.exe", "whoami",
         "net.exe", "net1.exe", "nltest.exe", "systeminfo.exe", "ipconfig.exe",
         "curl.exe", "curl", "wget.exe", "wget",
@@ -134,6 +141,7 @@ public static class AgentProcessSpawnPolicy
 
         if (parent.Length > 0 &&
             IsWebServerParent(parent) &&
+            !(!staging && IsLegitimateWebServerChild(FileName(parent), name)) &&
             (IsWebServerShellOrReconChild(name) ||
              (executable && (staging || !IsNodeRuntimeParent(parent)))))
         {
@@ -186,14 +194,72 @@ public static class AgentProcessSpawnPolicy
     private static bool IsAgent(string parent)
     {
         var name = FileName(parent);
+        if (name.Length == 0)
+        {
+            return false;
+        }
+
+        var stem = StripExecutableExtension(name);
         foreach (var agent in AgentNames)
         {
-            if (name.Contains(agent, StringComparison.OrdinalIgnoreCase) ||
-                parent.Contains("\\" + agent + "\\", StringComparison.OrdinalIgnoreCase) ||
-                parent.Contains("/" + agent + "/", StringComparison.OrdinalIgnoreCase))
+            if (stem.Equals(agent, StringComparison.OrdinalIgnoreCase) ||
+                stem.StartsWith(agent + "-", StringComparison.OrdinalIgnoreCase) ||
+                stem.StartsWith(agent + "_", StringComparison.OrdinalIgnoreCase) ||
+                stem.StartsWith(agent + ".", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
+        }
+
+        return false;
+    }
+
+    private static string StripExecutableExtension(string fileName)
+    {
+        foreach (var ext in ExecutableExtensions)
+        {
+            if (fileName.EndsWith(ext, StringComparison.OrdinalIgnoreCase) && fileName.Length > ext.Length)
+            {
+                return fileName[..^ext.Length];
+            }
+        }
+
+        return fileName;
+    }
+
+    private static bool IsLegitimateWebServerChild(string parentName, string childName)
+    {
+        if (parentName.Equals("iisexpress.exe", StringComparison.OrdinalIgnoreCase) ||
+            parentName.Equals("iisexpress", StringComparison.OrdinalIgnoreCase))
+        {
+            return childName.Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("dotnet", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("csc.exe", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("csc", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("vbcscompiler.exe", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("vbcscompiler", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (parentName.Equals("nginx.exe", StringComparison.OrdinalIgnoreCase) ||
+            parentName.Equals("nginx", StringComparison.OrdinalIgnoreCase) ||
+            parentName.Equals("apache2", StringComparison.OrdinalIgnoreCase) ||
+            parentName.Equals("apache2.exe", StringComparison.OrdinalIgnoreCase) ||
+            parentName.Equals("httpd", StringComparison.OrdinalIgnoreCase) ||
+            parentName.Equals("httpd.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            return childName.StartsWith("php-fpm", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("php-cgi", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("php-cgi.exe", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (parentName.Equals("uvicorn", StringComparison.OrdinalIgnoreCase) ||
+            parentName.Equals("gunicorn", StringComparison.OrdinalIgnoreCase))
+        {
+            return childName.Equals("python", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("python.exe", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("python3", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("python3.exe", StringComparison.OrdinalIgnoreCase) ||
+                   childName.StartsWith("python3.", StringComparison.OrdinalIgnoreCase);
         }
 
         return false;
