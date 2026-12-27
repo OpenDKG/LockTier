@@ -19,23 +19,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "lib\Common.ps1")
 $root = Split-Path -Parent $PSScriptRoot
-
-function Resolve-Dotnet {
-    $dotnet = (Get-Command dotnet -ErrorAction SilentlyContinue).Source
-    if ($dotnet) {
-        $sdks = & $dotnet --list-sdks 2>$null
-        if (-not $sdks) { $dotnet = $null }
-    }
-
-    if (-not $dotnet) {
-        $perUser = Join-Path $env:USERPROFILE ".dotnet\dotnet.exe"
-        if (Test-Path $perUser) { $dotnet = $perUser }
-    }
-
-    if (-not $dotnet) { throw "dotnet CLI not found. Install the .NET 10 SDK." }
-    return $dotnet
-}
 
 $dotnet = Resolve-Dotnet
 $serviceProject = Join-Path $root "src\LockTier.Service\LockTier.Service.csproj"

@@ -54,28 +54,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "lib\Common.ps1")
 $root = Split-Path -Parent $PSScriptRoot
 $artifactsRoot = [IO.Path]::GetFullPath((Join-Path $root "artifacts"))
-
-function Resolve-Dotnet {
-    $dotnet = (Get-Command dotnet -ErrorAction SilentlyContinue).Source
-    if ($dotnet) {
-        $sdks = & $dotnet --list-sdks 2>$null
-        if (-not $sdks) { $dotnet = $null }
-    }
-
-    if (-not $dotnet) {
-        foreach ($candidate in @(
-            (Join-Path $env:USERPROFILE ".dotnet-sdk\dotnet.exe"),
-            (Join-Path $env:USERPROFILE ".dotnet\dotnet.exe")
-        )) {
-            if (Test-Path $candidate) { $dotnet = $candidate; break }
-        }
-    }
-
-    if (-not $dotnet) { throw "dotnet CLI not found. Install the .NET 10 SDK." }
-    return $dotnet
-}
 
 function Resolve-MakeAppx {
     param([string]$ExplicitPath)

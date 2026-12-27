@@ -17,6 +17,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "lib\Common.ps1")
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root "artifacts\publish\win-x64\LockTier.Desktop.exe"
 
@@ -30,17 +31,6 @@ if ($Standalone) {
     return
 }
 
-$dotnet = (Get-Command dotnet -ErrorAction SilentlyContinue).Source
-if ($dotnet) {
-    $sdks = & $dotnet --list-sdks 2>$null
-    if (-not $sdks) { $dotnet = $null }
-}
-
-if (-not $dotnet) {
-    $perUser = Join-Path $env:USERPROFILE ".dotnet\dotnet.exe"
-    if (Test-Path $perUser) { $dotnet = $perUser }
-}
-
-if (-not $dotnet) { throw "dotnet CLI not found on PATH. Install the .NET 10 SDK (global.json) or use -Standalone." }
+$dotnet = Resolve-Dotnet -NotFoundMessage "dotnet CLI not found on PATH. Install the .NET 10 SDK (global.json) or use -Standalone."
 
 & $dotnet run --project (Join-Path $root "src\LockTier.Desktop.Avalonia.Windows\LockTier.Desktop.Avalonia.Windows.csproj") -c Release

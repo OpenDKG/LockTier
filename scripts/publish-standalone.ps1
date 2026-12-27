@@ -20,6 +20,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "lib\Common.ps1")
 $root = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $root "src\LockTier.Desktop.Avalonia.Windows\LockTier.Desktop.Avalonia.Windows.csproj"
 
@@ -37,22 +38,7 @@ if ($Output) {
 }
 
 Write-Host "Publishing standalone win-x64 build..." -ForegroundColor Cyan
-$dotnet = (Get-Command dotnet -ErrorAction SilentlyContinue).Source
-if ($dotnet) {
-    $sdks = & $dotnet --list-sdks 2>$null
-    if (-not $sdks) { $dotnet = $null }
-}
-
-if (-not $dotnet) {
-    foreach ($candidate in @(
-        (Join-Path $env:USERPROFILE ".dotnet-sdk\dotnet.exe"),
-        (Join-Path $env:USERPROFILE ".dotnet\dotnet.exe")
-    )) {
-        if (Test-Path $candidate) { $dotnet = $candidate; break }
-    }
-}
-
-if (-not $dotnet) { throw "dotnet CLI not found. Install the .NET 10 SDK pinned in global.json." }
+$dotnet = Resolve-Dotnet -NotFoundMessage "dotnet CLI not found. Install the .NET 10 SDK pinned in global.json."
 
 # Publish locks from an earlier run would be checked as if they came from this one.
 Get-ChildItem -Path (Join-Path $root "src") -Recurse -File -Filter "publish.packages.lock.json" |
