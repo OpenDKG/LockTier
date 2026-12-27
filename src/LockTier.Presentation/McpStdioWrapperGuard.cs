@@ -1328,7 +1328,15 @@ public sealed class McpStdioWrapperGuard
         }
 
         using var ecdsa = ECDsa.Create();
-        ecdsa.ImportFromPem(publicKeyPem);
+        try
+        {
+            ecdsa.ImportFromPem(publicKeyPem);
+        }
+        catch (Exception ex) when (ex is CryptographicException or ArgumentException or FormatException)
+        {
+            error = $"Invalid receipt signing public key: {ex.Message}";
+            return false;
+        }
 
         var expectedPrevHash = new string('0', 64);
         long expectedSeq = 1;
@@ -1336,7 +1344,17 @@ public sealed class McpStdioWrapperGuard
         foreach (var rawLine in File.ReadLines(receiptsPath))
         {
             if (string.IsNullOrWhiteSpace(rawLine)) continue;
-            var r = JsonSerializer.Deserialize<SignedActionReceipt>(rawLine);
+            SignedActionReceipt? r;
+            try
+            {
+                r = JsonSerializer.Deserialize<SignedActionReceipt>(rawLine);
+            }
+            catch (JsonException ex)
+            {
+                error = $"Malformed receipt JSON at sequence {expectedSeq}: {ex.Message}";
+                return false;
+            }
+
             if (r is null)
             {
                 error = $"Malformed receipt at sequence {expectedSeq}.";
@@ -1358,8 +1376,19 @@ public sealed class McpStdioWrapperGuard
                 return false;
             }
 
-            var sigBytes = Convert.FromBase64String(r.Signature);
-            if (!ecdsa.VerifyHash(computedBytes, sigBytes))
+            bool sigValid;
+            try
+            {
+                var sigBytes = Convert.FromBase64String(r.Signature);
+                sigValid = ecdsa.VerifyHash(computedBytes, sigBytes);
+            }
+            catch (Exception ex) when (ex is FormatException or CryptographicException or ArgumentException)
+            {
+                error = $"Invalid or corrupted ECDSA signature at sequence {r.Sequence}: {ex.Message}";
+                return false;
+            }
+
+            if (!sigValid)
             {
                 error = $"Invalid ECDSA signature at sequence {r.Sequence}.";
                 return false;
@@ -1477,7 +1506,7 @@ public sealed class McpStdioWrapperGuard
 
         var pendingToolsListIds = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>(JsonRpcIdKeyComparer.Instance);
         var pendingToolCalls = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(JsonRpcIdKeyComparer.Instance);
-        var stdoutLock = new SemaphoreSlim(1, 1);
+        using var stdoutLock = new SemaphoreSlim(1, 1);
         var stderrReader = new BoundedLineReader(proc.StandardError);
         var stdoutReader = new BoundedLineReader(proc.StandardOutput);
         var clientInputReader = new BoundedLineReader(clientInput);
@@ -1785,9 +1814,33 @@ public sealed class McpStdioWrapperGuard
             proc.StandardInput.Close();
         }, ct);
 
-        await Task.WhenAll(clientToChildTask, childToClientTask, stderrTask).ConfigureAwait(false);
-        await proc.WaitForExitAsync(ct).ConfigureAwait(false);
-        return proc.ExitCode;
+        try
+        {
+            await Task.WhenAll(clientToChildTask, childToClientTask, stderrTask).ConfigureAwait(false);
+            await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+            return proc.ExitCode;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return 0;
+        }
+        finally
+        {
+            if (ct.IsCancellationRequested)
+            {
+                try
+                {
+                    if (!proc.HasExited)
+                    {
+                        proc.Kill(entireProcessTree: true);
+                    }
+                }
+                catch
+                {
+                    // Best-effort cleanup of cancelled MCP child process.
+                }
+            }
+        }
     }
 
     private static string BuildJsonRpcError(JsonElement idEl, int code, string message)

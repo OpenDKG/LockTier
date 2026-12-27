@@ -335,7 +335,14 @@ internal static class Program
                         return 1;
                     }
                     var deleted = vault.DeleteSecret(alias);
-                    Console.WriteLine(deleted ? $"[VAULT DELETED] {alias}" : $"[VAULT NOT FOUND] {alias}");
+                    if (jsonOut)
+                    {
+                        Console.WriteLine(JsonSerializer.Serialize(new { alias, deleted }, PrettyJson));
+                    }
+                    else
+                    {
+                        Console.WriteLine(deleted ? $"[VAULT DELETED] {alias}" : $"[VAULT NOT FOUND] {alias}");
+                    }
                     return deleted ? 0 : 1;
 
                 default:
@@ -472,7 +479,7 @@ internal static class Program
     private static async Task<int> RunCheckIndicatorAsync(string[] args)
     {
         var relay = GetOptionValue(args, "--relay") ?? LockTierGuardModeStore.DefaultRelayBaseUrl;
-        var indicator = args.FirstOrDefault(a => !a.StartsWith('-'));
+        var indicator = GetFirstPositionalArg(args, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "--relay" });
         if (string.IsNullOrWhiteSpace(indicator))
         {
             Console.Error.WriteLine("Usage: locktier check <domain|ip|sha256|dep:...>");
@@ -1132,7 +1139,7 @@ internal static class Program
             || string.Equals(format, "markdown", StringComparison.OrdinalIgnoreCase);
         var localAudit = args.Any(a => string.Equals(a, "--local-audit", StringComparison.OrdinalIgnoreCase));
         var verifyRegistries = args.Any(a => string.Equals(a, "--verify-registries", StringComparison.OrdinalIgnoreCase));
-        var target = args.FirstOrDefault(a => !a.StartsWith('-'));
+        var target = GetFirstPositionalArg(args, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "--format" });
         if (string.IsNullOrWhiteSpace(target) || !Directory.Exists(target))
         {
             Console.Error.WriteLine("Usage: locktier scan-org <directory> [--json | --format md] [--local-audit] [--verify-registries]");
@@ -1687,6 +1694,28 @@ internal static class Program
                 return args[i + 1];
             }
         }
+        return null;
+    }
+
+    private static string? GetFirstPositionalArg(string[] args, HashSet<string> valueTakingOptions)
+    {
+        for (var i = 0; i < args.Length; i++)
+        {
+            var arg = args[i];
+            if (valueTakingOptions.Contains(arg))
+            {
+                i++;
+                continue;
+            }
+
+            if (arg.StartsWith('-'))
+            {
+                continue;
+            }
+
+            return arg;
+        }
+
         return null;
     }
 }
