@@ -274,6 +274,7 @@ public sealed class UnixSocketIpcTests
 
         using var temp = new TempDirectory();
         var paths = MacServicePaths.ForRoot(temp.Path);
+        PinCurrentProcess(paths.MachineDataDirectory);
         var policy = new PeerPolicy(OwnerUid: 501, AdminGroupMayWrite: true, _ => false);
         var transport = new UnixSocketIpcTransport(paths, _ => PeerAuthorization.Decide(501, policy));
 
@@ -471,6 +472,17 @@ public sealed class UnixSocketIpcTests
 
         // The mode is applied right after bind; give the listener a moment to reach listen().
         await Task.Delay(50, cancellationToken);
+    }
+
+    private static void PinCurrentProcess(string machineDataDirectory)
+    {
+        Directory.CreateDirectory(machineDataDirectory);
+        var exe = Environment.ProcessPath!;
+        using var stream = File.OpenRead(exe);
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
+        File.WriteAllText(
+            Path.Combine(machineDataDirectory, "trusted-clients.json"),
+            JsonSerializer.Serialize(new Dictionary<string, string> { ["testhost"] = hash }));
     }
 
     [DllImport("libc")]

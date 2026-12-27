@@ -32,6 +32,7 @@ public sealed class LinuxSocketIpcTests
 
         using var temp = new TempDirectory();
         var paths = LinuxServicePaths.ForRoot(temp.Path);
+        PinCurrentProcess(paths.MachineDataDirectory);
         var logs = new List<string>();
         var me = geteuid();
         var policy = new PeerPolicy(OwnerUid: me, AdminGroupMayWrite: true, _ => false);
@@ -248,6 +249,17 @@ public sealed class LinuxSocketIpcTests
         }
 
         await Task.Delay(50, cancellationToken);
+    }
+
+    private static void PinCurrentProcess(string machineDataDirectory)
+    {
+        Directory.CreateDirectory(machineDataDirectory);
+        var exe = Environment.ProcessPath!;
+        using var stream = File.OpenRead(exe);
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
+        File.WriteAllText(
+            Path.Combine(machineDataDirectory, "trusted-clients.json"),
+            JsonSerializer.Serialize(new Dictionary<string, string> { ["testhost"] = hash }));
     }
 
     [DllImport("libc")]

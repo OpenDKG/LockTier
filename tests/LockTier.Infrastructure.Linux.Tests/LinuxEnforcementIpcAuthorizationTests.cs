@@ -116,6 +116,7 @@ public sealed class LinuxEnforcementIpcAuthorizationTests
 
         using var temp = new TempDirectory();
         var paths = LinuxServicePaths.ForRoot(temp.Path);
+        PinCurrentProcess(paths.MachineDataDirectory);
         var dispatcher = new IpcRequestDispatcher(
             new IpcRequestHandlers
             {
@@ -148,6 +149,17 @@ public sealed class LinuxEnforcementIpcAuthorizationTests
             await cts.CancelAsync();
             await server;
         }
+    }
+
+    private static void PinCurrentProcess(string machineDataDirectory)
+    {
+        Directory.CreateDirectory(machineDataDirectory);
+        var exe = Environment.ProcessPath!;
+        using var stream = File.OpenRead(exe);
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
+        File.WriteAllText(
+            Path.Combine(machineDataDirectory, "trusted-clients.json"),
+            JsonSerializer.Serialize(new Dictionary<string, string> { ["testhost"] = hash }));
     }
 
     /// <summary>

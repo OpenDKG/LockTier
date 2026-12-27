@@ -60,7 +60,7 @@ public sealed class R114AgentCommandGuardNeuralHookTests : IDisposable
         }
 
         var scriptPath = Path.Combine(_tempDir.FullName, "test_r114.py");
-        var helpers = "import os\nfrom pathlib import Path\n\n" +
+        var helpers = "import os\nimport sys\nfrom pathlib import Path\n\n" +
                       AgentCommandGuard.PythonHelpers.Replace("\r\n", "\n", StringComparison.Ordinal);
         var script = helpers + """
 
@@ -100,19 +100,28 @@ public sealed class R114AgentCommandGuardNeuralHookTests : IDisposable
                 if base.exists():
                     shutil.rmtree(base, ignore_errors=True)
                 base.mkdir(parents=True)
+                if os.name == 'nt':
+                    data_parent = base
+                elif sys.platform == 'darwin':
+                    data_parent = base / 'Library' / 'Application Support'
+                    data_parent.mkdir(parents=True, exist_ok=True)
+                else:
+                    data_parent = base / '.local' / 'share'
+                    data_parent.mkdir(parents=True, exist_ok=True)
                 real = base / 'real_LockTier'
                 real.mkdir()
                 if junction:
                     if os.name == 'nt':
-                        subprocess.run(['cmd', '/c', 'mklink', '/J', str(base / 'LockTier'), str(real)], check=True, capture_output=True)
+                        subprocess.run(['cmd', '/c', 'mklink', '/J', str(data_parent / 'LockTier'), str(real)], check=True, capture_output=True)
                     else:
-                        os.symlink(str(real), str(base / 'LockTier'))
+                        os.symlink(str(real), str(data_parent / 'LockTier'))
                     target = real
                 else:
-                    target = base / 'LockTier'
+                    target = data_parent / 'LockTier'
                     target.mkdir(exist_ok=True)
                 (target / 'neurald-endpoint.json').write_text(json.dumps({'port': port, 'token': 'a' * 64, 'processId': os.getpid()}), encoding='utf-8')
                 os.environ['LOCALAPPDATA'] = str(base)
+                os.environ['HOME'] = str(base)
                 os.environ.pop('XDG_DATA_HOME', None)
 
             base = root / 'trunc'
@@ -137,8 +146,10 @@ public sealed class R114AgentCommandGuardNeuralHookTests : IDisposable
             assert len(recorded) == 0, 'junction descriptor caused a request'
             if os.name == 'nt':
                 os.rmdir(base / 'LockTier')
+            elif sys.platform == 'darwin':
+                os.unlink(base / 'Library' / 'Application Support' / 'LockTier')
             else:
-                os.unlink(base / 'LockTier')
+                os.unlink(base / '.local' / 'share' / 'LockTier')
 
             base = root / 'control'
             setup(base)

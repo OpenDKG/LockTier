@@ -125,6 +125,7 @@ public sealed class EnforcementIpcAuthorizationTests
 
         using var temp = new TempDirectory();
         var paths = MacServicePaths.ForRoot(temp.Path);
+        PinCurrentProcess(paths.MachineDataDirectory);
         var probe = new Probe();
         var transport = new UnixSocketIpcTransport(paths, _ => PeerAuthorization.Decide(uid, OwnerOnly));
 
@@ -153,6 +154,17 @@ public sealed class EnforcementIpcAuthorizationTests
         }
     }
 
+    private static void PinCurrentProcess(string machineDataDirectory)
+    {
+        Directory.CreateDirectory(machineDataDirectory);
+        var exe = Environment.ProcessPath!;
+        using var stream = File.OpenRead(exe);
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
+        File.WriteAllText(
+            Path.Combine(machineDataDirectory, "trusted-clients.json"),
+            JsonSerializer.Serialize(new Dictionary<string, string> { ["testhost"] = hash }));
+    }
+
     /// <summary>The daemon wiring (no enforcement handlers): the owner gets upstream's not_supported, a second user still unauthorized.</summary>
     [Theory]
     [InlineData(501u, IpcErrorCodes.NotSupported)]
@@ -166,6 +178,7 @@ public sealed class EnforcementIpcAuthorizationTests
 
         using var temp = new TempDirectory();
         var paths = MacServicePaths.ForRoot(temp.Path);
+        PinCurrentProcess(paths.MachineDataDirectory);
         var dispatcher = new IpcRequestDispatcher(
             new IpcRequestHandlers
             {
