@@ -1003,7 +1003,7 @@ internal static class SetupInstaller
             {
                 string? exe = null;
                 try { exe = proc.MainModule?.FileName; } catch { }
-                if (!string.IsNullOrWhiteSpace(exe) &&
+                if (string.IsNullOrWhiteSpace(exe) ||
                     !Path.GetFullPath(exe).StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
@@ -1044,7 +1044,8 @@ internal static class SetupInstaller
 
         var candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        // 1. Any previously tracked managedFiles in install.json that are no longer in the new payload.
+        // Scope cleanup strictly to previously tracked managedFiles in install.json that are no longer
+        // in the new payload so unrelated binaries in a shared install directory are never deleted.
         var manifestPath = Path.Combine(installDir, "install.json");
         if (File.Exists(manifestPath))
         {
@@ -1066,23 +1067,6 @@ internal static class SetupInstaller
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {
-            }
-        }
-
-        // 2. Top-level stale binary/assembly artifacts in InstallDir not present in currentManagedFiles.
-        string[] binaryExts = [".dll", ".exe", ".pdb", ".deps.json", ".runtimeconfig.json"];
-        foreach (var file in Directory.EnumerateFiles(installDir, "*", SearchOption.TopDirectoryOnly))
-        {
-            var fileName = Path.GetFileName(file);
-            if (string.Equals(fileName, "install.json", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(fileName, "LockTier-Setup.exe", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            if (binaryExts.Any(ext => fileName.EndsWith(ext, StringComparison.OrdinalIgnoreCase)))
-            {
-                candidates.Add(fileName);
             }
         }
 
@@ -1470,31 +1454,65 @@ internal static class SetupInstaller
             {
                 StopInstallDirServiceProcesses(options.InstallDir, Report);
                 StopInstallDirSidecarProcesses(options.InstallDir, Report);
-                foreach (var fileName in new[]
-                         {
-                             "LockTier.Desktop.exe",
-                             "LockTier.Service.exe",
-                             "locktier-neurald.exe",
-                             "onnxruntime.dll",
-                             "vcruntime140.dll",
-                             "vcruntime140_1.dll",
-                             "msvcp140.dll",
-                             "msvcp140_1.dll",
-                             "LockTier.McpGuard.exe",
-                             "membridged.exe",
-                             "membridge-mcp.exe",
-                             "install.json",
-                             "uninstall-locktier.ps1",
-                             "LockTier-Setup.exe",
-                         })
+                var filesToRemove = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                 {
-                    var path = Path.Combine(options.InstallDir, fileName);
-                    if (!File.Exists(path))
+                    "LockTier.Desktop.exe",
+                    "LockTier.Service.exe",
+                    "locktier-neurald.exe",
+                    "locktier.exe",
+                    "onnxruntime.dll",
+                    "vcruntime140.dll",
+                    "vcruntime140_1.dll",
+                    "msvcp140.dll",
+                    "msvcp140_1.dll",
+                    "LockTier.McpGuard.exe",
+                    "membridged.exe",
+                    "membridge-mcp.exe",
+                    @"community\feed.json",
+                    "install.json",
+                    "uninstall-locktier.ps1",
+                    "LockTier-Setup.exe",
+                };
+
+                var manifestPath = Path.Combine(options.InstallDir, "install.json");
+                if (File.Exists(manifestPath) && !StorageSafety.IsReparsePointInPath(manifestPath))
+                {
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath));
+                        if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                            doc.RootElement.TryGetProperty("managedFiles", out var arr) &&
+                            arr.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var el in arr.EnumerateArray())
+                            {
+                                if (el.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(el.GetString()))
+                                {
+                                    filesToRemove.Add(el.GetString()!.Replace('/', Path.DirectorySeparatorChar));
+                                }
+                            }
+                        }
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+                    {
+                    }
+                }
+
+                var fullInstallRoot = Path.GetFullPath(options.InstallDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                var selfPath = string.IsNullOrWhiteSpace(Environment.ProcessPath)
+                    ? string.Empty
+                    : Path.GetFullPath(Environment.ProcessPath);
+                foreach (var relPath in filesToRemove)
+                {
+                    var path = Path.GetFullPath(Path.Combine(options.InstallDir, relPath));
+                    if (!path.StartsWith(fullInstallRoot, StringComparison.OrdinalIgnoreCase) ||
+                        !File.Exists(path) ||
+                        StorageSafety.IsReparsePointInPath(path))
                     {
                         continue;
                     }
 
-                    if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(Environment.ProcessPath ?? string.Empty), StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(path, selfPath, StringComparison.OrdinalIgnoreCase))
                     {
                         // Running directly from the installed copy; cannot delete self synchronously.
                         continue;
@@ -1503,11 +1521,11 @@ internal static class SetupInstaller
                     try
                     {
                         DeleteFileWithRetry(path);
-                        Report($"Removed {fileName}.");
+                        Report($"Removed {relPath}.");
                     }
                     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                     {
-                        issues.Add($"Could not remove {fileName}: {exception.Message}");
+                        issues.Add($"Could not remove {relPath}: {exception.Message}");
                     }
                 }
 
@@ -1522,10 +1540,12 @@ internal static class SetupInstaller
                 }
 
                 var communityDir = Path.Combine(options.InstallDir, "community");
-                if (Directory.Exists(communityDir) && !StorageSafety.IsReparsePointInPath(communityDir))
+                if (Directory.Exists(communityDir) &&
+                    !StorageSafety.IsReparsePointInPath(communityDir) &&
+                    !Directory.EnumerateFileSystemEntries(communityDir).Any())
                 {
-                    Directory.Delete(communityDir, recursive: true);
-                    Report("Removed community feed folder.");
+                    Directory.Delete(communityDir);
+                    Report("Removed empty community feed folder.");
                 }
 
                 if (!Directory.EnumerateFileSystemEntries(options.InstallDir).Any())
@@ -1937,6 +1957,29 @@ internal static class SetupInstaller
         }
     }
 
+    internal static bool IsLockTierLegacyServiceBinaryPath(string scQcOutput)
+    {
+        if (string.IsNullOrWhiteSpace(scQcOutput))
+        {
+            return false;
+        }
+
+        foreach (var rawLine in scQcOutput.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var line = rawLine.Trim();
+            if (!line.StartsWith("BINARY_PATH_NAME", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            return line.Contains("Axiom.Service.exe", StringComparison.OrdinalIgnoreCase) ||
+                   line.Contains("Ironshroud.Service.exe", StringComparison.OrdinalIgnoreCase) ||
+                   line.Contains("LockTier.Service.exe", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
+    }
+
     private static void StopLegacyAxiomServiceIfPresent(Action<string> report)
     {
         var scPath = Path.Combine(Environment.SystemDirectory, "sc.exe");
@@ -1944,14 +1987,20 @@ internal static class SetupInstaller
         {
             try
             {
-                using var query = Process.Start(new ProcessStartInfo(scPath, $"query {legacyService}")
+                using var qc = Process.Start(new ProcessStartInfo(scPath, $"qc {legacyService}")
                 {
                     UseShellExecute = false,
                     CreateNoWindow = true,
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
                 });
-                if (query is null || !query.WaitForExit(4000) || query.ExitCode != 0)
+                if (qc is null)
+                {
+                    continue;
+                }
+
+                var qcOutput = qc.StandardOutput.ReadToEnd();
+                if (!qc.WaitForExit(4000) || qc.ExitCode != 0 || !IsLockTierLegacyServiceBinaryPath(qcOutput))
                 {
                     continue;
                 }
@@ -2493,7 +2542,10 @@ internal static class SetupInstaller
             param([switch]$Silent)
             $ErrorActionPreference = 'SilentlyContinue'
             $installDir = '{{escapedDir}}'
-            Get-Process -Name 'LockTier.Desktop','locktier-neurald','LockTier.McpGuard','membridged','membridge-mcp' | Stop-Process -Force
+            $installPrefix = [IO.Path]::GetFullPath($installDir).TrimEnd('\', '/') + '\'
+            Get-Process -Name 'LockTier.Desktop','locktier-neurald','LockTier.McpGuard','membridged','membridge-mcp' |
+                Where-Object { $_.Path -and [IO.Path]::GetFullPath($_.Path).StartsWith($installPrefix, [StringComparison]::OrdinalIgnoreCase) } |
+                Stop-Process -Force
             Start-Sleep -Milliseconds 400
             $svc = Get-Service -Name 'LockTier'
             $programFilesSvcExe = Join-Path $env:ProgramFiles 'LockTier\Service\LockTier.Service.exe'
@@ -2534,14 +2586,54 @@ internal static class SetupInstaller
             }
             Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'LockTier'
             Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LockTier' -Recurse -Force
-            if (Test-Path -LiteralPath $installDir) {
-                $dirItem = Get-Item -LiteralPath $installDir -Force
-                if (-not ($dirItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                    $safeSingleQuotedDir = $installDir -replace "['$([char]0x2018)$([char]0x2019)$([char]0x201A)$([char]0x201B)]", '$&$&'
-                    $cleanupScript = 'Start-Sleep -Seconds 2; $p = ''' + $safeSingleQuotedDir + '''; if ((Test-Path -LiteralPath $p) -and -not ((Get-Item -LiteralPath $p -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue }'
-                    $encodedCleanup = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cleanupScript))
-                    Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -WindowStyle Hidden -ArgumentList @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encodedCleanup)
+            $userDataDir = Join-Path $env:LOCALAPPDATA 'LockTier'
+            if ((Test-Path -LiteralPath $userDataDir) -and -not ((Get-Item -LiteralPath $userDataDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                foreach ($marker in @('install-profile.json', 'startup.json')) {
+                    $markerPath = Join-Path $userDataDir $marker
+                    if ((Test-Path -LiteralPath $markerPath) -and -not ((Get-Item -LiteralPath $markerPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                        Remove-Item -LiteralPath $markerPath -Force
+                    }
                 }
+            }
+            if ((Test-Path -LiteralPath $installDir) -and -not ((Get-Item -LiteralPath $installDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $managed = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+                $manifestPath = Join-Path $installDir 'install.json'
+                if ((Test-Path -LiteralPath $manifestPath) -and -not ((Get-Item -LiteralPath $manifestPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    try {
+                        $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+                        if ($manifest -and $manifest.managedFiles) {
+                            foreach ($f in @($manifest.managedFiles)) {
+                                if ($f -is [string] -and -not [string]::IsNullOrWhiteSpace($f)) { [void]$managed.Add($f.Replace('/', '\')) }
+                            }
+                        }
+                    } catch {}
+                }
+                foreach ($known in @('LockTier.Desktop.exe','LockTier.Service.exe','locktier-neurald.exe','locktier.exe','LockTier.McpGuard.exe','membridged.exe','membridge-mcp.exe','onnxruntime.dll','vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll','msvcp140_1.dll','community\feed.json','LICENSE','NOTICE','THIRD-PARTY-NOTICES.txt','install.json')) {
+                    [void]$managed.Add($known)
+                }
+                foreach ($rel in $managed) {
+                    try {
+                        $target = [IO.Path]::GetFullPath((Join-Path $installDir $rel))
+                        if ($target.StartsWith($installPrefix, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $target -PathType Leaf)) {
+                            $item = Get-Item -LiteralPath $target -Force
+                            if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                                Remove-Item -LiteralPath $target -Force
+                            }
+                        }
+                    } catch {}
+                }
+                foreach ($subName in @('community', 'licenses')) {
+                    $subDir = Join-Path $installDir $subName
+                    if ((Test-Path -LiteralPath $subDir -PathType Container) -and -not ((Get-Item -LiteralPath $subDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                        if (@(Get-ChildItem -LiteralPath $subDir -Force).Count -eq 0) {
+                            Remove-Item -LiteralPath $subDir -Force
+                        }
+                    }
+                }
+                $safeSingleQuotedDir = $installDir -replace "['$([char]0x2018)$([char]0x2019)$([char]0x201A)$([char]0x201B)]", '$&$&'
+                $cleanupScript = 'Start-Sleep -Seconds 2; $p = ''' + $safeSingleQuotedDir + '''; $s = Join-Path $p ''uninstall-locktier.ps1''; if ((Test-Path -LiteralPath $s -PathType Leaf) -and -not ((Get-Item -LiteralPath $s -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { Remove-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue }; if ((Test-Path -LiteralPath $p -PathType Container) -and -not ((Get-Item -LiteralPath $p -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -and (@(Get-ChildItem -LiteralPath $p -Force).Count -eq 0)) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }'
+                $encodedCleanup = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cleanupScript))
+                Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -WindowStyle Hidden -ArgumentList @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encodedCleanup)
             }
             """;
         File.WriteAllText(scriptPath, script, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));

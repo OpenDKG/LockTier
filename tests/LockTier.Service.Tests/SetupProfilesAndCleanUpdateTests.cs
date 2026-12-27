@@ -82,7 +82,8 @@ public sealed class SetupProfilesAndCleanUpdateTests : IDisposable
         File.WriteAllText(Path.Combine(installDir, "onnxruntime.dll"), "new-ort");
         File.WriteAllText(Path.Combine(installDir, "Obsolete.Legacy.dll"), "old-dll");
         File.WriteAllText(Path.Combine(installDir, "OldHelper.exe"), "old-exe");
-        File.WriteAllText(Path.Combine(installDir, "install.json"), """{"managedFiles":["Obsolete.Legacy.dll","LockTier.Desktop.exe"]}""");
+        File.WriteAllText(Path.Combine(installDir, "UserTool.exe"), "unrelated-user-file");
+        File.WriteAllText(Path.Combine(installDir, "install.json"), """{"managedFiles":["Obsolete.Legacy.dll","OldHelper.exe","LockTier.Desktop.exe"]}""");
 
         // User history & quarantine outside InstallDir
         var historyFile = Path.Combine(userDataDir, "blackbox-audit.jsonl");
@@ -104,6 +105,7 @@ public sealed class SetupProfilesAndCleanUpdateTests : IDisposable
         Assert.Equal(2, removed);
         Assert.False(File.Exists(Path.Combine(installDir, "Obsolete.Legacy.dll")));
         Assert.False(File.Exists(Path.Combine(installDir, "OldHelper.exe")));
+        Assert.True(File.Exists(Path.Combine(installDir, "UserTool.exe")));
         Assert.True(File.Exists(Path.Combine(installDir, "LockTier.Desktop.exe")));
         Assert.True(File.Exists(Path.Combine(installDir, "locktier-neurald.exe")));
         Assert.True(File.Exists(Path.Combine(installDir, "onnxruntime.dll")));

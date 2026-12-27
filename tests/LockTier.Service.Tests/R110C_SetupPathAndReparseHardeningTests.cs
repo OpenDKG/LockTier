@@ -264,7 +264,7 @@ public sealed class R110C_SetupPathAndReparseHardeningTests : IDisposable
 
         File.WriteAllText(
             Path.Combine(installDir, "install.json"),
-            """{"managedFiles":["linked\\victim.dll","..\\escape.dll"]}""");
+            """{"managedFiles":["Stale.dll","Hard.dll","linked\\victim.dll","..\\escape.dll"]}""");
 
         var removed = SetupInstaller.CleanStaleInstallDirBinaries(
             installDir,

@@ -25,7 +25,8 @@ public sealed record UserStateFile(
     byte[]? Content,
     bool IsReparsePoint,
     string? LinkTarget,
-    bool CaptureFailed = false);
+    bool CaptureFailed = false,
+    UnixFileMode? UnixMode = null);
 
 public sealed record UserStateDirectoryEntry(
     string RelativePath,
@@ -101,7 +102,7 @@ public sealed class UserStateProtection
                 HomeFile(".config/opencode/opencode.json", "OpenCode config"),
                 HomeFile(".config/opencode/opencode.jsonc", "OpenCode config"),
                 HomeFile(".config/opencode/config.json", "OpenCode config"),
-                HomeFile(".config/opencode/auth.json", "OpenCode credentials"),
+                HomeFile(".config/opencode/auth.json", "OpenCode credentials", Volatile: true),
                 HomeFile(".config/opencode/service.json", "OpenCode service config"),
                 HomeFile(".config/openchamber/settings.json", "OpenChamber settings"),
                 HomeFile(".config/openchamber/preferences.json", "OpenChamber settings"),
@@ -111,7 +112,7 @@ public sealed class UserStateProtection
                 HomeFile(".config/openchamber/opencode.managed.json", "OpenChamber config"),
                 HomeFile(".config/openchamber/discovered-apps.json", "OpenChamber config"),
                 HomeFile(".local/share/opencode/account.json", "OpenCode credentials"),
-                HomeFile(".local/share/opencode/auth.json", "OpenCode credentials"),
+                HomeFile(".local/share/opencode/auth.json", "OpenCode credentials", Volatile: true),
                 HomeFile(".local/share/opencode/opencode.db", "OpenCode database", HashContent: false, Volatile: true),
                 HomeFile(".local/share/opencode/opencode.db-shm", "OpenCode database", HashContent: false, Volatile: true),
                 HomeFile(".local/share/opencode/opencode.db-wal", "OpenCode database", HashContent: false, Volatile: true),
@@ -119,8 +120,8 @@ public sealed class UserStateProtection
                 // Codex configuration, credentials and databases.
                 HomeFile(".codex/config.toml", "Codex config"),
                 HomeFile(".codex/hooks.json", "Codex hooks"),
-                HomeFile(".codex/auth.json", "Codex credentials"),
-                HomeFile(".codex/auth.lock", "Codex credentials"),
+                HomeFile(".codex/auth.json", "Codex credentials", Volatile: true),
+                HomeFile(".codex/auth.lock", "Codex credentials", Volatile: true),
                 HomeFile(".codex/installation_id", "Codex state"),
                 HomeFile(".codex/session_index.jsonl", "Codex sessions"),
                 HomeFile(".codex/.codex-global-state.json", "Codex state"),
@@ -135,8 +136,8 @@ public sealed class UserStateProtection
 
                 // Claude Code.
                 HomeFile(".claude/settings.json", "Claude config"),
-                HomeFile(".claude/.credentials.json", "Claude credentials"),
-                HomeFile(".claude/history.jsonl", "Claude sessions"),
+                HomeFile(".claude/.credentials.json", "Claude credentials", Volatile: true),
+                HomeFile(".claude/history.jsonl", "Claude sessions", Volatile: true),
                 HomeFile(".claude.json", "Claude state"),
 
                 // Cursor and Copilot.
@@ -182,7 +183,7 @@ public sealed class UserStateProtection
                 RoamingFile("Antigravity/credential-user-scope", "Antigravity credentials"),
                 RoamingFile("Antigravity/Preferences", "Antigravity app state"),
                 RoamingFile("Antigravity/Local State", "Antigravity app state"),
-                RoamingFile("Cursor/User/settings.json", "Cursor settings"),
+                RoamingFile("Cursor/User/settings.json", "Cursor settings", Volatile: true),
                 RoamingFile("Cursor/User/globalStorage/state.vscdb", "Cursor sessions", HashContent: false),
 
                 // LockTier's own user settings.
@@ -491,7 +492,7 @@ public sealed class UserStateProtection
                     continue;
                 }
 
-                WriteRestoredFileAtomically(change.Path, before.Content);
+                WriteRestoredFileAtomically(change.Path, before.Content, before.UnixMode);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -502,7 +503,7 @@ public sealed class UserStateProtection
         return failures;
     }
 
-    private static void WriteRestoredFileAtomically(string path, byte[] content)
+    private static void WriteRestoredFileAtomically(string path, byte[] content, UnixFileMode? unixMode = null)
     {
         string? tmpPath = $"{path}.{Guid.NewGuid():N}.locktier-restore.tmp";
         var buffer = new byte[content.Length];
@@ -511,16 +512,27 @@ public sealed class UserStateProtection
         {
             if (!OperatingSystem.IsWindows())
             {
+                var targetMode = unixMode ?? (UnixFileMode.UserRead | UnixFileMode.UserWrite);
                 var options = new FileStreamOptions
                 {
                     Mode = FileMode.CreateNew,
                     Access = FileAccess.Write,
                     Share = FileShare.None,
-                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                    UnixCreateMode = targetMode,
                 };
-                using var stream = new FileStream(tmpPath, options);
-                stream.Write(buffer, 0, buffer.Length);
-                stream.Flush(flushToDisk: true);
+                using (var stream = new FileStream(tmpPath, options))
+                {
+                    stream.Write(buffer, 0, buffer.Length);
+                    stream.Flush(flushToDisk: true);
+                }
+
+                try
+                {
+                    File.SetUnixFileMode(tmpPath, targetMode);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+                {
+                }
             }
             else
             {
@@ -566,11 +578,11 @@ public sealed class UserStateProtection
         bool Volatile = false) =>
         new(Path.Combine(_userProfile, Normalize(relativePath)), category, HashContent, Volatile);
 
-    private UserStateFileSpec LocalFile(string relativePath, string category, bool HashContent = true) =>
-        new(Path.Combine(_localAppData, Normalize(relativePath)), category, HashContent);
+    private UserStateFileSpec LocalFile(string relativePath, string category, bool HashContent = true, bool Volatile = false) =>
+        new(Path.Combine(_localAppData, Normalize(relativePath)), category, HashContent, Volatile);
 
-    private UserStateFileSpec RoamingFile(string relativePath, string category, bool HashContent = true) =>
-        new(Path.Combine(_roamingAppData, Normalize(relativePath)), category, HashContent);
+    private UserStateFileSpec RoamingFile(string relativePath, string category, bool HashContent = true, bool Volatile = false) =>
+        new(Path.Combine(_roamingAppData, Normalize(relativePath)), category, HashContent, Volatile);
 
     private UserStateDirectorySpec HomeDir(
         string relativePath,
@@ -660,6 +672,18 @@ public sealed class UserStateProtection
                     : Convert.ToHexString(SHA256.HashData(content))
                 : null;
 
+            UnixFileMode? unixMode = null;
+            if (!OperatingSystem.IsWindows())
+            {
+                try
+                {
+                    unixMode = File.GetUnixFileMode(path);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+                {
+                }
+            }
+
             return new UserStateFile(
                 path,
                 true,
@@ -668,7 +692,8 @@ public sealed class UserStateProtection
                 hash,
                 content,
                 false,
-                null);
+                null,
+                UnixMode: unixMode);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

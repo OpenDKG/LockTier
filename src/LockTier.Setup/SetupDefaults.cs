@@ -768,7 +768,7 @@ internal static class SetupDefaults
                     continue;
                 }
 
-                if (!string.IsNullOrWhiteSpace(exePath) &&
+                if (string.IsNullOrWhiteSpace(exePath) ||
                     Path.GetFullPath(exePath).StartsWith(serviceRoot, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
