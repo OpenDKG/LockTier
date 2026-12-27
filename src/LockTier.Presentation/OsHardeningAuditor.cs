@@ -6,6 +6,7 @@ using System.Runtime.Versioning;
 using System.Security;
 using System.Security.Principal;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
 namespace LockTier.Presentation;
@@ -45,6 +46,11 @@ public sealed record HardeningRemediationResult(
 /// </summary>
 public static class OsHardeningAuditor
 {
+    private static readonly Regex SshdPermitRootLoginYesRegex = new(
+        @"^\s*PermitRootLogin\s+yes\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(200));
+
     public static HardeningPostureSummary RunAuditWithScore()
     {
         var checks = RunAudit();
@@ -748,11 +754,61 @@ public static class OsHardeningAuditor
             ? new HardeningCheckItem("linux.firewall", "Host Firewall (ufw / nftables)", "PASS", "Active host firewall rules detected.", "None required.")
             : new HardeningCheckItem("linux.firewall", "Host Firewall (ufw / nftables)", "WARN", "Could not confirm active ufw/nftables rules (may require root).", "Verify with `sudo ufw status` or `sudo nft list ruleset`."));
 
-        var sshdConfig = File.Exists("/etc/ssh/sshd_config") ? File.ReadAllText("/etc/ssh/sshd_config") : string.Empty;
-        var rootLoginAllowed = sshdConfig.Contains("PermitRootLogin yes", StringComparison.OrdinalIgnoreCase);
+        var rootLoginAllowed = false;
+        var sshdUnreadable = false;
+        var sshdFiles = new List<string>();
+        if (File.Exists("/etc/ssh/sshd_config"))
+        {
+            sshdFiles.Add("/etc/ssh/sshd_config");
+        }
+
+        try
+        {
+            if (Directory.Exists("/etc/ssh/sshd_config.d"))
+            {
+                sshdFiles.AddRange(Directory.EnumerateFiles("/etc/ssh/sshd_config.d", "*.conf"));
+            }
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            sshdUnreadable = true;
+        }
+
+        foreach (var sshdFile in sshdFiles)
+        {
+            try
+            {
+                foreach (var rawLine in File.ReadLines(sshdFile))
+                {
+                    var trimmed = rawLine.TrimStart();
+                    if (trimmed.Length == 0 || trimmed[0] == '#')
+                    {
+                        continue;
+                    }
+
+                    if (SshdPermitRootLoginYesRegex.IsMatch(trimmed))
+                    {
+                        rootLoginAllowed = true;
+                        break;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                sshdUnreadable = true;
+            }
+
+            if (rootLoginAllowed)
+            {
+                break;
+            }
+        }
+
         items.Add(rootLoginAllowed
-            ? new HardeningCheckItem("linux.sshd.root", "SSH Root Login", "WARN", "PermitRootLogin yes found in /etc/ssh/sshd_config.", "Set `PermitRootLogin no` and restart sshd.")
-            : new HardeningCheckItem("linux.sshd.root", "SSH Root Login", "PASS", "SSH root login is not explicitly enabled.", "None required."));
+            ? new HardeningCheckItem("linux.sshd.root", "SSH Root Login", "WARN", "PermitRootLogin yes found in SSH daemon configuration.", "Set `PermitRootLogin no` and restart sshd.")
+            : sshdUnreadable
+                ? new HardeningCheckItem("linux.sshd.root", "SSH Root Login", "WARN", "Could not read /etc/ssh/sshd_config or sshd_config.d (may require root).", "Verify `PermitRootLogin no` with `sudo sshd -T | grep permitrootlogin`.")
+                : new HardeningCheckItem("linux.sshd.root", "SSH Root Login", "PASS", "SSH root login is not explicitly enabled.", "None required."));
 
         var daemonActive = string.Equals(TryRunOutput(ResolveExistingTool("/usr/bin/systemctl", "/bin/systemctl"), "is-active locktierd")?.Trim(), "active", StringComparison.OrdinalIgnoreCase);
         items.Add(daemonActive
