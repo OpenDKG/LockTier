@@ -52,7 +52,11 @@ public sealed record EnterpriseManagedPolicy
     private static bool _cachedLicenseHasPolicy;
     private static string? _cachedLicenseOrg;
     private static (bool Exists, long Ticks, long Length) _cachedPolicyStamp;
+    private static (bool Exists, long Ticks, long Length) _cachedSecretStamp;
     private static EnterpriseManagedPolicy? _cachedPolicy;
+    private const string FleetTokenSecretFileName = "fleet-token.secret";
+    private const string FleetTokenEnvVar = "LOCKTIER_FLEET_TOKEN";
+    private const long MaxSecretBytes = 4096;
 
     public static void InvalidateCache()
     {
@@ -84,9 +88,12 @@ public sealed record EnterpriseManagedPolicy
         var hasPolicyFeatureForCache = license.IsValid &&
                                        (license.HasFeature("managed-policy") || license.HasFeature("mdm-policy"));
         (bool Exists, long Ticks, long Length) policyStamp = default;
+        (bool Exists, long Ticks, long Length) secretStamp = default;
         if (useCache)
         {
-            policyStamp = GetFileStamp(DefaultPolicyPath());
+            var defaultPath = DefaultPolicyPath();
+            policyStamp = GetFileStamp(defaultPath);
+            secretStamp = GetFileStamp(GetSiblingSecretPath(defaultPath));
             var nowTick = Environment.TickCount64;
             lock (CacheGate)
             {
@@ -94,7 +101,8 @@ public sealed record EnterpriseManagedPolicy
                     nowTick - _cachedAtTickMs < CacheTtlMs &&
                     _cachedLicenseHasPolicy == hasPolicyFeatureForCache &&
                     string.Equals(_cachedLicenseOrg, license.Organization, StringComparison.Ordinal) &&
-                    _cachedPolicyStamp == policyStamp)
+                    _cachedPolicyStamp == policyStamp &&
+                    _cachedSecretStamp == secretStamp)
                 {
                     return _cachedPolicy;
                 }
@@ -111,6 +119,7 @@ public sealed record EnterpriseManagedPolicy
                 _cachedLicenseHasPolicy = hasPolicyFeatureForCache;
                 _cachedLicenseOrg = license.Organization;
                 _cachedPolicyStamp = policyStamp;
+                _cachedSecretStamp = secretStamp;
             }
         }
 
@@ -232,6 +241,18 @@ public sealed record EnterpriseManagedPolicy
             if (fleetToken is not null && !IsSafeToken(fleetToken))
             {
                 return FailClosed("Managed policy field 'fleetToken' is invalid. Failing closed.");
+            }
+
+            // Prefer dedicated ACL/0600-restricted sibling fleet-token.secret or LOCKTIER_FLEET_TOKEN
+            // env var over inline fleetToken in world-readable managed-policy.json.
+            if (!TryReadExternalFleetToken(path, out var externalFleetToken, out var externalTokenError))
+            {
+                return FailClosed(externalTokenError!);
+            }
+
+            if (externalFleetToken is not null)
+            {
+                fleetToken = externalFleetToken;
             }
 
             return new EnterpriseManagedPolicy
@@ -440,6 +461,84 @@ public sealed record EnterpriseManagedPolicy
             {
                 return false;
             }
+        }
+
+        return true;
+    }
+
+    private static string GetSiblingSecretPath(string policyPath)
+    {
+        var dir = Path.GetDirectoryName(policyPath);
+        return string.IsNullOrEmpty(dir)
+            ? FleetTokenSecretFileName
+            : Path.Combine(dir, FleetTokenSecretFileName);
+    }
+
+    private static bool TryReadExternalFleetToken(string policyPath, out string? token, out string? error)
+    {
+        token = null;
+        error = null;
+
+        var secretPath = GetSiblingSecretPath(policyPath);
+        try
+        {
+            var attrs = File.GetAttributes(secretPath);
+            if ((attrs & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || IsReparsePointInPath(secretPath))
+            {
+                error = "Fleet token secret file rejected (reparse point / symlink / directory). Failing closed.";
+                return false;
+            }
+
+            var info = new FileInfo(secretPath);
+            if (info.Length == 0 || info.Length > MaxSecretBytes)
+            {
+                error = "Fleet token secret file rejected (empty or exceeds size limit). Failing closed.";
+                return false;
+            }
+
+            var raw = File.ReadAllBytes(secretPath);
+            if (raw.Length == 0 || raw.Length > MaxSecretBytes)
+            {
+                error = "Fleet token secret file rejected (empty or exceeds size limit). Failing closed.";
+                return false;
+            }
+
+            var offset = raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0;
+            var text = System.Text.Encoding.UTF8.GetString(raw, offset, raw.Length - offset).Trim();
+            if (!IsSafeToken(text))
+            {
+                error = "Fleet token secret file contains an invalid token. Failing closed.";
+                return false;
+            }
+
+            token = text;
+            return true;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            if (IsReparsePointInPath(secretPath))
+            {
+                error = "Fleet token secret path traverses a reparse point / symlink. Failing closed.";
+                return false;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            error = $"Fleet token secret file could not be read ({ex.Message}). Failing closed.";
+            return false;
+        }
+
+        var envToken = Environment.GetEnvironmentVariable(FleetTokenEnvVar);
+        if (!string.IsNullOrWhiteSpace(envToken))
+        {
+            var trimmed = envToken.Trim();
+            if (!IsSafeToken(trimmed))
+            {
+                error = $"Environment variable '{FleetTokenEnvVar}' contains an invalid fleet token. Failing closed.";
+                return false;
+            }
+
+            token = trimmed;
         }
 
         return true;

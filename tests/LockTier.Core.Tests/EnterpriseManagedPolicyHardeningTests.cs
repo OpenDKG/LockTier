@@ -180,4 +180,45 @@ public sealed class EnterpriseManagedPolicyHardeningTests : IDisposable
         Assert.True(policy.IsEnforced);
         Assert.Equal("http://127.0.0.1:8443", policy.FleetEndpoint);
     }
+
+    [Fact]
+    public void Managed_policy_prefers_sibling_secret_file_over_env_and_inline_fleet_token()
+    {
+        var subDir = Directory.CreateDirectory(Path.Combine(_tempDir.FullName, "secret-precedence"));
+        var policyPath = Path.Combine(subDir.FullName, "managed-policy.json");
+        var secretPath = Path.Combine(subDir.FullName, "fleet-token.secret");
+        File.WriteAllText(policyPath, """{"fleetEndpoint":"https://fleet.corp.example","fleetToken":"inline-token-1234567890"}""");
+        File.WriteAllText(secretPath, "secret-file-token-9876543210\n");
+
+        var prevEnv = Environment.GetEnvironmentVariable("LOCKTIER_FLEET_TOKEN");
+        try
+        {
+            Environment.SetEnvironmentVariable("LOCKTIER_FLEET_TOKEN", "env-var-token-abcdefghijkl");
+            var policy = EnterpriseManagedPolicy.Load(License("managed-policy"), policyPath);
+            Assert.True(policy.IsEnforced);
+            Assert.Equal("secret-file-token-9876543210", policy.FleetToken);
+
+            // Without sibling secret file, LOCKTIER_FLEET_TOKEN takes precedence over inline fleetToken.
+            File.Delete(secretPath);
+            var envPolicy = EnterpriseManagedPolicy.Load(License("managed-policy"), policyPath);
+            Assert.True(envPolicy.IsEnforced);
+            Assert.Equal("env-var-token-abcdefghijkl", envPolicy.FleetToken);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("LOCKTIER_FLEET_TOKEN", prevEnv);
+        }
+    }
+
+    [Fact]
+    public void Managed_policy_fails_closed_on_invalid_sibling_secret_file()
+    {
+        var subDir = Directory.CreateDirectory(Path.Combine(_tempDir.FullName, "bad-secret"));
+        var policyPath = Path.Combine(subDir.FullName, "managed-policy.json");
+        var secretPath = Path.Combine(subDir.FullName, "fleet-token.secret");
+        File.WriteAllText(policyPath, """{"fleetEndpoint":"https://fleet.corp.example"}""");
+        File.WriteAllText(secretPath, "short");
+
+        AssertFailClosed(EnterpriseManagedPolicy.Load(License("managed-policy"), policyPath));
+    }
 }
