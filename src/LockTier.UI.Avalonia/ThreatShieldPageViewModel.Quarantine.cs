@@ -122,6 +122,28 @@ public sealed partial class ThreatShieldPageViewModel
             return;
         }
 
+        if (_auditStore.IsTrusted(alert.Indicator))
+        {
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(alert.FilePath) && File.Exists(alert.FilePath))
+        {
+            try
+            {
+                using var stream = new FileStream(alert.FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                var sha = Convert.ToHexStringLower(SHA256.HashData(stream));
+                if (_quarantineStore.IsAllowedHash(sha))
+                {
+                    return;
+                }
+            }
+            catch
+            {
+                // Continue containment check if file cannot be hashed.
+            }
+        }
+
         // In Block mode, attempt real active containment via Win32 Restart Manager (terminate
         // offending non-system encryptor process tree + quarantine dropped ransom notes), while
         // always reporting truthful BLOCKED vs DETECTED status.

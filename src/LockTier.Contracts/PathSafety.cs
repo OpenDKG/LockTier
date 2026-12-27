@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Runtime.InteropServices;
+
 namespace LockTier.Contracts;
 
 /// <summary>
@@ -23,6 +25,11 @@ public static class PathSafety
         {
             if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
             {
+                if (OperatingSystem.IsWindows())
+                {
+                    return IsDisallowedWindowsReparsePoint(path);
+                }
+
                 return true;
             }
 
@@ -86,7 +93,7 @@ public static class PathSafety
             var current = Path.GetFullPath(path);
             while (!string.IsNullOrEmpty(current))
             {
-                if (IsReparsePoint(current) && !IsMacOsSystemSymlink(current))
+                if (IsReparsePoint(current) && !IsMacOsSystemSymlink(current) && !IsLinuxSystemSymlink(current))
                 {
                     return true;
                 }
@@ -146,4 +153,127 @@ public static class PathSafety
             return false;
         }
     }
+
+    /// <summary>
+    /// On Linux (including Fedora Silverblue/Kinoite immutable OSTree desktops and merged-/usr
+    /// distributions), OS root directories <c>/home</c>, <c>/bin</c>, <c>/lib</c>, <c>/lib64</c>,
+    /// <c>/sbin</c>, and <c>/var/run</c> are standard OS symlinks. Allowing only those verified
+    /// OS root symlinks preserves full symlink blocking on every user-writable ancestor below them.
+    /// </summary>
+    public static bool IsLinuxSystemSymlink(string path)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return false;
+        }
+
+        var normalized = path.TrimEnd('/');
+        string[]? expectedTargets = normalized switch
+        {
+            "/home" => ["var/home", "/var/home"],
+            "/bin" => ["usr/bin", "/usr/bin"],
+            "/lib" => ["usr/lib", "/usr/lib"],
+            "/lib64" => ["usr/lib64", "/usr/lib64"],
+            "/sbin" => ["usr/sbin", "/usr/sbin"],
+            "/var/run" => ["/run", "../run", "run"],
+            _ => null,
+        };
+        if (expectedTargets is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            var target = new DirectoryInfo(normalized).LinkTarget;
+            if (string.IsNullOrEmpty(target))
+            {
+                return false;
+            }
+
+            foreach (var expected in expectedTargets)
+            {
+                if (string.Equals(target, expected, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    private const uint IoReparseTagMountPoint = 0xA0000003;
+    private const uint IoReparseTagSymlink = 0xA000000C;
+    private const uint IoReparseTagWof = 0x80000017;
+    private const uint IoReparseTagAppExecLink = 0x8000001B;
+    private const uint IoReparseTagProjFs = 0x9000001C;
+    private const uint IoReparseTagCloudMask = 0xFFFF0FFF;
+    private const uint IoReparseTagCloudBase = 0x9000001A;
+    private static readonly IntPtr InvalidHandleValue = new(-1);
+
+    private static bool IsBenignWindowsReparseTag(uint tag) =>
+        tag is IoReparseTagWof or IoReparseTagAppExecLink or IoReparseTagProjFs ||
+        (tag & IoReparseTagCloudMask) == IoReparseTagCloudBase;
+
+    private static bool IsDisallowedWindowsReparsePoint(string path)
+    {
+        var queryPath = path;
+        if (queryPath.Length > 3)
+        {
+            queryPath = queryPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+
+        var handle = FindFirstFileW(queryPath, out var findData);
+        if (handle == InvalidHandleValue)
+        {
+            // Fail closed when the reparse tag cannot be inspected.
+            return true;
+        }
+
+        try
+        {
+            var tag = findData.dwReserved0;
+            if (IsBenignWindowsReparseTag(tag))
+            {
+                return false;
+            }
+
+            return tag is IoReparseTagSymlink or IoReparseTagMountPoint;
+        }
+        finally
+        {
+            FindClose(handle);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct Win32FindDataW
+    {
+        public uint dwFileAttributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME ftCreationTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME ftLastAccessTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME ftLastWriteTime;
+        public uint nFileSizeHigh;
+        public uint nFileSizeLow;
+        public uint dwReserved0;
+        public uint dwReserved1;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string cFileName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)]
+        public string cAlternateFileName;
+    }
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr FindFirstFileW(string lpFileName, out Win32FindDataW lpFindFileData);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool FindClose(IntPtr hFindFile);
 }

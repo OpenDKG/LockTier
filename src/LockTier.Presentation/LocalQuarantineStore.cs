@@ -16,7 +16,8 @@ public sealed record QuarantinedFileEntry(
     string Sha256,
     string Reason,
     DateTimeOffset QuarantinedUtc,
-    long SizeBytes)
+    long SizeBytes,
+    int? OriginalUnixFileMode = null)
 {
     public string TimeLabel => QuarantinedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
     public string ShortSha256 => Sha256.Length > 14 ? Sha256[..14] + "…" : Sha256;
@@ -358,6 +359,19 @@ public sealed class LocalQuarantineStore
 
             var info = new FileInfo(fullPath);
             var size = info.Length;
+            int? originalUnixFileMode = null;
+            if (!OperatingSystem.IsWindows())
+            {
+                try
+                {
+                    originalUnixFileMode = (int)File.GetUnixFileMode(fullPath);
+                }
+                catch
+                {
+                    // Best-effort Unix mode capture.
+                }
+            }
+
             string sha256;
             using (var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             {
@@ -388,7 +402,8 @@ public sealed class LocalQuarantineStore
                 sha256,
                 string.IsNullOrWhiteSpace(reason) ? "User-initiated quarantine" : reason.Trim(),
                 DateTimeOffset.UtcNow,
-                size);
+                size,
+                originalUnixFileMode);
 
             lock (_gate)
             {
@@ -468,6 +483,13 @@ public sealed class LocalQuarantineStore
                 Directory.CreateDirectory(destDir);
             }
 
+            // Record hash in allowlist BEFORE moving the file back so file-system watchers
+            // (DownloadsThreatWatcher / AntiRansomwareWatcher) never re-quarantine it in a loop.
+            if (trustHash)
+            {
+                AllowHash(expectedSha, entry.FileName);
+            }
+
             // Never overwrite an existing file, and never fail just because the .restored
             // fallback name is already taken: walk to the first free non-reparse candidate.
             string? restoreDest = null;
@@ -509,9 +531,16 @@ public sealed class LocalQuarantineStore
             }
 
             dest = restoreDest;
-            if (trustHash)
+            if (!OperatingSystem.IsWindows() && entry.OriginalUnixFileMode is { } savedMode)
             {
-                AllowHash(expectedSha, entry.FileName);
+                try
+                {
+                    File.SetUnixFileMode(dest, (UnixFileMode)savedMode);
+                }
+                catch
+                {
+                    // Best-effort Unix mode restore.
+                }
             }
 
             RemoveEntry(entry.Id);

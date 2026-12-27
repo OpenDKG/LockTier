@@ -34,7 +34,7 @@ internal static class BrokerFileHandle
     {
         if (OperatingSystem.IsWindows())
         {
-            var handle = CreateFileW(path, GenericRead, FileShareRead, IntPtr.Zero, OpenExisting, FileFlagOpenReparsePoint, IntPtr.Zero);
+            var handle = CreateFileW(path, GenericRead, FileShareAll, IntPtr.Zero, OpenExisting, FileFlagOpenReparsePoint, IntPtr.Zero);
             if (!handle.IsInvalid)
             {
                 failure = BrokerOpenFailure.None;
@@ -287,6 +287,9 @@ internal static class BrokerFileHandle
 
     private const uint GenericRead = 0x80000000;
     private const uint FileShareRead = 0x1;
+    private const uint FileShareWrite = 0x2;
+    private const uint FileShareDelete = 0x4;
+    private const uint FileShareAll = FileShareRead | FileShareWrite | FileShareDelete;
     private const uint OpenExisting = 3;
     private const uint FileFlagOpenReparsePoint = 0x00200000;
     private const uint FileAttributeDirectory = 0x10;

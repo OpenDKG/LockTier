@@ -216,7 +216,8 @@ public static class RansomwareContainment
             alert.Indicator.StartsWith("ioc:behavior:ransomware-note:", StringComparison.OrdinalIgnoreCase) &&
             !string.IsNullOrWhiteSpace(alert.FilePath) &&
             File.Exists(alert.FilePath) &&
-            !LocalQuarantineStore.IsProtectedSystemPath(alert.FilePath))
+            !LocalQuarantineStore.IsProtectedSystemPath(alert.FilePath) &&
+            !IsFileHashAllowed(quarantineStore, alert.FilePath))
         {
             var q = quarantineStore.QuarantineFile(alert.FilePath, $"Layer 06 Anti-Ransomware ({alert.Reason})");
             fileQuarantined = q.Success;
@@ -321,18 +322,33 @@ public static class RansomwareContainment
                     for (var i = 0; i < count; i++)
                     {
                         var pid = infos[i].Process.dwProcessId;
-                        // Prefer the OS image process name over RM_PROCESS_INFO.strAppName, which
-                        // comes from the attacker-controlled PE FileDescription version resource.
-                        string name = string.Empty;
-                        string? exePath = null;
-                        try
+                        // Prefer QueryFullProcessImageName (PROCESS_QUERY_LIMITED_INFORMATION) over
+                        // proc.MainModule (PROCESS_VM_READ) so protected/elevated processes are resolved
+                        // cleanly, and NEVER kill a process when path resolution fails with AccessDenied
+                        // (prevents terminating PPL / anti-cheat / EDR processes).
+                        var (exePath, accessDenied) = TryQueryFullProcessImageName(pid);
+                        if (accessDenied)
                         {
-                            using var p = Process.GetProcessById(pid);
-                            name = p.ProcessName;
-                            exePath = p.MainModule?.FileName;
+                            continue;
                         }
-                        catch
+
+                        string name = !string.IsNullOrWhiteSpace(exePath)
+                            ? Path.GetFileNameWithoutExtension(exePath)
+                            : string.Empty;
+                        if (string.IsNullOrWhiteSpace(name))
                         {
+                            try
+                            {
+                                using var p = Process.GetProcessById(pid);
+                                name = p.ProcessName;
+                            }
+                            catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == ErrorAccessDenied)
+                            {
+                                continue;
+                            }
+                            catch
+                            {
+                            }
                         }
 
                         if (string.IsNullOrWhiteSpace(name))
@@ -401,4 +417,62 @@ public static class RansomwareContainment
 
     [DllImport("rstrtmgr.dll")]
     private static extern int RmEndSession(uint pSessionHandle);
+
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+    private const int ErrorAccessDenied = 5;
+
+    private static bool IsFileHashAllowed(LocalQuarantineStore store, string filePath)
+    {
+        try
+        {
+            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            var sha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(stream));
+            return store.IsAllowedHash(sha);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static (string? ExePath, bool AccessDenied) TryQueryFullProcessImageName(int pid)
+    {
+        var handle = OpenProcess(ProcessQueryLimitedInformation, false, pid);
+        if (handle == IntPtr.Zero)
+        {
+            var err = Marshal.GetLastWin32Error();
+            return (null, err == ErrorAccessDenied);
+        }
+
+        try
+        {
+            var buffer = new char[32768];
+            var size = (uint)buffer.Length;
+            if (QueryFullProcessImageNameW(handle, 0, buffer, ref size) && size > 0)
+            {
+                return (new string(buffer, 0, (int)size), false);
+            }
+
+            var err = Marshal.GetLastWin32Error();
+            return (null, err == ErrorAccessDenied);
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, int dwProcessId);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, [Out] char[] lpExeName, ref uint lpdwSize);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr hObject);
 }
