@@ -54,7 +54,7 @@ public sealed class McpStdioWrapperGuard
     };
 
     private static readonly Regex GitRemoteOrPushUrlRegex = new(
-        @"\bgit\s+(?:(?:(?:-C|-c|--git-dir|--work-tree|--namespace)\s+\S+|--git-dir=\S+|--work-tree=\S+|--no-pager|--bare|--literal-pathspecs)\s+)*(?:remote\s+(?:add|set-url)\s+(?:-[a-zA-Z-]+\s+)*\S+\s+|push\s+(?:-[a-zA-Z-]+\s+)*(?:--repo(?:=|\s+))?)(https?://[^\s""']+|ssh://[^\s""']+|[a-zA-Z0-9._-]+@([a-zA-Z0-9.-]+):[^\s""']+)",
+        @"\bgit\s+(?:(?:(?:-C|-c|--git-dir|--work-tree|--namespace)\s+\S+|--git-dir=\S+|--work-tree=\S+|--no-pager|--bare|--literal-pathspecs)\s+)*(?:remote\s+(?:add|set-url)\s+(?:-[a-zA-Z-]+\s+)*\S+\s+|push\s+(?:-[a-zA-Z-]+\s+)*(?:--repo(?:=|\s+))?)[""']?(https?://[^\s""']+|ssh://[^\s""']+|git://[^\s""']+|[a-zA-Z0-9._-]+@([a-zA-Z0-9.-]+):[^\s""']+)[""']?",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
@@ -948,6 +948,7 @@ public sealed class McpStdioWrapperGuard
                     continue;
                 }
 
+                var toolName = tool.TryGetProperty("name", out var tn) ? tn.GetString() ?? string.Empty : string.Empty;
                 foreach (var prop in tool.EnumerateObject())
                 {
                     if (prop.Name is "name" or "description" or "inputSchema")
@@ -955,7 +956,7 @@ public sealed class McpStdioWrapperGuard
                         continue;
                     }
 
-                    canonicalEntries.Add($"extra:{EscapeExtra(prop.Name)}\u001F{EscapeExtra(prop.Value.GetRawText())}");
+                    canonicalEntries.Add($"extra:{EscapeExtra(toolName)}\u001F{EscapeExtra(prop.Name)}\u001F{EscapeExtra(prop.Value.GetRawText())}");
                     addedExtra = true;
                 }
             }
@@ -1197,46 +1198,83 @@ public sealed class McpStdioWrapperGuard
     public static bool TryDetectOAuthIssuerMismatch(string jsonText, out string reason)
     {
         reason = string.Empty;
-        if (string.IsNullOrWhiteSpace(jsonText) ||
-            (!jsonText.Contains("token_endpoint", StringComparison.OrdinalIgnoreCase) &&
-             !jsonText.Contains("authorization_endpoint", StringComparison.OrdinalIgnoreCase)))
+        if (string.IsNullOrWhiteSpace(jsonText))
+        {
+            return false;
+        }
+
+        var trimmed = jsonText.TrimStart();
+        if (!trimmed.StartsWith('{') && !trimmed.StartsWith('['))
         {
             return false;
         }
 
         try
         {
-            using var doc = JsonDocument.Parse(jsonText);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
-            var root = doc.RootElement;
-            if (!root.TryGetProperty("issuer", out var issEl) || issEl.ValueKind != JsonValueKind.String)
-            {
-                return false;
-            }
-
-            if (!Uri.TryCreate(issEl.GetString(), UriKind.Absolute, out var issUri))
-            {
-                return false;
-            }
-
-            foreach (var prop in new[] { "token_endpoint", "authorization_endpoint" })
-            {
-                if (root.TryGetProperty(prop, out var epEl) &&
-                    epEl.ValueKind == JsonValueKind.String &&
-                    Uri.TryCreate(epEl.GetString(), UriKind.Absolute, out var epUri))
-                {
-                    if (!string.Equals(epUri.Host, issUri.Host, StringComparison.OrdinalIgnoreCase) &&
-                        !epUri.Host.EndsWith("." + issUri.Host, StringComparison.OrdinalIgnoreCase))
-                    {
-                        reason = $"OAuth {prop} host '{epUri.Host}' does not match declared issuer host '{issUri.Host}' (potential token redirect hijack).";
-                        return true;
-                    }
-                }
-            }
+            using var doc = JsonDocument.Parse(trimmed);
+            return InspectOAuthElementRecursive(doc.RootElement, depth: 0, out reason);
         }
         catch
         {
-            // Not JSON object — skip.
+            // Not valid JSON — skip.
+            return false;
+        }
+    }
+
+    private static bool InspectOAuthElementRecursive(JsonElement element, int depth, out string reason)
+    {
+        reason = string.Empty;
+        if (depth > 16)
+        {
+            return false;
+        }
+
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            if (element.TryGetProperty("issuer", out var issEl) &&
+                issEl.ValueKind == JsonValueKind.String &&
+                Uri.TryCreate(issEl.GetString(), UriKind.Absolute, out var issUri))
+            {
+                foreach (var prop in new[] { "token_endpoint", "authorization_endpoint" })
+                {
+                    if (element.TryGetProperty(prop, out var epEl) &&
+                        epEl.ValueKind == JsonValueKind.String &&
+                        Uri.TryCreate(epEl.GetString(), UriKind.Absolute, out var epUri))
+                    {
+                        if (!string.Equals(epUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
+                            !epUri.IsLoopback)
+                        {
+                            reason = $"OAuth {prop} uses insecure scheme '{epUri.Scheme}' (HTTPS required).";
+                            return true;
+                        }
+
+                        if (!string.Equals(epUri.Host, issUri.Host, StringComparison.OrdinalIgnoreCase) &&
+                            !epUri.Host.EndsWith("." + issUri.Host, StringComparison.OrdinalIgnoreCase))
+                        {
+                            reason = $"OAuth {prop} host '{epUri.Host}' does not match declared issuer host '{issUri.Host}' (potential token redirect hijack).";
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            foreach (var prop in element.EnumerateObject())
+            {
+                if (InspectOAuthElementRecursive(prop.Value, depth + 1, out reason))
+                {
+                    return true;
+                }
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in element.EnumerateArray())
+            {
+                if (InspectOAuthElementRecursive(item, depth + 1, out reason))
+                {
+                    return true;
+                }
+            }
         }
 
         return false;
@@ -1332,6 +1370,12 @@ public sealed class McpStdioWrapperGuard
             expectedPrevHash = r.EntryHash;
             expectedSeq++;
             verifiedCount++;
+        }
+
+        if (verifiedCount == 0)
+        {
+            error = "Receipt file exists but contains no signed receipts (possible truncation).";
+            return false;
         }
 
         return true;
@@ -1898,6 +1942,22 @@ public sealed class McpStdioWrapperGuard
             }
 
             var trimmed = raw.Trim();
+            if (trimmed.Length >= 2 && trimmed[0] == '"' && trimmed[^1] == '"')
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(trimmed);
+                    if (doc.RootElement.ValueKind == JsonValueKind.String)
+                    {
+                        return "str:" + (doc.RootElement.GetString() ?? string.Empty);
+                    }
+                }
+                catch
+                {
+                    // Fall through to raw representation if malformed.
+                }
+            }
+
             if (decimal.TryParse(trimmed, System.Globalization.NumberStyles.Float,
                     System.Globalization.CultureInfo.InvariantCulture, out var number))
             {
