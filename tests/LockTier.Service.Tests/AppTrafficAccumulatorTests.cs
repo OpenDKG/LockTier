@@ -7,47 +7,69 @@ namespace LockTier.Service.Tests;
 public sealed class AppTrafficAccumulatorTests
 {
     [Fact]
-    public void First_poll_counts_the_connection_total()
+    public void First_observation_establishes_baseline_cursor_with_zero_delta_and_no_spike()
     {
-        var accumulator = new AppTrafficAccumulator();
+        var clock = new ManualTimeProvider();
+        var accumulator = new AppTrafficAccumulator(clock);
         var now = DateTimeOffset.UnixEpoch;
 
-        var snapshot = accumulator.Apply(
-            Snapshot(Connection(@"C:\Apps\browser.exe", 42, 1_000, 2_000)),
+        // Already-established socket with 5 GB prior traffic should not cause a startup spike.
+        var first = accumulator.Apply(
+            Snapshot(Connection(@"C:\Apps\browser.exe", 42, 1_000_000_000, 5_000_000_000)),
             now);
 
-        var app = Assert.Single(snapshot.AppTraffic);
+        Assert.Empty(first.AppTraffic);
+
+        clock.Advance(TimeSpan.FromSeconds(2));
+        var second = accumulator.Apply(
+            Snapshot(Connection(@"C:\Apps\browser.exe", 42, 1_000_000_400, 5_000_000_500)),
+            now.AddSeconds(2));
+
+        var app = Assert.Single(second.AppTraffic);
         Assert.Equal(@"C:\Apps\browser.exe", app.Key);
-        Assert.Equal(1_000, app.BytesSent);
-        Assert.Equal(2_000, app.BytesReceived);
-        Assert.Equal(now, app.SinceUtc);
+        Assert.Equal(400, app.BytesSent);
+        Assert.Equal(500, app.BytesReceived);
+        Assert.Equal(200, app.SentBytesPerSecond, 3);
+        Assert.Equal(250, app.ReceivedBytesPerSecond, 3);
     }
 
     [Fact]
     public void Later_polls_add_only_the_delta()
     {
-        var accumulator = new AppTrafficAccumulator();
+        var clock = new ManualTimeProvider();
+        var accumulator = new AppTrafficAccumulator(clock);
         var now = DateTimeOffset.UnixEpoch;
 
         accumulator.Apply(Snapshot(Connection(@"C:\Apps\browser.exe", 42, 1_000, 2_000)), now);
+        clock.Advance(TimeSpan.FromSeconds(1));
         var snapshot = accumulator.Apply(
             Snapshot(Connection(@"C:\Apps\browser.exe", 42, 1_400, 2_500)),
             now.AddSeconds(1));
 
         var app = Assert.Single(snapshot.AppTraffic);
-        Assert.Equal(1_400, app.BytesSent);
-        Assert.Equal(2_500, app.BytesReceived);
+        Assert.Equal(400, app.BytesSent);
+        Assert.Equal(500, app.BytesReceived);
     }
 
     [Fact]
     public void Two_sockets_of_the_same_app_are_summed()
     {
-        var accumulator = new AppTrafficAccumulator();
-        var snapshot = accumulator.Apply(
+        var clock = new ManualTimeProvider();
+        var accumulator = new AppTrafficAccumulator(clock);
+        var now = DateTimeOffset.UnixEpoch;
+
+        accumulator.Apply(
             Snapshot(
                 Connection(@"C:\Apps\browser.exe", 42, 100, 200, "127.0.0.1:5000", "1.1.1.1:443"),
                 Connection(@"C:\Apps\browser.exe", 43, 300, 400, "127.0.0.1:5001", "1.1.1.1:443")),
-            DateTimeOffset.UnixEpoch);
+            now);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var snapshot = accumulator.Apply(
+            Snapshot(
+                Connection(@"C:\Apps\browser.exe", 42, 200, 400, "127.0.0.1:5000", "1.1.1.1:443"),
+                Connection(@"C:\Apps\browser.exe", 43, 600, 800, "127.0.0.1:5001", "1.1.1.1:443")),
+            now.AddSeconds(1));
 
         var app = Assert.Single(snapshot.AppTraffic);
         Assert.Equal(400, app.BytesSent);
@@ -57,35 +79,47 @@ public sealed class AppTrafficAccumulatorTests
     [Fact]
     public void Totals_survive_when_the_connection_closes()
     {
-        var accumulator = new AppTrafficAccumulator();
+        var clock = new ManualTimeProvider();
+        var accumulator = new AppTrafficAccumulator(clock);
         var now = DateTimeOffset.UnixEpoch;
 
         accumulator.Apply(Snapshot(Connection(@"C:\Apps\browser.exe", 42, 1_000, 2_000)), now);
-        var closed = accumulator.Apply(Snapshot(), now.AddSeconds(1));
-        var reopened = accumulator.Apply(
-            Snapshot(Connection(@"C:\Apps\browser.exe", 42, 50, 60)),
-            now.AddSeconds(2));
+        clock.Advance(TimeSpan.FromSeconds(1));
+        accumulator.Apply(Snapshot(Connection(@"C:\Apps\browser.exe", 42, 1_500, 2_600)), now.AddSeconds(1));
 
-        Assert.Equal(1_000, Assert.Single(closed.AppTraffic).BytesSent);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var closed = accumulator.Apply(Snapshot(), now.AddSeconds(2));
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        accumulator.Apply(Snapshot(Connection(@"C:\Apps\browser.exe", 42, 50, 60)), now.AddSeconds(3));
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var reopened = accumulator.Apply(
+            Snapshot(Connection(@"C:\Apps\browser.exe", 42, 150, 260)),
+            now.AddSeconds(4));
+
+        Assert.Equal(500, Assert.Single(closed.AppTraffic).BytesSent);
         var app = Assert.Single(reopened.AppTraffic);
-        Assert.Equal(1_050, app.BytesSent);
-        Assert.Equal(2_060, app.BytesReceived);
+        Assert.Equal(600, app.BytesSent);
+        Assert.Equal(800, app.BytesReceived);
     }
 
     [Fact]
     public void A_lower_counter_is_treated_as_a_new_connection()
     {
-        var accumulator = new AppTrafficAccumulator();
+        var clock = new ManualTimeProvider();
+        var accumulator = new AppTrafficAccumulator(clock);
         var now = DateTimeOffset.UnixEpoch;
 
         accumulator.Apply(Snapshot(Connection(@"C:\Apps\browser.exe", 42, 500, 500)), now);
+        clock.Advance(TimeSpan.FromSeconds(1));
         var snapshot = accumulator.Apply(
             Snapshot(Connection(@"C:\Apps\browser.exe", 42, 40, 60)),
             now.AddSeconds(1));
 
         var app = Assert.Single(snapshot.AppTraffic);
-        Assert.Equal(540, app.BytesSent);
-        Assert.Equal(560, app.BytesReceived);
+        Assert.Equal(40, app.BytesSent);
+        Assert.Equal(60, app.BytesReceived);
     }
 
     [Fact]
@@ -100,26 +134,43 @@ public sealed class AppTrafficAccumulatorTests
     }
 
     [Fact]
-    public void Rates_reflect_the_latest_poll_interval()
+    public void Rates_use_monotonic_elapsed_time_and_ignore_wall_clock_jumps()
     {
-        var accumulator = new AppTrafficAccumulator();
+        var clock = new ManualTimeProvider();
+        var accumulator = new AppTrafficAccumulator(clock);
         var now = DateTimeOffset.UnixEpoch;
 
         accumulator.Apply(Snapshot(Connection(@"C:\Apps\browser.exe", 42, 1_000, 2_000)), now);
+
+        // Even if wall-clock 'now' jumps backward by 10 minutes (NTP adjustment),
+        // monotonic elapsed time is 2 seconds.
+        clock.Advance(TimeSpan.FromSeconds(2));
         var snapshot = accumulator.Apply(
             Snapshot(Connection(@"C:\Apps\browser.exe", 42, 3_000, 6_000)),
-            now.AddSeconds(2));
+            now.AddMinutes(-10));
 
         var app = Assert.Single(snapshot.AppTraffic);
         Assert.Equal(1_000, app.SentBytesPerSecond, 3);
         Assert.Equal(2_000, app.ReceivedBytesPerSecond, 3);
 
+        clock.Advance(TimeSpan.FromSeconds(1));
         var idle = accumulator.Apply(
             Snapshot(Connection(@"C:\Apps\browser.exe", 42, 3_000, 6_000)),
-            now.AddSeconds(3));
+            now.AddMinutes(-9));
 
         Assert.Equal(0, Assert.Single(idle.AppTraffic).SentBytesPerSecond, 3);
         Assert.Equal(0, Assert.Single(idle.AppTraffic).ReceivedBytesPerSecond, 3);
+    }
+
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private long _ticks = TimeSpan.TicksPerSecond * 1000;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => _ticks;
+
+        public void Advance(TimeSpan delta) => _ticks += delta.Ticks;
     }
 
     private static ConnectionSnapshot Snapshot(params LiveConnection[] connections) => new()

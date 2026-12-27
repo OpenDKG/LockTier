@@ -43,16 +43,19 @@ public readonly record struct GeoOrigin(string Code, string Flag, string Name)
 public static class OfflineGeoIpResolver
 {
     private static readonly GeoOrigin LocalLan = new("LAN", "🏠", "Local Network");
+    private static readonly GeoOrigin Cgnat = new("CGNAT", "🔒", "CGNAT / Tailscale");
+    private static readonly GeoOrigin Multicast = new("MULTICAST", "📡", "Multicast");
     private static readonly GeoOrigin Unknown = new("—", "", "Unknown");
 
     private static readonly (uint Network, uint Mask, GeoOrigin Origin)[] ExactCidrs =
     [
-        // Well-known DNS / CDN / Cloud / Gaming / AI providers
-        Cidr(1, 1, 1, 0, 24, "AU", "🇦🇺", "Australia (Cloudflare)"),
-        Cidr(1, 0, 0, 0, 24, "AU", "🇦🇺", "Australia (Cloudflare)"),
-        Cidr(8, 8, 8, 0, 24, "US", "🇺🇸", "United States (Google)"),
-        Cidr(8, 8, 4, 0, 24, "US", "🇺🇸", "United States (Google)"),
-        Cidr(9, 9, 9, 0, 24, "CH", "🇨🇭", "Switzerland (Quad9)"),
+        // Well-known Anycast DNS resolvers
+        Cidr(1, 1, 1, 0, 24, "ANYCAST", "🌐", "Anycast DNS (Cloudflare)"),
+        Cidr(1, 0, 0, 0, 24, "ANYCAST", "🌐", "Anycast DNS (Cloudflare)"),
+        Cidr(8, 8, 8, 0, 24, "ANYCAST", "🌐", "Anycast DNS (Google)"),
+        Cidr(8, 8, 4, 0, 24, "ANYCAST", "🌐", "Anycast DNS (Google)"),
+        Cidr(9, 9, 9, 0, 24, "ANYCAST", "🌐", "Anycast DNS (Quad9)"),
+        Cidr(149, 112, 112, 0, 24, "ANYCAST", "🌐", "Anycast DNS (Quad9)"),
         Cidr(13, 64, 0, 0, 11, "US", "🇺🇸", "United States (Azure)"),
         Cidr(13, 104, 0, 0, 14, "US", "🇺🇸", "United States (Microsoft)"),
         Cidr(18, 184, 0, 0, 15, "DE", "🇩🇪", "Germany (AWS Frankfurt)"),
@@ -170,19 +173,33 @@ public static class OfflineGeoIpResolver
 
         if (ip.AddressFamily == AddressFamily.InterNetworkV6)
         {
-            if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || (ip.GetAddressBytes()[0] & 0xFE) == 0xFC)
+            var v6Bytes = ip.GetAddressBytes();
+            if (ip.IsIPv6Multicast || v6Bytes[0] == 0xFF)
+            {
+                return Multicast;
+            }
+            if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || (v6Bytes[0] & 0xFE) == 0xFC)
             {
                 return LocalLan;
             }
-            return ResolveIpv6Rir(ip);
+            return ResolveIpv6Rir(v6Bytes);
         }
 
         var b = ip.GetAddressBytes();
+        if ((b[0] & 0xF0) == 0xE0)
+        {
+            return Multicast;
+        }
+
+        if (b[0] == 100 && b[1] >= 64 && b[1] <= 127)
+        {
+            return Cgnat;
+        }
+
         if (b[0] == 10 || b[0] == 127 || b[0] == 0
             || (b[0] == 172 && b[1] >= 16 && b[1] <= 31)
             || (b[0] == 192 && b[1] == 168)
-            || (b[0] == 169 && b[1] == 254)
-            || (b[0] == 100 && b[1] >= 64 && b[1] <= 127))
+            || (b[0] == 169 && b[1] == 254))
         {
             return LocalLan;
         }
@@ -225,18 +242,82 @@ public static class OfflineGeoIpResolver
         _ => new("US", "🇺🇸", "North America (ARIN)"),
     };
 
-    private static GeoOrigin ResolveIpv6Rir(IPAddress ip)
+    private static GeoOrigin ResolveIpv6Rir(byte[] bytes)
     {
-        var bytes = ip.GetAddressBytes();
         var prefix = ((ushort)bytes[0] << 8) | bytes[1];
-        return prefix switch
+        var prefix12 = prefix & 0xFFF0;
+
+        if (prefix12 == 0x2A00)
         {
-            0x2A00 or 0x2A01 or 0x2A02 or 0x2A03 or 0x2A04 or 0x2A05 or 0x2A06 or 0x2A07 or 0x2A09 or 0x2A0A or 0x2A0B or 0x2A0C or 0x2A0D or 0x2A0E => new("EU", "🇪🇺", "Europe (RIPE)"),
-            0x2400 or 0x2401 or 0x2402 or 0x2403 or 0x2404 or 0x2405 or 0x2406 or 0x2407 or 0x2408 or 0x2409 or 0x240A => new("APAC", "🌏", "Asia-Pacific (APNIC)"),
-            0x2800 or 0x2801 or 0x2803 or 0x2804 or 0x2806 => new("LATAM", "🌎", "Latin America (LACNIC)"),
-            0x2C0F => new("AF", "🌍", "Africa (AFRINIC)"),
-            _ => new("US", "🇺🇸", "North America (ARIN)"),
-        };
+            return new("EU", "🇪🇺", "Europe (RIPE)");
+        }
+
+        if (prefix12 == 0x2400)
+        {
+            return new("APAC", "🌏", "Asia-Pacific (APNIC)");
+        }
+
+        if (prefix12 == 0x2600 || prefix is 0x2610 or 0x2620)
+        {
+            return new("US", "🇺🇸", "North America (ARIN)");
+        }
+
+        if (prefix12 == 0x2800)
+        {
+            return new("LATAM", "🌎", "Latin America (LACNIC)");
+        }
+
+        if (prefix12 == 0x2C00)
+        {
+            return new("AF", "🌍", "Africa (AFRINIC)");
+        }
+
+        if (prefix == 0x2001)
+        {
+            var sub = ((ushort)bytes[2] << 8) | bytes[3];
+            if (sub == 0x0DB8)
+            {
+                return Unknown; // RFC 3849 documentation prefix
+            }
+
+            return sub switch
+            {
+                // RIPE NCC (2001:600::/23 .. 2001:4000::/23, plus 2001:4600::/23, 2001:4a00::/22, 2001:5000::/20)
+                (>= 0x0600 and <= 0x0BFF) or
+                (>= 0x1400 and <= 0x17FF) or
+                (>= 0x1A00 and <= 0x3BFF) or
+                (>= 0x4000 and <= 0x41FF) or
+                (>= 0x4600 and <= 0x47FF) or
+                (>= 0x4A00 and <= 0x4DFF) or
+                (>= 0x5000 and <= 0x5FFF)
+                    => new("EU", "🇪🇺", "Europe (RIPE)"),
+
+                // APNIC
+                (>= 0x0200 and <= 0x03FF) or
+                (>= 0x0C00 and <= 0x0FFF) or
+                (>= 0x4400 and <= 0x45FF) or
+                (>= 0x8000 and <= 0xBFFF)
+                    => new("APAC", "🌏", "Asia-Pacific (APNIC)"),
+
+                // ARIN
+                (>= 0x0400 and <= 0x05FF) or
+                (>= 0x1800 and <= 0x19FF) or
+                (>= 0x4800 and <= 0x49FF)
+                    => new("US", "🇺🇸", "North America (ARIN)"),
+
+                // LACNIC
+                >= 0x1200 and <= 0x13FF
+                    => new("LATAM", "🌎", "Latin America (LACNIC)"),
+
+                // AFRINIC
+                >= 0x4200 and <= 0x43FF
+                    => new("AF", "🌍", "Africa (AFRINIC)"),
+
+                _ => Unknown,
+            };
+        }
+
+        return Unknown;
     }
 
     private static IPAddress? ExtractIp(string? endpoint)

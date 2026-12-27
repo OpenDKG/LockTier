@@ -18,7 +18,14 @@ public sealed class AppTrafficAccumulator
 
     private readonly Dictionary<string, AppTotals> _apps = new(StringComparer.OrdinalIgnoreCase);
 
-    private DateTimeOffset _lastApplyUtc;
+    private readonly TimeProvider _timeProvider;
+
+    private long _lastApplyTimestamp;
+
+    public AppTrafficAccumulator(TimeProvider? timeProvider = null)
+    {
+        _timeProvider = timeProvider ?? TimeProvider.System;
+    }
 
     public ConnectionSnapshot Apply(ConnectionSnapshot snapshot, DateTimeOffset now)
     {
@@ -26,10 +33,11 @@ public sealed class AppTrafficAccumulator
 
         lock (_gate)
         {
-            var elapsedSeconds = _lastApplyUtc == default
+            var currentTimestamp = _timeProvider.GetTimestamp();
+            var elapsedSeconds = _lastApplyTimestamp == 0
                 ? 0
-                : Math.Max(0.1, (now - _lastApplyUtc).TotalSeconds);
-            _lastApplyUtc = now;
+                : Math.Max(0.1, _timeProvider.GetElapsedTime(_lastApplyTimestamp, currentTimestamp).TotalSeconds);
+            _lastApplyTimestamp = currentTimestamp;
 
             foreach (var totals in _apps.Values)
             {
@@ -54,10 +62,20 @@ public sealed class AppTrafficAccumulator
                 }
 
                 var hasPrevious = _sockets.TryGetValue(socketKey, out var previous);
-                var deltaSent = hasPrevious && sent >= previous.Sent ? sent - previous.Sent : sent;
-                var deltaReceived = hasPrevious && received >= previous.Received
-                    ? received - previous.Received
-                    : received;
+                long deltaSent;
+                long deltaReceived;
+                if (!hasPrevious)
+                {
+                    // Establish a baseline cursor (delta = 0) on the first observation of an
+                    // already-established socket to prevent fake multi-GB/s spikes on startup/first poll.
+                    deltaSent = 0;
+                    deltaReceived = 0;
+                }
+                else
+                {
+                    deltaSent = sent >= previous.Sent ? sent - previous.Sent : sent;
+                    deltaReceived = received >= previous.Received ? received - previous.Received : received;
+                }
                 _sockets[socketKey] = new SocketCursor(sent, received);
 
                 if (deltaSent == 0 && deltaReceived == 0)
