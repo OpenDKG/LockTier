@@ -445,53 +445,6 @@ public sealed record EnterpriseManagedPolicy
         return true;
     }
 
-    private static bool IsReparsePointInPath(string path)
-    {
-        try
-        {
-            var current = Path.GetFullPath(path);
-            while (!string.IsNullOrEmpty(current))
-            {
-                if (!IsMacOsSystemRootSymlink(current))
-                {
-                    FileAttributes attributes;
-                    try
-                    {
-                        attributes = File.GetAttributes(current);
-                    }
-                    catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-                    {
-                        // Component is absent; keep walking ancestors so a dangling reparse point
-                        // higher in the path is still detected instead of looking like "no policy".
-                        attributes = default;
-                    }
-
-                    if ((attributes & FileAttributes.ReparsePoint) != 0)
-                    {
-                        return true;
-                    }
-                }
-
-                var parent = Path.GetDirectoryName(current);
-                if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
-                {
-                    break;
-                }
-
-                current = parent;
-            }
-
-            return false;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-        {
-            return true;
-        }
-    }
-
-    private static bool IsMacOsSystemRootSymlink(string path) =>
-        OperatingSystem.IsMacOS() &&
-        (string.Equals(path, "/etc", StringComparison.Ordinal) ||
-         string.Equals(path, "/var", StringComparison.Ordinal) ||
-         string.Equals(path, "/tmp", StringComparison.Ordinal));
+    private static bool IsReparsePointInPath(string path) =>
+        LockTier.Contracts.PathSafety.IsReparsePointInPath(path);
 }

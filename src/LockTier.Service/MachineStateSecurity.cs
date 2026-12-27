@@ -41,39 +41,7 @@ internal static class MachineStateSecurity
             return false;
         }
 
-        try
-        {
-            var current = Path.GetFullPath(path);
-            while (!string.IsNullOrEmpty(current))
-            {
-                try
-                {
-                    var attributes = File.GetAttributes(current);
-                    if ((attributes & FileAttributes.ReparsePoint) != 0)
-                    {
-                        return true;
-                    }
-                }
-                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-                {
-                    // Segment does not exist yet; continue inspecting parents.
-                }
-
-                var parent = Path.GetDirectoryName(current);
-                if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
-                {
-                    break;
-                }
-
-                current = parent;
-            }
-
-            return false;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return true;
-        }
+        return LockTier.Contracts.PathSafety.IsReparsePointInPath(path);
     }
 
     private static readonly string[] UserReadableProgramDataFiles =

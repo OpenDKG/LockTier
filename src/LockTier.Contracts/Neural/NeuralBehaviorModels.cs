@@ -499,39 +499,6 @@ public static class NeuralModelVerifier
         }
     }
 
-    private static bool IsReparsePointInPath(string path)
-    {
-        try
-        {
-            var current = Path.GetFullPath(path);
-            while (!string.IsNullOrEmpty(current))
-            {
-                if ((File.Exists(current) || Directory.Exists(current)) &&
-                    (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
-                {
-                    if (OperatingSystem.IsMacOS() &&
-                        current is "/var" or "/tmp" or "/etc" or "/private/var" or "/private/tmp")
-                    {
-                        break;
-                    }
-
-                    return true;
-                }
-
-                var parent = Path.GetDirectoryName(current);
-                if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
-                {
-                    break;
-                }
-
-                current = parent;
-            }
-
-            return false;
-        }
-        catch
-        {
-            return true;
-        }
-    }
+    private static bool IsReparsePointInPath(string path) =>
+        PathSafety.IsReparsePointInPath(path);
 }

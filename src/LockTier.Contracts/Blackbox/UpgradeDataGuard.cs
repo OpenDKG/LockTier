@@ -482,43 +482,8 @@ public static class UpgradeDataGuard
             .Any(seg => seg == "..");
     }
 
-    private static bool IsReparsePointInPath(string path)
-    {
-        try
-        {
-            var current = Path.GetFullPath(path);
-            while (!string.IsNullOrEmpty(current))
-            {
-                try
-                {
-                    if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
-                    {
-                        if (!OperatingSystem.IsMacOS() || current is not ("/var" or "/tmp" or "/etc"))
-                        {
-                            return true;
-                        }
-                    }
-                }
-                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-                {
-                }
-
-                var parent = Path.GetDirectoryName(current);
-                if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
-                {
-                    break;
-                }
-
-                current = parent;
-            }
-
-            return false;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-        {
-            return true;
-        }
-    }
+    private static bool IsReparsePointInPath(string path) =>
+        PathSafety.IsReparsePointInPath(path);
 
     private static void CreatePrivateDirectory(string path)
     {

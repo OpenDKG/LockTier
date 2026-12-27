@@ -284,20 +284,6 @@ public sealed class TrustedFileBroker(
         return new BrokerFileOpenResult(decision, reasonCode, receipt, bytes);
     }
 
-    private static bool DefaultHasReparsePoint(string fullPath)
-    {
-        var current = fullPath;
-        while (!string.IsNullOrEmpty(current))
-        {
-            if ((File.Exists(current) || Directory.Exists(current)) &&
-                (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
-            {
-                return true;
-            }
-
-            current = Path.GetDirectoryName(current);
-        }
-
-        return false;
-    }
+    private static bool DefaultHasReparsePoint(string fullPath) =>
+        LockTier.Contracts.PathSafety.IsReparsePointInPath(fullPath);
 }

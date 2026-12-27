@@ -203,43 +203,8 @@ public sealed class LocalQuarantineStore
         id.Length <= 64 &&
         id.All(character => char.IsAsciiLetterOrDigit(character) || character == '-');
 
-    private static bool IsReparsePointInPath(string path)
-    {
-        try
-        {
-            var current = Path.GetFullPath(path);
-            while (!string.IsNullOrEmpty(current))
-            {
-                if (Directory.Exists(current) || File.Exists(current))
-                {
-                    if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0 &&
-                        !IsMacOsSystemRootSymlink(current))
-                    {
-                        return true;
-                    }
-                }
-
-                current = Path.GetDirectoryName(current);
-            }
-
-            return false;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return true;
-        }
-    }
-
-    /// <summary>
-    /// On macOS, SIP-protected root directories <c>/var</c> and <c>/tmp</c> are OS symlinks to
-    /// <c>/private/var</c> and <c>/private/tmp</c> (including <see cref="Path.GetTempPath"/>).
-    /// Allowing only those exact root OS symlinks preserves full reparse-point blocking on every
-    /// user-writable ancestor below them.
-    /// </summary>
-    private static bool IsMacOsSystemRootSymlink(string path) =>
-        OperatingSystem.IsMacOS() &&
-        (string.Equals(path, "/var", StringComparison.Ordinal) ||
-         string.Equals(path, "/tmp", StringComparison.Ordinal));
+    private static bool IsReparsePointInPath(string path) =>
+        LockTier.Contracts.PathSafety.IsReparsePointInPath(path);
 
     private bool IsContainedQuarantineFile(string entryId, out string quarPath)
     {

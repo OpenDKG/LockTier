@@ -911,21 +911,8 @@ internal static class ServiceInstaller
         }
     }
 
-    private static bool IsReparsePoint(string path)
-    {
-        try
-        {
-            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
-        }
-        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return false;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return true;
-        }
-    }
+    private static bool IsReparsePoint(string path) =>
+        LockTier.Contracts.PathSafety.IsReparsePoint(path);
 
     private static bool IsReparsePointInPath(string path) =>
         MachineStateSecurity.IsReparsePointInPath(path);

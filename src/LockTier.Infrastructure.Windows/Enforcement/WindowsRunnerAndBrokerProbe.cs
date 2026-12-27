@@ -39,18 +39,7 @@ public static class WindowsRunnerAndBrokerProbe
             return true;
         }
 
-        var current = fullPath;
-        while (!string.IsNullOrEmpty(current))
-        {
-            if (IsReparsePointEntry(current))
-            {
-                return true;
-            }
-
-            current = Path.GetDirectoryName(current);
-        }
-
-        return false;
+        return LockTier.Contracts.PathSafety.IsReparsePointInPath(fullPath);
     }
 
     public static ManagedRunnerFeasibilityReport ProbeCurrentHost()
@@ -66,25 +55,6 @@ public static class WindowsRunnerAndBrokerProbe
                 "Arbitrary third-party CLI hosts (OpenCode, Claude Code, Codex, Node/Python toolchains) are not assumed AppContainer-compatible without per-host runner testing.",
                 "Blanket ACL deny entries, SYSTEM ownership transfers, TLS MITM, and custom kernel drivers remain explicitly forbidden per ADR 0010/0012.",
             ]);
-    }
-
-    private static bool IsReparsePointEntry(string path)
-    {
-        try
-        {
-            if (!File.Exists(path) && !Directory.Exists(path))
-            {
-                return false;
-            }
-
-            var attributes = File.GetAttributes(path);
-            return (attributes & FileAttributes.ReparsePoint) != 0;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException)
-        {
-            // Fail closed on inaccessible or suspicious path segments.
-            return true;
-        }
     }
 
     private static bool CanCreateAnonymousJobObject()
