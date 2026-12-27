@@ -110,6 +110,87 @@ public sealed class LockTierGatewayEngine : IDisposable
         "Authorization", "X-Api-Key", "api-key",
     };
 
+    private static readonly string[] AuthorizationProviderHosts =
+    [
+        "api.openai.com",
+        "openrouter.ai",
+        "api.groq.com",
+        "api.together.xyz",
+        "api.mistral.ai",
+        "api.deepseek.com",
+        "api.x.ai",
+        "api.perplexity.ai",
+        "generativelanguage.googleapis.com",
+        "models.inference.ai.azure.com",
+        "models.github.ai",
+        "api.cohere.com",
+        "api.cohere.ai",
+        "api.fireworks.ai",
+    ];
+
+    private static readonly string[] AuthorizationProviderSuffixes =
+    [
+        ".openrouter.ai",
+        ".aiplatform.googleapis.com",
+        ".openai.azure.com",
+        ".services.ai.azure.com",
+        ".cognitiveservices.azure.com",
+    ];
+
+    private static readonly string[] XApiKeyProviderHosts =
+    [
+        "api.anthropic.com",
+        "api.openai.com",
+        "generativelanguage.googleapis.com",
+    ];
+
+    private static readonly string[] AzureApiKeyProviderSuffixes =
+    [
+        ".openai.azure.com",
+        ".services.ai.azure.com",
+        ".cognitiveservices.azure.com",
+    ];
+
+    internal static bool IsMatchingProviderAuthHeader(
+        string headerName,
+        Uri upstreamBaseUri,
+        bool allowUpstreamAuthPassthrough)
+    {
+        if (!UpstreamAuthHeaderNames.Contains(headerName))
+        {
+            return false;
+        }
+
+        if (allowUpstreamAuthPassthrough || upstreamBaseUri.IsLoopback)
+        {
+            return true;
+        }
+
+        var host = upstreamBaseUri.Host;
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            return false;
+        }
+
+        if (string.Equals(headerName, "Authorization", StringComparison.OrdinalIgnoreCase))
+        {
+            return AuthorizationProviderHosts.Any(h => string.Equals(host, h, StringComparison.OrdinalIgnoreCase)) ||
+                   AuthorizationProviderSuffixes.Any(s => host.EndsWith(s, StringComparison.OrdinalIgnoreCase) && host.Length > s.Length);
+        }
+
+        if (string.Equals(headerName, "X-Api-Key", StringComparison.OrdinalIgnoreCase))
+        {
+            return XApiKeyProviderHosts.Any(h => string.Equals(host, h, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (string.Equals(headerName, "api-key", StringComparison.OrdinalIgnoreCase))
+        {
+            return AzureApiKeyProviderSuffixes.Any(s => host.EndsWith(s, StringComparison.OrdinalIgnoreCase) && host.Length > s.Length);
+        }
+
+        return false;
+    }
+
     private static readonly HashSet<string> AllowedUpstreamAuthSecretTypes = new(StringComparer.OrdinalIgnoreCase)
     {
         "OpenAI / AI API Key", "OpenAI / Anthropic API Key", "AI-API-KEY",
@@ -149,6 +230,7 @@ public sealed class LockTierGatewayEngine : IDisposable
     private readonly bool _enableOutboundPiiDlp;
     private readonly bool _enableInboundPiiDlp;
     private readonly bool _enableSemanticShield;
+    private readonly bool _allowUpstreamAuthPassthrough;
     private readonly IReadOnlyList<CustomDlpRule> _customDlpRules;
     private readonly Uri? _siemWebhookUri;
     private readonly string? _gatewayAuthToken;
@@ -178,7 +260,8 @@ public sealed class LockTierGatewayEngine : IDisposable
         AgentSecretVault? secretVault = null,
         AgentPaymentGuardEngine? paymentGuard = null,
         bool? enableInboundPiiDlp = null,
-        bool enableSemanticShield = true)
+        bool enableSemanticShield = true,
+        bool allowUpstreamAuthPassthrough = false)
     {
         _upstreamBaseUri = upstreamBaseUri ?? throw new ArgumentNullException(nameof(upstreamBaseUri));
         _mode = string.Equals(mode, "audit", StringComparison.OrdinalIgnoreCase) ? "audit" : "block";
@@ -189,6 +272,7 @@ public sealed class LockTierGatewayEngine : IDisposable
         _enableOutboundPiiDlp = enablePiiDlp && _license.HasFeature("pii-dlp");
         _enableInboundPiiDlp = (enableInboundPiiDlp ?? enablePiiDlp) && _license.HasFeature("pii-dlp");
         _enableSemanticShield = enableSemanticShield;
+        _allowUpstreamAuthPassthrough = allowUpstreamAuthPassthrough;
         _customDlpRules = _license.HasFeature("custom-rules") && customDlpRules is not null
             ? customDlpRules
             : Array.Empty<CustomDlpRule>();
@@ -1458,7 +1542,7 @@ public sealed class LockTierGatewayEngine : IDisposable
                     }
                 }
 
-                var isUpstreamAuth = UpstreamAuthHeaderNames.Contains(headerName);
+                var isUpstreamAuth = IsMatchingProviderAuthHeader(headerName, _upstreamBaseUri, _allowUpstreamAuthPassthrough);
                 var hdrNormalized = BuildNormalizedDlpView(val, out var hdrBudgetExceeded);
                 if (hdrBudgetExceeded)
                 {
@@ -2096,6 +2180,206 @@ public sealed class LockTierGatewayEngine : IDisposable
                 var boundedSseReader = new BoundedSseLineReader(sseReader);
                 var slidingTail = string.Empty;
                 var semanticBuffers = new Dictionary<string, string>(StringComparer.Ordinal);
+                var pendingNonDataLines = new List<string>();
+                var pendingDataPayloads = new List<string>();
+                var pendingEventChars = 0;
+
+                async Task<bool> FlushPendingSseEventAsync(bool emitTrailingBlankLine)
+                {
+                    if (pendingNonDataLines.Count == 0 && pendingDataPayloads.Count == 0)
+                    {
+                        if (emitTrailingBlankLine)
+                        {
+                            await resp.OutputStream.WriteAsync("\n"u8.ToArray(), ct).ConfigureAwait(false);
+                            await resp.OutputStream.FlushAsync(ct).ConfigureAwait(false);
+                        }
+
+                        return true;
+                    }
+
+                    var joinedData = pendingDataPayloads.Count > 0
+                        ? string.Join("\n", pendingDataPayloads)
+                        : string.Empty;
+                    var syntheticDataLine = pendingDataPayloads.Count > 0 ? "data: " + joinedData : string.Empty;
+                    var outDataPayload = joinedData;
+                    var deltaRedactedInPlace = false;
+                    var lineRedactedInPlace = false;
+                    string? rewrittenDataLine = null;
+
+                    if (pendingDataPayloads.Count > 0)
+                    {
+                        var deltaParts = ExtractAndOptionallyRedactSseDelta(
+                            syntheticDataLine,
+                            redact: _redactSecrets,
+                            rawPath,
+                            out var rewrittenLine,
+                            out var deltaHadFindings,
+                            out var deltaSecretsRedacted);
+
+                        if (_redactSecrets && deltaHadFindings && rewrittenLine is not null)
+                        {
+                            rewrittenDataLine = rewrittenLine;
+                            outDataPayload = StripSseDataPrefix(rewrittenLine);
+                            deltaRedactedInPlace = true;
+                            if (deltaSecretsRedacted > 0)
+                            {
+                                Interlocked.Add(ref _secretsRedacted, deltaSecretsRedacted);
+                            }
+                        }
+
+                        // Check each reconstructed semantic delta field separately (K127): filler in
+                        // reasoning/tool fields or other vendors' fields cannot evict a split secret.
+                        // Fail closed if an SSE frame floods >128 delta parts or >64 distinct semantic fields
+                        // so a stream cannot evade split-secret inspection via fan-out exhaustion.
+                        var semanticParts = 0;
+                        foreach (var (deltaField, deltaValue) in deltaParts)
+                        {
+                            if (semanticParts++ >= 128 ||
+                                (semanticBuffers.Count >= 64 && !semanticBuffers.ContainsKey(deltaField)))
+                            {
+                                if (string.Equals(_mode, "block", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    Interlocked.Increment(ref _requestsBlocked);
+                                    await logOutput.WriteLineAsync($"[BLOCKED SSE BUDGET] {req.HttpMethod} {safeLogPath} :: SSE semantic delta fan-out exceeded safe inspection bounds (fail-closed).").ConfigureAwait(false);
+                                    var errEvent = Encoding.UTF8.GetBytes("event: error\ndata: {\"error\":{\"code\":\"locktier_gateway_response_blocked\",\"message\":\"SSE stream terminated by LockTier AI Security Gateway (semantic inspection budget exceeded).\"}}\n\n");
+                                    await resp.OutputStream.WriteAsync(errEvent, ct).ConfigureAwait(false);
+                                    await resp.OutputStream.FlushAsync(ct).ConfigureAwait(false);
+                                    resp.Close();
+                                    return false;
+                                }
+
+                                break;
+                            }
+
+                            var buffered = (semanticBuffers.TryGetValue(deltaField, out var priorDelta) ? priorDelta : string.Empty) + deltaValue;
+                            if (buffered.Length > 4096)
+                            {
+                                buffered = buffered[^4096..];
+                            }
+
+                            semanticBuffers[deltaField] = buffered;
+                            if (string.IsNullOrEmpty(buffered))
+                            {
+                                continue;
+                            }
+
+                            var semanticCheck = InspectInboundResponse(buffered, $"sse-semantic:{rawPath}:{deltaField}");
+                            var semanticHit = semanticCheck.Blocked ||
+                                (_redactSecrets && !deltaRedactedInPlace && semanticCheck.Findings.Count > 0) ||
+                                ContainsInjectedSecret(buffered, injectedSecrets, decodeTransforms: true);
+                            if (semanticHit)
+                            {
+                                Interlocked.Increment(ref _requestsBlocked);
+                                await logOutput.WriteLineAsync($"[BLOCKED SSE SPLIT] {req.HttpMethod} {safeLogPath} :: {string.Join(" | ", semanticCheck.Findings)}").ConfigureAwait(false);
+                                var errEvent = Encoding.UTF8.GetBytes("event: error\ndata: {\"error\":{\"code\":\"locktier_gateway_response_blocked\",\"message\":\"SSE stream terminated by LockTier AI Security Gateway (DLP policy).\"}}\n\n");
+                                await resp.OutputStream.WriteAsync(errEvent, ct).ConfigureAwait(false);
+                                await resp.OutputStream.FlushAsync(ct).ConfigureAwait(false);
+                                resp.Close();
+                                return false;
+                            }
+                        }
+
+                        // Inspect the overlap window INCLUDING the current event's buffered multi-line
+                        // data payload before forwarding.
+                        var window = slidingTail + outDataPayload;
+                        var chunkCheck = InspectInboundResponse(window, $"sse:{rawPath}");
+                        if (chunkCheck.Blocked)
+                        {
+                            Interlocked.Increment(ref _requestsBlocked);
+                            await logOutput.WriteLineAsync($"[BLOCKED SSE] {req.HttpMethod} {safeLogPath} :: {string.Join(" | ", chunkCheck.Findings)}").ConfigureAwait(false);
+                            var errEvent = Encoding.UTF8.GetBytes("event: error\ndata: {\"error\":{\"code\":\"locktier_gateway_response_blocked\",\"message\":\"SSE stream terminated by LockTier AI Security Gateway (DLP policy).\"}}\n\n");
+                            await resp.OutputStream.WriteAsync(errEvent, ct).ConfigureAwait(false);
+                            await resp.OutputStream.FlushAsync(ct).ConfigureAwait(false);
+                            resp.Close();
+                            return false;
+                        }
+
+                        if (_redactSecrets && !deltaRedactedInPlace && chunkCheck.SecretsRedacted > 0)
+                        {
+                            var lineCheck = InspectInboundResponse(outDataPayload, $"sse-line:{rawPath}");
+                            outDataPayload = lineCheck.ProcessedBody;
+                            lineRedactedInPlace = true;
+                            window = slidingTail + outDataPayload;
+                            var recheck = InspectInboundResponse(window, $"sse-recheck:{rawPath}");
+                            if (string.Equals(_mode, "block", StringComparison.OrdinalIgnoreCase) &&
+                                (recheck.Blocked || recheck.SecretsRedacted > 0 || recheck.Findings.Count > 0))
+                            {
+                                Interlocked.Increment(ref _requestsBlocked);
+                                await logOutput.WriteLineAsync($"[BLOCKED SSE SPLIT] {req.HttpMethod} {safeLogPath} :: split secret cannot be safely redacted in place").ConfigureAwait(false);
+                                var splitErrEvent = Encoding.UTF8.GetBytes("event: error\ndata: {\"error\":{\"code\":\"locktier_gateway_response_blocked\",\"message\":\"SSE stream terminated by LockTier AI Security Gateway (DLP policy).\"}}\n\n");
+                                await resp.OutputStream.WriteAsync(splitErrEvent, ct).ConfigureAwait(false);
+                                await resp.OutputStream.FlushAsync(ct).ConfigureAwait(false);
+                                resp.Close();
+                                return false;
+                            }
+                        }
+
+                        if (ContainsInjectedSecret(window, injectedSecrets, decodeTransforms: true))
+                        {
+                            Interlocked.Increment(ref _requestsBlocked);
+                            await logOutput.WriteLineAsync($"[BLOCKED SSE VAULT] {req.HttpMethod} {safeLogPath} :: injected vault secret echo (plain or transformed) across SSE chunks").ConfigureAwait(false);
+                            var vaultErrEvent = Encoding.UTF8.GetBytes("event: error\ndata: {\"error\":{\"code\":\"locktier_gateway_response_blocked\",\"message\":\"SSE stream terminated by LockTier AI Security Gateway (DLP policy).\"}}\n\n");
+                            await resp.OutputStream.WriteAsync(vaultErrEvent, ct).ConfigureAwait(false);
+                            await resp.OutputStream.FlushAsync(ct).ConfigureAwait(false);
+                            resp.Close();
+                            return false;
+                        }
+                    }
+
+                    var outBuilder = new StringBuilder();
+                    foreach (var nonDataLine in pendingNonDataLines)
+                    {
+                        outBuilder.Append(nonDataLine).Append('\n');
+                    }
+
+                    if (pendingDataPayloads.Count > 0)
+                    {
+                        if (deltaRedactedInPlace && rewrittenDataLine is not null)
+                        {
+                            outBuilder.Append(rewrittenDataLine).Append('\n');
+                        }
+                        else if (lineRedactedInPlace)
+                        {
+                            foreach (var redactedLine in outDataPayload.Split('\n'))
+                            {
+                                outBuilder.Append("data: ").Append(redactedLine).Append('\n');
+                            }
+                        }
+                        else
+                        {
+                            foreach (var rawDataPayload in pendingDataPayloads)
+                            {
+                                outBuilder.Append("data: ").Append(rawDataPayload).Append('\n');
+                            }
+                        }
+                    }
+
+                    if (emitTrailingBlankLine)
+                    {
+                        outBuilder.Append('\n');
+                    }
+
+                    var eventBytes = Encoding.UTF8.GetBytes(outBuilder.ToString());
+                    await resp.OutputStream.WriteAsync(eventBytes, ct).ConfigureAwait(false);
+                    await resp.OutputStream.FlushAsync(ct).ConfigureAwait(false);
+
+                    // Keep a 512-char overlap tail of ONLY data payloads (never SSE comments or event metadata)
+                    // so 512+ bytes of `:` comment lines cannot evict split secrets from slidingTail.
+                    if (!string.IsNullOrEmpty(outDataPayload))
+                    {
+                        slidingTail = slidingTail + outDataPayload;
+                        if (slidingTail.Length > 512)
+                        {
+                            slidingTail = slidingTail[^512..];
+                        }
+                    }
+
+                    pendingNonDataLines.Clear();
+                    pendingDataPayloads.Clear();
+                    pendingEventChars = 0;
+                    return true;
+                }
+
                 while (!ct.IsCancellationRequested)
                 {
                     var (lineTooLong, line) = await boundedSseReader.ReadLineAsync(maxStreamingSseLineChars, ct).ConfigureAwait(false);
@@ -2112,140 +2396,71 @@ public sealed class LockTierGatewayEngine : IDisposable
                         return;
                     }
 
-                    if (line is null) break;
-
-                    var outLine = line;
-                    var deltaRedactedInPlace = false;
-                    var deltaParts = ExtractAndOptionallyRedactSseDelta(
-                        line,
-                        redact: _redactSecrets,
-                        rawPath,
-                        out var rewrittenLine,
-                        out var deltaHadFindings,
-                        out var deltaSecretsRedacted);
-
-                    if (_redactSecrets && deltaHadFindings && rewrittenLine is not null)
+                    if (line is null)
                     {
-                        outLine = rewrittenLine;
-                        deltaRedactedInPlace = true;
-                        if (deltaSecretsRedacted > 0)
+                        if (!await FlushPendingSseEventAsync(emitTrailingBlankLine: false).ConfigureAwait(false))
                         {
-                            Interlocked.Add(ref _secretsRedacted, deltaSecretsRedacted);
+                            return;
                         }
+
+                        break;
                     }
 
-                    // Check each reconstructed semantic delta field separately (K127): filler in
-                    // reasoning/tool fields or other vendors' fields cannot evict a split secret.
-                    // Fail closed if an SSE frame floods >128 delta parts or >64 distinct semantic fields
-                    // so a stream cannot evade split-secret inspection via fan-out exhaustion.
-                    var semanticParts = 0;
-                    foreach (var (deltaField, deltaValue) in deltaParts)
+                    // SSE comment lines (`:` prefix) carry no event data: forward without touching slidingTail
+                    // so comment padding can never evict split secrets from the overlap window.
+                    if (line.StartsWith(':'))
                     {
-                        if (semanticParts++ >= 128 ||
-                            (semanticBuffers.Count >= 64 && !semanticBuffers.ContainsKey(deltaField)))
+                        var commentBytes = Encoding.UTF8.GetBytes(line + "\n");
+                        await resp.OutputStream.WriteAsync(commentBytes, ct).ConfigureAwait(false);
+                        await resp.OutputStream.FlushAsync(ct).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    if (line.Length == 0)
+                    {
+                        if (!await FlushPendingSseEventAsync(emitTrailingBlankLine: true).ConfigureAwait(false))
                         {
-                            if (string.Equals(_mode, "block", StringComparison.OrdinalIgnoreCase))
+                            return;
+                        }
+
+                        continue;
+                    }
+
+                    if (pendingEventChars + line.Length > maxStreamingSseLineChars)
+                    {
+                        Interlocked.Increment(ref _requestsBlocked);
+                        await logOutput.WriteLineAsync(
+                            $"[BLOCKED SSE] {req.HttpMethod} {safeLogPath} :: buffered multi-line SSE event exceeds {maxStreamingSseLineChars} character cap").ConfigureAwait(false);
+                        var tooLargeEvent = Encoding.UTF8.GetBytes(
+                            "event: error\ndata: {\"error\":{\"code\":\"locktier_gateway_response_too_large\",\"message\":\"SSE event exceeded LockTier Gateway bounded-event cap.\"}}\n\n");
+                        await resp.OutputStream.WriteAsync(tooLargeEvent, ct).ConfigureAwait(false);
+                        await resp.OutputStream.FlushAsync(ct).ConfigureAwait(false);
+                        resp.Close();
+                        return;
+                    }
+
+                    pendingEventChars += line.Length;
+                    if (line.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Some compact SSE streams omit blank lines between consecutive JSON `data:` frames
+                        // (`data: {...}\ndata: {...}\n`). If the currently buffered data lines already form a
+                        // complete JSON document or `[DONE]` sentinel, flush them as a distinct event before
+                        // buffering the next `data:` frame; incomplete multi-line JSON fragments stay buffered
+                        // until either a blank line or completion.
+                        if (pendingDataPayloads.Count > 0 && IsCompleteSseDataFrame(pendingDataPayloads))
+                        {
+                            if (!await FlushPendingSseEventAsync(emitTrailingBlankLine: false).ConfigureAwait(false))
                             {
-                                Interlocked.Increment(ref _requestsBlocked);
-                                await logOutput.WriteLineAsync($"[BLOCKED SSE BUDGET] {req.HttpMethod} {safeLogPath} :: SSE semantic delta fan-out exceeded safe inspection bounds (fail-closed).").ConfigureAwait(false);
-                                var errEvent = Encoding.UTF8.GetBytes("event: error\ndata: {\"error\":{\"code\":\"locktier_gateway_response_blocked\",\"message\":\"SSE stream terminated by LockTier AI Security Gateway (semantic inspection budget exceeded).\"}}\n\n");
-                                await resp.OutputStream.WriteAsync(errEvent, ct).ConfigureAwait(false);
-                                await resp.OutputStream.FlushAsync(ct).ConfigureAwait(false);
-                                resp.Close();
                                 return;
                             }
-
-                            break;
                         }
 
-                        var buffered = (semanticBuffers.TryGetValue(deltaField, out var priorDelta) ? priorDelta : string.Empty) + deltaValue;
-                        if (buffered.Length > 4096)
-                        {
-                            buffered = buffered[^4096..];
-                        }
-
-                        semanticBuffers[deltaField] = buffered;
-                        if (string.IsNullOrEmpty(buffered))
-                        {
-                            continue;
-                        }
-
-                        var semanticCheck = InspectInboundResponse(buffered, $"sse-semantic:{rawPath}:{deltaField}");
-                        var semanticHit = semanticCheck.Blocked ||
-                            (_redactSecrets && !deltaRedactedInPlace && semanticCheck.Findings.Count > 0) ||
-                            ContainsInjectedSecret(buffered, injectedSecrets, decodeTransforms: true);
-                        if (semanticHit)
-                        {
-                            Interlocked.Increment(ref _requestsBlocked);
-                            await logOutput.WriteLineAsync($"[BLOCKED SSE SPLIT] {req.HttpMethod} {safeLogPath} :: {string.Join(" | ", semanticCheck.Findings)}").ConfigureAwait(false);
-                            var errEvent = Encoding.UTF8.GetBytes("event: error\ndata: {\"error\":{\"code\":\"locktier_gateway_response_blocked\",\"message\":\"SSE stream terminated by LockTier AI Security Gateway (DLP policy).\"}}\n\n");
-                            await resp.OutputStream.WriteAsync(errEvent, ct).ConfigureAwait(false);
-                            await resp.OutputStream.FlushAsync(ct).ConfigureAwait(false);
-                            resp.Close();
-                            return;
-                        }
+                        var dataPayload = line.Length > 5 && line[5] == ' ' ? line[6..] : line[5..];
+                        pendingDataPayloads.Add(dataPayload);
                     }
-
-                    // Inspect the overlap window INCLUDING the current line's payload before forwarding:
-                    // checking only the previous tail lets the line that completes a split secret be
-                    // delivered to the client before the next read detects it.
-                    var stripped = StripSseDataPrefix(outLine);
-                    var window = slidingTail + stripped;
-                    var chunkCheck = InspectInboundResponse(window, $"sse:{rawPath}");
-                    if (chunkCheck.Blocked)
+                    else
                     {
-                        Interlocked.Increment(ref _requestsBlocked);
-                        await logOutput.WriteLineAsync($"[BLOCKED SSE] {req.HttpMethod} {safeLogPath} :: {string.Join(" | ", chunkCheck.Findings)}").ConfigureAwait(false);
-                        var errEvent = Encoding.UTF8.GetBytes("event: error\ndata: {\"error\":{\"code\":\"locktier_gateway_response_blocked\",\"message\":\"SSE stream terminated by LockTier AI Security Gateway (DLP policy).\"}}\n\n");
-                        await resp.OutputStream.WriteAsync(errEvent, ct).ConfigureAwait(false);
-                        await resp.OutputStream.FlushAsync(ct).ConfigureAwait(false);
-                        resp.Close();
-                        return;
-                    }
-
-                    if (_redactSecrets && !deltaRedactedInPlace && chunkCheck.SecretsRedacted > 0)
-                    {
-                        var lineCheck = InspectInboundResponse(outLine, $"sse-line:{rawPath}");
-                        outLine = lineCheck.ProcessedBody;
-                        stripped = StripSseDataPrefix(outLine);
-                        window = slidingTail + stripped;
-                        var recheck = InspectInboundResponse(window, $"sse-recheck:{rawPath}");
-                        if (string.Equals(_mode, "block", StringComparison.OrdinalIgnoreCase) &&
-                            (recheck.Blocked || recheck.SecretsRedacted > 0 || recheck.Findings.Count > 0))
-                        {
-                            Interlocked.Increment(ref _requestsBlocked);
-                            await logOutput.WriteLineAsync($"[BLOCKED SSE SPLIT] {req.HttpMethod} {safeLogPath} :: split secret cannot be safely redacted in place").ConfigureAwait(false);
-                            var splitErrEvent = Encoding.UTF8.GetBytes("event: error\ndata: {\"error\":{\"code\":\"locktier_gateway_response_blocked\",\"message\":\"SSE stream terminated by LockTier AI Security Gateway (DLP policy).\"}}\n\n");
-                            await resp.OutputStream.WriteAsync(splitErrEvent, ct).ConfigureAwait(false);
-                            await resp.OutputStream.FlushAsync(ct).ConfigureAwait(false);
-                            resp.Close();
-                            return;
-                        }
-                    }
-
-                    if (ContainsInjectedSecret(window, injectedSecrets, decodeTransforms: true))
-                    {
-                        // Injected vault secrets echoed in plain or transformed form (JSON escapes,
-                        // URL-encoding, Base64, hex, whitespace splits) cannot be scrubbed reliably;
-                        // terminate before forwarding the leaking chunk.
-                        Interlocked.Increment(ref _requestsBlocked);
-                        await logOutput.WriteLineAsync($"[BLOCKED SSE VAULT] {req.HttpMethod} {safeLogPath} :: injected vault secret echo (plain or transformed) across SSE chunks").ConfigureAwait(false);
-                        var vaultErrEvent = Encoding.UTF8.GetBytes("event: error\ndata: {\"error\":{\"code\":\"locktier_gateway_response_blocked\",\"message\":\"SSE stream terminated by LockTier AI Security Gateway (DLP policy).\"}}\n\n");
-                        await resp.OutputStream.WriteAsync(vaultErrEvent, ct).ConfigureAwait(false);
-                        await resp.OutputStream.FlushAsync(ct).ConfigureAwait(false);
-                        resp.Close();
-                        return;
-                    }
-
-                    var lineBytes = Encoding.UTF8.GetBytes(outLine + "\n");
-                    await resp.OutputStream.WriteAsync(lineBytes, ct).ConfigureAwait(false);
-                    await resp.OutputStream.FlushAsync(ct).ConfigureAwait(false);
-
-                    // Keep a 512-char overlap tail (stripped of "data: " prefixes so split secrets reassemble).
-                    slidingTail = (slidingTail + stripped);
-                    if (slidingTail.Length > 512)
-                    {
-                        slidingTail = slidingTail[^512..];
+                        pendingNonDataLines.Add(line);
                     }
                 }
 
@@ -3009,6 +3224,42 @@ public sealed class LockTierGatewayEngine : IDisposable
 
         var text = DecodeTextBytesSafely(currentBytes);
         return new BoundedInboundReadResult(true, text, string.Empty, string.Empty, currentBytes);
+    }
+
+    private static bool IsCompleteSseDataFrame(List<string> payloads)
+    {
+        if (payloads.Count == 0)
+        {
+            return false;
+        }
+
+        var combined = payloads.Count == 1 ? payloads[0] : string.Join("\n", payloads);
+        var trimmed = combined.AsSpan().Trim();
+        if (trimmed.IsEmpty)
+        {
+            return false;
+        }
+
+        if (trimmed.Equals("[DONE]", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if ((trimmed[0] != '{' || trimmed[^1] != '}') &&
+            (trimmed[0] != '[' || trimmed[^1] != ']'))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var _ = JsonDocument.Parse(combined);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static async Task<(bool Ok, byte[] Bytes)> TryReadBoundedBytesAsync(

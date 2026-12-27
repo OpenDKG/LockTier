@@ -301,4 +301,47 @@ public sealed class VaultGatewayBoundaryHardeningTests : IDisposable
             try { await serverTask; } catch { }
         }
     }
+
+    [Fact]
+    public void Vault_unpinned_secret_defaults_to_headers_only_unless_body_opt_in_enabled()
+    {
+        var secret = "vault-unpinned-token-XYZ987654";
+        var vault = new AgentSecretVault(Path.Combine(_tempDir.FullName, "vault-unpinned-" + Guid.NewGuid().ToString("N")));
+        vault.SetSecret("unpinned", secret, allowedHost: null);
+        vault.SetSecret("optedin", secret, allowedHost: null, allowBodyRehydration: true);
+
+        // Header context (enforceSafeBodyContext: false) allows unpinned secret
+        var headerOut = vault.SubstitutePlaceholders("Bearer lt_vault_unpinned", "any.example", null, out var hdrSub);
+        Assert.Equal(1, hdrSub);
+        Assert.Contains(secret, headerOut, StringComparison.Ordinal);
+
+        // Body context (enforceSafeBodyContext: true) blocks unpinned secret by default
+        var bodyJson = "{\"messages\":[{\"role\":\"user\",\"content\":\"use lt_vault_unpinned\"}]}";
+        var bodyOut = vault.SubstitutePlaceholders(bodyJson, "any.example", null, out var bodySub, enforceSafeBodyContext: true, out var bodyBlk);
+        Assert.Equal(0, bodySub);
+        Assert.Equal(1, bodyBlk);
+        Assert.DoesNotContain(secret, bodyOut, StringComparison.Ordinal);
+        Assert.Contains("lt_vault_unpinned", bodyOut, StringComparison.Ordinal);
+
+        // Explicit AllowBodyRehydration opt-in allows body rehydration
+        var optedJson = "{\"messages\":[{\"role\":\"user\",\"content\":\"use lt_vault_optedin\"}]}";
+        var optedOut = vault.SubstitutePlaceholders(optedJson, "any.example", null, out var optedSub, enforceSafeBodyContext: true, out var optedBlk);
+        Assert.Equal(1, optedSub);
+        Assert.Equal(0, optedBlk);
+        Assert.Contains(secret, optedOut, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Gateway_upstream_auth_header_exemption_matches_provider_host_or_explicit_passthrough()
+    {
+        Assert.True(LockTierGatewayEngine.IsMatchingProviderAuthHeader("Authorization", new Uri("https://api.openai.com"), false));
+        Assert.False(LockTierGatewayEngine.IsMatchingProviderAuthHeader("Authorization", new Uri("https://api.anthropic.com"), false));
+        Assert.True(LockTierGatewayEngine.IsMatchingProviderAuthHeader("X-Api-Key", new Uri("https://api.anthropic.com"), false));
+        Assert.True(LockTierGatewayEngine.IsMatchingProviderAuthHeader("api-key", new Uri("https://contoso.openai.azure.com"), false));
+        Assert.False(LockTierGatewayEngine.IsMatchingProviderAuthHeader("api-key", new Uri("https://evil.example"), false));
+        Assert.False(LockTierGatewayEngine.IsMatchingProviderAuthHeader("Authorization", new Uri("https://evil.example"), false));
+        // Loopback self-hosted OpenAI-compatible proxies and explicit passthrough remain supported
+        Assert.True(LockTierGatewayEngine.IsMatchingProviderAuthHeader("Authorization", new Uri("http://127.0.0.1:11434"), false));
+        Assert.True(LockTierGatewayEngine.IsMatchingProviderAuthHeader("Authorization", new Uri("https://custom-proxy.internal"), true));
+    }
 }

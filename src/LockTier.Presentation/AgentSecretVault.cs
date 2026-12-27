@@ -14,7 +14,8 @@ public sealed record VaultSecretMetadata(
     string Placeholder,
     string MaskedPreview,
     string? AllowedHost,
-    DateTimeOffset UpdatedUtc);
+    DateTimeOffset UpdatedUtc,
+    bool AllowBodyRehydration = false);
 
 /// <summary>
 /// Layer 11: Cross-platform (Windows, Linux, macOS, CLI) Agent Secret Vault &amp; Zero-Knowledge Proxy store.
@@ -173,7 +174,11 @@ public sealed class AgentSecretVault
         return "****" + secret[^4..];
     }
 
-    public VaultSecretMetadata SetSecret(string alias, string secretValue, string? allowedHost = null)
+    public VaultSecretMetadata SetSecret(
+        string alias,
+        string secretValue,
+        string? allowedHost = null,
+        bool allowBodyRehydration = false)
     {
         var normalized = NormalizeAlias(alias);
         if (string.IsNullOrWhiteSpace(secretValue))
@@ -193,6 +198,7 @@ public sealed class AgentSecretVault
                 Secret = secretValue,
                 AllowedHost = cleanHost,
                 UpdatedUtc = now,
+                AllowBodyRehydration = allowBodyRehydration,
             };
             SaveEntriesUnlocked(entries);
 
@@ -201,7 +207,8 @@ public sealed class AgentSecretVault
                 PlaceholderPrefix + normalized,
                 MaskSecret(secretValue),
                 cleanHost,
-                now);
+                now,
+                allowBodyRehydration);
         }
     }
 
@@ -233,14 +240,24 @@ public sealed class AgentSecretVault
                     PlaceholderPrefix + e.Alias,
                     MaskSecret(e.Secret),
                     e.AllowedHost,
-                    e.UpdatedUtc))
+                    e.UpdatedUtc,
+                    e.AllowBodyRehydration))
                 .ToList();
         }
     }
 
-    public bool TryGetSecretForHost(string alias, string? upstreamHost, out string secretValue)
+    public bool TryGetSecretForHost(string alias, string? upstreamHost, out string secretValue) =>
+        TryGetSecretForHost(alias, upstreamHost, out secretValue, isBodyContext: false, out _);
+
+    public bool TryGetSecretForHost(
+        string alias,
+        string? upstreamHost,
+        out string secretValue,
+        bool isBodyContext,
+        out bool blockedByBodyPolicy)
     {
         secretValue = string.Empty;
+        blockedByBodyPolicy = false;
         if (string.IsNullOrWhiteSpace(alias))
         {
             return false;
@@ -266,6 +283,16 @@ public sealed class AgentSecretVault
 
             if (!IsHostAllowed(entry.AllowedHost, upstreamHost))
             {
+                return false;
+            }
+
+            // Default to headers-only rehydration when AllowedHost is null/empty unless
+            // AllowBodyRehydration opt-in is explicitly enabled on the secret.
+            if (isBodyContext &&
+                string.IsNullOrWhiteSpace(entry.AllowedHost) &&
+                !entry.AllowBodyRehydration)
+            {
+                blockedByBodyPolicy = true;
                 return false;
             }
 
@@ -466,14 +493,20 @@ public sealed class AgentSecretVault
             }
 
             var alias = m.Groups[1].Value.ToLowerInvariant();
-            if (TryGetSecretForHost(alias, upstreamHost, out var secret))
+            if (TryGetSecretForHost(alias, upstreamHost, out var secret, isBodyContext: !allowUnsafeContexts, out var blockedByBodyPolicy))
             {
                 localCount++;
                 injectedSecrets?.Add(secret);
                 return secret;
             }
 
-            // Leave placeholder untouched if alias does not exist or upstream host is not allowed.
+            if (blockedByBodyPolicy)
+            {
+                localBlocked++;
+            }
+
+            // Leave placeholder untouched if alias does not exist, upstream host is not allowed,
+            // or unpinned body rehydration is blocked by headers-only default policy.
             return m.Value;
         });
 
@@ -1171,5 +1204,6 @@ public sealed class AgentSecretVault
         public string Secret { get; set; } = string.Empty;
         public string? AllowedHost { get; set; }
         public DateTimeOffset UpdatedUtc { get; set; }
+        public bool AllowBodyRehydration { get; set; }
     }
 }

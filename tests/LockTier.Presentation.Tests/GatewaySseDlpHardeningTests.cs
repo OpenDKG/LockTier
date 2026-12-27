@@ -144,4 +144,33 @@ public sealed class GatewaySseDlpHardeningTests
 
         Assert.Equal(502, result.Status);
     }
+
+    [Fact]
+    public async Task Sse_comment_padding_cannot_evict_split_secret_and_multiline_data_events_are_buffered()
+    {
+        var key = string.Concat("sk-proj-", "9Kp2mN7xQ4vR8tW3yB6zC1fH5jL0dG8s");
+        var prefix = key[..14];
+        var suffix = key[14..];
+
+        // 1. 600+ bytes of SSE comment lines (`:` prefix) between two raw data chunks must NOT evict slidingTail
+        var commentPad = ":" + new string('p', 640) + "\n";
+        var paddedStream =
+            $"data: {prefix}\n\n" +
+            commentPad +
+            commentPad +
+            $"data: {suffix}\n\ndata: [DONE]\n\n";
+        var paddedResult = await RunAsync(() => Sse(paddedStream));
+        Assert.Contains("locktier_gateway_response_blocked", paddedResult.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(suffix, paddedResult.Body, StringComparison.Ordinal);
+
+        // 2. Multi-line `data:` event buffered until blank line separator catches split secret across consecutive data lines
+        var multiLineEvent =
+            "event: message\n" +
+            "data: {\"choices\":[{\"delta\":{\"content\":\"" + prefix + "\n" +
+            "data: " + suffix + "\"}}]}\n\n" +
+            "data: [DONE]\n\n";
+        var multiLineResult = await RunAsync(() => Sse(multiLineEvent));
+        Assert.Contains("locktier_gateway_response_blocked", multiLineResult.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(suffix, multiLineResult.Body, StringComparison.Ordinal);
+    }
 }
