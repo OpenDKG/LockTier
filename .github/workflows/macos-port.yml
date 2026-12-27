@@ -116,12 +116,12 @@ jobs:
           if [ "$(uname -m)" = "arm64" ]; then arch=arm64; rid=osx-arm64; fi
           mkdir -p "$RUNNER_TEMP/locktier"
           export TMPDIR="$RUNNER_TEMP/locktier"
-          LOCKTIER_BUILD=26 bash scripts/macos/package-app.sh "$rid" --build-filter
+          LOCKTIER_BUILD=28 bash scripts/macos/package-app.sh "$rid" --build-filter
           app="build/macos/$rid/LockTier.app"
           codesign --verify --deep --strict "$app"
           test -d "$app/Contents/Library/SystemExtensions/com.locktier.firewall.filter.systemextension"
           test "$(lipo -archs "$app/Contents/MacOS/LockTier")" = "$arch"
-          test "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = 26
+          test "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = 28
 
       - name: Upload test results
         if: always()
