@@ -109,7 +109,8 @@ public sealed class UpdateCheckService : IDisposable
         long Size,
         string Sha256,
         Uri? ChecksumsUri = null,
-        Uri? ChecksumsSigUri = null);
+        Uri? ChecksumsSigUri = null,
+        string? ReleaseTag = null);
 
     /// <summary>
     /// Verifies a detached base64-encoded ECDSA P-256 SHA-256 signature (DER or IEEE P1363)
@@ -274,16 +275,20 @@ public sealed class UpdateCheckService : IDisposable
             }
 
             _lastDownloadSignatureVerified = false;
-            if (asset.ChecksumsUri is not null && asset.ChecksumsSigUri is not null)
+            if (asset.ChecksumsUri is null || asset.ChecksumsSigUri is null)
             {
-                await VerifySignedChecksumsForDownloadAsync(
-                    asset.FileName,
-                    actualSha256,
-                    asset.ChecksumsUri,
-                    asset.ChecksumsSigUri,
-                    token).ConfigureAwait(false);
-                _lastDownloadSignatureVerified = true;
+                throw new InvalidDataException(
+                    "Release does not provide signed SHA256SUMS.txt and SHA256SUMS.txt.sig for ECDSA P-256 verification.");
             }
+
+            await VerifySignedChecksumsForDownloadAsync(
+                asset.FileName,
+                actualSha256,
+                asset.ChecksumsUri,
+                asset.ChecksumsSigUri,
+                asset.ReleaseTag,
+                token).ConfigureAwait(false);
+            _lastDownloadSignatureVerified = true;
 
             token.ThrowIfCancellationRequested();
             if (StorageSafety.IsReparsePointInPath(directory) ||
@@ -805,7 +810,7 @@ public sealed class UpdateCheckService : IDisposable
         foreach (var rawLine in checksumsText.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
         {
             var line = rawLine.Trim();
-            if (line.Length < 66)
+            if (line.StartsWith('#') || line.Length < 66)
             {
                 continue;
             }
@@ -832,10 +837,24 @@ public sealed class UpdateCheckService : IDisposable
                 continue;
             }
 
+            var escapedTag = Uri.EscapeDataString(tag);
             var downloadUri = new Uri(
-                $"{DefaultReleasesPageUrl}/download/{Uri.EscapeDataString(tag)}/{Uri.EscapeDataString(fileName)}",
+                $"{DefaultReleasesPageUrl}/download/{escapedTag}/{Uri.EscapeDataString(fileName)}",
                 UriKind.Absolute);
-            return new InstallerAsset(fileName, downloadUri, Size: 0, Sha256: sha256);
+            var checksumsUri = new Uri(
+                $"{DefaultReleasesPageUrl}/download/{escapedTag}/{ChecksumsFileName}",
+                UriKind.Absolute);
+            var checksumsSigUri = new Uri(
+                $"{DefaultReleasesPageUrl}/download/{escapedTag}/{ChecksumsSignatureFileName}",
+                UriKind.Absolute);
+            return new InstallerAsset(
+                fileName,
+                downloadUri,
+                Size: 0,
+                Sha256: sha256,
+                ChecksumsUri: checksumsUri,
+                ChecksumsSigUri: checksumsSigUri,
+                ReleaseTag: tag);
         }
 
         return null;
@@ -953,6 +972,11 @@ public sealed class UpdateCheckService : IDisposable
             }
         }
 
+        if (checksumsUri is null || checksumsSigUri is null)
+        {
+            return null;
+        }
+
         foreach (var asset in assets.EnumerateArray())
         {
             if (asset.ValueKind != JsonValueKind.Object ||
@@ -992,17 +1016,21 @@ public sealed class UpdateCheckService : IDisposable
                 size,
                 digestText[7..],
                 ChecksumsUri: checksumsUri,
-                ChecksumsSigUri: checksumsSigUri);
+                ChecksumsSigUri: checksumsSigUri,
+                ReleaseTag: tag);
         }
 
         return null;
     }
+
+    private const string ReleaseTagHeaderPrefix = "# locktier-release:";
 
     private async Task VerifySignedChecksumsForDownloadAsync(
         string expectedFileName,
         string actualSha256,
         Uri checksumsUri,
         Uri checksumsSigUri,
+        string? expectedReleaseTag,
         CancellationToken cancellationToken)
     {
         using var sumsResp = await _http.GetAsync(checksumsUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
@@ -1027,10 +1055,23 @@ public sealed class UpdateCheckService : IDisposable
 
         var text = System.Text.Encoding.UTF8.GetString(sumsBytes);
         var matched = false;
+        string? signedReleaseTag = null;
         foreach (var rawLine in text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
         {
             var line = rawLine.Trim();
-            if (line.Length < 66)
+            if (line.StartsWith(ReleaseTagHeaderPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                var headerTag = line[ReleaseTagHeaderPrefix.Length..].Trim();
+                if (signedReleaseTag is not null || string.IsNullOrWhiteSpace(headerTag))
+                {
+                    throw new InvalidDataException("Signed SHA256SUMS.txt contains an invalid or duplicate release tag header.");
+                }
+
+                signedReleaseTag = headerTag;
+                continue;
+            }
+
+            if (line.StartsWith('#') || line.Length < 66)
             {
                 continue;
             }
@@ -1051,8 +1092,15 @@ public sealed class UpdateCheckService : IDisposable
                 }
 
                 matched = true;
-                break;
             }
+        }
+
+        if (signedReleaseTag is not null &&
+            !string.IsNullOrWhiteSpace(expectedReleaseTag) &&
+            !string.Equals(signedReleaseTag, expectedReleaseTag.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException(
+                $"Signed SHA256SUMS.txt release tag '{signedReleaseTag}' does not match expected release '{expectedReleaseTag}'.");
         }
 
         if (!matched)

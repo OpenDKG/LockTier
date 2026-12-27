@@ -127,6 +127,12 @@ public sealed class UpdateIndicatorAndContactTests : IDisposable
     {
         var store = new UpdateSettingsStore(Path.Combine(_tempDir.FullName, "updates.json"));
         var installer = "installer fixture"u8.ToArray();
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var spkiB64 = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+        var installerSha = Convert.ToHexString(SHA256.HashData(installer)).ToLowerInvariant();
+        var sumsBytes = Encoding.UTF8.GetBytes($"# locktier-release: v0.99.0\n{installerSha}  LockTier-Setup.exe\n");
+        var sigBytes = Encoding.UTF8.GetBytes(Convert.ToBase64String(
+            key.SignData(sumsBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence)));
         var handler = new StaticReleaseHandler(new
         {
             tag_name = "v0.99.0",
@@ -135,19 +141,31 @@ public sealed class UpdateIndicatorAndContactTests : IDisposable
             published_at = "2026-11-15T10:00:00Z",
             html_url = "https://github.com/OpenDKG/LockTier/releases/tag/v0.99.0",
             body = "Security hardening release.",
-            assets = new[]
+            assets = new object[]
             {
                 new
                 {
                     name = "LockTier-Setup.exe",
                     browser_download_url = "https://github.com/OpenDKG/LockTier/releases/download/v0.99.0/LockTier-Setup.exe",
                     size = installer.Length,
-                    digest = "sha256:" + Convert.ToHexString(SHA256.HashData(installer)),
+                    digest = "sha256:" + installerSha,
+                },
+                new
+                {
+                    name = "SHA256SUMS.txt",
+                    browser_download_url = "https://github.com/OpenDKG/LockTier/releases/download/v0.99.0/SHA256SUMS.txt",
+                    size = sumsBytes.Length,
+                },
+                new
+                {
+                    name = "SHA256SUMS.txt.sig",
+                    browser_download_url = "https://github.com/OpenDKG/LockTier/releases/download/v0.99.0/SHA256SUMS.txt.sig",
+                    size = sigBytes.Length,
                 },
             },
-        }, installer);
+        }, installer, sumsBytes, sigBytes);
         using var http = new HttpClient(handler);
-        using var checker = new UpdateCheckService(new Version(0, 45, 0), store, http);
+        using var checker = new UpdateCheckService(new Version(0, 45, 0), store, http, overrideReleaseSpkiBase64: spkiB64);
         await checker.CheckIfDueAsync();
 
         Task? action = null;
@@ -255,6 +273,12 @@ public sealed class UpdateIndicatorAndContactTests : IDisposable
                 : OperatingSystem.IsLinux()
                     ? (isArm64 ? "locktier-firewall_1.5.9_arm64.deb" : "locktier-firewall_1.5.9_amd64.deb")
                     : (isArm64 ? "LockTier-1.5.9-26-osx-arm64-adhoc.zip" : "LockTier-1.5.9-26-osx-x64-adhoc.zip");
+            using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var spkiB64 = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+            var installerSha = Convert.ToHexString(SHA256.HashData(installer)).ToLowerInvariant();
+            var sumsBytes = Encoding.UTF8.GetBytes($"# locktier-release: v0.99.0\n{installerSha}  {assetName}\n");
+            var sigBytes = Encoding.UTF8.GetBytes(Convert.ToBase64String(
+                key.SignData(sumsBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence)));
             var handler = new StaticReleaseHandler(new
             {
                 tag_name = "v0.99.0",
@@ -263,19 +287,31 @@ public sealed class UpdateIndicatorAndContactTests : IDisposable
                 published_at = "2026-11-15T10:00:00Z",
                 html_url = "https://github.com/OpenDKG/LockTier/releases/tag/v0.99.0",
                 body = "Security hardening release.",
-                assets = new[]
+                assets = new object[]
                 {
                     new
                     {
                         name = assetName,
                         browser_download_url = $"https://github.com/OpenDKG/LockTier/releases/download/v0.99.0/{assetName}",
                         size = installer.Length,
-                        digest = "sha256:" + Convert.ToHexString(SHA256.HashData(installer)),
+                        digest = "sha256:" + installerSha,
+                    },
+                    new
+                    {
+                        name = "SHA256SUMS.txt",
+                        browser_download_url = "https://github.com/OpenDKG/LockTier/releases/download/v0.99.0/SHA256SUMS.txt",
+                        size = sumsBytes.Length,
+                    },
+                    new
+                    {
+                        name = "SHA256SUMS.txt.sig",
+                        browser_download_url = "https://github.com/OpenDKG/LockTier/releases/download/v0.99.0/SHA256SUMS.txt.sig",
+                        size = sigBytes.Length,
                     },
                 },
-            }, installer);
+            }, installer, sumsBytes, sigBytes);
             using var http = new HttpClient(handler);
-            using var checker = new UpdateCheckService(new Version(0, 45, 0), store, http);
+            using var checker = new UpdateCheckService(new Version(0, 45, 0), store, http, overrideReleaseSpkiBase64: spkiB64);
             Assert.True(await checker.CheckIfDueAsync());
             Assert.True(checker.HasDirectInstaller);
             Assert.Equal(1, handler.RequestCount);
@@ -342,7 +378,11 @@ public sealed class UpdateIndicatorAndContactTests : IDisposable
         }
     }
 
-    private sealed class StaticReleaseHandler(object? payload = null, byte[]? installer = null) : HttpMessageHandler
+    private sealed class StaticReleaseHandler(
+        object? payload = null,
+        byte[]? installer = null,
+        byte[]? sumsBytes = null,
+        byte[]? sigBytes = null) : HttpMessageHandler
     {
         private int _requests;
 
@@ -351,8 +391,25 @@ public sealed class UpdateIndicatorAndContactTests : IDisposable
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _requests);
+            var path = request.RequestUri?.AbsolutePath ?? string.Empty;
+            if (sigBytes is not null && path.EndsWith("/SHA256SUMS.txt.sig", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(sigBytes),
+                });
+            }
+
+            if (sumsBytes is not null && path.EndsWith("/SHA256SUMS.txt", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(sumsBytes),
+                });
+            }
+
             if (installer is not null &&
-                request.RequestUri?.AbsolutePath.Contains("/releases/download/", StringComparison.Ordinal) == true)
+                path.Contains("/releases/download/", StringComparison.Ordinal))
             {
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {

@@ -78,26 +78,45 @@ public sealed class R115F1OfflineUpdateTests : IDisposable
                 ? (isArm64 ? "locktier-firewall_1.5.9_arm64.deb" : "locktier-firewall_1.5.9_amd64.deb")
                 : (isArm64 ? "LockTier-1.5.9-26-osx-arm64-adhoc.zip" : "LockTier-1.5.9-26-osx-x64-adhoc.zip");
         var downloadUrl = $"https://github.com/OpenDKG/LockTier/releases/download/v1.5.9/{assetName}";
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var spkiB64 = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+        var installerSha = Convert.ToHexString(SHA256.HashData(installer)).ToLowerInvariant();
+        var sumsBytes = Encoding.UTF8.GetBytes($"# locktier-release: v1.5.9\n{installerSha}  {assetName}\n");
+        var sigBytes = Encoding.UTF8.GetBytes(Convert.ToBase64String(
+            key.SignData(sumsBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence)));
+
         var releaseJson = JsonSerializer.Serialize(new
         {
             tag_name = "v1.5.9",
             draft = false,
             prerelease = false,
-            assets = new[]
+            assets = new object[]
             {
                 new
                 {
                     name = assetName,
                     browser_download_url = downloadUrl,
                     size = installer.Length,
-                    digest = "sha256:" + Convert.ToHexString(SHA256.HashData(installer)),
+                    digest = "sha256:" + installerSha,
+                },
+                new
+                {
+                    name = "SHA256SUMS.txt",
+                    browser_download_url = "https://github.com/OpenDKG/LockTier/releases/download/v1.5.9/SHA256SUMS.txt",
+                    size = sumsBytes.Length,
+                },
+                new
+                {
+                    name = "SHA256SUMS.txt.sig",
+                    browser_download_url = "https://github.com/OpenDKG/LockTier/releases/download/v1.5.9/SHA256SUMS.txt.sig",
+                    size = sigBytes.Length,
                 },
             },
         });
-        using var handler = new UpdateRouteHandler(releaseJson, installer);
+        using var handler = new UpdateRouteHandler(releaseJson, installer, sumsBytes, sigBytes);
         using var http = new HttpClient(handler);
         var store = new UpdateSettingsStore(Path.Combine(_tempDir.FullName, "updates.json"));
-        using var service = new UpdateCheckService(new Version(1, 5, 8), store, http);
+        using var service = new UpdateCheckService(new Version(1, 5, 8), store, http, overrideReleaseSpkiBase64: spkiB64);
 
         Assert.True(await service.CheckIfDueAsync());
         Assert.True(service.IsUpdateAvailable);
@@ -130,14 +149,15 @@ public sealed class R115F1OfflineUpdateTests : IDisposable
         Assert.Equal(1, handler.RequestCount);
         Assert.False(Directory.Exists(Path.Combine(_tempDir.FullName, "updates")));
 
-        // Control: once Strict Offline is inactive, the same verified download succeeds.
+        // Control: once Strict Offline is inactive, the same verified download succeeds (installer + SHA256SUMS.txt + .sig).
         SetOnlineBaseline();
         var downloadedPath = await service.DownloadPlatformInstallerAsync(CancellationToken.None);
-        Assert.Equal(2, handler.RequestCount);
+        Assert.Equal(4, handler.RequestCount);
+        Assert.True(service.LastDownloadSignatureVerified);
         Assert.Equal(installer, await File.ReadAllBytesAsync(downloadedPath));
     }
 
-    private sealed class UpdateRouteHandler(string releaseJson, byte[] installer) : HttpMessageHandler
+    private sealed class UpdateRouteHandler(string releaseJson, byte[] installer, byte[] sumsBytes, byte[] sigBytes) : HttpMessageHandler
     {
         private int _requests;
 
@@ -149,6 +169,22 @@ public sealed class R115F1OfflineUpdateTests : IDisposable
         {
             Interlocked.Increment(ref _requests);
             var path = request.RequestUri?.AbsolutePath ?? string.Empty;
+            if (path.EndsWith("/SHA256SUMS.txt.sig", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(sigBytes),
+                });
+            }
+
+            if (path.EndsWith("/SHA256SUMS.txt", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(sumsBytes),
+                });
+            }
+
             if (path.Contains("/releases/download/", StringComparison.Ordinal))
             {
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)

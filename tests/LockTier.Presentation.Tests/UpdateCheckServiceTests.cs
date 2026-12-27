@@ -220,20 +220,31 @@ public sealed class UpdateCheckServiceTests : IDisposable
             returned[0] ^= 1;
         }
 
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var spkiB64 = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+        var expectedShaHex = Convert.ToHexString(SHA256.HashData(expected)).ToLowerInvariant();
+        var sumsBytes = Encoding.UTF8.GetBytes($"# locktier-release: v1.4.5\n{expectedShaHex}  LockTier-Setup.exe\n");
+        var sigB64 = Convert.ToBase64String(
+            key.SignData(sumsBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence));
+
         var store = new UpdateSettingsStore(Path.Combine(_tempDir.FullName, "updates.json"));
         var handler = new QueueHandler();
         handler.EnqueueJson(new
         {
             tag_name = "v1.4.5",
-            assets = new[]
+            assets = new object[]
             {
                 new { name = "LockTier-Setup.exe", browser_download_url = url, size = expected.Length,
-                    digest = "sha256:" + Convert.ToHexString(SHA256.HashData(expected)) },
+                    digest = "sha256:" + expectedShaHex },
+                new { name = "SHA256SUMS.txt", browser_download_url = "https://github.com/OpenDKG/LockTier/releases/download/v1.4.5/SHA256SUMS.txt", size = sumsBytes.Length },
+                new { name = "SHA256SUMS.txt.sig", browser_download_url = "https://github.com/OpenDKG/LockTier/releases/download/v1.4.5/SHA256SUMS.txt.sig", size = sigB64.Length },
             },
         });
         handler.EnqueueBytes(returned);
+        handler.EnqueueBytes(sumsBytes);
+        handler.EnqueueBytes(Encoding.UTF8.GetBytes(sigB64));
         using var http = new HttpClient(handler);
-        using var service = new UpdateCheckService(new Version(1, 4, 4), store, http);
+        using var service = new UpdateCheckService(new Version(1, 4, 4), store, http, overrideReleaseSpkiBase64: spkiB64);
 
         Assert.True(await service.CheckIfDueAsync());
         Assert.Equal(1, handler.RequestCount);
@@ -244,19 +255,20 @@ public sealed class UpdateCheckServiceTests : IDisposable
             await Assert.ThrowsAsync<InvalidDataException>(
                 () => service.DownloadWindowsInstallerAsync(CancellationToken.None, progress));
             Assert.Empty(Directory.GetFiles(downloadDir));
+            Assert.Equal(new Uri(url), handler.LastRequestUri);
         }
         else
         {
             var path = await service.DownloadWindowsInstallerAsync(CancellationToken.None, progress);
             Assert.Equal(Path.Combine(downloadDir, "LockTier-Setup.exe"), path);
             Assert.Equal(expected, await File.ReadAllBytesAsync(path));
+            Assert.True(service.LastDownloadSignatureVerified);
         }
 
         Assert.Equal(0, progress.Values[0]);
         Assert.Equal(100, progress.Values[^1]);
         Assert.True(progress.Values.Count > 2);
         Assert.Equal(progress.Values.Distinct().Order(), progress.Values);
-        Assert.Equal(new Uri(url), handler.LastRequestUri);
     }
 
     [Fact]
@@ -485,6 +497,14 @@ public sealed class UpdateCheckServiceTests : IDisposable
                 ? (isArm64 ? "locktier-firewall_1.5.9_arm64.deb" : "locktier-firewall_1.5.9_amd64.deb")
                 : (isArm64 ? "LockTier-1.5.9-26-osx-arm64-adhoc.zip" : "LockTier-1.5.9-26-osx-x64-adhoc.zip");
 
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var spkiB64 = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+        var sumsText =
+            $"# locktier-release: v1.5.9\n{installerSha}  {expectedAssetName}\n0000000000000000000000000000000000000000000000000000000000000000  LockTier-1.5.9-win-x64.zip\n";
+        var sumsBytes = Encoding.UTF8.GetBytes(sumsText);
+        var sigB64 = Convert.ToBase64String(
+            key.SignData(sumsBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence));
+
         handler.EnqueueStatus(apiStatus);
         handler.EnqueueResponse(() =>
         {
@@ -492,17 +512,13 @@ public sealed class UpdateCheckServiceTests : IDisposable
             redirect.Headers.Location = new Uri("https://github.com/OpenDKG/LockTier/releases/tag/v1.5.9");
             return redirect;
         });
-        handler.EnqueueResponse(() => new HttpResponseMessage(HttpStatusCode.OK)
-        {
-            Content = new StringContent(
-                $"{installerSha}  {expectedAssetName}\n0000000000000000000000000000000000000000000000000000000000000000  LockTier-1.5.9-win-x64.zip\n",
-                Encoding.UTF8,
-                "text/plain"),
-        });
+        handler.EnqueueBytes(sumsBytes);
         handler.EnqueueBytes(installerBytes);
+        handler.EnqueueBytes(sumsBytes);
+        handler.EnqueueBytes(Encoding.UTF8.GetBytes(sigB64));
 
         using var http = new HttpClient(handler);
-        using var service = new UpdateCheckService(new Version(1, 5, 8), store, http);
+        using var service = new UpdateCheckService(new Version(1, 5, 8), store, http, overrideReleaseSpkiBase64: spkiB64);
 
         Assert.True(await service.CheckNowAsync());
         Assert.True(service.LastCheckSucceeded);
@@ -510,9 +526,11 @@ public sealed class UpdateCheckServiceTests : IDisposable
         Assert.Equal("1.5.9", service.LatestVersion);
         Assert.Equal("https://github.com/OpenDKG/LockTier/releases/tag/v1.5.9", service.ReleaseUrl);
         Assert.True(service.HasDirectInstaller);
+        Assert.True(service.HasSignedChecksums);
 
         var downloadedPath = await service.DownloadPlatformInstallerAsync(CancellationToken.None);
         Assert.Equal(installerBytes, await File.ReadAllBytesAsync(downloadedPath));
+        Assert.True(service.LastDownloadSignatureVerified);
     }
 
     [Fact]
@@ -633,6 +651,51 @@ public sealed class UpdateCheckServiceTests : IDisposable
         Assert.True(await svcBad.CheckNowAsync());
         await Assert.ThrowsAsync<InvalidDataException>(() => svcBad.DownloadWindowsInstallerAsync(CancellationToken.None));
         Assert.False(svcBad.LastDownloadSignatureVerified);
+
+        // 3. Release missing SHA256SUMS.txt.sig fails closed (no direct installer allowed)
+        var unsignedReleaseJson = new
+        {
+            tag_name = "v1.3.3",
+            draft = false,
+            prerelease = false,
+            assets = new object[]
+            {
+                new
+                {
+                    name = "LockTier-Setup.exe",
+                    browser_download_url = "https://github.com/OpenDKG/LockTier/releases/download/v1.3.3/LockTier-Setup.exe",
+                    size = installerBytes.Length,
+                    digest = $"sha256:{shaHex}",
+                },
+            },
+        };
+        var storeUnsigned = new UpdateSettingsStore(Path.Combine(_tempDir.FullName, "unsigned", "updates.json"));
+        using var handlerUnsigned = new QueueHandler();
+        handlerUnsigned.EnqueueJson(unsignedReleaseJson);
+        using var httpUnsigned = new HttpClient(handlerUnsigned);
+        using var svcUnsigned = new UpdateCheckService(new Version(1, 3, 2), storeUnsigned, httpUnsigned, overrideReleaseSpkiBase64: spkiB64);
+
+        Assert.True(await svcUnsigned.CheckNowAsync());
+        Assert.False(svcUnsigned.HasDirectInstaller);
+        Assert.False(svcUnsigned.HasSignedChecksums);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => svcUnsigned.DownloadWindowsInstallerAsync(CancellationToken.None));
+
+        // 4. Signed SHA256SUMS.txt with mismatched # locktier-release tag (rollback/replay) fails closed
+        var wrongTagSumsBytes = Encoding.UTF8.GetBytes($"# locktier-release: v1.3.2\n{shaHex}  LockTier-Setup.exe\n");
+        var wrongTagSigB64 = Convert.ToBase64String(
+            key.SignData(wrongTagSumsBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence));
+        var storeWrongTag = new UpdateSettingsStore(Path.Combine(_tempDir.FullName, "wrongtag", "updates.json"));
+        using var handlerWrongTag = new QueueHandler();
+        handlerWrongTag.EnqueueJson(releaseJson);
+        handlerWrongTag.EnqueueBytes(installerBytes);
+        handlerWrongTag.EnqueueBytes(wrongTagSumsBytes);
+        handlerWrongTag.EnqueueBytes(Encoding.UTF8.GetBytes(wrongTagSigB64));
+        using var httpWrongTag = new HttpClient(handlerWrongTag);
+        using var svcWrongTag = new UpdateCheckService(new Version(1, 3, 2), storeWrongTag, httpWrongTag, overrideReleaseSpkiBase64: spkiB64);
+
+        Assert.True(await svcWrongTag.CheckNowAsync());
+        await Assert.ThrowsAsync<InvalidDataException>(() => svcWrongTag.DownloadWindowsInstallerAsync(CancellationToken.None));
+        Assert.False(svcWrongTag.LastDownloadSignatureVerified);
     }
 
     private sealed class RecordedProgress : IProgress<int>

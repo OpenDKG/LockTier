@@ -87,7 +87,10 @@ jobs:
           rm -f /tmp/stage/SHA256SUMS.txt /tmp/stage/SHA256SUMS.txt.sig
           (
             cd /tmp/stage
-            sha256sum $(ls -1 | grep -v '^SHA256SUMS.txt' | grep -v '^SOURCE-COMMIT.txt$' | sort) > SHA256SUMS.txt
+            {
+              printf '# locktier-release: %s\n' "$TAG"
+              sha256sum $(ls -1 | grep -v '^SHA256SUMS.txt' | grep -v '^SOURCE-COMMIT.txt$' | sort)
+            } > SHA256SUMS.txt
             if [ -n "${RELEASE_SIGNING_KEY_PEM:-}" ]; then
               trap 'rm -f /tmp/release-sign.pem' EXIT
               install -m 600 /dev/null /tmp/release-sign.pem
