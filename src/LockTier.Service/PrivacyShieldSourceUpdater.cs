@@ -175,8 +175,12 @@ public sealed class PrivacyShieldSourceUpdater : IDisposable
                     .ConfigureAwait(false);
                 return new NetworkStream(socket, ownsSocket: true);
             }
-            catch (Exception exception) when (exception is SocketException or OperationCanceledException &&
-                                              !cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                lastException = new SocketException((int)SocketError.TimedOut);
+                socket.Dispose();
+            }
+            catch (SocketException exception) when (!cancellationToken.IsCancellationRequested)
             {
                 lastException = exception;
                 socket.Dispose();

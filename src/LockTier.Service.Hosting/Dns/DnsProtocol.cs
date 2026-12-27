@@ -49,7 +49,7 @@ internal static class DnsProtocol
             }
 
             totalLength += labelLength + 1;
-            if (totalLength > 253)
+            if (totalLength > 254)
             {
                 return false;
             }
@@ -134,6 +134,52 @@ internal static class DnsProtocol
                BinaryPrimitives.ReadUInt16BigEndian(response.Slice(4, 2)) == 1 &&
                response[0] == query[0] &&
                response[1] == query[1] &&
-               query[12..questionEnd].SequenceEqual(response[12..questionEnd]);
+               QuestionsMatch(query[12..questionEnd], response[12..questionEnd]);
     }
+
+    private static bool QuestionsMatch(ReadOnlySpan<byte> queryQuestion, ReadOnlySpan<byte> responseQuestion)
+    {
+        if (queryQuestion.Length != responseQuestion.Length || queryQuestion.Length < 5)
+        {
+            return false;
+        }
+
+        var qnameLength = queryQuestion.Length - 4;
+        var offset = 0;
+        while (offset < qnameLength)
+        {
+            var labelLength = queryQuestion[offset];
+            if (responseQuestion[offset] != labelLength)
+            {
+                return false;
+            }
+
+            offset++;
+            if (labelLength == 0)
+            {
+                break;
+            }
+
+            if ((labelLength & 0xC0) != 0 || offset + labelLength > qnameLength)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < labelLength; i++)
+            {
+                if (ToLowerAscii(queryQuestion[offset + i]) != ToLowerAscii(responseQuestion[offset + i]))
+                {
+                    return false;
+                }
+            }
+
+            offset += labelLength;
+        }
+
+        return offset == qnameLength &&
+               queryQuestion[qnameLength..].SequenceEqual(responseQuestion[qnameLength..]);
+    }
+
+    private static byte ToLowerAscii(byte value) =>
+        value is >= (byte)'A' and <= (byte)'Z' ? (byte)(value + 32) : value;
 }

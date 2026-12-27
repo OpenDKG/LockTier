@@ -9,6 +9,8 @@ public sealed class PrivacyShieldWorker(
     PrivacyShieldController controller,
     IPrivacyDnsPlatform dnsPlatform) : BackgroundService
 {
+    private Task? _autoUpdaterTask;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!controller.IsEnabled)
@@ -23,7 +25,7 @@ public sealed class PrivacyShieldWorker(
 
         // Catch up any newly added or stale blocklist sources right after startup, then check hourly
         // against each source's 24h (or configured) age without blocking pipe responsiveness.
-        _ = RunAutoSourceUpdaterAsync(stoppingToken);
+        _autoUpdaterTask = RunAutoSourceUpdaterAsync(stoppingToken);
 
         try
         {
@@ -106,8 +108,23 @@ public sealed class PrivacyShieldWorker(
     /// </summary>
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
+        await base.StopAsync(cancellationToken).ConfigureAwait(false);
+
+        if (_autoUpdaterTask is { } autoUpdaterTask)
+        {
+            try
+            {
+                await autoUpdaterTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception)
+            {
+            }
+        }
+
         controller.FlushBlockedHistory();
         dnsPlatform.RestoreIfNeeded();
-        await base.StopAsync(cancellationToken).ConfigureAwait(false);
     }
 }
