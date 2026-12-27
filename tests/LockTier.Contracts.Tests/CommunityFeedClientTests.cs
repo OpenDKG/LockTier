@@ -177,6 +177,30 @@ public sealed class CommunityFeedClientTests
         }
     }
 
+    [Fact]
+    public async Task Bearer_token_is_not_sent_to_public_preset_hosts_or_second_origin()
+    {
+        var captured = new List<(string Host, string? Auth)>();
+        var handler = new StubHandler(request =>
+        {
+            captured.Add((request.RequestUri!.Host, request.Headers.Authorization?.ToString()));
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(Hash + "\n", Encoding.UTF8, "text/plain"),
+            };
+        });
+        using var http = new HttpClient(handler);
+        using var client = new CommunityFeedClient(http);
+
+        var bundle = "https://www.botvrij.eu/data/ioclist.sha256.raw; https://private-one.example/a.txt; https://private-two.example/b.txt";
+        _ = await client.FetchAsync(bundle, "priv-token-99", CancellationToken.None);
+
+        Assert.Equal(3, captured.Count);
+        Assert.Null(captured.Single(c => c.Host == "www.botvrij.eu").Auth);
+        Assert.Equal("Bearer priv-token-99", captured.Single(c => c.Host == "private-one.example").Auth);
+        Assert.Null(captured.Single(c => c.Host == "private-two.example").Auth);
+    }
+
     private static HttpResponseMessage Json(HttpStatusCode status, string json) => new(status)
     {
         Content = new StringContent(json, Encoding.UTF8, "application/json"),

@@ -34,7 +34,7 @@ $(OUT)/locktier_connect.bpf.o: locktier_connect.bpf.c locktier_bpf.h vmlinux.h |
 	$(LLVM_STRIP) -g $@
 
 $(OUT)/locktier-bpf-events: locktier-bpf-events.c locktier_bpf.h | $(OUT)
-	$(CC) -O2 -Wall -Wextra -o $@ $< -lbpf
+	$(CC) -O2 -Wall -Wextra -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie -Wl,-z,relro,-z,now -Wl,-z,noexecstack -o $@ $< -lbpf
 
 install: all
 	mkdir -p $(PUBLISH_DIR)

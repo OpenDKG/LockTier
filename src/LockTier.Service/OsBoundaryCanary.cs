@@ -148,19 +148,27 @@ public sealed class OsBoundaryCanary
         }
         catch (SocketException ex)
         {
-            // On Windows WFP, an active outbound firewall block immediately returns SocketError.AccessDenied (WSAEACCES).
-            // Unreachable/TimedOut against unroutable TEST-NET-3 must NOT report PASSED when Windows Firewall is disabled.
-            if (OperatingSystem.IsWindows())
-            {
-                return (ex.SocketErrorCode == SocketError.AccessDenied, ex.SocketErrorCode.ToString());
-            }
-
-            // On Linux nftables / macOS PF, drops manifest as AccessDenied, PermissionDenied, NetworkUnreachable, or TimedOut.
-            return (true, ex.SocketErrorCode.ToString());
+            return ClassifySocketError(ex.SocketErrorCode, OperatingSystem.IsWindows());
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return (!OperatingSystem.IsWindows(), "TimedOut");
+            return (false, "Inconclusive:TimedOut");
         }
+    }
+
+    internal static (bool Blocked, string? Error) ClassifySocketError(SocketError errorCode, bool isWindows)
+    {
+        // On Windows WFP, an active outbound firewall block immediately returns SocketError.AccessDenied (WSAEACCES).
+        // Unreachable/TimedOut against unroutable TEST-NET-3 must NOT report PASSED when Windows Firewall is disabled.
+        if (isWindows)
+        {
+            return (errorCode == SocketError.AccessDenied, errorCode.ToString());
+        }
+
+        // On Linux nftables / macOS PF, only explicit firewall rejection/denial (AccessDenied / EACCES / EPERM
+        // or ConnectionRefused) confirms an active block. NetworkUnreachable / HostUnreachable against unroutable
+        // TEST-NET-3 are inconclusive and must NOT report a false PASS.
+        var explicitlyBlocked = errorCode is SocketError.AccessDenied or SocketError.ConnectionRefused;
+        return (explicitlyBlocked, explicitlyBlocked ? errorCode.ToString() : $"Inconclusive:{errorCode}");
     }
 }

@@ -57,7 +57,29 @@ public static class BpfCapabilityProbe
 {
     public const string Bpftool = "bpftool";
 
+    /// <summary>Trusted absolute locations for <c>bpftool</c> so root probes never execute an untrusted binary from <c>PATH</c>.</summary>
+    public static readonly IReadOnlyList<string> TrustedBpftoolPaths =
+    [
+        "/usr/sbin/bpftool",
+        "/usr/bin/bpftool",
+        "/sbin/bpftool",
+    ];
+
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+
+    public static string? ResolveBpftoolPath(Func<string, bool>? fileExists = null)
+    {
+        var exists = fileExists ?? File.Exists;
+        foreach (var candidate in TrustedBpftoolPaths)
+        {
+            if (exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
+    }
 
     public static BpfProbeResult Probe(IProcessRunner runner, BpfEnginePaths paths, bool privileged, Func<string, bool>? fileExists = null, Func<string, bool>? directoryExists = null)
     {
@@ -81,7 +103,20 @@ public static class BpfCapabilityProbe
             return new BpfProbeResult(false, $"event helper not shipped: {paths.EventsHelper}", null);
         }
 
-        var version = runner.Run(Bpftool, ["version"], Timeout);
+        var bpftoolPath = ResolveBpftoolPath(exists);
+        if (bpftoolPath is null)
+        {
+            if (OperatingSystem.IsLinux() || fileExists is not null)
+            {
+                return new BpfProbeResult(false, $"bpftool is not available ({BpftoolHint.Current()})", null);
+            }
+
+            // On non-Linux hosts running unit tests with a fake IProcessRunner (and default File.Exists),
+            // still pass a trusted absolute path rather than relative "bpftool" from PATH.
+            bpftoolPath = TrustedBpftoolPaths[0];
+        }
+
+        var version = runner.Run(bpftoolPath, ["version"], Timeout);
         if (!version.Succeeded)
         {
             return new BpfProbeResult(false, $"bpftool is not available ({BpftoolHint.Current()})", null);

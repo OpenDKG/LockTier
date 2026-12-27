@@ -52,6 +52,10 @@ public sealed class SystemdAndPathsTests
         Assert.Contains("StateDirectoryMode=0700", unit, StringComparison.Ordinal);
         Assert.Contains("LogsDirectory=locktier", unit, StringComparison.Ordinal);
         Assert.Contains("ProtectSystem=strict", unit, StringComparison.Ordinal);
+        Assert.Contains("PrivateDevices=yes", unit, StringComparison.Ordinal);
+        Assert.Contains("ProtectHostname=yes", unit, StringComparison.Ordinal);
+        Assert.Contains("RestrictNamespaces=yes", unit, StringComparison.Ordinal);
+        Assert.Contains("UMask=0077", unit, StringComparison.Ordinal);
         Assert.Contains("ReadWritePaths=/var/lib/locktier /run/locktier", unit, StringComparison.Ordinal);
 
         // PR #276 review, finding 1: resolver paths are optional ("-": a minimal host without

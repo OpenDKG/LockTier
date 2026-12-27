@@ -1120,6 +1120,128 @@ public sealed class McpStdioWrapperGuard
         return new McpToolGuardDecision(true, "ALLOW", "Passed deterministic PreToolUse checks.");
     }
 
+    private static readonly Regex SensitiveResourceUriRegex = new(
+        @"(?i)(?:[\\/]|^)(?:\.ssh(?:[\\/]|$)|\.aws(?:[\\/]|$)|\.gnupg(?:[\\/]|$)|\.kube(?:[\\/]|$)|\.docker[\\/]config\.json\b|\.npmrc\b|\.pypirc\b|\.netrc\b|\.git-credentials\b|\.env(?:\.[A-Za-z0-9_-]+)?(?=$|[?#\s""'])|lt_vault_[A-Za-z0-9_.-]*|wallet\.dat\b|keystore\b|etc[\\/](?:shadow|gshadow|sudoers)\b|appdata[\\/]local[\\/]locktier(?:[\\/]|$))",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    /// <summary>
+    /// Inspects MCP <c>resources/read</c> and <c>prompts/get</c> requests against user-protected
+    /// paths and well-known credential/secret stores before forwarding them to the child server.
+    /// </summary>
+    public McpToolGuardDecision EvaluateResourceOrPromptRequest(
+        string serverId,
+        string method,
+        JsonElement paramsElement)
+    {
+        if (paramsElement.ValueKind != JsonValueKind.Object)
+        {
+            return new McpToolGuardDecision(
+                false,
+                "LT-MCP-MALFORMED-PARAMS",
+                $"Blocked MCP '{method}' request: params must be a JSON object.");
+        }
+
+        var rawParamsJson = paramsElement.GetRawText();
+        var candidates = new List<string>();
+        if (string.Equals(method, "resources/read", StringComparison.Ordinal))
+        {
+            if (paramsElement.TryGetProperty("uri", out var uriEl) && uriEl.ValueKind == JsonValueKind.String)
+            {
+                var uriStr = uriEl.GetString() ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(uriStr))
+                {
+                    candidates.Add(uriStr);
+                }
+            }
+            else
+            {
+                return new McpToolGuardDecision(
+                    false,
+                    "LT-MCP-MALFORMED-PARAMS",
+                    "Blocked MCP 'resources/read' request: missing string 'uri' parameter.");
+            }
+        }
+        else
+        {
+            CollectGuardJsonStrings(paramsElement, candidates);
+        }
+
+        foreach (var rawCandidate in candidates)
+        {
+            if (IsProtectedOrCredentialUriOrPath(rawCandidate, out var matchedTarget))
+            {
+                return new McpToolGuardDecision(
+                    false,
+                    "LT-MCP-PROTECTED-RESOURCE",
+                    $"Blocked MCP '{method}' access to protected path or credential store '{matchedTarget}'.");
+            }
+        }
+
+        return EvaluateToolCall(serverId, method, rawParamsJson);
+    }
+
+    private static bool IsProtectedOrCredentialUriOrPath(string? candidate, out string matchedTarget)
+    {
+        matchedTarget = string.Empty;
+        if (string.IsNullOrWhiteSpace(candidate))
+        {
+            return false;
+        }
+
+        string unescaped;
+        try
+        {
+            unescaped = Uri.UnescapeDataString(candidate.Trim());
+        }
+        catch (UriFormatException)
+        {
+            unescaped = candidate.Trim();
+        }
+
+        string? localPath = null;
+        if (Uri.TryCreate(candidate.Trim(), UriKind.Absolute, out var parsedUri) && parsedUri.IsFile)
+        {
+            localPath = parsedUri.LocalPath;
+        }
+        else if (unescaped.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+        {
+            localPath = unescaped["file://".Length..];
+            if (localPath.StartsWith("localhost/", StringComparison.OrdinalIgnoreCase))
+            {
+                localPath = localPath["localhost".Length..];
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(localPath))
+        {
+            var normalizedLocal = localPath;
+            try
+            {
+                normalizedLocal = Path.GetFullPath(localPath);
+            }
+            catch
+            {
+            }
+
+            if (LiteModuleRuntime.IsPathProtectedLocally(normalizedLocal) ||
+                SensitiveResourceUriRegex.IsMatch(normalizedLocal))
+            {
+                matchedTarget = normalizedLocal;
+                return true;
+            }
+        }
+
+        if (LiteModuleRuntime.IsPathProtectedLocally(unescaped) ||
+            SensitiveResourceUriRegex.IsMatch(unescaped))
+        {
+            matchedTarget = unescaped;
+            return true;
+        }
+
+        return false;
+    }
+
     private static string BuildDecodedGuardText(string? rawArgumentsJson)
     {
         var raw = rawArgumentsJson ?? string.Empty;
@@ -1785,6 +1907,48 @@ public sealed class McpStdioWrapperGuard
                                 else if (root.TryGetProperty("id", out var forwardedCallIdEl))
                                 {
                                     pendingToolCalls[forwardedCallIdEl.GetRawText()] = toolName;
+                                }
+                            }
+                        }
+                        else if (string.Equals(method, "resources/read", StringComparison.Ordinal) ||
+                                 string.Equals(method, "prompts/get", StringComparison.Ordinal))
+                        {
+                            if (!root.TryGetProperty("params", out var rpEl) || rpEl.ValueKind != JsonValueKind.Object)
+                            {
+                                blocked = true;
+                                await logOutput.WriteLineAsync(
+                                    $"[BLOCKED LT-MCP-MALFORMED-PARAMS] {method} requires an object 'params'; rejected fail-closed.").ConfigureAwait(false);
+                                if (root.TryGetProperty("id", out var invalidRpIdEl))
+                                {
+                                    await WriteClientLineAsync(BuildJsonRpcError(invalidRpIdEl, -32602, $"[LT-MCP-MALFORMED-PARAMS] {method} params must be a JSON object.")).ConfigureAwait(false);
+                                }
+                            }
+                            else
+                            {
+                                var targetLabel = string.Equals(method, "resources/read", StringComparison.Ordinal)
+                                    ? (rpEl.TryGetProperty("uri", out var uEl) ? uEl.GetString() ?? method : method)
+                                    : (rpEl.TryGetProperty("name", out var pnEl) ? pnEl.GetString() ?? method : method);
+                                var decision = EvaluateResourceOrPromptRequest(serverId, method, rpEl);
+                                AppendSignedReceipt(
+                                    serverId,
+                                    method,
+                                    targetLabel,
+                                    decision.Allowed ? "allowed" : "blocked",
+                                    decision.Reason);
+
+                                if (!decision.Allowed)
+                                {
+                                    blocked = true;
+                                    await logOutput.WriteLineAsync($"[BLOCKED {decision.RuleId}] {decision.Reason}").ConfigureAwait(false);
+                                    if (root.TryGetProperty("id", out var rpIdEl))
+                                    {
+                                        await WriteClientLineAsync(BuildJsonRpcError(rpIdEl, -32001, $"[{decision.RuleId}] {decision.Reason}")).ConfigureAwait(false);
+                                    }
+                                }
+                                else if (root.TryGetProperty("id", out var forwardedRpIdEl))
+                                {
+                                    // Correlate response so child output is fed into FeedToolOutputToNeuralAsync.
+                                    pendingToolCalls[forwardedRpIdEl.GetRawText()] = method;
                                 }
                             }
                         }

@@ -680,6 +680,16 @@ public sealed partial class DkgMemoryClient : IDisposable
         object? payload,
         CancellationToken cancellationToken)
     {
+        if (!IsLoopbackHost(_baseUri.Host) && StrictOfflineGate.IsActive())
+        {
+            return new HttpCallResult(
+                false,
+                0,
+                false,
+                string.Empty,
+                "Strict Offline Mode is active; non-loopback DKG HTTP requests are blocked.");
+        }
+
         var uri = new Uri(_baseUri, relativePath);
         using var request = new HttpRequestMessage(method, uri);
         if (!string.IsNullOrWhiteSpace(_authToken))

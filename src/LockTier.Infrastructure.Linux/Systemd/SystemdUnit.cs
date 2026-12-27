@@ -109,6 +109,10 @@ public static class SystemdUnit
             ReadWritePaths={Q(machineDataDirectory)} {Q(runDirectory)} /sys/fs/cgroup /sys/fs/bpf -/etc/resolv.conf -/run/systemd/resolve -/run/NetworkManager
             ProtectHome=read-only
             PrivateTmp=yes
+            PrivateDevices=yes
+            ProtectHostname=yes
+            RestrictNamespaces=yes
+            UMask=0077
             # ProtectKernelTunables=yes mounts /sys/fs/bpf read-only and ReadWritePaths/BindPaths cannot
             # override it (systemd 255: "failed to mkdir /sys/fs/bpf/locktier/...: -EROFS"), which keeps the
             # connect-time BPF layer from pinning. The same protection is spelled out by hand below, minus

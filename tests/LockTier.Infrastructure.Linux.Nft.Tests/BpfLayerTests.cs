@@ -452,22 +452,30 @@ public sealed class BpfLayerTests
         using var temp = new TempDirectory();
         var paths = Paths(temp, createObjects: false);
         var runner = new FakeBpftool(paths.PinDirectory);
+        static bool TrustedBpftoolExists(string p) => p == "/usr/sbin/bpftool" || File.Exists(p);
 
-        Assert.Contains("not root", BpfCapabilityProbe.Probe(runner, paths, privileged: false).Reason, StringComparison.Ordinal);
-        Assert.Contains("not shipped", BpfCapabilityProbe.Probe(runner, paths, privileged: true).Reason, StringComparison.Ordinal);
+        Assert.Contains("not root", BpfCapabilityProbe.Probe(runner, paths, privileged: false, fileExists: TrustedBpftoolExists).Reason, StringComparison.Ordinal);
+        Assert.Contains("not shipped", BpfCapabilityProbe.Probe(runner, paths, privileged: true, fileExists: TrustedBpftoolExists).Reason, StringComparison.Ordinal);
 
         paths = Paths(temp, createObjects: true);
+
+        // When bpftool is absent from all trusted absolute paths, Probe fails closed without invoking PATH "bpftool".
+        var noTrustedBpftool = BpfCapabilityProbe.Probe(runner, paths, privileged: true, fileExists: p => !BpfCapabilityProbe.TrustedBpftoolPaths.Contains(p) && File.Exists(p));
+        Assert.False(noTrustedBpftool.Usable);
+        Assert.Contains("bpftool is not available", noTrustedBpftool.Reason, StringComparison.Ordinal);
+        Assert.Empty(runner.Calls);
+
         runner.FailPrefixes.Add("bpftool version");
-        Assert.Contains("bpftool is not available", BpfCapabilityProbe.Probe(runner, paths, privileged: true).Reason, StringComparison.Ordinal);
+        Assert.Contains("bpftool is not available", BpfCapabilityProbe.Probe(runner, paths, privileged: true, fileExists: TrustedBpftoolExists).Reason, StringComparison.Ordinal);
         runner.FailPrefixes.Clear();
 
         var noBtf = paths with { BtfFile = Path.Combine(temp.Path, "no-btf") };
-        Assert.Contains("no BTF", BpfCapabilityProbe.Probe(runner, noBtf, privileged: true).Reason, StringComparison.Ordinal);
+        Assert.Contains("no BTF", BpfCapabilityProbe.Probe(runner, noBtf, privileged: true, fileExists: TrustedBpftoolExists).Reason, StringComparison.Ordinal);
 
         var noBpffs = paths with { BpfFs = Path.Combine(temp.Path, "no-bpffs") };
-        Assert.Contains("bpffs", BpfCapabilityProbe.Probe(runner, noBpffs, privileged: true).Reason, StringComparison.Ordinal);
+        Assert.Contains("bpffs", BpfCapabilityProbe.Probe(runner, noBpffs, privileged: true, fileExists: TrustedBpftoolExists).Reason, StringComparison.Ordinal);
 
-        var ok = BpfCapabilityProbe.Probe(runner, paths, privileged: true);
+        var ok = BpfCapabilityProbe.Probe(runner, paths, privileged: true, fileExists: TrustedBpftoolExists);
         Assert.True(ok.Usable);
         Assert.Equal("bpftool v7.4.0", ok.BpftoolVersion);
     }

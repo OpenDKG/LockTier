@@ -6,8 +6,15 @@ public static class IpcPipe
     /// <summary>Local-only pipe name; the server applies an explicit DACL and SID check.</summary>
     public const string Name = "LockTier.Service.v1";
 
+    /// <summary>Unix domain socket path of the Linux daemon (matches <c>LinuxServicePaths</c>).</summary>
+    public const string LinuxSocketPath = "/run/locktier/locktier.sock";
+
+    /// <summary>Unix domain socket path of the macOS daemon.</summary>
+    public const string MacOsSocketPath = "/var/run/locktier/locktier.sock";
+
     /// <summary>Unix domain socket of the macOS/Linux daemon (absolute path, used as-is).</summary>
-    public const string UnixSocketPath = "/var/run/locktier/locktier.sock";
+    public static string UnixSocketPath =>
+        OperatingSystem.IsLinux() ? LinuxSocketPath : MacOsSocketPath;
 
     /// <summary>Overrides <see cref="UnixSocketPath"/> on Unix (development and tests).</summary>
     public const string UnixSocketVariable = "LOCKTIER_IPC_SOCKET";
@@ -18,12 +25,18 @@ public static class IpcPipe
     /// </summary>
     public static string Endpoint => EndpointFor(
         OperatingSystem.IsWindows(),
+        OperatingSystem.IsLinux(),
         Environment.GetEnvironmentVariable(UnixSocketVariable));
 
     public static string EndpointFor(bool windows, string? unixOverride) =>
+        EndpointFor(windows, OperatingSystem.IsLinux(), unixOverride);
+
+    public static string EndpointFor(bool windows, bool linux, string? unixOverride) =>
         windows
             ? Name
-            : string.IsNullOrWhiteSpace(unixOverride) ? UnixSocketPath : unixOverride.Trim();
+            : string.IsNullOrWhiteSpace(unixOverride)
+                ? (linux ? LinuxSocketPath : MacOsSocketPath)
+                : unixOverride.Trim();
 
     /// <summary>Maps the default <see cref="Name"/> to <see cref="Endpoint"/>; explicit names pass through.</summary>
     public static string Resolve(string pipeName) =>

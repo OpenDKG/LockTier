@@ -14,6 +14,7 @@
 #     -v /path/to/license.key:/etc/locktier/license.key:ro locktier-gateway-enterprise:latest \
 #     gateway --upstream https://<your-resource>.openai.azure.com --listen http://0.0.0.0:8787/ --allow-remote --mode block --redact --pii-dlp --siem-webhook https://<siem-endpoint>
 
+# Supply-chain note: release/production CI builds should pin base images by immutable @sha256 digest.
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 COPY . .

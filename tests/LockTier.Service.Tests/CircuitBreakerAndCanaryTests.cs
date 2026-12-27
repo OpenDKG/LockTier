@@ -151,4 +151,13 @@ public sealed class CircuitBreakerAndCanaryTests : IDisposable
         var remaining = await adapter.ListOwnedRulesAsync(CancellationToken.None);
         Assert.Empty(remaining);
     }
+
+    [Fact]
+    public void OsBoundaryCanary_non_windows_does_not_treat_unreachable_as_blocked()
+    {
+        Assert.False(OsBoundaryCanary.ClassifySocketError(System.Net.Sockets.SocketError.NetworkUnreachable, isWindows: false).Blocked);
+        Assert.False(OsBoundaryCanary.ClassifySocketError(System.Net.Sockets.SocketError.HostUnreachable, isWindows: false).Blocked);
+        Assert.True(OsBoundaryCanary.ClassifySocketError(System.Net.Sockets.SocketError.AccessDenied, isWindows: false).Blocked);
+        Assert.True(OsBoundaryCanary.ClassifySocketError(System.Net.Sockets.SocketError.ConnectionRefused, isWindows: false).Blocked);
+    }
 }

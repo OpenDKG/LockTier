@@ -37,6 +37,14 @@ public sealed class IpcProtocolTests
     }
 
     [Fact]
+    public void IpcPipe_uses_run_on_linux_and_var_run_on_macos()
+    {
+        Assert.Equal("/run/locktier/locktier.sock", IpcPipe.EndpointFor(windows: false, linux: true, unixOverride: null));
+        Assert.Equal("/var/run/locktier/locktier.sock", IpcPipe.EndpointFor(windows: false, linux: false, unixOverride: null));
+        Assert.Equal(IpcPipe.Name, IpcPipe.EndpointFor(windows: true, linux: false, unixOverride: "/tmp/ignored.sock"));
+    }
+
+    [Fact]
     public async Task Pipe_client_wraps_oversized_response_as_ipc_client_exception()
     {
         var pipeName = $"ax-ipc-{Guid.NewGuid():N}"[..15];

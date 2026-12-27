@@ -333,4 +333,66 @@ public sealed class DkgMemoryClientTests
         Assert.Equal("blocked", swm.Matches[0].ActionTaken);
         Assert.NotNull(swm.Matches[0].ObservedUtc);
     }
+
+    [Fact]
+    public void ThreatQuadBuilder_Redact_CoversExtendedTokensAuthDbEmailsAndPrivateIps()
+    {
+        var filler = new string('9', 20);
+        var akia = string.Concat("AK", "IA", new string('A', 16));
+        var asia = string.Concat("AS", "IA", new string('B', 16));
+        var ghPat = string.Concat("github_", "pat_", filler);
+        var glPat = string.Concat("gl", "pat-", filler);
+        var slack = string.Concat("xox", "b-", filler);
+        var stripe = string.Concat("sk_", "live_", filler);
+        var npmTok = string.Concat("np", "m_", filler);
+        var pypiTok = string.Concat("py", "pi-", filler);
+        var hfTok = string.Concat("h", "f_", filler);
+        var jwt = string.Concat("ey", "J", filler, ".ey", "J", filler, ".", filler);
+        var basicAuth = string.Concat("Authorization: ", "Basic ", "dXNlcjpwYXNzMTIz");
+        var dbUrl = string.Concat("postgres://", "admin", ":", "s3cr3tPass", "@db.internal:5432/app");
+        var raw = $"{akia} {asia} {ghPat} {glPat} {slack} {stripe} {npmTok} {pypiTok} {hfTok} {jwt} {basicAuth} {dbUrl} alice@corp.example 10.20.30.40 100.64.1.2 fe80::1 fd12:3456::1";
+
+        var redacted = DkgThreatQuadBuilder.Redact(raw);
+
+        Assert.DoesNotContain(akia, redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain(asia, redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain(ghPat, redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain(glPat, redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain(slack, redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain(stripe, redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain(npmTok, redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain(pypiTok, redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain(hfTok, redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain(jwt, redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("dXNlcjpwYXNzMTIz", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("s3cr3tPass", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("alice@corp.example", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("10.20.30.40", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("100.64.1.2", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("fe80::1", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("fd12:3456::1", redacted, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RemoteDkgClient_BlockedByStrictOfflineGate()
+    {
+        var previous = Environment.GetEnvironmentVariable(StrictOfflineGate.OfflineEnvVariable);
+        Environment.SetEnvironmentVariable(StrictOfflineGate.OfflineEnvVariable, "1");
+        try
+        {
+            using var handler = new StubHttpMessageHandler((_, _) => JsonResponse(HttpStatusCode.OK, "{}"));
+            using var http = new HttpClient(handler);
+            using var client = new DkgMemoryClient(new Uri("https://remote-dkg.example:9200"), "tok", http, allowRemoteHttps: true);
+
+            var share = await client.ShareFindingToSharedWorkingMemoryAsync("locktier-cg", "threat-1");
+
+            Assert.False(share.Success);
+            Assert.Contains("Strict Offline Mode", share.Detail, StringComparison.OrdinalIgnoreCase);
+            Assert.Empty(handler.Requests);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(StrictOfflineGate.OfflineEnvVariable, previous);
+        }
+    }
 }

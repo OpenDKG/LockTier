@@ -184,6 +184,12 @@ public sealed class OptionalModuleInstaller
             return;
         }
 
+        if (StrictOfflineGate.IsActive())
+        {
+            LastError = "Strict Offline Mode is active; optional module downloads are disabled.";
+            return;
+        }
+
         if (report.IsSatisfied && (OperatingSystem.IsWindows() ? !includeVcRedist : true))
         {
             return;
@@ -213,6 +219,13 @@ public sealed class OptionalModuleInstaller
         if (DistributionContext.IsStorePackage)
         {
             LastError = "Prerequisite installation is not available in the Microsoft Store build.";
+            log?.Invoke(LastError);
+            return false;
+        }
+
+        if (StrictOfflineGate.IsActive())
+        {
+            LastError = "Strict Offline Mode is active; optional module downloads are disabled.";
             log?.Invoke(LastError);
             return false;
         }
@@ -248,6 +261,12 @@ public sealed class OptionalModuleInstaller
             return;
         }
 
+        if (StrictOfflineGate.IsActive())
+        {
+            LastError = "Strict Offline Mode is active; optional module downloads are disabled.";
+            return;
+        }
+
         if (IsUnsafeInstallRoot(DkgRoot, DkgHome))
         {
             LastError = "DKG install refused: its target path contains a junction or symbolic link.";
@@ -275,6 +294,13 @@ public sealed class OptionalModuleInstaller
         if (DistributionContext.IsStorePackage)
         {
             log?.Invoke("DKG is not available in the Microsoft Store build.");
+            return false;
+        }
+
+        if (StrictOfflineGate.IsActive())
+        {
+            LastError = "Strict Offline Mode is active; optional module downloads are disabled.";
+            log?.Invoke(LastError);
             return false;
         }
 
@@ -489,6 +515,12 @@ public sealed class OptionalModuleInstaller
             return;
         }
 
+        if (StrictOfflineGate.IsActive())
+        {
+            LastError = "Strict Offline Mode is active; optional module downloads are disabled.";
+            return;
+        }
+
         if (IsUnsafeInstallRoot(BlackboxRoot))
         {
             LastError = "Blackbox install refused: its target path contains a junction or symbolic link.";
@@ -520,6 +552,13 @@ public sealed class OptionalModuleInstaller
         if (DistributionContext.IsStorePackage)
         {
             log?.Invoke("Blackbox is not available in the Microsoft Store build.");
+            return false;
+        }
+
+        if (StrictOfflineGate.IsActive())
+        {
+            LastError = "Strict Offline Mode is active; optional module downloads are disabled.";
+            log?.Invoke(LastError);
             return false;
         }
 

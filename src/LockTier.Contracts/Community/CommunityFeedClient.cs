@@ -130,6 +130,28 @@ public sealed class CommunityFeedClient : IDisposable
             }
         }
 
+        // Bind any private bearer token to a single explicit origin (the first non-starter,
+        // non-public-preset HTTPS URL) so private credentials are never leaked to public preset
+        // hosts or unrelated origins in a multi-URL bundle.
+        string? boundTokenOrigin = null;
+        if (!string.IsNullOrWhiteSpace(token))
+        {
+            foreach (var singleUrl in urls)
+            {
+                if (IsStarterUrl(singleUrl))
+                {
+                    continue;
+                }
+
+                var candidateUri = new Uri(singleUrl, UriKind.Absolute);
+                if (!IsPublicPresetHost(candidateUri.Host))
+                {
+                    boundTokenOrigin = candidateUri.GetLeftPart(UriPartial.Authority);
+                    break;
+                }
+            }
+        }
+
         var merged = new List<CommunityFeedEntry>();
         var seenHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -140,7 +162,23 @@ public sealed class CommunityFeedClient : IDisposable
                 break;
             }
 
-            var partial = await FetchSingleAsync(singleUrl, token, cancellationToken).ConfigureAwait(false);
+            string? scopedToken = null;
+            if (!string.IsNullOrWhiteSpace(token) &&
+                boundTokenOrigin is not null &&
+                !IsStarterUrl(singleUrl))
+            {
+                var candidateUri = new Uri(singleUrl, UriKind.Absolute);
+                if (!IsPublicPresetHost(candidateUri.Host) &&
+                    string.Equals(
+                        candidateUri.GetLeftPart(UriPartial.Authority),
+                        boundTokenOrigin,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    scopedToken = token;
+                }
+            }
+
+            var partial = await FetchSingleAsync(singleUrl, scopedToken, cancellationToken).ConfigureAwait(false);
             foreach (var entry in partial)
             {
                 if (!seenHashes.Add(entry.Sha256))
@@ -187,7 +225,7 @@ public sealed class CommunityFeedClient : IDisposable
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/plain"));
 
-        if (!string.IsNullOrWhiteSpace(token))
+        if (!string.IsNullOrWhiteSpace(token) && !IsPublicPresetHost(uri.Host))
         {
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Trim());
         }
@@ -228,6 +266,30 @@ public sealed class CommunityFeedClient : IDisposable
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
+
+    private static readonly HashSet<string> PublicPresetHosts = BuildPublicPresetHosts();
+
+    private static HashSet<string> BuildPublicPresetHosts()
+    {
+        var hosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var preset in CommunityFeedCatalog.Presets)
+        {
+            foreach (var part in SplitUrls(preset.Url))
+            {
+                if (!IsStarterUrl(part) &&
+                    Uri.TryCreate(part, UriKind.Absolute, out var uri) &&
+                    !string.IsNullOrWhiteSpace(uri.Host))
+                {
+                    hosts.Add(uri.Host);
+                }
+            }
+        }
+
+        return hosts;
+    }
+
+    private static bool IsPublicPresetHost(string? host) =>
+        !string.IsNullOrWhiteSpace(host) && PublicPresetHosts.Contains(host);
 
     private static bool IsStarterUrl(string url) =>
         string.Equals(url, "locktier://starter", StringComparison.OrdinalIgnoreCase) ||
