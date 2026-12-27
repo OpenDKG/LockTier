@@ -14,7 +14,6 @@ namespace LockTier.McpServer;
 internal static class McpAuditLog
 {
     private const long MaxBytes = 512 * 1024;
-    private const int KeepLines = 500;
     private const string GenesisHash = "GENESIS";
     private static readonly Lock WriteLock = new();
     private static readonly Dictionary<string, (long Length, long LastWriteTicks, string Hash)> LastHashCache =
@@ -76,11 +75,12 @@ internal static class McpAuditLog
 
                 if (File.Exists(path) && new FileInfo(path).Length > MaxBytes)
                 {
-                    var lines = File.ReadAllLines(path);
-                    var tail = lines.Length > KeepLines ? lines[^KeepLines..] : lines;
-                    var tmpPath = $"{path}.{Guid.NewGuid():N}.tmp";
-                    File.WriteAllLines(tmpPath, tail);
-                    File.Move(tmpPath, path, overwrite: true);
+                    var archivePath = path + ".prev";
+                    if (!File.Exists(archivePath) || (File.GetAttributes(archivePath) & FileAttributes.ReparsePoint) == 0)
+                    {
+                        File.Move(path, archivePath, overwrite: true);
+                        LastHashCache.Remove(path);
+                    }
                 }
 
                 var prevHash = ReadLastEntryHash(path);
@@ -123,7 +123,7 @@ internal static class McpAuditLog
         try
         {
             var lines = File.ReadAllLines(path);
-            string? expectedPrev = null;
+            var expectedPrev = GenesisHash;
             var checkedCount = 0;
 
             foreach (var rawLine in lines)
@@ -141,8 +141,7 @@ internal static class McpAuditLog
                     return false;
                 }
 
-                if (expectedPrev is not null &&
-                    !string.Equals(entry.PrevHash, expectedPrev, StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(entry.PrevHash, expectedPrev, StringComparison.OrdinalIgnoreCase))
                 {
                     return false;
                 }

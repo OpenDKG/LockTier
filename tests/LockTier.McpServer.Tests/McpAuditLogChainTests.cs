@@ -22,9 +22,13 @@ public sealed class McpAuditLogChainTests
 
             Assert.True(McpAuditLog.VerifyChain(tempPath));
 
-            // Tampering with an outcome in the middle of the log breaks the chain.
+            // Prefix truncation (deleting the first entry) must break the GENESIS anchor check.
             var lines = File.ReadAllLines(tempPath);
             Assert.Equal(3, lines.Length);
+            File.WriteAllLines(tempPath, lines[1..]);
+            Assert.False(McpAuditLog.VerifyChain(tempPath));
+
+            // Restoring and tampering with an outcome in the middle of the log breaks the chain.
             lines[1] = lines[1].Replace("\"ok\"", "\"forged\"", StringComparison.Ordinal);
             File.WriteAllLines(tempPath, lines);
 
