@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Globalization;
 using LockTier.Contracts.Firewall;
+using LockTier.Core.Protection;
 using LockTier.Infrastructure.Linux.Nft;
 using LockTier.Infrastructure.Unix.Interop;
 
@@ -232,6 +233,9 @@ public static class BpfVerdictPlanner
         return new BpfVerdictPlan(entries, uncovered);
     }
 
+    private static readonly HashSet<string> NonLoopbackRangeSet =
+        new(NonLoopbackRanges.All, StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Whether a rule can be expressed as an exe/cgroup verdict; the protocol mask when it can.</summary>
     public static bool TryCover(RuleSpec spec, out byte protoMask, out string reason)
     {
@@ -256,7 +260,9 @@ public static class BpfVerdictPlanner
             var coversAll = addresses.Contains("*", StringComparer.Ordinal) ||
                             (addresses.Contains("0.0.0.0/0", StringComparer.Ordinal) &&
                              addresses.Contains("::/0", StringComparer.Ordinal));
-            if (!coversAll || addresses.Any(address => address is not ("*" or "0.0.0.0/0" or "::/0")))
+            var isUnscopedAll = coversAll && addresses.All(address => address is "*" or "0.0.0.0/0" or "::/0");
+            var isExactNonLoopback = IsExactNonLoopbackRanges(addresses);
+            if (!isUnscopedAll && !isExactNonLoopback)
             {
                 reason = "remote address scope is enforced by nftables only (connect-time verdict covers unscoped block rules)";
                 return false;
@@ -282,5 +288,16 @@ public static class BpfVerdictPlanner
             _ => BpfLayout.ProtoAny,
         };
         return true;
+    }
+
+    private static bool IsExactNonLoopbackRanges(List<string> addresses)
+    {
+        if (addresses.Count < NonLoopbackRangeSet.Count)
+        {
+            return false;
+        }
+
+        var unique = new HashSet<string>(addresses, StringComparer.OrdinalIgnoreCase);
+        return unique.SetEquals(NonLoopbackRangeSet);
     }
 }

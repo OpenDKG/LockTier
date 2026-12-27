@@ -438,6 +438,10 @@ public sealed class BpfHandoverTests
         Assert.False(SystemdStopIntent.Classify("9 other.service restart running\n", "locktierd.service"));
         Assert.Null(SystemdStopIntent.Classify("812 locktierd.service\n", "locktierd.service"));
         Assert.Null(SystemdStopIntent.Classify("812 locktierd.service frobnicate running\n", "locktierd.service"));
+        // H-4: scan ALL matching job lines so a queued start/restart after a stop line is not missed.
+        Assert.True(SystemdStopIntent.Classify("813 locktierd.service stop running\n814 locktierd.service start waiting\n", "locktierd.service"));
+        Assert.True(SystemdStopIntent.Classify("813 locktierd.service stop running\n814 locktierd.service restart waiting\n", "locktierd.service"));
+        Assert.Null(SystemdStopIntent.Classify("813 locktierd.service stop running\n814 locktierd.service unknown-op waiting\n", "locktierd.service"));
     }
 
     [Fact]

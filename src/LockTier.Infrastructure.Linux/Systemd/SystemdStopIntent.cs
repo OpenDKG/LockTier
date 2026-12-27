@@ -91,6 +91,7 @@ public sealed class SystemdStopIntent
     public static bool? Classify(string listJobs, string unit)
     {
         ArgumentNullException.ThrowIfNull(listJobs);
+        var sawUnknown = false;
         foreach (var line in listJobs.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             var tokens = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
@@ -101,17 +102,22 @@ public sealed class SystemdStopIntent
 
             if (tokens.Length < 3)
             {
-                return null;
+                sawUnknown = true;
+                continue;
             }
 
-            return tokens[2] switch
+            switch (tokens[2])
             {
-                "restart" or "try-restart" or "reload-or-restart" or "start" or "reload-or-start" => true,
-                "stop" => false,
-                _ => null,
-            };
+                case "restart" or "try-restart" or "reload-or-restart" or "start" or "reload-or-start":
+                    return true;
+                case "stop":
+                    break;
+                default:
+                    sawUnknown = true;
+                    break;
+            }
         }
 
-        return false;
+        return sawUnknown ? null : false;
     }
 }

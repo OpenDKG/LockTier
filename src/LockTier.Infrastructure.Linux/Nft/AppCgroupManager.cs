@@ -341,13 +341,41 @@ public sealed class AppCgroupManager : IAppCgroupResolver
             return false;
         }
 
-        return cgroupPath.Contains("docker", StringComparison.OrdinalIgnoreCase) ||
-               cgroupPath.Contains("containerd", StringComparison.OrdinalIgnoreCase) ||
-               cgroupPath.Contains("kubepods", StringComparison.OrdinalIgnoreCase) ||
-               cgroupPath.Contains("libpod", StringComparison.OrdinalIgnoreCase) ||
-               cgroupPath.Contains("podman", StringComparison.OrdinalIgnoreCase) ||
-               cgroupPath.Contains("lxc", StringComparison.OrdinalIgnoreCase) ||
-               cgroupPath.StartsWith("machine.slice/", StringComparison.OrdinalIgnoreCase);
+        var normalized = cgroupPath.Trim().TrimStart('/');
+        if (normalized.Length == 0)
+        {
+            return false;
+        }
+
+        // Unprivileged processes under user.slice/ must never bypass cgroup herding simply by naming
+        // a transient scope or sub-cgroup "*docker*" or "*podman*".
+        if (normalized.StartsWith("user.slice/", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(normalized, "user.slice", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return normalized.StartsWith("system.slice/docker-", StringComparison.OrdinalIgnoreCase) ||
+               normalized.StartsWith("system.slice/libpod-", StringComparison.OrdinalIgnoreCase) ||
+               normalized.StartsWith("machine.slice/", StringComparison.OrdinalIgnoreCase) ||
+               normalized.StartsWith("libpod-", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(normalized, "kubepods", StringComparison.OrdinalIgnoreCase) ||
+               normalized.StartsWith("kubepods/", StringComparison.OrdinalIgnoreCase) ||
+               normalized.StartsWith("kubepods.", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("/kubepods/", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("/kubepods.", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(normalized, "system.slice/docker.service", StringComparison.OrdinalIgnoreCase) ||
+               normalized.StartsWith("system.slice/docker.service/", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(normalized, "docker.service", StringComparison.OrdinalIgnoreCase) ||
+               normalized.StartsWith("docker.service/", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(normalized, "system.slice/containerd.service", StringComparison.OrdinalIgnoreCase) ||
+               normalized.StartsWith("system.slice/containerd.service/", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(normalized, "containerd.service", StringComparison.OrdinalIgnoreCase) ||
+               normalized.StartsWith("containerd.service/", StringComparison.OrdinalIgnoreCase) ||
+               normalized.StartsWith("docker/", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("/docker/", StringComparison.OrdinalIgnoreCase) ||
+               normalized.StartsWith("lxc/", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("/lxc/", StringComparison.OrdinalIgnoreCase);
     }
 
     public SourceCgroupKind Classify(string cgroupPath)

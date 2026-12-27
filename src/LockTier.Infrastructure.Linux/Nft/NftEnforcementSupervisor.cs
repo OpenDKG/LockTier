@@ -438,12 +438,13 @@ public sealed class NftEnforcementSupervisor
     private async Task TeardownAsync()
     {
         var errors = new List<string>();
+        var keepEnforcement = KeepLayer();
         if (_layer is not null)
         {
             // A restart, an upgrade or a loop fault (systemd restarts the unit) hands the connect-time
-            // layer over: its programs keep refusing blocked programs until the next daemon replaced them
+            // layer over: its programs keep refusing blocked programs until the next daemon replaces them
             // make-before-break (docs/LINUX_EBPF.md §12). Only a real stop detaches.
-            if (KeepLayer())
+            if (keepEnforcement)
             {
                 await StepAsync("BPF layer hand-over", () => _layer.HandOverAsync(), errors).ConfigureAwait(false);
             }
@@ -453,12 +454,18 @@ public sealed class NftEnforcementSupervisor
             }
         }
 
-        await StepAsync("delete table inet locktier", () => _adapter.DeleteTableAsync(CancellationToken.None), errors).ConfigureAwait(false);
-        await StepAsync("release cgroups", () => Task.Run(_adapter.ReleaseCgroups), errors).ConfigureAwait(false);
+        if (!keepEnforcement)
+        {
+            await StepAsync("delete table inet locktier", () => _adapter.DeleteTableAsync(CancellationToken.None), errors).ConfigureAwait(false);
+            await StepAsync("release cgroups", () => Task.Run(_adapter.ReleaseCgroups), errors).ConfigureAwait(false);
+        }
+
         _adapter.ForgetPublished();
         TeardownErrors = errors;
         _log(errors.Count == 0
-            ? "Removed table inet locktier and the LockTier cgroups; herded processes returned."
+            ? (keepEnforcement
+                ? "Preserved table inet locktier and the LockTier cgroups across restart/upgrade/fault."
+                : "Removed table inet locktier and the LockTier cgroups; herded processes returned.")
             : $"Teardown finished with {errors.Count} error(s): {string.Join("; ", errors)}");
     }
 

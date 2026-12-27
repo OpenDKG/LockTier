@@ -522,6 +522,7 @@ public sealed class LinuxFaultMatrixTests
         var faultLine = h.Log.FindIndex(line => line.Contains("simulated events fault", StringComparison.Ordinal));
         var teardownLine = h.Log.FindIndex(line => line.Contains("simulated bpf stop failure", StringComparison.Ordinal));
         Assert.True(faultLine >= 0 && teardownLine > faultLine, "original fault logged before the teardown errors");
-        Assert.Null(h.Nft.TableGeneration);
+        // H-4: loop fault preserves table inet locktier across systemd restart instead of failing open.
+        Assert.NotNull(h.Nft.TableGeneration);
     }
 }

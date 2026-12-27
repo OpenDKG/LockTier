@@ -190,10 +190,11 @@ public sealed class NftEnforcementSupervisorTests
         Assert.Contains(h.Log, line => line.StartsWith("Removed table inet locktier", StringComparison.Ordinal));
     }
 
-    // PR #276 review, LNX-2: an unexpected loop fault must still run every teardown step.
+    // H-4: an unexpected loop fault (systemd restarts the unit) or a restart/upgrade stop must
+    // preserve the BPF layer, nft table and cgroups across the restart so there is no fail-open gap.
 
     [Fact]
-    public async Task Attribution_loop_fault_still_tears_down_table_cgroups_and_layer()
+    public async Task Attribution_loop_fault_preserves_table_cgroups_and_layer_across_restart()
     {
         using var h = new Harness();
         await h.Adapter.UpsertOwnedRuleAsync(Specs.Block("/usr/bin/curl"), CancellationToken.None);
@@ -210,19 +211,19 @@ public sealed class NftEnforcementSupervisorTests
         var fault = await Record.ExceptionAsync(() => supervisor.RunAsync(cts.Token));
 
         Assert.False(cts.IsCancellationRequested, "the loop fault, not the timeout, must end the run");
-        // docs/LINUX_EBPF.md §12: systemd restarts a faulted daemon, so the connect-time layer is handed
-        // over (left attached for the next daemon), not detached; the table and cgroups are torn down.
+        // H-4 / docs/LINUX_EBPF.md §12: systemd restarts a faulted daemon, so the connect-time layer,
+        // nft table and app cgroups stay in place for the next daemon instead of failing open.
         Assert.True(layer.HandedOver, "BPF layer handed over to the restarted daemon");
         Assert.False(layer.Stopped, "BPF layer must not be detached on a fault");
-        Assert.Null(h.Nft.TableGeneration);
-        Assert.DoesNotContain(h.Fs.Cgroups, cgroup => cgroup.StartsWith("locktier.slice", StringComparison.Ordinal));
-        Assert.Equal("system.slice/cron.service", h.Fs.Processes[500].Cgroup);
+        Assert.NotNull(h.Nft.TableGeneration);
+        Assert.DoesNotContain(h.Nft.Calls, call => string.Join(' ', call.Args) == "delete table inet locktier");
+        Assert.Contains(h.Fs.Cgroups, cgroup => cgroup.StartsWith("locktier.slice/", StringComparison.Ordinal));
         Assert.Contains(h.Log, line => line.Contains("simulated attribution fault", StringComparison.Ordinal));
         Assert.NotNull(fault);
     }
 
     [Fact]
-    public async Task Watcher_loop_fault_still_tears_down()
+    public async Task Watcher_loop_fault_preserves_table_and_cgroups()
     {
         using var h = new Harness();
         await h.Adapter.UpsertOwnedRuleAsync(Specs.Block("/usr/bin/curl"), CancellationToken.None);
@@ -237,12 +238,13 @@ public sealed class NftEnforcementSupervisorTests
         await Record.ExceptionAsync(() => supervisor.RunAsync(cts.Token));
 
         Assert.False(cts.IsCancellationRequested);
-        Assert.Contains(h.Nft.Calls, call => string.Join(' ', call.Args) == "delete table inet locktier");
-        Assert.DoesNotContain(h.Fs.Cgroups, cgroup => cgroup.StartsWith("locktier.slice", StringComparison.Ordinal));
+        Assert.DoesNotContain(h.Nft.Calls, call => string.Join(' ', call.Args) == "delete table inet locktier");
+        Assert.NotNull(h.Nft.TableGeneration);
+        Assert.Contains(h.Fs.Cgroups, cgroup => cgroup.StartsWith("locktier.slice/", StringComparison.Ordinal));
     }
 
     [Fact]
-    public async Task Events_loop_fault_still_tears_down()
+    public async Task Events_loop_fault_preserves_layer_and_table()
     {
         using var h = new Harness();
         var layer = new RecordingLayer { Active = true, EventsFailure = new InvalidOperationException("simulated events fault") };
@@ -259,11 +261,11 @@ public sealed class NftEnforcementSupervisorTests
         Assert.False(cts.IsCancellationRequested);
         Assert.True(layer.HandedOver);
         Assert.False(layer.Stopped);
-        Assert.Null(h.Nft.TableGeneration);
+        Assert.NotNull(h.Nft.TableGeneration);
     }
 
     [Fact]
-    public async Task Trace_loop_fault_still_tears_down()
+    public async Task Trace_loop_fault_preserves_table()
     {
         using var h = new Harness();
         var supervisor = h.Supervisor(() => throw new ArgumentException("simulated trace fault"));
@@ -272,8 +274,48 @@ public sealed class NftEnforcementSupervisorTests
         await Record.ExceptionAsync(() => supervisor.RunAsync(cts.Token));
 
         Assert.False(cts.IsCancellationRequested);
-        Assert.Null(h.Nft.TableGeneration);
+        Assert.NotNull(h.Nft.TableGeneration);
         Assert.Contains(h.Log, line => line.Contains("simulated trace fault", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Restart_stop_preserves_nft_table_and_cgroups_when_keep_layer_is_true()
+    {
+        using var h = new Harness();
+        await h.Adapter.UpsertOwnedRuleAsync(Specs.Block("/usr/bin/curl"), CancellationToken.None);
+        var layer = new RecordingLayer { Active = true };
+        h.Adapter.VerdictLayer = layer;
+        var keepChecks = 0;
+        var supervisor = new NftEnforcementSupervisor(h.Adapter, new NftTable(h.Nft), null, layer, h.Log.Add, h.Time)
+        {
+            AttributionInterval = TimeSpan.FromMilliseconds(10),
+            WatchInterval = TimeSpan.FromSeconds(30),
+            KeepLayerOnStop = () =>
+            {
+                keepChecks++;
+                return true;
+            },
+        };
+
+        using var cts = new CancellationTokenSource();
+        var run = supervisor.RunAsync(cts.Token);
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (supervisor.AttributionPasses < 1 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
+        await cts.CancelAsync();
+        await run;
+
+        Assert.Equal(1, keepChecks);
+        Assert.True(layer.HandedOver);
+        Assert.False(layer.Stopped);
+        Assert.NotNull(h.Nft.TableGeneration);
+        Assert.DoesNotContain(h.Nft.Calls, call => string.Join(' ', call.Args) == "delete table inet locktier");
+        Assert.Contains(h.Fs.Cgroups, cgroup => cgroup.StartsWith("locktier.slice/", StringComparison.Ordinal));
+        Assert.StartsWith("locktier.slice/a-", h.Fs.Processes[500].Cgroup, StringComparison.Ordinal);
+        Assert.Contains(h.Log, line => line.Contains("Preserved table inet locktier", StringComparison.Ordinal));
     }
 
     [Fact]

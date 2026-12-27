@@ -206,4 +206,42 @@ public sealed class AppCgroupManagerTests
         Assert.Empty(report.Placements);
         Assert.Equal("machine.slice/docker-abc123.scope", fs.ReadProcessCgroup(4242));
     }
+
+    [Theory]
+    [InlineData("user.slice/user-1000.slice/user@1000.service/app.slice/app-docker-123.scope", false)]
+    [InlineData("user.slice/user-1000.slice/user@1000.service/app.slice/podman-bypass.scope", false)]
+    [InlineData("user.slice/user-1000.slice/docker/evil", false)]
+    [InlineData("user.slice/user-1000.slice/kubepods/evil", false)]
+    [InlineData("system.slice/my-docker-helper.service", false)]
+    [InlineData("system.slice/docker-abc123.scope", true)]
+    [InlineData("machine.slice/libpod-abc123.scope", true)]
+    [InlineData("kubepods.slice/kubepods-burstable.slice/pod123", true)]
+    [InlineData("system.slice/docker.service", true)]
+    [InlineData("system.slice/containerd.service", true)]
+    [InlineData("/docker/0123456789abcdef", true)]
+    [InlineData("system.slice/lxc/container1", true)]
+    [InlineData("libpod-0123456789abcdef.scope", true)]
+    public void IsContainerCgroup_anchors_privileged_slices_and_blocks_user_slice_spoofing(string cgroup, bool expected)
+    {
+        Assert.Equal(expected, AppCgroupManager.IsContainerCgroup(cgroup));
+    }
+
+    [Fact]
+    public void Attribute_herds_unprivileged_user_slice_process_even_when_scope_is_named_docker_or_podman()
+    {
+        var fs = new FakeCgroupFs();
+        fs.AppPaths["/usr/bin/curl"] = "/usr/bin/curl";
+        const string spoofedScope = "user.slice/user-1000.slice/user@1000.service/app.slice/app-docker-podman-999.scope";
+        fs.Processes[7777] = ("/usr/bin/curl", spoofedScope);
+        fs.CreateCgroup(spoofedScope);
+        var manager = new AppCgroupManager(fs);
+        Assert.True(manager.TryResolve("/usr/bin/curl", out var target, out _));
+
+        var report = manager.Attribute();
+
+        var moved = Assert.Single(report.Placements);
+        Assert.Equal(7777, moved.Pid);
+        Assert.True(moved.Moved);
+        Assert.Equal(target, fs.ReadProcessCgroup(7777));
+    }
 }

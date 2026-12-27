@@ -734,6 +734,30 @@ public sealed class BpfLayerTests
         Assert.NotEqual(DoctorCheck.Fail, noTool.Status);
     }
 
+    [Fact]
+    public void Verdict_planner_covers_exact_NonLoopbackRanges_for_agent_lockdown_and_rejects_subsets()
+    {
+        var lockdownSpec = Specs.Block("/usr/bin/curl") with
+        {
+            RemoteAddresses = LockTier.Core.Protection.NonLoopbackRanges.All.ToList(),
+        };
+
+        Assert.True(BpfVerdictPlanner.TryCover(lockdownSpec, out var protoMask, out var reason), reason);
+        Assert.Equal(BpfLayout.ProtoAny, protoMask);
+
+        var subsetSpec = lockdownSpec with
+        {
+            RemoteAddresses = LockTier.Core.Protection.NonLoopbackRanges.All.Take(3).ToList(),
+        };
+        Assert.False(BpfVerdictPlanner.TryCover(subsetSpec, out _, out _));
+
+        var extraSpec = lockdownSpec with
+        {
+            RemoteAddresses = LockTier.Core.Protection.NonLoopbackRanges.All.Concat(["127.0.0.1/32"]).ToList(),
+        };
+        Assert.False(BpfVerdictPlanner.TryCover(extraSpec, out _, out _));
+    }
+
     internal static ManagedRule Managed(RuleSpec spec) => new()
     {
         ManagedRuleId = spec.ManagedRuleId,
