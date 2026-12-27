@@ -3,8 +3,18 @@ name: Windows CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+      - '!AUTHORS.md'
+      - '!THIRD_PARTY_NOTICES.md'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+      - '!AUTHORS.md'
+      - '!THIRD_PARTY_NOTICES.md'
   workflow_dispatch:
   # Release packaging calls this workflow so a release is gated on the same full suite.
   workflow_call:
@@ -18,56 +28,47 @@ concurrency:
 
 env:
   PSExecutionPolicyPreference: Bypass
+  AVALONIA_TELEMETRY_OPTOUT: '1'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
 
 jobs:
   build-and-test:
-    name: Build, Analyze & Test (Windows)
+    name: Build, Analyze & Test (Windows — ${{ matrix.shard }})
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [contracts, app-and-infra]
 
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+
       - name: Set up .NET SDK from global.json
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         env:
           DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}\dotnet
         with:
           global-json-file: global.json
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
 
-      - name: Set up portable Python 3.12 for agent hook runtime tests
-        shell: powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -command ". '{0}'"
-        run: |
-          $pyRoot = Join-Path $env:RUNNER_TOOL_CACHE 'python-3.12.9'
-          $pyTools = Join-Path $pyRoot 'tools'
-          $pyExe = Join-Path $pyTools 'python.exe'
-          if (-not (Test-Path $pyExe)) {
-            $tmpZip = Join-Path $env:RUNNER_TEMP 'python.3.12.9.zip'
-            Remove-Item $pyRoot -Recurse -Force -ErrorAction SilentlyContinue
-            New-Item -ItemType Directory -Force -Path $pyRoot | Out-Null
-            Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/python/3.12.9' -OutFile $tmpZip
-            $pyHash = (Get-FileHash -LiteralPath $tmpZip -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($pyHash -ne 'b7240e3117d94dc2446c4b1250e31306adc817934706937d0992c78f937487ba') {
-              Remove-Item $tmpZip -Force -ErrorAction SilentlyContinue
-              throw "Unexpected NuGet python 3.12.9 SHA-256: $pyHash"
-            }
-            Add-Type -AssemblyName System.IO.Compression.FileSystem
-            [System.IO.Compression.ZipFile]::ExtractToDirectory($tmpZip, $pyRoot)
-            Remove-Item $tmpZip -Force -ErrorAction SilentlyContinue
-          }
-          if (-not (Test-Path $pyExe)) { throw "Python binary missing at $pyExe" }
-          $pyTools | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Set up Python 3.12 for agent hook runtime tests
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
 
       - name: Environment
         shell: powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -command ". '{0}'"
         run: |
           dotnet --version
-          dotnet --info | Select-Object -First 25
           python -c "import sys; print(sys.executable, sys.version)"
 
       - name: Require every workflow action to be pinned to a commit SHA
+        if: matrix.shard == 'app-and-infra'
         shell: powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -command ". '{0}'"
         run: |
           .\scripts\test-verify-action-pins.ps1
@@ -83,17 +84,47 @@ jobs:
 
       - name: Release build (analyzers & TreatWarningsAsErrors)
         shell: powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -command ". '{0}'"
-        run: dotnet build LockTier.sln -c Release --no-restore
+        run: |
+          if ('${{ matrix.shard }}' -eq 'contracts') {
+            dotnet build tests/LockTier.Contracts.Tests/LockTier.Contracts.Tests.csproj -c Release --no-restore
+          } else {
+            dotnet build LockTier.sln -c Release --no-restore
+          }
 
-      - name: Run full test suite (strict pass/skip gate)
+      - name: Run sharded test suite (strict pass/skip gate)
         shell: powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -command ". '{0}'"
         run: |
           $resultsDir = Join-Path $env:RUNNER_TEMP 'test-results'
           New-Item -ItemType Directory -Force -Path $resultsDir | Out-Null
 
-          dotnet test LockTier.sln -c Release --no-build -m:1 --logger "trx" --results-directory $resultsDir
-          if ($LASTEXITCODE -ne 0) {
-            throw "dotnet test failed with exit code $LASTEXITCODE"
+          if ('${{ matrix.shard }}' -eq 'contracts') {
+            $projects = @('tests/LockTier.Contracts.Tests/LockTier.Contracts.Tests.csproj')
+          } else {
+            $projects = @(
+              'tests/LockTier.Core.Tests/LockTier.Core.Tests.csproj',
+              'tests/LockTier.Desktop.Avalonia.Linux.Tests/LockTier.Desktop.Avalonia.Linux.Tests.csproj',
+              'tests/LockTier.Desktop.Avalonia.MacOS.Tests/LockTier.Desktop.Avalonia.MacOS.Tests.csproj',
+              'tests/LockTier.Infrastructure.Linux.Nft.Tests/LockTier.Infrastructure.Linux.Nft.Tests.csproj',
+              'tests/LockTier.Infrastructure.Linux.Tests/LockTier.Infrastructure.Linux.Tests.csproj',
+              'tests/LockTier.Infrastructure.MacOS.Tests/LockTier.Infrastructure.MacOS.Tests.csproj',
+              'tests/LockTier.Infrastructure.Unix.Tests/LockTier.Infrastructure.Unix.Tests.csproj',
+              'tests/LockTier.Infrastructure.Windows.Tests/LockTier.Infrastructure.Windows.Tests.csproj',
+              'tests/LockTier.McpServer.Tests/LockTier.McpServer.Tests.csproj',
+              'tests/LockTier.Persistence.Tests/LockTier.Persistence.Tests.csproj',
+              'tests/LockTier.Presentation.Tests/LockTier.Presentation.Tests.csproj',
+              'tests/LockTier.Service.Hosting.Tests/LockTier.Service.Hosting.Tests.csproj',
+              'tests/LockTier.Service.Tests/LockTier.Service.Tests.csproj',
+              'tests/LockTier.Service.Unix.Tests/LockTier.Service.Unix.Tests.csproj',
+              'tests/LockTier.UI.Avalonia.Tests/LockTier.UI.Avalonia.Tests.csproj'
+            )
+          }
+
+          foreach ($proj in $projects) {
+            Write-Host "=== Testing $proj ===" -ForegroundColor Cyan
+            dotnet test $proj -c Release --no-build --no-restore -m:1 --logger "trx" --results-directory $resultsDir
+            if ($LASTEXITCODE -ne 0) {
+              throw "dotnet test failed for $proj with exit code $LASTEXITCODE"
+            }
           }
 
           $trxFiles = Get-ChildItem -Path $resultsDir -Filter *.trx -Recurse
@@ -107,7 +138,7 @@ jobs:
           $totalSkipped = 0
 
           $summary = New-Object System.Collections.Generic.List[string]
-          $summary.Add("## Windows CI Test Summary")
+          $summary.Add("## Windows CI Test Summary (${{ matrix.shard }})")
           $summary.Add("| Suite | Executed | Passed | Failed | Skipped |")
           $summary.Add("|---|---:|---:|---:|---:|")
 
@@ -134,7 +165,22 @@ jobs:
             throw "Strict test gate failed: executed=$totalExecuted passed=$totalPassed failed=$totalFailed skipped=$totalSkipped"
           }
 
+      - name: Cache Cargo registry & target for locktier-neurald
+        if: matrix.shard == 'app-and-infra'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            tools/locktier-neurald/target
+          key: ${{ runner.os }}-cargo-neurald-test-${{ hashFiles('tools/locktier-neurald/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-neurald-test-
+
       - name: Run Rust locktier-neurald tests
+        if: matrix.shard == 'app-and-infra'
         shell: powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -command ". '{0}'"
         run: |
           cargo test --locked --manifest-path tools/locktier-neurald/Cargo.toml
@@ -143,6 +189,7 @@ jobs:
           }
 
       - name: Check for vulnerable NuGet packages
+        if: matrix.shard == 'app-and-infra'
         shell: powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -command ". '{0}'"
         run: |
           $output = dotnet list LockTier.sln package --vulnerable --include-transitive 2>&1 | Out-String
@@ -155,9 +202,10 @@ jobs:
           }
 
       - name: Validate notices, licenses & starter feed integrity
+        if: matrix.shard == 'app-and-infra'
         shell: powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -command ". '{0}'"
         run: |
-          foreach ($required in @('LICENSE', 'NOTICE', 'AUTHORS.md', 'THIRD_PARTY_NOTICES.md', 'community/feed.json',
+          foreach ($required in @('LICENSE', 'LICENSE-COMMERCIAL.md', 'NOTICE', 'AUTHORS.md', 'THIRD_PARTY_NOTICES.md', 'community/feed.json',
               'packaging/licenses/native-binaries.json', 'packaging/licenses/dotnet/DOTNET-LIBRARY-LICENSE.txt')) {
             if (-not (Test-Path $required)) {
               throw "Required legal/bundle file missing: $required"
@@ -173,14 +221,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: windows-test-results
+          name: windows-test-results-${{ matrix.shard }}
           path: ${{ runner.temp }}/test-results/**/*.trx
           if-no-files-found: warn
           retention-days: 14
 
   packaging-verification:
     name: Setup Packaging & Safe CLI Check
-    needs: build-and-test
     runs-on: windows-2025
     timeout-minutes: 30
 
@@ -195,6 +242,8 @@ jobs:
           DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}\dotnet
         with:
           global-json-file: global.json
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
 
       - name: Publish single-file LockTier Setup
         shell: powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -command ". '{0}'"
