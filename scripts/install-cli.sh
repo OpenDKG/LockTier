@@ -95,14 +95,14 @@ chmod +x "${TMP_DIR}/locktier"
 
 INSTALL_DIR="${LOCKTIER_CLI_DIR:-/usr/local/bin}"
 if [ -w "$INSTALL_DIR" ]; then
-  mv -f "${TMP_DIR}/locktier" "${INSTALL_DIR}/locktier"
+  install -m 0755 "${TMP_DIR}/locktier" "${INSTALL_DIR}/locktier"
 elif command -v sudo >/dev/null 2>&1 && [ -t 0 ]; then
   sudo mkdir -p "$INSTALL_DIR"
-  sudo mv -f "${TMP_DIR}/locktier" "${INSTALL_DIR}/locktier"
+  sudo install -o root -g 0 -m 0755 "${TMP_DIR}/locktier" "${INSTALL_DIR}/locktier"
 else
   INSTALL_DIR="${HOME}/.local/bin"
   mkdir -p "$INSTALL_DIR"
-  mv -f "${TMP_DIR}/locktier" "${INSTALL_DIR}/locktier"
+  install -m 0755 "${TMP_DIR}/locktier" "${INSTALL_DIR}/locktier"
   echo "[LockTier CLI] Installed to ${INSTALL_DIR}/locktier (make sure ${INSTALL_DIR} is in your PATH)."
 fi
 

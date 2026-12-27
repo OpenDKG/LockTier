@@ -409,9 +409,10 @@ public sealed class LaunchdServiceInstaller
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.Copy(entry, target, overwrite: false);
             var sourceMode = OperatingSystem.IsWindows() ? UnixFileMode.None : File.GetUnixFileMode(entry);
-            SetMode(target, PrivilegedHelperLayout.ModeFor(isDirectory: false, sourceMode));
+            var finalMode = PrivilegedHelperLayout.ModeFor(isDirectory: false, sourceMode);
+            LockTier.Infrastructure.Unix.Install.ProtectedImageLayout.CopyRegularFileNoFollow(entry, target, finalMode);
+            SetMode(target, finalMode);
         }
 
         var chown = _runner.Run(Chown, ["-R", "0:0", staged], ToolTimeout);

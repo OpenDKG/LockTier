@@ -190,4 +190,20 @@ public sealed class AppCgroupManagerTests
     {
         Assert.Equal(expected, new AppCgroupManager(new FakeCgroupFs()).Classify(cgroup));
     }
+
+    [Fact]
+    public void Attribute_does_not_move_container_cgroup_processes_into_host_locktier_slice()
+    {
+        var fs = new FakeCgroupFs();
+        fs.AppPaths["/usr/bin/curl"] = "/usr/bin/curl";
+        fs.Processes[4242] = ("/usr/bin/curl", "machine.slice/docker-abc123.scope");
+        fs.CreateCgroup("machine.slice/docker-abc123.scope");
+        var manager = new AppCgroupManager(fs);
+        Assert.True(manager.TryResolve("/usr/bin/curl", out _, out _));
+
+        var report = manager.Attribute();
+
+        Assert.Empty(report.Placements);
+        Assert.Equal("machine.slice/docker-abc123.scope", fs.ReadProcessCgroup(4242));
+    }
 }

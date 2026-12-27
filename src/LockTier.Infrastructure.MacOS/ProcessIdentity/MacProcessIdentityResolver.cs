@@ -178,12 +178,25 @@ public sealed class MacProcessIdentityResolver : IProcessIdentitySource
         return CodeSignatureInfo.Parse(text, verify.ExitCode is 0 or 1 ? verify.Succeeded : null);
     }
 
+    private const long MaxInfoPlistBytes = 1024 * 1024;
+
     private MacBundleInfo? ReadBundle(string bundlePath)
     {
         var plistPath = Path.Combine(bundlePath, "Contents", "Info.plist");
         try
         {
             if (!File.Exists(plistPath))
+            {
+                return null;
+            }
+
+            if ((File.GetAttributes(plistPath) & FileAttributes.ReparsePoint) != 0)
+            {
+                return null;
+            }
+
+            var info = new FileInfo(plistPath);
+            if (info.Length <= 0 || info.Length > MaxInfoPlistBytes)
             {
                 return null;
             }

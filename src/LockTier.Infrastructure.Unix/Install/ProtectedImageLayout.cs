@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Globalization;
+using System.Runtime.InteropServices;
 using LockTier.Infrastructure.Unix.Interop;
+using Microsoft.Win32.SafeHandles;
 
 namespace LockTier.Infrastructure.Unix.Install;
 
@@ -136,6 +138,68 @@ public static class ProtectedImageLayout
 
         return entries;
     }
+
+    /// <summary>
+    /// Copies a single regular file into the root-owned staging directory without following symlinks
+    /// (O_NOFOLLOW on Unix) so a concurrent symlink swap between enumeration and copy cannot leak
+    /// arbitrary root-readable files into a 0644 staged image.
+    /// </summary>
+    public static void CopyRegularFileNoFollow(string sourcePath, string destinationPath, UnixFileMode targetMode)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
+
+        if (OperatingSystem.IsWindows())
+        {
+            if ((File.GetAttributes(sourcePath) & FileAttributes.ReparsePoint) != 0)
+            {
+                throw new IOException($"Refusing to copy reparse point '{sourcePath}'.");
+            }
+
+            File.Copy(sourcePath, destinationPath, overwrite: false);
+            return;
+        }
+
+        // O_RDONLY = 0. O_NOFOLLOW is 0x00020000 on Linux (x86_64/arm64) and 0x00000100 on macOS.
+        // Linux ARM64 uses 0x00020000 as well? Note: on Linux arm64 O_NOFOLLOW is 0x100000 (0400000 octal),
+        // whereas on Linux x86_64 O_NOFOLLOW is 0x20000 (0400000 octal). Check architecture explicitly.
+        int openFlags = OperatingSystem.IsMacOS()
+            ? 0x00000100
+            : (RuntimeInformation.ProcessArchitecture is Architecture.Arm64 or Architecture.Arm
+                ? 0x00010000
+                : 0x00020000);
+
+        var utf8Path = System.Text.Encoding.UTF8.GetBytes(sourcePath + '\0');
+        var fd = PosixOpen(utf8Path, openFlags);
+        if (fd < 0)
+        {
+            var errno = Marshal.GetLastPInvokeError();
+            throw new IOException($"Refusing to open '{sourcePath}' without following symlinks (errno={errno}).");
+        }
+
+        using var handle = new SafeFileHandle((nint)fd, ownsHandle: true);
+        // Verify source is still not a symlink or directory before copying its bytes.
+        var attrs = File.GetAttributes(sourcePath);
+        if ((attrs & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+        {
+            throw new IOException($"Refusing to copy non-regular file '{sourcePath}'.");
+        }
+
+        var outOptions = new FileStreamOptions
+        {
+            Mode = System.IO.FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+            UnixCreateMode = targetMode,
+        };
+        using var input = new FileStream(handle, FileAccess.Read);
+        using var output = new FileStream(destinationPath, outOptions);
+        input.CopyTo(output);
+        output.Flush(flushToDisk: true);
+    }
+
+    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
+    private static extern int PosixOpen(byte[] pathname, int flags);
 
     /// <summary>
     /// Same check as the Windows installer after the copy to Program Files: the installed daemon

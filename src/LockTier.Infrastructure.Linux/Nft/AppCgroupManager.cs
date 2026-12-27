@@ -192,6 +192,13 @@ public sealed class AppCgroupManager : IAppCgroupResolver
                 }
 
                 var kind = Classify(source);
+                if (IsContainerCgroup(source))
+                {
+                    // Never pull containerized processes (Docker/containerd/Podman/Kubernetes/LXC) out
+                    // of their container cgroup hierarchy into host locktier.slice.
+                    continue;
+                }
+
                 try
                 {
                     _fs.MoveProcess(pid, target);
@@ -325,6 +332,22 @@ public sealed class AppCgroupManager : IAppCgroupResolver
         }
 
         return best;
+    }
+
+    public static bool IsContainerCgroup(string? cgroupPath)
+    {
+        if (string.IsNullOrWhiteSpace(cgroupPath))
+        {
+            return false;
+        }
+
+        return cgroupPath.Contains("docker", StringComparison.OrdinalIgnoreCase) ||
+               cgroupPath.Contains("containerd", StringComparison.OrdinalIgnoreCase) ||
+               cgroupPath.Contains("kubepods", StringComparison.OrdinalIgnoreCase) ||
+               cgroupPath.Contains("libpod", StringComparison.OrdinalIgnoreCase) ||
+               cgroupPath.Contains("podman", StringComparison.OrdinalIgnoreCase) ||
+               cgroupPath.Contains("lxc", StringComparison.OrdinalIgnoreCase) ||
+               cgroupPath.StartsWith("machine.slice/", StringComparison.OrdinalIgnoreCase);
     }
 
     public SourceCgroupKind Classify(string cgroupPath)

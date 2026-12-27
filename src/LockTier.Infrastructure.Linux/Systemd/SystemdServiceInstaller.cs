@@ -382,9 +382,10 @@ public sealed class SystemdServiceInstaller
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.Copy(entry, target, overwrite: false);
             var sourceMode = OperatingSystem.IsWindows() ? UnixFileMode.None : File.GetUnixFileMode(entry);
-            SetMode(target, ProtectedImageLayout.ModeFor(isDirectory: false, sourceMode));
+            var finalMode = ProtectedImageLayout.ModeFor(isDirectory: false, sourceMode);
+            ProtectedImageLayout.CopyRegularFileNoFollow(entry, target, finalMode);
+            SetMode(target, finalMode);
         }
 
         var chown = _runner.Run(Chown, ["-R", "0:0", staged], ToolTimeout);
