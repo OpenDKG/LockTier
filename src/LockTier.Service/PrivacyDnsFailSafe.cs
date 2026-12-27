@@ -74,6 +74,56 @@ public static class PrivacyDnsFailSafe
         return VpnAdapterKeywords.Any(k => identity.Contains(k, StringComparison.OrdinalIgnoreCase));
     }
 
+    private static readonly string[] WindowsPseudoTunnelKeywords =
+    [
+        "teredo", "isatap", "6to4", "ip-https", "iphttps",
+        "microsoft kernel debug", "vethernet", "hyper-v", "wsl",
+    ];
+
+    /// <summary>
+    /// True when an adapter's driver-supplied description matches a known Windows pseudo-tunnel
+    /// (Teredo, ISATAP, 6to4, IP-HTTPS) or local Hyper-V/WSL virtual switch. These interfaces may
+    /// report <see cref="NetworkInterfaceType.Tunnel"/> with a unicast IP but are not VPN tunnels
+    /// and must not disable Privacy Shield across the host.
+    /// </summary>
+    public static bool IsWindowsPseudoTunnelOrVirtualSwitch(string? name, string? description)
+    {
+        if (!TryGetAdapterIdentity(name, description, out var identity))
+        {
+            return false;
+        }
+
+        return WindowsPseudoTunnelKeywords.Any(k => identity.Contains(k, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Pure VPN detection decision for one active non-loopback adapter. Known VPN driver
+    /// descriptions always defer; generic <see cref="NetworkInterfaceType.Tunnel"/> interfaces only
+    /// defer when they carry a non-link-local unicast IP and are not Windows pseudo-tunnels or
+    /// Hyper-V/WSL virtual switches.
+    /// </summary>
+    internal static bool IsActiveVpnCandidate(
+        NetworkInterfaceType interfaceType,
+        string? name,
+        string? description,
+        IEnumerable<IPAddress> unicastAddresses)
+    {
+        if (IsVpnAdapterName(name, description))
+        {
+            return true;
+        }
+
+        if (interfaceType != NetworkInterfaceType.Tunnel ||
+            IsWindowsPseudoTunnelOrVirtualSwitch(name, description))
+        {
+            return false;
+        }
+
+        return unicastAddresses.Any(address =>
+            !IPAddress.IsLoopback(address) &&
+            !address.IsIPv6LinkLocal);
+    }
+
     /// <summary>
     /// Detects whether an active VPN tunnel interface is currently Up on this machine.
     /// Used to avoid overriding DNS routing when a user runs Proton VPN, Mullvad, WireGuard,
@@ -92,13 +142,8 @@ public static class PrivacyDnsFailSafe
                     continue;
                 }
 
-                var isVpnByName = IsVpnAdapterName(adapter.Name, adapter.Description);
-                var isTunnelWithIp = adapter.NetworkInterfaceType == NetworkInterfaceType.Tunnel &&
-                    adapter.GetIPProperties().UnicastAddresses.Any(u =>
-                        !IPAddress.IsLoopback(u.Address) &&
-                        !u.Address.IsIPv6LinkLocal);
-
-                if (isVpnByName || isTunnelWithIp)
+                var unicast = adapter.GetIPProperties().UnicastAddresses.Select(u => u.Address);
+                if (IsActiveVpnCandidate(adapter.NetworkInterfaceType, adapter.Name, adapter.Description, unicast))
                 {
                     vpnAdapterName = string.IsNullOrWhiteSpace(adapter.Name) ? adapter.Description : adapter.Name;
                     return true;
@@ -112,7 +157,11 @@ public static class PrivacyDnsFailSafe
         return false;
     }
 
-    public static bool EnsureAdapterPointed(string? preferredAdapterAlias, string resolverAddress = "127.0.0.1")
+    public static bool EnsureAdapterPointed(
+        string? preferredAdapterAlias,
+        string resolverAddress = "127.0.0.1",
+        bool strictFailClosedDns = false,
+        bool ipv6ResolverListening = true)
     {
         // Privacy guarantee: when no explicit adapter override is configured and an active VPN
         // tunnel (e.g. Proton VPN, Mullvad, WireGuard, OpenVPN) is running, do not redirect the
@@ -124,80 +173,113 @@ public static class PrivacyDnsFailSafe
             return false;
         }
 
-        var adapter = SelectTargetAdapter(preferredAdapterAlias);
-        if (adapter is null)
+        var adapters = SelectTargetAdapters(preferredAdapterAlias);
+        if (adapters.Length == 0)
         {
             LastError = "No active default-route network adapter was found for automatic 127.0.0.1 DNS setup.";
             return false;
         }
 
-        var currentIps = adapter.GetIPProperties().DnsAddresses;
-        var (needsV4, needsV6) = NeedsDnsPointing(currentIps);
-        if (!needsV4 && !needsV6)
+        var adapterCommands = new List<string>(adapters.Length);
+        var anyNeededUpdate = false;
+        string? lastPlanError = null;
+
+        foreach (var adapter in adapters)
+        {
+            var currentIps = adapter.GetIPProperties().DnsAddresses;
+            var (needsV4, needsV6) = NeedsDnsPointing(currentIps, strictFailClosedDns);
+            if (!ipv6ResolverListening)
+            {
+                needsV6 = false;
+            }
+
+            if (!needsV4 && !needsV6)
+            {
+                continue;
+            }
+
+            anyNeededUpdate = true;
+            var currentStrings = currentIps.Select(address => address.ToString()).ToArray();
+            var savedStrings = DnsAdapterSnapshot.TryReadServerAddresses(BackupPath, adapter.Name, out var saved)
+                ? saved.ToArray()
+                : [];
+            var gatewayAndDhcp = adapter.GetIPProperties().GatewayAddresses
+                .Select(gw => gw.Address)
+                .Concat(adapter.GetIPProperties().DhcpServerAddresses)
+                .Where(addr => !IPAddress.IsLoopback(addr) && !IPAddress.Any.Equals(addr) && !IPAddress.IPv6Any.Equals(addr))
+                .Select(addr => addr.ToString())
+                .ToArray();
+
+            var previous = BuildFallbackCandidates(savedStrings, currentStrings, gatewayAndDhcp);
+            var ipv4Plan = DnsAdapterPlan.Build(
+                resolverAddress,
+                previous.Where(text => IPAddress.TryParse(text, out var addr) && !addr.IsIPv6SiteLocal),
+                strictFailClosed: strictFailClosedDns);
+            var ipv6Plan = DnsAdapterPlan.Build(
+                IPAddress.IPv6Loopback.ToString(),
+                previous.Where(text => IPAddress.TryParse(text, out var addr) && !addr.IsIPv6SiteLocal),
+                strictFailClosed: strictFailClosedDns);
+
+            var applyV4 = needsV4 && (strictFailClosedDns || DnsAdapterPlan.HasFallback(ipv4Plan));
+            var applyV6 = ipv6ResolverListening && needsV6 && (strictFailClosedDns || DnsAdapterPlan.HasFallback(ipv6Plan));
+            if (!applyV4 && !applyV6)
+            {
+                lastPlanError = needsV4
+                    ? $"Adapter '{adapter.Name}' has no valid IPv4 fallback DNS/gateway yet."
+                    : $"Adapter '{adapter.Name}' has no valid IPv6 fallback DNS/gateway yet.";
+                continue;
+            }
+
+            var aliasLiteral = EscapePowerShellSingleQuoted(adapter.Name);
+            var setV4Block = applyV4
+                ? $$"""
+                    try {
+                      Set-DnsClientServerAddress -InterfaceAlias $alias -ServerAddresses @('{{string.Join("','", ipv4Plan.Select(EscapePowerShellSingleQuoted))}}')
+                    } catch {
+                      netsh interface ipv4 set dnsservers name="$alias" static '{{EscapePowerShellSingleQuoted(ipv4Plan[0])}}' validate=no | Out-Null
+                      {{string.Join("\n      ", ipv4Plan.Skip(1).Select((addr, i) => $"netsh interface ipv4 add dnsservers name=\"$alias\" '{EscapePowerShellSingleQuoted(addr)}' index={i + 2} validate=no | Out-Null"))}}
+                    }
+                    """
+                : string.Empty;
+            var setV6Block = applyV6
+                ? $$"""
+                    try {
+                      Set-DnsClientServerAddress -InterfaceAlias $alias -ServerAddresses @('{{string.Join("','", ipv6Plan.Select(EscapePowerShellSingleQuoted))}}')
+                    } catch {
+                      try {
+                        netsh interface ipv6 set dnsservers name="$alias" static '{{EscapePowerShellSingleQuoted(ipv6Plan[0])}}' validate=no | Out-Null
+                        {{string.Join("\n        ", ipv6Plan.Skip(1).Select((addr, i) => $"netsh interface ipv6 add dnsservers name=\"$alias\" '{EscapePowerShellSingleQuoted(addr)}' index={i + 2} validate=no | Out-Null"))}}
+                      } catch { }
+                    }
+                    """
+                : string.Empty;
+
+            adapterCommands.Add($$"""
+                $alias = '{{aliasLiteral}}'
+                if (Get-NetAdapter -Name $alias -ErrorAction SilentlyContinue) {
+                  {{setV4Block}}
+                  {{setV6Block}}
+                  Write-Host "Privacy Shield DNS automatically pointed '$alias' at the loopback resolver."
+                }
+                """);
+        }
+
+        if (!anyNeededUpdate)
         {
             LastError = null;
             return false;
         }
 
-        var currentStrings = currentIps.Select(address => address.ToString()).ToArray();
-        var savedStrings = DnsAdapterSnapshot.TryReadServerAddresses(BackupPath, adapter.Name, out var saved)
-            ? saved.ToArray()
-            : [];
-        var gatewayAndDhcp = adapter.GetIPProperties().GatewayAddresses
-            .Select(gw => gw.Address)
-            .Concat(adapter.GetIPProperties().DhcpServerAddresses)
-            .Where(addr => !IPAddress.IsLoopback(addr) && !IPAddress.Any.Equals(addr) && !IPAddress.IPv6Any.Equals(addr))
-            .Select(addr => addr.ToString())
-            .ToArray();
-
-        var previous = BuildFallbackCandidates(savedStrings, currentStrings, gatewayAndDhcp);
-        var ipv4Plan = DnsAdapterPlan.Build(
-            resolverAddress,
-            previous.Where(text => IPAddress.TryParse(text, out var addr) && !addr.IsIPv6SiteLocal));
-        var ipv6Plan = DnsAdapterPlan.Build(
-            IPAddress.IPv6Loopback.ToString(),
-            previous.Where(text => IPAddress.TryParse(text, out var addr) && !addr.IsIPv6SiteLocal));
-
-        var applyV4 = needsV4 && DnsAdapterPlan.HasFallback(ipv4Plan);
-        var applyV6 = needsV6 && DnsAdapterPlan.HasFallback(ipv6Plan);
-        if (!applyV4 && !applyV6)
+        if (adapterCommands.Count == 0)
         {
-            LastError = needsV4
-                ? $"Adapter '{adapter.Name}' has no valid IPv4 fallback DNS/gateway yet."
-                : $"Adapter '{adapter.Name}' has no valid IPv6 fallback DNS/gateway yet.";
+            LastError = lastPlanError;
             return false;
         }
 
-        var aliasLiteral = EscapePowerShellSingleQuoted(adapter.Name);
         var backupLiteral = EscapePowerShellSingleQuoted(BackupPath);
-        var setV4Block = applyV4
-            ? $$"""
-                try {
-                  Set-DnsClientServerAddress -InterfaceAlias $alias -ServerAddresses @('{{string.Join("','", ipv4Plan.Select(EscapePowerShellSingleQuoted))}}')
-                } catch {
-                  netsh interface ipv4 set dnsservers name="$alias" static '{{EscapePowerShellSingleQuoted(ipv4Plan[0])}}' validate=no | Out-Null
-                  {{string.Join("\n  ", ipv4Plan.Skip(1).Select((addr, i) => $"netsh interface ipv4 add dnsservers name=\"$alias\" '{EscapePowerShellSingleQuoted(addr)}' index={i + 2} validate=no | Out-Null"))}}
-                }
-                """
-            : string.Empty;
-        var setV6Block = applyV6
-            ? $$"""
-                try {
-                  Set-DnsClientServerAddress -InterfaceAlias $alias -ServerAddresses @('{{string.Join("','", ipv6Plan.Select(EscapePowerShellSingleQuoted))}}')
-                } catch {
-                  try {
-                    netsh interface ipv6 set dnsservers name="$alias" static '{{EscapePowerShellSingleQuoted(ipv6Plan[0])}}' validate=no | Out-Null
-                    {{string.Join("\n    ", ipv6Plan.Skip(1).Select((addr, i) => $"netsh interface ipv6 add dnsservers name=\"$alias\" '{EscapePowerShellSingleQuoted(addr)}' index={i + 2} validate=no | Out-Null"))}}
-                  } catch { }
-                }
-                """
-            : string.Empty;
-
         var script = $$"""
             $ErrorActionPreference = 'Stop'
             $backup = '{{backupLiteral}}'
-            $alias = '{{aliasLiteral}}'
-            if (-not (Get-NetAdapter -Name $alias -ErrorAction SilentlyContinue)) { exit 0 }
             $directory = Split-Path -Parent $backup
             New-Item -ItemType Directory -Force -Path $directory | Out-Null
             if (-not (Test-Path -LiteralPath $backup)) {
@@ -215,20 +297,25 @@ public static class PrivacyDnsFailSafe
                 interfaces = $entries
               } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $backup -Encoding UTF8
             }
-            {{setV4Block}}
-            {{setV6Block}}
+            {{string.Join("\n", adapterCommands)}}
             ipconfig /flushdns | Out-Null
-            Write-Host "Privacy Shield DNS automatically pointed '$alias' at the loopback resolver."
             """;
 
         return RunHiddenPowerShell(script);
     }
 
-    internal static (bool NeedsV4, bool NeedsV6) NeedsDnsPointing(IEnumerable<IPAddress> currentIps)
+    internal static (bool NeedsV4, bool NeedsV6) NeedsDnsPointing(
+        IEnumerable<IPAddress> currentIps,
+        bool strictFailClosedDns = false)
     {
         var list = currentIps as IList<IPAddress> ?? currentIps.ToArray();
-        var firstV4 = list.FirstOrDefault(address => address.AddressFamily == AddressFamily.InterNetwork);
-        var needsV4 = firstV4 is null || !IPAddress.IsLoopback(firstV4);
+        var validV4 = list
+            .Where(address => address.AddressFamily == AddressFamily.InterNetwork &&
+                              !IPAddress.Any.Equals(address))
+            .ToArray();
+        var needsV4 = validV4.Length == 0 ||
+                      !IPAddress.IsLoopback(validV4[0]) ||
+                      (strictFailClosedDns && validV4.Any(address => !IPAddress.IsLoopback(address)));
 
         var validV6 = list
             .Where(address => address.AddressFamily == AddressFamily.InterNetworkV6 &&
@@ -237,7 +324,9 @@ public static class PrivacyDnsFailSafe
                               !IPAddress.IPv6Any.Equals(address))
             .ToArray();
         var hasNonLoopbackV6 = validV6.Any(address => !IPAddress.IsLoopback(address));
-        var needsV6 = hasNonLoopbackV6 && !IPAddress.IsLoopback(validV6[0]);
+        var needsV6 = strictFailClosedDns
+            ? hasNonLoopbackV6
+            : hasNonLoopbackV6 && !IPAddress.IsLoopback(validV6[0]);
 
         return (needsV4, needsV6);
     }
@@ -416,37 +505,82 @@ public static class PrivacyDnsFailSafe
         addresses.Where(text => IPAddress.TryParse(text, out var addr) &&
                                 addr.AddressFamily == family);
 
-    private static NetworkInterface? SelectTargetAdapter(string? preferredAdapterAlias)
+    internal sealed record AdapterCandidate(
+        string Name,
+        string Description,
+        NetworkInterfaceType InterfaceType,
+        bool HasDefaultGateway);
+
+    /// <summary>
+    /// Selects all target adapter names to redirect: when <paramref name="preferredAdapterAlias"/>
+    /// is pinned, returns only that adapter; otherwise returns every active non-VPN default-route
+    /// adapter (preferring physical/non-virtual adapters when any exist, falling back to non-VPN
+    /// virtual adapters such as VM NICs).
+    /// </summary>
+    internal static IReadOnlyList<string> SelectTargetAdapterNames(
+        IEnumerable<AdapterCandidate> activeNonLoopbackAdapters,
+        string? preferredAdapterAlias)
+    {
+        var candidates = activeNonLoopbackAdapters
+            .Where(adapter => adapter.InterfaceType != NetworkInterfaceType.Loopback &&
+                              adapter.InterfaceType != NetworkInterfaceType.Tunnel)
+            .ToArray();
+
+        if (!string.IsNullOrWhiteSpace(preferredAdapterAlias))
+        {
+            var preferred = candidates.FirstOrDefault(adapter =>
+                string.Equals(adapter.Name, preferredAdapterAlias.Trim(), StringComparison.OrdinalIgnoreCase));
+            return preferred is not null ? [preferred.Name] : [];
+        }
+
+        var routedNonVpn = candidates
+            .Where(adapter => adapter.HasDefaultGateway &&
+                              !IsVpnAdapterName(adapter.Name, adapter.Description))
+            .OrderBy(adapter => adapter.Name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        var physical = routedNonVpn
+            .Where(adapter => !IsVirtualInterface(adapter.Name, adapter.Description))
+            .Select(adapter => adapter.Name)
+            .ToArray();
+        if (physical.Length > 0)
+        {
+            return physical;
+        }
+
+        return routedNonVpn.Select(adapter => adapter.Name).ToArray();
+    }
+
+    private static NetworkInterface[] SelectTargetAdapters(string? preferredAdapterAlias)
     {
         try
         {
-            var candidates = NetworkInterface.GetAllNetworkInterfaces()
+            var active = NetworkInterface.GetAllNetworkInterfaces()
                 .Where(adapter => adapter.OperationalStatus == OperationalStatus.Up &&
                                   adapter.NetworkInterfaceType != NetworkInterfaceType.Loopback &&
                                   adapter.NetworkInterfaceType != NetworkInterfaceType.Tunnel)
                 .ToArray();
 
-            if (!string.IsNullOrWhiteSpace(preferredAdapterAlias))
-            {
-                var preferred = candidates.FirstOrDefault(adapter =>
-                    string.Equals(adapter.Name, preferredAdapterAlias.Trim(), StringComparison.OrdinalIgnoreCase));
-                if (preferred is not null)
-                {
-                    return preferred;
-                }
-            }
+            var descriptors = active.Select(adapter => new AdapterCandidate(
+                adapter.Name,
+                adapter.Description,
+                adapter.NetworkInterfaceType,
+                adapter.GetIPProperties().GatewayAddresses.Any(gw =>
+                    (gw.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.Any.Equals(gw.Address)) ||
+                    (gw.Address.AddressFamily == AddressFamily.InterNetworkV6 && !IPAddress.IPv6Any.Equals(gw.Address)))));
 
-            return candidates
-                .Where(adapter => adapter.GetIPProperties().GatewayAddresses.Any(gw =>
-                    gw.Address.AddressFamily == AddressFamily.InterNetwork &&
-                    !IPAddress.Any.Equals(gw.Address)))
-                .OrderBy(adapter => IsVirtualInterface(adapter.Name, adapter.Description) ? 1 : 0)
-                .ThenBy(adapter => adapter.Name, StringComparer.OrdinalIgnoreCase)
-                .FirstOrDefault();
+            var selectedNames = new HashSet<string>(
+                SelectTargetAdapterNames(descriptors, preferredAdapterAlias),
+                StringComparer.OrdinalIgnoreCase);
+
+            return active
+                .Where(adapter => selectedNames.Contains(adapter.Name))
+                .OrderBy(adapter => adapter.Name, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
         }
         catch (NetworkInformationException)
         {
-            return null;
+            return [];
         }
     }
 

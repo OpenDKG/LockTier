@@ -260,4 +260,24 @@ public sealed class PrivacyShieldPolicyTests
         var streamed = PrivacyShieldPolicy.ParseList(reader, 100);
         Assert.Equal(["stream-a.example", "stream-b.example"], streamed);
     }
+
+    [Fact]
+    public void Right_to_left_suffix_matching_blocks_domains_behind_more_than_128_leading_dots()
+    {
+        var policy = PrivacyShieldPolicy.Create(new PrivacyShieldSettings
+        {
+            Categories = PrivacyCategory.Ads,
+        });
+
+        var padded = string.Concat(Enumerable.Repeat("a.", 160)) + "doubleclick.net";
+        var decision = policy.Evaluate(padded);
+
+        Assert.True(decision.Blocked);
+        Assert.Equal("doubleclick.net", decision.MatchedRule);
+        Assert.False(decision.InvalidDomain);
+
+        var unnormalizable = policy.Evaluate("localhost");
+        Assert.False(unnormalizable.Blocked);
+        Assert.True(unnormalizable.InvalidDomain);
+    }
 }

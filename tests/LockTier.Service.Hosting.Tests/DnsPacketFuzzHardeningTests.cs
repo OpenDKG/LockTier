@@ -283,4 +283,32 @@ public sealed class DnsPacketFuzzHardeningTests
         Assert.Equal(0, valid.Response[3] & 0x0F);
         Assert.Equal(1, BinaryPrimitives.ReadUInt16BigEndian(valid.Response.AsSpan(6, 2)));
     }
+
+    [Fact]
+    public void Dns_parser_rejects_literal_dot_inside_wire_label()
+    {
+        // A wire label containing literal ASCII '.' (0x2E) is a label-injection attempt (e.g. 129-dot bypass).
+        var injected = new List<byte>(Header(0x1111, 0x0100, 1));
+        var dotLabel = Encoding.ASCII.GetBytes("a.b.c");
+        injected.Add((byte)dotLabel.Length);
+        injected.AddRange(dotLabel);
+        var tld = Encoding.ASCII.GetBytes("com");
+        injected.Add((byte)tld.Length);
+        injected.AddRange(tld);
+        injected.Add(0);
+        injected.AddRange(new byte[] { 0, 1, 0, 1 });
+
+        Assert.False(DnsProtocol.TryParseQuery(injected.ToArray(), out _));
+    }
+
+    [Fact]
+    public async Task Proxy_fails_closed_with_formerr_when_policy_cannot_normalize_query_name()
+    {
+        var singleLabelQuery = BuildQuery("localhost", id: 0x5555);
+        var result = await QueryDoHAsync((_, requestBytes) => Ok(ValidResponseFor(requestBytes, 0x0000)), singleLabelQuery);
+        await result.Proxy.DisposeAsync();
+
+        Assert.Equal(0, result.Handler.Calls);
+        Assert.Equal(1, result.Response[3] & 0x0F); // FORMERR
+    }
 }

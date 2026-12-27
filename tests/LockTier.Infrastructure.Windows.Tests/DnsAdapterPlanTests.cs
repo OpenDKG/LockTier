@@ -72,4 +72,16 @@ public sealed class DnsAdapterPlanTests
 
         Assert.Equal(ResolverThenIpv6, servers);
     }
+
+    [Fact]
+    public void Strict_fail_closed_omits_unfiltered_secondary_fallbacks()
+    {
+        var v4 = DnsAdapterPlan.Build("127.0.0.1", ThreeServers, strictFailClosed: true);
+        var v6 = DnsAdapterPlan.Build("::1", Ipv6Input, strictFailClosed: true);
+
+        Assert.Equal(["127.0.0.1"], v4);
+        Assert.False(DnsAdapterPlan.HasFallback(v4));
+        Assert.Equal(["::1"], v6);
+        Assert.False(DnsAdapterPlan.HasFallback(v6));
+    }
 }

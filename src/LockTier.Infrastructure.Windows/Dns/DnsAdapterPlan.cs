@@ -21,7 +21,8 @@ public static class DnsAdapterPlan
     public static IReadOnlyList<string> Build(
         string resolverAddress,
         IEnumerable<string>? existingAddresses,
-        int maxFallbacks = DefaultMaxFallbacks)
+        int maxFallbacks = DefaultMaxFallbacks,
+        bool strictFailClosed = false)
     {
         if (!IPAddress.TryParse(resolverAddress, out var resolver))
         {
@@ -32,10 +33,11 @@ public static class DnsAdapterPlan
 
         var family = resolver.AddressFamily;
         var servers = new List<string> { resolver.ToString() };
+        var effectiveMaxFallbacks = strictFailClosed ? 0 : maxFallbacks;
 
         foreach (var text in existingAddresses ?? [])
         {
-            if (servers.Count > maxFallbacks)
+            if (servers.Count > effectiveMaxFallbacks)
             {
                 break;
             }

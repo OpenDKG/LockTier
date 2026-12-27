@@ -143,9 +143,10 @@ public sealed class DnsProxyServer : IAsyncDisposable
         {
             _udp6 = new UdpClient(new IPEndPoint(IPAddress.IPv6Loopback, Port));
         }
-        catch (SocketException)
+        catch (SocketException exception)
         {
             _udp6 = null;
+            Ipv6BindError = exception.Message;
         }
 
         try
@@ -175,6 +176,12 @@ public sealed class DnsProxyServer : IAsyncDisposable
     }
 
     public int Port { get; }
+
+    /// <summary>True when the IPv6 loopback (<c>[::1]</c>) UDP listener bound successfully.</summary>
+    public bool IsIpv6Listening => _udp6 is not null;
+
+    /// <summary>Error text when binding <c>[::1]:Port</c> failed, or null when bound.</summary>
+    public string? Ipv6BindError { get; }
 
     public string BindAddress
     {
@@ -300,6 +307,10 @@ public sealed class DnsProxyServer : IAsyncDisposable
                 ? "Outbound queries prefer DoH (HTTPS); non-DoH upstreams remain plain DNS."
                 : "Outbound queries use plain UDP/TCP DNS.";
 
+        var ipv6Warning = _udp6 is null
+            ? $" IPv6 loopback ([::1]:{Port}) listener failed to bind ({Ipv6BindError ?? "unavailable"}); IPv6 DNS redirect is disabled."
+            : string.Empty;
+
         return new PrivacyShieldStatus
         {
             State = "Active",
@@ -320,7 +331,7 @@ public sealed class DnsProxyServer : IAsyncDisposable
                 .Take(50)
                 .ToArray(),
             Detail = $"Resolved {Interlocked.Read(ref _allowed)} and blocked {Interlocked.Read(ref _blocked)} queries. " +
-                     $"{transportNote} " +
+                     $"{transportNote}{ipv6Warning} " +
                      "DNS filtering is not complete traffic filtering; DoH/DoT/DoQ and hardcoded IPs bypass local filtering.",
         };
     }
@@ -489,7 +500,14 @@ public sealed class DnsProxyServer : IAsyncDisposable
 
                 var decision = _policy.Evaluate(parsed.Domain);
                 byte[] response;
-                if (decision.Blocked)
+                if (decision.InvalidDomain)
+                {
+                    // Fail closed (FORMERR) when the query name cannot be normalized for policy evaluation
+                    // rather than forwarding raw bytes upstream uninspected.
+                    Interlocked.Increment(ref _errors);
+                    response = DnsProtocol.BuildResponse(query, parsed.QuestionEnd, 1);
+                }
+                else if (decision.Blocked)
                 {
                     Interlocked.Increment(ref _blocked);
                     RecordBlocked(
@@ -876,6 +894,18 @@ public sealed class DnsProxyServer : IAsyncDisposable
         }
 
         var decision = _policy.Evaluate(parsed.Domain);
+        if (decision.InvalidDomain)
+        {
+            // Fail closed (FORMERR) when the query name cannot be normalized for policy evaluation
+            // rather than forwarding raw bytes upstream uninspected.
+            Interlocked.Increment(ref _errors);
+            await SendAsync(
+                client,
+                DnsProtocol.BuildResponse(query, parsed.QuestionEnd, 1),
+                request.RemoteEndPoint).ConfigureAwait(false);
+            return;
+        }
+
         if (decision.Blocked)
         {
             Interlocked.Increment(ref _blocked);

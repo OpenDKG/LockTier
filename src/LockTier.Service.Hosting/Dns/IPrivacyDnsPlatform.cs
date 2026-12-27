@@ -61,6 +61,13 @@ public interface IPrivacyDnsPlatform
     string? EnsureConfiguredAdapterDns(bool resolverRunning, PrivacyShieldSettings settings) => null;
 
     /// <summary>
+    /// Overload that also conveys whether the local IPv6 loopback (<c>[::1]:53</c>) listener bound
+    /// successfully, so Windows does not advertise IPv6 DNS redirection when <c>[::1]</c> failed to bind.
+    /// </summary>
+    string? EnsureConfiguredAdapterDns(bool resolverRunning, PrivacyShieldSettings settings, bool ipv6ResolverListening) =>
+        EnsureConfiguredAdapterDns(resolverRunning, settings);
+
+    /// <summary>
     /// Whether <see cref="EnsureConfiguredAdapterDns"/> is implemented on this platform. False
     /// means <c>PreferredAdapterAlias</c> / <c>AutoPointAdapterDns</c> are accepted and stored but
     /// have no effect, and a client must not present them as active.

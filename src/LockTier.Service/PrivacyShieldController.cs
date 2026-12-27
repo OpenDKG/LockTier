@@ -475,14 +475,16 @@ public sealed class PrivacyShieldController : IAsyncDisposable
     public void EnsureConfiguredAdapterDns()
     {
         bool resolverRunning;
+        bool ipv6Listening;
         PrivacyShieldSettings settings;
         lock (_statusGate)
         {
             resolverRunning = _server is not null;
+            ipv6Listening = _server?.IsIpv6Listening ?? false;
             settings = _settings;
         }
 
-        var adapterError = _dns.EnsureConfiguredAdapterDns(resolverRunning, settings);
+        var adapterError = _dns.EnsureConfiguredAdapterDns(resolverRunning, settings, ipv6Listening);
         if (!string.IsNullOrWhiteSpace(adapterError))
         {
             lock (_statusGate)

@@ -55,7 +55,9 @@ internal static class DnsProtocol
             }
 
             var label = Encoding.ASCII.GetString(buffer.Slice(offset, labelLength));
-            if (label.Any(character => character is < (char)33 or > (char)126))
+            // RFC 1035: reject control/non-ASCII characters and literal '.' (0x2E) inside a wire
+            // label so an attacker cannot smuggle dot-padded label injections past suffix matching.
+            if (label.Any(character => character is < (char)33 or > (char)126 or '.'))
             {
                 return false;
             }

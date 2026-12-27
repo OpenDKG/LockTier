@@ -88,7 +88,12 @@ internal static class ServicePlatform
             PrivacyDnsFailSafe.RestoreIfNeeded,
             MachineStateSecurity.IsRunningAsSystem,
             alias => PrivacyDnsFailSafe.EnsureAdapterPointed(alias),
-            () => PrivacyDnsFailSafe.LastError);
+            () => PrivacyDnsFailSafe.LastError,
+            (alias, strictFailClosedDns, ipv6Listening) =>
+                PrivacyDnsFailSafe.EnsureAdapterPointed(
+                    alias,
+                    strictFailClosedDns: strictFailClosedDns,
+                    ipv6ResolverListening: ipv6Listening));
 
     public static void ConfigureServices(HostApplicationBuilder builder)
     {

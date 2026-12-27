@@ -18,7 +18,8 @@ public sealed class WindowsPrivacyDnsPlatform(
     Func<bool> restoreIfNeeded,
     Func<bool>? isRunningAsSystem = null,
     Func<string?, bool>? ensureAdapterPointed = null,
-    Func<string?>? adapterError = null) : IPrivacyDnsPlatform
+    Func<string?>? adapterError = null,
+    Func<string?, bool, bool, bool>? ensureAdapterPointedWithOptions = null) : IPrivacyDnsPlatform
 {
 
     public IDnsAppAttributor? Attributor { get; } = new ProcessDnsAppAttributor(new WindowsDnsProcessLookup());
@@ -33,7 +34,9 @@ public sealed class WindowsPrivacyDnsPlatform(
 
     public bool RestoreIfNeeded() => restoreIfNeeded();
 
-    public bool SupportsAdapterDnsPersistence => isRunningAsSystem is not null && ensureAdapterPointed is not null;
+    public bool SupportsAdapterDnsPersistence =>
+        isRunningAsSystem is not null &&
+        (ensureAdapterPointed is not null || ensureAdapterPointedWithOptions is not null);
 
     /// <summary>
     /// Upstream's <c>PrivacyShieldController.EnsureConfiguredAdapterDns</c> (v0.23.3), moved here
@@ -43,10 +46,15 @@ public sealed class WindowsPrivacyDnsPlatform(
     /// that value is returned here (<paramref name="settings"/> branch only) and the controller
     /// applies it exactly as upstream does.
     /// </summary>
-    public string? EnsureConfiguredAdapterDns(bool resolverRunning, PrivacyShieldSettings settings)
+    public string? EnsureConfiguredAdapterDns(bool resolverRunning, PrivacyShieldSettings settings) =>
+        EnsureConfiguredAdapterDns(resolverRunning, settings, ipv6ResolverListening: true);
+
+    public string? EnsureConfiguredAdapterDns(bool resolverRunning, PrivacyShieldSettings settings, bool ipv6ResolverListening)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        if (isRunningAsSystem is null || ensureAdapterPointed is null || !isRunningAsSystem())
+        if (isRunningAsSystem is null ||
+            (ensureAdapterPointed is null && ensureAdapterPointedWithOptions is null) ||
+            !isRunningAsSystem())
         {
             return null;
         }
@@ -56,7 +64,18 @@ public sealed class WindowsPrivacyDnsPlatform(
             settings.Port == 53 &&
             (settings.AutoPointAdapterDns || !string.IsNullOrWhiteSpace(settings.PreferredAdapterAlias)))
         {
-            ensureAdapterPointed(settings.PreferredAdapterAlias);
+            if (ensureAdapterPointedWithOptions is not null)
+            {
+                ensureAdapterPointedWithOptions(
+                    settings.PreferredAdapterAlias,
+                    settings.StrictFailClosedDns,
+                    ipv6ResolverListening);
+            }
+            else
+            {
+                ensureAdapterPointed!(settings.PreferredAdapterAlias);
+            }
+
             return adapterError?.Invoke();
         }
 

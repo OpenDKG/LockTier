@@ -86,6 +86,13 @@ public sealed record PrivacyShieldSettings
     /// <summary>When enabled, LockTier Service automatically points the active/preferred adapter to loopback DNS while Privacy Shield runs.</summary>
     public bool AutoPointAdapterDns { get; init; }
 
+    /// <summary>
+    /// Opt-in strict fail-closed DNS mode (Windows). When true, unfiltered secondary fallback DNS
+    /// servers are omitted from the adapter DNS plan so Windows cannot fail over to an unfiltered
+    /// resolver; default is false so users keep internet connectivity if the service stops.
+    /// </summary>
+    public bool StrictFailClosedDns { get; init; }
+
     /// <summary>Automatically fetches missing or stale blocklist sources on startup and on the configured interval.</summary>
     public bool AutoUpdateSources { get; init; } = true;
 

@@ -11,7 +11,8 @@ public sealed record DnsPolicyDecision(
     PrivacyCategory Category,
     string? MatchedRule,
     string Reason,
-    string SourceId = "");
+    string SourceId = "",
+    bool InvalidDomain = false);
 
 /// <summary>
 /// Deterministic, pure local DNS policy. It does not perform I/O and never trusts list content as
@@ -534,7 +535,7 @@ public sealed class PrivacyShieldPolicy
         var normalized = NormalizeDomain(domain) ?? TryExtractLongestValidSuffix(domain);
         if (normalized is null)
         {
-            return new DnsPolicyDecision(false, PrivacyCategory.None, null, "Invalid or empty domain name.");
+            return new DnsPolicyDecision(false, PrivacyCategory.None, null, "Invalid or empty domain name.", InvalidDomain: true);
         }
 
         var span = normalized.AsSpan();
@@ -620,21 +621,44 @@ public sealed class PrivacyShieldPolicy
             candidate = candidate[..^1];
         }
 
-        var steps = 0;
-        var dot = candidate.IndexOf('.');
-        while (dot >= 0 && dot + 1 < candidate.Length && steps++ < 128)
+        if (candidate.Length == 0)
         {
-            candidate = candidate[(dot + 1)..];
-            var suffix = NormalizeDomain(candidate);
-            if (suffix is not null)
-            {
-                return suffix;
-            }
-
-            dot = candidate.IndexOf('.');
+            return null;
         }
 
-        return null;
+        // Walk right-to-left from the rightmost TLD boundary without any left-to-right step cap so
+        // 129+ leading labels or dot-padded prefixes can never hide a blocked suffix. Since a valid
+        // normalized domain is at most 253 ASCII characters (+2 for optional "*." / "||" prefix),
+        // stopping once the suffix exceeds 255 characters is exact and O(1) bounded.
+        string? longestValid = null;
+        var searchIndex = candidate.Length - 1;
+        while (searchIndex >= 0)
+        {
+            var dot = candidate.LastIndexOf('.', searchIndex);
+            var start = dot + 1;
+            if (candidate.Length - start > 255)
+            {
+                break;
+            }
+
+            if (start < candidate.Length)
+            {
+                var suffix = NormalizeDomain(candidate[start..]);
+                if (suffix is not null)
+                {
+                    longestValid = suffix;
+                }
+            }
+
+            if (dot <= 0)
+            {
+                break;
+            }
+
+            searchIndex = dot - 1;
+        }
+
+        return longestValid;
     }
 
     public static string? NormalizeDomain(string? value)
