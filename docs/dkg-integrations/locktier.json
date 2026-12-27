@@ -51,7 +51,7 @@
     "networkEgress": [
       "api.github.com and github.com (optional release checks, curator snapshot, and signed package installs)",
       "guard.opendkg.org (read-only ECDSA-signed Bloom, Runtime Shields, and Neural ONNX bundle sync; opt-in Edge Judge & enum telemetry OFF by default)",
-      "relay.opendkg.org (read-only health/findings sync; opt-in submissions only)",
+      "relay.opendkg.org (strictly opt-in / off by default; health/findings sync and submissions only when Community Threat Sharing is enabled)",
       "botvrij.eu and raw.githubusercontent.com/romainmarcoux/malicious-hash (toggleable SHA-256 community feed)",
       "Operator-configured DNS-over-HTTPS upstreams (default 1.1.1.1, 9.9.9.9) and AI analyst provider endpoints (opt-in only; all outbound silenced in Strict Offline Mode)"
     ],

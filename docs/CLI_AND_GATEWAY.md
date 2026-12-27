@@ -1,4 +1,4 @@
-# LockTier CLI & AI Security Gateway (`v1.3.1+`)
+# LockTier CLI & AI Security Gateway (`v1.3.2+`)
 
 > For a transparent breakdown of what LockTier deterministically blocks vs. warns on vs. requires an OS/kernel sandbox, see [CAPABILITY_MATRIX.md](CAPABILITY_MATRIX.md).
 
@@ -157,7 +157,7 @@ All inspection commands use standard CI/CD exit codes: **`0`** = Clean / OK, **`
 | `locktier scan-mcp [--json]` | Audits local AI/MCP configs (Claude Desktop, Cursor, Windsurf, VS Code, Antigravity) using 17 signed Runtime Shields + Local DLP. |
 | `locktier scan-extensions [--json]` | Audits installed browser extensions (**12 browsers**) and IDE extensions (**VS Code, VS Code Insiders, Cursor, Windsurf**) for Bloom IOCs (328,900+), malicious `package.json` lifecycle scripts, and AI/Web3 publisher impersonation. |
 | `locktier scan-org <dir> [--json \| --format md] [--local-audit] [--verify-registries]` | Walks local workspaces/repositories to detect Shadow AI agents, malicious hooks & `.claude/settings.local.json` inline secrets (`LT-AI-001`), Unicode/ToxicSkills/MemoryTrap (`LT-AI-002`), skill rotsquatting (`LT-AI-003`), drive-by configs + Chrome CDP `9222` + `0.0.0.0` Vite/Ollama/MCP ports & env flags (`LT-AI-004`), Git config RCE & nested bare repos (`LT-AI-005`), `.devcontainer/devcontainer.json` host execution (`LT-AI-006`), `.github/workflows/*.yml` GhostAction secret exfil (`LT-AI-007`), and IDE extensions (`LT-AI-008` via `--local-audit`). Outputs terminal table, `--json`, or CTO-ready `--format md` (`0 bytes uploaded`). |
-| `locktier mcp-wrap --server <id> [opts] -- <cmd> [args...]` | Fail-closed user-space stdio MCP wrapper for `--profile ai-only` (**Zero EDR Conflict**): enforces **SHA-256 Schema Pinning** on `tools/list` (blocks MCP rug pulls unless `--approve-schema-change`), deterministic **`PreToolUse` guard** (blocks untrusted `git remote`/`git push`, `.env`/`~/.ssh`/`lt_vault_*` exfil, and OAuth `token_endpoint` issuer hijacks), and writes **ECDSA P-256 hash-chained Signed Action Receipts** (verify via `locktier mcp-wrap --verify-receipts`). |
+| `locktier mcp-wrap --server <id> [opts] -- <cmd> [args...]` | **Fail-closed** user-space stdio MCP wrapper (unlike IDE agent hooks, which default to fail-open for IDE availability) for `--profile ai-only` (**Zero EDR Conflict**): enforces **SHA-256 Schema Pinning** on `tools/list` (blocks MCP rug pulls unless `--approve-schema-change`), deterministic **`PreToolUse` guard** (blocks untrusted `git remote`/`git push`, `.env`/`~/.ssh`/`lt_vault_*` exfil, and OAuth `token_endpoint` issuer hijacks), and writes **ECDSA P-256 hash-chained Signed Action Receipts** (verify via `locktier mcp-wrap --verify-receipts`). *(Optional Layer 13 neural timeout inside `mcp-wrap` degrades to deterministic checks by default unless configured fail-closed.)* |
 | `locktier neural <status\|verify\|sync\|enable\|disable> [--json]` | Inspects Layer 13 LockTier Neural AI status, verifies ECDSA P-256 + SHA-256 signatures of local ONNX model bundles fail-closed, syncs signed bundles from `guard.opendkg.org/v1/neural/*` (respects Strict Offline), or enables/disables the local neural guard. |
 | `locktier total-scan [--json]` | Runs a unified cross-layer audit (OS hardening posture, installed browser/IDE extensions, local MCP configs, Neural bundle integrity, and protection readiness) with CI-friendly exit codes and JSON output. |
 | `locktier license-info [--license <key>]` | Offline ECDSA P-256 verification of `islic1.` Enterprise keys (0 phone-home). |
@@ -199,7 +199,7 @@ locktier scan-org . --verify-registries --format md
 
 ## Commercial & Enterprise Tiers (Offline ECDSA License Key)
 
-**Free / Community (`GPL-3.0`, `$0` forever for personal use)** already includes all 13 local layers: outbound secret redaction (`--redact`), Host-Pinned Agent Secret Vault (`locktier vault`), `locktier mcp-wrap`, `locktier scan-org`, Layer 10 ClickFix & Crypto-Clipper guard, 12-browser wallet extension auditing, Multi-Rail Payment Guard (`x402`, `ERC-8183`, `Stripe MPP`), unlimited local CPU Neural AI, and `60 optional cloud AI checks/hr` (opt-in, OFF by default).
+**Free / Community (`GPL-3.0-or-later` code, `$0` forever for personal/non-commercial use)** includes the open-source 13-layer client/CLI stack: outbound secret redaction (`--redact`), Host-Pinned Agent Secret Vault (`locktier vault`), `locktier mcp-wrap`, `locktier scan-org`, Layer 10 ClickFix & Crypto-Clipper guard, 12-browser wallet extension auditing, Multi-Rail Payment Guard (`x402`, `ERC-8183`, `Stripe MPP`), unlimited local CPU Neural AI for personal/non-commercial use, and `60 optional cloud AI checks/hr` (opt-in, OFF by default). **Important:** Signed Layer 13 ONNX model weights are **not** GPL and are free only for personal, educational, and non-commercial use ([`NEURAL_MODEL_LICENSE.md`](NEURAL_MODEL_LICENSE.md)) — commercial organizations cannot rely on Community Edition for Layer 13 model weights and require a commercial license (`Pro`, `Team`, or `Enterprise`).
 
 Commercial teams unlock paid capabilities via a single offline signed `LOCKTIER_LICENSE_KEY` (0 phone-home):
 
@@ -224,7 +224,7 @@ locktier gateway \
 
 ---
 
-## Layers 10–13 CLI Commands (`v1.0.7–v1.3.0`)
+## Layers 10–13 CLI Commands (`v1.0.7–v1.3.2`)
 
 ### Layer 10: Clipboard & ClickFix Shield (`locktier clipboard-check`)
 

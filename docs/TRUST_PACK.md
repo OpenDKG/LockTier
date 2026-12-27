@@ -1,7 +1,7 @@
 # LockTier Trust & Security Architecture Pack (SME, MSP & Regulated PoC Summary)
 
 **Project & Repository:** [github.com/OpenDKG/LockTier](https://github.com/OpenDKG/LockTier) · **Creator:** [`a-51-50`](https://github.com/a-51-50)  
-**License:** GPL-3.0-or-later (Community Core) · Commercial Enterprise Overlay (`LICENSE-COMMERCIAL.md`)  
+**License:** `GPL-3.0-or-later` (Community Core code & `locktier-neurald` runtime) · Non-GPL Signed Neural ONNX Model Weights (personal/non-commercial use only — commercial Layer 13 use requires `Pro`/`Team`/`Enterprise`, see [`NEURAL_MODEL_LICENSE.md`](NEURAL_MODEL_LICENSE.md)) · Commercial Enterprise Overlay (`LICENSE-COMMERCIAL.md`)  
 **Platforms:** Windows 10/11 (x64), macOS (Apple Silicon `arm64` & Intel `x64`), Linux (`x64` / `amd64`) · Desktop App + Headless CLI
 
 ---
@@ -20,8 +20,8 @@ LockTier is a **13-layer, local-first endpoint and AI-agent security suite** com
 | Component | Default Data Handling | Outbound Egress | Strict Offline / Air-Gap Mode |
 |---|---|---|---|
 | **OS Firewall & Privacy DNS (DoH)** | Local enforcement via OS firewall & loopback DNS | DNS queries only to user/org-chosen resolver; automatically defers to active corporate VPNs | 100% local |
-| **AI Agent Guard, 2-Way DLP & Secret Vault** | Local pre-execution inspection across 11 AI coding harnesses + `mcp-wrap`; AES-256-GCM local vault | **0 bytes** (never sends source code, prompts, or secrets) | 100% local |
-| **Layer 13 Behavioral AI (`locktier-neurald`)** | **100% scored locally by default** on CPU (~2–3 ms, `$0` tokens) via ECDSA-verified local package across 5 live surfaces | **Hybrid Edge Neural Judge is OFF by default** (`AutoSyncModel` signed read-only GET is ON by default, toggleable); when Edge is opted in, local scores `>= 0.35` verify via anonymous numeric embeddings only (zero text, paths, PII, or server storage) | **0 bytes** (sync & Edge disabled automatically) |
+| **AI Agent Guard, 2-Way DLP & Secret Vault** | Local pre-execution inspection across 11 AI coding harnesses (**hooks are fail-open by default** on guard error for IDE availability; opt-in Strict Fail-Closed via UI or `LOCKTIER_GUARD_FAIL_CLOSED=1`) + **fail-closed** stdio `locktier mcp-wrap`; AES-256-GCM local vault | **0 bytes** (never sends source code, prompts, or secrets) | 100% local |
+| **Layer 13 Behavioral AI (`locktier-neurald`)** | **100% scored locally by default** on CPU (~2–3 ms, `$0` tokens) via ECDSA-verified local package across 5 live surfaces *(sidecar code is `GPL-3.0-or-later`; signed ONNX model weights are **not** GPL — free for personal/non-commercial use only; commercial deployments require `Pro`/`Team`/`Enterprise`, see [NEURAL_MODEL_LICENSE.md](NEURAL_MODEL_LICENSE.md))* | **Hybrid Edge Neural Judge is OFF by default** (`AutoSyncModel` signed read-only GET is ON by default, toggleable); when Edge is opted in, local scores `>= 0.35` verify via anonymous numeric embeddings only (zero text, paths, PII, or server storage) | **0 bytes** (sync & Edge disabled automatically) |
 | **LockTier Guard Threat Intelligence** | Read-only local Bloom lookup (~0.01 ms in RAM; `328,900+` signed indicators, `~394 KB`) | Optional read-only signed bundle sync; Community Sharing is **OFF by default** | **0 bytes** (local cache only) |
 | **Blackbox & OriginTrail DKG Integrations** | Strictly optional / off by default (`blackboxInstalled: false`, `dkgInstalled: false` across all profiles; Windows `Full` also bundles local `membridged` SQLite companion) | Never installed or started unless explicitly chosen by the operator | Disabled automatically |
 
@@ -40,7 +40,7 @@ LockTier is a **13-layer, local-first endpoint and AI-agent security suite** com
 
 We believe CISOs, CTOs, and TPRM reviewers deserve radical honesty—we never conflate internal testing with third-party certifications:
 
-| Assurance Control | Status Today (`v1.3`) | Enterprise / Pilot-Funded Roadmap |
+| Assurance Control | Status Today (`v1.3.2`) | Enterprise / Pilot-Funded Roadmap |
 |---|---|---|
 | **Security Testing & Formal Verification** | **116 consecutive internal red-team, adversarial fuzzing, soak & zero-FP rounds (`R1–R116`)** + **5 Lean 4 formal proofs** + **4,700+ automated regression tests** | Annual accredited third-party penetration test (**CREST / independent firm**) |
 | **Build Integrity & Supply Chain** | Published `SHA256SUMS.txt`, GitHub SLSA provenance, ECDSA P-256 signed model/shield manifests, CycloneDX SBOM. **Windows binaries are currently unsigned (`NotSigned`) and macOS builds ship as ad-hoc signed `.zip` archives** | HSM-backed EV Authenticode MSI & Apple-notarized enterprise PKG |

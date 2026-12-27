@@ -29,9 +29,8 @@ Core local monitoring operates without sending telemetry. Outbound network conne
    - LockTier queries GitHub Releases (`https://api.github.com/repos/OpenDKG/LockTier/releases/latest`) on startup, every 6 hours while the app runs, and when you click *Check for updates now*. Turn the automatic check off under *Settings -> Updates -> Check for updates*.
    - No installation ID or hardware identifier is sent; GitHub receives standard HTTP transport metadata and the `LockTier/<version>` User-Agent header.
 
-3. **Verified Graph & OpenDKG Relay Read-Only Sync (Disableable)**
-   - When Threat Intelligence peer relay initialization runs, LockTier can fetch a signed curator-verified snapshot from `https://github.com/a-51-50/axiom-verified-graph/releases/download/verified-graph-latest/verified-graph-snapshot.json` (ECDSA P-256 signature verified; disable anytime via `LOCKTIER_GRAPH_SNAPSHOT_DISABLE=1` or `LOCKTIER_GRAPH_SNAPSHOT_URL=off`).
-   - LockTier's read-only community relay client (`OpenDkgRelayClient`) also queries `https://relay.opendkg.org/v1/health` and `https://relay.opendkg.org/v1/findings` when Threat Intelligence views initialize (disabled in Strict Offline Mode). No local telemetry is uploaded unless you explicitly submit a finding.
+3. **Verified Graph Snapshot Sync (Disableable)**
+   - When Threat Intelligence peer relay initialization runs, LockTier can fetch a signed curator-verified snapshot from `https://github.com/a-51-50/axiom-verified-graph/releases/download/verified-graph-latest/verified-graph-snapshot.json` (ECDSA P-256 signature verified; disable anytime via `LOCKTIER_GRAPH_SNAPSHOT_DISABLE=1` or `LOCKTIER_GRAPH_SNAPSHOT_URL=off`). *(Background polling of `https://relay.opendkg.org` is strictly opt-in / off by default as documented in item 1.)*
 
 4. **On by Default After a Full, Partial, or Slim Install**
    - In a **Custom** installation you choose these yourself; in an **Enterprise** installation they are controlled by your organization's `managed-policy.json`.
