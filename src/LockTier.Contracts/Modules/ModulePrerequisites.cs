@@ -780,7 +780,7 @@ public static class ModulePrerequisites
             $$"""
             #!/usr/bin/env bash
             set -euo pipefail
-            export PATH="$HOME/.local/nodejs/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framework/Versions/3.12/bin:$PATH"
+            export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framework/Versions/3.12/bin:$HOME/.local/nodejs/bin:$HOME/.local/bin:$PATH"
             OS_NAME="$(uname -s)"
             ARCH_NAME="$(uname -m)"
             TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/locktier-prereqs.XXXXXX")"
@@ -866,7 +866,7 @@ public static class ModulePrerequisites
           ln -sf "$node_dir/bin/node" "$bin_dir/node"
           ln -sf "$node_dir/bin/npm" "$bin_dir/npm"
           ln -sf "$node_dir/bin/npx" "$bin_dir/npx"
-          export PATH="$node_dir/bin:$bin_dir:$PATH"
+          export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH:$node_dir/bin:$bin_dir"
           echo "Installed Node.js $("$node_dir/bin/node" --version) to $node_dir."
         }
         install_pinned_node
@@ -916,12 +916,12 @@ public static class ModulePrerequisites
               echo "Downloading official Python 3.12.10 macOS installer..."
               curl -fsSL '{{PythonMacOsPkgUrl}}' -o "$python_pkg"
               verify_sha256 "$python_pkg" '{{PythonMacOsPkgSha256}}'
-              if [ "$(id -u)" -eq 0 ]; then
+              if [ "$(/usr/bin/id -u)" -eq 0 ]; then
                 /usr/sbin/installer -pkg "$python_pkg" -target /
-              elif [ ! -t 0 ] && command -v osascript >/dev/null 2>&1; then
-                osascript -e "do shell script \"/usr/sbin/installer -pkg '$python_pkg' -target /\" with administrator privileges"
+              elif [ ! -t 0 ] && [ -x /usr/bin/osascript ]; then
+                /usr/bin/osascript -e 'on run argv' -e 'do shell script "/usr/sbin/installer -pkg " & quoted form of (item 1 of argv) & " -target /" with administrator privileges' -e 'end run' -- "$python_pkg"
               else
-                sudo /usr/sbin/installer -pkg "$python_pkg" -target /
+                /usr/bin/sudo /usr/sbin/installer -pkg "$python_pkg" -target /
               fi
               """);
         }
@@ -931,7 +931,7 @@ public static class ModulePrerequisites
             macFallback.Add("""
               if ! command -v git >/dev/null 2>&1; then
                 echo "Requesting Apple Command Line Tools (Git)..."
-                xcode-select --install >/dev/null 2>&1 || true
+                /usr/bin/xcode-select --install >/dev/null 2>&1 || true
                 if ! command -v git >/dev/null 2>&1; then
                   echo "Complete the Apple Command Line Tools prompt for Git, then click Check again." >&2
                   exit 2
