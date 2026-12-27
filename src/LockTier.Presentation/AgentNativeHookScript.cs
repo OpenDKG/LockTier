@@ -42,7 +42,8 @@ public static class AgentNativeHookScript
             const DATA_ROOT = (() => {
               if (process.platform === "win32" && process.env.LOCALAPPDATA) return join(process.env.LOCALAPPDATA, "LockTier")
               if (process.platform === "darwin") return join(homedir(), "Library", "Application Support", "LockTier")
-              return join(homedir(), ".local", "share", "LockTier")
+              const xdg = (process.env.XDG_DATA_HOME || "").trim()
+              return join(xdg || join(homedir(), ".local", "share"), "LockTier")
             })()
             const EVIDENCE = join(DATA_ROOT, "agent-evidence.jsonl")
             const POLICY_PATH = join(DATA_ROOT, "guard-failure-policy.txt")
@@ -186,7 +187,7 @@ public static class AgentNativeHookScript
             function isSessionQuarantined(session) {
               if (!session) return false
               try {
-                const data = JSON.parse(readFileSync(QUARANTINE_PATH, "utf8"))
+                const data = JSON.parse(readFileSync(QUARANTINE_PATH, "utf8").replace(/^\uFEFF/, ""))
                 if (String(data?.session || "") !== String(session)) return false
                 const ageSec = (Date.now() / 1000) - Number(data?.at || 0)
                 return Number.isFinite(ageSec) && ageSec >= 0 && ageSec < 900
@@ -197,6 +198,12 @@ public static class AgentNativeHookScript
 
             function extractArgsInfo(rawArgs) {
               const args = (rawArgs && typeof rawArgs === "object") ? { ...rawArgs } : {}
+              if (!args.path && typeof args.AbsolutePath === "string") {
+                args.path = args.AbsolutePath
+              }
+              if (!args.path && typeof args.TargetFile === "string") {
+                args.path = args.TargetFile
+              }
               if (!args.path && typeof args.absolute_path === "string") {
                 args.path = args.absolute_path
               }
@@ -660,21 +667,31 @@ public static class AgentNativeHookScript
               }
 
               if (FRAMEWORK === "cline") {
+                const ptu = (payload.preToolUse && typeof payload.preToolUse === "object") ? payload.preToolUse : {}
                 const tc = (payload.tool_call && typeof payload.tool_call === "object") ? payload.tool_call : {}
                 return {
                   event: "pretooluse",
-                  tool: String(tc.name || payload.tool_name || ""),
-                  args: tc.input || payload.tool_input || {},
+                  tool: String(ptu.toolName || tc.name || payload.tool_name || ""),
+                  args: ptu.parameters || tc.input || payload.tool_input || {},
                   session: String(payload.taskId || payload.session_id || ""),
-                  call: String(tc.id || payload.tool_use_id || ""),
+                  call: String(ptu.toolUseId || tc.id || payload.tool_use_id || ""),
                 }
               }
 
               if (FRAMEWORK === "copilot") {
+                let rawArgs = payload.toolArgs ?? payload.tool_input ?? {}
+                if (typeof rawArgs === "string") {
+                  try {
+                    const decoded = JSON.parse(rawArgs)
+                    rawArgs = (decoded && typeof decoded === "object") ? decoded : { command: rawArgs }
+                  } catch {
+                    rawArgs = { command: rawArgs }
+                  }
+                }
                 return {
                   event: "pretooluse",
                   tool: String(payload.toolName || payload.tool_name || ""),
-                  args: payload.toolArgs || payload.tool_input || {},
+                  args: (rawArgs && typeof rawArgs === "object") ? rawArgs : {},
                   session: String(payload.sessionId || payload.session_id || ""),
                   call: String(payload.toolCallId || payload.tool_use_id || ""),
                 }
@@ -1103,7 +1120,7 @@ public static class AgentNativeHookScript
             function Get-ArgsSummary {
                 param($ArgsObj)
                 $filePath = ''
-                foreach ($k in @('path','absolute_path','Path','filePath','file_path','target')) {
+                foreach ($k in @('path','absolute_path','AbsolutePath','TargetFile','Path','filePath','file_path','target')) {
                     $v = Get-Prop $ArgsObj $k
                     if ($v -is [string] -and $v.Trim().Length -gt 0) { $filePath = $v.Trim(); break }
                 }
@@ -1532,14 +1549,29 @@ public static class AgentNativeHookScript
                     $stepIdx = Get-Prop $payload 'stepIdx'
                     $CallId = if ($null -ne $stepIdx) { [string]$stepIdx } else { [string](Get-Prop $payload 'tool_use_id') }
                 } elseif ($Framework -eq 'cline') {
+                    $ptu = Get-Prop $payload 'preToolUse'
                     $tc = Get-Prop $payload 'tool_call'
-                    $ToolName = [string]((Get-Prop $tc 'name'), (Get-Prop $payload 'tool_name') | Where-Object { $_ } | Select-Object -First 1)
-                    $toolArgs = (Get-Prop $tc 'input'), (Get-Prop $payload 'tool_input') | Where-Object { $null -ne $_ } | Select-Object -First 1
+                    $ToolName = [string]((Get-Prop $ptu 'toolName'), (Get-Prop $tc 'name'), (Get-Prop $payload 'tool_name') | Where-Object { $_ } | Select-Object -First 1)
+                    $toolArgs = (Get-Prop $ptu 'parameters'), (Get-Prop $tc 'input'), (Get-Prop $payload 'tool_input') | Where-Object { $null -ne $_ } | Select-Object -First 1
                     $SessionId = [string]((Get-Prop $payload 'taskId'), (Get-Prop $payload 'session_id') | Where-Object { $_ } | Select-Object -First 1)
-                    $CallId = [string]((Get-Prop $tc 'id'), (Get-Prop $payload 'tool_use_id') | Where-Object { $_ } | Select-Object -First 1)
+                    $CallId = [string]((Get-Prop $ptu 'toolUseId'), (Get-Prop $tc 'id'), (Get-Prop $payload 'tool_use_id') | Where-Object { $_ } | Select-Object -First 1)
                 } elseif ($Framework -eq 'copilot') {
                     $ToolName = [string]((Get-Prop $payload 'toolName'), (Get-Prop $payload 'tool_name') | Where-Object { $_ } | Select-Object -First 1)
-                    $toolArgs = (Get-Prop $payload 'toolArgs'), (Get-Prop $payload 'tool_input') | Where-Object { $null -ne $_ } | Select-Object -First 1
+                    $rawToolArgs = (Get-Prop $payload 'toolArgs'), (Get-Prop $payload 'tool_input') | Where-Object { $null -ne $_ } | Select-Object -First 1
+                    if ($rawToolArgs -is [string]) {
+                        try {
+                            $decodedArgs = ConvertFrom-JsonSafe $rawToolArgs
+                            if ($null -ne $decodedArgs -and -not ($decodedArgs -is [string])) {
+                                $toolArgs = $decodedArgs
+                            } else {
+                                $toolArgs = @{ command = $rawToolArgs }
+                            }
+                        } catch {
+                            $toolArgs = @{ command = $rawToolArgs }
+                        }
+                    } else {
+                        $toolArgs = $rawToolArgs
+                    }
                     $SessionId = [string]((Get-Prop $payload 'sessionId'), (Get-Prop $payload 'session_id') | Where-Object { $_ } | Select-Object -First 1)
                     $CallId = [string]((Get-Prop $payload 'toolCallId'), (Get-Prop $payload 'tool_use_id') | Where-Object { $_ } | Select-Object -First 1)
                 } elseif ($Framework -eq 'cursor') {
@@ -1576,7 +1608,7 @@ public static class AgentNativeHookScript
                                 try {
                                     New-Item -ItemType Directory -Path $DataRoot -Force | Out-Null
                                     $qObj = @{ session = $SessionId; at = [int64][DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); reason = 'prompt-injection' } | ConvertTo-Json -Compress
-                                    [System.IO.File]::WriteAllText($QuarantinePath, $qObj, [System.Text.Encoding]::UTF8)
+                                    [System.IO.File]::WriteAllText($QuarantinePath, $qObj, [System.Text.UTF8Encoding]::new($false))
                                 } catch {}
                             }
                             Write-Evidence 'PROMPT_BLOCKED' '' 'block' 'quarantined' ([int]$StartedAt.ElapsedMilliseconds) 'injection-heuristic' $SessionId $CallId

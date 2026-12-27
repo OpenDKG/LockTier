@@ -2476,6 +2476,32 @@ public static class AgentCommandGuard
                 if not has_i:
                     return False
                 return not any(_text_hits_protected(w, protected) for w in non_identity)
+            if name == "ssh-copy-id":
+                has_pub_i = False
+                non_identity = []
+                idx = 0
+                while idx < len(args):
+                    w = args[idx]
+                    if w == "-i" and idx + 1 < len(args):
+                        if args[idx + 1].lower().endswith(".pub"):
+                            has_pub_i = True
+                        else:
+                            non_identity.append(args[idx + 1])
+                        idx += 2
+                        continue
+                    if w.startswith("-i") and len(w) > 2:
+                        val = w[2:]
+                        if val.lower().endswith(".pub"):
+                            has_pub_i = True
+                        else:
+                            non_identity.append(val)
+                        idx += 1
+                        continue
+                    non_identity.append(w)
+                    idx += 1
+                if not has_pub_i:
+                    return False
+                return not any(_text_hits_protected(w, protected) for w in non_identity)
             return False
 
 

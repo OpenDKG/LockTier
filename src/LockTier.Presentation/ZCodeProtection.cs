@@ -140,7 +140,21 @@ public sealed class ZCodeProtection
 
                 for (var index = groups.Count - 1; index >= 0; index--)
                 {
-                    if (groups[index] is JsonObject group && IsOwnedGroup(group))
+                    if (groups[index] is not JsonObject group ||
+                        group["hooks"] is not JsonArray handlers)
+                    {
+                        continue;
+                    }
+
+                    for (var handlerIndex = handlers.Count - 1; handlerIndex >= 0; handlerIndex--)
+                    {
+                        if (handlers[handlerIndex] is JsonObject existingHandler && IsOwnedHandler(existingHandler))
+                        {
+                            handlers.RemoveAt(handlerIndex);
+                        }
+                    }
+
+                    if (handlers.Count == 0)
                     {
                         groups.RemoveAt(index);
                     }
@@ -212,10 +226,24 @@ public sealed class ZCodeProtection
 
                 for (var index = groups.Count - 1; index >= 0; index--)
                 {
-                    if (groups[index] is JsonObject group && IsOwnedGroup(group))
+                    if (groups[index] is not JsonObject group ||
+                        group["hooks"] is not JsonArray handlers)
+                    {
+                        continue;
+                    }
+
+                    for (var handlerIndex = handlers.Count - 1; handlerIndex >= 0; handlerIndex--)
+                    {
+                        if (handlers[handlerIndex] is JsonObject existingHandler && IsOwnedHandler(existingHandler))
+                        {
+                            handlers.RemoveAt(handlerIndex);
+                            removed = true;
+                        }
+                    }
+
+                    if (handlers.Count == 0)
                     {
                         groups.RemoveAt(index);
-                        removed = true;
                     }
                 }
 
@@ -325,6 +353,12 @@ public sealed class ZCodeProtection
                     LegacyHookIdentity.IsLegacyCommand(arg)));
     }
 
+    private static readonly JsonDocumentOptions JsoncOptions = new()
+    {
+        CommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+    };
+
     private JsonObject? ReadConfig()
     {
         if (!File.Exists(ConfigPath))
@@ -332,7 +366,7 @@ public sealed class ZCodeProtection
             return new JsonObject();
         }
 
-        return JsonNode.Parse(File.ReadAllText(ConfigPath)) as JsonObject;
+        return JsonNode.Parse(File.ReadAllText(ConfigPath), documentOptions: JsoncOptions) as JsonObject;
     }
 
     private void WriteConfig(JsonObject root)

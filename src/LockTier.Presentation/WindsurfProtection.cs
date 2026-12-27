@@ -61,12 +61,18 @@ public sealed class WindsurfProtection
     // through the POSIX shell ("command" key).
     private static string CommandKey => OperatingSystem.IsWindows() ? "powershell" : "command";
 
+    private static readonly JsonDocumentOptions JsoncOptions = new()
+    {
+        CommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+    };
+
     private string ManagedCommand => HookRuntime is { } rt
         ? (OperatingSystem.IsWindows()
-            ? AgentPlatform.BuildPowerShellCommandLine(rt, HookScriptPath)
+            ? AgentPlatform.BuildPowerShellCommandLine(rt, HookScriptPath) + "; exit $LASTEXITCODE"
             : AgentPlatform.BuildPosixCommandLine(rt, HookScriptPath))
         : (OperatingSystem.IsWindows()
-            ? $"& \"{AgentPlatform.ResolveHookPython(BlackboxAgentRoot, _allowSystemPython)}\" \"{HookScriptPath}\""
+            ? $"& \"{AgentPlatform.ResolveHookPython(BlackboxAgentRoot, _allowSystemPython)}\" \"{HookScriptPath}\"; exit $LASTEXITCODE"
             : $"\"{AgentPlatform.ResolveHookPython(BlackboxAgentRoot, _allowSystemPython)}\" \"{HookScriptPath}\"");
 
     public bool IsWindsurfDetected => Directory.Exists(ConfigDirectory) || File.Exists(HooksPath) || AgentBinaryLocator.IsWindsurfAvailable();
@@ -133,7 +139,7 @@ public sealed class WindsurfProtection
                 return;
             }
 
-            var root = JsonNode.Parse(File.ReadAllText(HooksPath)) as JsonObject;
+            var root = JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject;
             if (root?["hooks"] is not JsonObject hooks)
             {
                 return;
@@ -193,30 +199,16 @@ public sealed class WindsurfProtection
                 return false;
             }
 
-            var root = JsonNode.Parse(File.ReadAllText(HooksPath)) as JsonObject;
+            var root = JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject;
             if (root?["hooks"] is not JsonObject hooks)
             {
                 return false;
             }
 
-            var hasCurrent = false;
-            foreach (var eventName in Events)
-            {
-                if (hooks[eventName] is JsonArray handlers)
-                {
-                    if (handlers.OfType<JsonObject>().Any(IsLegacyHandler))
-                    {
-                        return false;
-                    }
-
-                    if (handlers.OfType<JsonObject>().Any(IsCurrentHandler))
-                    {
-                        hasCurrent = true;
-                    }
-                }
-            }
-
-            return hasCurrent;
+            return Events.All(eventName =>
+                hooks[eventName] is JsonArray handlers &&
+                !handlers.OfType<JsonObject>().Any(IsLegacyHandler) &&
+                handlers.OfType<JsonObject>().Any(IsCurrentHandler));
         }
         catch (Exception exception) when (exception is
                      IOException or UnauthorizedAccessException or JsonException)
@@ -245,7 +237,7 @@ public sealed class WindsurfProtection
     private bool MergeHookEntries()
     {
         var root = File.Exists(HooksPath)
-            ? JsonNode.Parse(File.ReadAllText(HooksPath)) as JsonObject
+            ? JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject
             : new JsonObject();
         if (root is null)
         {

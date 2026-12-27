@@ -108,7 +108,7 @@ public sealed class ActivityFreshnessTests
         var localAppData = Path.Combine(root, "local");
         try
         {
-            Directory.CreateDirectory(Path.Combine(userProfile, ".gemini"));
+            Directory.CreateDirectory(Path.Combine(userProfile, ".gemini", "antigravity"));
             var agentRoot = Path.Combine(localAppData, "LockTier", "modules", "blackbox", "agent-blackbox");
             var pythonPath = AgentPlatform.VenvPython(agentRoot);
             Directory.CreateDirectory(Path.GetDirectoryName(pythonPath)!);
@@ -153,7 +153,7 @@ public sealed class ActivityFreshnessTests
         var localAppData = Path.Combine(userProfile, "AppData", "Local");
         try
         {
-            Directory.CreateDirectory(Path.Combine(userProfile, ".gemini"));
+            Directory.CreateDirectory(Path.Combine(userProfile, ".gemini", "antigravity"));
             var scriptsDir = Path.Combine(localAppData, "LockTier", "modules", "blackbox", "agent-blackbox", "venv", "Scripts");
             Directory.CreateDirectory(scriptsDir);
             var pythonExe = Path.Combine(scriptsDir, "python.exe");

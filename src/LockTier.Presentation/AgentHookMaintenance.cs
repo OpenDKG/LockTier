@@ -10,6 +10,67 @@ namespace LockTier.Presentation;
 /// </summary>
 public static class AgentHookMaintenance
 {
+    public const string OptOutFileName = "agent-hooks-optout.txt";
+
+    /// <summary>
+    /// Returns false when the user explicitly disabled AI agent hooks via <c>install-profile.json</c>
+    /// (<c>agentHooksInstalled: false</c>) or persisted opt-out (e.g. after <c>locktier remove-hooks</c>).
+    /// </summary>
+    public static bool ShouldAutoProvisionHooks(string? localAppData = null)
+    {
+        var baseDir = string.IsNullOrWhiteSpace(localAppData)
+            ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+            : localAppData;
+        var lockTierDir = Path.Combine(baseDir, "LockTier");
+
+        var optOutPath = Path.Combine(lockTierDir, OptOutFileName);
+        if (File.Exists(optOutPath))
+        {
+            return false;
+        }
+
+        var profilePath = Path.Combine(lockTierDir, InstallProfileStore.FileName);
+        if (File.Exists(profilePath))
+        {
+            var profile = InstallProfileStore.Load(profilePath);
+            if (!profile.AgentHooksInstalled)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public static void SetHooksOptOut(bool optedOut, string? localAppData = null)
+    {
+        try
+        {
+            var baseDir = string.IsNullOrWhiteSpace(localAppData)
+                ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+                : localAppData;
+            var lockTierDir = Path.Combine(baseDir, "LockTier");
+            var optOutPath = Path.Combine(lockTierDir, OptOutFileName);
+            if (StorageSafety.IsReparsePointInPath(lockTierDir) || StorageSafety.IsReparsePointInPath(optOutPath))
+            {
+                return;
+            }
+
+            if (optedOut)
+            {
+                Directory.CreateDirectory(lockTierDir);
+                File.WriteAllText(optOutPath, "opted-out" + Environment.NewLine);
+            }
+            else if (File.Exists(optOutPath))
+            {
+                File.Delete(optOutPath);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
     /// <summary>Runs best-effort startup maintenance off the calling thread. The task never faults.</summary>
     public static Task RunInBackground(Action maintenance, Action<Exception>? onError = null) =>
         Task.Run(() =>
@@ -28,6 +89,11 @@ public static class AgentHookMaintenance
 
     public static void ProvisionDetectedHooks()
     {
+        if (!ShouldAutoProvisionHooks())
+        {
+            return;
+        }
+
         var marker = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "LockTier",

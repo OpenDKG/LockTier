@@ -13,6 +13,8 @@ namespace LockTier.Presentation;
 /// </summary>
 public sealed class ClineProtection
 {
+    private const string ScriptStem = "locktier-cline-hook";
+
     private const string Marker = "Managed by LockTier";
 
     // Remember paths rejected by OS access controls (e.g. Windows Defender Controlled Folder
@@ -23,6 +25,8 @@ public sealed class ClineProtection
 
     private readonly string _userProfile;
 
+    private readonly string _documentsDir;
+
     private readonly string _localAppData;
 
     private readonly bool _allowSystemPython;
@@ -30,11 +34,17 @@ public sealed class ClineProtection
     public ClineProtection(string? userProfile = null, string? localAppData = null)
     {
         _userProfile = userProfile ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var myDocs = OperatingSystem.IsWindows()
+            ? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+            : null;
+        _documentsDir = userProfile is not null || string.IsNullOrWhiteSpace(myDocs)
+            ? Path.Combine(_userProfile, "Documents")
+            : myDocs;
         _localAppData = localAppData ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         _allowSystemPython = localAppData is null;
     }
 
-    public string HooksDirectory => Path.Combine(_userProfile, "Documents", "Cline", "Hooks");
+    public string HooksDirectory => Path.Combine(_documentsDir, "Cline", "Hooks");
 
     private string BlackboxAgentRoot => Path.Combine(
         _localAppData,
@@ -63,21 +73,32 @@ public sealed class ClineProtection
         }
     }
 
-    public string HookPath => ActiveRuntimeKind switch
-    {
-        HookRuntimeKind.Python => Path.Combine(HooksDirectory, "PreToolUse.py"),
-        HookRuntimeKind.PowerShell => Path.Combine(HooksDirectory, "PreToolUse.ps1"),
-        _ => Path.Combine(HooksDirectory, "PreToolUse"),
-    };
+    private bool UsesUnixWrapper =>
+        !OperatingSystem.IsWindows() &&
+        ActiveRuntimeKind is HookRuntimeKind.NodeJs or HookRuntimeKind.Python;
+
+    public string BackingScriptPath => Path.Combine(
+        BlackboxAgentRoot,
+        ScriptStem + AgentPlatform.ScriptExtension(ActiveRuntimeKind));
+
+    public string HookPath => !OperatingSystem.IsWindows()
+        ? Path.Combine(HooksDirectory, "PreToolUse")
+        : ActiveRuntimeKind switch
+        {
+            HookRuntimeKind.Python => Path.Combine(HooksDirectory, "PreToolUse.py"),
+            HookRuntimeKind.PowerShell => Path.Combine(HooksDirectory, "PreToolUse.ps1"),
+            _ => Path.Combine(HooksDirectory, "PreToolUse"),
+        };
 
     public IReadOnlyList<string> AllAllowedHookPaths =>
     [
         Path.Combine(HooksDirectory, "PreToolUse.py"),
         Path.Combine(HooksDirectory, "PreToolUse.ps1"),
         Path.Combine(HooksDirectory, "PreToolUse"),
+        .. AgentPlatform.ManagedScriptVariants(BlackboxAgentRoot, ScriptStem),
     ];
 
-    public bool IsClineDetected => Directory.Exists(Path.Combine(_userProfile, "Documents", "Cline")) || AgentBinaryLocator.IsClineAvailable();
+    public bool IsClineDetected => Directory.Exists(Path.Combine(_documentsDir, "Cline")) || AgentBinaryLocator.IsClineAvailable();
 
     public bool IsInstalled
     {
@@ -85,8 +106,19 @@ public sealed class ClineProtection
         {
             try
             {
-                return File.Exists(HookPath) &&
-                       File.ReadAllText(HookPath).Contains(Marker, StringComparison.Ordinal);
+                if (!File.Exists(HookPath) ||
+                    !File.ReadAllText(HookPath).Contains(Marker, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                if (UsesUnixWrapper)
+                {
+                    return File.Exists(BackingScriptPath) &&
+                           File.ReadAllText(HookPath).StartsWith("#!/bin/sh", StringComparison.Ordinal);
+                }
+
+                return true;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -116,7 +148,39 @@ public sealed class ClineProtection
             }
 
             var runtimeKind = ActiveRuntimeKind;
-            var script = AgentNativeHookScript.Build(runtimeKind, "cline", BuildHookScript);
+            string script;
+            if (UsesUnixWrapper)
+            {
+                if (StorageSafety.IsReparsePointInPath(BackingScriptPath))
+                {
+                    return false;
+                }
+
+                var interpreter = runtimeKind == HookRuntimeKind.Python
+                    ? AgentPlatform.VenvPython(BlackboxAgentRoot)
+                    : AgentPlatform.FindSystemNode();
+                if (string.IsNullOrWhiteSpace(interpreter) || !File.Exists(interpreter))
+                {
+                    return false;
+                }
+
+                AgentPlatform.DeleteInactiveScriptVariants(BlackboxAgentRoot, ScriptStem, BackingScriptPath);
+                var backingScript = AgentNativeHookScript.Build(runtimeKind, "cline", BuildHookScript);
+                Directory.CreateDirectory(BlackboxAgentRoot);
+                if (!File.Exists(BackingScriptPath) || File.ReadAllText(BackingScriptPath) != backingScript)
+                {
+                    File.WriteAllText(
+                        BackingScriptPath,
+                        backingScript,
+                        new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                }
+
+                script = $"#!/bin/sh\n# {Marker}. Launches the LockTier Cline PreToolUse hook.\nexec {AgentPlatform.QuotePosix(interpreter)} {AgentPlatform.QuotePosix(BackingScriptPath)} \"$@\"\n";
+            }
+            else
+            {
+                script = AgentNativeHookScript.Build(runtimeKind, "cline", BuildHookScript);
+            }
             if (!File.Exists(HookPath) || File.ReadAllText(HookPath) != script)
             {
                 // On Windows with Defender Controlled Folder Access enabled, writing to
@@ -152,7 +216,12 @@ public sealed class ClineProtection
                 }
             }
 
-            foreach (var sibling in AllAllowedHookPaths)
+            foreach (var sibling in new[]
+                     {
+                         Path.Combine(HooksDirectory, "PreToolUse.py"),
+                         Path.Combine(HooksDirectory, "PreToolUse.ps1"),
+                         Path.Combine(HooksDirectory, "PreToolUse"),
+                     })
             {
                 if (string.Equals(sibling, HookPath, StringComparison.OrdinalIgnoreCase))
                 {
@@ -297,9 +366,10 @@ public sealed class ClineProtection
             tool = ""
             try:
                 payload = json.load(sys.stdin)
-                call = payload.get("tool_call") or {}
-                tool = str(call.get("name", ""))
-                parsed_args = call.get("input") or {}
+                ptu = payload.get("preToolUse") if isinstance(payload.get("preToolUse"), dict) else {}
+                call = payload.get("tool_call") if isinstance(payload.get("tool_call"), dict) else {}
+                tool = str(ptu.get("toolName") or call.get("name") or payload.get("tool_name") or "")
+                parsed_args = ptu.get("parameters") or call.get("input") or payload.get("tool_input") or {}
                 safety = _check_command_safety(parsed_args, _load_protected_paths())
                 if safety is not None:
                     if _is_audit_mode():
@@ -326,8 +396,8 @@ public sealed class ClineProtection
                         decision = on_pre_tool_call(
                             tool_name=tool,
                             args=parsed_args,
-                            session_id=str(payload.get("taskId", "")),
-                            tool_call_id=str(call.get("id", "")),
+                            session_id=str(payload.get("taskId") or payload.get("session_id") or ""),
+                            tool_call_id=str(ptu.get("toolUseId") or call.get("id") or payload.get("tool_use_id") or ""),
                         )
                 except ImportError:
                     if not _is_native_guard_active():

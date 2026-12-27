@@ -200,6 +200,14 @@ public sealed class AgentHookProbe
 
     private async Task<AgentHookTestResult> TestCodexAsync(CancellationToken cancellationToken)
     {
+        var protection = new CodexProtection(_userProfile, _localAppData);
+        if (!protection.IsInstalled)
+        {
+            return new AgentHookTestResult(
+                "FAIL",
+                "Codex host hook configuration is not installed. Click 'Install / repair hooks' to install it.");
+        }
+
         var root = Path.Combine(_localAppData, "LockTier", "modules", "blackbox", "agent-blackbox");
         var installed = ResolveInstalledScript("locktier-codex-hook");
         if (installed is null)
@@ -229,6 +237,11 @@ public sealed class AgentHookProbe
             return new AgentHookTestResult("FAIL", $"Codex hook exited with {exitCode}.");
         }
 
+        if (!string.IsNullOrWhiteSpace(output) && !IsValidJsonObject(output))
+        {
+            return new AgentHookTestResult("FAIL", "Codex hook returned malformed non-JSON output.");
+        }
+
         if (IsDeniedCodexOutput(output))
         {
             return new AgentHookTestResult(
@@ -240,6 +253,24 @@ public sealed class AgentHookProbe
         return new AgentHookTestResult(
             "HOOK RAN",
             $"Codex hook ({installed.Value.Runtime.Kind}) executed and reached the local guard without a block. The real Codex process was not exercised.");
+    }
+
+    private static bool IsValidJsonObject(string output)
+    {
+        if (string.IsNullOrWhiteSpace(output))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(output);
+            return document.RootElement.ValueKind == JsonValueKind.Object;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static bool IsDeniedCodexOutput(string output)
@@ -266,6 +297,14 @@ public sealed class AgentHookProbe
 
     private async Task<AgentHookTestResult> TestClaudeAsync(CancellationToken cancellationToken)
     {
+        var protection = new ClaudeProtection(_userProfile, _localAppData);
+        if (!protection.IsInstalled)
+        {
+            return new AgentHookTestResult(
+                "FAIL",
+                "Claude Code host hook configuration is not installed. Click 'Install / repair hooks' to install it.");
+        }
+
         var root = Path.Combine(_localAppData, "LockTier", "modules", "blackbox", "agent-blackbox");
         var installed = ResolveInstalledScript("locktier-claude-hook");
         if (installed is null)
@@ -295,6 +334,11 @@ public sealed class AgentHookProbe
             return new AgentHookTestResult("FAIL", $"Claude Code hook exited with {exitCode}.");
         }
 
+        if (!string.IsNullOrWhiteSpace(output) && !IsValidJsonObject(output))
+        {
+            return new AgentHookTestResult("FAIL", "Claude Code hook returned malformed non-JSON output.");
+        }
+
         if (IsDeniedCodexOutput(output))
         {
             return new AgentHookTestResult(
@@ -310,6 +354,14 @@ public sealed class AgentHookProbe
 
     private async Task<AgentHookTestResult> TestCursorAsync(CancellationToken cancellationToken)
     {
+        var protection = new CursorProtection(_userProfile, _localAppData);
+        if (!protection.IsInstalled)
+        {
+            return new AgentHookTestResult(
+                "FAIL",
+                "Cursor host hook configuration is not installed. Click 'Install / repair hooks' to install it.");
+        }
+
         var root = Path.Combine(_localAppData, "LockTier", "modules", "blackbox", "agent-blackbox");
         var installed = ResolveInstalledScript("locktier-cursor-hook");
         if (installed is null)
@@ -336,6 +388,11 @@ public sealed class AgentHookProbe
         if (exitCode != 0)
         {
             return new AgentHookTestResult("FAIL", $"Cursor hook exited with {exitCode}.");
+        }
+
+        if (!IsValidJsonObject(output))
+        {
+            return new AgentHookTestResult("FAIL", "Cursor hook exited 0 without returning a valid JSON decision.");
         }
 
         if (IsDeniedCursorOutput(output))
@@ -367,6 +424,14 @@ public sealed class AgentHookProbe
 
     private async Task<AgentHookTestResult> TestCopilotAsync(CancellationToken cancellationToken)
     {
+        var protection = new CopilotProtection(_userProfile, _localAppData);
+        if (!protection.IsInstalled)
+        {
+            return new AgentHookTestResult(
+                "FAIL",
+                "Copilot CLI host hook configuration is not installed. Click 'Install / repair hooks' to install it.");
+        }
+
         var root = Path.Combine(_localAppData, "LockTier", "modules", "blackbox", "agent-blackbox");
         var installed = ResolveInstalledScript("locktier-copilot-hook");
         if (installed is null)
@@ -384,7 +449,7 @@ public sealed class AgentHookProbe
             JsonSerializer.Serialize(new
             {
                 toolName = "read",
-                toolArgs = new { path = Path.Combine(Path.GetTempPath(), "locktier-hook-test.txt") },
+                toolArgs = JsonSerializer.Serialize(new { path = Path.Combine(Path.GetTempPath(), "locktier-hook-test.txt") }),
                 sessionId = "locktier-hook-test",
                 toolCallId = Guid.NewGuid().ToString("N"),
             }),
@@ -393,6 +458,11 @@ public sealed class AgentHookProbe
         if (exitCode != 0)
         {
             return new AgentHookTestResult("FAIL", $"Copilot hook exited with {exitCode}.");
+        }
+
+        if (!IsValidJsonObject(output))
+        {
+            return new AgentHookTestResult("FAIL", "Copilot hook exited 0 without returning a valid JSON decision.");
         }
 
         if (IsDeniedCopilotOutput(output))
@@ -424,6 +494,14 @@ public sealed class AgentHookProbe
 
     private async Task<AgentHookTestResult> TestGeminiAsync(CancellationToken cancellationToken)
     {
+        var protection = new GeminiProtection(_userProfile, _localAppData);
+        if (!protection.IsInstalled)
+        {
+            return new AgentHookTestResult(
+                "FAIL",
+                "Gemini CLI host hook configuration is not installed. Click 'Install / repair hooks' to install it.");
+        }
+
         var root = Path.Combine(_localAppData, "LockTier", "modules", "blackbox", "agent-blackbox");
         var installed = ResolveInstalledScript("locktier-gemini-hook");
         if (installed is null)
@@ -451,6 +529,11 @@ public sealed class AgentHookProbe
             return new AgentHookTestResult("FAIL", $"Gemini hook exited with {exitCode}.");
         }
 
+        if (!string.IsNullOrWhiteSpace(output) && !IsValidJsonObject(output))
+        {
+            return new AgentHookTestResult("FAIL", "Gemini hook returned malformed non-JSON output.");
+        }
+
         if (IsDeniedGeminiOutput(output))
         {
             return new AgentHookTestResult(
@@ -466,6 +549,14 @@ public sealed class AgentHookProbe
 
     private async Task<AgentHookTestResult> TestAntigravityAsync(CancellationToken cancellationToken)
     {
+        var protection = new AntigravityProtection(_userProfile, _localAppData);
+        if (!protection.IsInstalled)
+        {
+            return new AgentHookTestResult(
+                "FAIL",
+                "Antigravity host hook configuration is not installed. Click 'Install / repair hooks' to install it.");
+        }
+
         var root = Path.Combine(_localAppData, "LockTier", "modules", "blackbox", "agent-blackbox");
         var installed = ResolveInstalledScript("locktier-antigravity-hook");
         if (installed is null)
@@ -484,8 +575,12 @@ public sealed class AgentHookProbe
             {
                 toolCall = new
                 {
-                    name = "read_file",
-                    args = new { Path = Path.Combine(Path.GetTempPath(), "locktier-hook-test.txt") },
+                    name = "view_file",
+                    args = new
+                    {
+                        AbsolutePath = Path.Combine(Path.GetTempPath(), "locktier-hook-test.txt"),
+                        TargetFile = Path.Combine(Path.GetTempPath(), "locktier-hook-test.txt"),
+                    },
                 },
                 conversationId = "locktier-hook-test",
                 stepIdx = 1,
@@ -495,6 +590,11 @@ public sealed class AgentHookProbe
         if (exitCode != 0)
         {
             return new AgentHookTestResult("FAIL", $"Antigravity hook exited with {exitCode}.");
+        }
+
+        if (!IsValidJsonObject(output))
+        {
+            return new AgentHookTestResult("FAIL", "Antigravity hook exited 0 without returning a valid JSON decision.");
         }
 
         if (IsDeniedGeminiOutput(output))
@@ -526,6 +626,14 @@ public sealed class AgentHookProbe
 
     private async Task<AgentHookTestResult> TestWindsurfAsync(CancellationToken cancellationToken)
     {
+        var protection = new WindsurfProtection(_userProfile, _localAppData);
+        if (!protection.IsInstalled)
+        {
+            return new AgentHookTestResult(
+                "FAIL",
+                "Windsurf host hook configuration is not installed. Click 'Install / repair hooks' to install it.");
+        }
+
         var root = Path.Combine(_localAppData, "LockTier", "modules", "blackbox", "agent-blackbox");
         var installed = ResolveInstalledScript("locktier-windsurf-hook");
         if (installed is null)
@@ -574,8 +682,16 @@ public sealed class AgentHookProbe
 
     private async Task<AgentHookTestResult> TestClineAsync(CancellationToken cancellationToken)
     {
+        var cline = new ClineProtection(_userProfile, _localAppData);
+        if (!cline.IsInstalled)
+        {
+            return new AgentHookTestResult(
+                "FAIL",
+                "Cline hook is missing or not LockTier-managed. Click 'Install / repair hooks' to install it.");
+        }
+
         var root = Path.Combine(_localAppData, "LockTier", "modules", "blackbox", "agent-blackbox");
-        var hooksDir = Path.Combine(_userProfile, "Documents", "Cline", "Hooks");
+        var hooksDir = cline.HooksDirectory;
         var psHook = Path.Combine(hooksDir, "PreToolUse.ps1");
         var pyHook = Path.Combine(hooksDir, "PreToolUse.py");
         var unixHook = Path.Combine(hooksDir, "PreToolUse");
@@ -627,11 +743,11 @@ public sealed class AgentHookProbe
             JsonSerializer.Serialize(new
             {
                 taskId = "locktier-hook-test",
-                tool_call = new
+                preToolUse = new
                 {
-                    id = Guid.NewGuid().ToString("N"),
-                    name = "read_files",
-                    input = new { filePath = Path.Combine(Path.GetTempPath(), "locktier-hook-test.txt") },
+                    toolName = "read_file",
+                    toolUseId = Guid.NewGuid().ToString("N"),
+                    parameters = new { path = Path.Combine(Path.GetTempPath(), "locktier-hook-test.txt") },
                 },
             }),
             cancellationToken).ConfigureAwait(false);
@@ -639,6 +755,11 @@ public sealed class AgentHookProbe
         if (exitCode != 0)
         {
             return new AgentHookTestResult("FAIL", $"Cline hook exited with {exitCode}.");
+        }
+
+        if (!IsValidJsonObject(output))
+        {
+            return new AgentHookTestResult("FAIL", "Cline hook exited 0 without returning a valid JSON decision.");
         }
 
         if (IsCancelledClineOutput(output))
@@ -673,6 +794,16 @@ public sealed class AgentHookProbe
         string scriptName,
         CancellationToken cancellationToken)
     {
+        var hostInstalled = string.Equals(label, "ZCode", StringComparison.OrdinalIgnoreCase)
+            ? new ZCodeProtection(_userProfile, _localAppData).IsInstalled
+            : new DeepSeekProtection(_userProfile, _localAppData).IsConfigured;
+        if (!hostInstalled)
+        {
+            return new AgentHookTestResult(
+                "FAIL",
+                $"{label} host hook configuration is not installed. Click 'Install / repair hooks' to install it.");
+        }
+
         var root = Path.Combine(_localAppData, "LockTier", "modules", "blackbox", "agent-blackbox");
         var stem = Path.GetFileNameWithoutExtension(scriptName);
         var installed = ResolveInstalledScript(stem);
@@ -701,6 +832,11 @@ public sealed class AgentHookProbe
         if (exitCode != 0)
         {
             return new AgentHookTestResult("FAIL", $"{label} hook exited with {exitCode}.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(output) && !IsValidJsonObject(output))
+        {
+            return new AgentHookTestResult("FAIL", $"{label} hook returned malformed non-JSON output.");
         }
 
         if (IsDeniedCodexOutput(output))

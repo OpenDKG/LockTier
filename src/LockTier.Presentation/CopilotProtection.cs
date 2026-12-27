@@ -57,6 +57,22 @@ public sealed class CopilotProtection
     public IReadOnlyList<string> AllAllowedHookPaths =>
         [HooksPath, PreRenameHooksPath, .. AgentPlatform.ManagedScriptVariants(BlackboxAgentRoot, ScriptStem)];
 
+    private static readonly JsonDocumentOptions JsoncOptions = new()
+    {
+        CommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+    };
+
+    private static string CommandKey => OperatingSystem.IsWindows() ? "powershell" : "bash";
+
+    private string ManagedCommand => HookRuntime is { } rt
+        ? (OperatingSystem.IsWindows()
+            ? AgentPlatform.BuildPowerShellCommandLine(rt, HookScriptPath)
+            : AgentPlatform.BuildPosixCommandLine(rt, HookScriptPath))
+        : (OperatingSystem.IsWindows()
+            ? $"& \"{AgentPlatform.ResolveHookPython(BlackboxAgentRoot, _allowSystemPython)}\" \"{HookScriptPath}\""
+            : $"\"{AgentPlatform.ResolveHookPython(BlackboxAgentRoot, _allowSystemPython)}\" \"{HookScriptPath}\"");
+
     public bool IsCopilotDetected => Directory.Exists(ConfigDirectory) || AgentBinaryLocator.IsCopilotAvailable();
 
     public bool IsInstalled
@@ -66,13 +82,28 @@ public sealed class CopilotProtection
             try
             {
                 var rt = HookRuntime;
-                return rt is not null &&
-                       File.Exists(rt.ExecutablePath) &&
-                       File.Exists(HookScriptPath) &&
-                       File.Exists(HooksPath) &&
-                       File.ReadAllText(HooksPath).Contains(Path.GetFileName(HookScriptPath), StringComparison.OrdinalIgnoreCase);
+                if (rt is null ||
+                    !File.Exists(rt.ExecutablePath) ||
+                    !File.Exists(HookScriptPath) ||
+                    !File.Exists(HooksPath))
+                {
+                    return false;
+                }
+
+                var root = JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject;
+                if (root?["hooks"]?["preToolUse"] is not JsonArray handlers)
+                {
+                    return false;
+                }
+
+                return handlers.OfType<JsonObject>().Any(handler =>
+                    handler["exec"] is null &&
+                    handler["args"] is null &&
+                    handler[CommandKey] is JsonValue cmdVal &&
+                    cmdVal.TryGetValue<string>(out var cmd) &&
+                    string.Equals(cmd, ManagedCommand, StringComparison.OrdinalIgnoreCase));
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
             {
                 return false;
             }
@@ -114,7 +145,12 @@ public sealed class CopilotProtection
                     new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
             }
 
-            var hookArgs = AgentPlatform.BuildHookArgs(runtime.Kind, HookScriptPath);
+            var handler = new JsonObject
+            {
+                ["type"] = "command",
+                [CommandKey] = ManagedCommand,
+                ["timeoutSec"] = 10,
+            };
             var hook = new JsonObject
             {
                 ["description"] = "Managed by LockTier. Local GitHub Copilot CLI guard hook.",
@@ -123,13 +159,7 @@ public sealed class CopilotProtection
                 {
                     ["preToolUse"] = new JsonArray
                     {
-                        new JsonObject
-                        {
-                            ["type"] = "command",
-                            ["exec"] = runtime.ExecutablePath,
-                            ["args"] = new JsonArray(hookArgs.Select(a => (JsonNode?)JsonValue.Create(a)).ToArray()),
-                            ["timeoutSec"] = 10,
-                        },
+                        handler,
                     },
                 },
             };
@@ -259,7 +289,19 @@ public sealed class CopilotProtection
             try:
                 payload = json.load(sys.stdin)
                 tool = str(payload.get("toolName") or payload.get("tool_name") or "")
-                parsed_args = payload.get("toolArgs") or payload.get("tool_input") or {}
+                raw_args = payload.get("toolArgs")
+                if raw_args is None:
+                    raw_args = payload.get("tool_input")
+                if isinstance(raw_args, str):
+                    try:
+                        decoded = json.loads(raw_args)
+                        parsed_args = decoded if isinstance(decoded, dict) else {"command": raw_args}
+                    except Exception:
+                        parsed_args = {"command": raw_args}
+                elif isinstance(raw_args, dict):
+                    parsed_args = raw_args
+                else:
+                    parsed_args = {}
                 safety = _check_command_safety(parsed_args, _load_protected_paths())
                 if safety is not None:
                     if _is_audit_mode():

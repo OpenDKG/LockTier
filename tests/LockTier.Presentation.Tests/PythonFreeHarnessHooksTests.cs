@@ -38,6 +38,7 @@ public sealed class PythonFreeHarnessHooksTests : IDisposable
         Directory.CreateDirectory(Path.Combine(userProfile, ".codeium", "windsurf"));
         Directory.CreateDirectory(Path.Combine(userProfile, ".copilot"));
         Directory.CreateDirectory(Path.Combine(userProfile, ".gemini", "config"));
+        Directory.CreateDirectory(Path.Combine(userProfile, ".gemini", "antigravity"));
         File.WriteAllText(Path.Combine(userProfile, ".gemini", "settings.json"), "{}");
         Directory.CreateDirectory(Path.Combine(userProfile, "Documents", "Cline"));
         Directory.CreateDirectory(Path.Combine(userProfile, ".zcode"));

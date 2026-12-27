@@ -57,6 +57,16 @@ public sealed class ClaudeProtection
 
     public string HookScriptPath => Path.Combine(BlackboxAgentRoot, ScriptStem + AgentPlatform.ScriptExtension(ActiveRuntimeKind));
 
+    private static readonly JsonDocumentOptions JsoncOptions = new()
+    {
+        CommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+    };
+
+    private string ManagedCommand => HookRuntime is { } rt
+        ? AgentPlatform.BuildPosixCommandLine(rt, HookScriptPath, "--bridge-version", AgentHookScript.Version)
+        : $"{AgentPlatform.QuotePosix(AgentPlatform.ResolveHookPython(BlackboxAgentRoot, _allowSystemPython))} {AgentPlatform.QuotePosix(HookScriptPath)} --bridge-version {AgentHookScript.Version}";
+
     public IReadOnlyList<string> AllAllowedHookPaths =>
         [SettingsPath, .. AgentPlatform.ManagedScriptVariants(BlackboxAgentRoot, ScriptStem)];
 
@@ -130,7 +140,7 @@ public sealed class ClaudeProtection
                 return;
             }
 
-            var root = JsonNode.Parse(File.ReadAllText(SettingsPath)) as JsonObject;
+            var root = JsonNode.Parse(File.ReadAllText(SettingsPath), documentOptions: JsoncOptions) as JsonObject;
             if (root?["hooks"] is not JsonObject hooks)
             {
                 return;
@@ -204,7 +214,7 @@ public sealed class ClaudeProtection
                 return false;
             }
 
-            var root = JsonNode.Parse(File.ReadAllText(SettingsPath)) as JsonObject;
+            var root = JsonNode.Parse(File.ReadAllText(SettingsPath), documentOptions: JsoncOptions) as JsonObject;
             if (root?["hooks"] is not JsonObject hooks)
             {
                 return false;
@@ -223,40 +233,14 @@ public sealed class ClaudeProtection
         }
     }
 
-    private string[] ExpectedArgs =>
-        AgentPlatform.BuildHookArgs(ActiveRuntimeKind, HookScriptPath, "--bridge-version", AgentHookScript.Version);
-
-    private bool IsCurrentHandler(JsonObject handler)
-    {
-        if (handler["command"] is not JsonValue commandValue ||
-            !commandValue.TryGetValue<string>(out var command) ||
-            !string.Equals(command, RuntimeExecutablePath, StringComparison.OrdinalIgnoreCase) ||
-            handler["timeout"] is not JsonValue timeoutValue ||
-            !timeoutValue.TryGetValue<int>(out var timeout) ||
-            timeout != 30 ||
-            handler["args"] is not JsonArray args)
-        {
-            return false;
-        }
-
-        var expected = ExpectedArgs;
-        if (args.Count != expected.Length)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < expected.Length; i++)
-        {
-            if (args[i] is not JsonValue val ||
-                !val.TryGetValue<string>(out var actual) ||
-                !string.Equals(actual, expected[i], StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
+    private bool IsCurrentHandler(JsonObject handler) =>
+        handler["command"] is JsonValue commandValue &&
+        commandValue.TryGetValue<string>(out var command) &&
+        string.Equals(command, ManagedCommand, StringComparison.OrdinalIgnoreCase) &&
+        handler["args"] is null &&
+        handler["timeout"] is JsonValue timeoutValue &&
+        timeoutValue.TryGetValue<int>(out var timeout) &&
+        timeout == 30;
 
     private bool IsOwnedHandler(JsonObject handler)
     {
@@ -266,7 +250,8 @@ public sealed class ClaudeProtection
             return false;
         }
 
-        if (LegacyHookIdentity.IsLegacyCommand(command))
+        if (LegacyHookIdentity.IsLegacyCommand(command) ||
+            AgentPlatform.ContainsManagedHookStem(command, ScriptStem))
         {
             return true;
         }
@@ -299,7 +284,7 @@ public sealed class ClaudeProtection
         JsonObject root;
         if (File.Exists(SettingsPath))
         {
-            if (JsonNode.Parse(File.ReadAllText(SettingsPath)) is not JsonObject existing)
+            if (JsonNode.Parse(File.ReadAllText(SettingsPath), documentOptions: JsoncOptions) is not JsonObject existing)
             {
                 return false;
             }
@@ -412,12 +397,10 @@ public sealed class ClaudeProtection
 
     private JsonObject BuildGroup(bool matcher, string? status)
     {
-        var argsArray = new JsonArray(ExpectedArgs.Select(a => (JsonNode?)JsonValue.Create(a)).ToArray());
         var handler = new JsonObject
         {
             ["type"] = "command",
-            ["command"] = RuntimeExecutablePath,
-            ["args"] = argsArray,
+            ["command"] = ManagedCommand,
             ["timeout"] = 30,
         };
         if (status is not null)

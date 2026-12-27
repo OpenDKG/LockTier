@@ -66,10 +66,20 @@ public sealed class AntigravityProtection
          NeedsCmdEscaping(RuntimeExecutablePath) ||
          NeedsCmdEscaping(HookScriptPath));
 
+    private static readonly JsonDocumentOptions JsoncOptions = new()
+    {
+        CommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+    };
+
     public bool IsAntigravityDetected =>
-        Directory.Exists(Path.Combine(_userProfile, ".gemini")) ||
+        Directory.Exists(Path.Combine(_userProfile, ".gemini", "antigravity")) ||
+        Directory.Exists(Path.Combine(_userProfile, ".gemini", "antigravity-cli")) ||
         File.Exists(HooksPath) ||
-        File.Exists(Path.Combine(_localAppData, "Programs", "antigravity", "Antigravity.exe"));
+        File.Exists(Path.Combine(_localAppData, "Programs", "antigravity", "Antigravity.exe")) ||
+        (OperatingSystem.IsMacOS() &&
+         AgentPlatform.MacApplicationDirectories(_userProfile)
+             .Any(d => Directory.Exists(Path.Combine(d, "Antigravity.app"))));
 
     public bool IsInstalled =>
         HookRuntime is { } rt &&
@@ -161,7 +171,7 @@ public sealed class AntigravityProtection
                 return;
             }
 
-            var root = JsonNode.Parse(File.ReadAllText(HooksPath)) as JsonObject;
+            var root = JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject;
             var changed = false;
             if (root is not null)
             {
@@ -173,6 +183,7 @@ public sealed class AntigravityProtection
 
             if (changed && root is not null)
             {
+                StorageSafety.BackupFile(HooksPath);
                 File.WriteAllText(
                     HooksPath,
                     root.ToJsonString(JsonOptions),
@@ -195,7 +206,7 @@ public sealed class AntigravityProtection
         JsonObject root;
         if (File.Exists(HooksPath))
         {
-            root = JsonNode.Parse(File.ReadAllText(HooksPath)) as JsonObject
+            root = JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject
                    ?? throw new JsonException("Antigravity hooks.json is not an object.");
         }
         else
@@ -232,6 +243,7 @@ public sealed class AntigravityProtection
             },
         };
 
+        StorageSafety.BackupFile(HooksPath);
         File.WriteAllText(
             HooksPath,
             root.ToJsonString(JsonOptions),
@@ -248,7 +260,7 @@ public sealed class AntigravityProtection
                 return false;
             }
 
-            var root = JsonNode.Parse(File.ReadAllText(HooksPath)) as JsonObject;
+            var root = JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject;
             if (root?[HookName]?["PreToolUse"] is not JsonArray groups)
             {
                 return false;

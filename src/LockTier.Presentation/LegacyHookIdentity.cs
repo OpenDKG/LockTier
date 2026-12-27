@@ -68,8 +68,10 @@ public static class LegacyHookIdentity
 
         foreach (var dir in LegacyDataDirectories)
         {
-            if (command.Contains("\\" + dir + "\\", StringComparison.OrdinalIgnoreCase) ||
-                command.Contains("/" + dir + "/", StringComparison.OrdinalIgnoreCase))
+            if (command.Contains("\\" + dir + "\\modules\\blackbox\\", StringComparison.OrdinalIgnoreCase) ||
+                command.Contains("/" + dir + "/modules/blackbox/", StringComparison.OrdinalIgnoreCase) ||
+                command.Contains("\\" + dir + "\\agent-blackbox\\", StringComparison.OrdinalIgnoreCase) ||
+                command.Contains("/" + dir + "/agent-blackbox/", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -77,7 +79,8 @@ public static class LegacyHookIdentity
 
         return command.Contains(LegacyIdentity.CopilotHookFileName, StringComparison.OrdinalIgnoreCase) ||
                command.Contains("ironshroud.json", StringComparison.OrdinalIgnoreCase) ||
-               command.Contains("axiom.json", StringComparison.OrdinalIgnoreCase);
+               command.Contains("\\.copilot\\hooks\\axiom.json", StringComparison.OrdinalIgnoreCase) ||
+               command.Contains("/.copilot/hooks/axiom.json", StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool IsLegacyManagedText(string? text) =>
