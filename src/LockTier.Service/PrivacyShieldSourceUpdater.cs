@@ -24,6 +24,8 @@ public sealed class PrivacyShieldSourceUpdater : IDisposable
 
     private const int MaxDownloadAttempts = 3;
 
+    private const int MaxRedirects = 3;
+
     // Keep room for every selected source so large ad/tracking lists cannot consume the cap before
     // threat-intelligence, phishing, or telemetry feeds are imported.
     private const int SourceReserve = 25_000;
@@ -425,6 +427,13 @@ public sealed class PrivacyShieldSourceUpdater : IDisposable
         return exception.Message;
     }
 
+    private static bool IsRedirectStatusCode(HttpStatusCode statusCode) =>
+        statusCode is HttpStatusCode.MovedPermanently
+            or HttpStatusCode.Found
+            or HttpStatusCode.SeeOther
+            or HttpStatusCode.TemporaryRedirect
+            or HttpStatusCode.PermanentRedirect;
+
     private async Task<MemoryStream> DownloadAsync(string url, CancellationToken cancellationToken)
     {
         if (StrictOfflineGate.IsActive())
@@ -432,41 +441,93 @@ public sealed class PrivacyShieldSourceUpdater : IDisposable
             throw new HttpRequestException("Strict Offline Mode is active; blocklist source updates are blocked.");
         }
 
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
-            uri.Scheme != Uri.UriSchemeHttps)
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var currentUri) ||
+            currentUri.Scheme != Uri.UriSchemeHttps)
         {
             throw new ArgumentException("Blocklist sources must use HTTPS.");
         }
 
-        using var response = await _http
-            .GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-
-        await using var stream = await response.Content
-            .ReadAsStreamAsync(cancellationToken)
-            .ConfigureAwait(false);
-        var buffer = new MemoryStream();
+        HttpResponseMessage? response = null;
         try
         {
-            var chunk = new byte[16 * 1024];
-            int read;
-            while ((read = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
+            for (var redirectCount = 0; ; redirectCount++)
             {
-                if (buffer.Length + read > MaxBytes)
+                if (StrictOfflineGate.IsActive())
                 {
-                    throw new InvalidDataException("The blocklist exceeded the 20 MB import limit.");
+                    throw new HttpRequestException("Strict Offline Mode is active; blocklist source updates are blocked.");
                 }
 
-                buffer.Write(chunk, 0, read);
+                response = await _http
+                    .GetAsync(currentUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (!IsRedirectStatusCode(response.StatusCode))
+                {
+                    break;
+                }
+
+                if (redirectCount >= MaxRedirects)
+                {
+                    throw new HttpRequestException(
+                        $"Blocklist source exceeded the maximum of {MaxRedirects} redirects.",
+                        null,
+                        response.StatusCode);
+                }
+
+                var location = response.Headers.Location;
+                if (location is null)
+                {
+                    throw new HttpRequestException(
+                        "Blocklist source returned a redirect without a Location header.",
+                        null,
+                        response.StatusCode);
+                }
+
+                var nextUri = location.IsAbsoluteUri ? location : new Uri(currentUri, location);
+                if (!string.Equals(nextUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new HttpRequestException(
+                        "Blocklist source redirected to a non-HTTPS URL.",
+                        null,
+                        response.StatusCode);
+                }
+
+                response.Dispose();
+                response = null;
+                currentUri = nextUri;
             }
 
-            return buffer;
+            response.EnsureSuccessStatusCode();
+
+            await using var stream = await response.Content
+                .ReadAsStreamAsync(cancellationToken)
+                .ConfigureAwait(false);
+            var buffer = new MemoryStream();
+            try
+            {
+                var chunk = new byte[16 * 1024];
+                int read;
+                while ((read = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
+                {
+                    if (buffer.Length + read > MaxBytes)
+                    {
+                        throw new InvalidDataException("The blocklist exceeded the 20 MB import limit.");
+                    }
+
+                    buffer.Write(chunk, 0, read);
+                }
+
+                return buffer;
+            }
+            catch
+            {
+                await buffer.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
         }
-        catch
+        finally
         {
-            await buffer.DisposeAsync().ConfigureAwait(false);
-            throw;
+            response?.Dispose();
         }
     }
 }

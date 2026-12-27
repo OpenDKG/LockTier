@@ -317,6 +317,105 @@ public sealed class PrivacyShieldSourceTests
         }
     }
 
+    [Fact]
+    public async Task Https_redirects_up_to_three_hops_are_followed()
+    {
+        var source = new PrivacyShieldSourceInfo(
+            "oisd-big",
+            "OISD Big",
+            "https://big.oisd.nl/domainswild",
+            "MIT",
+            PrivacyCategory.Ads,
+            "oisd");
+        var visited = new List<string>();
+        using var client = new HttpClient(new StubHandler(request =>
+        {
+            var url = request.RequestUri!.ToString();
+            visited.Add(url);
+            return url switch
+            {
+                "https://big.oisd.nl/domainswild" => Redirect(HttpStatusCode.MovedPermanently, "https://cdn.oisd.nl/step1"),
+                "https://cdn.oisd.nl/step1" => Redirect(HttpStatusCode.Found, "/step2"),
+                "https://cdn.oisd.nl/step2" => Redirect(HttpStatusCode.PermanentRedirect, "https://cdn.oisd.nl/final.txt"),
+                _ => new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("redirected-ads.example\n", Encoding.UTF8, "text/plain"),
+                },
+            };
+        }));
+        using var updater = new PrivacyShieldSourceUpdater(client);
+
+        var result = await updater.UpdateAsync([source], CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Equal("redirected-ads.example", Assert.Single(result.Rules).Domain);
+        Assert.Equal(
+            [
+                "https://big.oisd.nl/domainswild",
+                "https://cdn.oisd.nl/step1",
+                "https://cdn.oisd.nl/step2",
+                "https://cdn.oisd.nl/final.txt",
+            ],
+            visited);
+    }
+
+    [Fact]
+    public async Task Redirect_to_non_https_target_is_rejected()
+    {
+        var source = new PrivacyShieldSourceInfo(
+            "oisd-big",
+            "OISD Big",
+            "https://big.oisd.nl/domainswild",
+            "MIT",
+            PrivacyCategory.Ads,
+            "oisd");
+        var requests = 0;
+        using var client = new HttpClient(new StubHandler(_ =>
+        {
+            requests++;
+            return Redirect(HttpStatusCode.Found, "http://insecure.example/list.txt");
+        }));
+        using var updater = new PrivacyShieldSourceUpdater(client);
+
+        var result = await updater.UpdateAsync([source], CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Equal(1, requests);
+        Assert.Contains("non-HTTPS", result.Sources.Single().Error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Redirect_chain_exceeding_three_hops_is_rejected()
+    {
+        var source = new PrivacyShieldSourceInfo(
+            "oisd-big",
+            "OISD Big",
+            "https://big.oisd.nl/hop0",
+            "MIT",
+            PrivacyCategory.Ads,
+            "oisd");
+        var requests = 0;
+        using var client = new HttpClient(new StubHandler(request =>
+        {
+            requests++;
+            return Redirect(HttpStatusCode.Found, $"https://big.oisd.nl/hop{requests}");
+        }));
+        using var updater = new PrivacyShieldSourceUpdater(client);
+
+        var result = await updater.UpdateAsync([source], CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Equal(4, requests);
+        Assert.Contains("maximum of 3 redirects", result.Sources.Single().Error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static HttpResponseMessage Redirect(HttpStatusCode statusCode, string location)
+    {
+        var message = new HttpResponseMessage(statusCode);
+        message.Headers.Location = new Uri(location, UriKind.RelativeOrAbsolute);
+        return message;
+    }
+
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(
