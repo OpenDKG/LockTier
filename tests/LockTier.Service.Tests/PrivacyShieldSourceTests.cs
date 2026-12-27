@@ -259,12 +259,12 @@ public sealed class PrivacyShieldSourceTests
             PrivacyCategory.Ads,
             "hagezi");
         var refusedSource = new PrivacyShieldSourceInfo(
-            "threatfox-domains",
-            "abuse.ch ThreatFox malicious domains",
+            "phishing-database",
+            "Phishing.Database active phishing domains",
             "https://example.test/refused.txt",
-            "CC0-1.0",
-            PrivacyCategory.Malware,
-            "threatfox");
+            "MIT",
+            PrivacyCategory.Phishing,
+            "phishing-database");
         using var client = new HttpClient(new StubHandler(request =>
         {
             if (request.RequestUri!.AbsolutePath.EndsWith("refused.txt", StringComparison.Ordinal))
@@ -283,8 +283,8 @@ public sealed class PrivacyShieldSourceTests
 
         Assert.True(result.Success);
         Assert.Equal("working-filter.example", Assert.Single(result.Rules).Domain);
-        Assert.Contains("threatfox-domains", result.Error, StringComparison.Ordinal);
-        Assert.NotNull(result.Sources.Single(s => s.Id == "threatfox-domains").Error);
+        Assert.Contains("phishing-database", result.Error, StringComparison.Ordinal);
+        Assert.NotNull(result.Sources.Single(s => s.Id == "phishing-database").Error);
         Assert.Null(result.Sources.Single(s => s.Id == "hagezi-pro").Error);
     }
 
@@ -292,24 +292,28 @@ public sealed class PrivacyShieldSourceTests
     public async Task Updater_filters_anti_fp_protected_domains_during_feed_ingestion()
     {
         var source = new PrivacyShieldSourceInfo(
-            "threatfox-domains",
-            "abuse.ch ThreatFox malicious domains",
-            "https://example.test/threatfox.txt",
-            "CC0-1.0",
-            PrivacyCategory.Malware,
-            "threatfox");
+            "phishing-database",
+            "Phishing.Database active phishing domains",
+            "https://example.test/phishing-database.txt",
+            "MIT",
+            PrivacyCategory.Phishing,
+            "phishing-database");
         using var client = new HttpClient(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
         {
             Content = new StringContent(
                 "0.0.0.0 github.io\n" +
-                "0.0.0.0 docs.github.io\n" +
+                "0.0.0.0 stealer.github.io\n" +
                 "0.0.0.0 dweb.link\n" +
                 "0.0.0.0 opentrackr.org\n" +
+                "0.0.0.0 tracker.opentrackr.org\n" +
                 "0.0.0.0 exodus.desync.com\n" +
                 "0.0.0.0 telegram.org\n" +
+                "0.0.0.0 api.telegram.org\n" +
                 "0.0.0.0 slack-redir.net\n" +
                 "0.0.0.0 vercel.app\n" +
+                "0.0.0.0 evil-metamask.vercel.app\n" +
                 "0.0.0.0 pages.dev\n" +
+                "0.0.0.0 phish.pages.dev\n" +
                 "0.0.0.0 netlify.app\n" +
                 "0.0.0.0 genuine-c2-malware.example\n",
                 Encoding.UTF8,
@@ -320,8 +324,15 @@ public sealed class PrivacyShieldSourceTests
         var result = await updater.UpdateAsync([source], CancellationToken.None);
 
         Assert.True(result.Success);
-        var kept = Assert.Single(result.Rules);
-        Assert.Equal("genuine-c2-malware.example", kept.Domain);
+        var keptDomains = result.Rules.Select(r => r.Domain).Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal(
+            [
+                "evil-metamask.vercel.app",
+                "genuine-c2-malware.example",
+                "phish.pages.dev",
+                "stealer.github.io",
+            ],
+            keptDomains);
     }
 
     [Fact]

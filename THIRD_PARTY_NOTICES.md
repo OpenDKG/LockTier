@@ -116,7 +116,7 @@ Privacy Shield does not ship these list bytes. After a **Full**, **Partial**, or
 | OISD Big | GPL-3.0 | https://github.com/sjhgvr/oisd |
 | HaGeZi Windows/Office Telemetry | GPL-3.0 | https://github.com/hagezi/dns-blocklists |
 | CERT Polska malicious domains | CC0-1.0 | https://hole.cert.pl/domains/v2/domains.txt (CERT Polska / NASK) |
-| abuse.ch ThreatFox malicious domains | CC0-1.0 | https://threatfox.abuse.ch/downloads/hostfile/ (abuse.ch ThreatFox) |
+| Phishing.Database active phishing domains | MIT | https://phish.co.za/latest/phishing-domains-ACTIVE.txt (https://github.com/Phishing-Database/Phishing.Database) |
 | URLhaus malicious domains | CC0-1.0 / MIT | https://gitlab.com/malware-filter/urlhaus-filter. The label is the compiled list's. For the URLhaus data, the [abuse.ch terms of use](https://abuse.ch/terms-of-use/) say commercial use may need a paid Spamhaus subscription (section 4.1) and bar AI training on the data without Spamhaus' prior written consent. Their CC0 statement (section 3.4) covers Feodo Tracker, SSL Blacklist and YARAify, not URLhaus. |
 | HaGeZi Threat Intelligence Feeds (Medium) | GPL-3.0 | https://github.com/hagezi/dns-blocklists |
 | Phishing domains (OpenPhish / PhishTank) | CC-BY-SA-4.0 | https://gitlab.com/malware-filter/phishing-filter |

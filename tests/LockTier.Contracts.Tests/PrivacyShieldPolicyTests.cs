@@ -52,7 +52,8 @@ public sealed class PrivacyShieldPolicyTests
 
         foreach (var source in new[] { pro, tif, winoffice })
         {
-            Assert.Contains("cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/", source.Url, StringComparison.Ordinal);
+            Assert.Contains("raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/", source.Url, StringComparison.Ordinal);
+            Assert.DoesNotContain("cdn.jsdelivr.net", source.Url, StringComparison.Ordinal);
             Assert.DoesNotContain("924bb2a830", source.Url, StringComparison.Ordinal);
             Assert.Equal(string.Empty, source.Sha256);
         }
@@ -104,9 +105,7 @@ public sealed class PrivacyShieldPolicyTests
 
     [Theory]
     [InlineData("github.io")]
-    [InlineData("docs.github.io")]
     [InlineData("dweb.link")]
-    [InlineData("bafy.ipfs.dweb.link")]
     [InlineData("opentrackr.org")]
     [InlineData("tracker.opentrackr.org")]
     [InlineData("exodus.desync.com")]
@@ -114,7 +113,6 @@ public sealed class PrivacyShieldPolicyTests
     [InlineData("api.telegram.org")]
     [InlineData("slack-redir.net")]
     [InlineData("vercel.app")]
-    [InlineData("my-app.vercel.app")]
     [InlineData("pages.dev")]
     [InlineData("netlify.app")]
     public void Catalog_lists_cannot_block_anti_fp_protected_dev_p2p_ipfs_and_chat_roots(string domain)
@@ -128,7 +126,7 @@ public sealed class PrivacyShieldPolicyTests
                 Categories = PrivacyShieldCategories.ForProfile(PrivacyShieldProfile.Strict),
             },
             [
-                new PrivacyShieldStoredRule(domain, "threatfox-domains", PrivacyCategory.Malware, now),
+                new PrivacyShieldStoredRule(domain, "phishing-database", PrivacyCategory.Phishing, now),
                 new PrivacyShieldStoredRule(domain, "cert-pl-domains", PrivacyCategory.Malware | PrivacyCategory.Phishing, now),
             ]);
 
@@ -136,6 +134,34 @@ public sealed class PrivacyShieldPolicyTests
 
         Assert.False(decision.Blocked);
         Assert.Equal("Essential application domain; third-party blocklists cannot break it.", decision.Reason);
+    }
+
+    [Theory]
+    [InlineData("evil-metamask.vercel.app")]
+    [InlineData("phish.pages.dev")]
+    [InlineData("stealer.github.io")]
+    [InlineData("scam.netlify.app")]
+    [InlineData("bafy.ipfs.dweb.link")]
+    public void Phishing_subdomains_on_shared_hosting_platforms_are_blocked_when_listed(string domain)
+    {
+        Assert.False(PrivacyShieldPolicy.IsProtectedDomain(domain));
+
+        var now = DateTimeOffset.UtcNow;
+        var policy = PrivacyShieldPolicy.Create(
+            new PrivacyShieldSettings
+            {
+                Categories = PrivacyShieldCategories.ForProfile(PrivacyShieldProfile.Strict),
+            },
+            [
+                new PrivacyShieldStoredRule(domain, "phishing-database", PrivacyCategory.Phishing, now),
+            ]);
+
+        var decision = policy.Evaluate(domain);
+
+        Assert.True(decision.Blocked);
+        Assert.Equal(PrivacyCategory.Phishing, decision.Category);
+        Assert.Equal(domain, decision.MatchedRule);
+        Assert.Equal("phishing-database", decision.SourceId);
     }
 
     [Fact]
@@ -226,8 +252,8 @@ public sealed class PrivacyShieldPolicyTests
         Assert.Equal(
             [
                 "cert-pl-domains=CC0-1.0", "hagezi-native-winoffice=GPL-3.0", "hagezi-pro=GPL-3.0",
-                "hagezi-tif=GPL-3.0", "oisd-big=GPL-3.0", "phishing-filter=CC-BY-SA-4.0",
-                "threatfox-domains=CC0-1.0", "urlhaus-domains=CC0-1.0 / MIT",
+                "hagezi-tif=GPL-3.0", "oisd-big=GPL-3.0", "phishing-database=MIT",
+                "phishing-filter=CC-BY-SA-4.0", "urlhaus-domains=CC0-1.0 / MIT",
             ],
             sources.Select(source => $"{source.Id}={source.License}").Order(StringComparer.Ordinal));
         Assert.All(
@@ -241,19 +267,19 @@ public sealed class PrivacyShieldPolicyTests
             .Where(source => source.Category.HasFlag(PrivacyCategory.Malware))
             .Select(source => (source.Id, source.Category))
             .ToArray();
-        Assert.Equal(4, malware.Length);
+        Assert.Equal(3, malware.Length);
         Assert.Contains(("urlhaus-domains", PrivacyCategory.Malware), malware);
         Assert.Contains(("hagezi-tif", PrivacyCategory.Malware | PrivacyCategory.Phishing), malware);
         Assert.Contains(("cert-pl-domains", PrivacyCategory.Malware | PrivacyCategory.Phishing), malware);
-        Assert.Contains(("threatfox-domains", PrivacyCategory.Malware), malware);
 
         var phishing = sources
             .Where(source => source.Category.HasFlag(PrivacyCategory.Phishing))
             .Select(source => (source.Id, source.Category))
             .ToArray();
-        Assert.Equal(3, phishing.Length);
+        Assert.Equal(4, phishing.Length);
         Assert.Contains(("hagezi-tif", PrivacyCategory.Malware | PrivacyCategory.Phishing), phishing);
         Assert.Contains(("phishing-filter", PrivacyCategory.Phishing), phishing);
+        Assert.Contains(("phishing-database", PrivacyCategory.Phishing), phishing);
         Assert.Contains(("cert-pl-domains", PrivacyCategory.Malware | PrivacyCategory.Phishing), phishing);
 
         Assert.True(PrivacyShieldCategories.ForProfile(PrivacyShieldProfile.Strict)

@@ -178,19 +178,30 @@ public sealed class CommunityFeedClientTests
     }
 
     [Fact]
-    public void MaxEntries_and_malwarebazaar_preset_are_configured()
+    public void MaxEntries_and_recommended_presets_are_configured_without_auth_gated_feeds()
     {
         Assert.Equal(250_000, CommunityFeedClient.MaxEntries);
 
-        var malwareBazaar = Assert.Single(
+        Assert.DoesNotContain(
             CommunityFeedCatalog.Presets,
             preset => preset.Id == "malwarebazaar-sha256");
-        Assert.Equal("https://bazaar.abuse.ch/export/txt/sha256/recent/", malwareBazaar.Url);
-        Assert.Equal("CC0-1.0", malwareBazaar.License);
-        Assert.Contains(
-            "https://bazaar.abuse.ch/export/txt/sha256/recent/",
+        Assert.DoesNotContain(
+            "bazaar.abuse.ch",
             CommunityFeedCatalog.RecommendedBundleUrl,
-            StringComparison.Ordinal);
+            StringComparison.OrdinalIgnoreCase);
+
+        var botvrij = Assert.Single(
+            CommunityFeedCatalog.Presets,
+            preset => preset.Id == "botvrij-sha256");
+        Assert.Equal("https://www.botvrij.eu/data/ioclist.sha256.raw", botvrij.Url);
+        Assert.Equal("CC0-1.0", botvrij.License);
+        Assert.Contains(botvrij.Url, CommunityFeedCatalog.RecommendedBundleUrl, StringComparison.Ordinal);
+
+        var maliciousHash = Assert.Single(
+            CommunityFeedCatalog.Presets,
+            preset => preset.Id == "malicious-hash-ab");
+        Assert.Equal("MIT", maliciousHash.License);
+        Assert.Contains(maliciousHash.Url, CommunityFeedCatalog.RecommendedBundleUrl, StringComparison.Ordinal);
     }
 
     [Fact]

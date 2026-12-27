@@ -25,7 +25,8 @@ public sealed class PrivacyShieldProvisionerTests
         Assert.DoesNotContain("hagezi-native-winoffice", settings.EnabledSourceIds);
         Assert.Contains("urlhaus-domains", settings.EnabledSourceIds);
         Assert.Contains("cert-pl-domains", settings.EnabledSourceIds);
-        Assert.Contains("threatfox-domains", settings.EnabledSourceIds);
+        Assert.Contains("phishing-database", settings.EnabledSourceIds);
+        Assert.DoesNotContain("threatfox-domains", settings.EnabledSourceIds);
         Assert.Equal(53, settings.Port);
         Assert.Equal(PrivacyShieldPolicy.DefaultDohUpstream, settings.UpstreamDns);
         Assert.True(settings.EncryptDnsViaDoh);

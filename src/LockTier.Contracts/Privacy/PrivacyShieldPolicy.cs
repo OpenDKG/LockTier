@@ -325,17 +325,12 @@ public sealed class PrivacyShieldPolicy
         // Developer, AI & Open-Source Ecosystems
         "opendkg.org",
         "github.com",
-        "github.io",
         "githubusercontent.com",
         "githubassets.com",
         "ghcr.io",
         "gitlab.com",
         "bitbucket.org",
-        "vercel.app",
-        "pages.dev",
-        "netlify.app",
-        // Decentralized / IPFS & P2P Trackers (anti-FP against overly broad feed entries)
-        "dweb.link",
+        // P2P Trackers (anti-FP against overly broad feed entries)
         "opentrackr.org",
         "exodus.desync.com",
         "npmjs.org",
@@ -444,6 +439,21 @@ public sealed class PrivacyShieldPolicy
         "helius-rpc.com",
     ];
 
+    /// <summary>
+    /// Shared static-hosting and gateway apex roots protected ONLY on exact apex match (never
+    /// suffix-matched), so a rogue blocklist entry cannot nuke the platform apex while phishing or
+    /// malware subdomains (e.g. evil-metamask.vercel.app, phish.pages.dev, stealer.github.io)
+    /// remain blockable.
+    /// </summary>
+    private static readonly string[] ProtectedExactApexHostingDomains =
+    [
+        "github.io",
+        "vercel.app",
+        "pages.dev",
+        "netlify.app",
+        "dweb.link",
+    ];
+
     private static readonly HashSet<string> ProtectedSecuritySet =
         new(ProtectedSecurityDomains, StringComparer.OrdinalIgnoreCase);
 
@@ -452,6 +462,9 @@ public sealed class PrivacyShieldPolicy
 
     private static readonly HashSet<string> ProtectedEssentialAppSet =
         new(ProtectedEssentialAppDomains, StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HashSet<string> ProtectedExactApexHostingSet =
+        new(ProtectedExactApexHostingDomains, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Security-critical domains that catalog blocklists cannot override.</summary>
     public static IReadOnlyList<string> ProtectedSecurityDomainsAll => ProtectedSecurityDomains;
@@ -462,10 +475,14 @@ public sealed class PrivacyShieldPolicy
     /// <summary>Everyday app and service domains that catalog blocklists cannot break.</summary>
     public static IReadOnlyList<string> ProtectedEssentialAppDomainsAll => ProtectedEssentialAppDomains;
 
+    /// <summary>Shared hosting apex domains protected on exact match only (subdomains remain blockable).</summary>
+    public static IReadOnlyList<string> ProtectedExactApexHostingDomainsAll => ProtectedExactApexHostingDomains;
+
     /// <summary>
     /// Returns true when <paramref name="domain"/> matches any protected security, gaming, or
-    /// essential-app root (or its subdomain), so third-party feed ingestion and catalog evaluation
-    /// never auto-block critical browsers, chat apps, dev platforms, or P2P/IPFS gateways.
+    /// essential-app root (or its subdomain), or an exact-apex shared hosting root, so third-party
+    /// feed ingestion and catalog evaluation never auto-block critical browsers, chat apps, dev
+    /// platforms, or P2P/IPFS apex gateways while still blocking phishing subdomains.
     /// </summary>
     public static bool IsProtectedDomain(string? domain)
     {
@@ -478,7 +495,8 @@ public sealed class PrivacyShieldPolicy
         var span = normalized.AsSpan();
         return MatchesSuffix(ProtectedSecuritySet.GetAlternateLookup<ReadOnlySpan<char>>(), span)
             || MatchesSuffix(ProtectedGamingSet.GetAlternateLookup<ReadOnlySpan<char>>(), span)
-            || MatchesSuffix(ProtectedEssentialAppSet.GetAlternateLookup<ReadOnlySpan<char>>(), span);
+            || MatchesSuffix(ProtectedEssentialAppSet.GetAlternateLookup<ReadOnlySpan<char>>(), span)
+            || ProtectedExactApexHostingSet.Contains(normalized);
     }
 
     private readonly record struct PackedRule(PrivacyCategory Category, ushort SourceIndex);
@@ -723,9 +741,9 @@ public sealed class PrivacyShieldPolicy
         var isProtectedGaming = !isProtectedSecurity && MatchesSuffix(
             ProtectedGamingSet.GetAlternateLookup<ReadOnlySpan<char>>(),
             span);
-        var isProtectedApp = !isProtectedSecurity && !isProtectedGaming && MatchesSuffix(
-            ProtectedEssentialAppSet.GetAlternateLookup<ReadOnlySpan<char>>(),
-            span);
+        var isProtectedApp = !isProtectedSecurity && !isProtectedGaming && (
+            MatchesSuffix(ProtectedEssentialAppSet.GetAlternateLookup<ReadOnlySpan<char>>(), span) ||
+            ProtectedExactApexHostingSet.Contains(normalized));
         var isProtected = isProtectedSecurity || isProtectedGaming || isProtectedApp;
         var current = span;
         while (true)

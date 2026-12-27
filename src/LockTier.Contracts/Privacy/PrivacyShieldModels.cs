@@ -181,7 +181,7 @@ public static class PrivacyShieldSourceCatalog
         new(
             "hagezi-pro",
             "HaGeZi Multi PRO",
-            "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/pro.txt",
+            "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro-onlydomains.txt",
             "GPL-3.0",
             PrivacyCategory.Ads | PrivacyCategory.Tracking | PrivacyCategory.Analytics,
             "Broad ads, trackers and telemetry curated by HaGeZi (live upstream feed)."),
@@ -195,7 +195,7 @@ public static class PrivacyShieldSourceCatalog
         new(
             "hagezi-native-winoffice",
             "HaGeZi Windows/Office Telemetry",
-            "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/native.winoffice-onlydomains.txt",
+            "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/native.winoffice-onlydomains.txt",
             "GPL-3.0",
             PrivacyCategory.Telemetry,
             "Windows and Microsoft Office native telemetry tracker blocklist curated by HaGeZi (opt-in under Strict)."),
@@ -207,12 +207,12 @@ public static class PrivacyShieldSourceCatalog
             PrivacyCategory.Malware | PrivacyCategory.Phishing,
             "Public-domain phishing and malware domains published by CERT Polska (NASK). Matches stay local with source/version provenance."),
         new(
-            "threatfox-domains",
-            "abuse.ch ThreatFox malicious domains",
-            "https://threatfox.abuse.ch/downloads/hostfile/",
-            "CC0-1.0",
-            PrivacyCategory.Malware,
-            "Public-domain C2, botnet, and malware hostfile indicators published by abuse.ch ThreatFox. Matches stay local with source/version provenance."),
+            "phishing-database",
+            "Phishing.Database active phishing domains",
+            "https://phish.co.za/latest/phishing-domains-ACTIVE.txt",
+            "MIT",
+            PrivacyCategory.Phishing,
+            "Active phishing domains curated by the Phishing.Database project. Matches stay local with source/version provenance."),
         new(
             "urlhaus-domains",
             "URLhaus malicious domains",
@@ -225,7 +225,7 @@ public static class PrivacyShieldSourceCatalog
         new(
             "hagezi-tif",
             "HaGeZi Threat Intelligence Feeds (Medium)",
-            "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/tif.medium.txt",
+            "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.medium-onlydomains.txt",
             "GPL-3.0",
             PrivacyCategory.Malware | PrivacyCategory.Phishing,
             "Malware, C2, phishing and scam domains curated by HaGeZi (live upstream feed). " +
