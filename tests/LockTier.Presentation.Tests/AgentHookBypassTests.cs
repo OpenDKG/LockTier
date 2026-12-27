@@ -115,7 +115,7 @@ public sealed class AgentHookBypassTests
 
             AssertHostDeny(host, exitCode, stdout, stderr);
 
-            var evidencePath = Path.Combine(localAppData.FullName, "LockTier", "agent-evidence.jsonl");
+            var evidencePath = EvidenceFilePath(localAppData.FullName);
             Assert.True(File.Exists(evidencePath), "Expected isolated agent-evidence.jsonl to be written.");
             var evidenceLines = File.ReadAllLines(evidencePath);
             Assert.Contains(
@@ -211,7 +211,7 @@ public sealed class AgentHookBypassTests
 
             AssertHostDeny("opencode", exitCode, stdout, stderr);
 
-            var evidencePath = Path.Combine(localAppData.FullName, "LockTier", "agent-evidence.jsonl");
+            var evidencePath = EvidenceFilePath(localAppData.FullName);
             Assert.True(File.Exists(evidencePath), "Expected isolated agent-evidence.jsonl to be written.");
             var evidenceLines = File.ReadAllLines(evidencePath);
             Assert.Contains(
@@ -290,7 +290,7 @@ public sealed class AgentHookBypassTests
 
             AssertHostDeny(host, exitCode, stdout, stderr);
 
-            var evidencePath = Path.Combine(localAppData.FullName, "LockTier", "agent-evidence.jsonl");
+            var evidencePath = EvidenceFilePath(localAppData.FullName);
             Assert.True(File.Exists(evidencePath), "Expected isolated agent-evidence.jsonl to be written.");
             var evidenceLines = File.ReadAllLines(evidencePath);
             Assert.Contains(
@@ -343,7 +343,7 @@ public sealed class AgentHookBypassTests
             Assert.Equal(0, exitCode);
             Assert.DoesNotContain("\"deny\"", stdout, StringComparison.OrdinalIgnoreCase);
 
-            var evidencePath = Path.Combine(localAppData.FullName, "LockTier", "agent-evidence.jsonl");
+            var evidencePath = EvidenceFilePath(localAppData.FullName);
             Assert.True(File.Exists(evidencePath), "Expected isolated agent-evidence.jsonl to be written.");
             var evidenceLines = File.ReadAllLines(evidencePath);
             Assert.Contains(
@@ -410,7 +410,7 @@ public sealed class AgentHookBypassTests
             AssertHostDeny("gemini", exitCode, stdout, stderr);
             Assert.Contains("vendor saw mapped path", stdout, StringComparison.Ordinal);
 
-            var evidencePath = Path.Combine(localAppData.FullName, "LockTier", "agent-evidence.jsonl");
+            var evidencePath = EvidenceFilePath(localAppData.FullName);
             Assert.True(File.Exists(evidencePath));
             Assert.Contains(
                 File.ReadAllLines(evidencePath),
@@ -595,6 +595,14 @@ public sealed class AgentHookBypassTests
             """);
     }
 
+    private static string LockTierAppDataRoot(string localAppDataOverride) =>
+        OperatingSystem.IsMacOS()
+            ? Path.Combine(localAppDataOverride, "Library", "Application Support")
+            : localAppDataOverride;
+
+    private static string EvidenceFilePath(string localAppDataOverride) =>
+        Path.Combine(LockTierAppDataRoot(localAppDataOverride), "LockTier", "agent-evidence.jsonl");
+
     private static (int ExitCode, string Stdout, string Stderr) RunProcess(
         string fileName,
         IReadOnlyList<string> args,
@@ -738,15 +746,16 @@ public sealed class AgentHookBypassTests
             Assert.DoesNotContain("\"cancel\":true", openStdout, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("Fail-closed", openStderr, StringComparison.OrdinalIgnoreCase);
 
-            var evidencePath = Path.Combine(sandbox.FullName, "LockTier", "agent-evidence.jsonl");
+            var appDataRoot = LockTierAppDataRoot(sandbox.FullName);
+            var evidencePath = EvidenceFilePath(sandbox.FullName);
             var openEvents = new LockTier.Presentation.AgentEvidenceStore(evidencePath).ReadRecent();
             var openEvent = Assert.Single(openEvents);
             Assert.Equal("GUARD_FAILED", openEvent.EventType);
             Assert.Equal("FAILED_OPEN", openEvent.EffectiveChannel);
 
             // 2) Opt-in fail-closed: same unavailable guard strictly denies the benign call.
-            Assert.True(LockTier.Contracts.Blackbox.AgentGuardFailurePolicyStore.SetFailClosed(true, sandbox.FullName));
-            Assert.True(LockTier.Contracts.Blackbox.AgentGuardFailurePolicyStore.IsFailClosed(sandbox.FullName));
+            Assert.True(LockTier.Contracts.Blackbox.AgentGuardFailurePolicyStore.SetFailClosed(true, appDataRoot));
+            Assert.True(LockTier.Contracts.Blackbox.AgentGuardFailurePolicyStore.IsFailClosed(appDataRoot));
 
             var (closedCode, closedStdout, closedStderr) = RunProcess(python, [scriptPath], sandbox.FullName, benignPayload, env);
             AssertHostDeny(host, closedCode, closedStdout, closedStderr);
