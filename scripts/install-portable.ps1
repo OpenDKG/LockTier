@@ -103,13 +103,25 @@ New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 $target = Join-Path $InstallDir "LockTier.Desktop.exe"
 Copy-Item $sourceItem.FullName $target -Force
 
-$communitySource = Join-Path (Split-Path -Parent $sourceItem.FullName) "community"
+$packageRoot = Split-Path -Parent $sourceItem.FullName
+
+# Copy required sibling native DLLs (e_sqlite3.dll, onnxruntime.dll, VC CRT) and bundled companions.
+Get-ChildItem -LiteralPath $packageRoot -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $InstallDir $_.Name) -Force
+}
+foreach ($companion in "locktier.exe", "locktier-neurald.exe", "LockTier.McpGuard.exe", "membridged.exe", "membridge-mcp.exe") {
+    $companionSrc = Join-Path $packageRoot $companion
+    if (Test-Path -LiteralPath $companionSrc -PathType Leaf) {
+        Copy-Item -LiteralPath $companionSrc -Destination (Join-Path $InstallDir $companion) -Force
+    }
+}
+
+$communitySource = Join-Path $packageRoot "community"
 if (Test-Path (Join-Path $communitySource "feed.json")) {
     Copy-Item $communitySource $InstallDir -Recurse -Force
 }
 
 # Keep the license texts with the installed programs, in one folder of our own.
-$packageRoot = Split-Path -Parent $sourceItem.FullName
 $licenseTarget = Join-Path $InstallDir "licenses"
 foreach ($document in "LICENSE", "NOTICE", "AUTHORS.md", "THIRD_PARTY_NOTICES.md",
     "licenses\dotnet\DOTNET-LIBRARY-LICENSE.txt", "licenses\dotnet\LICENSE.TXT", "licenses\dotnet\THIRD-PARTY-NOTICES.TXT") {

@@ -8,6 +8,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $ProgressPreference = 'SilentlyContinue'
 
 $apiUrl = if ($Version -eq 'latest') {
@@ -40,7 +41,7 @@ try {
 
     $sumsPath = Join-Path $tmpDir 'SHA256SUMS.txt'
     Invoke-WebRequest -Uri $sumsAsset.browser_download_url -OutFile $sumsPath -Headers $headers
-    $expectedLine = Get-Content $sumsPath | Where-Object { $_ -match '\s+locktier-cli-win-x64\.zip$' } | Select-Object -First 1
+    $expectedLine = Get-Content $sumsPath | Where-Object { $_ -match '\s+\*?locktier-cli-win-x64\.zip$' } | Select-Object -First 1
     if (-not $expectedLine) {
         throw "SHA256SUMS.txt does not contain a checksum entry for $($asset.name). Refusing unverified install."
     }

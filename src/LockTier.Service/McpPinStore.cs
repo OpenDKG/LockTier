@@ -89,10 +89,16 @@ public sealed class McpPinStore
                     ProtocolEra = request.ProtocolEra,
                     UpdatedBy = actorSid,
                     UpdatedUtc = DateTimeOffset.UtcNow,
-                    Tools = requestedTools.ToDictionary(
-                        t => t.Name,
-                        t => new PinnedToolRecord(t.DefinitionSha256, t.InputSchemaSha256),
-                        StringComparer.Ordinal),
+                    Tools = requestedTools
+                        .GroupBy(t => t.Name, StringComparer.Ordinal)
+                        .ToDictionary(
+                            g => g.Key,
+                            g =>
+                            {
+                                var last = g.Last();
+                                return new PinnedToolRecord(last.DefinitionSha256, last.InputSchemaSha256);
+                            },
+                            StringComparer.Ordinal),
                 };
 
                 document.Servers[serverId] = record;

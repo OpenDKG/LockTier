@@ -607,11 +607,18 @@ public sealed partial class ProtectionController(
             {
                 foreach (var decision in decisions.Where(decision => decision.IsAgentLockdown).ToList())
                 {
-                    await coordinator.RemoveAsync(
+                    var removeResult = await coordinator.RemoveAsync(
                         RuleIdentity.ForApp(decision.AppPath, FirewallDirection.Outbound),
                         actor,
                         cancellationToken).ConfigureAwait(false);
-                    decisions.Remove(decision);
+                    if (removeResult.Success)
+                    {
+                        decisions.Remove(decision);
+                    }
+                    else
+                    {
+                        error ??= $"Could not remove lockdown rule for {Path.GetFileName(decision.AppPath)}: {removeResult.ErrorMessage}";
+                    }
                 }
             }
 

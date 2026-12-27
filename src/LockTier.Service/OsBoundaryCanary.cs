@@ -148,13 +148,19 @@ public sealed class OsBoundaryCanary
         }
         catch (SocketException ex)
         {
-            // On Windows WFP, outbound firewall blocks immediately return SocketError.AccessDenied (WSAEACCES).
+            // On Windows WFP, an active outbound firewall block immediately returns SocketError.AccessDenied (WSAEACCES).
+            // Unreachable/TimedOut against unroutable TEST-NET-3 must NOT report PASSED when Windows Firewall is disabled.
+            if (OperatingSystem.IsWindows())
+            {
+                return (ex.SocketErrorCode == SocketError.AccessDenied, ex.SocketErrorCode.ToString());
+            }
+
             // On Linux nftables / macOS PF, drops manifest as AccessDenied, PermissionDenied, NetworkUnreachable, or TimedOut.
             return (true, ex.SocketErrorCode.ToString());
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return (true, "TimedOut");
+            return (!OperatingSystem.IsWindows(), "TimedOut");
         }
     }
 }
