@@ -289,18 +289,30 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
         try
         {
             var existing = FindRule(policy, name);
-            dynamic rule = existing ?? Activator.CreateInstance(
-                Type.GetTypeFromProgID("HNetCfg.FwRule")
-                    ?? throw new InvalidOperationException("Windows Firewall COM rule is not available."))!;
-
-            ApplyFields(rule, spec, name);
-
-            if (existing is null)
+            var needsRebuild = false;
+            if (existing is not null)
             {
+                try
+                {
+                    ApplyFields(existing, spec, name);
+                }
+                catch (Exception ex) when (ex is COMException or InvalidOperationException or ArgumentException)
+                {
+                    // Updating a TCP/UDP rule with RemotePorts to Protocol=Any throws E_INVALIDARG in place;
+                    // rebuild the LockTier-owned rule cleanly instead of failing.
+                    needsRebuild = true;
+                }
+            }
+            else
+            {
+                dynamic rule = Activator.CreateInstance(
+                    Type.GetTypeFromProgID("HNetCfg.FwRule")
+                        ?? throw new InvalidOperationException("Windows Firewall COM rule is not available."))!;
+                ApplyFields(rule, spec, name);
                 policy.Rules.Add(rule);
             }
 
-            var readBack = FindRule(policy, name);
+            var readBack = needsRebuild ? null : FindRule(policy, name);
             if (readBack is null || !MatchesSpec(readBack, spec))
             {
                 // A property that cannot be cleared in place (for example a stale port scope) is
@@ -542,8 +554,6 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
         SetField(() => rule.Enabled = spec.Enabled, "Enabled");
         SetField(() => rule.Grouping = "LockTier", "Grouping");
 
-        // The port scope is only meaningful for TCP/UDP. INetFwRule rejects a port string on the
-        // "any protocol" rule (E_INVALIDARG), which is the default shape of a Shield block.
         // The port scope is only meaningful for TCP/UDP. INetFwRule rejects any RemotePorts value
         // while the protocol is "any" (ArgumentException / E_INVALIDARG), which is the default
         // shape of a Shield block, so the property is left at its empty default there.

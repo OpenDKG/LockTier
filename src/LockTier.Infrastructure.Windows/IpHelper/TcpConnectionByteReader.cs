@@ -212,14 +212,16 @@ internal sealed class TcpConnectionByteReader : IDisposable
 
     private void WriteV6(in NativeMethods.TcpRowV6 row)
     {
+        // MIB_TCP6ROW (tcpmib.h): State (0), LocalAddr (4..19), dwLocalScopeId (20), dwLocalPort (24),
+        // RemoteAddr (28..43), dwRemoteScopeId (44), dwRemotePort (48) — total 52 bytes.
         var buffer = _row.DangerousGetHandle();
-        Marshal.Copy(row.LocalAddress, 0, buffer, 16);
-        Marshal.WriteInt32(buffer, 16, unchecked((int)row.LocalScopeId));
-        Marshal.WriteInt32(buffer, 20, unchecked((int)row.LocalPort));
-        Marshal.Copy(row.RemoteAddress, 0, IntPtr.Add(buffer, 24), 16);
-        Marshal.WriteInt32(buffer, 40, unchecked((int)row.RemoteScopeId));
-        Marshal.WriteInt32(buffer, 44, unchecked((int)row.RemotePort));
-        Marshal.WriteInt32(buffer, 48, unchecked((int)row.State));
+        Marshal.WriteInt32(buffer, 0, unchecked((int)row.State));
+        Marshal.Copy(row.LocalAddress, 0, IntPtr.Add(buffer, 4), 16);
+        Marshal.WriteInt32(buffer, 20, unchecked((int)row.LocalScopeId));
+        Marshal.WriteInt32(buffer, 24, unchecked((int)row.LocalPort));
+        Marshal.Copy(row.RemoteAddress, 0, IntPtr.Add(buffer, 28), 16);
+        Marshal.WriteInt32(buffer, 44, unchecked((int)row.RemoteScopeId));
+        Marshal.WriteInt32(buffer, 48, unchecked((int)row.RemotePort));
     }
 
     private sealed class NativeRowBuffer : SafeHandleZeroOrMinusOneIsInvalid

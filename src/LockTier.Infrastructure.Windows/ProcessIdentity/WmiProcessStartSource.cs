@@ -59,12 +59,18 @@ public sealed class WmiProcessStartSource : IProcessStartSource
 
     private void OnEventArrived(object sender, EventArrivedEventArgs e)
     {
+        using var newEvent = e.NewEvent;
+        if (newEvent is null)
+        {
+            return;
+        }
+
         try
         {
             var spawn = Map(
-                Convert.ToUInt32(e.NewEvent["ProcessID"], CultureInfo.InvariantCulture),
-                Convert.ToUInt32(e.NewEvent["ParentProcessID"], CultureInfo.InvariantCulture),
-                e.NewEvent["ProcessName"] as string,
+                Convert.ToUInt32(newEvent["ProcessID"], CultureInfo.InvariantCulture),
+                Convert.ToUInt32(newEvent["ParentProcessID"], CultureInfo.InvariantCulture),
+                newEvent["ProcessName"] as string,
                 _imagePathResolver,
                 DateTimeOffset.UtcNow);
             if (spawn is not null)

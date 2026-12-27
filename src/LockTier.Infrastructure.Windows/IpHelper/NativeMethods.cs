@@ -123,30 +123,55 @@ internal static class NativeMethods
             throw new Win32Exception((int)status);
         }
 
-        var buffer = Marshal.AllocHGlobal(size);
-        try
+        var rowSize = Marshal.SizeOf<T>();
+        for (var attempt = 0; attempt < 5; attempt++)
         {
-            status = query(buffer, ref size, false, addressFamily, tableClass, 0);
-            if (status != 0)
+            var allocSize = checked(size + 4096);
+            var callSize = allocSize;
+            var buffer = Marshal.AllocHGlobal(allocSize);
+            try
             {
-                throw new Win32Exception((int)status);
+                status = query(buffer, ref callSize, false, addressFamily, tableClass, 0);
+                if (status == ErrorInsufficientBuffer)
+                {
+                    size = Math.Max(callSize, allocSize);
+                    continue;
+                }
+
+                if (status != 0)
+                {
+                    throw new Win32Exception((int)status);
+                }
+
+                if (allocSize < sizeof(int))
+                {
+                    return rows;
+                }
+
+                var count = Marshal.ReadInt32(buffer);
+                if (count <= 0)
+                {
+                    return rows;
+                }
+
+                var maxRows = (allocSize - sizeof(int)) / rowSize;
+                var safeCount = Math.Min(count, maxRows);
+                var pointer = IntPtr.Add(buffer, sizeof(int));
+
+                for (var i = 0; i < safeCount; i++)
+                {
+                    rows.Add(Marshal.PtrToStructure<T>(pointer));
+                    pointer = IntPtr.Add(pointer, rowSize);
+                }
+
+                return rows;
             }
-
-            var count = Marshal.ReadInt32(buffer);
-            var rowSize = Marshal.SizeOf<T>();
-            var pointer = IntPtr.Add(buffer, sizeof(int));
-
-            for (var i = 0; i < count; i++)
+            finally
             {
-                rows.Add(Marshal.PtrToStructure<T>(pointer));
-                pointer = IntPtr.Add(pointer, rowSize);
+                Marshal.FreeHGlobal(buffer);
             }
+        }
 
-            return rows;
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(buffer);
-        }
+        throw new Win32Exception((int)ErrorInsufficientBuffer);
     }
 }
