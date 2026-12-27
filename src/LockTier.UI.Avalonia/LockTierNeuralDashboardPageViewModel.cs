@@ -351,6 +351,8 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         var isLolbin = LolbinProcessNames.Contains(normalizedApp);
         var isHighRiskC2Port = HighRiskC2Ports.Contains(port);
         var hasValidTempSignature = isTempOrDownloads && !isLolbin && HasTrustedAuthenticodeSignature(appPath);
+        var isProtectedInfraDomain = !string.IsNullOrWhiteSpace(host) &&
+            LocalThreatHeuristics.IsProtectedInfrastructureIndicator(host);
 
         string parentClass;
         bool isSigned;
@@ -422,6 +424,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             DestIsNewEndpoint: destIsNew,
             DestPort: port,
             Domain: isIpLiteral ? string.Empty : host,
+            IsProtectedInfraDomain: isProtectedInfraDomain,
             UserTrustedApp: userTrusted);
     }
 
@@ -495,20 +498,85 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromMilliseconds(50));
 
-    /// <summary>
-    /// Filters strictly known benign read-only process telemetry probes (such as Node.js
-    /// <c>pidusage</c> querying <c>win32_process</c> CPU/RAM stats by PID) before forwarding
-    /// to <c>locktier-neurald</c>. Any shell metacharacter or command chaining fails closed.
-    /// </summary>
-    internal static bool IsBenignTelemetryProcessSpawn(string normalizedApp, string commandLine)
+    private static readonly Regex CommandUrlRegex = new(
+        @"\bhttps?://[^\s""'<>|;()/`\\]+",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(50));
+
+    private static readonly HashSet<string> ShellPromptInitApps = new(StringComparer.OrdinalIgnoreCase)
     {
-        if (string.IsNullOrWhiteSpace(commandLine))
+        "powershell", "pwsh", "bash", "zsh", "sh",
+        "starship", "oh-my-posh", "zoxide", "fnm", "mise", "direnv", "conda",
+    };
+
+    private static readonly Regex BenignLocalShellInitRegex = new(
+        @"^(?:(?:""[^""\r\n]*[\\/])?(?:powershell|pwsh|bash|zsh|sh)(?:\.exe)?""?\s+(?:-(?:NoProfile|NonInteractive|NoLogo|l|i)\s+)*(?:-(?:c|Command)\s+)?['""]?)?(?:(?:""[^""\r\n]*[\\/])?(?:starship(?:\.exe)?""?\s+init\s+(?:powershell|pwsh|bash|zsh|fish)|oh-my-posh(?:\.exe)?""?\s+init\s+(?:pwsh|powershell|bash|zsh|fish)|zoxide(?:\.exe)?""?\s+init\s+(?:powershell|pwsh|bash|zsh|fish)|fnm(?:\.exe)?""?\s+env|mise(?:\.exe)?""?\s+activate(?:\s+(?:pwsh|powershell|bash|zsh|fish))?|direnv(?:\.exe)?""?\s+(?:hook|export)\s+(?:pwsh|powershell|bash|zsh|fish|json)|conda(?:\.exe)?""?\s+(?:shell\.[A-Za-z0-9_-]+\s+hook|activate\s+[A-Za-z0-9_.-]+)))(?:\s+(?:--[A-Za-z0-9_-]+(?:[=\s]+[^\s""'`;|&()<>]+)?|-[A-Za-z](?:\s+[^\s""'`;|&()<>]+)?))*['""]?\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(50));
+
+    private static readonly Regex BenignReadOnlyWebRequestPrefixRegex = new(
+        @"^(?:(?:""[^""\r\n]*\\)?(?:powershell|pwsh)(?:\.exe)?""?\s+)?(?:-(?:NoProfile|NonInteractive|NoLogo)\s+)*(?:-(?:c|Command)\s+)?(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\s+",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(50));
+
+    private static readonly Regex UnsafeWebRequestTokensRegex = new(
+        @"(?:(?:^|\s)-(?:outf\w*|inf\w*|body\b|enc\w*|encodedcommand\b|method\s+(?!get\b|head\b)[A-Za-z]+)|\b(?:iex|invoke-expression|start-process|saps|set-alias|sal)\b)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(50));
+
+    /// <summary>
+    /// Returns true only when <paramref name="commandLine"/> contains at least one valid HTTPS URL,
+    /// no plain HTTP URL, no userinfo spoofing, and every URL host resolves to a known protected
+    /// infrastructure domain in <see cref="LocalThreatHeuristics"/>.
+    /// </summary>
+    internal static bool HasOnlyProtectedHttpsUrls(string? commandLine)
+    {
+        if (string.IsNullOrWhiteSpace(commandLine) ||
+            !commandLine.Contains("://", StringComparison.Ordinal))
         {
             return false;
         }
 
-        if (!string.Equals(normalizedApp, "powershell", StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(normalizedApp, "pwsh", StringComparison.OrdinalIgnoreCase))
+        try
+        {
+            var foundAny = false;
+            foreach (Match match in CommandUrlRegex.Matches(commandLine))
+            {
+                var rawUrl = match.Value.TrimEnd('.', ',', ':', ')', ']', '}');
+                if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri) ||
+                    !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+                    !string.IsNullOrEmpty(uri.UserInfo) ||
+                    string.IsNullOrWhiteSpace(uri.DnsSafeHost))
+                {
+                    return false;
+                }
+
+                if (!LocalThreatHeuristics.IsProtectedInfrastructureIndicator(uri.DnsSafeHost))
+                {
+                    return false;
+                }
+
+                foundAny = true;
+            }
+
+            return foundAny;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Filters strictly known benign read-only process telemetry probes (such as Node.js
+    /// <c>pidusage</c> querying <c>win32_process</c> CPU/RAM stats by PID), local shell prompt/env
+    /// initializers with no URL or chaining, and read-only <c>Invoke-WebRequest</c>/<c>Invoke-RestMethod</c>
+    /// calls to known protected infrastructure domains before forwarding to <c>locktier-neurald</c>.
+    /// Any shell metacharacter or command chaining fails closed.
+    /// </summary>
+    internal static bool IsBenignTelemetryProcessSpawn(string normalizedApp, string commandLine)
+    {
+        if (string.IsNullOrWhiteSpace(commandLine))
         {
             return false;
         }
@@ -519,25 +587,53 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             return false;
         }
 
+        var isPowerShell =
+            string.Equals(normalizedApp, "powershell", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(normalizedApp, "pwsh", StringComparison.OrdinalIgnoreCase);
+
         try
         {
-            var match = BenignPidusageWmiRegex.Match(trimmed);
-            if (!match.Success)
+            if (isPowerShell)
             {
-                return false;
+                var match = BenignPidusageWmiRegex.Match(trimmed);
+                if (match.Success)
+                {
+                    var fmtGroup = match.Groups["fmt"];
+                    if (!fmtGroup.Success || string.IsNullOrEmpty(fmtGroup.Value))
+                    {
+                        return true;
+                    }
+
+                    var fmt = fmtGroup.Value;
+                    return "format-list".StartsWith(fmt, StringComparison.OrdinalIgnoreCase) ||
+                        "format-table".StartsWith(fmt, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(fmt, "fl", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(fmt, "ft", StringComparison.OrdinalIgnoreCase);
+                }
+
+                // Read-only Invoke-WebRequest / Invoke-RestMethod to known protected domains without
+                // piping, IEX, -OutFile, or mutating HTTP methods.
+                if (trimmed.IndexOf('|') < 0 &&
+                    BenignReadOnlyWebRequestPrefixRegex.IsMatch(trimmed) &&
+                    !UnsafeWebRequestTokensRegex.IsMatch(trimmed) &&
+                    HasOnlyProtectedHttpsUrls(trimmed))
+                {
+                    return true;
+                }
             }
 
-            var fmtGroup = match.Groups["fmt"];
-            if (!fmtGroup.Success || string.IsNullOrEmpty(fmtGroup.Value))
+            // Strictly benign local shell prompt / env init commands with NO URL and NO piping/chaining.
+            if (ShellPromptInitApps.Contains(normalizedApp) &&
+                trimmed.IndexOf('|') < 0 &&
+                !trimmed.Contains("://", StringComparison.Ordinal) &&
+                !trimmed.Contains(@"\\", StringComparison.Ordinal) &&
+                !UnsafeWebRequestTokensRegex.IsMatch(trimmed) &&
+                BenignLocalShellInitRegex.IsMatch(trimmed))
             {
                 return true;
             }
 
-            var fmt = fmtGroup.Value;
-            return "format-list".StartsWith(fmt, StringComparison.OrdinalIgnoreCase) ||
-                "format-table".StartsWith(fmt, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(fmt, "fl", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(fmt, "ft", StringComparison.OrdinalIgnoreCase);
+            return false;
         }
         catch (RegexMatchTimeoutException)
         {
@@ -577,6 +673,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         var isLolbin = LolbinProcessNames.Contains(normalizedApp);
         var hasValidTempSignature = isTempOrDownloads && !isLolbin && HasTrustedAuthenticodeSignature(path);
         var isSigned = isSystemDir || !isTempOrDownloads || hasValidTempSignature;
+        var isProtectedInfraDomain = HasOnlyProtectedHttpsUrls(commandLine);
         var snippet = commandLine.Trim();
         if (snippet.Length > 384)
         {
@@ -593,6 +690,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             IsSystemDir: isSystemDir,
             IsTempOrDownloads: isTempOrDownloads && !hasValidTempSignature,
             IsLolbin: isLolbin,
+            IsProtectedInfraDomain: isProtectedInfraDomain,
             UserTrustedApp: !isLolbin && isSigned && !isTempOrDownloads);
     }
 
@@ -608,7 +706,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             return SignatureVerifierForTests(filePath);
         }
 
-        if (!OperatingSystem.IsWindows())
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS())
         {
             return false;
         }
@@ -616,13 +714,24 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         try
         {
             var trimmed = filePath.Trim();
-            if (!File.Exists(trimmed))
+            string cacheKey;
+            if (File.Exists(trimmed))
+            {
+                var info = new FileInfo(trimmed);
+                cacheKey = $"{trimmed}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
+            }
+            else if (OperatingSystem.IsMacOS() &&
+                     Directory.Exists(trimmed) &&
+                     trimmed.EndsWith(".app", StringComparison.OrdinalIgnoreCase))
+            {
+                var dirInfo = new DirectoryInfo(trimmed);
+                cacheKey = $"{trimmed}|app|{dirInfo.LastWriteTimeUtc.Ticks}";
+            }
+            else
             {
                 return false;
             }
 
-            var info = new FileInfo(trimmed);
-            var cacheKey = $"{trimmed}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
             if (AuthenticodeCache.TryGetValue(cacheKey, out var cached))
             {
                 return cached;
@@ -633,9 +742,59 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
                 AuthenticodeCache.Clear();
             }
 
-            var verified = VerifyWindowsAuthenticode(trimmed);
+            var verified = OperatingSystem.IsWindows()
+                ? VerifyWindowsAuthenticode(trimmed)
+                : VerifyMacOsCodeSignature(trimmed);
             AuthenticodeCache[cacheKey] = verified;
             return verified;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool VerifyMacOsCodeSignature(string targetPath)
+    {
+        if (string.IsNullOrWhiteSpace(targetPath) || targetPath.StartsWith('-'))
+        {
+            return false;
+        }
+
+        try
+        {
+            var startInfo = new ProcessStartInfo("/usr/bin/codesign")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            startInfo.ArgumentList.Add("--verify");
+            startInfo.ArgumentList.Add("--strict");
+            startInfo.ArgumentList.Add("--");
+            startInfo.ArgumentList.Add(targetPath);
+
+            using var process = Process.Start(startInfo);
+            if (process is null)
+            {
+                return false;
+            }
+
+            if (!process.WaitForExit(1500))
+            {
+                try
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                }
+
+                return false;
+            }
+
+            return process.ExitCode == 0;
         }
         catch
         {

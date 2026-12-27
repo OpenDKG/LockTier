@@ -108,8 +108,11 @@ public sealed class NeuralGuardSettingsStore
                 Enabled = true,
                 StartWithWindows = true,
                 Mode = NeuralGuardMode.HighConfidenceAlert,
+                ModelDirectory = null,
+                SidecarPath = null,
                 PreExecutionAgentGuardEnabled = true,
                 PreExecutionMode = "block",
+                HybridClickFixEscalationEnabled = true,
                 AllowlistedAppFamilies = Array.Empty<string>(),
             };
         }
