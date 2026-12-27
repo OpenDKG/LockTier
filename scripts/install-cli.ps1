@@ -33,22 +33,25 @@ New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
 try {
     $zipPath = Join-Path $tmpDir $asset.name
     Write-Host "[LockTier CLI] Downloading $($asset.name) ($($release.tag_name))..." -ForegroundColor Cyan
-    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath -Headers $headers
+    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath -Headers $headers -UseBasicParsing
 
     if (-not $sumsAsset) {
         throw "Release $($release.tag_name) is missing SHA256SUMS.txt. Refusing unverified install."
     }
 
     $sumsPath = Join-Path $tmpDir 'SHA256SUMS.txt'
-    Invoke-WebRequest -Uri $sumsAsset.browser_download_url -OutFile $sumsPath -Headers $headers
-    $expectedLine = Get-Content $sumsPath | Where-Object { $_ -match '\s+\*?locktier-cli-win-x64\.zip$' } | Select-Object -First 1
+    Invoke-WebRequest -Uri $sumsAsset.browser_download_url -OutFile $sumsPath -Headers $headers -UseBasicParsing
+    $expectedLine = Get-Content $sumsPath |
+        ForEach-Object { $_.Trim("`r", ' ', "`t") } |
+        Where-Object { $_ -match '\s+\*?locktier-cli-win-x64\.zip$' } |
+        Select-Object -First 1
     if (-not $expectedLine) {
         throw "SHA256SUMS.txt does not contain a checksum entry for $($asset.name). Refusing unverified install."
     }
 
     $expectedHash = ($expectedLine -split '\s+')[0].Trim().ToLowerInvariant()
     $actualHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actualHash -ne $expectedHash) {
+    if ($actualHash -ine $expectedHash) {
         throw "SHA-256 mismatch for $($asset.name): expected $expectedHash, got $actualHash"
     }
     Write-Host "[LockTier CLI] SHA-256 verified ($actualHash)." -ForegroundColor Green
@@ -56,14 +59,33 @@ try {
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     Expand-Archive -Path $zipPath -DestinationPath $InstallDir -Force
 
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    if (-not $userPath) { $userPath = '' }
-    $entries = $userPath -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
-    if (-not ($entries | Where-Object { $_.TrimEnd('\') -ieq $InstallDir.TrimEnd('\') })) {
-        $newPath = if ($userPath) { "$userPath;$InstallDir" } else { $InstallDir }
-        [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
-        $env:Path = "$env:Path;$InstallDir"
-        Write-Host "[LockTier CLI] Added $InstallDir to your User PATH." -ForegroundColor Green
+    $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+    if (-not $envKey) {
+        $envKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+    }
+    try {
+        $hasPathValue = $envKey.GetValueNames() -contains 'Path'
+        $valueKind = if ($hasPathValue) {
+            $envKey.GetValueKind('Path')
+        } else {
+            [Microsoft.Win32.RegistryValueKind]::ExpandString
+        }
+        $userPath = [string]$envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $entries = $userPath -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+        $normalizedInstallDir = $InstallDir.TrimEnd('\')
+        $alreadyPresent = $entries | Where-Object {
+            $_.TrimEnd('\') -ieq $normalizedInstallDir -or
+            [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') -ieq $normalizedInstallDir
+        }
+        if (-not $alreadyPresent) {
+            $newPath = if ($userPath) { "$userPath;$InstallDir" } else { $InstallDir }
+            $envKey.SetValue('Path', $newPath, $valueKind)
+            $env:Path = "$env:Path;$InstallDir"
+            Write-Host "[LockTier CLI] Added $InstallDir to your User PATH." -ForegroundColor Green
+        }
+    }
+    finally {
+        $envKey.Dispose()
     }
 
     $exePath = Join-Path $InstallDir 'locktier.exe'

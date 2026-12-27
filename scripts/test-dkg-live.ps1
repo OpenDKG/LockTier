@@ -10,7 +10,8 @@ if ($DkgHome) {
 }
 
 $env:LOCKTIER_DKG_LIVE_TEST = "1"
-$dotnet = if (Get-Command dotnet -ErrorAction SilentlyContinue) { "dotnet" } else { "C:\Users\llm\.dotnet\dotnet.exe" }
+$dotnetCmd = Get-Command dotnet -ErrorAction SilentlyContinue
+$dotnet = if ($dotnetCmd) { $dotnetCmd.Source } else { Join-Path $env:USERPROFILE ".dotnet\dotnet.exe" }
 
 & $dotnet test "tests/LockTier.Presentation.Tests/LockTier.Presentation.Tests.csproj" `
     -c Release -p:RestoreLockedMode=true `

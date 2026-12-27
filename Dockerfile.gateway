@@ -5,12 +5,14 @@
 #   docker build -f Dockerfile.gateway -t locktier-gateway:latest .
 #
 # Run (Community):
-#   docker run --rm -p 8787:8787 locktier-gateway:latest \
-#     gateway --upstream https://<your-resource>.openai.azure.com --listen http://+:8787/ --mode block --redact
+#   docker run --rm -p 8787:8787 -e LOCKTIER_GATEWAY_TOKEN=<strong-random-token> locktier-gateway:latest \
+#     gateway --upstream https://<your-resource>.openai.azure.com --listen http://0.0.0.0:8787/ --allow-remote --mode block --redact
 #
-# Run (Enterprise with PII DLP + SIEM — mount license file read-only instead of passing secrets in env):
-#   docker run --rm -p 8787:8787 -v /path/to/license.key:/etc/locktier/license.key:ro locktier-gateway:latest \
-#     gateway --upstream https://<your-resource>.openai.azure.com --listen http://+:8787/ --mode block --redact --pii-dlp --siem-webhook https://<siem-endpoint>
+# Run (Enterprise with PII DLP + SIEM — --pii-dlp requires the commercial Enterprise image;
+#      mount license file read-only instead of passing secrets in env):
+#   docker run --rm -p 8787:8787 -e LOCKTIER_GATEWAY_TOKEN=<strong-random-token> \
+#     -v /path/to/license.key:/etc/locktier/license.key:ro locktier-gateway-enterprise:latest \
+#     gateway --upstream https://<your-resource>.openai.azure.com --listen http://0.0.0.0:8787/ --allow-remote --mode block --redact --pii-dlp --siem-webhook https://<siem-endpoint>
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src

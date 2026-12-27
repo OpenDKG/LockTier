@@ -73,7 +73,7 @@ try {
     for ($elapsed = 0; $elapsed -lt $Seconds; $elapsed += $IntervalSeconds) {
         Start-Sleep -Seconds $IntervalSeconds
         $now = Get-Date
-        $seconds = ($now - $last).TotalSeconds
+        $elapsedSeconds = ($now - $last).TotalSeconds
         $last = $now
 
         foreach ($pair in @(@("service", $service, $lastServiceCpu), @("ui", $ui, $lastUiCpu))) {
@@ -83,7 +83,7 @@ try {
             if ($process.HasExited) { continue }
             $cpuTime = $process.TotalProcessorTime
             $previous = $pair[2]
-            $cpuPercent = (($cpuTime - $previous).TotalMilliseconds / ($seconds * 1000)) / [Environment]::ProcessorCount * 100
+            $cpuPercent = (($cpuTime - $previous).TotalMilliseconds / ($elapsedSeconds * 1000)) / [Environment]::ProcessorCount * 100
             $rows.Add([pscustomobject]@{
                 TimestampUtc = $now.ToUniversalTime().ToString("O")
                 Process      = $name

@@ -58,12 +58,12 @@ function Remove-SafeItem {
     )
 
     if (-not (Test-Path -LiteralPath $Path)) {
-        return
+        return $false
     }
 
     if (Test-ReparsePath $Path) {
         Write-Warning "Skipped reparse point: $Path"
-        return
+        return $false
     }
 
     if ($Recurse) {
@@ -72,10 +72,23 @@ function Remove-SafeItem {
     else {
         Remove-Item -LiteralPath $Path -Force
     }
+
+    return $true
 }
 
 if (Get-Process -Name "LockTier.Desktop","LockTier.Service","Netpetra.Desktop","Netpetra.Service" -ErrorAction SilentlyContinue) {
     throw "LockTier is running. Close it before uninstalling."
+}
+
+$companionProcessNames = @("locktier", "locktier-neurald", "LockTier.McpGuard", "membridged", "membridge-mcp")
+foreach ($proc in @(Get-Process -Name $companionProcessNames -ErrorAction SilentlyContinue)) {
+    try {
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        Write-Host "Stopped companion process: $($proc.ProcessName) (PID $($proc.Id))"
+    }
+    catch {
+        Write-Warning "Could not stop $($proc.ProcessName) (PID $($proc.Id)): $($_.Exception.Message)"
+    }
 }
 
 $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
@@ -91,9 +104,10 @@ $startMenu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
 $shortcutPath = Join-Path $startMenu "LockTier.lnk"
 $legacyShortcutPath = Join-Path $startMenu "Netpetra.lnk"
 foreach ($candidate in @($shortcutPath, $legacyShortcutPath)) {
-    if (Test-Path $candidate) {
-        Remove-SafeItem -Path $candidate
-        Write-Host "Removed shortcut: $candidate"
+    if (Test-Path -LiteralPath $candidate) {
+        if (Remove-SafeItem -Path $candidate) {
+            Write-Host "Removed shortcut: $candidate"
+        }
     }
 }
 
@@ -102,13 +116,21 @@ $installedFiles = @(
     (Join-Path $InstallDir "LockTier.Service.exe"),
     (Join-Path $InstallDir "Netpetra.Desktop.exe"),
     (Join-Path $InstallDir "Netpetra.Service.exe"),
+    (Join-Path $InstallDir "locktier.exe"),
+    (Join-Path $InstallDir "locktier-neurald.exe"),
+    (Join-Path $InstallDir "LockTier.McpGuard.exe"),
+    (Join-Path $InstallDir "membridged.exe"),
+    (Join-Path $InstallDir "membridge-mcp.exe"),
+    (Join-Path $InstallDir "e_sqlite3.dll"),
+    (Join-Path $InstallDir "onnxruntime.dll"),
     (Join-Path $InstallDir "install.json")
 )
 
 foreach ($file in $installedFiles) {
-    if (Test-Path $file) {
-        Remove-SafeItem -Path $file
-        Write-Host "Removed: $file"
+    if (Test-Path -LiteralPath $file) {
+        if (Remove-SafeItem -Path $file) {
+            Write-Host "Removed: $file"
+        }
     }
 }
 
@@ -117,31 +139,33 @@ $licenseDir = Join-Path $InstallDir "licenses"
 foreach ($document in "LICENSE", "NOTICE", "AUTHORS.md", "THIRD_PARTY_NOTICES.md",
     "dotnet\DOTNET-LIBRARY-LICENSE.txt", "dotnet\LICENSE.TXT", "dotnet\THIRD-PARTY-NOTICES.TXT") {
     $licenseFile = Join-Path $licenseDir $document
-    if (Test-Path -LiteralPath $licenseFile) { Remove-SafeItem -Path $licenseFile }
+    if (Test-Path -LiteralPath $licenseFile) { [void](Remove-SafeItem -Path $licenseFile) }
 }
 foreach ($folder in (Join-Path $licenseDir "dotnet"), $licenseDir) {
     if ((Test-Path -LiteralPath $folder) -and -not (Get-ChildItem -LiteralPath $folder -Force)) {
-        Remove-SafeItem -Path $folder
+        [void](Remove-SafeItem -Path $folder)
     }
 }
 
 $communityDir = Join-Path $InstallDir "community"
 $communityFeed = Join-Path $communityDir "feed.json"
-if (Test-Path $communityFeed) {
-    Remove-SafeItem -Path $communityFeed
-    Write-Host "Removed: $communityFeed"
+if (Test-Path -LiteralPath $communityFeed) {
+    if (Remove-SafeItem -Path $communityFeed) {
+        Write-Host "Removed: $communityFeed"
+    }
 }
-if ((Test-Path $communityDir) -and -not (Get-ChildItem $communityDir -Force)) {
-    Remove-SafeItem -Path $communityDir
+if ((Test-Path -LiteralPath $communityDir) -and -not (Get-ChildItem -LiteralPath $communityDir -Force)) {
+    [void](Remove-SafeItem -Path $communityDir)
 }
 
 $legacyInstallDir = Join-Path $env:LOCALAPPDATA "Programs\Netpetra"
 foreach ($dir in @($InstallDir, $legacyInstallDir)) {
-    if (Test-Path $dir) {
-        $remaining = @(Get-ChildItem $dir -Force)
+    if (Test-Path -LiteralPath $dir) {
+        $remaining = @(Get-ChildItem -LiteralPath $dir -Force)
         if ($remaining.Count -eq 0) {
-            Remove-SafeItem -Path $dir
-            Write-Host "Removed empty directory: $dir"
+            if (Remove-SafeItem -Path $dir) {
+                Write-Host "Removed empty directory: $dir"
+            }
         }
         else {
             Write-Host "Kept $dir because it still contains files:" -ForegroundColor Yellow
@@ -154,17 +178,19 @@ if ($RemoveData) {
     foreach ($dataDir in @((Join-Path $env:LOCALAPPDATA "LockTier"), (Join-Path $env:LOCALAPPDATA "Netpetra"))) {
         foreach ($name in @("locktier.db", "locktier.db-wal", "locktier.db-shm", "netpetra.db", "netpetra.db-wal", "netpetra.db-shm")) {
             $path = Join-Path $dataDir $name
-            if (Test-Path $path) {
-                Remove-SafeItem -Path $path
-                Write-Host "Removed data file: $path"
+            if (Test-Path -LiteralPath $path) {
+                if (Remove-SafeItem -Path $path) {
+                    Write-Host "Removed data file: $path"
+                }
             }
         }
 
-        if (Test-Path $dataDir) {
-            $remainingData = @(Get-ChildItem $dataDir -Force)
+        if (Test-Path -LiteralPath $dataDir) {
+            $remainingData = @(Get-ChildItem -LiteralPath $dataDir -Force)
             if ($remainingData.Count -eq 0) {
-                Remove-SafeItem -Path $dataDir
-                Write-Host "Removed empty data directory: $dataDir"
+                if (Remove-SafeItem -Path $dataDir) {
+                    Write-Host "Removed empty data directory: $dataDir"
+                }
             }
         }
     }

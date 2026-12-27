@@ -14,17 +14,43 @@ fi
 VERSION="${LOCKTIER_VERSION:-latest}"
 PROFILE="${LOCKTIER_PROFILE:-standard}"
 
+usage() {
+  cat <<'EOF'
+Usage: install-cli.sh [--profile <standard|ai-only|ai-devsecops|web3|web3-shield>] [-h|--help]
+
+Environment variables:
+  LOCKTIER_REPO     GitHub repository (default: OpenDKG/LockTier)
+  LOCKTIER_VERSION  Release tag or 'latest' (default: latest)
+  LOCKTIER_PROFILE  CLI profile (default: standard)
+  LOCKTIER_CLI_DIR  Target install directory (default: /usr/local/bin)
+EOF
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
     --profile)
+      if [ $# -lt 2 ]; then
+        echo "ERROR: --profile requires a value." >&2
+        usage >&2
+        exit 1
+      fi
       shift
-      PROFILE="${1:-standard}"
+      PROFILE="$1"
       ;;
     --profile=*)
       PROFILE="${1#*=}"
       ;;
+    *)
+      echo "ERROR: Unknown option: $1" >&2
+      usage >&2
+      exit 1
+      ;;
   esac
-  shift || true
+  shift
 done
 
 OS="$(uname -s)"
@@ -70,16 +96,17 @@ if ! curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"; the
   exit 1
 fi
 
-EXPECTED="$(tr -d '\r' < "${TMP_DIR}/SHA256SUMS.txt" | grep -E "[[:space:]]\*?${ASSET}$" | awk '{print $1}' | head -n 1 || true)"
+ASSET_REGEX="${ASSET//./\\.}"
+EXPECTED="$(tr -d '\r' < "${TMP_DIR}/SHA256SUMS.txt" | grep -E "[[:space:]]\*?${ASSET_REGEX}[[:space:]]*$" | awk '{print $1}' | head -n 1 | tr '[:upper:]' '[:lower:]' || true)"
 if [ -z "$EXPECTED" ]; then
   echo "ERROR: No SHA-256 checksum entry found for ${ASSET} in SHA256SUMS.txt. Refusing unverified install." >&2
   exit 1
 fi
 
 if command -v sha256sum >/dev/null 2>&1; then
-  ACTUAL="$(sha256sum "${TMP_DIR}/${ASSET}" | awk '{print $1}')"
+  ACTUAL="$(sha256sum "${TMP_DIR}/${ASSET}" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
 elif command -v shasum >/dev/null 2>&1; then
-  ACTUAL="$(shasum -a 256 "${TMP_DIR}/${ASSET}" | awk '{print $1}')"
+  ACTUAL="$(shasum -a 256 "${TMP_DIR}/${ASSET}" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
 else
   echo "ERROR: Neither sha256sum nor shasum is available to verify ${ASSET}. Refusing unverified install." >&2
   exit 1

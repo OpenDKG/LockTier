@@ -17,9 +17,8 @@ param(
 $ErrorActionPreference = "Stop"
 $logs = Join-Path ([System.IO.Path]::GetTempPath()) ("locktier-smoke-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $logs | Out-Null
-$crashLog = Join-Path $env:LOCALAPPDATA "LockTier\logs\crash.log"
-Remove-Item -LiteralPath $crashLog -Force -ErrorAction SilentlyContinue
 $env:LOCKTIER_DATA_DIR = Join-Path $logs "data"
+$crashLog = Join-Path $env:LOCKTIER_DATA_DIR "logs\crash.log"
 
 function Test-StaysUp([string]$Name, [string]$Path, [string]$Library) {
     $out = Join-Path $logs "$Name.out.txt"
@@ -41,6 +40,11 @@ function Test-StaysUp([string]$Name, [string]$Path, [string]$Library) {
     }
 }
 
-Test-StaysUp "LockTier desktop" $Desktop "libSkiaSharp.dll"
-Test-StaysUp "LockTier service" $Service "e_sqlite3.dll"
-if (Test-Path -LiteralPath $crashLog) { throw "The desktop wrote a crash log:`n$(Get-Content -LiteralPath $crashLog -Raw)" }
+try {
+    Test-StaysUp "LockTier desktop" $Desktop "libSkiaSharp.dll"
+    Test-StaysUp "LockTier service" $Service "e_sqlite3.dll"
+    if (Test-Path -LiteralPath $crashLog) { throw "The desktop wrote a crash log:`n$(Get-Content -LiteralPath $crashLog -Raw)" }
+}
+finally {
+    Remove-Item -LiteralPath $logs -Recurse -Force -ErrorAction SilentlyContinue
+}
