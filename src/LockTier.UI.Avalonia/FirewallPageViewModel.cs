@@ -588,8 +588,8 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
 
     /// <summary>
     /// Applies a real OS firewall outbound block rule when ThreatShield confirms a
-    /// verified <c>block</c> threat in Block mode. Never blocks critical OS/LockTier binaries
-    /// without a specific malicious remote IP.
+    /// verified <c>block</c> threat in Block mode. Always requires a specific valid remote IP
+    /// so a domain-only Bloom hit can never create an app-wide firewall kill rule.
     /// </summary>
     public async Task<bool> TryAutoBlockThreatEndpointAsync(string? appPath, string? remoteIp, string reason)
     {
@@ -604,15 +604,8 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
             return false;
         }
 
-        var fileName = Path.GetFileName(path);
-        var isProtectedOsOrSelf =
-            fileName.Equals("svchost.exe", StringComparison.OrdinalIgnoreCase) ||
-            fileName.Equals("lsass.exe", StringComparison.OrdinalIgnoreCase) ||
-            fileName.Equals("services.exe", StringComparison.OrdinalIgnoreCase) ||
-            fileName.StartsWith("LockTier", StringComparison.OrdinalIgnoreCase);
-
-        var hasRemoteIp = !string.IsNullOrWhiteSpace(remoteIp) && System.Net.IPAddress.TryParse(remoteIp, out _);
-        if (isProtectedOsOrSelf && !hasRemoteIp)
+        var trimmedRemoteIp = (remoteIp ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(trimmedRemoteIp) || !System.Net.IPAddress.TryParse(trimmedRemoteIp, out _))
         {
             return false;
         }
@@ -621,15 +614,13 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
         {
             var spec = new RuleSpec
             {
-                ManagedRuleId = hasRemoteIp
-                    ? RuleIdentity.ForApp($"{path}#tb:{remoteIp}", FirewallDirection.Outbound)
-                    : RuleIdentity.ForApp(path, FirewallDirection.Outbound),
+                ManagedRuleId = RuleIdentity.ForApp($"{path}#tb:{trimmedRemoteIp}", FirewallDirection.Outbound),
                 AppPath = path,
                 Direction = FirewallDirection.Outbound,
                 Action = FirewallAction.Block,
                 Profiles = FirewallProfile.Domain | FirewallProfile.Private | FirewallProfile.Public,
                 Protocol = ParseProtocol("Any"),
-                RemoteAddresses = hasRemoteIp ? [remoteIp!] : Array.Empty<string>(),
+                RemoteAddresses = [trimmedRemoteIp],
                 Enabled = true,
                 CreatedBy = "LockTier ThreatShield",
                 Description = $"ThreatShield auto-block: {reason}",

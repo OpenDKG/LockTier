@@ -178,8 +178,14 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
 
     private static readonly HashSet<string> BrowserProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "safari", "arc",
-        "waterfox", "librewolf", "thorium", "chromium", "msedgewebview2", "webview2", "guardian",
+        "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "safari", "arc", "zen",
+        "waterfox", "librewolf", "thorium", "chromium", "tor", "msedgewebview2", "webview2", "guardian",
+    };
+
+    private static readonly HashSet<string> TrustedP2pAndMediaProcessNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "qbittorrent", "transmission", "transmission-qt", "transmission-gtk", "deluge", "deluged",
+        "obs64", "obs", "tor",
     };
 
     private static readonly HashSet<string> AiAgentProcessNames = new(StringComparer.OrdinalIgnoreCase)
@@ -234,10 +240,13 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             PruneObservedFlows(now);
         }
 
+        const int MaxEnqueuesPerTick = 8;
+        const int MaxEnqueuesPerAppPerTick = 2;
         var enqueued = 0;
+        Dictionary<string, int>? perAppEnqueued = null;
         foreach (var row in connections)
         {
-            if (enqueued >= 8)
+            if (enqueued >= MaxEnqueuesPerTick)
             {
                 break;
             }
@@ -276,6 +285,16 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
                 appName = "unknown";
             }
 
+            // Cap per-app enqueues per poll tick so socket-heavy P2P apps (e.g. qBittorrent)
+            // cannot starve other applications out of _observedFlows or the neural queue.
+            var normalizedApp = NormalizeProcessFamily(appName);
+            if (perAppEnqueued is not null &&
+                perAppEnqueued.TryGetValue(normalizedApp, out var appEnqueued) &&
+                appEnqueued >= MaxEnqueuesPerAppPerTick)
+            {
+                continue;
+            }
+
             var appPath = row.Source?.AppPath ?? string.Empty;
             var key = $"{appName}|{host}:{port}";
             if (_observedFlows.TryGetValue(key, out var until) && until > now)
@@ -312,6 +331,8 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
 
             if (_client.TryEnqueue(ev))
             {
+                perAppEnqueued ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                perAppEnqueued[normalizedApp] = perAppEnqueued.TryGetValue(normalizedApp, out var count) ? count + 1 : 1;
                 enqueued++;
             }
         }
@@ -349,7 +370,9 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             appPath.StartsWith("/sbin/", StringComparison.OrdinalIgnoreCase);
 
         var isLolbin = LolbinProcessNames.Contains(normalizedApp);
-        var isHighRiskC2Port = HighRiskC2Ports.Contains(port);
+        var isLoopbackDest = (IPAddress.TryParse(host, out var parsedHostIp) && IPAddress.IsLoopback(parsedHostIp)) ||
+                             string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase);
+        var isHighRiskC2Port = HighRiskC2Ports.Contains(port) && !isLoopbackDest;
         var hasValidTempSignature = isTempOrDownloads && !isLolbin && HasTrustedAuthenticodeSignature(appPath);
         var isProtectedInfraDomain = !string.IsNullOrWhiteSpace(host) &&
             LocalThreatHeuristics.IsProtectedInfrastructureIndicator(host);
@@ -379,6 +402,13 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             isSigned = true;
             userTrusted = true;
             destIsNew = isHighRiskC2Port;
+        }
+        else if (TrustedP2pAndMediaProcessNames.Contains(normalizedApp))
+        {
+            parentClass = "system";
+            isSigned = true;
+            userTrusted = true;
+            destIsNew = false;
         }
         else if (AiAgentProcessNames.Contains(normalizedApp))
         {

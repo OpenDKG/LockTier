@@ -79,8 +79,11 @@ public sealed partial class ThreatShieldPageViewModel
                 ? $"ioc:ip:{host}"
                 : $"ioc:domain:{host}";
 
+            var isProtectedInfra = LocalThreatHeuristics.IsProtectedInfrastructureIndicator(host) ||
+                                   LocalThreatHeuristics.IsProtectedInfrastructureIndicator(indicator);
+
             // 1. Fast ~0.01 ms in-memory Bloom filter + live community flags check (with CDN/messenger/common-app filter & 60m dedup)
-            if (!LocalThreatHeuristics.IsProtectedInfrastructureIndicator(indicator) &&
+            if (!isProtectedInfra &&
                 !IsTrustedCommonProcess(appName) &&
                 _liveCommunityFlags.TryGetValue(indicator, out var liveCat))
             {
@@ -97,7 +100,7 @@ public sealed partial class ThreatShieldPageViewModel
                 continue;
             }
 
-            if (bloom is not null && bloom.MightContain(indicator))
+            if (!isProtectedInfra && bloom is not null && bloom.MightContain(indicator))
             {
                 var remoteIp = IPAddress.TryParse(host, out _) ? host : null;
                 _ = VerifyBloomHitAsync(indicator, $"Live Connection ({appName})", filePath: null, appPath: appPath, remoteIp: remoteIp);
@@ -289,8 +292,12 @@ public sealed partial class ThreatShieldPageViewModel
                     var qRes = _quarantineStore.QuarantineFile(filePath, $"Auto-quarantined verified {category} threat ({indicator})");
                     enforcementNote = qRes.Success ? " · Auto-quarantined" : $" · Quarantine skipped ({qRes.Message})";
                 }
-                // Real enforcement #2: apply OS firewall outbound block rule for confirmed malicious connection
-                else if (!string.IsNullOrWhiteSpace(appPath) && _onBlockThreatEndpoint is not null)
+                // Real enforcement #2: apply OS firewall outbound block rule for confirmed malicious IP connection.
+                // Never create an app-wide firewall kill rule from a domain-only hit (domain hits stay alert/DNS-blocked).
+                else if (!string.IsNullOrWhiteSpace(appPath) &&
+                         !string.IsNullOrWhiteSpace(remoteIp) &&
+                         IPAddress.TryParse(remoteIp, out _) &&
+                         _onBlockThreatEndpoint is not null)
                 {
                     var blocked = await _onBlockThreatEndpoint(appPath, remoteIp, $"{category} ({indicator})").ConfigureAwait(false);
                     enforcementNote = blocked ? " · Firewall rule applied" : " · Firewall enforcement pending";
