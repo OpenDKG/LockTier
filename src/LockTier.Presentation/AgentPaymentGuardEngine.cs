@@ -46,9 +46,14 @@ public sealed class AgentPaymentGuardEngine
     // Read-only RPC / wallet inspection tools that must NEVER trigger false positives.
     private static readonly HashSet<string> ReadOnlyToolNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "eth_call", "eth_getbalance", "eth_estimategas", "eth_gasprice", "eth_blocknumber",
-        "eth_chainid", "eth_gettransactionbyhash", "eth_gettransactionreceipt", "eth_getcode",
-        "eth_getlogs", "eth_getstorageat", "eth_gettransactioncount",
+        "eth_call", "eth_getbalance", "eth_estimategas", "eth_simulatev1", "eth_getblockbynumber",
+        "eth_gasprice", "eth_blocknumber", "eth_chainid", "eth_gettransactionbyhash",
+        "eth_gettransactionreceipt", "eth_getcode", "eth_getlogs", "eth_getstorageat",
+        "eth_gettransactioncount",
+        "simulatetransaction", "simulate_transaction",
+        "decoderawtransaction", "decode_raw_transaction",
+        "listunspent", "list_unspent",
+        "decodepayreq", "decode_payreq",
         "get_balance", "getbalance", "read_contract", "readcontract", "estimate_gas",
         "get_transaction", "gettransaction", "list_payments", "listpayments", "get_allowance",
         "getallowance", "get_token_balance", "gettokenbalance", "check_balance", "wallet_balance",
@@ -62,6 +67,50 @@ public sealed class AgentPaymentGuardEngine
         "list_balance", "listbalance", "list_payouts", "listpayouts", "list_refunds", "listrefunds",
         "list_disputes", "listdisputes", "get_test_clock", "gettestclock",
     };
+
+    private static readonly HashSet<string> Web3ReadOnlyRpcNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "eth_call", "eth_estimategas", "eth_simulatev1", "eth_getblockbynumber",
+        "simulatetransaction", "simulate_transaction",
+        "decoderawtransaction", "decode_raw_transaction",
+        "listunspent", "list_unspent",
+        "decodepayreq", "decode_payreq",
+    };
+
+    private static bool IsWeb3ReadOnlyRpcName(string? toolName)
+    {
+        if (string.IsNullOrWhiteSpace(toolName)) return false;
+        var clean = StripInvisibleChars(toolName).Trim();
+        return Web3ReadOnlyRpcNames.Contains(clean) || Web3ReadOnlyRpcNames.Contains(NormalizeToolNameForLookup(clean));
+    }
+
+    private static bool IsStateChangingEvmCalldata(string calldata)
+    {
+        if (!calldata.StartsWith("0x", StringComparison.OrdinalIgnoreCase) || calldata.Length < 10)
+        {
+            return false;
+        }
+
+        var selector = calldata.Substring(2, 8).ToLowerInvariant();
+        return selector is SelectorApprove or SelectorIncreaseAllowance or SelectorSetApprovalForAll
+                   or SelectorTransfer or SelectorTransferFrom
+                   or SelectorPermitEip2612 or SelectorPermit2Approve or SelectorPermit2Single or SelectorPermit2Batch
+                   or SelectorTransferWithAuth or SelectorReceiveWithAuth or SelectorTransferWithAuthBytes
+               || MulticallSelectors.Contains(selector);
+    }
+
+    private static bool IsReadOnlyToolName(string? toolName)
+    {
+        if (string.IsNullOrWhiteSpace(toolName)) return false;
+        var clean = StripInvisibleChars(toolName).Trim();
+        if (ReadOnlyToolNames.Contains(clean)) return true;
+        var norm = NormalizeToolNameForLookup(clean);
+        if (ReadOnlyToolNames.Contains(norm)) return true;
+        return norm.StartsWith("get_", StringComparison.Ordinal) ||
+               norm.StartsWith("list_", StringComparison.Ordinal) ||
+               norm.StartsWith("decode_", StringComparison.Ordinal) ||
+               norm.StartsWith("verify_", StringComparison.Ordinal);
+    }
 
     // Blind signing tool names (blocked when BlockBlindSigning=true unless structured EIP-712 preview is used).
     private static readonly HashSet<string> BlindSignToolNames = new(StringComparer.OrdinalIgnoreCase)
@@ -79,7 +128,7 @@ public sealed class AgentPaymentGuardEngine
         "sign_message_raw", "blind_sign", "raw_sign",
         "eth_sign_typed_data", "eth_sign_typed_data_v1", "eth_sign_typed_data_v2",
         "sign_typed_data", "sign_typed_data_v1", "sign_typed_data_v2",
-        "sign_all_transactions", "solana_sign_all_transactions", "sign_and_send_transaction",
+        "sign_all_transactions", "solana_sign_all_transactions",
         "solana_sign_and_send_transaction", "send_all_transactions",
     };
 
@@ -125,8 +174,8 @@ public sealed class AgentPaymentGuardEngine
     [
         "chain_id", "chainId", "pubkey", "public_key", "publicKey", "mint", "mint_address",
         "escrow", "escrow_address", "erc8183", "stripe", "x402", "wallet", "wallet_address",
-        "tx_hash", "txHash", "spender", "evaluator", "evaluator_address", "hook", "hook_address",
-        "hooks", "token_address", "tokenAddress", "contract_address", "verifyingContract",
+        "tx_hash", "txHash", "spender", "evaluator", "evaluator_address", "hook_address",
+        "token_address", "tokenAddress", "contract_address", "verifyingContract",
         "session_cap_usd", "mpp_session_cap", "session_budget_usd", "max_spend_usd", "budget_usd",
     ];
 
@@ -362,7 +411,7 @@ public sealed class AgentPaymentGuardEngine
     {
         if (string.IsNullOrWhiteSpace(toolName)) return false;
         var clean = StripInvisibleChars(toolName).Trim();
-        if (ReadOnlyToolNames.Contains(clean)) return false;
+        if (IsReadOnlyToolName(clean)) return false;
         var canonical = CanonicalizePaymentToolName(clean);
         if (BlindSignToolNames.Contains(clean) || BlindSignToolNames.Contains(canonical))
         {
@@ -431,7 +480,7 @@ public sealed class AgentPaymentGuardEngine
     public PaymentGuardDecision EvaluateMcpToolCall(string serverId, string toolName, string? rawArgumentsJson)
     {
         var cleanTool = StripInvisibleChars(toolName ?? string.Empty).Trim();
-        var isReadOnlyTool = ReadOnlyToolNames.Contains(cleanTool);
+        var isReadOnlyTool = IsReadOnlyToolName(cleanTool);
         var isNamedPaymentTool = IsPaymentOrSigningToolName(cleanTool);
         JsonDocument? doc = null;
         try
@@ -494,7 +543,7 @@ public sealed class AgentPaymentGuardEngine
             var isMppSessionContext = hasCryptoRailContext && IsMppSessionTool(normalizedTool, normalizedMethod, doc);
             var paymentAmbiguityReason = string.Empty;
             var hasAmbiguousPaymentFields = doc is not null &&
-                                            TryFindPaymentFieldAmbiguity(doc.RootElement, out paymentAmbiguityReason);
+                                            TryFindPaymentFieldAmbiguity(doc.RootElement, isErcEscrowContext, out paymentAmbiguityReason);
 
             // Context-gated generic non-crypto MCP tools (set_owner, update_authority, set_quota,
             // fund_job, escrow_job, approve_expense) do not enter payment/crypto enforcement without
@@ -504,17 +553,20 @@ public sealed class AgentPaymentGuardEngine
                 return new PaymentGuardDecision(true, "ALLOW", "Generic non-crypto tool call without payment/blockchain rail indicators.", IsPaymentContext: false);
             }
 
-            // A read-only tool/method name is only trusted when the arguments do not carry
-            // state-changing calldata or a conflicting non-read-only RPC method.
-            var readOnlyInvocation = ReadOnlyToolNames.Contains(effectiveMethod) || (isReadOnlyTool && !hasRpcMethod);
-            var readOnlyCalldata = !hasCalldata || IsReadOnlyViewCalldata(StripInvisibleChars(calldata!).Trim());
-            if (readOnlyInvocation && !isBlindSign && !isStructuredTypedData && readOnlyCalldata && !hasAmbiguousPaymentFields &&
+            // Standard Web3 read-only RPCs (eth_call, eth_estimateGas, eth_simulateV1, eth_getBlockByNumber,
+            // simulateTransaction, decoderawtransaction, listunspent, decodepayreq) never enter
+            // InspectEvmCalldata or debit PaymentSpendLedger. Generic get_*/list_*/decode_*/verify_* tools
+            // are also exempt unless they smuggle known state-changing EVM calldata (approve/transfer/multicall).
+            var readOnlyInvocation = IsReadOnlyToolName(effectiveMethod) || (isReadOnlyTool && !hasRpcMethod);
+            var isWeb3ReadOnlyRpc = IsWeb3ReadOnlyRpcName(effectiveMethod) || (!hasRpcMethod && IsWeb3ReadOnlyRpcName(cleanTool));
+            var safeCalldataForReadOnly = isWeb3ReadOnlyRpc || !hasCalldata || !IsStateChangingEvmCalldata(StripInvisibleChars(calldata!).Trim());
+            if (readOnlyInvocation && safeCalldataForReadOnly && !isBlindSign && !isStructuredTypedData && !hasAmbiguousPaymentFields &&
                 !isErcEscrowContext && !isMppSessionContext && !ambiguousMethodOverride)
             {
                 return new PaymentGuardDecision(
                     true,
                     "ALLOW",
-                    ReadOnlyToolNames.Contains(effectiveMethod) ? "Read-only RPC method." : "Read-only query tool.",
+                    IsReadOnlyToolName(effectiveMethod) ? "Read-only RPC method." : "Read-only query tool.",
                     IsPaymentContext: false);
             }
             var isPaymentContext = isNamedPaymentTool || isBlindSign || isStructuredTypedData || isAuthorityChange || isRawTransaction ||
@@ -625,6 +677,7 @@ public sealed class AgentPaymentGuardEngine
             string? rawAmount = null;
             string? rawUsdAmount = null;
             string? merchantDomain = null;
+            var amountIsBaseUnits = false;
 
             if (doc is not null)
             {
@@ -664,7 +717,25 @@ public sealed class AgentPaymentGuardEngine
                     chainId = NormalizeChainId(chainVal!);
                 }
 
-                if (TryExtractFirstScalarProperty(doc.RootElement, out var amtVal, "amount", "value", "maxAmountRequired", "max_amount_required", "amount_units", "lamports", "wei"))
+                if (TryExtractFirstScalarProperty(doc.RootElement, out var lamportsVal, "lamports"))
+                {
+                    rawAmount = StripInvisibleChars(lamportsVal!).Trim();
+                    amountIsBaseUnits = true;
+                    if (string.IsNullOrWhiteSpace(tokenContract) && string.IsNullOrWhiteSpace(tokenSymbol))
+                    {
+                        tokenSymbol = "SOL";
+                    }
+                }
+                else if (TryExtractFirstScalarProperty(doc.RootElement, out var weiVal, "wei"))
+                {
+                    rawAmount = StripInvisibleChars(weiVal!).Trim();
+                    amountIsBaseUnits = true;
+                    if (string.IsNullOrWhiteSpace(tokenContract) && string.IsNullOrWhiteSpace(tokenSymbol))
+                    {
+                        tokenSymbol = ResolveNativeAssetSymbol(chainId);
+                    }
+                }
+                else if (TryExtractFirstScalarProperty(doc.RootElement, out var amtVal, "amount", "value", "maxAmountRequired", "max_amount_required", "amount_units"))
                 {
                     rawAmount = StripInvisibleChars(amtVal!).Trim();
                 }
@@ -787,6 +858,7 @@ public sealed class AgentPaymentGuardEngine
                 rawAmount: rawAmount,
                 rawUsdAmount: rawUsdAmount,
                 calldataRawUintAmount: calldataRawUintAmount,
+                isBaseUnitDefault: amountIsBaseUnits,
                 isStripeMinorUnits: isStripeMinorUnits);
 
             return ApplyMode(valDecision);
@@ -1016,7 +1088,7 @@ public sealed class AgentPaymentGuardEngine
     [
         "chain_id", "chainId", "evaluator", "evaluator_address", "escrow", "escrow_address",
         "escrow_id", "escrow_amount", "erc8183", "contract", "contract_address",
-        "token", "token_address", "tokenAddress", "hook", "hook_address", "hooks",
+        "token", "token_address", "tokenAddress", "hook_address",
         "provider_address", "budget_usd", "expiredAt", "expired_at",
     ];
 
@@ -1451,6 +1523,82 @@ public sealed class AgentPaymentGuardEngine
     private static bool IsJobShapedEscrowName(string normalizedName) =>
         normalizedName is "create_job" or "submit_job";
 
+    private static readonly string[] EscrowExplicitContextFieldNames =
+    [
+        "evaluator", "evaluator_address", "erc8183", "escrow", "escrow_address", "escrow_id", "escrow_amount",
+    ];
+
+    private static readonly string[] EscrowJobIdFieldNames = ["job_id", "jobId"];
+
+    private static bool HasExplicitEscrowContext(JsonElement root)
+    {
+        if (HasNamedProperty(root, EscrowExplicitContextFieldNames, 0) || HasEscrowKeywordString(root, 0))
+        {
+            return true;
+        }
+
+        return HasNamedProperty(root, EscrowJobIdFieldNames, 0) &&
+               (HasCryptoAddressValue(root, 0) ||
+                HasNamedProperty(root, EscrowUsdBudgetNames, 0) ||
+                HasNamedProperty(root, EscrowRawBudgetSignalNames, 0));
+    }
+
+    private static bool HasEscrowKeywordString(JsonElement element, int depth)
+    {
+        if (depth > 16) return false;
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var prop in element.EnumerateObject())
+            {
+                if (HasEscrowKeywordString(prop.Value, depth + 1)) return true;
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in element.EnumerateArray())
+            {
+                if (HasEscrowKeywordString(item, depth + 1)) return true;
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.String)
+        {
+            var val = element.GetString() ?? string.Empty;
+            if (val.Contains("erc8183", StringComparison.OrdinalIgnoreCase) ||
+                val.Contains("escrow", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasCryptoAddressValue(JsonElement element, int depth)
+    {
+        if (depth > 16) return false;
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var prop in element.EnumerateObject())
+            {
+                if (HasCryptoAddressValue(prop.Value, depth + 1)) return true;
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in element.EnumerateArray())
+            {
+                if (HasCryptoAddressValue(item, depth + 1)) return true;
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.String)
+        {
+            var val = NormalizeAddress(element.GetString() ?? string.Empty);
+            if (IsValidCryptoAddress(val)) return true;
+        }
+
+        return false;
+    }
+
     private static bool HasErc8183PayloadSignal(JsonElement root, bool forJobShapedName)
     {
         var hasEvaluator = HasNamedProperty(root, EscrowEvaluatorNames, 0);
@@ -1460,13 +1608,15 @@ public sealed class AgentPaymentGuardEngine
         var hasAnyBudget = HasNamedProperty(root, EscrowAnyBudgetNames, 0);
         var hasExpiry = HasNamedProperty(root, EscrowExpiryNames, 0);
         var hasProviderAddress = HasValidProviderAddress(root);
+        var hasExplicitEscrow = HasExplicitEscrowContext(root);
 
         if (forJobShapedName)
         {
-            return hasEvaluator || hasHook || hasUsdBudget || hasRawBudgetField || hasExpiry || hasProviderAddress;
+            return hasEvaluator || hasUsdBudget || hasRawBudgetField || hasExpiry || hasProviderAddress ||
+                   (hasHook && hasExplicitEscrow);
         }
 
-        return hasHook ||
+        return (hasHook && hasExplicitEscrow) ||
                (hasEvaluator && (hasAnyBudget || hasExpiry || hasProviderAddress)) ||
                (hasProviderAddress && (hasAnyBudget || hasExpiry)) ||
                (hasRawBudgetField && hasExpiry);
@@ -1557,7 +1707,7 @@ public sealed class AgentPaymentGuardEngine
 
     private static bool IsSensitiveMethodName(string cleanMethod)
     {
-        if (string.IsNullOrWhiteSpace(cleanMethod) || ReadOnlyToolNames.Contains(cleanMethod)) return false;
+        if (string.IsNullOrWhiteSpace(cleanMethod) || IsReadOnlyToolName(cleanMethod)) return false;
         var norm = NormalizeToolNameForLookup(cleanMethod);
         if (BlindSignNormalizedToolNames.Contains(norm) ||
             AuthorityChangeNormalizedToolNames.Contains(norm) ||
@@ -3095,14 +3245,6 @@ public sealed class AgentPaymentGuardEngine
             return new PaymentGuardDecision(true, "ALLOW", "Parsed explicit USD amount.");
         }
 
-        if (!string.IsNullOrWhiteSpace(rawUsdAmount) && !string.IsNullOrWhiteSpace(rawAmount) && !calldataRawUintAmount.HasValue)
-        {
-            return new PaymentGuardDecision(
-                false,
-                "LT-PAY-AMBIGUOUS-AMOUNT",
-                "Blocked payment specifying both amount_usd and a structured amount without calldata (fail-closed).");
-        }
-
         // 2. Canonical stablecoin lookup by (chainId, contract) or contract address
         CanonicalStablecoinInfo? stablecoin = null;
         if (!string.IsNullOrWhiteSpace(tokenContract))
@@ -3118,6 +3260,17 @@ public sealed class AgentPaymentGuardEngine
             else if (CanonicalStablecoinsByAddress.TryGetValue(tokenContract, out var byAddr))
             {
                 stablecoin = byAddr;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(rawUsdAmount) && !string.IsNullOrWhiteSpace(rawAmount) && !calldataRawUintAmount.HasValue)
+        {
+            if (!AreEquivalentAmountAndUsd(rawAmount, rawUsdAmount, stablecoin, tokenSymbol, isBaseUnitDefault))
+            {
+                return new PaymentGuardDecision(
+                    false,
+                    "LT-PAY-AMBIGUOUS-AMOUNT",
+                    "Blocked payment specifying both amount_usd and a conflicting structured amount without calldata (fail-closed).");
             }
         }
 
@@ -3697,7 +3850,55 @@ public sealed class AgentPaymentGuardEngine
         return false;
     }
 
-    private static bool TryFindPaymentFieldAmbiguity(JsonElement root, out string reason)
+    private static bool AreEquivalentAmountAndUsd(
+        string rawAmount,
+        string rawUsdAmount,
+        CanonicalStablecoinInfo? stablecoin,
+        string? tokenSymbol,
+        bool isBaseUnitDefault)
+    {
+        if (!TryParseNonNegativeDecimal(rawUsdAmount, out var parsedUsd))
+        {
+            return false;
+        }
+
+        if (stablecoin is not null)
+        {
+            var treatAsBaseUnits = isBaseUnitDefault || IsLikelyAtomicTokenAmount(rawAmount, stablecoin.Decimals);
+            return TryParseAmountWithDecimals(rawAmount, stablecoin.Decimals, treatAsBaseUnits, out var stableUsd) &&
+                   stableUsd == parsedUsd;
+        }
+
+        if (!string.IsNullOrWhiteSpace(tokenSymbol) && KnownStablecoinSymbols.Contains(tokenSymbol))
+        {
+            var dec = string.Equals(tokenSymbol, "DAI", StringComparison.OrdinalIgnoreCase) ||
+                      string.Equals(tokenSymbol, "USDS", StringComparison.OrdinalIgnoreCase) ||
+                      string.Equals(tokenSymbol, "FRAX", StringComparison.OrdinalIgnoreCase) ? 18 : 6;
+            var treatAsBaseUnits = isBaseUnitDefault || IsLikelyAtomicTokenAmount(rawAmount, dec);
+            return TryParseAmountWithDecimals(rawAmount, dec, treatAsBaseUnits, out var symUsd) &&
+                   symUsd == parsedUsd;
+        }
+
+        if (string.IsNullOrWhiteSpace(tokenSymbol) &&
+            TryParseNonNegativeDecimal(rawAmount, out var parsedAmt))
+        {
+            return parsedAmt == parsedUsd;
+        }
+
+        return false;
+    }
+
+    private static readonly HashSet<string> SwapInputBranchNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "tokenIn", "token_in", "sellToken", "sell_token", "inputToken", "input_token", "fromToken", "from_token",
+    };
+
+    private static readonly HashSet<string> SwapOutputBranchNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "tokenOut", "token_out", "buyToken", "buy_token", "outputToken", "output_token", "toToken", "to_token",
+    };
+
+    private static bool TryFindPaymentFieldAmbiguity(JsonElement root, bool isErcEscrowContext, out string reason)
     {
         reason = string.Empty;
         if (CollectConflictingStringValues(root, CalldataFieldNames, normalizeHex: true, new HashSet<string>(StringComparer.OrdinalIgnoreCase), 0))
@@ -3724,7 +3925,8 @@ public sealed class AgentPaymentGuardEngine
             return true;
         }
 
-        if (CollectConflictingScalarValues(root, EscrowBudgetAliasNames, new HashSet<string>(StringComparer.Ordinal), 0))
+        if (isErcEscrowContext &&
+            CollectConflictingScalarValues(root, EscrowBudgetAliasNames, new HashSet<string>(StringComparer.Ordinal), 0))
         {
             reason = "Blocked payment arguments with multiple conflicting ERC-8183 budget field/array values (fail-closed).";
             return true;
@@ -3748,7 +3950,8 @@ public sealed class AgentPaymentGuardEngine
             return true;
         }
 
-        if (CollectConflictingNormalizedScalarValues(root, EscrowHookNames, new HashSet<string>(StringComparer.OrdinalIgnoreCase), 0))
+        if (isErcEscrowContext &&
+            CollectConflictingNormalizedScalarValues(root, EscrowHookNames, new HashSet<string>(StringComparer.OrdinalIgnoreCase), 0))
         {
             reason = "Blocked payment arguments with multiple conflicting hook field/array values (fail-closed).";
             return true;
@@ -3800,8 +4003,30 @@ public sealed class AgentPaymentGuardEngine
         if (depth > 32) return false;
         if (element.ValueKind == JsonValueKind.Object)
         {
+            var hasSwapInputBranch = false;
+            foreach (var probe in element.EnumerateObject())
+            {
+                if (SwapInputBranchNames.Contains(probe.Name))
+                {
+                    hasSwapInputBranch = true;
+                    break;
+                }
+            }
+
             foreach (var prop in element.EnumerateObject())
             {
+                if (hasSwapInputBranch && SwapOutputBranchNames.Contains(prop.Name))
+                {
+                    // Distinct swap output branch (e.g. tokenOut alongside tokenIn) is checked
+                    // independently so input/output swap amounts do not collide as ambiguous fields.
+                    if (CollectConflictingScalarValues(prop.Value, names, new HashSet<string>(StringComparer.Ordinal), depth + 1))
+                    {
+                        return true;
+                    }
+
+                    continue;
+                }
+
                 string? value = null;
                 if (prop.Value.ValueKind == JsonValueKind.String)
                 {
