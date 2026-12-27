@@ -141,7 +141,7 @@ public partial class App : Application
             serviceProbe,
             client,
             interaction,
-            new ProcessActions(),
+            new DesktopProcessActions(),
             theme,
             new MacAutostartService(),
             protector,

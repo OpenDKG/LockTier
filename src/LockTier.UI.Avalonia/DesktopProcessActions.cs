@@ -2,10 +2,10 @@
 using System.Diagnostics;
 using LockTier.Presentation;
 
-namespace LockTier.Desktop.Avalonia.Windows;
+namespace LockTier.UI.Avalonia;
 
 /// <summary>Ends processes only after verifying identity and confirmation.</summary>
-public sealed class ProcessActions : IProcessActions
+public sealed class DesktopProcessActions : IProcessActions
 {
     public int EndProcesses(IReadOnlyList<int> processIds)
     {

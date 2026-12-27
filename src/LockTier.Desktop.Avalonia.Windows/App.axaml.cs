@@ -236,7 +236,7 @@ public partial class App : Application
                 serviceProbe,
                 serviceClient,
                 interaction,
-                new ProcessActions(),
+                new DesktopProcessActions(),
                 theme,
                 autostart,
                 protector,

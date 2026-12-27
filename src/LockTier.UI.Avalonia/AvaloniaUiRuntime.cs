@@ -2,7 +2,7 @@
 using Avalonia.Threading;
 using LockTier.Presentation;
 
-namespace LockTier.Desktop.Avalonia.Windows;
+namespace LockTier.UI.Avalonia;
 
 public sealed class AvaloniaUiTimerFactory : IUiTimerFactory
 {

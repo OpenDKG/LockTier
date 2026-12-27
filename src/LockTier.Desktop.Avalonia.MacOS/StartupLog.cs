@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-using System.Globalization;
 using LockTier.Contracts;
+using LockTier.UI.Avalonia;
 
 namespace LockTier.Desktop.Avalonia.MacOS;
 
@@ -11,35 +11,11 @@ namespace LockTier.Desktop.Avalonia.MacOS;
 /// </summary>
 internal static class StartupLog
 {
-    private static readonly object Gate = new();
-
     public static string LogPath => Path.Combine(LockTierPaths.UserDataDirectory, "desktop.log");
 
-    public static void Write(string category, string message)
-    {
-        var line = string.Create(
-            CultureInfo.InvariantCulture,
-            $"{DateTimeOffset.UtcNow:O} [{category}] {message}");
-        lock (Gate)
-        {
-            try
-            {
-                Console.Error.WriteLine(line);
-                Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
-                var info = new FileInfo(LogPath);
-                if (info.Exists && info.Length > 1_000_000)
-                {
-                    File.Move(LogPath, LogPath + ".1", overwrite: true);
-                }
-
-                File.AppendAllText(LogPath, line + Environment.NewLine);
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            {
-            }
-        }
-    }
+    public static void Write(string category, string message) =>
+        DesktopStartupLog.Write(LogPath, category, message);
 
     public static void Write(string category, Exception exception) =>
-        Write(category, exception.ToString());
+        DesktopStartupLog.Write(LogPath, category, exception);
 }
