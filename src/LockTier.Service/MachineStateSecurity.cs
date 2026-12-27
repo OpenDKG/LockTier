@@ -33,7 +33,7 @@ internal static class MachineStateSecurity
         return identity.User?.IsWellKnown(WellKnownSidType.LocalSystemSid) == true;
     }
 
-    /// <summary>True when the path or any parent is a junction/symlink.</summary>
+    /// <summary>True when the path or any parent is a junction/symlink (including dangling links).</summary>
     public static bool IsReparsePointInPath(string? path)
     {
         if (string.IsNullOrWhiteSpace(path) || !OperatingSystem.IsWindows())
@@ -46,7 +46,7 @@ internal static class MachineStateSecurity
             var current = Path.GetFullPath(path);
             while (!string.IsNullOrEmpty(current))
             {
-                if (Directory.Exists(current) || File.Exists(current))
+                try
                 {
                     var attributes = File.GetAttributes(current);
                     if ((attributes & FileAttributes.ReparsePoint) != 0)
@@ -54,8 +54,18 @@ internal static class MachineStateSecurity
                         return true;
                     }
                 }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                {
+                    // Segment does not exist yet; continue inspecting parents.
+                }
 
-                current = Path.GetDirectoryName(current);
+                var parent = Path.GetDirectoryName(current);
+                if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+
+                current = parent;
             }
 
             return false;
@@ -67,8 +77,8 @@ internal static class MachineStateSecurity
     }
 
     /// <summary>
-    /// Creates or repairs %ProgramData%\LockTier as SYSTEM + Administrators only. Existing files
-    /// inherit the tightened ACL, so a previous install's Users-read entries are removed.
+    /// Creates or repairs %ProgramData%\LockTier as SYSTEM + Administrators only, recursively
+    /// hardening subdirectories and files and failing closed if any reparse point is encountered.
     /// </summary>
     public static void HardenProgramData()
     {
@@ -80,18 +90,11 @@ internal static class MachineStateSecurity
         var directory = ProgramDataDirectory;
         if (IsReparsePointInPath(directory))
         {
-            return;
+            throw new IOException($"Refusing to harden '{directory}' because a junction or symbolic link was detected in its path.");
         }
 
         EnsureDirectory(directory, usersMayRead: false);
-
-        foreach (var file in Directory.EnumerateFiles(directory))
-        {
-            if (!IsReparsePointInPath(file))
-            {
-                EnsureFile(file, usersMayRead: false);
-            }
-        }
+        HardenDirectoryTree(directory, usersMayRead: false);
     }
 
     public static void EnsureServiceImage()
@@ -101,20 +104,59 @@ internal static class MachineStateSecurity
             return;
         }
 
-        if (IsReparsePointInPath(ServiceDirectory))
+        if (IsReparsePointInPath(ServiceDirectory) || IsReparsePointInPath(ServiceImagePath))
         {
-            return;
+            throw new IOException($"Refusing to harden '{ServiceDirectory}' because a junction or symbolic link was detected in its path.");
         }
 
         EnsureDirectory(ServiceDirectory, usersMayRead: false);
-        if (File.Exists(ServiceImagePath))
+        HardenDirectoryTree(ServiceDirectory, usersMayRead: false);
+    }
+
+    private static void HardenDirectoryTree(string rootDirectory, bool usersMayRead)
+    {
+        var pending = new Stack<string>();
+        pending.Push(rootDirectory);
+        var options = new EnumerationOptions
         {
-            EnsureFile(ServiceImagePath, usersMayRead: false);
+            RecurseSubdirectories = false,
+            AttributesToSkip = FileAttributes.None,
+            IgnoreInaccessible = false,
+        };
+
+        while (pending.Count > 0)
+        {
+            var currentDir = pending.Pop();
+            foreach (var subDir in Directory.EnumerateDirectories(currentDir, "*", options))
+            {
+                if (IsReparsePointInPath(subDir))
+                {
+                    throw new IOException($"Refusing to traverse reparse point '{subDir}' inside protected LockTier directory.");
+                }
+
+                EnsureDirectory(subDir, usersMayRead);
+                pending.Push(subDir);
+            }
+
+            foreach (var file in Directory.EnumerateFiles(currentDir, "*", options))
+            {
+                if (IsReparsePointInPath(file))
+                {
+                    throw new IOException($"Refusing to harden reparse point file '{file}' inside protected LockTier directory.");
+                }
+
+                EnsureFile(file, usersMayRead);
+            }
         }
     }
 
     public static void EnsureDirectory(string path, bool usersMayRead)
     {
+        if (IsReparsePointInPath(path))
+        {
+            throw new IOException($"Refusing to apply ACL to reparse point directory '{path}'.");
+        }
+
         var info = new DirectoryInfo(path);
         if (!info.Exists)
         {
@@ -122,6 +164,7 @@ internal static class MachineStateSecurity
         }
 
         var security = new DirectorySecurity();
+        security.SetOwner(IsRunningAsSystem() ? SystemSid() : AdministratorsSid());
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
         AddFullControl(security, SystemSid(), InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
         AddFullControl(security, AdministratorsSid(), InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
@@ -140,6 +183,11 @@ internal static class MachineStateSecurity
 
     public static void EnsureFile(string path, bool usersMayRead)
     {
+        if (IsReparsePointInPath(path))
+        {
+            throw new IOException($"Refusing to apply ACL to reparse point file '{path}'.");
+        }
+
         var info = new FileInfo(path);
         if (!info.Exists)
         {
@@ -147,6 +195,7 @@ internal static class MachineStateSecurity
         }
 
         var security = new FileSecurity();
+        security.SetOwner(IsRunningAsSystem() ? SystemSid() : AdministratorsSid());
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
         AddFullControl(security, SystemSid(), InheritanceFlags.None);
         AddFullControl(security, AdministratorsSid(), InheritanceFlags.None);

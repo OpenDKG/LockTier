@@ -10,9 +10,11 @@ public static class StorageSafety
     {
         try
         {
-            return File.Exists(path) || Directory.Exists(path)
-                ? (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0
-                : false;
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -21,9 +23,9 @@ public static class StorageSafety
     }
 
     /// <summary>
-    /// Returns true when the path itself or any existing parent is a junction or symbolic link.
-    /// This prevents installers and cleanup scripts from following a user-created link into data
-    /// outside the LockTier-owned directory.
+    /// Returns true when the path itself or any existing parent is a junction or symbolic link
+    /// (including dangling links). This prevents installers and cleanup scripts from following a
+    /// user-created link into data outside the LockTier-owned directory.
     /// </summary>
     public static bool IsReparsePointInPath(string path)
     {
@@ -32,11 +34,17 @@ public static class StorageSafety
             var current = Path.GetFullPath(path);
             while (!string.IsNullOrEmpty(current))
             {
-                if ((File.Exists(current) || Directory.Exists(current)) &&
-                    (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0 &&
-                    !IsMacOsSystemSymlink(current))
+                try
                 {
-                    return true;
+                    if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0 &&
+                        !IsMacOsSystemSymlink(current))
+                    {
+                        return true;
+                    }
+                }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                {
+                    // Segment does not exist yet; continue walking parents.
                 }
 
                 var parent = Path.GetDirectoryName(current);

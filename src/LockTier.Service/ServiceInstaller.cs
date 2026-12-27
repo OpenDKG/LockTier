@@ -908,7 +908,11 @@ internal static class ServiceInstaller
     {
         try
         {
-            return File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -916,30 +920,8 @@ internal static class ServiceInstaller
         }
     }
 
-    private static bool IsReparsePointInPath(string path)
-    {
-        var current = Path.GetFullPath(path);
-        while (!string.IsNullOrEmpty(current))
-        {
-            if (File.Exists(current) || Directory.Exists(current))
-            {
-                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
-                {
-                    return true;
-                }
-            }
-
-            var parent = Path.GetDirectoryName(current);
-            if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.Ordinal))
-            {
-                break;
-            }
-
-            current = parent;
-        }
-
-        return false;
-    }
+    private static bool IsReparsePointInPath(string path) =>
+        MachineStateSecurity.IsReparsePointInPath(path);
 
     private static void TryMigrateLegacyPrivacyConfig(string targetPath)
     {
