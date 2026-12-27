@@ -47,7 +47,7 @@ public sealed class DnsBackendTests
     {
         var runner = new FakeRunner()
             .On("nmcli -t -f NAME,UUID,DEVICE,TYPE connection show --active", "netplan-eno2:80ab1970:eno2:802-3-ethernet\nlo:312c:lo:loopback\ndocker0:80b7:docker0:bridge\n")
-            .On("nmcli -t -g ipv4.dns,ipv4.ignore-auto-dns,ipv6.dns,ipv6.ignore-auto-dns connection show 80ab1970", "1.1.1.1,9.9.9.9\nyes\n\nno\n")
+            .On("nmcli -t -g ipv4.dns,ipv4.ignore-auto-dns,ipv6.dns,ipv6.ignore-auto-dns,IP4.DNS,IP6.DNS connection show 80ab1970", "1.1.1.1,9.9.9.9\nyes\n\nno\n1.1.1.1 | 9.9.9.9\n\n")
             .On("nmcli -t -g GENERAL.DEVICES connection show 80ab1970", "eno2\n");
         var backend = new NetworkManagerDnsBackend(runner);
 
@@ -60,6 +60,56 @@ public sealed class DnsBackendTests
         Assert.Contains("nmcli device reapply eno2", runner.Calls);
         Assert.True(backend.SetDns("80ab1970", [], []));
         Assert.Contains("nmcli connection modify 80ab1970 ipv4.dns  ipv4.ignore-auto-dns no ipv6.dns  ipv6.ignore-auto-dns no", runner.Calls);
+    }
+
+    [Fact]
+    public void NetworkManagerDhcpConnectionDiscoversRuntimeUpstreamsWithoutStaticBackup()
+    {
+        using var temp = new TempDirectory();
+        var redirected = false;
+        var runner = new FakeRunner()
+            .On("nmcli -t -f NAME,UUID,DEVICE,TYPE connection show --active", "Wired:80ab1970:eno2:802-3-ethernet\n")
+            .On("nmcli -t -g ipv4.dns,ipv4.ignore-auto-dns,ipv6.dns,ipv6.ignore-auto-dns,IP4.DNS,IP6.DNS connection show 80ab1970", _ =>
+                redirected
+                    ? new LockTier.Infrastructure.Unix.Interop.ProcessResult(0, "127.0.0.1\nyes\n\nyes\n127.0.0.1\n\n", string.Empty)
+                    : new LockTier.Infrastructure.Unix.Interop.ProcessResult(0, "\nno\n\nno\n192.168.1.1 | 8.8.8.8\n2001:4860:4860::8888\n", string.Empty))
+            .On("nmcli -t -g GENERAL.DEVICES connection show 80ab1970", "eno2\n")
+            .On("nmcli connection modify 80ab1970 ipv4.dns 127.0.0.1", _ =>
+            {
+                redirected = true;
+                return new LockTier.Infrastructure.Unix.Interop.ProcessResult(0, string.Empty, string.Empty);
+            })
+            .On("nmcli connection modify 80ab1970 ipv4.dns  ipv4.ignore-auto-dns no", _ =>
+            {
+                redirected = false;
+                return new LockTier.Infrastructure.Unix.Interop.ProcessResult(0, string.Empty, string.Empty);
+            });
+
+        var backend = new NetworkManagerDnsBackend(runner);
+        var configurator = new LinuxDnsConfigurator(backend, Path.Combine(temp.Path, "backup.json"));
+
+        // Static Servers are empty (DHCP), while RuntimeServers carry IP4.DNS / IP6.DNS.
+        var link = Assert.Single(backend.ListLinks());
+        Assert.Empty(link.Servers);
+        Assert.Equal(["192.168.1.1", "8.8.8.8", "2001:4860:4860::8888"], link.RuntimeServers);
+
+        // Upstream discovery uses the runtime DHCP servers.
+        Assert.Equal(
+            ["192.168.1.1", "8.8.8.8", "2001:4860:4860::8888"],
+            configurator.DiscoverSystemResolvers().Select(ip => ip.ToString()));
+
+        // Redirect saves empty link backup Servers (preserves DHCP) and records runtime upstreams.
+        var result = configurator.Redirect();
+        Assert.True(result.Changed);
+        var backup = configurator.ReadBackup();
+        Assert.NotNull(backup);
+        Assert.Empty(backup.Links.Single().Servers);
+        Assert.Equal(["192.168.1.1", "8.8.8.8", "2001:4860:4860::8888"], backup.Upstreams);
+
+        // Restore resets DHCP (empty servers, ignore-auto-dns=no) instead of pinning DHCP IPs statically.
+        Assert.True(configurator.RestoreIfNeeded());
+        Assert.Contains("nmcli connection modify 80ab1970 ipv4.dns  ipv4.ignore-auto-dns no ipv6.dns  ipv6.ignore-auto-dns no", runner.Calls);
+        Assert.False(File.Exists(configurator.BackupPath));
     }
 
     [Fact]

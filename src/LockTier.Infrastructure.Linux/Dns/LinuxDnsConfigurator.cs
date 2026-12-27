@@ -56,10 +56,10 @@ public sealed class LinuxDnsConfigurator
 
     public string BackupPath => _backupPath;
 
-    /// <summary>Current non-loopback resolvers across the links.</summary>
+    /// <summary>Current non-loopback resolvers across the links (including runtime/DHCP servers).</summary>
     public IReadOnlyList<IPAddress> DiscoverSystemResolvers() =>
         _backend.ListLinks()
-            .SelectMany(link => link.Servers)
+            .SelectMany(link => link.RuntimeServers is { Count: > 0 } ? link.Servers.Concat(link.RuntimeServers) : link.Servers)
             .Select(Parse)
             .OfType<IPAddress>()
             .Where(address => !IPAddress.IsLoopback(address))

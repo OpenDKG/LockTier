@@ -17,8 +17,17 @@ public enum LinuxDnsBackend
     ResolvConf = 2,
 }
 
-/// <summary>One DNS-bearing link/connection as the backend sees it. Empty servers = automatic.</summary>
-public sealed record LinuxDnsLink(string Name, string Description, IReadOnlyList<string> Servers, IReadOnlyList<string> Domains);
+/// <summary>
+/// One DNS-bearing link/connection as the backend sees it. Empty <paramref name="Servers"/> = automatic (DHCP).
+/// <paramref name="RuntimeServers"/> carries active runtime/DHCP resolvers (e.g. NetworkManager <c>IP4.DNS</c>/<c>IP6.DNS</c>)
+/// for upstream discovery without turning automatic connections into static backups.
+/// </summary>
+public sealed record LinuxDnsLink(
+    string Name,
+    string Description,
+    IReadOnlyList<string> Servers,
+    IReadOnlyList<string> Domains,
+    IReadOnlyList<string>? RuntimeServers = null);
 
 /// <summary>Minimal surface the configurator and the recovery adapter need from a resolver backend.</summary>
 public interface ILinuxDnsBackend
@@ -207,7 +216,8 @@ public sealed class NetworkManagerDnsBackend : ILinuxDnsBackend
 
             var settings = _runner.Run(Nmcli, ["-t", "-g", "ipv4.dns,ipv4.ignore-auto-dns,ipv6.dns,ipv6.ignore-auto-dns,IP4.DNS,IP6.DNS", "connection", "show", uuid], ToolTimeout);
             var servers = settings.Succeeded ? ParseDnsSettings(settings.StandardOutput) : [];
-            links.Add(new LinuxDnsLink(uuid, $"{name} ({device}, {type})", servers, []));
+            var runtimeServers = settings.Succeeded ? ParseRuntimeDnsSettings(settings.StandardOutput) : [];
+            links.Add(new LinuxDnsLink(uuid, $"{name} ({device}, {type})", servers, [], runtimeServers));
         }
 
         return links;
@@ -301,7 +311,7 @@ public sealed class NetworkManagerDnsBackend : ILinuxDnsBackend
         return fields;
     }
 
-    /// <summary>Four <c>-g</c> lines: ipv4.dns, ipv4.ignore-auto-dns, ipv6.dns, ipv6.ignore-auto-dns → explicit servers.</summary>
+    /// <summary>Configured static servers from <c>-g</c> lines 0 (<c>ipv4.dns</c>) and 2 (<c>ipv6.dns</c>).</summary>
     public static IReadOnlyList<string> ParseDnsSettings(string output)
     {
         ArgumentNullException.ThrowIfNull(output);
@@ -311,7 +321,24 @@ public sealed class NetworkManagerDnsBackend : ILinuxDnsBackend
         {
             if (lines.Length > index)
             {
-                servers.AddRange(lines[index].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+                servers.AddRange(lines[index].Split([',', '|'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+            }
+        }
+
+        return servers;
+    }
+
+    /// <summary>Runtime/DHCP servers from <c>-g</c> lines 4 (<c>IP4.DNS</c>) and 5 (<c>IP6.DNS</c>), where nmcli separates multiple servers with <c>|</c>.</summary>
+    public static IReadOnlyList<string> ParseRuntimeDnsSettings(string output)
+    {
+        ArgumentNullException.ThrowIfNull(output);
+        var lines = output.Split('\n');
+        var servers = new List<string>();
+        foreach (var index in new[] { 4, 5 })
+        {
+            if (lines.Length > index)
+            {
+                servers.AddRange(lines[index].Split([',', '|'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
             }
         }
 
