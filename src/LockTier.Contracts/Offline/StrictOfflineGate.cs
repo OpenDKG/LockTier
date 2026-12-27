@@ -84,19 +84,26 @@ public static class StrictOfflineGate
 
         try
         {
-            var overrideConfigured = !string.IsNullOrWhiteSpace(
-                Environment.GetEnvironmentVariable(ConfigPathEnvVariable));
-            var path = ResolveConfigPath();
-            if (TryReadOfflineMode(path, out var active))
+            // LOCKTIER_OFFLINE_CONFIG is strictly additive (defaultOffline || overrideOffline):
+            // an environment override may enable Strict Offline Mode for a process or test, but
+            // can never weaken an active or corrupt default locktierguard-mode.json.
+            var defaultPath = ResolveDefaultConfigPath();
+            if (TryReadOfflineMode(defaultPath, out var defaultActive) && defaultActive)
             {
-                return active;
+                return true;
             }
 
-            // Parity with LockTierGuardModeStore: when LOCKTIER_OFFLINE_CONFIG is set but the file is
-            // missing or has no explicit "offlineMode" boolean, honor the default locktierguard-mode.json.
-            if (overrideConfigured && TryReadOfflineMode(ResolveDefaultConfigPath(), out active))
+            var overrideConfigured = !string.IsNullOrWhiteSpace(
+                Environment.GetEnvironmentVariable(ConfigPathEnvVariable));
+            if (overrideConfigured)
             {
-                return active;
+                var overridePath = ResolveConfigPath();
+                if (!string.Equals(overridePath, defaultPath, StringComparison.OrdinalIgnoreCase) &&
+                    TryReadOfflineMode(overridePath, out var overrideActive) &&
+                    overrideActive)
+                {
+                    return true;
+                }
             }
 
             return false;

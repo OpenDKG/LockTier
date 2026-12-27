@@ -112,10 +112,9 @@ StrictOfflineGate.RegisterServiceOfflineCheck(() =>
         }
     }
 
-    var machineRoot = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-        "LockTier");
-    var machineOfflinePath = Path.Combine(machineRoot, "service-offline-mode.json");
+    var machineOfflinePath = Path.Combine(
+        LockTierPaths.MachineDataDirectory,
+        "service-offline-mode.json");
     if (TryReadFlag(machineOfflinePath))
     {
         return true;

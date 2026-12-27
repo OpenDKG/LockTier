@@ -56,19 +56,20 @@ public sealed class StrictOfflineGateConfigParityR115Tests : IDisposable
         $$"""{"mode":"block","offlineMode":{{(offlineMode ? "true" : "false")}}}""";
 
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    public void R115F1_SO07_override_with_explicit_offlineMode_wins_over_default(
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, true)]
+    public void R115F1_SO07_override_is_additive_and_cannot_weaken_active_default(
         bool overrideOffline,
-        bool defaultOffline)
+        bool defaultOffline,
+        bool expected)
     {
         WriteJson(DefaultConfigPath, ModeJson(defaultOffline));
         WriteJson(OverridePath, ModeJson(overrideOffline));
         Environment.SetEnvironmentVariable(StrictOfflineGate.ConfigPathEnvVariable, OverridePath);
 
-        Assert.Equal(overrideOffline, StrictOfflineGate.IsActive());
+        Assert.Equal(expected, StrictOfflineGate.IsActive());
     }
 
     [Theory]
@@ -94,13 +95,13 @@ public sealed class StrictOfflineGateConfigParityR115Tests : IDisposable
     }
 
     [Fact]
-    public void R115F1_SO07_explicit_false_override_is_not_overridden_by_malformed_default()
+    public void R115F1_SO07_explicit_false_override_cannot_bypass_malformed_default()
     {
         WriteJson(DefaultConfigPath, """{"mode":"block", """);
         WriteJson(OverridePath, ModeJson(false));
         Environment.SetEnvironmentVariable(StrictOfflineGate.ConfigPathEnvVariable, OverridePath);
 
-        Assert.False(StrictOfflineGate.IsActive());
+        Assert.True(StrictOfflineGate.IsActive());
     }
 
     [Fact]

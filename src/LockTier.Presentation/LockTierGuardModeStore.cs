@@ -126,20 +126,21 @@ public sealed class LockTierGuardModeStore
             return true;
         }
 
-        // Strict Offline Mode may be supplied by an alternative config file path
-        // (LOCKTIER_OFFLINE_CONFIG) for portable/test deployments; honor it before the
-        // default locktierguard-mode.json so gateway/scanners see the same offline state.
+        // LOCKTIER_OFFLINE_CONFIG is strictly additive (defaultOffline || overrideOffline):
+        // an environment override may enable Strict Offline Mode for portable/test deployments,
+        // but can never weaken an active or corrupt default locktierguard-mode.json.
+        if (ReadOfflineModeFromFile(ConfigPath) == true)
+        {
+            return true;
+        }
+
         var overrideConfigPath = Environment.GetEnvironmentVariable("LOCKTIER_OFFLINE_CONFIG");
         if (!string.IsNullOrWhiteSpace(overrideConfigPath))
         {
-            var overrideMode = ReadOfflineModeFromFile(overrideConfigPath.Trim());
-            if (overrideMode.HasValue)
-            {
-                return overrideMode.Value;
-            }
+            return ReadOfflineModeFromFile(overrideConfigPath.Trim()) == true;
         }
 
-        return ReadOfflineModeFromFile(ConfigPath) ?? false;
+        return false;
     }
 
     private static bool? ReadOfflineModeFromFile(string path) =>
