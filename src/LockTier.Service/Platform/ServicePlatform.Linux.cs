@@ -88,6 +88,23 @@ internal static class LinuxServicePlatform
 
     public static string RecoverySnapshotPath => LinuxServicePaths.Default.RecoverySnapshotFile;
 
+    public static bool HasPrivacyDnsBackupFile() => File.Exists(LinuxServicePaths.Default.DnsBackupFile);
+
+    public static void DeletePrivacyDnsBackupFile()
+    {
+        try
+        {
+            var path = LinuxServicePaths.Default.DnsBackupFile;
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
     public static IPrivacyDnsPlatform CreateDefaultPrivacyDnsPlatform() =>
         LinuxPrivacyDnsPlatform.Create(LinuxServicePaths.Default);
 
@@ -143,6 +160,9 @@ internal static class LinuxServicePlatform
     {
         private bool _bpfCleaned;
         private bool _disposed;
+
+        public Task<IReadOnlyList<LockTier.Contracts.Firewall.ManagedRule>> ListOwnedRulesAsync(CancellationToken ct) =>
+            inner.ListOwnedRulesAsync(ct);
 
         public Task<OwnedRulePresence> InspectOwnedRuleAsync(
             Guid managedRuleId,

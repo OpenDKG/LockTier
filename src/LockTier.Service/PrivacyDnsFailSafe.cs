@@ -28,6 +28,21 @@ public static class PrivacyDnsFailSafe
     /// <summary>True when a Privacy Shield DNS backup file created by LockTier is present on disk.</summary>
     public static bool HasBackupFile() => File.Exists(BackupPath);
 
+    /// <summary>Removes the stale Privacy Shield DNS backup file after a successful restore.</summary>
+    public static void DeleteBackupFile()
+    {
+        try
+        {
+            if (File.Exists(BackupPath) && !LockTier.Contracts.PathSafety.IsReparsePointInPath(BackupPath))
+            {
+                File.Delete(BackupPath);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
     /// <summary>True when any non-loopback adapter still sends DNS to the loopback resolver.</summary>
     public static bool AnyAdapterUsesLoopbackDns()
     {

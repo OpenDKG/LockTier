@@ -111,6 +111,31 @@ internal static class ServicePlatform
         ? LinuxServicePlatform.RecoverySnapshotPath
         : MacServicePaths.Default.RecoverySnapshotFile;
 
+    public static bool HasPrivacyDnsBackupFile() => OperatingSystem.IsLinux()
+        ? LinuxServicePlatform.HasPrivacyDnsBackupFile()
+        : File.Exists(MacServicePaths.Default.DnsBackupFile);
+
+    public static void DeletePrivacyDnsBackupFile()
+    {
+        if (OperatingSystem.IsLinux())
+        {
+            LinuxServicePlatform.DeletePrivacyDnsBackupFile();
+            return;
+        }
+
+        try
+        {
+            var path = MacServicePaths.Default.DnsBackupFile;
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
     /// <summary>
     /// After a snapshot lands in the machine data directory, re-assert 0700/0600 on it
     /// (the macOS counterpart of upstream's ProgramData re-hardening on capture).

@@ -37,7 +37,7 @@ public sealed partial class NetworkRecoveryWorker(
         privacyShield.IsEnabled ||
         privacyShield.IsResolverRunning ||
         privacyShield.ShouldAutoPointAdapterDns ||
-        PrivacyDnsFailSafe.HasBackupFile();
+        ServicePlatform.HasPrivacyDnsBackupFile();
 
     [LoggerMessage(EventId = 4310, Level = LogLevel.Information,
         Message = "Network recovery baseline check finished with {Status}")]
@@ -165,6 +165,7 @@ public sealed partial class NetworkRecoveryWorker(
                     if (result.Status == NetworkRecoveryStatus.Succeeded)
                     {
                         _dnsRedirectOwnedByLockTier = false;
+                        ServicePlatform.DeletePrivacyDnsBackupFile();
                     }
 
                     LogWatchdogRestore(

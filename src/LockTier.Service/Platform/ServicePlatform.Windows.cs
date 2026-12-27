@@ -77,6 +77,10 @@ internal static class ServicePlatform
     /// <summary>Machine-wide location written by the elevated service and the recovery command.</summary>
     public static string RecoverySnapshotPath => NetworkRecoverySnapshotStore.DefaultPath;
 
+    public static bool HasPrivacyDnsBackupFile() => PrivacyDnsFailSafe.HasBackupFile();
+
+    public static void DeletePrivacyDnsBackupFile() => PrivacyDnsFailSafe.DeleteBackupFile();
+
     /// <summary>
     /// After a snapshot lands in the machine-wide location, re-assert the directory ACLs
     /// (upstream v0.12.0: <c>MachineStateSecurity.HardenProgramData()</c> on capture).
