@@ -335,6 +335,11 @@ public sealed class ThreatShieldAuditStore
         }
 
         var clean = s.Replace('_', ' ').Replace('-', ' ').Trim();
+        if (string.IsNullOrEmpty(clean))
+        {
+            return "Unknown";
+        }
+
         return char.ToUpperInvariant(clean[0]) + clean[1..];
     }
 
@@ -359,7 +364,9 @@ public sealed class ThreatShieldAuditStore
                 try
                 {
                     var rec = JsonSerializer.Deserialize<ThreatShieldHitRecord>(line, JsonOptions);
-                    if (rec is null)
+                    if (rec is null ||
+                        string.IsNullOrWhiteSpace(rec.Indicator) ||
+                        string.IsNullOrWhiteSpace(rec.Category))
                     {
                         continue;
                     }

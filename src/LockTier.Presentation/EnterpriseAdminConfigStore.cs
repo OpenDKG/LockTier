@@ -102,7 +102,7 @@ public static class EnterpriseAdminConfigStore
                 return new EnterpriseAdminConfig();
             }
 
-            var cfg = JsonSerializer.Deserialize<EnterpriseAdminConfig>(raw);
+            var cfg = doc.RootElement.Deserialize<EnterpriseAdminConfig>();
             if (cfg is null)
             {
                 return new EnterpriseAdminConfig();

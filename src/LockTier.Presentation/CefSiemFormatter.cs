@@ -52,19 +52,22 @@ public static class CefSiemFormatter
           .Append("rt=").Append(ts)
           .Append(" act=").Append(act);
 
-        if (!string.IsNullOrWhiteSpace(category))
+        var preparedCategory = PrepareField(category, string.Empty, MaxCategoryRunes);
+        if (!string.IsNullOrWhiteSpace(preparedCategory))
         {
-            sb.Append(" cat=").Append(EscapeExtension(PrepareField(category, string.Empty, MaxCategoryRunes)));
+            sb.Append(" cat=").Append(EscapeExtension(preparedCategory));
         }
 
-        if (!string.IsNullOrWhiteSpace(appName))
+        var preparedAppName = PrepareField(appName, string.Empty, MaxAppNameRunes);
+        if (!string.IsNullOrWhiteSpace(preparedAppName))
         {
-            sb.Append(" sproc=").Append(EscapeExtension(PrepareField(appName, string.Empty, MaxAppNameRunes)));
+            sb.Append(" sproc=").Append(EscapeExtension(preparedAppName));
         }
 
-        if (!string.IsNullOrWhiteSpace(detail))
+        var preparedDetail = PrepareField(detail, string.Empty, MaxDetailRunes);
+        if (!string.IsNullOrWhiteSpace(preparedDetail))
         {
-            sb.Append(" msg=").Append(EscapeExtension(PrepareField(detail, string.Empty, MaxDetailRunes)));
+            sb.Append(" msg=").Append(EscapeExtension(preparedDetail));
         }
 
         return sb.ToString();

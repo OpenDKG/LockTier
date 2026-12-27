@@ -110,7 +110,9 @@ public sealed class EnterpriseDeploymentKitHardeningTests
         Assert.Contains("path: /var/lib/locktier-staging", kit.LinuxAnsiblePlaybook, StringComparison.Ordinal);
         Assert.Contains("owner: root", kit.LinuxAnsiblePlaybook, StringComparison.Ordinal);
         Assert.Contains("mode: '0700'", kit.LinuxAnsiblePlaybook, StringComparison.Ordinal);
-        Assert.Contains("checksum: \"sha256:{{ locktier_firewall_deb_sha256 }}\"", kit.LinuxAnsiblePlaybook, StringComparison.Ordinal);
+        Assert.Contains("checksum_algorithm: sha256", kit.LinuxAnsiblePlaybook, StringComparison.Ordinal);
+        Assert.Contains("deb_stat.stat.checksum == locktier_firewall_deb_sha256", kit.LinuxAnsiblePlaybook, StringComparison.Ordinal);
+        Assert.DoesNotContain("checksum: \"sha256:", kit.LinuxAnsiblePlaybook, StringComparison.Ordinal);
         Assert.Contains("deb: \"{{ locktier_deb_staged.dest }}\"", kit.LinuxAnsiblePlaybook, StringComparison.Ordinal);
     }
 
@@ -125,7 +127,7 @@ public sealed class EnterpriseDeploymentKitHardeningTests
         Assert.Contains("gh release download", kit.GitHubActionsCiYaml, StringComparison.Ordinal);
         Assert.Contains("sha256sum --ignore-missing -c SHA256SUMS.txt", kit.GitHubActionsCiYaml, StringComparison.Ordinal);
         Assert.Contains("$GITHUB_PATH", kit.GitHubActionsCiYaml, StringComparison.Ordinal);
-        Assert.Contains("LOCKTIER_VERSION: v1.3.0", kit.GitHubActionsCiYaml, StringComparison.Ordinal);
+        Assert.Contains("LOCKTIER_VERSION: v", kit.GitHubActionsCiYaml, StringComparison.Ordinal);
         Assert.Contains("locktier-cli-linux-x64.tar.gz", kit.GitHubActionsCiYaml, StringComparison.Ordinal);
         Assert.Contains("127.0.0.1:8443:8443", kit.FleetDockerCompose, StringComparison.Ordinal);
         Assert.Contains("--accept-risk --no-launch --enterprise", kit.IntunePowerShellScript, StringComparison.Ordinal);

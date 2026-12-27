@@ -1114,11 +1114,6 @@ public sealed class AiAnalystClient : IDisposable
             return ErrorFinding("Provider returned invalid structured JSON.");
         }
 
-        if (parsed is null)
-        {
-            return ErrorFinding("Provider returned an empty structured result.");
-        }
-
         var status = NormalizeStatus(parsed.Status);
         var severity = NormalizeValue(parsed.Severity, ["unknown", "low", "medium", "high", "critical"], "unknown");
         var confidence = NormalizeValue(parsed.Confidence, ["none", "low", "medium", "high"], "none");

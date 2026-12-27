@@ -86,6 +86,7 @@ public static class EnterpriseDeploymentKitGenerator
         }
 
         var policyJson = JsonSerializer.Serialize(policyDict, IndentedJson);
+        var version = typeof(EnterpriseDeploymentKitGenerator).Assembly.GetName().Version?.ToString(3) ?? "1.3.2";
 
         var intunePs =
             """
@@ -101,24 +102,24 @@ public static class EnterpriseDeploymentKitGenerator
             """;
 
         var jamfBash =
-            """
+            $"""
             #!/bin/bash
             set -euo pipefail
             # LockTier Enterprise — macOS Jamf / Kandji / Mosyle Silent MDM Deployment Script
-            # Download matching release archive from https://github.com/OpenDKG/LockTier/releases/tag/v1.3.0
+            # Download matching release archive from https://github.com/OpenDKG/LockTier/releases/tag/v{version}
             install -d -m 0755 /etc/locktier
             install -m 0644 ./license.key /etc/locktier/license.key
             install -m 0644 ./managed-policy.json /etc/locktier/managed-policy.json
-            ARCHIVE="./LockTier-1.3.0-26-osx-arm64-adhoc.zip"
-            if [ "$(uname -m)" = "x86_64" ] && [ -f "./LockTier-1.3.0-26-osx-x64-adhoc.zip" ]; then
-              ARCHIVE="./LockTier-1.3.0-26-osx-x64-adhoc.zip"
+            ARCHIVE="./LockTier-{version}-26-osx-arm64-adhoc.zip"
+            if [ "$(uname -m)" = "x86_64" ] && [ -f "./LockTier-{version}-26-osx-x64-adhoc.zip" ]; then
+              ARCHIVE="./LockTier-{version}-26-osx-x64-adhoc.zip"
             fi
             ditto -x -k "$ARCHIVE" /Applications/
             echo "LockTier Enterprise provisioned under /etc/locktier/"
             """;
 
         var ansibleYaml =
-            """
+            $$$"""
             # LockTier Enterprise — Linux Ansible Rollout Playbook
             - name: Deploy LockTier Enterprise on Ubuntu workstations
               hosts: engineering_workstations
@@ -144,15 +145,25 @@ public static class EnterpriseDeploymentKitGenerator
                     owner: root
                     group: root
                     mode: '0700'
-                - name: Stage LockTier Debian package (checksum verified; pass -e locktier_firewall_deb_sha256=<sha256>)
+                - name: Stage LockTier Debian package
                   ansible.builtin.copy:
-                    src: locktier-firewall_1.3.0_amd64.deb
-                    dest: /var/lib/locktier-staging/locktier-firewall_1.3.0_amd64.deb
+                    src: locktier-firewall_{{{version}}}_amd64.deb
+                    dest: /var/lib/locktier-staging/locktier-firewall_{{{version}}}_amd64.deb
                     owner: root
                     group: root
                     mode: '0600'
-                    checksum: "sha256:{{ locktier_firewall_deb_sha256 }}"
                   register: locktier_deb_staged
+                - name: Compute SHA-256 of staged LockTier Debian package
+                  ansible.builtin.stat:
+                    path: "{{ locktier_deb_staged.dest }}"
+                    checksum_algorithm: sha256
+                  register: deb_stat
+                - name: Verify LockTier Debian package SHA-256 (pass -e locktier_firewall_deb_sha256=<sha256>)
+                  ansible.builtin.assert:
+                    that:
+                      - locktier_firewall_deb_sha256 is defined
+                      - deb_stat.stat.checksum == locktier_firewall_deb_sha256
+                    fail_msg: "LockTier .deb SHA-256 mismatch or locktier_firewall_deb_sha256 not provided"
                 - name: Install LockTier Debian package
                   ansible.builtin.apt:
                     deb: "{{ locktier_deb_staged.dest }}"
@@ -174,7 +185,7 @@ public static class EnterpriseDeploymentKitGenerator
             """;
 
         var ciYaml =
-            """
+            $$$"""
             # GitHub Actions — LockTier Zero-Privilege AI & Secret PR Gate
             name: LockTier AI & Secret Scan
             on: [pull_request]
@@ -185,7 +196,7 @@ public static class EnterpriseDeploymentKitGenerator
                   - uses: actions/checkout@v4
                   - name: Download & verify pinned LockTier CLI from GitHub Release
                     env:
-                      LOCKTIER_VERSION: v1.3.0
+                      LOCKTIER_VERSION: v{{{version}}}
                       GH_TOKEN: ${{ github.token }}
                     run: |
                       mkdir -p "$HOME/.local/bin" /tmp/locktier-ci

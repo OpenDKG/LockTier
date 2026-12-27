@@ -30,12 +30,14 @@ public static class LocalThreatHeuristics
         ("phantom", ["phantom.app", "phantomjs.org"]),
         ("ledger", ["ledger.com", "ledger-cli.org", "ledgerlive.com"]),
         ("trezor", ["trezor.io"]),
+        ("rabby", ["rabby.io"]),
         ("binance", ["binance.com", "binance.us"]),
         ("coinbase", ["coinbase.com"]),
         ("kraken", ["kraken.com", "gitkraken.com"]),
         ("exodus", ["exodus.com", "exodusmovement.com"]),
         ("trustwallet", ["trustwallet.com"]),
         ("uniswap", ["uniswap.org"]),
+        ("opensea", ["opensea.io"]),
         ("paypal", ["paypal.com"]),
         ("microsoft", ["microsoft.com", "microsoftonline.com", "microsoftonline.us", "partner.microsoftonline.cn", "microsoftonline.de", "live.com", "office.com", "azure.com", "sharepoint.com", "onedrive.com"]),
     ];
@@ -758,12 +760,15 @@ public static class LocalThreatHeuristics
                 continue;
             }
 
-            var looksRandom = label.Length >= 24 &&
-                              (label.All(ch => Uri.IsHexDigit(ch) && ShannonEntropy(label) >= 3.0) ||
-                               (label.Length >= 32 && ShannonEntropy(label) >= 4.0));
-            if (looksRandom)
+            if (label.Length >= 24)
             {
-                return false;
+                var entropy = ShannonEntropy(label);
+                var looksRandom = (label.All(Uri.IsHexDigit) && entropy >= 3.0) ||
+                                  (label.Length >= 32 && entropy >= 4.0);
+                if (looksRandom)
+                {
+                    return false;
+                }
             }
         }
 

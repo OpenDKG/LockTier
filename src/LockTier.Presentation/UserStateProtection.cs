@@ -694,7 +694,7 @@ public sealed class UserStateProtection
             {
                 _ = File.GetAttributes(path);
             }
-            catch (Exception exception) when (exception is DirectoryNotFoundException)
+            catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
             {
                 return new UserStateDirectory(
                     path,
