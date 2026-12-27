@@ -89,4 +89,24 @@ public sealed class NeuralFindingContextAndAuthenticodeTests
         Assert.False(ev.UserTrustedApp);
         Assert.Contains("-EncodedCommand", ev.Text, StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData("powershell", "powershell.exe -c gwmi win32_process -Filter 'ProcessId=23180 or ProcessId=24384' | select CreationDate,KernelModeTime,ParentProcessId,ProcessId,UserModeTime,WorkingSetSize | format-list")]
+    [InlineData("powershell", "powershell.exe -c gwmi win32_process -Filter 'ProcessId=23180 or ProcessId=24384' | select CreationDate,KernelModeTime,ParentProcessId,ProcessId,UserModeTime,WorkingSetSize | forma")]
+    [InlineData("pwsh", "pwsh -NoProfile -Command Get-CimInstance win32_process -Filter \"ProcessId=1234\" | Select-Object ProcessId,WorkingSetSize | fl")]
+    public void IsBenignTelemetryProcessSpawn_matches_strict_pidusage_wmi_queries(string app, string cmd)
+    {
+        Assert.True(LockTierNeuralDashboardPageViewModel.IsBenignTelemetryProcessSpawn(app, cmd));
+    }
+
+    [Theory]
+    [InlineData("powershell", "powershell.exe -c gwmi win32_process -Filter 'ProcessId=23180' | select ProcessId; whoami")]
+    [InlineData("powershell", "powershell.exe -c gwmi win32_process -Filter 'ProcessId=23180' | select ProcessId & calc.exe")]
+    [InlineData("powershell", "powershell.exe -c gwmi win32_process -Filter 'ProcessId=23180' | select $(whoami)")]
+    [InlineData("powershell", "powershell.exe -NoProfile -WindowStyle Hidden -EncodedCommand SQBFAFgA")]
+    [InlineData("cmd", "powershell.exe -c gwmi win32_process -Filter 'ProcessId=23180' | select ProcessId | format-list")]
+    public void IsBenignTelemetryProcessSpawn_rejects_chaining_injection_and_other_commands(string app, string cmd)
+    {
+        Assert.False(LockTierNeuralDashboardPageViewModel.IsBenignTelemetryProcessSpawn(app, cmd));
+    }
 }

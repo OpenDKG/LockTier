@@ -448,6 +448,11 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             normalizedApp = "unknown";
         }
 
+        if (IsBenignTelemetryProcessSpawn(normalizedApp, trimmedCmd))
+        {
+            return;
+        }
+
         var now = DateTimeOffset.UtcNow;
         var key = $"proc:{normalizedApp}:{trimmedCmd.GetHashCode(StringComparison.OrdinalIgnoreCase):x8}";
         if (_observedFlows.TryGetValue(key, out var until) && until > now)
@@ -483,6 +488,61 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         }
 
         _ = _client.TryEnqueue(ev);
+    }
+
+    private static readonly Regex BenignPidusageWmiRegex = new(
+        @"^(?:(?:""[^""\r\n]*\\)?(?:powershell|pwsh)(?:\.exe)?""?\s+)?(?:-(?:NoProfile|NonInteractive)\s+)*-(?:c|Command)\s+(?:gwmi|Get-WmiObject|Get-CimInstance)\s+win32_process\s+-Filter\s+['""]ProcessId=\d+(?:\s+or\s+ProcessId=\d+)*['""]\s*\|\s*(?:select|Select-Object)\s+[A-Za-z0-9_,\s]+(?:\|\s*(?<fmt>[A-Za-z-]+))?\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(50));
+
+    /// <summary>
+    /// Filters strictly known benign read-only process telemetry probes (such as Node.js
+    /// <c>pidusage</c> querying <c>win32_process</c> CPU/RAM stats by PID) before forwarding
+    /// to <c>locktier-neurald</c>. Any shell metacharacter or command chaining fails closed.
+    /// </summary>
+    internal static bool IsBenignTelemetryProcessSpawn(string normalizedApp, string commandLine)
+    {
+        if (string.IsNullOrWhiteSpace(commandLine))
+        {
+            return false;
+        }
+
+        if (!string.Equals(normalizedApp, "powershell", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(normalizedApp, "pwsh", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var trimmed = commandLine.Trim();
+        if (trimmed.IndexOfAny([';', '&', '`', '$', '(', ')', '<', '>', '\r', '\n']) >= 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            var match = BenignPidusageWmiRegex.Match(trimmed);
+            if (!match.Success)
+            {
+                return false;
+            }
+
+            var fmtGroup = match.Groups["fmt"];
+            if (!fmtGroup.Success || string.IsNullOrEmpty(fmtGroup.Value))
+            {
+                return true;
+            }
+
+            var fmt = fmtGroup.Value;
+            return "format-list".StartsWith(fmt, StringComparison.OrdinalIgnoreCase) ||
+                "format-table".StartsWith(fmt, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(fmt, "fl", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(fmt, "ft", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
     }
 
     internal static NormalizedBehaviorEvent BuildObservedProcessSpawnEvent(
