@@ -115,6 +115,25 @@ public sealed class RuntimeShieldsCatalogTests
     }
 
     [Fact]
+    public void StaleDiskCache_with_fewer_shields_does_not_downgrade_embedded_baseline()
+    {
+        var cachePath = Path.Combine(Path.GetTempPath(), $"locktier-shields-downgrade-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(cachePath, BuildValidManifestJson());
+
+            var catalog = new RuntimeShieldsCatalog(cachePath);
+
+            Assert.True(catalog.ActiveCount > 12, $"Expected embedded baseline (>12 shields) to be preserved, got {catalog.ActiveCount}.");
+            Assert.Contains("embedded", catalog.StatusSummary, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (File.Exists(cachePath)) File.Delete(cachePath);
+        }
+    }
+
+    [Fact]
     public void AntiRansomwareWatcher_accepts_dynamic_extensions_and_note_markers()
     {
         AntiRansomwareWatcher.RegisterDynamicExtensions([".embargo", ".blacksuit"]);

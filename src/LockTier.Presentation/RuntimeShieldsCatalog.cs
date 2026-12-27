@@ -28,6 +28,7 @@ public sealed class RuntimeShieldsCatalog
 {
     public const string PinnedPublicKeyHex = "e6983f4ea9a36aa2bc625ea7cb574ca29f986f42c9376c881934f81f0118e0e5";
     public const string PinnedP256SpkiBase64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE/CSVDGPRrkUd3NA4mXOJRwAOMtG7E0NP5L2D3Cgo3eTDu33WCf4QgEWhsseDjk+5VFKsUbhyEEALgYEIMaBEzA==";
+    private const int MaxManifestBytes = 2 * 1024 * 1024;
 
     private readonly string _cachePath;
     private volatile List<RuntimeShieldRule> _rules = [];
@@ -39,6 +40,7 @@ public sealed class RuntimeShieldsCatalog
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "LockTier",
             "runtime-shields.json");
+        TryLoadEmbeddedBaseline();
         TryLoadFromDisk();
     }
 
@@ -58,23 +60,56 @@ public sealed class RuntimeShieldsCatalog
             }
 
             var url = $"{relayBaseUrl.TrimEnd('/')}/v1/shields/manifest.json";
-            using var resp = await http.GetAsync(url, ct).ConfigureAwait(false);
+            using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 return false;
             }
 
-            var raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            if (!TryParseAndApply(raw, out var count, rejectShieldRemoval: true))
+            if (resp.Content.Headers.ContentLength is > MaxManifestBytes)
+            {
+                return false;
+            }
+
+            string? raw;
+            await using (var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
+            {
+                raw = await ReadBoundedUtf8Async(stream, MaxManifestBytes, ct).ConfigureAwait(false);
+            }
+
+            if (raw is null || !TryParseAndApply(raw, out var count, rejectShieldRemoval: true))
             {
                 return false;
             }
 
             try
             {
-                var dir = Path.GetDirectoryName(_cachePath);
-                if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
-                await File.WriteAllTextAsync(_cachePath, raw, ct).ConfigureAwait(false);
+                if (!StorageSafety.IsReparsePointInPath(_cachePath))
+                {
+                    var dir = Path.GetDirectoryName(_cachePath);
+                    if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+                    if (!StorageSafety.IsReparsePointInPath(_cachePath))
+                    {
+                        var tempPath = Path.Combine(
+                            dir ?? Path.GetTempPath(),
+                            $".{Path.GetFileName(_cachePath)}.{Guid.NewGuid():N}.tmp");
+                        try
+                        {
+                            await File.WriteAllTextAsync(tempPath, raw, ct).ConfigureAwait(false);
+                            File.Move(tempPath, _cachePath, overwrite: true);
+                        }
+                        finally
+                        {
+                            try
+                            {
+                                if (File.Exists(tempPath)) File.Delete(tempPath);
+                            }
+                            catch
+                            {
+                            }
+                        }
+                    }
+                }
             }
             catch
             {
@@ -334,22 +369,48 @@ public sealed class RuntimeShieldsCatalog
     {
         try
         {
-            if (File.Exists(_cachePath))
+            if (!StorageSafety.IsReparsePointInPath(_cachePath) && File.Exists(_cachePath))
             {
+                var info = new FileInfo(_cachePath);
+                if (info.Length > MaxManifestBytes)
+                {
+                    return;
+                }
+
                 var raw = File.ReadAllText(_cachePath);
-                if (TryParseAndApply(raw, out var count))
+                if (TryParseAndApply(raw, out var count, rejectShieldRemoval: true))
                 {
                     _statusSummary = $"{count} signed shields cached (verified)";
-                    return;
                 }
             }
         }
         catch
         {
-            // Ignore unreadable local cache and fall back to embedded signed baseline.
+            // Ignore unreadable local cache; embedded signed baseline remains active.
+        }
+    }
+
+    private static async Task<string?> ReadBoundedUtf8Async(Stream stream, int maxBytes, CancellationToken ct)
+    {
+        using var buffer = new MemoryStream(capacity: 32 * 1024);
+        var chunk = new byte[16 * 1024];
+        while (true)
+        {
+            var read = await stream.ReadAsync(chunk, ct).ConfigureAwait(false);
+            if (read == 0)
+            {
+                break;
+            }
+
+            if (buffer.Length + read > maxBytes)
+            {
+                return null;
+            }
+
+            buffer.Write(chunk, 0, read);
         }
 
-        TryLoadEmbeddedBaseline();
+        return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
     }
 
     private void TryLoadEmbeddedBaseline()

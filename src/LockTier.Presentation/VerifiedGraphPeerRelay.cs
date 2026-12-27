@@ -103,18 +103,75 @@ public sealed partial class VerifiedGraphPeerRelay : IDisposable
 
     private static readonly TimeSpan SnapshotRetryCooldown = TimeSpan.FromMinutes(15);
 
-    private static readonly HttpClient SharedSnapshotHttpClient = new(
-        new SocketsHttpHandler
+    private static readonly HttpClient SharedPublicSnapshotHttpClient = CreateSnapshotHttpClient(requirePublicIp: true);
+
+    private static readonly HttpClient SharedLoopbackSnapshotHttpClient = CreateSnapshotHttpClient(requirePublicIp: false);
+
+    private static HttpClient CreateSnapshotHttpClient(bool requirePublicIp)
+    {
+        var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
             AutomaticDecompression = DecompressionMethods.None,
             ConnectTimeout = SnapshotNetworkTimeout,
             MaxResponseHeadersLength = 16,
-        },
-        disposeHandler: true)
-    {
-        Timeout = SnapshotNetworkTimeout,
-    };
+            ConnectCallback = async (context, ct) =>
+            {
+                var addresses = await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, ct).ConfigureAwait(false);
+                if (addresses.Length == 0)
+                {
+                    throw new HttpRequestException($"Unable to resolve snapshot host '{context.DnsEndPoint.Host}'.");
+                }
+
+                foreach (var addr in addresses)
+                {
+                    if (requirePublicIp)
+                    {
+                        if (IsNonPublicIpAddress(addr))
+                        {
+                            throw new HttpRequestException(
+                                $"Refused non-public IP address '{addr}' for snapshot host '{context.DnsEndPoint.Host}'.");
+                        }
+                    }
+                    else if (!IPAddress.IsLoopback(addr))
+                    {
+                        throw new HttpRequestException(
+                            $"Refused non-loopback IP address '{addr}' for loopback snapshot host '{context.DnsEndPoint.Host}'.");
+                    }
+                }
+
+                Exception? lastError = null;
+                foreach (var addr in addresses)
+                {
+                    var socket = new Socket(addr.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
+                    {
+                        NoDelay = true,
+                    };
+                    try
+                    {
+                        await socket.ConnectAsync(addr, context.DnsEndPoint.Port, ct).ConfigureAwait(false);
+                        return new NetworkStream(socket, ownsSocket: true);
+                    }
+                    catch (Exception ex) when (ex is SocketException or OperationCanceledException)
+                    {
+                        socket.Dispose();
+                        lastError = ex;
+                        if (ct.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                    }
+                }
+
+                throw lastError ?? new HttpRequestException($"Unable to connect to snapshot host '{context.DnsEndPoint.Host}'.");
+            },
+        };
+
+        return new HttpClient(handler, disposeHandler: true)
+        {
+            Timeout = SnapshotNetworkTimeout,
+        };
+    }
 
     private static readonly HashSet<string> AllowedCategories = new(StringComparer.Ordinal)
     {
@@ -175,6 +232,7 @@ public sealed partial class VerifiedGraphPeerRelay : IDisposable
     private BlackboxGraphPage? _lastPage;
     private DateTimeOffset _lastSignedUtc = DateTimeOffset.MinValue;
     private VerifiedGraphPeerSnapshot? _cachedRemoteSnapshot;
+    private DateTimeOffset _cachedRemoteSnapshotUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastSnapshotFailureUtc = DateTimeOffset.MinValue;
 
     private long _highestAcceptedSequence;
@@ -292,7 +350,9 @@ public sealed partial class VerifiedGraphPeerRelay : IDisposable
         ArgumentNullException.ThrowIfNull(sync);
         ArgumentNullException.ThrowIfNull(page);
 
-        if (_disposed || !_peerRelayEnabled || _signingKey is null || sync.VerifiedRules <= 0 || page.Threats.Count == 0)
+        if (_disposed || !_peerRelayEnabled || _signingKey is null ||
+            LockTierGuardModeStore.IsStrictOfflineActive() ||
+            sync.VerifiedRules <= 0 || page.Threats.Count == 0)
         {
             return false;
         }
@@ -498,6 +558,14 @@ public sealed partial class VerifiedGraphPeerRelay : IDisposable
             bool inCooldown;
             lock (_gate)
             {
+                if (_cachedRemoteSnapshot is not null &&
+                    _cachedRemoteSnapshotUtc != DateTimeOffset.MinValue &&
+                    now - _cachedRemoteSnapshotUtc >= SnapshotFreshnessWindow)
+                {
+                    _cachedRemoteSnapshot = null;
+                    _cachedRemoteSnapshotUtc = DateTimeOffset.MinValue;
+                }
+
                 cached = _cachedRemoteSnapshot;
                 inCooldown = _lastSnapshotFailureUtc != DateTimeOffset.MinValue &&
                              now - _lastSnapshotFailureUtc < SnapshotRetryCooldown;
@@ -524,6 +592,7 @@ public sealed partial class VerifiedGraphPeerRelay : IDisposable
                         lock (_gate)
                         {
                             _cachedRemoteSnapshot = snapshot;
+                            _cachedRemoteSnapshotUtc = DateTimeOffset.UtcNow;
                             _lastSnapshotFailureUtc = DateTimeOffset.MinValue;
                         }
 
@@ -1246,11 +1315,16 @@ public sealed partial class VerifiedGraphPeerRelay : IDisposable
                     continue;
                 }
 
-                client.SendTimeout = (int)NetworkTimeout.TotalMilliseconds;
                 client.NoDelay = true;
+                using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                writeCts.CancelAfter(NetworkTimeout);
                 using var stream = client.GetStream();
-                await stream.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
-                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                await stream.WriteAsync(payload, writeCts.Token).ConfigureAwait(false);
+                await stream.FlushAsync(writeCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Per-client write timeout expired; drop the stalled peer and continue serving.
             }
             catch (OperationCanceledException)
             {
@@ -1441,12 +1515,15 @@ public sealed partial class VerifiedGraphPeerRelay : IDisposable
 
         try
         {
+            var httpClient = IsLoopbackSnapshotUri(uri)
+                ? SharedLoopbackSnapshotHttpClient
+                : SharedPublicSnapshotHttpClient;
             var currentUri = uri;
             for (var hop = 0; hop <= MaxSnapshotRedirects; hop++)
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, currentUri);
                 request.Headers.UserAgent.ParseAdd("LockTier-VerifiedGraph/1.0");
-                using var response = await SharedSnapshotHttpClient
+                using var response = await httpClient
                     .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token)
                     .ConfigureAwait(false);
 
