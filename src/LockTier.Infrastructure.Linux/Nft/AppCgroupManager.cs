@@ -400,8 +400,16 @@ public sealed class AppCgroupManager : IAppCgroupResolver
             return false;
         }
 
-        // Rootless container and sandbox runtimes (Podman/Distrobox libpod-*, Flatpak app-flatpak-*,
-        // Snap snap.*, CRI containerd/cri-o, LXC payloads) can live under user.slice/.
+        // Unprivileged processes under user.slice/ must never bypass cgroup herding simply by naming
+        // a transient scope or sub-cgroup "*docker*", "*podman*", "libpod-*", "app-flatpak-*", or
+        // "snap.*". Genuine rootless containers/sandboxes under user.slice/ run in a different mount
+        // namespace and are handled separately by IsInDifferentMountNamespace().
+        if (normalized.StartsWith("user.slice/", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(normalized, "user.slice", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
         foreach (var segment in normalized.Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
             if (segment.StartsWith("libpod-", StringComparison.OrdinalIgnoreCase) ||
@@ -413,14 +421,6 @@ public sealed class AppCgroupManager : IAppCgroupResolver
             {
                 return true;
             }
-        }
-
-        // Unprivileged processes under user.slice/ must never bypass cgroup herding simply by naming
-        // a transient scope or sub-cgroup "*docker*" or "*podman*".
-        if (normalized.StartsWith("user.slice/", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(normalized, "user.slice", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
         }
 
         return normalized.StartsWith("system.slice/docker-", StringComparison.OrdinalIgnoreCase) ||

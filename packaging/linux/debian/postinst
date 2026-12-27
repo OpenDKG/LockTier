@@ -10,10 +10,13 @@
 set -e
 
 if [ -n "${LOCKTIER_MAINTAINER_TEST_ROOT:-}" ]; then
-    if [ "$(id -u)" -eq 0 ]; then
-        echo "locktier postinst: refusing LOCKTIER_MAINTAINER_TEST_ROOT when running as root." >&2
-        exit 1
-    fi
+    LOCKTIER_UID=$(/usr/bin/id -u 2>/dev/null || /bin/id -u 2>/dev/null || true)
+    case "$LOCKTIER_UID" in
+        ''|0|*[!0-9]*)
+            echo "locktier postinst: refusing LOCKTIER_MAINTAINER_TEST_ROOT when running as root." >&2
+            exit 1
+            ;;
+    esac
     LOCKTIER_ROOT=$LOCKTIER_MAINTAINER_TEST_ROOT
 else
     LOCKTIER_ROOT=''

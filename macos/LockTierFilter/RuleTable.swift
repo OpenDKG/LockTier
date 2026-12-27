@@ -324,11 +324,11 @@ struct CompiledRule {
         var coversBroadV4 = false
         var coversBroadV6 = false
         for matcher in addresses {
-            if case let .cidr(_, prefix) = matcher {
+            if case let .cidr(network, prefix) = matcher {
                 if prefix == 0 { return true }
                 // NonLoopbackRanges includes 128.0.0.0/1 for IPv4 and 2000::/3 for IPv6.
-                if prefix <= 1 { coversBroadV4 = true }
-                if prefix <= 3 { coversBroadV6 = true }
+                if network.count == 4 && prefix <= 1 { coversBroadV4 = true }
+                if network.count == 16 && prefix <= 3 { coversBroadV6 = true }
             }
         }
         return coversBroadV4 && coversBroadV6

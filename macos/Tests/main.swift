@@ -412,8 +412,15 @@ do {
     check(blockCurl.decide(dnsUDP, attributedPid: 2551, owner: other).action == .block, "unverified owner (path alone) is not exempt")
     let helper = SocketOwner(pid: 778, path: "/usr/libexec/nehelper", isSystemResolver: false)
     check(blockCurl.decide(dnsUDP, attributedPid: 2551, owner: helper).action == .block, "delegated flow from a non-resolver owner: rule applies")
+    // Resolver-owned delegated DoH (443) is allowed, while a non-resolver owner on 443 stays blocked.
+    let dohTcp = flow("/Users/dev/curlblk", .outbound, .tcp, "1.1.1.1", 443)
+    let dohUdp = flow("/Users/dev/curlblk", .outbound, .udp, "1.1.1.1", 443)
+    check(blockCurl.decide(dohTcp, attributedPid: 2551, owner: resolver).action == .allow, "delegated resolver DoH (tcp/443) allowed")
+    check(blockCurl.decide(dohUdp, attributedPid: 2551, owner: resolver).action == .allow, "delegated resolver DoH (udp/443) allowed")
+    check(blockCurl.decide(dohTcp, attributedPid: 2551, owner: helper).action == .block, "non-resolver owner on tcp/443 stays blocked")
+    check(blockCurl.decide(dohUdp, attributedPid: 2551, owner: helper).action == .block, "non-resolver owner on udp/443 stays blocked")
     // Resolver-owned delegated flow to a non-DNS port: the rule applies.
-    for port: UInt16 in [443, 80, 5353, 54] {
+    for port: UInt16 in [80, 5353, 54] {
         let f = flow("/Users/dev/curlblk", .outbound, .udp, "10.0.2.3", port)
         check(blockCurl.decide(f, attributedPid: 2551, owner: resolver).action == .block, "resolver owner, port \(port): rule applies")
     }

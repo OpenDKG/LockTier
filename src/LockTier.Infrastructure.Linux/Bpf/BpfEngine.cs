@@ -98,6 +98,9 @@ public sealed class BpfEngine : IEnforcementLayer, IDisposable
     /// <summary>Journal sink; set by the hosted service.</summary>
     public Action<string> Log { get; set; } = _ => { };
 
+    /// <summary>Optional file-existence check for resolving <c>bpftool</c> in tests without probing the host filesystem.</summary>
+    public Func<string, bool>? FileExists { get; init; }
+
     /// <summary>Path whose exe key the self-check compares (the daemon's own image via /proc/&lt;pid&gt;/exe).</summary>
     public string SelfExePath { get; init; } = "/proc/" + Environment.ProcessId.ToString(CultureInfo.InvariantCulture) + "/exe";
 
@@ -1536,12 +1539,13 @@ public sealed class BpfEngine : IEnforcementLayer, IDisposable
     public static IReadOnlyList<string> DetachAndUnpinAll(
         IProcessRunner runner,
         BpfEnginePaths? paths = null,
-        Action<string>? log = null)
+        Action<string>? log = null,
+        Func<string, bool>? fileExists = null)
     {
         ArgumentNullException.ThrowIfNull(runner);
         var effectivePaths = paths ?? BpfEnginePaths.Default;
         var found = new List<string>();
-        var bpftool = ResolveBpftoolExecutable();
+        var bpftool = ResolveBpftoolExecutable(runner, fileExists);
         if (bpftool is null)
         {
             log?.Invoke("BPF cleanup skipped: bpftool was not found in trusted system paths.");
@@ -1611,9 +1615,21 @@ public sealed class BpfEngine : IEnforcementLayer, IDisposable
         return found;
     }
 
-    private static string? ResolveBpftoolExecutable() =>
-        BpfCapabilityProbe.ResolveBpftoolPath()
-        ?? (OperatingSystem.IsLinux() ? null : BpfCapabilityProbe.TrustedBpftoolPaths[0]);
+    private static string? ResolveBpftoolExecutable(IProcessRunner runner, Func<string, bool>? fileExists = null)
+    {
+        if (fileExists is not null)
+        {
+            return BpfCapabilityProbe.ResolveBpftoolPath(fileExists);
+        }
+
+        if (runner is not ProcessRunner)
+        {
+            return BpfCapabilityProbe.TrustedBpftoolPaths[0];
+        }
+
+        return BpfCapabilityProbe.ResolveBpftoolPath()
+               ?? (OperatingSystem.IsLinux() ? null : BpfCapabilityProbe.TrustedBpftoolPaths[0]);
+    }
 
     private ProcessResult Run(params string[] arguments) => Run((IReadOnlyList<string>)arguments);
 
@@ -1622,7 +1638,7 @@ public sealed class BpfEngine : IEnforcementLayer, IDisposable
     {
         try
         {
-            var bpftool = ResolveBpftoolExecutable();
+            var bpftool = ResolveBpftoolExecutable(_runner, FileExists);
             if (bpftool is null)
             {
                 return new ProcessResult(127, string.Empty, "bpftool could not be found in trusted system paths.");
