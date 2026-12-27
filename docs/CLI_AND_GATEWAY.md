@@ -1,4 +1,4 @@
-# LockTier CLI & AI Security Gateway (`v1.3.2+`)
+# LockTier CLI & AI Security Gateway (`v1.3.3+`)
 
 > For a transparent breakdown of what LockTier deterministically blocks vs. warns on vs. requires an OS/kernel sandbox, see [CAPABILITY_MATRIX.md](CAPABILITY_MATRIX.md).
 
@@ -224,7 +224,7 @@ locktier gateway \
 
 ---
 
-## Layers 10–13 CLI Commands (`v1.0.7–v1.3.2`)
+## Layers 10–13 CLI Commands (`v1.0.7–v1.3.3`)
 
 ### Layer 10: Clipboard & ClickFix Shield (`locktier clipboard-check`)
 

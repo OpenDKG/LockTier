@@ -47,7 +47,7 @@ installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/main/
 installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/main/scripts/install-cli.sh)" && bash -s -- <<< "$installer"
 ```
 
-> **Published Release Assets (`v1.3.2`):** [`LockTier-Setup.exe`](https://github.com/OpenDKG/LockTier/releases/latest) (Windows x64 installer, 5 profiles: `Full`, `Partial`, `Slim`, `Custom`, `Enterprise`) · `LockTier-<version>-win-x64.zip` (Windows portable) · `locktier-firewall_<version>_amd64.deb` (Ubuntu 24.04) · `LockTier-<version>-26-osx-{arm64,x64}-adhoc.zip` (macOS Apple Silicon & Intel) · `locktier-cli-{win-x64.zip,linux-x64.tar.gz,osx-arm64.tar.gz,osx-x64.tar.gz}` · `locktier-sbom.cdx.json` · `SHA256SUMS.txt` · GitHub SLSA provenance (`gh attestation verify <file> --owner OpenDKG`).
+> **Published Release Assets (`v1.3.3`):** [`LockTier-Setup.exe`](https://github.com/OpenDKG/LockTier/releases/latest) (Windows x64 installer, 5 profiles: `Full`, `Partial`, `Slim`, `Custom`, `Enterprise`) · `LockTier-<version>-win-x64.zip` (Windows portable) · `locktier-firewall_<version>_amd64.deb` (Ubuntu 24.04) · `LockTier-<version>-27-osx-{arm64,x64}-adhoc.zip` (macOS Apple Silicon & Intel) · `locktier-cli-{win-x64.zip,linux-x64.tar.gz,osx-arm64.tar.gz,osx-x64.tar.gz}` · `locktier-sbom.cdx.json` · `SHA256SUMS.txt` + `SHA256SUMS.txt.sig` (ECDSA P-256) · GitHub SLSA provenance (`gh attestation verify <file> --owner OpenDKG`).
 >
 > **Signing & development status:** Windows binaries are currently unsigned (`NotSigned`) and macOS desktop builds ship as ad-hoc signed `.zip` archives (EV Authenticode and Apple Developer ID notarization are on the roadmap). LockTier is under active development — firewall, DNS, and agent hook changes can interrupt connectivity or block tools. Test in a VM where possible and keep a recovery path ([docs/FIREWALL_RECOVERY.md](docs/FIREWALL_RECOVERY.md)).
 
@@ -179,7 +179,7 @@ Native Python-Free Agent Hooks (11 AI harnesses) + locktier CLI / Gateway / mcp-
 
 ## Security Audit & Verification
 
-Across **116 internal red-team, fuzzing, soak, and zero-FP hardening rounds (`R1–R116`)**, **5 Lean 4 (`code-proof`) formal proofs (`R56–R60`)** ([docs/verification/](docs/verification/)), and **v1.3.2 Windows 11 VM E2E & wire-capture checks**, LockTier maintains public assurance and boundary documentation:
+Across **116 internal red-team, fuzzing, soak, and zero-FP hardening rounds (`R1–R116`)**, **5 Lean 4 (`code-proof`) formal proofs (`R56–R60`)** ([docs/verification/](docs/verification/)), and **v1.3.2–v1.3.3 Windows 11 VM E2E, wire-capture & cross-platform hardening checks**, LockTier maintains public assurance and boundary documentation:
 
 - **[docs/AUDIT.md](docs/AUDIT.md)** — Executive security assurance summary and verified domains.
 - **[docs/CAPABILITY_MATRIX.md](docs/CAPABILITY_MATRIX.md)** — Honest three-tier matrix (*Deterministically Blocks* vs. *Warns / Audits* vs. *Requires OS / Container / Kernel Sandbox*).

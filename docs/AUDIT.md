@@ -6,7 +6,7 @@ This document provides the public executive summary of LockTier's **116 consecut
 
 ---
 
-## 1. Assurance Snapshot (`v1.3.2+`)
+## 1. Assurance Snapshot (`v1.3.3+`)
 
 | Metric | Verified Result |
 | --- | --- |

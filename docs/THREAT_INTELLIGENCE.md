@@ -1,6 +1,6 @@
 # Threat intelligence: LockTier Guard, Neural Telemetry & Optional Blackbox / OriginTrail DKG
 
-**Applies to:** LockTier `v1.3.2+` (Windows, Linux, macOS & CLI). **LockTier Guard (`https://guard.opendkg.org`)** is LockTier's primary built-in threat-intelligence layer (read-only ECDSA P-256 signed Bloom filter + 17 Runtime Shields + signed ONNX bundles, plus strictly opt-in zero-PII `/v1/neural/telemetry` and `/v1/submit`). Umanitek Blackbox and OriginTrail DKG are **strictly optional third-party integrations** — never installed by default and never required for LockTier's 13 native protection layers.
+**Applies to:** LockTier `v1.3.3+` (Windows, Linux, macOS & CLI). **LockTier Guard (`https://guard.opendkg.org`)** is LockTier's primary built-in threat-intelligence layer (read-only ECDSA P-256 signed Bloom filter + 17 Runtime Shields + signed ONNX bundles, plus strictly opt-in zero-PII `/v1/neural/telemetry` and `/v1/submit`). Umanitek Blackbox and OriginTrail DKG are **strictly optional third-party integrations** — never installed by default and never required for LockTier's 13 native protection layers.
 
 ## The short version
 

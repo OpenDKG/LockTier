@@ -25,7 +25,7 @@ Both directions share one decision path: an observed action, a local rule or mod
 decision, and a UI that says honestly whether the action was blocked by the agent hook, blocked at
 the OS boundary, or only flagged.
 
-## The 13 Protection Layers (`v1.3.2+`)
+## The 13 Protection Layers (`v1.3.3+`)
 
 | Layers | What they do | Where they run |
 |---|---|---|
@@ -82,7 +82,7 @@ An update must never cost the user their history:
   silent run fails;
 - the BIP-39 wordlist is normalized to LF, restoring seed-phrase detection on Windows.
 
-## Open-Core Licensing & Commercial Architecture (`v1.3.2`)
+## Open-Core Licensing & Commercial Architecture (`v1.3.3`)
 
 - **Free / Community Core (`GPL-3.0-or-later` code, `$0` forever for personal/non-commercial use):** Open-source Desktop app (Windows, macOS Apple Silicon & Intel, Linux), local service, CLI (`locktier`), Host-Pinned Secret Vault, 12-browser wallet extension guard, Multi-Rail Payment Guard (`x402`, `ERC-8183`, `Stripe MPP`), Strict Offline Mode, open-source `locktier-neurald` runtime (with unlimited local CPU Neural AI for **personal/non-commercial** use), and `60 optional cloud AI checks/hr` on the stateless Edge Neural Judge.
 - **Neural ONNX Model Weights (Not GPL):** Signed local model bundles distributed via `guard.opendkg.org/v1/neural/*` are **not** licensed under `GPL-3.0-or-later` — they are free only for personal, educational, and non-commercial use under [NEURAL_MODEL_LICENSE.md](NEURAL_MODEL_LICENSE.md). **Commercial organizations cannot rely on Community Edition for Layer 13 model weights** and require a `Pro`, `Team`, or `Enterprise` license; private Edge Judge verification runs exclusively server-side inside the stateless Edge Neural Judge.
@@ -94,6 +94,6 @@ An update must never cost the user their history:
 ## Milestones & Current Status
 
 - **`v1.0.0 – v1.2.4`** — Cross-platform Desktop + Headless CLI (`Windows`, `Linux`, `macOS`), 12 core protection layers, AI Security Gateway, Non-Custodial `x402` Payment Guard, Agent Secret Vault, ClickFix/Crypto-Clipper Shield, OS Hardening, Enterprise Fleet Console, and **108 consecutive red-team, fuzzing & Lean 4 formal verification rounds** (212 remediated findings in `v1.2.x`).
-- **`v1.3.0 – v1.3.2`** — **Layer 13 LockTier Neural Behavioral AI & Native Pre-Execution Agent Guard (11 AI harnesses + `mcp-wrap`)**, **Layer 10 Hybrid ClickFix / FileFix Shield**, **Multi-Rail `x402` / `ERC-8183` Escrow / `Stripe MPP` Payment Guard**, **EU AI Act / NIS2 / DORA / UAE PDPL / CBUAE offline ECDSA-signed Compliance Bundles (`v3`)**, **Zero-Popup MDM (`SuppressUserPrompts`) + CEF SIEM + Corporate VPN deference**, **116 red-team & soak rounds (`R1–R116`, 5 Lean 4 proofs)**, `328,900+` (`~394 KB`) signed LockTier Guard Bloom index, redesigned 5-profile (`Full`, `Partial`, `Slim`, `Custom`, `Enterprise`) installer with custom folder picker & Clean Binary Refresh, top-bar 4-tab `Total Scan`, direct click-to-finding critical alerts, 32-icon vector pack & 3×2 Mini Mode, bundled app-local VC++ CRT for `locktier-neurald`, opt-in OpenDKG Relay polling, and full CLI/Linux/macOS/Apple Silicon parity.
+- **`v1.3.0 – v1.3.3`** — **Layer 13 LockTier Neural Behavioral AI & Native Pre-Execution Agent Guard (11 AI harnesses + `mcp-wrap`)**, **Layer 10 Hybrid ClickFix / FileFix Shield**, **Multi-Rail `x402` / `ERC-8183` Escrow / `Stripe MPP` Payment Guard**, **EU AI Act / NIS2 / DORA / UAE PDPL / CBUAE offline ECDSA-signed Compliance Bundles (`v3`)**, **Zero-Popup MDM (`SuppressUserPrompts`) + CEF SIEM + Corporate VPN deference**, **116 red-team & soak rounds (`R1–R116`, 5 Lean 4 proofs)**, `328,900+` (`~394 KB`) signed LockTier Guard Bloom index, redesigned 5-profile (`Full`, `Partial`, `Slim`, `Custom`, `Enterprise`) installer with custom folder picker & Clean Binary Refresh, top-bar 4-tab `Total Scan`, direct click-to-finding critical alerts, 32-icon vector pack & 3×2 Mini Mode, bundled app-local VC++ CRT for `locktier-neurald`, opt-in OpenDKG Relay polling, and full CLI/Linux/macOS/Apple Silicon parity.
 
 See [SECURITY_MODEL.md](SECURITY_MODEL.md), [CAPABILITY_MATRIX.md](CAPABILITY_MATRIX.md), [NEURAL_MODEL_LICENSE.md](NEURAL_MODEL_LICENSE.md), [ARCHITECTURE.md](ARCHITECTURE.md), and [THREAT_INTELLIGENCE.md](THREAT_INTELLIGENCE.md) for detailed contracts.

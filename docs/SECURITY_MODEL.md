@@ -1,6 +1,6 @@
 # LockTier security and privacy model
 
-**Applies to:** LockTier `v1.3.2+` (Windows, Linux, macOS & Headless CLI). LockTier is a user-space local-first security suite with OS firewall/DNS adapters and cannot guarantee prevention of every threat. For the detailed three-tier boundary table, see [CAPABILITY_MATRIX.md](CAPABILITY_MATRIX.md).
+**Applies to:** LockTier `v1.3.3+` (Windows, Linux, macOS & Headless CLI). LockTier is a user-space local-first security suite with OS firewall/DNS adapters and cannot guarantee prevention of every threat. For the detailed three-tier boundary table, see [CAPABILITY_MATRIX.md](CAPABILITY_MATRIX.md).
 
 ## Trust boundaries and responsibilities
 

@@ -1,6 +1,6 @@
-# LockTier — Complete Capabilities & Feature Catalog (`v1.3.2`)
+# LockTier — Complete Capabilities & Feature Catalog (`v1.3.3`)
 
-> Reference catalog of verified Community (`GPL-3.0-or-later` code), Non-GPL Neural Model Weights (`NEURAL_MODEL_LICENSE.md`), and Commercial/Enterprise (`islic1.`) capabilities in **LockTier `v1.3.2`**, aligned with [opendkg.org/locktier](https://opendkg.org/locktier/), [CAPABILITY_MATRIX.md](CAPABILITY_MATRIX.md), and [AUDIT.md](AUDIT.md).
+> Reference catalog of verified Community (`GPL-3.0-or-later` code), Non-GPL Neural Model Weights (`NEURAL_MODEL_LICENSE.md`), and Commercial/Enterprise (`islic1.`) capabilities in **LockTier `v1.3.3`**, aligned with [opendkg.org/locktier](https://opendkg.org/locktier/), [CAPABILITY_MATRIX.md](CAPABILITY_MATRIX.md), and [AUDIT.md](AUDIT.md).
 
 ---
 
@@ -57,7 +57,7 @@
 
 ---
 
-## 4. Verification Record (`v1.3.2`)
+## 4. Verification Record (`v1.3.3`)
 
 - **116 Consecutive Internal Red-Team, Adversarial Fuzzing, Soak & Zero-FP Hardening Rounds (`R1–R116`)** + **5 Lean 4 (`code-proof`) Formal Proofs** documented in [AUDIT.md](AUDIT.md), [CAPABILITY_MATRIX.md](CAPABILITY_MATRIX.md), and [TRUST_PACK.md](TRUST_PACK.md).
 - **4,700+ automated regression tests** passing across Community, Enterprise, and Rust `locktier-neurald`; published `SHA256SUMS.txt`, CycloneDX SBOM (`locktier-sbom.cdx.json`), and GitHub SLSA provenance.

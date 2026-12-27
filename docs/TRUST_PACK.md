@@ -40,7 +40,7 @@ LockTier is a **13-layer, local-first endpoint and AI-agent security suite** com
 
 We believe CISOs, CTOs, and TPRM reviewers deserve radical honesty—we never conflate internal testing with third-party certifications:
 
-| Assurance Control | Status Today (`v1.3.2`) | Enterprise / Pilot-Funded Roadmap |
+| Assurance Control | Status Today (`v1.3.3`) | Enterprise / Pilot-Funded Roadmap |
 |---|---|---|
 | **Security Testing & Formal Verification** | **116 consecutive internal red-team, adversarial fuzzing, soak & zero-FP rounds (`R1–R116`)** + **5 Lean 4 formal proofs** + **4,700+ automated regression tests** | Annual accredited third-party penetration test (**CREST / independent firm**) |
 | **Build Integrity & Supply Chain** | Published `SHA256SUMS.txt`, GitHub SLSA provenance, ECDSA P-256 signed model/shield manifests, CycloneDX SBOM. **Windows binaries are currently unsigned (`NotSigned`) and macOS builds ship as ad-hoc signed `.zip` archives** | HSM-backed EV Authenticode MSI & Apple-notarized enterprise PKG |
