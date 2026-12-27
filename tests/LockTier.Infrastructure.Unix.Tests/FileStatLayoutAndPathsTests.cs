@@ -41,6 +41,17 @@ public sealed class FileStatLayoutAndPathsTests
     }
 
     [Fact]
+    public void PosixOpenNoFollowFlagsMatchOsAndArchitecture()
+    {
+        Assert.Equal(0x00000100, ProtectedImageLayout.GetPosixOpenNoFollowFlags(isMacOS: true, System.Runtime.InteropServices.Architecture.Arm64));
+        Assert.Equal(0x00000100, ProtectedImageLayout.GetPosixOpenNoFollowFlags(isMacOS: true, System.Runtime.InteropServices.Architecture.X64));
+        Assert.Equal(0x00008000, ProtectedImageLayout.GetPosixOpenNoFollowFlags(isMacOS: false, System.Runtime.InteropServices.Architecture.Arm64));
+        Assert.Equal(0x00008000, ProtectedImageLayout.GetPosixOpenNoFollowFlags(isMacOS: false, System.Runtime.InteropServices.Architecture.Arm));
+        Assert.Equal(0x00020000, ProtectedImageLayout.GetPosixOpenNoFollowFlags(isMacOS: false, System.Runtime.InteropServices.Architecture.X64));
+        Assert.Equal(0x00020000, ProtectedImageLayout.GetPosixOpenNoFollowFlags(isMacOS: false, System.Runtime.InteropServices.Architecture.X86));
+    }
+
+    [Fact]
     public void ProtectedImageAuditFlagsNonRootAndWritableEntries()
     {
         var image = "/usr/libexec/locktier";

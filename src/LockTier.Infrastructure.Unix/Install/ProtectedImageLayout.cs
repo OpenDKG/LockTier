@@ -160,14 +160,9 @@ public static class ProtectedImageLayout
             return;
         }
 
-        // O_RDONLY = 0. O_NOFOLLOW is 0x00020000 on Linux (x86_64/arm64) and 0x00000100 on macOS.
-        // Linux ARM64 uses 0x00020000 as well? Note: on Linux arm64 O_NOFOLLOW is 0x100000 (0400000 octal),
-        // whereas on Linux x86_64 O_NOFOLLOW is 0x20000 (0400000 octal). Check architecture explicitly.
-        int openFlags = OperatingSystem.IsMacOS()
-            ? 0x00000100
-            : (RuntimeInformation.ProcessArchitecture is Architecture.Arm64 or Architecture.Arm
-                ? 0x00010000
-                : 0x00020000);
+        // O_RDONLY = 0. O_NOFOLLOW is 0x00000100 on macOS, 0x00008000 (0100000 octal) on Linux
+        // arm/arm64, and 0x00020000 (0400000 octal) on Linux x86/x86_64.
+        int openFlags = GetPosixOpenNoFollowFlags(OperatingSystem.IsMacOS(), RuntimeInformation.ProcessArchitecture);
 
         var utf8Path = System.Text.Encoding.UTF8.GetBytes(sourcePath + '\0');
         var fd = PosixOpen(utf8Path, openFlags);
@@ -178,11 +173,23 @@ public static class ProtectedImageLayout
         }
 
         using var handle = new SafeFileHandle((nint)fd, ownsHandle: true);
-        // Verify source is still not a symlink or directory before copying its bytes.
-        var attrs = File.GetAttributes(sourcePath);
-        if ((attrs & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+        // Verify the opened descriptor itself is a regular file (S_ISREG via fstat) without
+        // re-resolving sourcePath by name, eliminating any post-open TOCTOU window.
+        var verifiedRegularByFStat = TryFStatIsRegularFile(fd, out var isRegular);
+        if (verifiedRegularByFStat)
         {
-            throw new IOException($"Refusing to copy non-regular file '{sourcePath}'.");
+            if (!isRegular)
+            {
+                throw new IOException($"Refusing to copy non-regular file '{sourcePath}'.");
+            }
+        }
+        else
+        {
+            var attrs = File.GetAttributes(handle);
+            if ((attrs & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+            {
+                throw new IOException($"Refusing to copy non-regular file '{sourcePath}'.");
+            }
         }
 
         var outOptions = new FileStreamOptions
@@ -193,13 +200,75 @@ public static class ProtectedImageLayout
             UnixCreateMode = targetMode,
         };
         using var input = new FileStream(handle, FileAccess.Read);
+        if (!verifiedRegularByFStat && !input.CanSeek)
+        {
+            throw new IOException($"Refusing to copy non-regular file '{sourcePath}'.");
+        }
+
         using var output = new FileStream(destinationPath, outOptions);
         input.CopyTo(output);
         output.Flush(flushToDisk: true);
     }
 
+    internal static int GetPosixOpenNoFollowFlags(bool isMacOS, Architecture architecture) =>
+        isMacOS
+            ? 0x00000100
+            : (architecture is Architecture.Arm64 or Architecture.Arm
+                ? 0x00008000
+                : 0x00020000);
+
+    private static bool TryFStatIsRegularFile(int fd, out bool isRegular)
+    {
+        isRegular = false;
+        var statBuf = new byte[256];
+        int rc;
+        try
+        {
+            rc = PosixFStat(fd, statBuf);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return false;
+        }
+
+        if (rc != 0)
+        {
+            var errno = Marshal.GetLastPInvokeError();
+            throw new IOException($"fstat failed on opened descriptor (errno={errno}).");
+        }
+
+        uint mode;
+        if (OperatingSystem.IsMacOS())
+        {
+            // Darwin struct stat / stat64: st_dev (4 bytes) followed by st_mode (2 bytes) at offset 4.
+            mode = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(statBuf.AsSpan(4, 2));
+        }
+        else if (OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture == Architecture.X64)
+        {
+            // Linux x86_64 struct stat: st_dev (8), st_ino (8), st_nlink (8), st_mode (4) at offset 24.
+            mode = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(statBuf.AsSpan(24, 4));
+        }
+        else if (OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64)
+        {
+            // Linux arm64 (asm-generic) struct stat: st_dev (8), st_ino (8), st_mode (4) at offset 16.
+            mode = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(statBuf.AsSpan(16, 4));
+        }
+        else
+        {
+            return false;
+        }
+
+        const uint sIfMt = 0xF000;
+        const uint sIfReg = 0x8000;
+        isRegular = (mode & sIfMt) == sIfReg;
+        return true;
+    }
+
     [DllImport("libc", EntryPoint = "open", SetLastError = true)]
     private static extern int PosixOpen(byte[] pathname, int flags);
+
+    [DllImport("libc", EntryPoint = "fstat", SetLastError = true)]
+    private static extern int PosixFStat(int fd, byte[] statBuf);
 
     /// <summary>
     /// Same check as the Windows installer after the copy to Program Files: the installed daemon
