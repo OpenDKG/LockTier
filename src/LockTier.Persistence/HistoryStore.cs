@@ -271,14 +271,16 @@ public sealed class HistoryStore : IDisposable
             throw;
         }
     }
-    private readonly Dictionary<string, (string Fingerprint, string CapturedUtc)> _writtenFlows = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Fingerprint, DateTimeOffset LastWrittenUtc)> _writtenFlows = new(StringComparer.Ordinal);
 
     private DateTimeOffset _lastFullRefresh = DateTimeOffset.MinValue;
 
     /// <summary>
-    /// Refreshes last-seen timestamps on each distinct snapshot capture while suppressing duplicate
-    /// writes for identical snapshot timestamps.
+    /// Refreshes last-seen timestamps at most once per minute for unchanged flows while writing
+    /// immediately when a flow's fingerprint changes or forceRefresh is requested.
     /// </summary>
+    private static readonly TimeSpan LastSeenRefreshInterval = TimeSpan.FromMinutes(1);
+
     private static readonly TimeSpan FullRefreshInterval = TimeSpan.FromHours(6);
 
     public async Task<int> UpsertAsync(ConnectionSnapshot snapshot, bool forceRefresh = false, CancellationToken cancellationToken = default)
@@ -298,7 +300,7 @@ public sealed class HistoryStore : IDisposable
                 if (refreshAll ||
                     !_writtenFlows.TryGetValue(key, out var previous) ||
                     !string.Equals(previous.Fingerprint, fingerprint, StringComparison.Ordinal) ||
-                    !string.Equals(previous.CapturedUtc, now, StringComparison.Ordinal))
+                    (snapshot.CapturedUtc - previous.LastWrittenUtc) >= LastSeenRefreshInterval)
                 {
                     changed.Add((flow, key, fingerprint));
                 }
@@ -354,7 +356,7 @@ public sealed class HistoryStore : IDisposable
 
             foreach (var (_, key, fingerprint) in changed)
             {
-                _writtenFlows[key] = (fingerprint, now);
+                _writtenFlows[key] = (fingerprint, snapshot.CapturedUtc);
             }
 
             if (_writtenFlows.Count > 20_000)

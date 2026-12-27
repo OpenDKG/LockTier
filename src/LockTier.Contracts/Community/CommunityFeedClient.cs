@@ -86,6 +86,7 @@ public sealed class CommunityFeedClient : IDisposable
             var handler = new SocketsHttpHandler
             {
                 UseProxy = false,
+                AllowAutoRedirect = false,
                 ConnectTimeout = TimeSpan.FromSeconds(5),
             };
             _http = new HttpClient(handler, disposeHandler: true)

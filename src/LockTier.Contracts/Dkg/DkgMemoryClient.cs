@@ -50,14 +50,15 @@ public sealed partial class DkgMemoryClient : IDisposable
     }
 
     /// <summary>
-    /// Creates a client targeting an explicit loopback DKG HTTP base URI.
+    /// Creates a client targeting an explicit loopback DKG HTTP base URI (or a remote HTTPS URI when
+    /// <paramref name="allowRemoteHttps"/> is <c>true</c>).
     /// </summary>
-    public DkgMemoryClient(Uri baseUri, string? authToken = null, HttpClient? httpClient = null)
-        : this(baseUri, authToken, httpClient, baseUri?.ToString() ?? string.Empty)
+    public DkgMemoryClient(Uri baseUri, string? authToken = null, HttpClient? httpClient = null, bool allowRemoteHttps = false)
+        : this(baseUri, authToken, httpClient, baseUri?.ToString() ?? string.Empty, allowRemoteHttps)
     {
     }
 
-    private DkgMemoryClient(Uri baseUri, string? authToken, HttpClient? httpClient, string homeLabel)
+    private DkgMemoryClient(Uri baseUri, string? authToken, HttpClient? httpClient, string homeLabel, bool allowRemoteHttps = false)
     {
         ArgumentNullException.ThrowIfNull(baseUri);
 
@@ -68,7 +69,11 @@ public sealed partial class DkgMemoryClient : IDisposable
             throw new ArgumentException("DKG memory base URI must be an absolute http/https URI.", nameof(baseUri));
         }
 
-        if (!IsLoopbackHost(baseUri.Host))
+        var remoteHttpsAllowed = allowRemoteHttps &&
+            string.Equals(baseUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
+            string.IsNullOrEmpty(baseUri.UserInfo);
+
+        if (!IsLoopbackHost(baseUri.Host) && !remoteHttpsAllowed)
         {
             throw new ArgumentException(
                 $"DKG memory client only allows local loopback hosts (got '{baseUri.Host}').",
@@ -80,7 +85,7 @@ public sealed partial class DkgMemoryClient : IDisposable
         _home = string.IsNullOrWhiteSpace(homeLabel) ? _baseUri.AbsoluteUri : homeLabel;
         _authToken = string.IsNullOrWhiteSpace(authToken) ? null : authToken.Trim();
         _ownsHttpClient = httpClient is null;
-        _http = httpClient ?? new HttpClient(new HttpClientHandler { UseProxy = false }, disposeHandler: true)
+        _http = httpClient ?? new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }, disposeHandler: true)
         {
             Timeout = TimeSpan.FromSeconds(60),
         };
@@ -897,13 +902,50 @@ public sealed partial class DkgMemoryClient : IDisposable
         return term;
     }
 
-    private static string UnescapeRdfLiteral(string literalBody) =>
-        literalBody
-            .Replace("\\\"", "\"", StringComparison.Ordinal)
-            .Replace("\\\\", "\\", StringComparison.Ordinal)
-            .Replace("\\n", "\n", StringComparison.Ordinal)
-            .Replace("\\r", "\r", StringComparison.Ordinal)
-            .Replace("\\t", "\t", StringComparison.Ordinal);
+    private static string UnescapeRdfLiteral(string literalBody)
+    {
+        if (string.IsNullOrEmpty(literalBody) || !literalBody.Contains('\\', StringComparison.Ordinal))
+        {
+            return literalBody;
+        }
+
+        var sb = new StringBuilder(literalBody.Length);
+        for (var i = 0; i < literalBody.Length; i++)
+        {
+            var ch = literalBody[i];
+            if (ch == '\\' && i + 1 < literalBody.Length)
+            {
+                var next = literalBody[++i];
+                switch (next)
+                {
+                    case '\\':
+                        sb.Append('\\');
+                        break;
+                    case '"':
+                        sb.Append('"');
+                        break;
+                    case 'n':
+                        sb.Append('\n');
+                        break;
+                    case 'r':
+                        sb.Append('\r');
+                        break;
+                    case 't':
+                        sb.Append('\t');
+                        break;
+                    default:
+                        sb.Append('\\').Append(next);
+                        break;
+                }
+            }
+            else
+            {
+                sb.Append(ch);
+            }
+        }
+
+        return sb.ToString();
+    }
 
     private static Uri ResolveLoopbackUri(string dkgHome)
     {

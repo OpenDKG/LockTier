@@ -21,6 +21,14 @@ public sealed class AgentSessionReader : IAgentSessionSource
 
     private static readonly TimeSpan HistoryWindow = TimeSpan.FromDays(7);
 
+    private static readonly long MinUnixTimeSeconds = DateTimeOffset.MinValue.ToUnixTimeSeconds();
+
+    private static readonly long MaxUnixTimeSeconds = DateTimeOffset.MaxValue.ToUnixTimeSeconds();
+
+    private static readonly long MinUnixTimeMilliseconds = DateTimeOffset.MinValue.ToUnixTimeMilliseconds();
+
+    private static readonly long MaxUnixTimeMilliseconds = DateTimeOffset.MaxValue.ToUnixTimeMilliseconds();
+
     private readonly string _userProfile;
 
     private readonly string? _claudeHome;
@@ -252,8 +260,8 @@ public sealed class AgentSessionReader : IAgentSessionSource
             var workspace = rows.IsDBNull(2) ? string.Empty : rows.GetString(2);
             var raw = rows.IsDBNull(3) ? 0L : rows.GetInt64(3);
             var lastSeen = updatedColumn == "updated_at_ms"
-                ? DateTimeOffset.FromUnixTimeMilliseconds(raw <= 0 ? 0 : raw)
-                : DateTimeOffset.FromUnixTimeSeconds(raw <= 0 ? 0 : raw);
+                ? SafeFromUnixTimeMilliseconds(raw <= 0 ? 0 : raw)
+                : SafeFromUnixTimeSeconds(raw <= 0 ? 0 : raw);
             var live = now - lastSeen <= ActiveWindow;
             if (!live && now - lastSeen > HistoryWindow)
             {
@@ -345,7 +353,7 @@ public sealed class AgentSessionReader : IAgentSessionSource
                 continue;
             }
 
-            var lastSeen = DateTimeOffset.FromUnixTimeMilliseconds(raw);
+            var lastSeen = SafeFromUnixTimeMilliseconds(raw);
             var live = now - lastSeen <= ActiveWindow;
             if (!live && now - lastSeen > HistoryWindow)
             {
@@ -560,6 +568,12 @@ public sealed class AgentSessionReader : IAgentSessionSource
         value.TryGetInt32(out var number)
             ? number
             : 0;
+
+    private static DateTimeOffset SafeFromUnixTimeSeconds(long seconds) =>
+        DateTimeOffset.FromUnixTimeSeconds(Math.Clamp(seconds, MinUnixTimeSeconds, MaxUnixTimeSeconds));
+
+    private static DateTimeOffset SafeFromUnixTimeMilliseconds(long milliseconds) =>
+        DateTimeOffset.FromUnixTimeMilliseconds(Math.Clamp(milliseconds, MinUnixTimeMilliseconds, MaxUnixTimeMilliseconds));
 
     private static string Truncate(string? value, int max) =>
         string.IsNullOrWhiteSpace(value) ? string.Empty : value.Trim()[..Math.Min(value.Trim().Length, max)];
