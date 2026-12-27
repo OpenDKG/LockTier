@@ -254,7 +254,7 @@ public static class PrivacyDnsFailSafe
             return false;
         }
 
-        var backup = BackupPath.Replace("'", "''", StringComparison.Ordinal);
+        var backup = EscapePowerShellSingleQuoted(BackupPath);
         var script = $$"""
             $ErrorActionPreference = 'Stop'
             $backup = '{{backup}}'
@@ -450,8 +450,28 @@ public static class PrivacyDnsFailSafe
         }
     }
 
-    private static string EscapePowerShellSingleQuoted(string value) =>
-        value.Replace("'", "''", StringComparison.Ordinal);
+    internal static string EscapePowerShellSingleQuoted(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        // PowerShell treats ASCII apostrophe and Unicode smart single quotes (U+2018..U+201B)
+        // as single-quoted string terminators; double every one of them to prevent breakout.
+        var sb = new StringBuilder(value.Length + 8);
+        foreach (var ch in value)
+        {
+            if (ch is '\'' or '\u2018' or '\u2019' or '\u201A' or '\u201B')
+            {
+                sb.Append(ch);
+            }
+
+            sb.Append(ch);
+        }
+
+        return sb.ToString();
+    }
 
     internal static ProcessStartInfo CreateHiddenPowerShellStart(string script)
     {

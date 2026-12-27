@@ -168,7 +168,7 @@ public static class LocalModuleRuntime
             return StopProcesses([launcher, "start-dashboard.py"], log: null, timeoutSeconds: 10);
         }
 
-        var escaped = launcher.Replace("'", "''", StringComparison.Ordinal);
+        var escaped = EscapePowerShellSingleQuoted(launcher);
         var script = $$"""
             $ErrorActionPreference = 'Stop'
             $launcher = '{{escaped}}'
@@ -265,7 +265,7 @@ public static class LocalModuleRuntime
 
         var needles = markers
             .Where(marker => !string.IsNullOrWhiteSpace(marker))
-            .Select(marker => "'" + marker.Replace("'", "''", StringComparison.Ordinal) + "'")
+            .Select(marker => "'" + EscapePowerShellSingleQuoted(marker) + "'")
             .ToArray();
         if (needles.Length == 0)
         {
@@ -395,6 +395,27 @@ public static class LocalModuleRuntime
             $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}",
             log,
             timeout);
+    }
+
+    private static string EscapePowerShellSingleQuoted(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        var sb = new StringBuilder(value.Length + 8);
+        foreach (var ch in value)
+        {
+            if (ch is '\'' or '\u2018' or '\u2019' or '\u201A' or '\u201B')
+            {
+                sb.Append(ch);
+            }
+
+            sb.Append(ch);
+        }
+
+        return sb.ToString();
     }
 
     /// <summary>Runs a hidden POSIX shell script and mirrors its output to the caller's log.</summary>

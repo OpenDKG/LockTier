@@ -1714,7 +1714,26 @@ public sealed class OptionalModuleInstaller
         using var _ = Process.Start(startInfo);
     }
 
-    private static string Escape(string value) => value.Replace("'", "''", StringComparison.Ordinal);
+    private static string Escape(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        var sb = new StringBuilder(value.Length + 8);
+        foreach (var ch in value)
+        {
+            if (ch is '\'' or '\u2018' or '\u2019' or '\u201A' or '\u201B')
+            {
+                sb.Append(ch);
+            }
+
+            sb.Append(ch);
+        }
+
+        return sb.ToString();
+    }
 
     private static string EscapeBash(string value) => value.Replace("'", "'\\''", StringComparison.Ordinal);
 

@@ -17,6 +17,11 @@ namespace LockTier.Desktop.Avalonia.Windows;
 /// </summary>
 internal static class PrivacyShieldDnsHelper
 {
+    public static string MachineBackupPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        "LockTier",
+        "privacy-shield-dns-backup.json");
+
     public static string BackupPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "LockTier",
@@ -31,18 +36,30 @@ internal static class PrivacyShieldDnsHelper
         ArgumentException.ThrowIfNullOrWhiteSpace(resolverAddress);
 
         var alias = Escape(interfaceAlias);
-        var backup = Escape(BackupPath);
+        var machineBackup = Escape(MachineBackupPath);
         var planner = BuildAddressPlan(interfaceAlias, resolverAddress);
         var setV4 = BuildSetLine(planner.IPv4);
         var setV6 = BuildSetLine(planner.IPv6);
 
         var script = $$"""
             $ErrorActionPreference = 'Stop'
-            $backup = '{{backup}}'
+            $machine = '{{machineBackup}}'
             $alias = '{{alias}}'
-            if (-not (Test-Path -LiteralPath $backup)) {
-              $directory = Split-Path -Parent $backup
-              New-Item -ItemType Directory -Force -Path $directory | Out-Null
+            $machineDir = Split-Path -Parent $machine
+            if (Test-Path -LiteralPath $machineDir) {
+              $dirItem = Get-Item -LiteralPath $machineDir -Force
+              if ($dirItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Refusing to write DNS backup into reparse point '$machineDir'."
+              }
+            } else {
+              New-Item -ItemType Directory -Force -Path $machineDir | Out-Null
+            }
+            if (Test-Path -LiteralPath $machine) {
+              $fileItem = Get-Item -LiteralPath $machine -Force
+              if ($fileItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Refusing to use reparse point DNS backup '$machine'."
+              }
+            } else {
               $entries = @(Get-DnsClientServerAddress | Where-Object { $_.AddressFamily -in 2,23 } | ForEach-Object {
                 [pscustomobject]@{
                   interfaceAlias = $_.InterfaceAlias
@@ -55,12 +72,8 @@ internal static class PrivacyShieldDnsHelper
                 capturedUtc = [DateTimeOffset]::UtcNow.ToString('O')
                 machine = $env:COMPUTERNAME
                 interfaces = $entries
-              } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $backup -Encoding UTF8
+              } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $machine -Encoding UTF8
             }
-            # Keep a machine-wide copy the LockTier service (LocalSystem) can read for its failsafe.
-            $machine = Join-Path $env:ProgramData 'LockTier\privacy-shield-dns-backup.json'
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $machine) | Out-Null
-            Copy-Item -LiteralPath $backup -Destination $machine -Force
             {{setV4}}{{setV6}}
             Write-Host "DNS for '$alias' now points at the Privacy Shield loopback resolver."
             """;
@@ -173,10 +186,17 @@ internal static class PrivacyShieldDnsHelper
             : $"Set-DnsClientServerAddress -InterfaceAlias $alias -ServerAddresses @('" +
               string.Join("','", servers.Select(Escape)) + "')\r\n";
 
-    private static string[]? ReadSavedServers(string interfaceAlias) =>
-        DnsAdapterSnapshot.TryReadServerAddresses(BackupPath, interfaceAlias, out var addresses)
+    private static string[]? ReadSavedServers(string interfaceAlias)
+    {
+        if (DnsAdapterSnapshot.TryReadServerAddresses(MachineBackupPath, interfaceAlias, out var machineAddresses))
+        {
+            return machineAddresses.ToArray();
+        }
+
+        return DnsAdapterSnapshot.TryReadServerAddresses(BackupPath, interfaceAlias, out var addresses)
             ? addresses.ToArray()
             : null;
+    }
     private static string[] ReadCurrentServers(string interfaceAlias)
     {
         try
@@ -199,7 +219,7 @@ internal static class PrivacyShieldDnsHelper
     {
         var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
         var startInfo = new ProcessStartInfo(
-            "powershell.exe",
+            LockTier.Infrastructure.Windows.WindowsSystemExecutables.PowerShell,
             $"-NoProfile -ExecutionPolicy Bypass -EncodedCommand {encoded}")
         {
             UseShellExecute = true,
@@ -213,5 +233,24 @@ internal static class PrivacyShieldDnsHelper
         return process.ExitCode;
     }
 
-    private static string Escape(string value) => value.Replace("'", "''", StringComparison.Ordinal);
+    internal static string Escape(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        var sb = new StringBuilder(value.Length + 8);
+        foreach (var ch in value)
+        {
+            if (ch is '\'' or '\u2018' or '\u2019' or '\u201A' or '\u201B')
+            {
+                sb.Append(ch);
+            }
+
+            sb.Append(ch);
+        }
+
+        return sb.ToString();
+    }
 }

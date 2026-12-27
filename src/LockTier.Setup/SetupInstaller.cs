@@ -1224,6 +1224,11 @@ internal static class SetupInstaller
         destinationPath = Path.Combine(directory, fileName);
         try
         {
+            if (StorageSafety.IsReparsePointInPath(directory) || StorageSafety.IsReparsePointInPath(destinationPath))
+            {
+                return false;
+            }
+
             Directory.CreateDirectory(directory);
             if (StorageSafety.IsReparsePointInPath(directory) || StorageSafety.IsReparsePointInPath(destinationPath))
             {
@@ -2451,6 +2456,27 @@ internal static class SetupInstaller
         }
     }
 
+    private static string EscapePowerShellSingleQuoted(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        var sb = new StringBuilder(value.Length + 8);
+        foreach (var ch in value)
+        {
+            if (ch is '\'' or '\u2018' or '\u2019' or '\u201A' or '\u201B')
+            {
+                sb.Append(ch);
+            }
+
+            sb.Append(ch);
+        }
+
+        return sb.ToString();
+    }
+
     private static void WriteUninstallScript(string scriptPath, string installDir)
     {
         if (StorageSafety.IsReparsePointInPath(scriptPath))
@@ -2458,7 +2484,7 @@ internal static class SetupInstaller
             throw new IOException("Refusing to write the uninstall script through a junction or symbolic link.");
         }
 
-        var escapedDir = installDir.Replace("'", "''", StringComparison.Ordinal);
+        var escapedDir = EscapePowerShellSingleQuoted(installDir);
         var script = $$"""
             param([switch]$Silent)
             $ErrorActionPreference = 'SilentlyContinue'
@@ -2495,14 +2521,23 @@ internal static class SetupInstaller
             if (Test-Path -LiteralPath $cliExe) {
                 & $cliExe remove-hooks | Out-Null
             }
-            Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath('Programs')) 'LockTier.lnk') -Force
+            $shortcutPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'LockTier.lnk'
+            if (Test-Path -LiteralPath $shortcutPath) {
+                $shortcutItem = Get-Item -LiteralPath $shortcutPath -Force
+                if (-not ($shortcutItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    Remove-Item -LiteralPath $shortcutPath -Force
+                }
+            }
             Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'LockTier'
             Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LockTier' -Recurse -Force
             if (Test-Path -LiteralPath $installDir) {
-                $safeSingleQuotedDir = $installDir.Replace("'", "''")
-                $cleanupScript = 'Start-Sleep -Seconds 2; Remove-Item -LiteralPath ''' + $safeSingleQuotedDir + ''' -Recurse -Force -ErrorAction SilentlyContinue'
-                $encodedCleanup = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cleanupScript))
-                Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -WindowStyle Hidden -ArgumentList @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encodedCleanup)
+                $dirItem = Get-Item -LiteralPath $installDir -Force
+                if (-not ($dirItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    $safeSingleQuotedDir = $installDir -replace "['$([char]0x2018)$([char]0x2019)$([char]0x201A)$([char]0x201B)]", '$&$&'
+                    $cleanupScript = 'Start-Sleep -Seconds 2; $p = ''' + $safeSingleQuotedDir + '''; if ((Test-Path -LiteralPath $p) -and -not ((Get-Item -LiteralPath $p -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue }'
+                    $encodedCleanup = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cleanupScript))
+                    Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -WindowStyle Hidden -ArgumentList @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encodedCleanup)
+                }
             }
             """;
         File.WriteAllText(scriptPath, script, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
