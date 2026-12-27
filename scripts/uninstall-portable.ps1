@@ -27,7 +27,25 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-. (Join-Path $PSScriptRoot "lib\Common.ps1")
+$commonLib = Join-Path $PSScriptRoot "lib\Common.ps1"
+if (Test-Path -LiteralPath $commonLib) {
+    . $commonLib
+} else {
+    function Test-ReparsePath {
+        param([string]$Path)
+        $current = [IO.Path]::GetFullPath($Path)
+        while ($current) {
+            if (Test-Path -LiteralPath $current) {
+                $item = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
+                if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $true }
+            }
+            $parent = Split-Path -Parent $current
+            if (-not $parent -or $parent -eq $current) { break }
+            $current = $parent
+        }
+        return $false
+    }
+}
 
 function Remove-SafeItem {
     param(
