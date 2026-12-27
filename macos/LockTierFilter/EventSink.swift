@@ -315,7 +315,8 @@ final class EventSink: @unchecked Sendable {
             return nil
         }
         // Guarantee line stays below FilterEventServer.MaxLineBytes (16,384 bytes).
-        if data.count + 1 > 15_360, var dict = object as? [String: Any], dict["type"] as? String == "filter.rules" {
+        if data.count + 1 > 15_360, object["type"] as? String == "filter.rules" {
+            var dict = object
             dict.removeValue(forKey: "ruleIds")
             if let rej = dict["rejected"] as? [[String: Any]], rej.count > 10 {
                 dict["rejected"] = Array(rej.prefix(10))
