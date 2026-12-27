@@ -248,11 +248,13 @@ public sealed class UpdateIndicatorAndContactTests : IDisposable
 
             var store = new UpdateSettingsStore(Path.Combine(_tempDir.FullName, "ui-offline-updates.json"));
             var installer = "ui-installer fixture"u8.ToArray();
+            var isArm64 = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture ==
+                System.Runtime.InteropServices.Architecture.Arm64;
             var assetName = OperatingSystem.IsWindows()
                 ? "LockTier-Setup.exe"
                 : OperatingSystem.IsLinux()
-                    ? "locktier-firewall_1.5.9_amd64.deb"
-                    : "LockTier-1.5.9-26-osx-x64-adhoc.zip";
+                    ? (isArm64 ? "locktier-firewall_1.5.9_arm64.deb" : "locktier-firewall_1.5.9_amd64.deb")
+                    : (isArm64 ? "LockTier-1.5.9-26-osx-arm64-adhoc.zip" : "LockTier-1.5.9-26-osx-x64-adhoc.zip");
             var handler = new StaticReleaseHandler(new
             {
                 tag_name = "v0.99.0",

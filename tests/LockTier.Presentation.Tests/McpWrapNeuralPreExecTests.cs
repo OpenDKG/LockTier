@@ -150,8 +150,8 @@ public sealed class McpWrapNeuralPreExecTests : IDisposable
     {
         static async Task<NeuralScoreResult?> SlowScorer(NormalizedBehaviorEvent _, CancellationToken ct)
         {
-            await Task.Delay(500, ct);
-            return new NeuralScoreResult(0.99f, true, true, "mcp_tool_abuse", [], 500f);
+            await Task.Delay(5000, ct);
+            return new NeuralScoreResult(0.99f, true, true, "mcp_tool_abuse", [], 5000f);
         }
 
         var failOpenGuard = new McpStdioWrapperGuard(

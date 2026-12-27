@@ -379,21 +379,26 @@ public sealed class UpdateCheckServiceTests : IDisposable
     }
 
     [Theory]
-    [InlineData("LockTier-Setup.exe", true, false, false, true)]
-    [InlineData("locktier-firewall_1.5.0_amd64.deb", true, false, false, false)]
-    [InlineData("locktier-firewall_1.5.0_amd64.deb", false, true, false, true)]
-    [InlineData("LockTier-Setup.exe", false, true, false, false)]
-    [InlineData("LockTier-1.5.0-26-osx-x64-adhoc.zip", false, false, true, true)]
-    [InlineData("LockTier-1.5.0-win-x64.zip", false, false, true, false)]
-    [InlineData(null, true, false, false, false)]
+    [InlineData("LockTier-Setup.exe", true, false, false, System.Runtime.InteropServices.Architecture.X64, true)]
+    [InlineData("locktier-firewall_1.5.0_amd64.deb", true, false, false, System.Runtime.InteropServices.Architecture.X64, false)]
+    [InlineData("locktier-firewall_1.5.0_amd64.deb", false, true, false, System.Runtime.InteropServices.Architecture.X64, true)]
+    [InlineData("locktier-firewall_1.5.0_arm64.deb", false, true, false, System.Runtime.InteropServices.Architecture.Arm64, true)]
+    [InlineData("locktier-firewall_1.5.0_amd64.deb", false, true, false, System.Runtime.InteropServices.Architecture.Arm64, false)]
+    [InlineData("LockTier-Setup.exe", false, true, false, System.Runtime.InteropServices.Architecture.X64, false)]
+    [InlineData("LockTier-1.5.0-26-osx-x64-adhoc.zip", false, false, true, System.Runtime.InteropServices.Architecture.X64, true)]
+    [InlineData("LockTier-1.5.0-26-osx-arm64-adhoc.zip", false, false, true, System.Runtime.InteropServices.Architecture.Arm64, true)]
+    [InlineData("LockTier-1.5.0-26-osx-x64-adhoc.zip", false, false, true, System.Runtime.InteropServices.Architecture.Arm64, false)]
+    [InlineData("LockTier-1.5.0-win-x64.zip", false, false, true, System.Runtime.InteropServices.Architecture.X64, false)]
+    [InlineData(null, true, false, false, System.Runtime.InteropServices.Architecture.X64, false)]
     public void IsMatchingPlatformAsset_selects_expected_asset_per_operating_system(
         string? assetName,
         bool isWindows,
         bool isLinux,
         bool isMacOS,
+        System.Runtime.InteropServices.Architecture architecture,
         bool expected)
     {
-        Assert.Equal(expected, UpdateCheckService.IsMatchingPlatformAsset(assetName, isWindows, isLinux, isMacOS));
+        Assert.Equal(expected, UpdateCheckService.IsMatchingPlatformAsset(assetName, isWindows, isLinux, isMacOS, architecture));
     }
 
     [Fact]
@@ -472,11 +477,13 @@ public sealed class UpdateCheckServiceTests : IDisposable
         var handler = new QueueHandler();
         var installerBytes = Encoding.UTF8.GetBytes("locktier-test-installer-payload");
         var installerSha = Convert.ToHexString(SHA256.HashData(installerBytes)).ToLowerInvariant();
+        var isArm64 = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture ==
+            System.Runtime.InteropServices.Architecture.Arm64;
         var expectedAssetName = OperatingSystem.IsWindows()
             ? "LockTier-Setup.exe"
             : OperatingSystem.IsLinux()
-                ? "locktier-firewall_1.5.9_amd64.deb"
-                : "LockTier-1.5.9-26-osx-x64-adhoc.zip";
+                ? (isArm64 ? "locktier-firewall_1.5.9_arm64.deb" : "locktier-firewall_1.5.9_amd64.deb")
+                : (isArm64 ? "LockTier-1.5.9-26-osx-arm64-adhoc.zip" : "LockTier-1.5.9-26-osx-x64-adhoc.zip");
 
         handler.EnqueueStatus(apiStatus);
         handler.EnqueueResponse(() =>

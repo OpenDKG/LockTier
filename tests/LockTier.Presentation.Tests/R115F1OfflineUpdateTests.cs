@@ -70,11 +70,13 @@ public sealed class R115F1OfflineUpdateTests : IDisposable
     {
         SetOnlineBaseline();
         var installer = Encoding.UTF8.GetBytes("locktier-r115f1-installer-payload");
+        var isArm64 = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture ==
+            System.Runtime.InteropServices.Architecture.Arm64;
         var assetName = OperatingSystem.IsWindows()
             ? "LockTier-Setup.exe"
             : OperatingSystem.IsLinux()
-                ? "locktier-firewall_1.5.9_amd64.deb"
-                : "LockTier-1.5.9-26-osx-x64-adhoc.zip";
+                ? (isArm64 ? "locktier-firewall_1.5.9_arm64.deb" : "locktier-firewall_1.5.9_amd64.deb")
+                : (isArm64 ? "LockTier-1.5.9-26-osx-arm64-adhoc.zip" : "LockTier-1.5.9-26-osx-x64-adhoc.zip");
         var downloadUrl = $"https://github.com/OpenDKG/LockTier/releases/download/v1.5.9/{assetName}";
         var releaseJson = JsonSerializer.Serialize(new
         {
