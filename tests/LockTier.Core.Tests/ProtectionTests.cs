@@ -119,6 +119,44 @@ public sealed class ProtectionTests
     }
 
     [Fact]
+    public void Pending_detector_and_ledger_exclude_critical_windows_system_processes()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        var lsass = Path.Combine(winDir, "System32", "lsass.exe");
+        var svchost = Path.Combine(winDir, "System32", "svchost.exe");
+        var userApp = @"C:\Apps\telegram.exe";
+
+        var connections = new[]
+        {
+            Connection(lsass, now, isLoopback: false, ConnectionDirection.Outbound),
+            Connection(svchost, now, isLoopback: false, ConnectionDirection.Outbound),
+            Connection(userApp, now, isLoopback: false, ConnectionDirection.Outbound),
+        };
+
+        var detected = PendingAppDetector.Detect(connections, [], now: now);
+        var only = Assert.Single(detected);
+        Assert.Equal(userApp, only.AppPath);
+
+        // Also purge legacy persisted system processes from an upgraded protection.json
+        var legacyPending = new[]
+        {
+            new ProtectionPendingApp { AppPath = lsass, AppName = "lsass.exe", SocketCount = 1, FirstObservedUtc = now.AddDays(-1) },
+            new ProtectionPendingApp { AppPath = svchost, AppName = "svchost.exe", SocketCount = 1, FirstObservedUtc = now.AddDays(-1) },
+            new ProtectionPendingApp { AppPath = userApp, AppName = "telegram.exe", SocketCount = 1, FirstObservedUtc = now.AddDays(-1) },
+        };
+        var merged = PendingAppLedger.Merge(legacyPending, [], detected, [], now);
+        Assert.True(merged.Changed);
+        var kept = Assert.Single(merged.Pending);
+        Assert.Equal(userApp, kept.AppPath);
+    }
+
+    [Fact]
     public void Agent_executable_detection_is_name_and_path_based()
     {
         if (!OperatingSystem.IsWindows())

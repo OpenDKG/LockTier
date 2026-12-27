@@ -29,9 +29,11 @@ public static class PendingAppLedger
             decisionList.Select(decision => ProtectionPathFamily.Key(decision.AppPath)),
             StringComparer.OrdinalIgnoreCase);
 
-        bool IsDecided(string appPath) =>
+        bool IsExcludedOrDecided(string appName, string appPath) =>
             decided.Contains(appPath) ||
-            decidedFamilies.Contains(ProtectionPathFamily.Key(appPath));
+            decidedFamilies.Contains(ProtectionPathFamily.Key(appPath)) ||
+            ProtectedProcesses.IsIgnored(appPath) ||
+            ProtectedProcesses.IsCriticalSystemProcess(appName, appPath);
 
         var pending = new Dictionary<string, ProtectionPendingApp>(StringComparer.OrdinalIgnoreCase);
         var changed = false;
@@ -39,7 +41,7 @@ public static class PendingAppLedger
         var dismissalMap = new Dictionary<string, ProtectionDismissal>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in dismissals ?? [])
         {
-            if (IsDecided(item.AppPath) || now - item.DismissedUtc > DismissalRetention)
+            if (IsExcludedOrDecided(string.Empty, item.AppPath) || now - item.DismissedUtc > DismissalRetention)
             {
                 changed = true;
                 continue;
@@ -55,7 +57,7 @@ public static class PendingAppLedger
         var detectedMap = new Dictionary<string, ProtectionPendingApp>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in detected)
         {
-            if (!IsDecided(item.AppPath))
+            if (!IsExcludedOrDecided(item.AppName, item.AppPath))
             {
                 detectedMap[item.AppPath] = item;
             }
@@ -63,7 +65,7 @@ public static class PendingAppLedger
 
         foreach (var item in existing ?? [])
         {
-            if (IsDecided(item.AppPath))
+            if (IsExcludedOrDecided(item.AppName, item.AppPath))
             {
                 changed = true;
                 continue;

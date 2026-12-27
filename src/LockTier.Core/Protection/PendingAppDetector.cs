@@ -37,6 +37,8 @@ public static class PendingAppDetector
                 !connection.IsLoopback &&
                 connection.Direction == ConnectionDirection.Outbound &&
                 !string.IsNullOrWhiteSpace(connection.AppPath) &&
+                !ProtectedProcesses.IsIgnored(connection.AppPath) &&
+                !ProtectedProcesses.IsCriticalSystemProcess(connection.AppDisplayName, connection.AppPath) &&
                 !decided.Contains(connection.AppPath) &&
                 !decidedFamilies.Contains(ProtectionPathFamily.Key(connection.AppPath)))
             .GroupBy(connection => connection.AppPath, StringComparer.OrdinalIgnoreCase)
