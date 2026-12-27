@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Security.Principal;
+using System.Text.Json;
 using System.Text.RegularExpressions;
+using LockTier.Contracts;
 
 namespace LockTier.Presentation;
 
@@ -54,11 +57,10 @@ public static class ProtectionServiceInstall
         }
 
         var executable = Path.Combine(AppContext.BaseDirectory, "LockTier.Service.exe");
-        if (!File.Exists(executable))
+        var verificationFailure = VerifyWindowsServiceExecutableForElevation(executable);
+        if (verificationFailure is not null)
         {
-            return new ProtectionInstallResult(
-                false,
-                "LockTier.Service.exe was not found next to the application.");
+            return verificationFailure;
         }
 
         try
@@ -200,6 +202,136 @@ public static class ProtectionServiceInstall
             detail.Length == 0
                 ? $"The daemon installer exited with code {result.ExitCode}."
                 : $"The daemon installer exited with code {result.ExitCode}: {detail}");
+    }
+
+    /// <summary>
+    /// Verifies <c>LockTier.Service.exe</c> before requesting UAC elevation: rejects any symlink or
+    /// junction in the executable or manifest path, and when <c>install.json</c> is present (such as
+    /// in per-user <c>%LOCALAPPDATA%\Programs\LockTier</c> installs), verifies the binary's SHA-256
+    /// against <c>serviceSha256</c>, failing closed on mismatch or tampering.
+    /// </summary>
+    internal static ProtectionInstallResult? VerifyWindowsServiceExecutableForElevation(string executablePath)
+    {
+        if (string.IsNullOrWhiteSpace(executablePath) || !File.Exists(executablePath))
+        {
+            return new ProtectionInstallResult(
+                false,
+                "LockTier.Service.exe was not found next to the application.");
+        }
+
+        if (PathSafety.IsReparsePointInPath(executablePath))
+        {
+            return new ProtectionInstallResult(
+                false,
+                "Refusing to elevate LockTier.Service.exe through a symbolic link or junction.");
+        }
+
+        var fullExecutablePath = Path.GetFullPath(executablePath);
+        var baseDir = Path.GetDirectoryName(fullExecutablePath);
+        if (string.IsNullOrWhiteSpace(baseDir))
+        {
+            return new ProtectionInstallResult(
+                false,
+                "Could not determine the LockTier.Service.exe directory.");
+        }
+
+        var manifestPath = Path.Combine(baseDir, "install.json");
+        if (PathSafety.IsReparsePointInPath(manifestPath))
+        {
+            return new ProtectionInstallResult(
+                false,
+                "Refusing to read install.json through a symbolic link or junction.");
+        }
+
+        if (!File.Exists(manifestPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            const long maxManifestBytes = 1024 * 1024;
+            var manifestInfo = new FileInfo(manifestPath);
+            if (manifestInfo.Length <= 0 || manifestInfo.Length > maxManifestBytes)
+            {
+                return new ProtectionInstallResult(
+                    false,
+                    "install.json size is out of bounds; refusing to elevate LockTier.Service.exe.");
+            }
+
+            using var doc = JsonDocument.Parse(File.ReadAllBytes(manifestPath));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return new ProtectionInstallResult(
+                    false,
+                    "install.json is malformed; refusing to elevate LockTier.Service.exe.");
+            }
+
+            if (!doc.RootElement.TryGetProperty("serviceSha256", out var shaProp))
+            {
+                return IsUnderProgramFiles(fullExecutablePath)
+                    ? null
+                    : new ProtectionInstallResult(
+                        false,
+                        "install.json is missing serviceSha256 for a non-Program-Files installation; refusing to elevate LockTier.Service.exe.");
+            }
+
+            if (shaProp.ValueKind != JsonValueKind.String)
+            {
+                return new ProtectionInstallResult(
+                    false,
+                    "install.json contains an invalid serviceSha256 entry; refusing to elevate LockTier.Service.exe.");
+            }
+
+            var expectedHex = shaProp.GetString()?.Trim();
+            if (string.IsNullOrWhiteSpace(expectedHex) || expectedHex.Length != 64)
+            {
+                return new ProtectionInstallResult(
+                    false,
+                    "install.json contains a malformed serviceSha256 hash; refusing to elevate LockTier.Service.exe.");
+            }
+
+            var expectedBytes = Convert.FromHexString(expectedHex);
+            byte[] actualBytes;
+            using (var stream = new FileStream(fullExecutablePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                actualBytes = SHA256.HashData(stream);
+            }
+
+            if (actualBytes.Length != expectedBytes.Length ||
+                !CryptographicOperations.FixedTimeEquals(actualBytes, expectedBytes))
+            {
+                return new ProtectionInstallResult(
+                    false,
+                    "LockTier.Service.exe failed SHA-256 verification against install.json before elevation.");
+            }
+
+            return null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or FormatException)
+        {
+            return new ProtectionInstallResult(
+                false,
+                $"Could not verify LockTier.Service.exe against install.json before elevation: {exception.Message}");
+        }
+    }
+
+    private static bool IsUnderProgramFiles(string fullPath)
+    {
+        return IsSubPathOf(fullPath, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles)) ||
+               IsSubPathOf(fullPath, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86));
+    }
+
+    private static bool IsSubPathOf(string fullPath, string? rootDir)
+    {
+        if (string.IsNullOrWhiteSpace(rootDir))
+        {
+            return false;
+        }
+
+        var normalizedRoot = Path.GetFullPath(rootDir)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        return fullPath.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

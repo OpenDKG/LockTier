@@ -10,7 +10,15 @@
 set -e
 [ "$1" = 0 ] || exit 0
 
-LOCKTIER_ROOT=${LOCKTIER_MAINTAINER_TEST_ROOT:-}
+if [ -n "${LOCKTIER_MAINTAINER_TEST_ROOT:-}" ]; then
+    if [ "$(id -u)" -eq 0 ]; then
+        echo "locktier %postun: refusing LOCKTIER_MAINTAINER_TEST_ROOT when running as root." >&2
+        exit 1
+    fi
+    LOCKTIER_ROOT=$LOCKTIER_MAINTAINER_TEST_ROOT
+else
+    LOCKTIER_ROOT=''
+fi
 LOCKTIER_UNIT=$LOCKTIER_ROOT/etc/systemd/system/locktierd.service
 LOCKTIER_IMAGE_DIR=$LOCKTIER_ROOT/usr/libexec/locktier
 LOCKTIER_RUN_DIR=$LOCKTIER_ROOT/run/locktier

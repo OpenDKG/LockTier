@@ -7,6 +7,13 @@ umask 077
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin:${PATH:-}"
 
 release_url='https://github.com/OpenDKG/LockTier/releases/latest/download'
+release_latest_page='https://github.com/OpenDKG/LockTier/releases/latest'
+release_download_base='https://github.com/OpenDKG/LockTier/releases/download'
+# Pinned LockTier ECDSA P-256 release signing public key (SPKI, matches UpdateCheckService.PinnedReleaseSpkiBase64).
+pinned_release_pub_pem='-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAErYEzEoZDVWkcoho4W1QsmIYFFKQ3
+xxb5+oraqkYezPRkOMSy32PWNzkrzhvaZwsjsFn+Oi6X4/OjmE1T8xQVjQ==
+-----END PUBLIC KEY-----'
 scratch=''
 prereq_tmp=''
 package=''
@@ -308,12 +315,59 @@ install_agent_modules() (
 download_package() {
     local pattern=$1 sha_command=$2 directory=${3:-${TMPDIR:-/tmp}}
     local actual expected entry name='' checksum
+    local base_url=$release_url effective_url='' resolved_tag=''
+    local signed_release_tag='' header_tag='' pkg_ver=''
+    local raw_line line pub_pem sig_bin
+
+    command -v openssl >/dev/null 2>&1 ||
+        fail 'OpenSSL is required to verify the signed release checksums.'
+
     scratch=$(mktemp -d "$directory/.locktier-install.XXXXXX")
     trap 'rm -rf -- "$scratch"' EXIT
-    # Releases publish one SHA256SUMS.txt for every platform. Lines for other platforms do not
-    # match the pattern below; the file may have CRLF line endings.
-    curl -fsSL "$release_url/SHA256SUMS.txt" -o "$scratch/SHA256SUMS.txt" ||
+
+    # Resolve the concrete release tag first so SHA256SUMS.txt, SHA256SUMS.txt.sig, and the
+    # package binary are all fetched from the same immutable tag URL.
+    if effective_url=$(curl -fsSL -I -o /dev/null -w '%{url_effective}' "$release_latest_page" 2>/dev/null); then
+        if [[ $effective_url =~ ^https://github\.com/OpenDKG/LockTier/releases/tag/(v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?)$ ]]; then
+            resolved_tag=${BASH_REMATCH[1]}
+            base_url="$release_download_base/$resolved_tag"
+        fi
+    fi
+
+    # Releases publish one signed SHA256SUMS.txt (+ SHA256SUMS.txt.sig) for every platform.
+    curl -fsSL "$base_url/SHA256SUMS.txt" -o "$scratch/SHA256SUMS.txt" ||
         fail 'Could not download SHA256SUMS.txt from the latest release.'
+    curl -fsSL "$base_url/SHA256SUMS.txt.sig" -o "$scratch/SHA256SUMS.txt.sig" ||
+        fail 'Could not download SHA256SUMS.txt.sig from the latest release.'
+
+    pub_pem="$scratch/locktier-release.pub.pem"
+    sig_bin="$scratch/SHA256SUMS.txt.sig.bin"
+    printf '%s\n' "$pinned_release_pub_pem" > "$pub_pem"
+    tr -d '\r\n\t ' < "$scratch/SHA256SUMS.txt.sig" | openssl base64 -d -A > "$sig_bin" 2>/dev/null ||
+        fail 'Release SHA256SUMS.txt.sig is not valid base64.'
+    [[ -s $sig_bin ]] || fail 'Release SHA256SUMS.txt.sig is empty.'
+    openssl dgst -sha256 -verify "$pub_pem" -signature "$sig_bin" "$scratch/SHA256SUMS.txt" >/dev/null 2>&1 ||
+        fail 'Release SHA256SUMS.txt failed ECDSA P-256 signature verification.'
+
+    # Require a single signed '# locktier-release: v<version>' header before trusting any entry.
+    while IFS= read -r raw_line || [[ -n $raw_line ]]; do
+        line=${raw_line%$'\r'}
+        if [[ $line =~ ^[[:space:]]*#[[:space:]]*locktier-release:[[:space:]]*([^[:space:]]+)[[:space:]]*$ ]]; then
+            header_tag=${BASH_REMATCH[1]}
+            [[ -z $signed_release_tag ]] ||
+                fail 'Signed SHA256SUMS.txt contains a duplicate # locktier-release: header.'
+            signed_release_tag=$header_tag
+        fi
+    done < "$scratch/SHA256SUMS.txt"
+
+    [[ -n $signed_release_tag ]] ||
+        fail 'Signed SHA256SUMS.txt is missing the required # locktier-release: v<version> header.'
+    [[ $signed_release_tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?$ ]] ||
+        fail "Signed SHA256SUMS.txt has an invalid release header: $signed_release_tag"
+    if [[ -n $resolved_tag && $signed_release_tag != "$resolved_tag" ]]; then
+        fail "Signed SHA256SUMS.txt release header ($signed_release_tag) does not match expected release ($resolved_tag)."
+    fi
+
     while read -r checksum entry; do
         entry=${entry%$'\r'}
         entry=${entry#\*}
@@ -324,8 +378,20 @@ download_package() {
         fi
     done < "$scratch/SHA256SUMS.txt"
     [[ -n $name ]] || fail 'The latest release has no verified package for this platform.'
+
+    if [[ $name =~ ^locktier-firewall_([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+        pkg_ver=${BASH_REMATCH[1]}
+    elif [[ $name =~ ^LockTier-([0-9]+\.[0-9]+\.[0-9]+)- ]]; then
+        pkg_ver=${BASH_REMATCH[1]}
+    else
+        fail "Could not extract release version from package name: $name"
+    fi
+    if [[ ${signed_release_tag%%[-+]*} != "v$pkg_ver" ]]; then
+        fail "Signed SHA256SUMS.txt release header ($signed_release_tag) does not match package version (v$pkg_ver)."
+    fi
+
     package="$scratch/$name"
-    curl -fsSL "$release_url/$name" -o "$package"
+    curl -fsSL "$base_url/$name" -o "$package"
     if [[ $sha_command == shasum ]]; then
         actual=$(shasum -a 256 "$package")
     else
@@ -389,14 +455,24 @@ install_macos() {
     # The system extension only activates from /Applications (see macos/README.md).
     local applications_dir='/Applications'
     local application="$applications_dir/LockTier.app"
+    [[ -d $applications_dir && ! -L $applications_dir ]] ||
+        fail '/Applications is missing or is a symbolic link.'
     [[ -w $applications_dir ]] ||
         fail 'This account cannot write to /Applications. Run the installer as an administrator account.'
+    [[ ! -L $application ]] ||
+        fail 'Refusing to overwrite or execute symlinked /Applications/LockTier.app.'
     download_package "^LockTier-[0-9]+\\.[0-9]+\\.[0-9]+-[0-9]+-${mac_rid}-adhoc\\.zip$" shasum "$applications_dir"
     ditto -x -k "$package" "$scratch/unpacked"
     local bundle="$scratch/unpacked/LockTier.app"
-    [[ -x $bundle/Contents/MacOS/LockTier ]] || fail 'The downloaded app bundle is incomplete.'
+    [[ -d $bundle && ! -L $bundle ]] || fail 'The downloaded app bundle is invalid or a symlink.'
+    [[ -f $bundle/Contents/MacOS/LockTier && -x $bundle/Contents/MacOS/LockTier && ! -L $bundle/Contents/MacOS/LockTier ]] ||
+        fail 'The downloaded app bundle is incomplete.'
+    # Strip group/other write permissions so non-admin local accounts cannot tamper with the bundle.
+    chmod -R go-w "$bundle"
     codesign --verify --deep --strict "$bundle"
 
+    [[ ! -L $application ]] ||
+        fail 'Refusing to overwrite symlinked /Applications/LockTier.app.'
     if [[ -d $application ]]; then
         local installed_ver='' new_ver='' backup="$scratch/LockTier.app.backup"
         installed_ver=$(plutil -extract CFBundleShortVersionString raw "$application/Contents/Info.plist" 2>/dev/null) || installed_ver=''
@@ -414,6 +490,7 @@ install_macos() {
         pkill -x membridged 2>/dev/null || true
         pkill -x membridge-mcp 2>/dev/null || true
         pkill -x LockTier.McpGuard 2>/dev/null || true
+        [[ ! -L $application ]] || fail 'Refusing to replace symlinked /Applications/LockTier.app.'
         mv "$application" "$backup" || fail 'Could not stage existing /Applications/LockTier.app for update.'
         if ! mv "$bundle" "$application"; then
             mv "$backup" "$application" >/dev/null 2>&1 || true
@@ -424,6 +501,10 @@ install_macos() {
         mv -n "$bundle" "$applications_dir/"
         [[ ! -e $bundle ]] || fail 'The destination already exists.'
     fi
+
+    [[ -d $application && ! -L $application && -d $application/Contents && ! -L $application/Contents && -d $application/Contents/MacOS && ! -L $application/Contents/MacOS && -f $application/Contents/MacOS/LockTier && -x $application/Contents/MacOS/LockTier && ! -L $application/Contents/MacOS/LockTier ]] ||
+        fail 'Installed /Applications/LockTier.app failed post-install symlink and executable checks.'
+    chmod -R go-w "$application"
 
     provision_enterprise_unix_files
     "$application/Contents/MacOS/LockTier" --locktier-unix-agent-setup profile "$mode" >/dev/null 2>&1 || true

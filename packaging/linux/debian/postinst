@@ -9,7 +9,15 @@
 # image is a no-op apart from a restart.
 set -e
 
-LOCKTIER_ROOT=${LOCKTIER_MAINTAINER_TEST_ROOT:-}
+if [ -n "${LOCKTIER_MAINTAINER_TEST_ROOT:-}" ]; then
+    if [ "$(id -u)" -eq 0 ]; then
+        echo "locktier postinst: refusing LOCKTIER_MAINTAINER_TEST_ROOT when running as root." >&2
+        exit 1
+    fi
+    LOCKTIER_ROOT=$LOCKTIER_MAINTAINER_TEST_ROOT
+else
+    LOCKTIER_ROOT=''
+fi
 LOCKTIER_BUNDLED_DAEMON=$LOCKTIER_ROOT/usr/lib/locktier-firewall/locktierd/locktierd
 LOCKTIER_SYSTEMD_RUN_DIR=$LOCKTIER_ROOT/run/systemd/system
 

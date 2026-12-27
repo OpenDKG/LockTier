@@ -19,13 +19,111 @@
     .\scripts\privacy-shield-dns.ps1 -Action Restore
 #>
 param(
+    [Parameter(Mandatory = $false)]
     [ValidateSet("Save", "Enable", "Restore")]
     [string]$Action = "Save",
+    [Parameter(Mandatory = $false)]
     [string]$InterfaceAlias = "",
+    [Parameter(Mandatory = $false)]
     [string]$BackupPath = ""
 )
 
 $ErrorActionPreference = "Stop"
+
+function Assert-SafeInterfaceAlias {
+    param([string]$Alias)
+    if ([string]::IsNullOrWhiteSpace($Alias)) {
+        throw "InterfaceAlias must not be empty."
+    }
+    # Strict allowlist: letters, digits, space, underscore, hyphen, dot, parens, hash.
+    # Rejects PowerShell wildcards (* ? [ ]) and shell metacharacters (; & | ` $ < > " ' \ / { } ! ~ and control chars).
+    if ($Alias.Length -gt 128 -or $Alias -notmatch '^[A-Za-z0-9 _\-\.\(\)#]{1,128}$') {
+        throw "Invalid InterfaceAlias '$Alias': contains disallowed characters or wildcards."
+    }
+}
+
+function Assert-ValidAddressFamily {
+    param($Family)
+    if ($Family -eq 2 -or "$Family" -ieq "IPv4") {
+        return "IPv4"
+    }
+    if ($Family -eq 23 -or "$Family" -ieq "IPv6") {
+        return "IPv6"
+    }
+    throw "Invalid address family '$Family': expected IPv4 (2) or IPv6 (23)."
+}
+
+function Assert-ValidIpAddress {
+    param(
+        [string]$Address,
+        [ValidateSet("", "IPv4", "IPv6")]
+        [string]$ExpectedFamily = ""
+    )
+    if ([string]::IsNullOrWhiteSpace($Address)) {
+        throw "DNS server address must not be empty."
+    }
+    $trimmed = $Address.Trim()
+    # Reject shell metacharacters, whitespace, zone IDs, and integer-form IPv4 shorthands.
+    if ($trimmed -ne $Address -or $trimmed.Length -gt 45 -or $trimmed -notmatch '^[0-9a-fA-F:\.]+$' -or $trimmed -notmatch '[\.:]') {
+        throw "Invalid DNS server IP address '$Address'."
+    }
+    [System.Net.IPAddress]$parsed = $null
+    if (-not [System.Net.IPAddress]::TryParse($trimmed, [ref]$parsed)) {
+        throw "Invalid DNS server IP address '$Address'."
+    }
+    if ($ExpectedFamily -eq "IPv4" -and $parsed.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) {
+        throw "DNS server address '$Address' is not a valid IPv4 address."
+    }
+    if ($ExpectedFamily -eq "IPv6" -and $parsed.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetworkV6) {
+        throw "DNS server address '$Address' is not a valid IPv6 address."
+    }
+    return $parsed.IPAddressToString
+}
+
+function Assert-NoReparsePointInPath {
+    param([string]$TargetPath)
+    $current = [System.IO.Path]::GetFullPath($TargetPath)
+    while (-not [string]::IsNullOrEmpty($current)) {
+        if ([System.IO.File]::Exists($current) -or [System.IO.Directory]::Exists($current)) {
+            $attrs = [System.IO.File]::GetAttributes($current)
+            if (($attrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "Refusing to access path through a symbolic link or junction: $current"
+            }
+        }
+        $parent = [System.IO.Path]::GetDirectoryName($current)
+        if ([string]::IsNullOrEmpty($parent) -or $parent -eq $current) {
+            break
+        }
+        $current = $parent
+    }
+}
+
+function Assert-SafeBackupPath {
+    param([string]$PathValue)
+    if ([string]::IsNullOrWhiteSpace($PathValue)) {
+        throw "BackupPath must not be empty."
+    }
+    if ($PathValue.Length -gt 260 -or $PathValue -match '[\x00-\x1F\x7F;|&`$<>\"''\*\?]') {
+        throw "Invalid BackupPath: contains disallowed characters."
+    }
+    if ($PathValue.StartsWith("\\", [System.StringComparison]::Ordinal)) {
+        throw "Invalid BackupPath: UNC and device paths are not permitted."
+    }
+    if (-not [System.IO.Path]::IsPathRooted($PathValue)) {
+        throw "Invalid BackupPath: path must be absolute."
+    }
+    foreach ($segment in ($PathValue -split '[\\/]')) {
+        if ($segment -eq '..') {
+            throw "Invalid BackupPath: directory traversal segments are not permitted."
+        }
+    }
+    $fullPath = [System.IO.Path]::GetFullPath($PathValue)
+    if (-not $fullPath.EndsWith(".json", [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Invalid BackupPath: backup file must use a .json extension."
+    }
+    Assert-NoReparsePointInPath -TargetPath $fullPath
+    return $fullPath
+}
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = New-Object Security.Principal.WindowsPrincipal($identity)
@@ -36,6 +134,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 if (-not $BackupPath) {
     $BackupPath = Join-Path $env:LOCALAPPDATA "LockTier\privacy-shield-dns-backup.json"
 }
+$BackupPath = Assert-SafeBackupPath -PathValue $BackupPath
 
 function Get-DnsSnapshot {
     Get-DnsClientServerAddress |
@@ -55,68 +154,97 @@ switch ($Action) {
         $directory = Split-Path -Parent $BackupPath
         if ($directory) {
             New-Item -ItemType Directory -Force -Path $directory | Out-Null
+            Assert-NoReparsePointInPath -TargetPath $BackupPath
         }
 
         [pscustomobject]@{
             capturedUtc = [DateTimeOffset]::UtcNow.ToString("O")
             machine = $env:COMPUTERNAME
             interfaces = @(Get-DnsSnapshot)
-        } | ConvertTo-Json -Depth 6 | Set-Content $BackupPath -Encoding UTF8
+        } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $BackupPath -Encoding UTF8
         Write-Host "Saved DNS settings to $BackupPath" -ForegroundColor Green
         break
     }
 
     "Enable" {
-        if (-not (Test-Path $BackupPath)) {
+        if (-not (Test-Path -LiteralPath $BackupPath -PathType Leaf)) {
             throw "No DNS backup exists at $BackupPath. Run -Action Save first."
         }
 
         if (-not $InterfaceAlias) {
             throw "Pass -InterfaceAlias explicitly. This script does not change every adapter by default."
         }
+        Assert-SafeInterfaceAlias -Alias $InterfaceAlias
 
-        $snapshot = Get-Content $BackupPath -Raw | ConvertFrom-Json
+        $matchingAdapters = @(Get-DnsClientServerAddress | Where-Object { $_.InterfaceAlias -ieq $InterfaceAlias })
+        if ($matchingAdapters.Count -eq 0) {
+            throw "Network interface '$InterfaceAlias' was not found."
+        }
+        $canonicalAlias = $matchingAdapters[0].InterfaceAlias
+
+        $snapshot = Get-Content -LiteralPath $BackupPath -Raw | ConvertFrom-Json
         $v4Fallbacks = @()
         $v6Fallbacks = @()
         foreach ($entry in @($snapshot.interfaces)) {
-            if ($entry.interfaceAlias -ne $InterfaceAlias) { continue }
+            if ($entry.interfaceAlias -ine $canonicalAlias) { continue }
             foreach ($addr in @($entry.serverAddresses)) {
-                if ([string]::IsNullOrWhiteSpace($addr) -or $addr -eq "127.0.0.1" -or $addr -eq "::1") { continue }
-                if ($addr -match ":") { $v6Fallbacks += $addr } else { $v4Fallbacks += $addr }
+                if ([string]::IsNullOrWhiteSpace($addr)) { continue }
+                $validatedIp = Assert-ValidIpAddress -Address $addr
+                if ($validatedIp -eq "127.0.0.1" -or $validatedIp -eq "::1") { continue }
+                if ($validatedIp -match ":") { $v6Fallbacks += $validatedIp } else { $v4Fallbacks += $validatedIp }
             }
         }
         $v4Targets = @("127.0.0.1") + @($v4Fallbacks | Select-Object -Unique)
         $v6Targets = @("::1") + @($v6Fallbacks | Select-Object -Unique)
 
-        Set-DnsClientServerAddress -InterfaceAlias $InterfaceAlias -ServerAddresses $v4Targets
-        try {
-            Set-DnsClientServerAddress -InterfaceAlias $InterfaceAlias -ServerAddresses $v6Targets
+        $v4Adapter = $matchingAdapters | Where-Object { $_.AddressFamily -eq 2 } | Select-Object -First 1
+        if ($null -eq $v4Adapter) {
+            throw "Network interface '$canonicalAlias' does not expose an IPv4 DNS client configuration."
         }
-        catch {
-            Write-Warning "IPv6 loopback DNS could not be set for '$InterfaceAlias': $($_.Exception.Message)"
+        $v4Adapter | Set-DnsClientServerAddress -ServerAddresses $v4Targets
+        $v6Adapter = $matchingAdapters | Where-Object { $_.AddressFamily -eq 23 } | Select-Object -First 1
+        if ($null -ne $v6Adapter) {
+            try {
+                $v6Adapter | Set-DnsClientServerAddress -ServerAddresses $v6Targets
+            }
+            catch {
+                Write-Warning "IPv6 loopback DNS could not be set for '$canonicalAlias': $($_.Exception.Message)"
+            }
         }
 
-        Write-Host "Set '$InterfaceAlias' DNS to the Privacy Shield loopback resolver." -ForegroundColor Yellow
+        Write-Host "Set '$canonicalAlias' DNS to the Privacy Shield loopback resolver." -ForegroundColor Yellow
         Write-Host "Restore with: $PSCommandPath -Action Restore -BackupPath '$BackupPath'" -ForegroundColor Yellow
         break
     }
 
     "Restore" {
-        if (-not (Test-Path $BackupPath)) {
+        if (-not (Test-Path -LiteralPath $BackupPath -PathType Leaf)) {
             throw "DNS backup not found: $BackupPath"
         }
 
-        $snapshot = Get-Content $BackupPath -Raw | ConvertFrom-Json
+        $snapshot = Get-Content -LiteralPath $BackupPath -Raw | ConvertFrom-Json
+        $allAdapters = @(Get-DnsClientServerAddress)
         foreach ($entry in @($snapshot.interfaces)) {
             try {
-                $family = if ($entry.addressFamily -eq 23 -or "$($entry.addressFamily)" -ieq "IPv6") { "IPv6" } else { "IPv4" }
-                if (@($entry.serverAddresses).Count -eq 0) {
-                    Get-DnsClientServerAddress -InterfaceAlias $entry.interfaceAlias -AddressFamily $family -ErrorAction Stop |
-                        Set-DnsClientServerAddress -ResetServerAddresses
+                Assert-SafeInterfaceAlias -Alias $entry.interfaceAlias
+                $family = Assert-ValidAddressFamily -Family $entry.addressFamily
+                $familyCode = if ($family -eq "IPv6") { 23 } else { 2 }
+                $targetAdapter = $allAdapters |
+                    Where-Object { $_.InterfaceAlias -ieq $entry.interfaceAlias -and [int]$_.AddressFamily -eq $familyCode } |
+                    Select-Object -First 1
+                if ($null -eq $targetAdapter) {
+                    Write-Warning "Skipping '$($entry.interfaceAlias)' ($family): interface not present."
+                    continue
+                }
+                $validatedAddresses = @()
+                foreach ($addr in @($entry.serverAddresses)) {
+                    $validatedAddresses += (Assert-ValidIpAddress -Address $addr -ExpectedFamily $family)
+                }
+                if ($validatedAddresses.Count -eq 0) {
+                    $targetAdapter | Set-DnsClientServerAddress -ResetServerAddresses
                 }
                 else {
-                    Get-DnsClientServerAddress -InterfaceAlias $entry.interfaceAlias -AddressFamily $family -ErrorAction Stop |
-                        Set-DnsClientServerAddress -ServerAddresses @($entry.serverAddresses)
+                    $targetAdapter | Set-DnsClientServerAddress -ServerAddresses $validatedAddresses
                 }
                 Write-Host "Restored $($entry.interfaceAlias) ($family)" -ForegroundColor Green
             }
@@ -125,5 +253,9 @@ switch ($Action) {
             }
         }
         break
+    }
+
+    default {
+        throw "Unsupported action: $Action"
     }
 }
