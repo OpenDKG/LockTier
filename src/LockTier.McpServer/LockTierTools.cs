@@ -124,19 +124,26 @@ public sealed class LockTierTools
             var snapshot = await Client.GetSnapshotAsync(CancellationToken.None);
             var now = DateTimeOffset.UtcNow;
             var window = TimeSpan.FromMinutes(Math.Clamp(windowMinutes, 0, 1440));
+            var processFilter = string.IsNullOrWhiteSpace(process) ? null : process.Trim();
+            var protocolFilter = string.IsNullOrWhiteSpace(protocol) ? null : protocol.Trim();
+            var remoteIpFilter = string.IsNullOrWhiteSpace(remoteIp) ? null : remoteIp.Trim();
+            var stateFilter = string.IsNullOrWhiteSpace(state) ? null : state.Trim();
+            var directionFilter = string.IsNullOrWhiteSpace(direction) ? null : direction.Trim();
+
             var rows = snapshot.Connections
                 .Where(connection => windowMinutes <= 0 || now - connection.FirstObservedUtc <= window)
-                .Where(connection => process is null ||
-                                     connection.AppDisplayName.Contains(process, StringComparison.OrdinalIgnoreCase) ||
-                                     connection.AppPath.Contains(process, StringComparison.OrdinalIgnoreCase))
+                .Where(connection => processFilter is null ||
+                                     connection.AppDisplayName.Contains(processFilter, StringComparison.OrdinalIgnoreCase) ||
+                                     connection.AppPath.Contains(processFilter, StringComparison.OrdinalIgnoreCase))
                 .Where(connection => pid is null || connection.ProcessId == pid)
-                .Where(connection => protocol is null ||
-                                     string.Equals(connection.Protocol.ToString(), protocol, StringComparison.OrdinalIgnoreCase))
-                .Where(connection => remoteIp is null || connection.RemoteEndpoint.Contains(remoteIp, StringComparison.OrdinalIgnoreCase))
+                .Where(connection => protocolFilter is null ||
+                                     string.Equals(connection.Protocol.ToString(), protocolFilter, StringComparison.OrdinalIgnoreCase))
+                .Where(connection => remoteIpFilter is null ||
+                                     EndpointHost(connection.RemoteEndpoint).Contains(remoteIpFilter, StringComparison.OrdinalIgnoreCase))
                 .Where(connection => port is null || EndpointPort(connection.RemoteEndpoint) == port)
-                .Where(connection => state is null || connection.State.Contains(state, StringComparison.OrdinalIgnoreCase))
-                .Where(connection => direction is null ||
-                                     string.Equals(connection.Direction.ToString(), direction, StringComparison.OrdinalIgnoreCase))
+                .Where(connection => stateFilter is null || connection.State.Contains(stateFilter, StringComparison.OrdinalIgnoreCase))
+                .Where(connection => directionFilter is null ||
+                                     string.Equals(connection.Direction.ToString(), directionFilter, StringComparison.OrdinalIgnoreCase))
                 .Take(Math.Clamp(limit, 1, 500))
                 .Select(ToConnectionRow)
                 .ToArray();
@@ -231,11 +238,15 @@ public sealed class LockTierTools
                 schemaVersion = SchemaVersion,
                 capturedUtc = snapshot.CapturedUtc,
                 applications = matches
-                    .GroupBy(connection => connection.AppPath, StringComparer.OrdinalIgnoreCase)
+                    .GroupBy(
+                        connection => string.IsNullOrWhiteSpace(connection.AppPath)
+                            ? $"unpathed:{connection.AppDisplayName}|{connection.ProcessId}"
+                            : connection.AppPath,
+                        StringComparer.OrdinalIgnoreCase)
                     .Select(group => new
                     {
                         name = group.First().AppDisplayName,
-                        path = string.IsNullOrWhiteSpace(group.Key) ? null : group.Key,
+                        path = string.IsNullOrWhiteSpace(group.First().AppPath) ? null : group.First().AppPath,
                         pids = group.Select(connection => connection.ProcessId).Distinct().OrderBy(value => value).ToArray(),
                         quality = group.Select(connection => connection.Quality.ToString()).Distinct().ToArray(),
                         firstObservedUtc = group.Min(connection => connection.FirstObservedUtc),
@@ -374,7 +385,7 @@ public sealed class LockTierTools
             schemaVersion = SchemaVersion,
             status = "UNAVAILABLE",
             indicator = trimmed.Length > 200 ? trimmed[..200] : trimmed,
-            indicatorType = indicatorType ?? InferIndicatorType(trimmed),
+            indicatorType = string.IsNullOrWhiteSpace(indicatorType) ? InferIndicatorType(trimmed) : indicatorType.Trim(),
             source = (string?)null,
             confidence = "none",
             current = false,
@@ -553,26 +564,32 @@ public sealed class LockTierTools
 
     internal static string EndpointHost(string endpoint)
     {
-        if (string.IsNullOrWhiteSpace(endpoint) || endpoint == "—")
+        if (string.IsNullOrWhiteSpace(endpoint))
         {
             return string.Empty;
         }
 
-        if (endpoint.StartsWith('['))
+        var trimmed = endpoint.Trim();
+        if (trimmed == "—" || string.Equals(trimmed, "unknown", StringComparison.OrdinalIgnoreCase))
         {
-            var closing = endpoint.IndexOf(']');
-            return closing > 1 ? endpoint[1..closing] : endpoint.Trim('[', ']');
+            return string.Empty;
         }
 
-        var firstColon = endpoint.IndexOf(':');
-        var lastColon = endpoint.LastIndexOf(':');
+        if (trimmed.StartsWith('['))
+        {
+            var closing = trimmed.IndexOf(']');
+            return closing > 1 ? trimmed[1..closing] : trimmed.Trim('[', ']');
+        }
+
+        var firstColon = trimmed.IndexOf(':');
+        var lastColon = trimmed.LastIndexOf(':');
         if (firstColon >= 0 && firstColon != lastColon)
         {
             // Unbracketed IPv6 literal without an explicit port.
-            return endpoint;
+            return trimmed;
         }
 
-        return lastColon > 0 ? endpoint[..lastColon] : endpoint;
+        return lastColon > 0 ? trimmed[..lastColon] : trimmed;
     }
 
     internal static int? EndpointPort(string endpoint)
@@ -618,6 +635,13 @@ public sealed class LockTierTools
         if (trimmed.TrimEnd('.').Equals("localhost", StringComparison.OrdinalIgnoreCase))
         {
             return true;
+        }
+
+        // Strip RFC 6874 IPv6 zone/scope suffix (e.g. fe80::1%en0) before parsing.
+        var zoneIdx = trimmed.IndexOf('%');
+        if (zoneIdx > 0)
+        {
+            trimmed = trimmed[..zoneIdx];
         }
 
         if (!IPAddress.TryParse(trimmed, out var address))

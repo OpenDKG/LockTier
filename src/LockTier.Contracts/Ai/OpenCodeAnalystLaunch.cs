@@ -100,7 +100,14 @@ public static class OpenCodeAnalystLaunch
             versionText = versionText[prefix.Length..];
         }
 
-        return Version.TryParse(versionText.TrimStart('v'), out var version) &&
+        versionText = versionText.TrimStart('v', 'V');
+        var suffixIdx = versionText.IndexOfAny(['-', '+', ' ']);
+        if (suffixIdx > 0)
+        {
+            versionText = versionText[..suffixIdx];
+        }
+
+        return Version.TryParse(versionText, out var version) &&
                version.Major == MinimumVersion.Major &&
                version >= MinimumVersion;
     }

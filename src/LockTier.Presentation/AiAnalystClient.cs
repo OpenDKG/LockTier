@@ -739,6 +739,20 @@ public sealed class AiAnalystClient : IDisposable
             };
         }
 
+        if (UsesMaxCompletionTokens(model))
+        {
+            return new
+            {
+                model,
+                max_completion_tokens = limit,
+                messages = new[]
+                {
+                    new { role = "system", content = systemPrompt },
+                    new { role = "user", content = userContent },
+                },
+            };
+        }
+
         return new
         {
             model,
@@ -750,6 +764,27 @@ public sealed class AiAnalystClient : IDisposable
                 new { role = "user", content = userContent },
             },
         };
+    }
+
+    private static bool UsesMaxCompletionTokens(string? model)
+    {
+        if (string.IsNullOrWhiteSpace(model))
+        {
+            return false;
+        }
+
+        var normalized = model.Trim().ToLowerInvariant();
+        var slashIdx = normalized.LastIndexOf('/');
+        if (slashIdx >= 0 && slashIdx + 1 < normalized.Length)
+        {
+            normalized = normalized[(slashIdx + 1)..];
+        }
+
+        return normalized.StartsWith("gpt-5", StringComparison.Ordinal) ||
+               normalized is "o1" or "o3" or "o4" ||
+               normalized.StartsWith("o1-", StringComparison.Ordinal) ||
+               normalized.StartsWith("o3-", StringComparison.Ordinal) ||
+               normalized.StartsWith("o4-", StringComparison.Ordinal);
     }
 
     private static HttpRequestMessage CreateChatRequest(
@@ -1052,9 +1087,33 @@ public sealed class AiAnalystClient : IDisposable
         }
     }
 
+    private static string StripThinkingBlocks(string content)
+    {
+        if (string.IsNullOrEmpty(content) || !content.Contains("<think>", StringComparison.OrdinalIgnoreCase))
+        {
+            return content;
+        }
+
+        var result = System.Text.RegularExpressions.Regex.Replace(
+            content,
+            @"<think>[\s\S]*?</think>",
+            string.Empty,
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase,
+            TimeSpan.FromMilliseconds(200));
+
+        // Also strip an unclosed trailing <think> block if present before returning.
+        var openIdx = result.IndexOf("<think>", StringComparison.OrdinalIgnoreCase);
+        if (openIdx >= 0)
+        {
+            result = result[..openIdx];
+        }
+
+        return result;
+    }
+
     private static IEnumerable<string> BuildJsonCandidates(string content)
     {
-        var trimmed = content.Trim();
+        var trimmed = StripThinkingBlocks(content).Trim();
         if (trimmed.Length == 0)
         {
             yield break;

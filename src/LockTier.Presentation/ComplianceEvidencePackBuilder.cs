@@ -26,7 +26,8 @@ public sealed record ComplianceEvidenceInput(
     IReadOnlyList<DiscoveredMcpAsset> DiscoveredMcpAssets,
     HardeningPostureSummary OsPosture,
     int VaultSecretCount,
-    bool NeuralGuardOn = false);
+    bool NeuralGuardOn = false,
+    int? BlocksAllTime = null);
 
 public sealed record ComplianceBundleResult(
     bool Succeeded,
@@ -183,6 +184,7 @@ public static class ComplianceEvidencePackBuilder
                     neural_behavioral_ai = neuralGuardActive,
                     neural_mdm_locked = input.ManagedPolicy.ForceNeuralGuardOn,
                     blocks_24h = input.Blocks24h,
+                    blocks_all_time = input.BlocksAllTime ?? input.Blocks24h,
                     outbound_pii_dlp = input.OutboundPiiDlp || input.ManagedPolicy.ForceOutboundPiiDlp,
                     inbound_pii_dlp = input.InboundPiiDlp || input.ManagedPolicy.ForceInboundPiiDlp,
                     semantic_prompt_shield = input.SemanticShield,
@@ -223,14 +225,14 @@ public static class ComplianceEvidencePackBuilder
                     },
                     dora = new
                     {
-                        art_6_9_17_ict_risk_and_incident_logging = input.ManagedPolicy.IsEnforced || input.FirewallOn,
+                        art_6_9_17_ict_risk_and_incident_logging = input.ManagedPolicy.IsEnforced && input.FirewallOn && (hasReceipts || input.Blocks24h > 0 || input.ThreatBlockOn),
                     },
                 },
                 frameworks = SupportedFrameworks,
             };
 
             var evidenceJson = JsonSerializer.Serialize(evidenceObj, IndentedJson);
-            var reportMd = BuildMarkdownReport(input, generatedUtc);
+            var reportMd = BuildMarkdownReport(input, generatedUtc, effectiveZeroTelemetry);
 
             var files = new Dictionary<string, string>(StringComparer.Ordinal)
             {
@@ -254,7 +256,7 @@ public static class ComplianceEvidencePackBuilder
             {
                 TryMigrateLegacyAttestationKey(dir, keyDir);
             }
-            files["attestation.sig.json"] = BuildOfflineAttestationJson(sumsText, generatedUtc, keyDir, out var keyFingerprint);
+            files["attestation.sig.json"] = BuildOfflineAttestationJson(sumsText, generatedUtc, keyDir, effectiveZeroTelemetry, out var keyFingerprint);
 
             // Millisecond precision plus a random suffix prevents two exports in the same second
             // from colliding on the same filename and silently overwriting each other's evidence.
@@ -359,7 +361,7 @@ public static class ComplianceEvidencePackBuilder
         return builder.ToString();
     }
 
-    private static string BuildMarkdownReport(ComplianceEvidenceInput input, DateTimeOffset generatedUtc)
+    private static string BuildMarkdownReport(ComplianceEvidenceInput input, DateTimeOffset generatedUtc, bool effectiveZeroTelemetry)
     {
         var inv = CultureInfo.InvariantCulture;
         var organization = MarkdownEscape(SanitizeEvidenceField(input.License.Organization));
@@ -378,7 +380,7 @@ public static class ComplianceEvidencePackBuilder
         sb.AppendLine(inv, $"- **Tier / Seats:** {tier} ({input.License.Seats} seats · License ID: `{licenseId}`)");
         sb.AppendLine(inv, $"- **Workstation:** `{machineName}` ({osDescription})");
         sb.AppendLine(inv, $"- **MDM Managed Policy:** {(input.ManagedPolicy.IsEnforced ? "ENFORCED" : "Not deployed")}");
-        sb.AppendLine("- **Zero Cloud Telemetry:** Verified (`100%` local-first)");
+        sb.AppendLine(inv, $"- **Zero Cloud Telemetry:** {(effectiveZeroTelemetry ? "Verified (`100%` local-first)" : "Disabled (opt-in Community/Fleet/SIEM/Cloud AI active)")}");
         sb.AppendLine();
         sb.AppendLine("## Framework Mapping");
         sb.AppendLine("- **EU AI Act (Art. 9 / 12 / 15):** Risk management across 13 local layers (incl. Layer 13 Neural Behavioral AI), offline ECDSA-signed record-keeping, MCP schema pinning, and adversarial robustness.");
@@ -402,6 +404,10 @@ public static class ComplianceEvidencePackBuilder
         sb.AppendLine(inv, $"| Approved MCP Allowlist Enforcement | {(input.McpAllowlist.EnforceApprovedOnly || input.ManagedPolicy.EnforceApprovedMcpOnly ? "ENFORCED" : "Advisory")} |");
         sb.AppendLine(inv, $"| OS Hardening Posture | {input.OsPosture.ScorePercent}% ({input.OsPosture.PassedCount}/{input.OsPosture.TotalCount} passed) |");
         sb.AppendLine(inv, $"| Verified Blocks (24h) | {input.Blocks24h} |");
+        if (input.BlocksAllTime is { } allTimeBlocks)
+        {
+            sb.AppendLine(inv, $"| Verified Blocks (All-Time) | {allTimeBlocks} |");
+        }
         sb.AppendLine();
         sb.AppendLine("## OS Posture Checks");
         foreach (var c in input.OsPosture.Checks)
@@ -483,6 +489,8 @@ public static class ComplianceEvidencePackBuilder
         var exists = File.Exists(receiptsPath) && !StorageSafety.IsReparsePointInPath(receiptsPath);
         var lineCount = 0;
         var sha = string.Empty;
+        bool? chainVerified = null;
+        string? chainError = null;
         if (exists)
         {
             try
@@ -490,9 +498,23 @@ public static class ComplianceEvidencePackBuilder
                 var bytes = File.ReadAllBytes(receiptsPath);
                 sha = Sha256Hex(bytes);
                 lineCount = Encoding.UTF8.GetString(bytes).Split('\n', StringSplitOptions.RemoveEmptyEntries).Length;
+
+                var receiptsDir = Path.GetDirectoryName(receiptsPath);
+                var keyPath = !string.IsNullOrWhiteSpace(receiptsDir)
+                    ? Path.Combine(receiptsDir, "receipt-signing.pem")
+                    : string.Empty;
+                if (lineCount > 0 && !string.IsNullOrWhiteSpace(keyPath) && File.Exists(keyPath) && !StorageSafety.IsReparsePointInPath(keyPath))
+                {
+                    using var ecdsa = ECDsa.Create();
+                    ecdsa.ImportFromPem(File.ReadAllText(keyPath));
+                    var pubPem = ecdsa.ExportSubjectPublicKeyInfoPem();
+                    chainVerified = McpStdioWrapperGuard.VerifyReceiptChain(receiptsPath, pubPem, out _, out chainError);
+                }
             }
-            catch
+            catch (Exception ex)
             {
+                chainVerified = false;
+                chainError = SanitizeEvidenceField(ex.Message, 200);
             }
         }
 
@@ -502,9 +524,11 @@ public static class ComplianceEvidencePackBuilder
             receipts_present = exists,
             receipt_count = lineCount,
             receipts_sha256 = sha,
+            chain_verified = chainVerified,
+            chain_error = chainError,
             verify_command = "locktier mcp-wrap --verify-receipts",
         }, IndentedJson);
-        return (json, exists && lineCount > 0);
+        return (json, exists && lineCount > 0 && chainVerified != false);
     }
 
     private static void TryMigrateLegacyAttestationKey(string legacyDir, string privateKeyDir)
@@ -932,6 +956,7 @@ public static class ComplianceEvidencePackBuilder
         string sumsText,
         DateTimeOffset generatedUtc,
         string keyDir,
+        bool effectiveZeroTelemetry,
         out string keyFingerprint)
     {
         using var ecdsa = LoadOrCreateLocalAttestationKey(keyDir);
@@ -955,7 +980,7 @@ public static class ComplianceEvidencePackBuilder
             public_key_sha256 = keyFingerprint,
             signature_base64 = Convert.ToBase64String(sigBytes),
             generated_utc = generatedUtc.ToString("O", CultureInfo.InvariantCulture),
-            zero_telemetry = ComputeEffectiveZeroTelemetry(null),
+            zero_telemetry = effectiveZeroTelemetry,
             frameworks_attested = AttestedFrameworks,
         }, IndentedJson);
     }
@@ -968,6 +993,12 @@ public static class ComplianceEvidencePackBuilder
         }
 
         if (ThreatSharingConsent.HasConsent())
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LOCKTIER_SIEM_WEBHOOK")) ||
+            !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LOCKTIER_FLEET_URL")))
         {
             return false;
         }

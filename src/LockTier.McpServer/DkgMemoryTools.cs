@@ -167,19 +167,25 @@ public sealed class DkgMemoryTools
                 throw new ArgumentException("summary is required.", nameof(summary));
             }
 
-            var normType = indicatorType.Trim().ToLowerInvariant();
+            var normType = string.IsNullOrWhiteSpace(indicatorType)
+                ? "domain"
+                : indicatorType.Trim().ToLowerInvariant();
             if (!AllowedIndicatorTypes.Contains(normType))
             {
                 throw new ArgumentException($"Unsupported indicatorType '{indicatorType}'.", nameof(indicatorType));
             }
 
-            var normSeverity = severity.Trim().ToLowerInvariant();
+            var normSeverity = string.IsNullOrWhiteSpace(severity)
+                ? "medium"
+                : severity.Trim().ToLowerInvariant();
             if (!AllowedSeverities.Contains(normSeverity))
             {
                 throw new ArgumentException($"Unsupported severity '{severity}'.", nameof(severity));
             }
 
-            var normAction = actionTaken.Trim().ToLowerInvariant();
+            var normAction = string.IsNullOrWhiteSpace(actionTaken)
+                ? "advised"
+                : actionTaken.Trim().ToLowerInvariant();
             if (!AllowedActions.Contains(normAction))
             {
                 throw new ArgumentException($"Unsupported actionTaken '{actionTaken}'.", nameof(actionTaken));

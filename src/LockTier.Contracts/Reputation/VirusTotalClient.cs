@@ -29,7 +29,7 @@ public sealed record VirusTotalHashReport(
 public sealed class VirusTotalClient : IDisposable
 {
     private static readonly Uri BaseUri = new("https://www.virustotal.com/api/v3/files/");
-    private const int MaxResponseBytes = 256 * 1024;
+    private const int MaxResponseBytes = 2 * 1024 * 1024;
 
     private readonly HttpClient _http;
 
