@@ -188,7 +188,8 @@ public sealed class PythonFreeHarnessHooksTests : IDisposable
 
         Assert.True(ranAny, "Expected at least one native hook runtime (Node.js, PowerShell, or POSIX sh) to run.");
 
-        var evidencePath = Path.Combine(localAppData, "LockTier", "agent-evidence.jsonl");
+        var lockTierDir = ResolveLockTierDataDir(localAppData);
+        var evidencePath = Path.Combine(lockTierDir, "agent-evidence.jsonl");
         Assert.True(File.Exists(evidencePath), $"Expected evidence file for {framework}");
         var content = File.ReadAllText(evidencePath);
         Assert.Contains("\"GUARD_BLOCKED\"", content, StringComparison.Ordinal);
@@ -199,7 +200,7 @@ public sealed class PythonFreeHarnessHooksTests : IDisposable
     public void Native_hooks_enforce_out_of_the_box_dlp_and_payment_guard_and_honor_payment_toggle()
     {
         var localAppData = Directory.CreateDirectory(Path.Combine(_root, "ev-dlp")).FullName;
-        var lockTierDir = Directory.CreateDirectory(Path.Combine(localAppData, "LockTier")).FullName;
+        var lockTierDir = Directory.CreateDirectory(ResolveLockTierDataDir(localAppData)).FullName;
         var secretPayload = BuildMaliciousPayload("claude", "echo AKIAIOSFODNN7EXAMPLE");
         var paymentPayload = BuildMaliciousPayload("claude", "cast send 0xToken approve 0xSpender 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
 
@@ -451,6 +452,10 @@ public sealed class PythonFreeHarnessHooksTests : IDisposable
             RedirectStandardError = true,
         };
         psi.Environment["LOCALAPPDATA"] = localAppData;
+        if (!OperatingSystem.IsWindows())
+        {
+            psi.Environment["HOME"] = localAppData;
+        }
         psi.Environment["LOCKTIER_DISABLE_NEURAL_HOOK"] = "1";
         foreach (var arg in args)
         {
@@ -464,5 +469,20 @@ public sealed class PythonFreeHarnessHooksTests : IDisposable
         var stderr = proc.StandardError.ReadToEnd();
         proc.WaitForExit(15_000);
         return (proc.ExitCode, stdout, stderr);
+    }
+
+    private static string ResolveLockTierDataDir(string envRoot)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return Path.Combine(envRoot, "LockTier");
+        }
+
+        if (OperatingSystem.IsMacOS())
+        {
+            return Path.Combine(envRoot, "Library", "Application Support", "LockTier");
+        }
+
+        return Path.Combine(envRoot, ".local", "share", "LockTier");
     }
 }
