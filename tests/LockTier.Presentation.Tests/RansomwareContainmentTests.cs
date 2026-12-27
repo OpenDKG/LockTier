@@ -107,7 +107,16 @@ public sealed class RansomwareContainmentTests
                 Assert.Null(watcher.EvaluateFileChanged(p, t0.AddMilliseconds(i * 50)));
             }
 
-            // 12 distinct user documents overwritten with high-entropy data in <= 3s triggers alert.
+            // 12 distinct user documents: first establish plaintext (< 6.0 entropy) baselines,
+            // then overwrite in-place with high-entropy (>= 7.6) data in <= 3s to trigger alert.
+            var plaintext = System.Text.Encoding.UTF8.GetBytes(new string('A', 2048) + "Quarterly report draft.\n");
+            for (var i = 0; i < 12; i++)
+            {
+                var p = Path.Combine(tempDir.FullName, $"document-{i}.txt");
+                File.WriteAllBytes(p, plaintext);
+                Assert.Null(watcher.EvaluateFileChanged(p, t0.AddSeconds(-10)));
+            }
+
             RansomwareAlert? alert = null;
             for (var i = 0; i < 12; i++)
             {

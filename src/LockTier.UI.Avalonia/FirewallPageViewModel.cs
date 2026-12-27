@@ -605,7 +605,17 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
         }
 
         var trimmedRemoteIp = (remoteIp ?? string.Empty).Trim();
-        if (string.IsNullOrWhiteSpace(trimmedRemoteIp) || !System.Net.IPAddress.TryParse(trimmedRemoteIp, out _))
+        if (string.IsNullOrWhiteSpace(trimmedRemoteIp) ||
+            trimmedRemoteIp.Contains('%', StringComparison.Ordinal) ||
+            !System.Net.IPAddress.TryParse(trimmedRemoteIp, out var parsedIp))
+        {
+            return false;
+        }
+
+        var normalizedIp = parsedIp.IsIPv4MappedToIPv6 ? parsedIp.MapToIPv4() : parsedIp;
+        if (System.Net.IPAddress.IsLoopback(normalizedIp) ||
+            normalizedIp.Equals(System.Net.IPAddress.Any) ||
+            normalizedIp.Equals(System.Net.IPAddress.IPv6Any))
         {
             return false;
         }

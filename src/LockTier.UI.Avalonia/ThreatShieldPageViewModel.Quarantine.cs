@@ -131,7 +131,7 @@ public sealed partial class ThreatShieldPageViewModel
         {
             try
             {
-                using var stream = new FileStream(alert.FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var stream = new FileStream(alert.FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 var sha = Convert.ToHexStringLower(SHA256.HashData(stream));
                 if (_quarantineStore.IsAllowedHash(sha))
                 {

@@ -987,7 +987,9 @@ public static class ComplianceEvidencePackBuilder
 
     private static bool ComputeEffectiveZeroTelemetry(EnterpriseManagedPolicy? managedPolicy)
     {
-        if (managedPolicy is { IsEnforced: true, ForceStrictOffline: true } || LockTier.Contracts.StrictOfflineGate.IsActive())
+        if (managedPolicy is { IsEnforced: true, ForceStrictOffline: true } ||
+            LockTier.Contracts.StrictOfflineGate.IsActive() ||
+            LockTierGuardModeStore.IsStrictOfflineActive())
         {
             return true;
         }
@@ -997,10 +999,24 @@ public static class ComplianceEvidencePackBuilder
             return false;
         }
 
-        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LOCKTIER_SIEM_WEBHOOK")) ||
-            !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LOCKTIER_FLEET_URL")))
+        try
         {
-            return false;
+            var adminCfg = EnterpriseAdminConfigStore.Load();
+            if (!string.IsNullOrWhiteSpace(adminCfg.SiemWebhookUrl) ||
+                !string.IsNullOrWhiteSpace(adminCfg.ProtectedFleetToken))
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(adminCfg.FleetConsoleUrl) &&
+                Uri.TryCreate(adminCfg.FleetConsoleUrl, UriKind.Absolute, out var fleetUri) &&
+                !fleetUri.IsLoopback)
+            {
+                return false;
+            }
+        }
+        catch
+        {
         }
 
         try

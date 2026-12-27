@@ -192,7 +192,8 @@ public sealed class FalsePositiveAndDlpHardeningV134Tests : IDisposable
     [InlineData("35.186.224.25")]
     public void Fix26_Aws_and_gcp_ips_are_known_legitimate_service_ips(string ip)
     {
-        Assert.True(LocalThreatHeuristics.IsProtectedInfrastructureIndicator($"ioc:ip:{ip}"));
+        // P1 #4: broad rentable Cloud IaaS /8 ranges are exempted in CheckSuspiciousTempOutbound
+        // heuristics without blinding signed Bloom threat-intel indicators.
         Assert.Null(LocalThreatHeuristics.EvaluateIndicator($"ioc:ip:{ip}", @"C:\Users\alice\AppData\Local\Temp\tool.exe"));
     }
 

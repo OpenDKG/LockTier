@@ -2,6 +2,7 @@
 using System.Collections.Concurrent;
 using System.IO;
 using System.Text.RegularExpressions;
+using System.Threading.Channels;
 
 namespace LockTier.Presentation;
 
@@ -26,10 +27,14 @@ public sealed class AntiRansomwareWatcher : IDisposable
     private const int GenericExtensionBurstThreshold = 3;
     private const int EntropyProbeBytes = 4096;
     private const int MinEntropyFileBytes = 64;
-    private const double HighEntropyThreshold = 7.5;
-    private const double EntropyJumpFloor = 7.2;
+    private const double HighEntropyThreshold = 7.6;
+    private const double EntropyJumpFloor = 7.6;
+    private const double MaxPlaintextBaselineEntropy = 6.0;
     private const double MinEntropyJumpDelta = 1.5;
     private const int MaxEntropyBaselineEntries = 4096;
+    private const int ChangedDebounceMs = 300;
+    private const int MaxChangedDebounceEntries = 4096;
+    private const uint WindowsCloudPlaceholderFlags = 0x00440000u; // FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
     private static readonly TimeSpan BurstWindow = TimeSpan.FromSeconds(3);
 
     private static readonly HashSet<string> GenericBurstOnlyExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -135,15 +140,24 @@ public sealed class AntiRansomwareWatcher : IDisposable
     private readonly ConcurrentQueue<(string Path, DateTimeOffset Timestamp)> _deleteEvents = new();
     private readonly ConcurrentDictionary<string, double> _fileEntropyBaseline = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _alertCooldown = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, long> _lastChangedTicks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Channel<string> _changedChannel = Channel.CreateBounded<string>(new BoundedChannelOptions(512)
+    {
+        FullMode = BoundedChannelFullMode.DropOldest,
+        SingleReader = true,
+        SingleWriter = false,
+    });
+    private readonly CancellationTokenSource _changedWorkerCts = new();
+    private readonly Task? _changedWorkerTask;
     private bool _disposed;
 
     public AntiRansomwareWatcher(Action<RansomwareAlert> onAlert, IEnumerable<string>? watchedPaths = null)
     {
         _onAlert = onAlert ?? throw new ArgumentNullException(nameof(onAlert));
-        var roots = (watchedPaths ?? ResolveDefaultProtectedPaths())
-            .Where(p => !string.IsNullOrWhiteSpace(p) && Directory.Exists(p))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+        var isDefaultRoots = watchedPaths is null;
+        var roots = NormalizeAndDeduplicateRoots(
+            watchedPaths ?? ResolveDefaultProtectedPaths(),
+            excludeHomeRoot: isDefaultRoots || !OperatingSystem.IsWindows());
 
         WatchedPaths = roots;
         foreach (var root in roots)
@@ -168,6 +182,11 @@ public sealed class AntiRansomwareWatcher : IDisposable
             {
                 // Fail gracefully on restricted paths.
             }
+        }
+
+        if (_watchers.Count > 0)
+        {
+            _changedWorkerTask = Task.Run(() => ProcessChangedQueueAsync(_changedWorkerCts.Token));
         }
     }
 
@@ -248,7 +267,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
 
         try
         {
-            if (!File.Exists(fullPath))
+            if (!File.Exists(fullPath) || ShouldSkipUnsafeOrCloudPlaceholderFile(fullPath))
             {
                 return false;
             }
@@ -264,7 +283,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
                 return true;
             }
 
-            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var reader = new StreamReader(fs);
             var content = reader.ReadToEnd();
             return !RansomNoteContentKeywordRegex.IsMatch(content);
@@ -302,6 +321,11 @@ public sealed class AntiRansomwareWatcher : IDisposable
                 return true;
             }
 
+            if (ShouldSkipUnsafeOrCloudPlaceholderFile(fullPath))
+            {
+                return true;
+            }
+
             var info = new FileInfo(fullPath);
             if (info.Length == 0)
             {
@@ -309,7 +333,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
             }
 
             Span<byte> probe = stackalloc byte[(int)Math.Min(info.Length, 256)];
-            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var read = fs.Read(probe);
             for (var i = 0; i < read; i++)
             {
@@ -529,11 +553,13 @@ public sealed class AntiRansomwareWatcher : IDisposable
 
     private static readonly HashSet<string> NaturallyCompressedExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".ico",
+        ".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".ico", ".avif", ".tiff", ".tif",
+        ".cr2", ".cr3", ".nef", ".arw", ".dng", ".psd", ".blend",
         ".mp4", ".mkv", ".mov", ".avi", ".webm", ".mp3", ".flac", ".ogg", ".m4a",
-        ".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar",
+        ".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".zst",
         ".pdf", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp",
         ".woff", ".woff2", ".wasm", ".nupkg", ".jar", ".apk",
+        ".exe", ".dll", ".so", ".db", ".sqlite", ".sqlite3", ".onnx", ".safetensors", ".gguf",
     };
 
     public RansomwareAlert? EvaluateFileChanged(string fullPath, DateTimeOffset? nowUtc = null)
@@ -554,9 +580,17 @@ public sealed class AntiRansomwareWatcher : IDisposable
             _fileEntropyBaseline.Clear();
         }
 
+        var isNaturallyCompressed = IsNaturallyCompressedWithValidHeader(fullPath, headerBytes.AsSpan(0, headerLen));
+
+        // Require an existing low-entropy baseline (< 6.0) jumping to high entropy (>= 7.6)
+        // and apply !isNaturallyCompressed in both branches so freshly created high-entropy files
+        // (e.g. downloads, archives, camera RAWs, ML weights) never trigger in-place encryption alerts.
         var isHighEntropyJump = hasBaseline
-            ? entropy >= EntropyJumpFloor && (entropy - previousEntropy) >= MinEntropyJumpDelta
-            : entropy >= HighEntropyThreshold && !IsNaturallyCompressedWithValidHeader(fullPath, headerBytes.AsSpan(0, headerLen));
+            ? !isNaturallyCompressed &&
+              previousEntropy < MaxPlaintextBaselineEntropy &&
+              entropy >= EntropyJumpFloor &&
+              (entropy - previousEntropy) >= MinEntropyJumpDelta
+            : !isNaturallyCompressed && false;
 
         _fileEntropyBaseline[fullPath] = entropy;
 
@@ -625,6 +659,34 @@ public sealed class AntiRansomwareWatcher : IDisposable
         return distinct.Count;
     }
 
+    private static bool ShouldSkipUnsafeOrCloudPlaceholderFile(string fullPath)
+    {
+        try
+        {
+            var attrs = File.GetAttributes(fullPath);
+            const FileAttributes SkipAttributes =
+                FileAttributes.ReparsePoint |
+                FileAttributes.Offline |
+                FileAttributes.Device |
+                FileAttributes.Directory;
+            if ((attrs & SkipAttributes) != 0)
+            {
+                return true;
+            }
+
+            if (OperatingSystem.IsWindows() && (((uint)attrs & WindowsCloudPlaceholderFlags) != 0))
+            {
+                return true;
+            }
+
+            return false;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
     private static bool TrySampleFileEntropy(string fullPath, out double entropy, out byte[] header, out int headerLen)
     {
         entropy = 0;
@@ -632,7 +694,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
         headerLen = 0;
         try
         {
-            if (!File.Exists(fullPath))
+            if (!File.Exists(fullPath) || ShouldSkipUnsafeOrCloudPlaceholderFile(fullPath))
             {
                 return false;
             }
@@ -645,7 +707,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
 
             var toRead = (int)Math.Min(info.Length, EntropyProbeBytes);
             var buffer = new byte[toRead];
-            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var read = fs.Read(buffer, 0, toRead);
             if (read < MinEntropyFileBytes)
             {
@@ -728,8 +790,42 @@ public sealed class AntiRansomwareWatcher : IDisposable
 
     private void OnChanged(object sender, FileSystemEventArgs e)
     {
-        if (_disposed) return;
-        DispatchIfAlert(EvaluateFileChanged(e.FullPath));
+        if (_disposed || string.IsNullOrWhiteSpace(e.FullPath)) return;
+        var nowTicks = Environment.TickCount64;
+        if (_lastChangedTicks.Count >= MaxChangedDebounceEntries)
+        {
+            _lastChangedTicks.Clear();
+        }
+
+        if (_lastChangedTicks.TryGetValue(e.FullPath, out var lastTicks) && (nowTicks - lastTicks) < ChangedDebounceMs)
+        {
+            return;
+        }
+
+        _lastChangedTicks[e.FullPath] = nowTicks;
+        _changedChannel.Writer.TryWrite(e.FullPath);
+    }
+
+    private async Task ProcessChangedQueueAsync(CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var path in _changedChannel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+            {
+                if (_disposed) break;
+                try
+                {
+                    DispatchIfAlert(EvaluateFileChanged(path));
+                }
+                catch
+                {
+                    // Never crash background sampling worker.
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
     }
 
     private void OnDeleted(object sender, FileSystemEventArgs e)
@@ -774,16 +870,201 @@ public sealed class AntiRansomwareWatcher : IDisposable
 
     private static IEnumerable<string> ResolveDefaultProtectedPaths()
     {
-        var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        if (!string.IsNullOrWhiteSpace(docs)) yield return docs;
-        var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-        if (!string.IsNullOrWhiteSpace(desktop)) yield return desktop;
+        if (OperatingSystem.IsWindows())
+        {
+            var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            if (!string.IsNullOrWhiteSpace(docs)) yield return docs;
+            var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            if (!string.IsNullOrWhiteSpace(desktop)) yield return desktop;
+            yield break;
+        }
+
+        var home = NormalizeRootPath(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        var xdgDocs = ResolveUnixUserDir("XDG_DOCUMENTS_DIR", home, "Documents");
+        if (!string.IsNullOrWhiteSpace(xdgDocs) && !IsSamePath(xdgDocs, home))
+        {
+            yield return xdgDocs;
+        }
+
+        var xdgDesktop = ResolveUnixUserDir("XDG_DESKTOP_DIR", home, "Desktop");
+        if (!string.IsNullOrWhiteSpace(xdgDesktop) && !IsSamePath(xdgDesktop, home))
+        {
+            yield return xdgDesktop;
+        }
+    }
+
+    private static string? ResolveUnixUserDir(string xdgKey, string? home, string fallbackSubdir)
+    {
+        var envVal = Environment.GetEnvironmentVariable(xdgKey)?.Trim();
+        if (!string.IsNullOrWhiteSpace(envVal))
+        {
+            return ExpandHomePlaceholder(envVal, home);
+        }
+
+        if (!string.IsNullOrWhiteSpace(home))
+        {
+            var xdgConfig = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+            var configDir = !string.IsNullOrWhiteSpace(xdgConfig) ? xdgConfig : Path.Combine(home, ".config");
+            var userDirsPath = Path.Combine(configDir, "user-dirs.dirs");
+            try
+            {
+                if (File.Exists(userDirsPath))
+                {
+                    foreach (var rawLine in File.ReadLines(userDirsPath))
+                    {
+                        var line = rawLine.Trim();
+                        if (line.Length == 0 || line.StartsWith('#')) continue;
+                        var prefix = xdgKey + "=";
+                        if (line.StartsWith(prefix, StringComparison.Ordinal))
+                        {
+                            var val = line[prefix.Length..].Trim().Trim('"');
+                            var expanded = ExpandHomePlaceholder(val, home);
+                            if (!string.IsNullOrWhiteSpace(expanded))
+                            {
+                                return expanded;
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Fall back to ~/Documents or ~/Desktop below.
+            }
+
+            return Path.Combine(home, fallbackSubdir);
+        }
+
+        return null;
+    }
+
+    private static string? ExpandHomePlaceholder(string value, string? home)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        if (!string.IsNullOrWhiteSpace(home))
+        {
+            if (value == "$HOME" || value == "~")
+            {
+                return home;
+            }
+
+            if (value.StartsWith("$HOME/", StringComparison.Ordinal))
+            {
+                return Path.Combine(home, value["$HOME/".Length..]);
+            }
+
+            if (value.StartsWith("~/", StringComparison.Ordinal))
+            {
+                return Path.Combine(home, value["~/".Length..]);
+            }
+        }
+
+        return value;
+    }
+
+    private static string[] NormalizeAndDeduplicateRoots(IEnumerable<string> rawPaths, bool excludeHomeRoot)
+    {
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var home = excludeHomeRoot
+            ? NormalizeRootPath(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))
+            : null;
+
+        var candidates = new List<string>();
+        foreach (var raw in rawPaths)
+        {
+            if (string.IsNullOrWhiteSpace(raw) || !Directory.Exists(raw))
+            {
+                continue;
+            }
+
+            var normalized = NormalizeRootPath(raw);
+            if (string.IsNullOrWhiteSpace(normalized))
+            {
+                continue;
+            }
+
+            if (excludeHomeRoot && !string.IsNullOrWhiteSpace(home) && string.Equals(normalized, home, comparison))
+            {
+                continue;
+            }
+
+            candidates.Add(normalized);
+        }
+
+        candidates.Sort((a, b) => a.Length.CompareTo(b.Length));
+        var deduped = new List<string>(candidates.Count);
+        foreach (var candidate in candidates)
+        {
+            var isNested = false;
+            foreach (var existing in deduped)
+            {
+                if (string.Equals(candidate, existing, comparison))
+                {
+                    isNested = true;
+                    break;
+                }
+
+                var parentPrefix = existing.EndsWith(Path.DirectorySeparatorChar)
+                    ? existing
+                    : existing + Path.DirectorySeparatorChar;
+                if (candidate.StartsWith(parentPrefix, comparison))
+                {
+                    isNested = true;
+                    break;
+                }
+            }
+
+            if (!isNested)
+            {
+                deduped.Add(candidate);
+            }
+        }
+
+        return deduped.ToArray();
+    }
+
+    private static string? NormalizeRootPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        try
+        {
+            var full = Path.GetFullPath(path.Trim());
+            var root = Path.GetPathRoot(full);
+            if (!string.IsNullOrEmpty(root) && string.Equals(full, root, StringComparison.Ordinal))
+            {
+                return full;
+            }
+
+            return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool IsSamePath(string? a, string? b)
+    {
+        var na = NormalizeRootPath(a);
+        var nb = NormalizeRootPath(b);
+        if (string.IsNullOrWhiteSpace(na) || string.IsNullOrWhiteSpace(nb)) return false;
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return string.Equals(na, nb, comparison);
     }
 
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
+        _changedChannel.Writer.TryComplete();
+        try
+        {
+            _changedWorkerCts.Cancel();
+        }
+        catch
+        {
+        }
+        _changedWorkerCts.Dispose();
         foreach (var w in _watchers)
         {
             try

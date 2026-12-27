@@ -373,7 +373,7 @@ public sealed class LocalQuarantineStore
             }
 
             string sha256;
-            using (var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             {
                 sha256 = Convert.ToHexStringLower(SHA256.HashData(stream));
             }

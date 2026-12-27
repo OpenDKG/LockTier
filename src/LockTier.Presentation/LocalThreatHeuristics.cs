@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Collections.Concurrent;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 
 namespace LockTier.Presentation;
@@ -565,7 +566,8 @@ public static class LocalThreatHeuristics
             ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
             !IPAddress.IsLoopback(ip) &&
             !IsPrivateIp(ip) &&
-            !IsKnownLegitimateServiceIp(ip))
+            !IsKnownLegitimateServiceIp(ip) &&
+            !IsBroadCloudIaasRange(ip))
         {
             return new LocalHeuristicMatch(
                 $"ioc:ip:{ip}",
@@ -904,15 +906,15 @@ public static class LocalThreatHeuristics
         if (b[0] == 198 && b[1] == 41 && b[2] >= 128) return true;
         // Apple Inc. (17.0.0.0/8)
         if (b[0] == 17) return true;
-        // Microsoft / Azure / Windows Update core ranges
+        // Microsoft / Azure / Windows Update core ranges (excluding broad rentable 20.0.0.0/8)
         if (b[0] == 13 && b[1] >= 64 && b[1] <= 95) return true;
-        if (b[0] == 20) return true;
         if (b[0] == 40 && b[1] >= 64 && b[1] <= 127) return true;
         if (b[0] == 52 && b[1] >= 96 && b[1] <= 111) return true;
         if (b[0] == 131 && b[1] == 107) return true;
         if (b[0] == 204 && b[1] == 79 && b[2] == 197) return true;
         // Akamai CDN (Microsoft / Apple / Linux mirrors)
-        if (b[0] == 23 && ((b[1] >= 32 && b[1] <= 63) || (b[1] >= 192 && b[1] <= 223))) return true;
+        if (b[0] == 2 && b[1] >= 16 && b[1] <= 23) return true;
+        if (b[0] == 23 && ((b[1] <= 95) || (b[1] >= 192 && b[1] <= 223))) return true;
         if (b[0] == 92 && (b[1] == 122 || b[1] == 123)) return true;
         if (b[0] == 104 && b[1] >= 64 && b[1] <= 127) return true;
         // Fastly CDN (GitHub / PyPI / npm / RubyGems)
@@ -925,33 +927,26 @@ public static class LocalThreatHeuristics
         // GitHub
         if (b[0] == 140 && b[1] == 82 && b[2] >= 112 && b[2] <= 127) return true;
         if (b[0] == 185 && b[1] == 199 && b[2] >= 108 && b[2] <= 111) return true;
-        // Akamai CDN
-        if (b[0] == 2 && b[1] >= 16 && b[1] <= 23) return true;
-        if (b[0] == 23 && ((b[1] <= 95) || (b[1] >= 192 && b[1] <= 223))) return true;
-        if (b[0] == 104 && b[1] >= 64 && b[1] <= 127) return true;
-        // Google / YouTube
-        if (b[0] == 8 && b[1] == 8 && (b[2] == 8 || b[2] == 4)) return true;
-        if (b[0] == 142 && (b[1] == 250 || b[1] == 251)) return true;
-        if (b[0] == 172 && b[1] == 217) return true;
-        if (b[0] == 216 && b[1] == 58 && b[2] >= 192 && b[2] <= 223) return true;
-        // Fastly, GitHub, Microsoft Azure, CloudFront
-        if (b[0] == 151 && b[1] == 101) return true;
-        if (b[0] == 140 && b[1] == 82 && b[2] >= 112 && b[2] <= 127) return true;
-        if (b[0] == 185 && b[1] == 199 && b[2] >= 108 && b[2] <= 111) return true;
-        if (b[0] == 13 && b[1] >= 64 && b[1] <= 95) return true;
-        if (b[0] == 20 && b[1] <= 127) return true;
-        if (b[0] == 40 && b[1] >= 64 && b[1] <= 127) return true;
-        if (b[0] == 52 && b[1] >= 96 && b[1] <= 111) return true;
-        // AWS CloudFront / S3 / EC2 standard ranges
-        if (b[0] == 3 || b[0] == 18 || b[0] == 54) return true;
+        // AWS CloudFront / S3 narrow CDN ranges (excluding broad rentable 3/8, 18/8, 54/8)
         if (b[0] == 13 && b[1] >= 224 && b[1] <= 239) return true;
         if (b[0] == 52 && (b[1] == 216 || b[1] == 217)) return true;
         if (b[0] == 13 && (b[1] == 32 || b[1] == 33)) return true;
         if (b[0] == 99 && b[1] == 84) return true;
-        // Google Cloud Platform (GCP) standard ranges
-        if (b[0] == 34) return true;
+        // GCP narrow range (excluding broad rentable 34/8)
         if (b[0] == 35 && b[1] >= 184 && b[1] <= 191) return true;
         return false;
+    }
+
+    /// <summary>
+    /// Broad rentable Cloud IaaS /8 ranges (AWS 3/8, 18/8, 54/8; Azure 20/8; GCP 34/8).
+    /// Exempted ONLY from the generic Temp/Downloads raw-IP heuristic — NEVER from
+    /// <see cref="IsProtectedInfrastructureIndicator"/> so signed Bloom/IOC checks still catch
+    /// attacker-rented cloud C2 hosts.
+    /// </summary>
+    private static bool IsBroadCloudIaasRange(IPAddress ip)
+    {
+        var b = ip.GetAddressBytes();
+        return b.Length == 4 && (b[0] == 3 || b[0] == 18 || b[0] == 20 || b[0] == 34 || b[0] == 54);
     }
 
     private static bool IsSuspiciousPunycodeDomain(string canonicalAsciiDomain)
@@ -1088,20 +1083,74 @@ public static class LocalThreatHeuristics
             return false;
         }
 
+        var fileInfo = new WinTrustFileInfo
+        {
+            cbStruct = (uint)Marshal.SizeOf<WinTrustFileInfo>(),
+            pcwszFilePath = Marshal.StringToCoTaskMemUni(path),
+            hFile = nint.Zero,
+            pgKnownSubject = nint.Zero,
+        };
+        var pFileInfo = Marshal.AllocCoTaskMem(Marshal.SizeOf<WinTrustFileInfo>());
         try
         {
-#pragma warning disable SYSLIB0057 // Authenticode signer extraction has no non-obsolete equivalent.
-            using var cert = System.Security.Cryptography.X509Certificates.X509Certificate.CreateFromSignedFile(path);
-#pragma warning restore SYSLIB0057
-            using var cert2 = new System.Security.Cryptography.X509Certificates.X509Certificate2(cert);
-            using var chain = new System.Security.Cryptography.X509Certificates.X509Chain();
-            chain.ChainPolicy.RevocationMode = System.Security.Cryptography.X509Certificates.X509RevocationMode.NoCheck;
-            return chain.Build(cert2);
+            Marshal.StructureToPtr(fileInfo, pFileInfo, false);
+            var data = new WinTrustData
+            {
+                cbStruct = (uint)Marshal.SizeOf<WinTrustData>(),
+                dwUIChoice = 2, // WTD_UI_NONE
+                fdwRevocationChecks = 0, // WTD_REVOKE_NONE
+                dwUnionChoice = 1, // WTD_CHOICE_FILE
+                pFile = pFileInfo,
+                dwStateAction = 0, // WTD_STATEACTION_IGNORE
+                dwProvFlags = 0x00001000, // WTD_CACHE_ONLY_URL_RETRIEVAL
+            };
+            var action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE"); // WINTRUST_ACTION_GENERIC_VERIFY_V2
+            return WinVerifyTrust(nint.Zero, ref action, ref data) == 0;
         }
         catch
         {
             return false;
         }
+        finally
+        {
+            if (fileInfo.pcwszFilePath != nint.Zero)
+            {
+                Marshal.FreeCoTaskMem(fileInfo.pcwszFilePath);
+            }
+
+            Marshal.FreeCoTaskMem(pFileInfo);
+        }
+    }
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false, CharSet = CharSet.Unicode)]
+    private static extern int WinVerifyTrust(nint hwnd, ref Guid pgActionID, ref WinTrustData pWVTData);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WinTrustFileInfo
+    {
+        public uint cbStruct;
+        public nint pcwszFilePath;
+        public nint hFile;
+        public nint pgKnownSubject;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WinTrustData
+    {
+        public uint cbStruct;
+        public nint pPolicyCallbackData;
+        public nint pSIPClientData;
+        public uint dwUIChoice;
+        public uint fdwRevocationChecks;
+        public uint dwUnionChoice;
+        public nint pFile;
+        public uint dwStateAction;
+        public nint hWVTStateData;
+        public nint pwszURLReference;
+        public uint dwProvFlags;
+        public uint dwUIContext;
+        public nint pSignatureSettings;
     }
 
     private static bool IsPrivateIp(IPAddress ip)

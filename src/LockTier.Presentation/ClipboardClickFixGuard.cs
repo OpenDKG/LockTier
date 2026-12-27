@@ -106,7 +106,7 @@ public static class ClipboardClickFixGuard
     // must also carry an execution/obfuscation indicator, and prose is only considered when it
     // looks like a ClickFix/InstallFix lure (single-line command start or lure-cue wording).
     private static readonly Regex GreyCommandStartRegex = new(
-        @"^(?:[""']?)(?:(?:[A-Za-z]:\\|/)(?:[^\s""']+[\\/])?)?(?:(?:(?:sudo|env|nohup|time|command|exec)\s+(?:-\S+\s+|[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)|(?:timeout\s+(?:-\S+\s+(?:\S+\s+)?)*\S+\s+))*(?:(?:[A-Za-z]:\\|/)(?:[^\s""']+[\\/])?)?(?:\(\s*)?(?:python[23]?|py|node|perl|ruby|php|lua|deno|bun|osascript|bash|sh|zsh|dash|ksh|fish|powershell|pwsh|cmd|wsl|docker|curl|wget|irm|iwr|iex|invoke-webrequest|invoke-restmethod|invoke-expression|mshta|rundll32|certutil|bitsadmin|regsvr32|wmic|schtasks|msiexec|forfiles|installutil|hh|explorer|pcalua|msdt|wscript|cscript|conhost)\b",
+        @"^(?:[""']?)(?:(?:[A-Za-z]:\\|/)(?:[^\s""']+[\\/])?)?(?:(?:(?:sudo|env|nohup|time|command|exec)\s+(?:-\S+\s+|[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)|(?:timeout\s+(?:-\S+\s+(?:\S+\s+)?)*\S+\s+))*(?:(?:[A-Za-z]:\\|/)(?:[^\s""']+[\\/])?)?(?:\(\s*)?(?:echo|printf|eval|source|python[23]?|py|node|perl|ruby|php|lua|deno|bun|osascript|bash|sh|zsh|dash|ksh|fish|powershell|pwsh|cmd|wsl|docker|curl|wget|irm|iwr|iex|invoke-webrequest|invoke-restmethod|invoke-expression|mshta|rundll32|certutil|bitsadmin|regsvr32|wmic|schtasks|msiexec|forfiles|installutil|hh|explorer|pcalua|msdt|wscript|cscript|conhost)\b",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         RegexTimeout);
 
@@ -126,7 +126,7 @@ public static class ClipboardClickFixGuard
         RegexTimeout);
 
     private static readonly Regex BenignLocalPromptInitRegex = new(
-        @"(?i)\b(?:oh-my-posh\s+init|starship\s+init|zoxide\s+init|fnm\s+env)\b",
+        @"^(?:(?:eval\s+[""']\$\(|(?:iex|invoke-expression)\s+\(\s*&?\s*[""']?))?(?:oh-my-posh(?:\.exe)?\s+init|starship(?:\.exe)?\s+init|zoxide(?:\.exe)?\s+init|fnm(?:\.exe)?\s+env)\b[^#\r\n;&`]*$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         RegexTimeout);
 

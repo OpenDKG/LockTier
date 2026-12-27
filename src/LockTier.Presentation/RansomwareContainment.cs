@@ -128,25 +128,79 @@ public static class RansomwareContainment
 
     private static bool HasValidAuthenticodeSignature(string executablePath)
     {
-        if (!OperatingSystem.IsWindows() || !File.Exists(executablePath))
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(executablePath) || !File.Exists(executablePath))
         {
             return false;
         }
 
+        var fileInfo = new WinTrustFileInfo
+        {
+            cbStruct = (uint)Marshal.SizeOf<WinTrustFileInfo>(),
+            pcwszFilePath = Marshal.StringToCoTaskMemUni(executablePath),
+            hFile = nint.Zero,
+            pgKnownSubject = nint.Zero,
+        };
+        var pFileInfo = Marshal.AllocCoTaskMem(Marshal.SizeOf<WinTrustFileInfo>());
         try
         {
-#pragma warning disable SYSLIB0057 // Authenticode signer extraction has no non-obsolete equivalent.
-            using var cert = System.Security.Cryptography.X509Certificates.X509Certificate.CreateFromSignedFile(executablePath);
-#pragma warning restore SYSLIB0057
-            using var cert2 = new System.Security.Cryptography.X509Certificates.X509Certificate2(cert);
-            using var chain = new System.Security.Cryptography.X509Certificates.X509Chain();
-            chain.ChainPolicy.RevocationMode = System.Security.Cryptography.X509Certificates.X509RevocationMode.NoCheck;
-            return chain.Build(cert2);
+            Marshal.StructureToPtr(fileInfo, pFileInfo, false);
+            var data = new WinTrustData
+            {
+                cbStruct = (uint)Marshal.SizeOf<WinTrustData>(),
+                dwUIChoice = 2, // WTD_UI_NONE
+                fdwRevocationChecks = 0, // WTD_REVOKE_NONE
+                dwUnionChoice = 1, // WTD_CHOICE_FILE
+                pFile = pFileInfo,
+                dwStateAction = 0, // WTD_STATEACTION_IGNORE
+                dwProvFlags = 0x00001000, // WTD_CACHE_ONLY_URL_RETRIEVAL
+            };
+            var action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE"); // WINTRUST_ACTION_GENERIC_VERIFY_V2
+            return WinVerifyTrust(nint.Zero, ref action, ref data) == 0;
         }
         catch
         {
             return false;
         }
+        finally
+        {
+            if (fileInfo.pcwszFilePath != nint.Zero)
+            {
+                Marshal.FreeCoTaskMem(fileInfo.pcwszFilePath);
+            }
+
+            Marshal.FreeCoTaskMem(pFileInfo);
+        }
+    }
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false, CharSet = CharSet.Unicode)]
+    private static extern int WinVerifyTrust(nint hwnd, ref Guid pgActionID, ref WinTrustData pWVTData);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WinTrustFileInfo
+    {
+        public uint cbStruct;
+        public nint pcwszFilePath;
+        public nint hFile;
+        public nint pgKnownSubject;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WinTrustData
+    {
+        public uint cbStruct;
+        public nint pPolicyCallbackData;
+        public nint pSIPClientData;
+        public uint dwUIChoice;
+        public uint fdwRevocationChecks;
+        public uint dwUnionChoice;
+        public nint pFile;
+        public uint dwStateAction;
+        public nint hWVTStateData;
+        public nint pwszURLReference;
+        public uint dwProvFlags;
+        public uint dwUIContext;
+        public nint pSignatureSettings;
     }
 
     private static bool IsCanonicalLockTierInstallPath(string executablePath)
@@ -195,6 +249,20 @@ public static class RansomwareContainment
                 FileQuarantined: false,
                 TerminatedProcesses: [],
                 DetailSuffix: " (Audit mode — alert only; switch to Block mode for automatic encryptor termination.)");
+        }
+
+        // Never auto-terminate processes solely on heuristic mass-delete or uncorroborated
+        // in-place entropy bursts (keep active termination for unmistakable ransomware extensions,
+        // ransom notes, and mass-rename encryption bursts).
+        if (string.Equals(alert.Indicator, "ioc:behavior:ransomware-mass-delete-burst", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(alert.Indicator, "ioc:behavior:ransomware-inplace-encrypt-burst", StringComparison.OrdinalIgnoreCase))
+        {
+            return new RansomwareContainmentResult(
+                Action: "DETECTED",
+                ProcessTerminated: false,
+                FileQuarantined: false,
+                TerminatedProcesses: [],
+                DetailSuffix: " — Alert only (automatic process termination is reserved for corroborated ransomware extensions, ransom notes, or mass-rename encryption bursts).");
         }
 
         var terminated = new List<string>();
@@ -429,7 +497,7 @@ public static class RansomwareContainment
     {
         try
         {
-            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var sha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(stream));
             return store.IsAllowedHash(sha);
         }
