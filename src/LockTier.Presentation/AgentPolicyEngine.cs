@@ -292,15 +292,18 @@ public static class AgentPolicyEngine
         return string.Concat(parts);
     }
 
+    private static readonly Regex ShellChainOrRedirectRegex = new(
+        @"[;|&`<>]|\$\(|\r|\n",
+        RegexOptions.Compiled);
+
     private static string? FindProtectedPathInCommand(string normalizedLower)
     {
         var slashNorm = CanonicalizeCommandText(normalizedLower);
-        // Allow legitimate ssh/scp -i identity usage.
-        if ((slashNorm.Contains("ssh ", StringComparison.Ordinal) || slashNorm.Contains("scp ", StringComparison.Ordinal)) &&
-            slashNorm.Contains(" -i ", StringComparison.Ordinal))
-        {
-            return null;
-        }
+        var isSimpleSshIdentityCommand =
+            !ShellChainOrRedirectRegex.IsMatch(normalizedLower) &&
+            (slashNorm.TrimStart().StartsWith("ssh ", StringComparison.Ordinal) ||
+             slashNorm.TrimStart().StartsWith("scp ", StringComparison.Ordinal)) &&
+            slashNorm.Contains(" -i ", StringComparison.Ordinal);
 
         string[] protectedNeedles =
         [
@@ -343,6 +346,11 @@ public static class AgentPolicyEngine
 
         foreach (var needle in protectedNeedles)
         {
+            if (isSimpleSshIdentityCommand && needle == "/.ssh/id_")
+            {
+                continue;
+            }
+
             if (slashNorm.Contains(needle, StringComparison.Ordinal))
             {
                 return needle;
@@ -354,7 +362,7 @@ public static class AgentPolicyEngine
             return ".env";
         }
 
-        if (SensitiveKeyFileRegex.IsMatch(slashNorm))
+        if (!isSimpleSshIdentityCommand && SensitiveKeyFileRegex.IsMatch(slashNorm))
         {
             return "ssh/id_*";
         }
@@ -374,7 +382,8 @@ public static class AgentPolicyEngine
 
     private static bool IsSystemCriticalPath(string path)
     {
-        var norm = path.Replace('\\', '/').Trim().ToLowerInvariant();
+        var canonical = CanonicalizePathForPolicy(path);
+        var norm = canonical.StartsWith('/') ? canonical : "/" + canonical;
         return norm.StartsWith("/etc/sudoers", StringComparison.Ordinal) ||
                norm.StartsWith("/etc/shadow", StringComparison.Ordinal) ||
                norm.StartsWith("/etc/passwd", StringComparison.Ordinal) ||

@@ -215,4 +215,28 @@ public sealed class CrossHarnessPolicyParityTests : IDisposable
 
         Assert.True(failures.Count == 0, string.Join("\n", failures));
     }
+
+    [Fact]
+    public void Policy_engine_blocks_ssh_chaining_bypass_and_system_path_traversal()
+    {
+        // Chained ssh -i cannot exempt reading AWS credentials or other sensitive stores
+        var awsCred = string.Concat("~/", ".aws", "/", "credentials");
+        var chainedSsh = AgentPolicyEngine.Evaluate(new AgentToolCallRequest(
+            "bash",
+            CommandLine: $"echo 'ssh -i key' && cat {awsCred}"));
+        Assert.Equal(AgentPolicyDecision.Block, chainedSsh.Decision);
+
+        // Simple legitimate ssh -i identity flag without chaining remains allowed
+        var simpleSsh = AgentPolicyEngine.Evaluate(new AgentToolCallRequest(
+            "bash",
+            CommandLine: "ssh -i ~/.ssh/id_ed25519 deploy@10.0.0.5"));
+        Assert.Equal(AgentPolicyDecision.Allow, simpleSsh.Decision);
+
+        // Traversal into /etc/sudoers must be canonicalized and blocked on write
+        var sudoersWrite = AgentPolicyEngine.Evaluate(new AgentToolCallRequest(
+            "write_file",
+            TargetPath: "/etc/tmp/../sudoers",
+            Content: "alice ALL=(ALL) NOPASSWD:ALL"));
+        Assert.Equal(AgentPolicyDecision.Block, sudoersWrite.Decision);
+    }
 }
