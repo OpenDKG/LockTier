@@ -4584,7 +4584,7 @@ public static class AgentCommandGuard
                 freq = {}
                 for _ch in body:
                     freq[_ch] = freq.get(_ch, 0) + 1
-                _b64tok = max((len(_m.group(0)) for _m in _re2.finditer(r"[A-Za-z0-9+/=_-]{24,}", body)), default=0)
+                _b64tok = max((len(_m.group(0)) for _m in _re2.finditer(r"[A-Za-z0-9+/=]{24,}", body)), default=0)
                 b64_ratio = min(1.0, _b64tok / max(1.0, float(blen))) if _b64tok >= 24 else 0.0
                 ent = -sum((c / blen) * _math.log2(c / blen) for c in freq.values())
                 non_ascii = sum(1 for _ch in body if ord(_ch) > 127) / float(blen)
@@ -4617,7 +4617,16 @@ public static class AgentCommandGuard
                                 best_port_bucket = _pb
                         except Exception:
                             pass
-                has_ip = 1.0 if (has_public_url and _re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", body)) else 0.0
+                def _has_public_ipv4(_txt):
+                    for _m in _re.finditer(r"\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b", _txt):
+                        _a, _b, _c, _d = int(_m.group(1)), int(_m.group(2)), int(_m.group(3)), int(_m.group(4))
+                        if _a > 255 or _b > 255 or _c > 255 or _d > 255:
+                            continue
+                        if _a == 10 or _a == 127 or (_a == 192 and _b == 168) or (_a == 172 and 16 <= _b <= 31) or (_a == 0 and _b == 0 and _c == 0 and _d == 0):
+                            continue
+                        return True
+                    return False
+                has_ip = 1.0 if _has_public_ipv4(body) else 0.0
                 has_hid = 1.0 if _re.search(r"(?i)(?:-[we]\s+hidden|\b-enc(?:odedcommand)?\b|\b-ep\s+bypass\b|\b-nop\b|\bmshta\b|\bcertutil\b)", body) else 0.0
                 features = [
                     0.8,                                      # 0: surface_id_norm (mcp_agent_tool = 4/5)

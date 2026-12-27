@@ -134,13 +134,55 @@ struct ResetRequest {
     entity_id: String,
 }
 
+#[derive(Deserialize, Clone, Debug)]
+struct GoldenStep {
+    #[serde(default)]
+    input_ids: Option<Vec<i64>>,
+    #[serde(default)]
+    canonical_text: String,
+    feats: Vec<f32>,
+    dt: f32,
+    prob: f32,
+}
+
 #[derive(Deserialize)]
 struct GoldenVector {
     index: usize,
+    #[serde(default)]
+    steps: Vec<GoldenStep>,
+    #[serde(default)]
     first_step_input_ids: Vec<i64>,
+    #[serde(default)]
     first_step_feats: Vec<f32>,
+    #[serde(default)]
     first_step_dt: f32,
+    #[serde(default)]
     first_step_prob: f32,
+}
+
+impl GoldenVector {
+    fn resolve_steps(&self) -> Result<Vec<GoldenStep>, String> {
+        if !self.steps.is_empty() {
+            return Ok(self.steps.clone());
+        }
+        if !self.first_step_feats.is_empty() {
+            return Ok(vec![GoldenStep {
+                input_ids: if self.first_step_input_ids.is_empty() {
+                    None
+                } else {
+                    Some(self.first_step_input_ids.clone())
+                },
+                canonical_text: String::new(),
+                feats: self.first_step_feats.clone(),
+                dt: self.first_step_dt,
+                prob: self.first_step_prob,
+            }]);
+        }
+        Err(format!(
+            "golden vector {} has neither steps nor first_step_feats",
+            self.index
+        ))
+    }
 }
 
 struct EntityStates {
@@ -1222,27 +1264,39 @@ fn main() {
         let vectors: Vec<GoldenVector> = serde_json::from_str(&raw).expect("parse golden_vectors.json");
         let mut max_diff: f32 = 0.0;
         let mut total_ms: f32 = 0.0;
+        let mut total_steps: usize = 0;
         for v in &vectors {
-            let res = eng
-                .score(ScoreRequest {
-                    entity_id: format!("golden_{}", v.index),
-                    canonical_text: String::new(),
-                    features: v.first_step_feats.clone(),
-                    delta_t: v.first_step_dt,
-                    input_ids: Some(v.first_step_input_ids.clone()),
-                })
-                .expect("golden score failed");
-            let diff = (res.risk_score - v.first_step_prob).abs();
-            if diff > max_diff {
-                max_diff = diff;
+            let entity_id = format!("golden_{}", v.index);
+            let steps = v.resolve_steps().expect("invalid golden vector");
+            let key = entity_key(&entity_id);
+            eng.states.remove(&key);
+            eng.emb_history.remove(&key);
+            for (step_idx, step) in steps.iter().enumerate() {
+                let res = eng
+                    .score(ScoreRequest {
+                        entity_id: entity_id.clone(),
+                        canonical_text: step.canonical_text.clone(),
+                        features: step.feats.clone(),
+                        delta_t: step.dt,
+                        input_ids: step.input_ids.clone(),
+                    })
+                    .unwrap_or_else(|e| {
+                        panic!("golden vector {} step {} score failed: {e}", v.index, step_idx + 1)
+                    });
+                let diff = (res.risk_score - step.prob).abs();
+                if diff > max_diff {
+                    max_diff = diff;
+                }
+                total_ms += res.latency_ms;
+                total_steps += 1;
             }
-            total_ms += res.latency_ms;
         }
         println!(
-            "[golden-parity] vectors={} max_abs_diff={:.6} avg_latency_ms={:.3} p50_ms={:.3}",
+            "[golden-parity] vectors={} steps={} max_abs_diff={:.6} avg_latency_ms={:.3} p50_ms={:.3}",
             vectors.len(),
+            total_steps,
             max_diff,
-            total_ms / (vectors.len().max(1) as f32),
+            total_ms / (total_steps.max(1) as f32),
             eng.p50_latency_ms()
         );
         if max_diff >= 1e-3 {
@@ -1777,5 +1831,44 @@ mod tests {
         // Verify a short timeout actually interrupts an idle read rather than hanging.
         server_stream.set_read_timeout(Some(Duration::from_millis(80))).unwrap();
         assert!(matches!(read_http_request(&mut server_stream), Err(HttpParseError::Timeout)));
+    }
+
+    #[test]
+    fn golden_vector_resolves_legacy_single_step_and_multi_step_sequences() {
+        let legacy: GoldenVector = serde_json::from_str(
+            r#"{
+                "index": 0,
+                "first_step_input_ids": [1, 2, 3],
+                "first_step_feats": [0.8, 0.0],
+                "first_step_dt": 0.43,
+                "first_step_prob": 0.12
+            }"#,
+        )
+        .unwrap();
+        let legacy_steps = legacy.resolve_steps().unwrap();
+        assert_eq!(legacy_steps.len(), 1);
+        assert_eq!(legacy_steps[0].input_ids.as_deref(), Some(&[1, 2, 3][..]));
+        assert!((legacy_steps[0].prob - 0.12).abs() < 1e-6);
+
+        let multi: GoldenVector = serde_json::from_str(
+            r#"{
+                "index": 1,
+                "steps": [
+                    {"input_ids": [10, 11], "feats": [0.8, 0.1], "dt": 0.1, "prob": 0.05},
+                    {"input_ids": [12, 13], "feats": [0.8, 0.2], "dt": 0.2, "prob": 0.15},
+                    {"input_ids": [14, 15], "feats": [0.8, 0.3], "dt": 0.3, "prob": 0.35},
+                    {"input_ids": [16, 17], "feats": [0.8, 0.4], "dt": 0.4, "prob": 0.72},
+                    {"input_ids": [18, 19], "feats": [0.8, 0.5], "dt": 0.5, "prob": 0.94}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let multi_steps = multi.resolve_steps().unwrap();
+        assert_eq!(multi_steps.len(), 5);
+        assert_eq!(multi_steps[4].input_ids.as_deref(), Some(&[18, 19][..]));
+        assert!((multi_steps[4].prob - 0.94).abs() < 1e-6);
+
+        let empty: GoldenVector = serde_json::from_str(r#"{"index": 2}"#).unwrap();
+        assert!(empty.resolve_steps().is_err());
     }
 }

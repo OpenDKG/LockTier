@@ -537,7 +537,7 @@ public static class AgentNativeHookScript
                   const p = freq[k] / blen
                   ent -= p * Math.log2(p)
                 }
-                const b64Matches = body.match(/[A-Za-z0-9+/=_-]{24,}/g) || []
+                const b64Matches = body.match(/[A-Za-z0-9+/=]{24,}/g) || []
                 const maxB64 = b64Matches.reduce((m, s) => Math.max(m, s.length), 0)
                 const b64Ratio = maxB64 >= 24 ? Math.min(1.0, maxB64 / blen) : 0.0
                 const pipes = Math.min(1.0, ((body.match(/[|;]/g) || []).length + (body.match(/&&/g) || []).length) / 6.0)
@@ -560,7 +560,18 @@ public static class AgentNativeHookScript
                   } catch {
                   }
                 }
-                const hasIp = (hasPublicUrl && /\b(?:\d{1,3}\.){3}\d{1,3}\b/.test(body)) ? 1.0 : 0.0
+                const hasPublicIpv4 = (() => {
+                  const ipMatches = body.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) || []
+                  for (const ip of ipMatches) {
+                    const parts = ip.split(".").map(Number)
+                    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) continue
+                    const [a, b, c, d] = parts
+                    if (a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 0 && b === 0 && c === 0 && d === 0)) continue
+                    return true
+                  }
+                  return false
+                })()
+                const hasIp = hasPublicIpv4 ? 1.0 : 0.0
                 const hasHid = /(?:-[we]\s+hidden|\b-enc(?:odedcommand)?\b|\b-ep\s+bypass\b|\b-nop\b|\bmshta\b|\bcertutil\b)/i.test(body) ? 1.0 : 0.0
                 const features = [
                   0.8,
@@ -579,7 +590,7 @@ public static class AgentNativeHookScript
                   hasPublicUrl ? 1.0 : 0.0,
                   0.0,
                   bestPortBucket,
-                  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5,
+                  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
                 ]
 
                 const response = await fetch(`http://127.0.0.1:${port}/score`, {
@@ -1497,7 +1508,7 @@ public static class AgentNativeHookScript
                         $p = [double]$cnt / $blen
                         $ent -= $p * ([Math]::Log($p) / [Math]::Log(2.0))
                     }
-                    $b64Matches = [regex]::Matches($body, '[A-Za-z0-9+/=_-]{24,}')
+                    $b64Matches = [regex]::Matches($body, '[A-Za-z0-9+/=]{24,}')
                     $maxB64 = 0
                     foreach ($m in $b64Matches) { if ($m.Length -gt $maxB64) { $maxB64 = $m.Length } }
                     $b64Ratio = if ($maxB64 -ge 24) { [Math]::Min(1.0, [double]$maxB64 / $blen) } else { 0.0 }
@@ -1525,7 +1536,15 @@ public static class AgentNativeHookScript
                             if ($pb -gt $bestPortBucket) { $bestPortBucket = $pb }
                         } catch {}
                     }
-                    $hasIp = if ($hasPublicUrl -and $body -match '\b(?:\d{1,3}\.){3}\d{1,3}\b') { 1.0 } else { 0.0 }
+                    $hasPublicIpv4 = $false
+                    foreach ($im in [regex]::Matches($body, '\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b')) {
+                        $a = [int]$im.Groups[1].Value; $b = [int]$im.Groups[2].Value; $c = [int]$im.Groups[3].Value; $d = [int]$im.Groups[4].Value
+                        if ($a -gt 255 -or $b -gt 255 -or $c -gt 255 -or $d -gt 255) { continue }
+                        if ($a -eq 10 -or $a -eq 127 -or ($a -eq 192 -and $b -eq 168) -or ($a -eq 172 -and $b -ge 16 -and $b -le 31) -or ($a -eq 0 -and $b -eq 0 -and $c -eq 0 -and $d -eq 0)) { continue }
+                        $hasPublicIpv4 = $true
+                        break
+                    }
+                    $hasIp = if ($hasPublicIpv4) { 1.0 } else { 0.0 }
                     $hasHid = if ($body -match '(?i)(?:-[we]\s+hidden|\b-enc(?:odedcommand)?\b|\b-ep\s+bypass\b|\b-nop\b|\bmshta\b|\bcertutil\b)') { 1.0 } else { 0.0 }
                     $features = @(
                         0.8,
@@ -1544,7 +1563,7 @@ public static class AgentNativeHookScript
                         $(if ($hasPublicUrl) { 1.0 } else { 0.0 }),
                         0.0,
                         $bestPortBucket,
-                        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5
+                        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
                     )
                     $reqJson = ([ordered]@{
                         entityId = $entityId

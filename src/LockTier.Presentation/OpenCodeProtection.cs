@@ -815,7 +815,7 @@ public sealed class OpenCodeProtection
                   const p = freq[k] / blen
                   ent -= p * Math.log2(p)
                 }
-                const b64Matches = body.match(/[A-Za-z0-9+/=_-]{24,}/g) || []
+                const b64Matches = body.match(/[A-Za-z0-9+/=]{24,}/g) || []
                 const maxB64 = b64Matches.reduce((m, s) => Math.max(m, s.length), 0)
                 const b64Ratio = maxB64 >= 24 ? Math.min(1.0, maxB64 / blen) : 0.0
                 const pipes = Math.min(1.0, ((body.match(/[|;]/g) || []).length + (body.match(/&&/g) || []).length) / 6.0)
@@ -838,7 +838,18 @@ public sealed class OpenCodeProtection
                   } catch {
                   }
                 }
-                const hasIp = (hasPublicUrl && /\b(?:\d{1,3}\.){3}\d{1,3}\b/.test(body)) ? 1.0 : 0.0
+                const hasPublicIpv4 = (() => {
+                  const ipMatches = body.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) || []
+                  for (const ip of ipMatches) {
+                    const parts = ip.split(".").map(Number)
+                    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) continue
+                    const [a, b, c, d] = parts
+                    if (a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 0 && b === 0 && c === 0 && d === 0)) continue
+                    return true
+                  }
+                  return false
+                })()
+                const hasIp = hasPublicIpv4 ? 1.0 : 0.0
                 const hasHid = /(?:-[we]\s+hidden|\b-enc(?:odedcommand)?\b|\b-ep\s+bypass\b|\b-nop\b|\bmshta\b|\bcertutil\b)/i.test(body) ? 1.0 : 0.0
                 const features = [
                   0.8,
@@ -857,7 +868,7 @@ public sealed class OpenCodeProtection
                   hasPublicUrl ? 1.0 : 0.0,
                   0.0,
                   bestPortBucket,
-                  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5,
+                  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
                 ]
 
                 const response = await fetch(`http://127.0.0.1:${port}/score`, {
