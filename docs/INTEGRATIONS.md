@@ -12,7 +12,7 @@ them is on the per-connection firewall enforcement path.
 ### LockTier Guard Thin Relay, Observatory & Signed Neural Model Sync (Open-License Threat Intel)
 
 LockTier's Guard Dashboard, Neural Dashboard, and `locktier check` / `locktier neural` / `locktier gateway` CLI can optionally sync:
-- the compact `~368 KB` SHA-256 & ECDSA P-256 verified local Bloom filter (`307,800+` open-license indicators) plus **17 ECDSA P-256 signed Runtime Shields** (`~0.01 ms` local negative checks, 3-node quorum for community flags),
+- the compact `~394 KB` SHA-256 & ECDSA P-256 verified local Bloom filter (`328,900+` open-license indicators) plus **17 ECDSA P-256 signed Runtime Shields** (`~0.01 ms` local negative checks, 3-node quorum for community flags),
 - **ECDSA P-256 signed LockTier Neural AI ONNX bundles** (`https://guard.opendkg.org/v1/neural/*`, controlled by `AutoSyncModel`, governed by [NEURAL_MODEL_LICENSE.md](NEURAL_MODEL_LICENSE.md)), and
 - **strictly opt-in zero-PII Neural Pattern Sharing** (OFF by default; emits fixed attack-family enums only) feeding the **8th Observatory cluster**.
 

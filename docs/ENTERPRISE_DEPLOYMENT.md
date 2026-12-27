@@ -52,7 +52,7 @@ Supported silent aliases: `--silent`, `/silent`, `/S`, `/qn`, `/quiet`.
 
 ## 2. macOS Silent Deployment (Jamf Pro / Kandji / Mosyle)
 
-Deploy the notarized LockTier `.pkg` via MDM, then provision the root-owned Enterprise files:
+> **Current macOS packaging note:** Public `v1.3.x` macOS releases ship as ad-hoc signed `.zip` archives (`LockTier-<version>-26-osx-{arm64,x64}-adhoc.zip`); Apple Developer ID notarized `.pkg` builds for zero-touch MDM are on the roadmap (see [TRUST_PACK.md](TRUST_PACK.md)). After deploying `LockTier.app` to `/Applications` (or via `scripts/install-from-github.sh --profile enterprise --license-file ... --policy-file ...`), provision the root-owned Enterprise files:
 ```bash
 sudo mkdir -p /etc/locktier
 sudo install -m 0644 -o root -g wheel /path/to/license.key /etc/locktier/license.key
@@ -117,7 +117,7 @@ All SIEM events are secret-free structured JSON — raw prompts, API keys, file 
 
 Under **Enterprise → Policies & Compliance**, administrators can export a 1-click tamper-evident ZIP bundle (`locktier.compliance.bundle.v3`) mapped to **EU AI Act (Art. 9/12/15)**, **NIS2 (Art. 21)**, **DORA (Art. 6/9/17)**, **SOC 2**, **ISO 27001/42001**, **HIPAA**, and **GDPR** (including Layer 13 Neural Guard posture). Each bundle contains `evidence.json`, `COMPLIANCE_REPORT.md`, `mcp-receipts-status.json`, `SHA256SUMS.txt`, and an offline per-workstation **ECDSA P-256 signature (`attestation.sig.json`)** verifiable strictly offline via `ComplianceEvidencePackBuilder.VerifyComplianceBundleZip` with zero code upload or telemetry.
 
-For organizations managing 50–5,000+ endpoints that want a central green/red compliance view **without** sending telemetry to any third-party cloud (accessible from **Enterprise → Fleet Console** in the desktop UI or in any browser with **Dark Sovereign**, **Light Sovereign Warm**, and **Crisp Light** themes, custom ThreatGraph / ThinRelay node notes, and 1-click SHA-256 EU AI Act / NIS2 / DORA / SOC 2 / ISO 27001 / GDPR compliance export):
+For organizations managing 50–5,000+ endpoints that want a central green/red compliance view **without** sending telemetry to any third-party cloud (accessible from **Enterprise → Fleet Console** in the desktop UI or in any browser with **Dark Sovereign**, **Light Sovereign Warm**, and **Crisp Light** themes, custom ThreatGraph / ThinRelay node notes, and 1-click SHA-256 EU AI Act / NIS2 / DORA / SOC 2 / ISO 27001 / GDPR compliance export — `Dockerfile.fleet` is included in the **LockTier Enterprise** overlay distribution, not this public Community repository):
 
 ```bash
 docker build -f Dockerfile.fleet -t locktier-fleet:latest .

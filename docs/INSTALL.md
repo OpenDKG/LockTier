@@ -10,7 +10,7 @@ The recommended Windows release asset is **`LockTier-Setup.exe`**: a single self
 
 | Profile | Best for | What is enabled out of the box | UI default |
 |---|---|---|---|
-| **`Full`** *(recommended)* | Developers, power users & AI coding workstations | All **13 protection layers** enabled immediately: OS Firewall Shield, Privacy Shield DNS/DoH, LockTier Guard Bloom + 17 Runtime Shields, Device Shield (Layers 10–12), **LockTier Neural AI (Layer 13)**, plus native `McpGuard` / `membridged`, bundled `locktier` CLI, and 100% Python-free managed AI-agent hooks across all 11 harnesses. | Advanced / Simple switchable |
+| **`Full`** *(recommended)* | Developers, power users & AI coding workstations | All **13 protection layers** enabled immediately: OS Firewall Shield, Privacy Shield DNS/DoH, LockTier Guard Bloom + 17 Runtime Shields, Device Shield (Layers 10–12), **LockTier Neural AI (Layer 13)**, and 100% Python-free managed AI-agent hooks across all 11 harnesses. *(Windows `Full` installs also bundle `locktier.exe`, `LockTier.McpGuard.exe`, and local `membridged.exe`; Linux/macOS packages ship desktop + service + `locktier-neurald`.)* | Advanced / Simple switchable |
 | **`Partial`** | Users who want full OS/network/device protection without touching IDE/agent hook files | Core Firewall Shield, Privacy Shield DNS/DoH, LockTier Guard, Device Shield, and **LockTier Neural AI**, without modifying local AI coding-agent configs (Claude Code, Cursor, Codex, OpenCode, Windsurf, DeepSeek). | Simple / Advanced |
 | **`Slim`** | Everyday PC users who want lightweight, zero-clutter personal protection | Firewall Shield, Privacy DNS, LockTier Guard Block, Device Shield, and zero-config **LockTier Neural AI** — hides AI Agent/MCP/Enterprise views. Includes a **1-click free `Update to Full Version…`** button in *Settings → Install Profile* that preserves 100% of history and rules. | Simple |
 | **`Custom`** | Operators choosing exact components | Pick individual components (Firewall Shield, Privacy Shield, LockTier Guard, Neural AI, AI Agent Hooks, Autostart) before installing. | User choice |
@@ -35,20 +35,30 @@ Where a Microsoft Store edition is available, it contains the core features but 
 Download `LockTier-Setup.exe` from [GitHub Releases](https://github.com/OpenDKG/LockTier/releases/latest), verify its SHA-256 against `SHA256SUMS.txt`, choose your profile (`Full`, `Partial`, `Slim`, `Custom`, or switch to the `Enterprise` tab), optionally pick a custom install folder via **`Change…`**, and click **Install LockTier** (or **Update LockTier**).
 
 ### Scripted Bootstrap Installers (SHA-256 Verified)
-Review remote scripts before running; both verify `SHA256SUMS.txt`:
+Review remote scripts before running; all verify `SHA256SUMS.txt` against GitHub Releases:
 
-**Windows x64 (PowerShell):**
+**Windows x64 — Portable ZIP Bootstrap (PowerShell, per-user, no admin/service; use `LockTier-Setup.exe` above for the full 5-profile installer + WFP service):**
 ```powershell
-irm https://raw.githubusercontent.com/OpenDKG/LockTier/main/scripts/install-from-github.ps1 | iex
+& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/OpenDKG/LockTier/main/scripts/install-from-github.ps1'))) -PublicRelease
 ```
 
-**Linux (amd64) & macOS (Apple Silicon `arm64` / Intel `x64` · Bash):**
+**Linux (Ubuntu 24.04 amd64) & macOS (Apple Silicon `arm64` / Intel `x64` · Bash):**
 ```bash
 # Default Full Desktop install (supports --profile full|partial|slim|custom|enterprise, --license-file, --policy-file)
-curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/main/scripts/install-from-github.sh | bash
+installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/main/scripts/install-from-github.sh)" && bash -s -- <<< "$installer"
 
 # Example: Lightweight Slim profile
-curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/main/scripts/install-from-github.sh | bash -s -- --profile slim
+installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/main/scripts/install-from-github.sh)" && bash -s -- --profile slim <<< "$installer"
+```
+
+**Headless CLI Only (Zero EDR Conflict):**
+```powershell
+# Windows (add -Profile ai-only for AI DevSecOps)
+& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/OpenDKG/LockTier/main/scripts/install-cli.ps1')))
+```
+```bash
+# Linux (x86_64) & macOS (arm64 / x86_64) — add --profile ai-only for AI DevSecOps
+installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/main/scripts/install-cli.sh)" && bash -s -- <<< "$installer"
 ```
 
 The bootstrap installs from the public `OpenDKG/LockTier` releases by default; `-PublicRelease` is still accepted on Windows for backwards compatibility.

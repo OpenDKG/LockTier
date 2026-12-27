@@ -27,7 +27,7 @@ the OS boundary, or only flagged.
 | Layers | What they do | Where they run |
 |---|---|---|
 | **01–02: OS Outbound Firewall & Privacy Shield DNS** | Native per-app outbound rules (`WFP`, `nftables`/eBPF, `pf`) with offline GEO flags, plus local DNS-over-HTTPS ad/tracker/malware filtering that automatically defers to active VPNs. | OS Firewall & local `127.0.0.1:53` resolver |
-| **03: LockTier Guard Cloud Intelligence** | Compact `~368 KB` ECDSA P-256 signed Bloom filter (`307,800+` IOCs) + 17 signed Runtime Shields synced from `guard.opendkg.org` (`~0.01 ms` RAM lookup, full Strict Offline support). | Local RAM + optional edge relay sync |
+| **03: LockTier Guard Cloud Intelligence** | Compact `~394 KB` ECDSA P-256 signed Bloom filter (`328,900+` IOCs) + 17 signed Runtime Shields synced from `guard.opendkg.org` (`~0.01 ms` RAM lookup, full Strict Offline support). | Local RAM + optional edge relay sync |
 | **04–05: 2-Way DLP, `scan-org` & AI Gateway (`x402` / `ERC-8183` / `Stripe MPP`)** | Local secret/PII redaction across requests/SSE streams, `LT-AI-001..008` repo/workstation scanning, loopback AI reverse proxy, and Multi-Rail Non-Custodial Agent Payment Guard (`x402`, `ERC-8183` escrow evaluator/hook/expiry checks, `Stripe MPP` session caps). | Local CLI (`locktier gateway`) & Desktop |
 | **06–07: Anti-Ransomware, ARTEX/AOF & Safe Quarantine** | Mass-rename & canary detection with Block-mode Windows Restart Manager encryptor termination & ransom-note quarantine (complements Defender CFA), shell deobfuscation, web-server child-shell blocking, and SHA-256 Downloads watcher with reversible `.quar` quarantine. | Local LockTier service & Desktop |
 | **08–09: AI Agent Hooks, `mcp-wrap`, Extensions & Persistence** | 100% Python-free native hooks across 11 AI coding harnesses, fail-closed stdio `locktier mcp-wrap` with SHA-256 Schema Pinning & ECDSA receipts, 12-browser + IDE extension audits, and startup/`hosts` tamper defense. | Agent harnesses, CLI & LockTier service |
@@ -53,7 +53,7 @@ and services, are not detected.
 
 ## Optional Blackbox and OriginTrail DKG integrations
 
-LockTier works **100% standalone** with its native 13-layer stack (including 100% Python-free Native Agent Guard hooks). Heavy third-party **Blackbox** and **OriginTrail DKG** nodes are **never installed by default** (`blackboxInstalled: false`, `dkgInstalled: false` across `Full`, `Partial`, `Slim`, and `Enterprise` profiles; Full Install bundles only the lightweight local `membridged` SQLite loopback companion). When explicitly installed by the user:
+LockTier works **100% standalone** with its native 13-layer stack (including 100% Python-free Native Agent Guard hooks). Heavy third-party **Blackbox** and **OriginTrail DKG** nodes are **never installed by default** (`blackboxInstalled: false`, `dkgInstalled: false` across `Full`, `Partial`, `Slim`, and `Enterprise` profiles; Windows `Full` installs also bundle the lightweight local `membridged` SQLite loopback companion). When explicitly installed by the user:
 
 - **Agent Blackbox** adds optional external audit/dashboard visibility (`127.0.0.1:9700`) and community reporting;
 - **OriginTrail DKG v10** adds optional decentralized Working Memory (WM) / Shared Working Memory (SWM) knowledge graph provenance.

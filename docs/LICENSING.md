@@ -11,10 +11,15 @@ The desktop application, the Windows service and the core libraries are licensed
 - Third-party components: [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)
 - Names and logos: [`TRADEMARKS.md`](../TRADEMARKS.md)
 
-The project is free of charge, without accounts, ads, paid tiers or telemetry. GPL-3.0-or-later
-keeps derivative distributions open while allowing anyone to distribute the software, including
-commercially, as long as the license terms are respected. It does not prevent third parties from
-charging for installation, support or hosting.
+The open-source Community Core (`OpenDKG/LockTier`) is free of charge, without accounts, ads, or
+analytics telemetry. `GPL-3.0-or-later` keeps derivative distributions of the open-source codebase
+open while allowing anyone to distribute the GPL-covered code, including commercially, as long as
+the license terms are respected.
+
+LockTier follows an **Open-Core + Signed Threat Intelligence** model:
+- **Open-Source Core (`GPL-3.0-or-later`):** Desktop app, services, CLI, `locktier-neurald` inference sidecar, and core libraries in this repository.
+- **Signed Neural ONNX Model Weights:** Distributed free for personal, educational, and non-commercial use under [`docs/NEURAL_MODEL_LICENSE.md`](NEURAL_MODEL_LICENSE.md); commercial deployment requires a commercial license.
+- **Commercial / Enterprise Overlay (`Pro`, `Team`, `Enterprise`):** Proprietary enterprise overlay features (2-Way PII DLP, custom org DLP packs, SIEM export, Fleet Console, MDM locks, and commercial model rights) are governed separately by [`LICENSE-COMMERCIAL.md`](../LICENSE-COMMERCIAL.md).
 
 ## SPDX
 
@@ -81,8 +86,8 @@ disclosure or modification rights. LockTier has not added any terms for end user
 
 **DiaSymReader is not shipped.** The SDK already leaves it out of single-file publishes, and
 `Directory.Build.targets` removes it from every other publish and from `deps.json`. The runtime uses
-it only to read Windows-format PDBs. The released 1.5.2 desktop app, service, Setup, Linux package
-and macOS package do not contain it. The 1.5.2 releases also do not carry the .NET license texts.
+it only to read Windows-format PDBs. Current `v1.3.x` Windows, Linux, and macOS release packages do
+not contain it.
 
 **Linux and macOS** releases are published as multiple files, and Microsoft licenses .NET on those
 systems under MIT.

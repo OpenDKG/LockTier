@@ -34,7 +34,7 @@ Native libraries packed inside the programs, besides the host:
 | `onnxruntime.dll` | Microsoft ONNX Runtime (win-x64 v1.32.0, companion for `locktier-neurald`) | MIT |
 | `vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll`, `msvcp140_1.dll` | Microsoft Visual C++ Redistributable App-Local CRT (Windows System Libraries for `onnxruntime.dll`) | Microsoft Visual Studio Redistributable Terms (GPL-3.0 Section 1 System Library) |
 
-The license texts of these four libraries are not yet part of the release.
+The license texts of these native libraries are not yet all bundled in the release archive; Avalonia UI packages, Rust crates in `tools/locktier-neurald`, and Windows companion binaries (`LockTier.McpGuard`, `membridged`) should be included when regenerating this inventory.
 
 ## Runtime packages shipped with the application
 
@@ -108,9 +108,7 @@ The license texts of these four libraries are not yet part of the release.
 
 ## Privacy Shield blocklist sources (downloaded at runtime, not bundled)
 
-Privacy Shield does not ship these list bytes. It downloads them only when the user selects a
-source and presses **Update sources now**. The source URL, license label and no-endorsement notice
-are shown in the app. Re-check the upstream license before adding or redistributing a list.
+Privacy Shield does not ship these list bytes. After a **Full**, **Partial**, or **Slim** install (or when you enable Privacy Shield in **Custom** setup), LockTier downloads the selected catalogued sources at runtime and refreshes them automatically every 24 hours (as well as when you press **Update sources now**). The source URL, license label and no-endorsement notice are shown in the app. Re-check the upstream license before adding or redistributing a list.
 
 | Source | License | Upstream |
 |---|---|---|

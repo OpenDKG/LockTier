@@ -37,7 +37,7 @@ See [AI Analyst](AI_ANALYST.md) and [Optional integrations](INTEGRATIONS.md).
 
 ## Manual reporting consent
 
-The interactive **Complete Protection** setup includes the manual-reporting permission in its existing risk acceptance checkbox. In silent setup, specify `--allow-manual-threat-sharing` alongside `--accept-risk` to grant that permission. The user can manage it later in **Agent Protection**.
+The interactive **`Full`** setup includes the manual-reporting permission in its existing risk acceptance checkbox. In silent setup, specify `--allow-manual-threat-sharing` alongside `--accept-risk` to grant that permission. The user can manage it later in **Agent Protection**.
 
 Each submission still requires confirmation. The review shows the exact indicator, severity and context. Blackbox adds the node identity and signature, and publishes under its Reporter Terms. The publication can be copied under CC0, including before a later retraction. LockTier sends a closed set of normalized fields. Local evidence, prompts, file paths, logs and policy details stay outside the report.
 
