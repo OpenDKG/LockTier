@@ -247,6 +247,13 @@ public sealed record PaymentLedgerEntry(
     string Scope,
     string Target);
 
+public sealed record VolatileLedgerEntry(
+    long TimestampUnixMs,
+    string Symbol,
+    decimal Units,
+    string Scope,
+    string Target);
+
 public sealed record Challenge402Entry(
     long TimestampUnixMs,
     string Domain);
@@ -255,6 +262,7 @@ public sealed record PaymentLedgerSnapshot
 {
     public int SchemaVersion { get; init; } = 1;
     public List<PaymentLedgerEntry> Payments { get; init; } = [];
+    public List<VolatileLedgerEntry> VolatilePayments { get; init; } = [];
     public List<Challenge402Entry> Challenges402 { get; init; } = [];
 }
 
@@ -354,6 +362,13 @@ public sealed class PaymentSpendLedger
                 if (age <= OneDayMs) dayTotal += entry.UsdAmount;
             }
 
+            foreach (var vEntry in snapshot.VolatilePayments)
+            {
+                var age = nowMs - vEntry.TimestampUnixMs;
+                if (age < 0) age = 0;
+                if (age <= OneMinuteMs) minuteCount++;
+            }
+
             if (minuteCount + 1 > policy.MaxTxPerMinute)
             {
                 ruleId = "LT-PAY-VELOCITY-PER-MIN";
@@ -389,6 +404,120 @@ public sealed class PaymentSpendLedger
             ruleId = "ALLOW";
             reason = "Within non-custodial spend and velocity caps.";
             return true;
+            }
+            finally
+            {
+                crossProcessLock?.Dispose();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Atomically evaluates per-tx, rolling 1h/24h cumulative per-asset caps, and per-minute
+    /// velocity for volatile native assets (ETH, SOL, MATIC, BTC, SATS) without external price oracles.
+    /// </summary>
+    public bool TryCheckAndRecordVolatilePayment(
+        AgentPaymentGuardPolicy policy,
+        string symbol,
+        decimal units,
+        decimal perTxCap,
+        string scope,
+        string target,
+        out string ruleId,
+        out string reason)
+    {
+        lock (GetProcessLock())
+        {
+            if (!TryAcquireCrossProcessLock(out var crossProcessLock, out var lockError))
+            {
+                ruleId = "LT-PAY-LEDGER-BUSY";
+                reason = $"Payment spend ledger is locked by another process ({lockError}); blocking payment fail-closed.";
+                return false;
+            }
+
+            try
+            {
+                if (units < 0m)
+                {
+                    ruleId = "LT-PAY-INVALID-AMOUNT";
+                    reason = "Rejected negative volatile asset amount (fail-closed).";
+                    return false;
+                }
+
+                if (units > perTxCap)
+                {
+                    ruleId = "LT-PAY-VOLATILE-CAP";
+                    reason = $"Payment of {units.ToString("0.########", CultureInfo.InvariantCulture)} {symbol} exceeds offline per-tx cap of {perTxCap.ToString("0.########", CultureInfo.InvariantCulture)} {symbol}.";
+                    return false;
+                }
+
+                if (!TryLoadUnlocked(out var snapshot, out var loadError))
+                {
+                    ruleId = "LT-PAY-LEDGER-CORRUPT";
+                    reason = $"Payment spend ledger is corrupted or unreadable ({loadError}); blocking payment fail-closed.";
+                    return false;
+                }
+
+                var nowMs = _clock().ToUnixTimeMilliseconds();
+                PruneOldEntries(snapshot, nowMs);
+
+                var minuteCount = 0;
+                foreach (var entry in snapshot.Payments)
+                {
+                    var age = nowMs - entry.TimestampUnixMs;
+                    if (age < 0) age = 0;
+                    if (age <= OneMinuteMs) minuteCount++;
+                }
+
+                var hourUnits = 0m;
+                var dayUnits = 0m;
+                foreach (var vEntry in snapshot.VolatilePayments)
+                {
+                    var age = nowMs - vEntry.TimestampUnixMs;
+                    if (age < 0) age = 0;
+                    if (age <= OneMinuteMs) minuteCount++;
+                    if (string.Equals(vEntry.Symbol, symbol, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (age <= OneHourMs) hourUnits += vEntry.Units;
+                        if (age <= OneDayMs) dayUnits += vEntry.Units;
+                    }
+                }
+
+                if (minuteCount + 1 > policy.MaxTxPerMinute)
+                {
+                    ruleId = "LT-PAY-VELOCITY-PER-MIN";
+                    reason = $"Agent payment velocity limit tripped ({minuteCount}/{policy.MaxTxPerMinute} tx in last 60s).";
+                    return false;
+                }
+
+                var hourCap = perTxCap * 10m;
+                if (hourUnits + units > hourCap)
+                {
+                    ruleId = "LT-PAY-VOLATILE-CAP-PER-HOUR";
+                    reason = $"Payment of {units.ToString("0.########", CultureInfo.InvariantCulture)} {symbol} would bring 1h {symbol} spend to {(hourUnits + units).ToString("0.########", CultureInfo.InvariantCulture)} (cap: {hourCap.ToString("0.########", CultureInfo.InvariantCulture)} {symbol}).";
+                    return false;
+                }
+
+                var dayCap = perTxCap * 25m;
+                if (dayUnits + units > dayCap)
+                {
+                    ruleId = "LT-PAY-VOLATILE-CAP-PER-DAY";
+                    reason = $"Payment of {units.ToString("0.########", CultureInfo.InvariantCulture)} {symbol} would bring 24h {symbol} spend to {(dayUnits + units).ToString("0.########", CultureInfo.InvariantCulture)} (cap: {dayCap.ToString("0.########", CultureInfo.InvariantCulture)} {symbol}).";
+                    return false;
+                }
+
+                snapshot.VolatilePayments.Add(new VolatileLedgerEntry(nowMs, symbol, units, scope, target));
+
+                if (!TrySaveUnlocked(snapshot, out var saveError))
+                {
+                    ruleId = "LT-PAY-LEDGER-IO";
+                    reason = $"Unable to persist payment spend ledger ({saveError}); blocking payment fail-closed.";
+                    return false;
+                }
+
+                ruleId = "ALLOW";
+                reason = $"Volatile asset transfer within offline unit and cumulative caps ({units.ToString("0.########", CultureInfo.InvariantCulture)} {symbol}).";
+                return true;
             }
             finally
             {
@@ -516,6 +645,7 @@ public sealed class PaymentSpendLedger
     private static void PruneOldEntries(PaymentLedgerSnapshot snapshot, long nowMs)
     {
         snapshot.Payments.RemoveAll(e => nowMs - e.TimestampUnixMs > OneDayMs);
+        snapshot.VolatilePayments.RemoveAll(e => nowMs - e.TimestampUnixMs > OneDayMs);
         snapshot.Challenges402.RemoveAll(e => nowMs - e.TimestampUnixMs > OneHourMs);
     }
 
@@ -539,8 +669,10 @@ public sealed class PaymentSpendLedger
                 return false;
             }
 
+            var volatileList = parsed.VolatilePayments ?? [];
             if (parsed.Payments is null || parsed.Challenges402 is null ||
                 parsed.Payments.Any(entry => entry is null || entry.UsdAmount < 0m) ||
+                volatileList.Any(entry => entry is null || entry.Units < 0m) ||
                 parsed.Challenges402.Any(entry => entry is null))
             {
                 snapshot = new PaymentLedgerSnapshot();
@@ -548,7 +680,7 @@ public sealed class PaymentSpendLedger
                 return false;
             }
 
-            snapshot = parsed;
+            snapshot = parsed.VolatilePayments is null ? parsed with { VolatilePayments = volatileList } : parsed;
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)

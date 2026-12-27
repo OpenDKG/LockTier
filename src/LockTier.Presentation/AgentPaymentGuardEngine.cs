@@ -498,16 +498,35 @@ public sealed class AgentPaymentGuardEngine
                     $"Blocked raw signed transaction or unverified raw-transaction alias via '{effectiveMethod}' (calldata cannot be safely valued offline)."));
             }
 
-            // 1b. ERC-8183 Agentic Commerce Escrow inspection (Job / Evaluator / Hook / Expiry / Budget)
-            if (isErcEscrowContext)
+            // 1b. Reject mixed EVM calldata/value with ERC-8183 escrow or Stripe MPP session cap fields (fail-closed)
+            var hasEvmValueField = doc is not null &&
+                                   TryExtractFirstScalarProperty(doc.RootElement, out var evmValProbe, "value") &&
+                                   !string.IsNullOrWhiteSpace(evmValProbe);
+            if ((isErcEscrowContext || isMppSessionContext) && hasCalldata)
             {
-                return ApplyMode(EvaluateErc8183EscrowTool(serverId, effectiveMethod, doc));
+                return ApplyMode(new PaymentGuardDecision(
+                    false,
+                    "LT-PAY-AMBIGUOUS-FIELDS",
+                    $"Blocked ambiguous payment call '{cleanTool}': EVM calldata cannot be combined with MPP/ERC-8183 session or escrow fields (fail-closed)."));
             }
 
-            // 1c. Stripe MPP / Tempo Machine Payments Protocol session cap inspection
-            if (isMppSessionContext)
+            if (isMppSessionContext && hasEvmValueField)
             {
-                return ApplyMode(EvaluateMppSessionTool(serverId, effectiveMethod, doc));
+                return ApplyMode(new PaymentGuardDecision(
+                    false,
+                    "LT-PAY-AMBIGUOUS-FIELDS",
+                    $"Blocked ambiguous Stripe MPP / Tempo session call '{cleanTool}': EVM 'value' cannot be combined with MPP session cap fields (fail-closed)."));
+            }
+
+            if (isErcEscrowContext && hasEvmValueField && doc is not null &&
+                (HasNamedProperty(doc.RootElement, EscrowUsdBudgetNames, 0) ||
+                 HasNamedProperty(doc.RootElement, EscrowRawBudgetSignalNames, 0) ||
+                 HasNamedProperty(doc.RootElement, MppSignalCapNames, 0)))
+            {
+                return ApplyMode(new PaymentGuardDecision(
+                    false,
+                    "LT-PAY-AMBIGUOUS-FIELDS",
+                    $"Blocked ambiguous ERC-8183 escrow call '{cleanTool}': EVM 'value' cannot be combined with escrow budget or session cap fields (fail-closed)."));
             }
 
             // Extract common payment fields from arguments
@@ -589,10 +608,21 @@ public sealed class AgentPaymentGuardEngine
                     return ApplyMode(calldataDecision);
                 }
 
-                if (!string.IsNullOrEmpty(calldataRecipient))
+                if (!string.IsNullOrEmpty(calldataRecipient) || calldataRawUintAmount.HasValue)
                 {
-                    // When calling an ERC-20 contract, `to` is the token contract and `calldataRecipient` is the spender/recipient.
-                    if (!string.IsNullOrEmpty(toAddress) && string.IsNullOrEmpty(tokenContract))
+                    // For EVM calldata, `to` is the sole authoritative token contract.
+                    // If an auxiliary asset/token_address/contract was supplied and differs from `to`, fail closed.
+                    if (!string.IsNullOrWhiteSpace(tokenContract) &&
+                        !string.IsNullOrWhiteSpace(toAddress) &&
+                        !string.Equals(tokenContract, toAddress, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return ApplyMode(new PaymentGuardDecision(
+                            false,
+                            "LT-PAY-AMBIGUOUS-FIELDS",
+                            $"Blocked EVM calldata call '{cleanTool}': auxiliary token/asset contract '{MaskUntrustedValue(tokenContract)}' differs from transaction 'to' address '{MaskUntrustedValue(toAddress)}' (fail-closed)."));
+                    }
+
+                    if (!string.IsNullOrEmpty(toAddress))
                     {
                         tokenContract = toAddress;
                     }
@@ -627,6 +657,33 @@ public sealed class AgentPaymentGuardEngine
                 if (!domainDecision.Allowed)
                 {
                     return ApplyMode(domainDecision);
+                }
+            }
+
+            // 3b. ERC-8183 Agentic Commerce Escrow inspection (after calldata/address/domain checks)
+            if (isErcEscrowContext)
+            {
+                return ApplyMode(EvaluateErc8183EscrowTool(serverId, effectiveMethod, doc));
+            }
+
+            // 3c. Stripe MPP / Tempo Machine Payments Protocol session cap inspection (after calldata/address/domain checks)
+            if (isMppSessionContext)
+            {
+                return ApplyMode(EvaluateMppSessionTool(serverId, effectiveMethod, doc));
+            }
+
+            // Infer native volatile symbol for native-asset tools when no contract/symbol is specified
+            if (string.IsNullOrWhiteSpace(tokenContract) && string.IsNullOrWhiteSpace(tokenSymbol) &&
+                !calldataRawUintAmount.HasValue && !string.IsNullOrWhiteSpace(rawAmount))
+            {
+                if (normalizedTool is "send_eth" or "eth_send_transaction" or "eth_sendtransaction" ||
+                    normalizedMethod is "send_eth" or "eth_send_transaction" or "eth_sendtransaction")
+                {
+                    tokenSymbol = ResolveNativeAssetSymbol(chainId);
+                }
+                else if (normalizedTool is "send_sol" || normalizedMethod is "send_sol")
+                {
+                    tokenSymbol = "SOL";
                 }
             }
 
@@ -2406,21 +2463,43 @@ public sealed class AgentPaymentGuardEngine
                     $"Blocked unconfigured volatile asset '{MaskUntrustedValue(volatileSymbol)}' (add an explicit cap to volatileAssetPerTxCaps; LockTier never queries external price oracles).");
             }
 
-            if (volatileUnits > cap)
-            {
-                return new PaymentGuardDecision(
-                    false,
-                    "LT-PAY-VOLATILE-CAP",
-                    $"Payment of {volatileUnits.ToString("0.########", CultureInfo.InvariantCulture)} {volatileSymbol} exceeds offline per-tx cap of {cap.ToString("0.########", CultureInfo.InvariantCulture)} {volatileSymbol}.");
-            }
-
-            // Still enforce per-minute tx velocity on volatile assets!
-            if (!_ledger.TryCheckAndRecordPayment(_policy, 0m, scope, target, out var vRule, out var vReason))
+            if (!_ledger.TryCheckAndRecordVolatilePayment(_policy, volatileSymbol!, volatileUnits, cap, scope, target, out var vRule, out var vReason))
             {
                 return new PaymentGuardDecision(false, vRule, vReason);
             }
 
-            return new PaymentGuardDecision(true, "ALLOW", $"Volatile asset transfer within offline unit cap ({volatileUnits} {volatileSymbol}).");
+            return new PaymentGuardDecision(true, "ALLOW", vReason);
+        }
+
+        // Independently evaluate attached native msg.value (rawAmount) even when calldataRawUintAmount is present,
+        // so an attacker cannot smuggle native ETH/MATIC value alongside a small ERC-20 calldata transfer.
+        if (calldataRawUintAmount.HasValue && !string.IsNullOrWhiteSpace(rawAmount) && !IsZeroAmountLiteral(rawAmount))
+        {
+            var nativeSymbol = ResolveNativeAssetSymbol(chainId);
+            if (!_policy.VolatileAssetPerTxCaps.TryGetValue(nativeSymbol, out var nativeCap))
+            {
+                return new PaymentGuardDecision(
+                    false,
+                    "LT-PAY-UNKNOWN-ASSET",
+                    $"Blocked attached native value for unconfigured asset '{nativeSymbol}' alongside calldata.");
+            }
+
+            var cleanNative = StripInvisibleChars(rawAmount).Trim();
+            var preferWeiBaseUnits = cleanNative.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ||
+                                     (IsAsciiDigits(cleanNative) && cleanNative.Length >= 10);
+            if (!TryParseAmountWithDecimals(cleanNative, 18, preferWeiBaseUnits, out var nativeUnits))
+            {
+                return new PaymentGuardDecision(
+                    false,
+                    "LT-PAY-INVALID-AMOUNT",
+                    $"Unparseable or out-of-range attached native {nativeSymbol} value '{MaskUntrustedValue(rawAmount)}' alongside calldata (fail-closed).");
+            }
+
+            if (nativeUnits > 0m &&
+                !_ledger.TryCheckAndRecordVolatilePayment(_policy, nativeSymbol, nativeUnits, nativeCap, $"{scope}:msg.value", target, out var nvRule, out var nvReason))
+            {
+                return new PaymentGuardDecision(false, nvRule, nvReason);
+            }
         }
 
         if (!_ledger.TryCheckAndRecordPayment(_policy, usdEquivalent, scope, target, out var ruleId, out var reason))
@@ -2429,6 +2508,37 @@ public sealed class AgentPaymentGuardEngine
         }
 
         return new PaymentGuardDecision(true, "ALLOW", reason);
+    }
+
+    private static string ResolveNativeAssetSymbol(string? chainId)
+    {
+        if (!string.IsNullOrWhiteSpace(chainId))
+        {
+            var norm = chainId.Trim().ToLowerInvariant();
+            if (norm is "137" or "80002" or "polygon" or "matic")
+            {
+                return "MATIC";
+            }
+        }
+
+        return "ETH";
+    }
+
+    private static bool IsZeroAmountLiteral(string raw)
+    {
+        var s = StripInvisibleChars(raw).Trim();
+        if (s.Length == 0) return true;
+        if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            return s.Length > 2 && s.AsSpan(2).IndexOfAnyExcept('0') < 0;
+        }
+
+        if (TryParseNonNegativeDecimal(s, out var val))
+        {
+            return val == 0m;
+        }
+
+        return false;
     }
 
     private PaymentGuardDecision EvaluateAmountWithoutRecording(
