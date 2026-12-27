@@ -74,6 +74,15 @@ VERSION=${VERSION:-0.0.0}
 EXPLICIT_BUILD="${LOCKTIER_BUILD:-}"
 BUILD=${LOCKTIER_BUILD:-1}
 
+is_macho() { # Mach-O or fat magic: feedface/feedfacf (thin), cefaedfe/cffaedfe (swapped), cafebabe (fat)
+  local magic
+  magic=$(od -An -N4 -tx1 "$1" 2>/dev/null | tr -d ' \n')
+  case "$magic" in
+    feedface|feedfacf|cefaedfe|cffaedfe|cafebabe) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 verify_macho_arch() {
   local binary=$1
   local expected_arch="x86_64"
@@ -252,7 +261,7 @@ if [[ -n "$IDENTITY" ]]; then
   SIGN_ARGS=(--sign "$IDENTITY" --options runtime --timestamp)
 else
   APP_GROUP="group.$APP_ID"
-  SIGN_ARGS=(--sign - --options runtime)
+  SIGN_ARGS=(--sign - --options runtime --timestamp=none)
 fi
 
 # dSYMs (Developer ID only): the Swift filter extension and helper carry DWARF that dsymutil can
@@ -270,15 +279,6 @@ fi
 ENTITLEMENTS="$OUT/LockTier.entitlements"
 sed -e "s|@APP_GROUP@|$APP_GROUP|g" "$ROOT/scripts/macos/LockTier.entitlements" > "$ENTITLEMENTS"
 plutil -lint -s "$ENTITLEMENTS"
-
-is_macho() { # Mach-O or fat magic: feedface/feedfacf (thin), cefaedfe/cffaedfe (swapped), cafebabe (fat)
-  local magic
-  magic=$(od -An -N4 -tx1 "$1" 2>/dev/null | tr -d ' \n')
-  case "$magic" in
-    feedface|feedfacf|cefaedfe|cffaedfe|cafebabe) return 0 ;;
-    *) return 1 ;;
-  esac
-}
 
 sign_tree() { # sign_tree <dir> <macho|all> <skip-name...>: deepest first (review #16)
   # "macho": only Mach-O files; everything else (managed .dll, .json, .plist) is sealed by the
