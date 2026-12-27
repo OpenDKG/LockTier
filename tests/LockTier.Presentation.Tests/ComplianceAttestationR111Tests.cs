@@ -190,6 +190,15 @@ public sealed class ComplianceAttestationR111Tests : IDisposable
         var keyPath = Path.Combine(keyDir, "compliance-attestation.p8");
         Assert.True(File.Exists(keyPath));
         var keyBytes = File.ReadAllBytes(keyPath);
+        if (OperatingSystem.IsWindows())
+        {
+            // On Windows, the local attestation private key must be wrapped with DPAPI (LTATT1\0), never plaintext PKCS#8.
+            Assert.True(keyBytes.Length > 7 && Encoding.ASCII.GetString(keyBytes, 0, 6) == "LTATT1" && keyBytes[6] == 0);
+        }
+
+        using var key = ComplianceEvidencePackBuilder.LoadExistingLocalAttestationKey(keyPath);
+        var rawPkcs8 = key.ExportPkcs8PrivateKey();
+        var rawPkcs8Base64 = Convert.ToBase64String(rawPkcs8);
         var keyBase64 = Convert.ToBase64String(keyBytes);
         var keyPem = "-----BEGIN PRIVATE KEY-----";
 
@@ -203,6 +212,7 @@ public sealed class ComplianceAttestationR111Tests : IDisposable
                 using var reader = new StreamReader(entry.Open());
                 var content = reader.ReadToEnd();
                 Assert.DoesNotContain(keyBase64, content, StringComparison.Ordinal);
+                Assert.DoesNotContain(rawPkcs8Base64, content, StringComparison.Ordinal);
                 Assert.DoesNotContain(keyPem, content, StringComparison.Ordinal);
                 using var raw = new MemoryStream();
                 using (var s = entry.Open())
@@ -210,13 +220,13 @@ public sealed class ComplianceAttestationR111Tests : IDisposable
                     s.CopyTo(raw);
                 }
 
-                Assert.False(ContainsSubsequence(raw.ToArray(), keyBytes), $"Private key bytes leaked in {entry.FullName}");
+                var rawEntry = raw.ToArray();
+                Assert.False(ContainsSubsequence(rawEntry, keyBytes), $"Stored key bytes leaked in {entry.FullName}");
+                Assert.False(ContainsSubsequence(rawEntry, rawPkcs8), $"Private key bytes leaked in {entry.FullName}");
             }
 
             using var attReader = new StreamReader(zip.GetEntry("attestation.sig.json")!.Open());
             using var attDoc = JsonDocument.Parse(attReader.ReadToEnd());
-            using var key = ECDsa.Create();
-            key.ImportPkcs8PrivateKey(keyBytes, out _);
             Assert.Equal(
                 Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),
                 attDoc.RootElement.GetProperty("public_key_spki_base64").GetString());

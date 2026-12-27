@@ -171,6 +171,27 @@ public sealed class HistoryStore : IDisposable
                 Directory.CreateDirectory(directory);
             }
 
+            // Pre-create the SQLite database file atomically as 0600 on Unix so there is no
+            // world-readable 0644 window before RestrictUnixPermissions runs.
+            if (!OperatingSystem.IsWindows() && !File.Exists(DatabasePath))
+            {
+                try
+                {
+                    var opts = new FileStreamOptions
+                    {
+                        Mode = FileMode.CreateNew,
+                        Access = FileAccess.Write,
+                        Share = FileShare.None,
+                        UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                    };
+                    using var _ = new FileStream(DatabasePath, opts);
+                }
+                catch (IOException)
+                {
+                    // Created concurrently; RestrictUnixPermissions will enforce 0600 below.
+                }
+            }
+
             try
             {
                 await MigrateAsync(cancellationToken).ConfigureAwait(false);

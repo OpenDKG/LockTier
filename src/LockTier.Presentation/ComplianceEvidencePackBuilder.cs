@@ -161,6 +161,7 @@ public static class ComplianceEvidencePackBuilder
                 approved = m.IsApproved,
             }).ToArray();
             var neuralGuardActive = input.NeuralGuardOn || input.ManagedPolicy.ForceNeuralGuardOn;
+            var effectiveZeroTelemetry = ComputeEffectiveZeroTelemetry(input.ManagedPolicy);
             var (receiptsStatusJson, hasReceipts) = BuildReceiptsStatusJson(generatedUtc);
             var evidenceObj = new
             {
@@ -172,7 +173,7 @@ public static class ComplianceEvidencePackBuilder
                 seats = input.License.Seats,
                 machine = machineName,
                 os = osDescription,
-                zero_telemetry = true,
+                zero_telemetry = effectiveZeroTelemetry,
                 managed_policy_enforced = input.ManagedPolicy.IsEnforced,
                 controls = new
                 {
@@ -954,9 +955,36 @@ public static class ComplianceEvidencePackBuilder
             public_key_sha256 = keyFingerprint,
             signature_base64 = Convert.ToBase64String(sigBytes),
             generated_utc = generatedUtc.ToString("O", CultureInfo.InvariantCulture),
-            zero_telemetry = true,
+            zero_telemetry = ComputeEffectiveZeroTelemetry(null),
             frameworks_attested = AttestedFrameworks,
         }, IndentedJson);
+    }
+
+    private static bool ComputeEffectiveZeroTelemetry(EnterpriseManagedPolicy? managedPolicy)
+    {
+        if (managedPolicy is { IsEnforced: true, ForceStrictOffline: true } || LockTier.Contracts.StrictOfflineGate.IsActive())
+        {
+            return true;
+        }
+
+        if (ThreatSharingConsent.HasConsent())
+        {
+            return false;
+        }
+
+        try
+        {
+            var neuralSettings = new NeuralGuardSettingsStore().Load();
+            if (neuralSettings.CommunitySharingEnabled || neuralSettings.EdgeJudgeEnabled)
+            {
+                return false;
+            }
+        }
+        catch
+        {
+        }
+
+        return true;
     }
 
     private static ECDsa LoadOrCreateLocalAttestationKey(string keyDir)
@@ -980,9 +1008,10 @@ public static class ComplianceEvidencePackBuilder
 
         var created = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         string? tmpPath = null;
+        byte[]? pkcs8 = null;
         try
         {
-            var pkcs8 = created.ExportPkcs8PrivateKey();
+            pkcs8 = created.ExportPkcs8PrivateKey();
             tmpPath = $"{keyPath}.{Guid.NewGuid():N}.tmp";
             WriteNewKeyFile(tmpPath, pkcs8);
             File.Move(tmpPath, keyPath, overwrite: false);
@@ -1001,6 +1030,11 @@ public static class ComplianceEvidencePackBuilder
         }
         finally
         {
+            if (pkcs8 is not null)
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+
             if (tmpPath is not null)
             {
                 try
@@ -1017,7 +1051,7 @@ public static class ComplianceEvidencePackBuilder
         }
     }
 
-    private static ECDsa LoadExistingLocalAttestationKey(string keyPath)
+    internal static ECDsa LoadExistingLocalAttestationKey(string keyPath)
     {
         if (StorageSafety.IsReparsePointInPath(keyPath))
         {
@@ -1059,10 +1093,20 @@ public static class ComplianceEvidencePackBuilder
         }
 
         var loaded = ECDsa.Create();
+        byte[]? unwrapped = null;
         try
         {
-            loaded.ImportPkcs8PrivateKey(existingBytes, out var bytesRead);
-            if (bytesRead != existingBytes.Length)
+            var keyBytes = existingBytes;
+            if (OperatingSystem.IsWindows() &&
+                existingBytes.Length > AttestationDpapiMagic.Length &&
+                existingBytes.AsSpan(0, AttestationDpapiMagic.Length).SequenceEqual(AttestationDpapiMagic))
+            {
+                unwrapped = UnprotectAttestationKeyWindows(existingBytes.AsSpan(AttestationDpapiMagic.Length).ToArray());
+                keyBytes = unwrapped;
+            }
+
+            loaded.ImportPkcs8PrivateKey(keyBytes, out var bytesRead);
+            if (bytesRead != keyBytes.Length)
             {
                 throw new CryptographicException("Compliance attestation key file contains trailing data.");
             }
@@ -1079,14 +1123,162 @@ public static class ComplianceEvidencePackBuilder
             loaded.Dispose();
             throw;
         }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(existingBytes);
+            if (unwrapped is not null)
+            {
+                CryptographicOperations.ZeroMemory(unwrapped);
+            }
+        }
+    }
+
+    private static readonly byte[] AttestationDpapiMagic = "LTATT1\0"u8.ToArray();
+    private static readonly byte[] AttestationDpapiEntropy = "LockTier.ComplianceAttestation.v1"u8.ToArray();
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct AttestationDataBlob
+    {
+        public int CbData;
+        public nint PbData;
+    }
+
+    [System.Runtime.InteropServices.DllImport("crypt32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern bool CryptProtectData(
+        ref AttestationDataBlob pDataIn,
+        string? szDataDescr,
+        ref AttestationDataBlob pOptionalEntropy,
+        nint pvReserved,
+        nint pPromptStruct,
+        int dwFlags,
+        out AttestationDataBlob pDataOut);
+
+    [System.Runtime.InteropServices.DllImport("crypt32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern bool CryptUnprotectData(
+        ref AttestationDataBlob pDataIn,
+        nint ppszDataDescr,
+        ref AttestationDataBlob pOptionalEntropy,
+        nint pvReserved,
+        nint pPromptStruct,
+        int dwFlags,
+        out AttestationDataBlob pDataOut);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern nint LocalFree(nint hMem);
+
+    private static byte[] ProtectAttestationKeyWindows(byte[] plaintext)
+    {
+        var inBlob = default(AttestationDataBlob);
+        var entropyBlob = default(AttestationDataBlob);
+        var outBlob = default(AttestationDataBlob);
+        try
+        {
+            inBlob = new AttestationDataBlob
+            {
+                CbData = plaintext.Length,
+                PbData = System.Runtime.InteropServices.Marshal.AllocHGlobal(plaintext.Length),
+            };
+            System.Runtime.InteropServices.Marshal.Copy(plaintext, 0, inBlob.PbData, plaintext.Length);
+            entropyBlob = new AttestationDataBlob
+            {
+                CbData = AttestationDpapiEntropy.Length,
+                PbData = System.Runtime.InteropServices.Marshal.AllocHGlobal(AttestationDpapiEntropy.Length),
+            };
+            System.Runtime.InteropServices.Marshal.Copy(AttestationDpapiEntropy, 0, entropyBlob.PbData, AttestationDpapiEntropy.Length);
+
+            if (!CryptProtectData(ref inBlob, "LockTier Compliance Attestation Key", ref entropyBlob, nint.Zero, nint.Zero, 0x1, out outBlob))
+            {
+                throw new CryptographicException(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+            }
+
+            var wrapped = new byte[AttestationDpapiMagic.Length + outBlob.CbData];
+            Buffer.BlockCopy(AttestationDpapiMagic, 0, wrapped, 0, AttestationDpapiMagic.Length);
+            System.Runtime.InteropServices.Marshal.Copy(outBlob.PbData, wrapped, AttestationDpapiMagic.Length, outBlob.CbData);
+            return wrapped;
+        }
+        finally
+        {
+            if (inBlob.PbData != nint.Zero)
+            {
+                System.Runtime.InteropServices.Marshal.Copy(new byte[inBlob.CbData], 0, inBlob.PbData, inBlob.CbData);
+                System.Runtime.InteropServices.Marshal.FreeHGlobal(inBlob.PbData);
+            }
+
+            if (entropyBlob.PbData != nint.Zero)
+            {
+                System.Runtime.InteropServices.Marshal.Copy(new byte[entropyBlob.CbData], 0, entropyBlob.PbData, entropyBlob.CbData);
+                System.Runtime.InteropServices.Marshal.FreeHGlobal(entropyBlob.PbData);
+            }
+
+            if (outBlob.PbData != nint.Zero)
+            {
+                LocalFree(outBlob.PbData);
+            }
+        }
+    }
+
+    private static byte[] UnprotectAttestationKeyWindows(byte[] ciphertext)
+    {
+        var inBlob = default(AttestationDataBlob);
+        var entropyBlob = default(AttestationDataBlob);
+        var outBlob = default(AttestationDataBlob);
+        try
+        {
+            inBlob = new AttestationDataBlob
+            {
+                CbData = ciphertext.Length,
+                PbData = System.Runtime.InteropServices.Marshal.AllocHGlobal(ciphertext.Length),
+            };
+            System.Runtime.InteropServices.Marshal.Copy(ciphertext, 0, inBlob.PbData, ciphertext.Length);
+            entropyBlob = new AttestationDataBlob
+            {
+                CbData = AttestationDpapiEntropy.Length,
+                PbData = System.Runtime.InteropServices.Marshal.AllocHGlobal(AttestationDpapiEntropy.Length),
+            };
+            System.Runtime.InteropServices.Marshal.Copy(AttestationDpapiEntropy, 0, entropyBlob.PbData, AttestationDpapiEntropy.Length);
+
+            if (!CryptUnprotectData(ref inBlob, nint.Zero, ref entropyBlob, nint.Zero, nint.Zero, 0x1, out outBlob))
+            {
+                throw new CryptographicException(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+            }
+
+            var plaintext = new byte[outBlob.CbData];
+            System.Runtime.InteropServices.Marshal.Copy(outBlob.PbData, plaintext, 0, outBlob.CbData);
+            return plaintext;
+        }
+        finally
+        {
+            if (inBlob.PbData != nint.Zero)
+            {
+                System.Runtime.InteropServices.Marshal.Copy(new byte[inBlob.CbData], 0, inBlob.PbData, inBlob.CbData);
+                System.Runtime.InteropServices.Marshal.FreeHGlobal(inBlob.PbData);
+            }
+
+            if (entropyBlob.PbData != nint.Zero)
+            {
+                System.Runtime.InteropServices.Marshal.Copy(new byte[entropyBlob.CbData], 0, entropyBlob.PbData, entropyBlob.CbData);
+                System.Runtime.InteropServices.Marshal.FreeHGlobal(entropyBlob.PbData);
+            }
+
+            if (outBlob.PbData != nint.Zero)
+            {
+                if (outBlob.CbData > 0)
+                {
+                    System.Runtime.InteropServices.Marshal.Copy(new byte[outBlob.CbData], 0, outBlob.PbData, outBlob.CbData);
+                }
+
+                LocalFree(outBlob.PbData);
+            }
+        }
     }
 
     private static void WriteNewKeyFile(string tmpPath, byte[] pkcs8)
     {
         if (OperatingSystem.IsWindows())
         {
+            var diskBytes = ProtectAttestationKeyWindows(pkcs8);
             using var stream = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            stream.Write(pkcs8, 0, pkcs8.Length);
+            stream.Write(diskBytes, 0, diskBytes.Length);
             stream.Flush(flushToDisk: true);
             return;
         }

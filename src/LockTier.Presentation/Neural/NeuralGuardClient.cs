@@ -1313,18 +1313,27 @@ public sealed class NeuralGuardClient : IDisposable
             var json = JsonSerializer.Serialize(
                 new NeuralEndpointDescriptor(port, token, pid, DateTimeOffset.UtcNow.ToString("O")),
                 JsonOptions);
+            var jsonBytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(json);
             var tmpFile = $"{path}.{Guid.NewGuid():N}.tmp";
             tmp = tmpFile;
-            File.WriteAllText(tmpFile, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            if (!OperatingSystem.IsWindows())
+            if (OperatingSystem.IsWindows())
             {
-                try
+                using var fs = new FileStream(tmpFile, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                fs.Write(jsonBytes, 0, jsonBytes.Length);
+                fs.Flush(flushToDisk: true);
+            }
+            else
+            {
+                var options = new FileStreamOptions
                 {
-                    File.SetUnixFileMode(tmpFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-                }
-                catch
-                {
-                }
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                };
+                using var fs = new FileStream(tmpFile, options);
+                fs.Write(jsonBytes, 0, jsonBytes.Length);
+                fs.Flush(flushToDisk: true);
             }
 
             for (var attempt = 0; attempt < 5; attempt++)

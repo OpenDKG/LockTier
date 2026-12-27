@@ -125,11 +125,26 @@ public sealed class ProtectionSettingsStore
                 var temporary = _path + "." + Path.GetRandomFileName() + ".tmp";
                 try
                 {
-                    File.WriteAllText(temporary, payload);
-                    if (!OperatingSystem.IsWindows())
+                    var payloadBytes = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(payload);
+                    if (OperatingSystem.IsWindows())
                     {
-                        // Machine-wide state written by the root daemon: not readable by other local users.
-                        File.SetUnixFileMode(temporary, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                        using var fs = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                        fs.Write(payloadBytes, 0, payloadBytes.Length);
+                        fs.Flush(flushToDisk: true);
+                    }
+                    else
+                    {
+                        // Machine-wide state written by the root daemon: create atomically as 0600.
+                        var options = new FileStreamOptions
+                        {
+                            Mode = FileMode.CreateNew,
+                            Access = FileAccess.Write,
+                            Share = FileShare.None,
+                            UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                        };
+                        using var fs = new FileStream(temporary, options);
+                        fs.Write(payloadBytes, 0, payloadBytes.Length);
+                        fs.Flush(flushToDisk: true);
                     }
 
                     File.Move(temporary, _path, overwrite: true);

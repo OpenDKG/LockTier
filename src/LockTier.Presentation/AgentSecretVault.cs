@@ -666,9 +666,8 @@ public sealed class AgentSecretVault
             Buffer.BlockCopy(tag, 0, blob, NonceSize, TagSize);
             Buffer.BlockCopy(ciphertext, 0, blob, NonceSize + TagSize, ciphertext.Length);
 
-            var tmp = _dataPath + ".tmp";
-            File.WriteAllBytes(tmp, blob);
-            SetRestrictedPermissions(tmp);
+            var tmp = _dataPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            WriteRestrictedTempFile(tmp, blob);
             File.Move(tmp, _dataPath, overwrite: true);
             SetRestrictedPermissions(_dataPath);
         }
@@ -795,9 +794,8 @@ public sealed class AgentSecretVault
             diskBytes = key;
         }
 
-        var tmp = _keyPath + ".tmp";
-        File.WriteAllBytes(tmp, diskBytes);
-        SetRestrictedPermissions(tmp);
+        var tmp = _keyPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        WriteRestrictedTempFile(tmp, diskBytes);
         File.Move(tmp, _keyPath, overwrite: true);
         SetRestrictedPermissions(_keyPath);
     }
@@ -841,6 +839,12 @@ public sealed class AgentSecretVault
             FreeInputBlob(ref entropyBlob);
             if (outBlob.PbData != IntPtr.Zero)
             {
+                if (outBlob.CbData > 0)
+                {
+                    var zeros = new byte[outBlob.CbData];
+                    Marshal.Copy(zeros, 0, outBlob.PbData, outBlob.CbData);
+                }
+
                 LocalFree(outBlob.PbData);
             }
         }
@@ -879,6 +883,12 @@ public sealed class AgentSecretVault
             FreeInputBlob(ref entropyBlob);
             if (outBlob.PbData != IntPtr.Zero)
             {
+                if (outBlob.CbData > 0)
+                {
+                    var zeros = new byte[outBlob.CbData];
+                    Marshal.Copy(zeros, 0, outBlob.PbData, outBlob.CbData);
+                }
+
                 LocalFree(outBlob.PbData);
             }
         }
@@ -903,28 +913,52 @@ public sealed class AgentSecretVault
         }
     }
 
+    private static void WriteRestrictedTempFile(string tmpPath, byte[] data)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            using var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            fs.Write(data, 0, data.Length);
+            fs.Flush(flushToDisk: true);
+            SetRestrictedPermissions(tmpPath);
+            return;
+        }
+
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+            UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+        };
+        using var unixFs = new FileStream(tmpPath, options);
+        unixFs.Write(data, 0, data.Length);
+        unixFs.Flush(flushToDisk: true);
+    }
+
     private static bool TryStoreMacOsKeychain(string account, byte[] key)
     {
         try
         {
+            // Never pass the secret via -w on the command line (visible in ps / KERN_PROCARGS2).
+            // Use `/usr/bin/security -i` interactive stdin mode so the master key stays off argv.
             var b64 = Convert.ToBase64String(key);
             using var proc = new Process();
             proc.StartInfo = new ProcessStartInfo("/usr/bin/security")
             {
                 UseShellExecute = false,
+                RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 CreateNoWindow = true,
             };
-            proc.StartInfo.ArgumentList.Add("add-generic-password");
-            proc.StartInfo.ArgumentList.Add("-U");
-            proc.StartInfo.ArgumentList.Add("-s");
-            proc.StartInfo.ArgumentList.Add(OsKeystoreService);
-            proc.StartInfo.ArgumentList.Add("-a");
-            proc.StartInfo.ArgumentList.Add(account);
-            proc.StartInfo.ArgumentList.Add("-w");
-            proc.StartInfo.ArgumentList.Add(b64);
+            proc.StartInfo.ArgumentList.Add("-i");
             proc.Start();
+            var safeService = OsKeystoreService.Replace("\"", "\\\"", StringComparison.Ordinal);
+            var safeAccount = account.Replace("\"", "\\\"", StringComparison.Ordinal);
+            proc.StandardInput.WriteLine($"add-generic-password -U -s \"{safeService}\" -a \"{safeAccount}\" -w \"{b64}\"");
+            proc.StandardInput.Flush();
+            proc.StandardInput.Close();
             return proc.WaitForExit(3000) && proc.ExitCode == 0;
         }
         catch

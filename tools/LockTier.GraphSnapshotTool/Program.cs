@@ -63,8 +63,37 @@ internal static class Program
         var privatePem = key.ExportPkcs8PrivateKeyPem();
         var publicSpkiBase64 = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
 
-        File.WriteAllText(keyOut, privatePem, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        RestrictFilePermissions(keyOut);
+        var pemBytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(privatePem);
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                File.WriteAllBytes(keyOut, pemBytes);
+                RestrictFilePermissions(keyOut);
+            }
+            else
+            {
+                var tmpOut = $"{keyOut}.{Guid.NewGuid():N}.tmp";
+                var streamOptions = new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                };
+                using (var fs = new FileStream(tmpOut, streamOptions))
+                {
+                    fs.Write(pemBytes, 0, pemBytes.Length);
+                    fs.Flush(flushToDisk: true);
+                }
+
+                File.Move(tmpOut, keyOut, overwrite: true);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(pemBytes);
+        }
 
         Console.WriteLine($"Private key saved (keep secret, never commit): {keyOut}");
         Console.WriteLine();

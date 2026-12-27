@@ -1897,17 +1897,38 @@ public sealed class McpStdioWrapperGuard
         else
         {
             ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-            var pem = ecdsa.ExportPkcs8PrivateKeyPem();
-            File.WriteAllText(_keyPath, pem, Encoding.UTF8);
-            if (!OperatingSystem.IsWindows())
+            var pemBytes = Encoding.UTF8.GetBytes(ecdsa.ExportPkcs8PrivateKeyPem());
+            var tmpKeyPath = $"{_keyPath}.{Guid.NewGuid():N}.tmp";
+            try
             {
-                try
+                if (OperatingSystem.IsWindows())
                 {
-                    File.SetUnixFileMode(_keyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                    using var fs = new FileStream(tmpKeyPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    fs.Write(pemBytes, 0, pemBytes.Length);
+                    fs.Flush(flushToDisk: true);
                 }
-                catch
+                else
                 {
-                    // Best-effort 0600 on Unix.
+                    var options = new FileStreamOptions
+                    {
+                        Mode = FileMode.CreateNew,
+                        Access = FileAccess.Write,
+                        Share = FileShare.None,
+                        UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                    };
+                    using var fs = new FileStream(tmpKeyPath, options);
+                    fs.Write(pemBytes, 0, pemBytes.Length);
+                    fs.Flush(flushToDisk: true);
+                }
+
+                File.Move(tmpKeyPath, _keyPath, overwrite: true);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pemBytes);
+                if (File.Exists(tmpKeyPath))
+                {
+                    try { File.Delete(tmpKeyPath); } catch { }
                 }
             }
         }
