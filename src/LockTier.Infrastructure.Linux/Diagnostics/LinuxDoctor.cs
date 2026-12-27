@@ -282,7 +282,7 @@ public sealed class LinuxDoctor
         }
 
         checks.Add(pinned > 0 || Directory.Exists(pinDirectory)
-            ? new DoctorCheck(DoctorCheck.Warn, "bpf layer", $"{version}; {SystemdServiceInstaller.ServiceTarget} is not active but {pinDirectory} remains; run `sudo locktierd --uninstall-service` or `sudo bpftool cgroup detach / … && sudo rm -r {pinDirectory}`.")
+            ? new DoctorCheck(DoctorCheck.Warn, "bpf layer", $"{version}; {SystemdServiceInstaller.ServiceTarget} is not active but {pinDirectory} remains; run `sudo locktierd --uninstall-service` or `sudo bpftool cgroup detach /sys/fs/cgroup … && sudo rm -r {pinDirectory}`.")
             : new DoctorCheck(DoctorCheck.Pass, "bpf layer", $"{version}; daemon not active, nothing pinned."));
     }
 

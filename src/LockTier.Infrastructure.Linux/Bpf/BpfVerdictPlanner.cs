@@ -162,12 +162,11 @@ public static class BpfVerdictPlanner
                 : (spec.ManagedRuleId, protoMask);
         }
 
-        var entries = new List<BpfMapEntry>();
+        var entriesByKey = new Dictionary<(string Map, string KeyHex), (byte[] KeyBytes, Guid RuleId, byte ProtoMask, string Detail)>();
         MountInfoTable? mounts = null;
         var mountInfoReadable = true;
         foreach (var (app, (ruleId, protoMask)) in byApp.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
-            var value = BpfLayout.Verdict(BpfLayout.ActionBlock, protoMask, generation, ruleId);
             var inode = inodes.Stat(app);
             if (inode is null)
             {
@@ -202,23 +201,33 @@ public static class BpfVerdictPlanner
                 }
                 else
                 {
-                    entries.Add(new BpfMapEntry(
-                        BpfLayout.ExeMap,
-                        BpfLayout.ExeKey(key.DevMajor, key.DevMinor, key.Ino, key.Subvolume),
-                        value,
-                        string.Create(CultureInfo.InvariantCulture, $"exe {app} dev {key.DevMajor}:{key.DevMinor} ino {key.Ino} subvol {key.Subvolume} proto 0x{protoMask:x} ({resolution.Detail})")));
+                    var exeKeyBytes = BpfLayout.ExeKey(key.DevMajor, key.DevMinor, key.Ino, key.Subvolume);
+                    var mapKey = (BpfLayout.ExeMap, Convert.ToHexString(exeKeyBytes));
+                    var detail = string.Create(CultureInfo.InvariantCulture, $"exe {app} dev {key.DevMajor}:{key.DevMinor} ino {key.Ino} subvol {key.Subvolume} proto 0x{protoMask:x} ({resolution.Detail})");
+                    entriesByKey[mapKey] = entriesByKey.TryGetValue(mapKey, out var existingEntry)
+                        ? (existingEntry.KeyBytes, existingEntry.RuleId, (byte)(existingEntry.ProtoMask | protoMask), existingEntry.Detail)
+                        : (exeKeyBytes, ruleId, protoMask, detail);
                 }
             }
 
             if (cgroups.TryResolve(app, out var cgroupPath, out _) && inodes.CgroupId(cgroupPath) is { } cgroupId)
             {
-                entries.Add(new BpfMapEntry(
-                    BpfLayout.CgroupMap,
-                    BpfLayout.CgroupKey(cgroupId),
-                    value,
-                    string.Create(CultureInfo.InvariantCulture, $"cgroup {cgroupPath} id {cgroupId} proto 0x{protoMask:x}")));
+                var cgroupKeyBytes = BpfLayout.CgroupKey(cgroupId);
+                var mapKey = (BpfLayout.CgroupMap, Convert.ToHexString(cgroupKeyBytes));
+                var detail = string.Create(CultureInfo.InvariantCulture, $"cgroup {cgroupPath} id {cgroupId} proto 0x{protoMask:x}");
+                entriesByKey[mapKey] = entriesByKey.TryGetValue(mapKey, out var existingEntry)
+                    ? (existingEntry.KeyBytes, existingEntry.RuleId, (byte)(existingEntry.ProtoMask | protoMask), existingEntry.Detail)
+                    : (cgroupKeyBytes, ruleId, protoMask, detail);
             }
         }
+
+        var entries = entriesByKey
+            .Select(pair => new BpfMapEntry(
+                pair.Key.Map,
+                pair.Value.KeyBytes,
+                BpfLayout.Verdict(BpfLayout.ActionBlock, pair.Value.ProtoMask, generation, pair.Value.RuleId),
+                pair.Value.Detail))
+            .ToList();
 
         return new BpfVerdictPlan(entries, uncovered);
     }
@@ -242,10 +251,16 @@ public static class BpfVerdictPlanner
         }
 
         var addresses = (spec.RemoteAddresses ?? []).Select(address => address.Trim()).Where(address => address.Length > 0).ToList();
-        if (addresses.Count > 0 && addresses.Any(address => address is not ("*" or "0.0.0.0/0" or "::/0")))
+        if (addresses.Count > 0)
         {
-            reason = "remote address scope is enforced by nftables only (connect-time verdict covers unscoped block rules)";
-            return false;
+            var coversAll = addresses.Contains("*", StringComparer.Ordinal) ||
+                            (addresses.Contains("0.0.0.0/0", StringComparer.Ordinal) &&
+                             addresses.Contains("::/0", StringComparer.Ordinal));
+            if (!coversAll || addresses.Any(address => address is not ("*" or "0.0.0.0/0" or "::/0")))
+            {
+                reason = "remote address scope is enforced by nftables only (connect-time verdict covers unscoped block rules)";
+                return false;
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(spec.RemotePorts) && spec.RemotePorts.Trim() != "*")

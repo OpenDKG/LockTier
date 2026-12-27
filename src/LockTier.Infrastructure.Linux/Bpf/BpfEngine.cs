@@ -1581,9 +1581,12 @@ public static class BpfMapDump
             var entries = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var element in document.RootElement.EnumerateArray())
             {
-                if (!element.TryGetProperty("key", out var key) || !element.TryGetProperty("value", out var value))
+                if (element.ValueKind != JsonValueKind.Object ||
+                    element.TryGetProperty("error", out _) ||
+                    !element.TryGetProperty("key", out var key) ||
+                    !element.TryGetProperty("value", out var value))
                 {
-                    continue;
+                    return null;
                 }
 
                 var keyHex = Bytes(key);
