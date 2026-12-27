@@ -142,6 +142,7 @@ $files = @(
     $communityDir,
     $licensesDir,
     (Join-Path $root "LICENSE"),
+    (Join-Path $root "LICENSE-COMMERCIAL.md"),
     (Join-Path $root "NOTICE"),
     (Join-Path $root "AUTHORS.md"),
     (Join-Path $root "THIRD_PARTY_NOTICES.md"),

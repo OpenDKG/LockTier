@@ -13,6 +13,7 @@ public static class BundledLegalFiles
     public static IReadOnlyList<string> RelativePaths { get; } =
     [
         "LICENSE",
+        "LICENSE-COMMERCIAL.md",
         "NOTICE",
         "AUTHORS.md",
         "THIRD_PARTY_NOTICES.md",

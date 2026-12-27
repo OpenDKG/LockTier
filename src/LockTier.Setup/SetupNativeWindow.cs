@@ -1620,7 +1620,7 @@ internal sealed class SetupNativeWindow : IDisposable
         else if (_mode == ViewMode.Configure)
         {
             SetupGdiPlus.DrawText(
-                g, "Open-source (GPL-3.0) · Signed local protection",
+                g, "GPL-3.0 & Commercial EULA (opendkg.org/locktier/terms.html) · Defense-in-depth, AS IS",
                 _gpSmall, pad, btnY, innerW - S(290), btnH, _palette.TextMuted, _fmtNearCenter);
         }
 

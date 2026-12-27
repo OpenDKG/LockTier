@@ -136,7 +136,7 @@ foreach ($file in $installedFiles) {
 
 # Only the license files the installer adds; anything else in the folder is left alone.
 $licenseDir = Join-Path $InstallDir "licenses"
-foreach ($document in "LICENSE", "NOTICE", "AUTHORS.md", "THIRD_PARTY_NOTICES.md",
+foreach ($document in "LICENSE", "LICENSE-COMMERCIAL.md", "NOTICE", "AUTHORS.md", "THIRD_PARTY_NOTICES.md",
     "dotnet\DOTNET-LIBRARY-LICENSE.txt", "dotnet\LICENSE.TXT", "dotnet\THIRD-PARTY-NOTICES.TXT") {
     $licenseFile = Join-Path $licenseDir $document
     if (Test-Path -LiteralPath $licenseFile) { [void](Remove-SafeItem -Path $licenseFile) }
