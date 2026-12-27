@@ -134,7 +134,8 @@ cp -a "$APP/." "$PAYLOAD/"
 if [[ -x "$ROOT/artifacts/publish/companions/locktier-neurald" ]]; then
   install -m 0755 "$ROOT/artifacts/publish/companions/locktier-neurald" "$PAYLOAD/locktier-neurald"
   for ort_so in "$ROOT/artifacts/publish/companions"/libonnxruntime*.so*; do
-    [[ -f "$ort_so" ]] && cp -a "$ort_so" "$PAYLOAD/"
+    # Dereference symlinks and install regular 0644 files; locktier-neurald refuses symlinked ORT paths.
+    [[ -f "$ort_so" ]] && install -m 0644 -- "$ort_so" "$PAYLOAD/$(basename "$ort_so")"
   done
   log "bundled locktier-neurald into $PAYLOAD"
 fi
