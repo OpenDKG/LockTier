@@ -226,4 +226,52 @@ public sealed class NeuralEdgeJudgeHybridTests
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public async Task Escalation_SendsLicenseHeaderOnlyToPinnedGuardOrMdmAllowedRelayHost()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"lt-edge-lic-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var prevEnv = Environment.GetEnvironmentVariable("LOCKTIER_OFFLINE");
+        var prevPolicy = LockTierGuardModeStore.ManagedPolicyLoaderForTests;
+        try
+        {
+            Environment.SetEnvironmentVariable("LOCKTIER_OFFLINE", null);
+            var store = new NeuralGuardSettingsStore(tempDir);
+            store.Save(new NeuralGuardSettings(Enabled: true, EdgeJudgeEnabled: true));
+            using var client = new NeuralGuardClient(store);
+            var fakeLicense = string.Concat("islic1.", "eyJ0aWVyIjoiZW50ZXJwcmlzZSJ9.", "AAAA");
+
+            // Arbitrary host must NOT receive X-LockTier-License
+            var stubEvil = new StubEdgeHandler((_, _) => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"riskScore":0.5,"advisory":false,"highConfidence":false}""", Encoding.UTF8, "application/json"),
+            });
+            client.EdgeJudgeHandlerFactoryForTests = () => stubEvil;
+            await client.TryEscalateToEdgeJudgeAsync(MakeSuspiciousLocalScore(), "https://attacker.example/v1/neural/judge", licenseKeyOverride: fakeLicense);
+            Assert.Equal(1, stubEvil.CallCount);
+            Assert.Null(stubEvil.LastLicenseHeader);
+
+            // MDM AllowedRelayHost over HTTPS DOES receive X-LockTier-License
+            LockTierGuardModeStore.ManagedPolicyLoaderForTests = () => new EnterpriseManagedPolicy
+            {
+                IsEnforced = true,
+                AllowedRelayHost = "relay.corp.example",
+            };
+            var stubRelay = new StubEdgeHandler((_, _) => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"riskScore":0.5,"advisory":false,"highConfidence":false}""", Encoding.UTF8, "application/json"),
+            });
+            client.EdgeJudgeHandlerFactoryForTests = () => stubRelay;
+            await client.TryEscalateToEdgeJudgeAsync(MakeSuspiciousLocalScore(), "https://relay.corp.example/v1/neural/judge", licenseKeyOverride: fakeLicense);
+            Assert.Equal(1, stubRelay.CallCount);
+            Assert.Equal(fakeLicense, stubRelay.LastLicenseHeader);
+        }
+        finally
+        {
+            LockTierGuardModeStore.ManagedPolicyLoaderForTests = prevPolicy;
+            Environment.SetEnvironmentVariable("LOCKTIER_OFFLINE", prevEnv);
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
 }

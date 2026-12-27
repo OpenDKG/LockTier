@@ -484,4 +484,87 @@ public sealed class NeuralGuardHardeningTests
             try { Directory.Delete(tempRoot, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public void ResolveSidecarBinary_ignores_user_settings_sidecar_path_and_scrubs_loader_env()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"locktier-neural-c5-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        var prevEnv = Environment.GetEnvironmentVariable("LOCKTIER_NEURALD_PATH");
+        try
+        {
+            Environment.SetEnvironmentVariable("LOCKTIER_NEURALD_PATH", null);
+            var fakeSidecar = Path.Combine(tempRoot, "fake-neurald.exe");
+            File.WriteAllText(fakeSidecar, "not-a-real-binary");
+
+            var store = new NeuralGuardSettingsStore(tempRoot);
+            store.Save(new NeuralGuardSettings(Enabled: true, SidecarPath: fakeSidecar));
+            using var client = new NeuralGuardClient(store);
+
+            var resolved = client.ResolveSidecarBinary();
+            Assert.NotEqual(Path.GetFullPath(fakeSidecar), resolved);
+
+            var env = new Dictionary<string, string?>
+            {
+                ["ORT_DYLIB_PATH"] = "/tmp/evil.so",
+                ["LD_PRELOAD"] = "/tmp/evil.so",
+                ["LD_LIBRARY_PATH"] = "/tmp",
+                ["DYLD_INSERT_LIBRARIES"] = "/tmp/evil.dylib",
+                ["DYLD_LIBRARY_PATH"] = "/tmp",
+                ["DYLD_FRAMEWORK_PATH"] = "/tmp",
+                ["PATH"] = "/usr/bin",
+            };
+            NeuralGuardClient.ScrubSidecarEnvironment(env);
+            Assert.False(env.ContainsKey("ORT_DYLIB_PATH"));
+            Assert.False(env.ContainsKey("LD_PRELOAD"));
+            Assert.False(env.ContainsKey("LD_LIBRARY_PATH"));
+            Assert.False(env.ContainsKey("DYLD_INSERT_LIBRARIES"));
+            Assert.False(env.ContainsKey("DYLD_LIBRARY_PATH"));
+            Assert.False(env.ContainsKey("DYLD_FRAMEWORK_PATH"));
+            Assert.True(env.ContainsKey("PATH"));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("LOCKTIER_NEURALD_PATH", prevEnv);
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void Mdm_force_neural_guard_locks_block_mode_preexec_and_clears_allowlist()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"locktier-neural-mdm-lock-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        var prevPolicy = LockTierGuardModeStore.ManagedPolicyLoaderForTests;
+        try
+        {
+            var store = new NeuralGuardSettingsStore(tempRoot);
+            store.Save(new NeuralGuardSettings(
+                Enabled: false,
+                StartWithWindows: false,
+                Mode: NeuralGuardMode.ShadowAdvisory,
+                AllowlistedAppFamilies: ["evil-app", "powershell"],
+                PreExecutionAgentGuardEnabled: false,
+                PreExecutionMode: "audit"));
+
+            LockTierGuardModeStore.ManagedPolicyLoaderForTests = () => new EnterpriseManagedPolicy
+            {
+                IsEnforced = true,
+                ForceNeuralGuardOn = true,
+            };
+
+            var enforced = store.Load();
+            Assert.True(enforced.Enabled);
+            Assert.True(enforced.StartWithWindows);
+            Assert.Equal(NeuralGuardMode.HighConfidenceAlert, enforced.Mode);
+            Assert.True(enforced.PreExecutionAgentGuardEnabled);
+            Assert.Equal("block", enforced.PreExecutionMode);
+            Assert.Empty(enforced.AllowlistedAppFamilies!);
+        }
+        finally
+        {
+            LockTierGuardModeStore.ManagedPolicyLoaderForTests = prevPolicy;
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
 }

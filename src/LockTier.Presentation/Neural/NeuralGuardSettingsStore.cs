@@ -103,7 +103,15 @@ public sealed class NeuralGuardSettingsStore
         var managed = StrictOfflineManagedPolicyBridge.LoadEffectivePolicy();
         if (managed.IsEnforced && managed.ForceNeuralGuardOn)
         {
-            settings = settings with { Enabled = true, StartWithWindows = true };
+            settings = settings with
+            {
+                Enabled = true,
+                StartWithWindows = true,
+                Mode = NeuralGuardMode.HighConfidenceAlert,
+                PreExecutionAgentGuardEnabled = true,
+                PreExecutionMode = "block",
+                AllowlistedAppFamilies = Array.Empty<string>(),
+            };
         }
 
         return settings;

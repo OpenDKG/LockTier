@@ -11,8 +11,9 @@ use std::fs;
 use std::io::Read;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use lru::LruCache;
@@ -33,7 +34,10 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEIT0SW1rPB7+/ywMWpbjoP0NfCu/m\n\
 -----END PUBLIC KEY-----";
 
 const MAX_BODY_BYTES: usize = 64 * 1024;
+const MAX_RESET_BODY_BYTES: usize = 4096;
 const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+const HTTP_WORKER_THREADS: usize = 4;
+const HTTP_READ_TIMEOUT: Duration = Duration::from_millis(500);
 const MIN_MODEL_VERSION: (u32, u32, u32) = (1, 1, 0);
 // Reserve 25% of the bounded state table for entities that crossed an alert threshold.
 const ACTIVE_STATE_SHARE: usize = 4;
@@ -299,7 +303,95 @@ fn check_no_symlink(path: &Path) -> Result<(), String> {
     if meta.file_type().is_symlink() {
         return Err(format!("refusing symlinked path: {}", path.display()));
     }
+    // Walk existing ancestor directories so a symlinked parent directory cannot redirect
+    // model/library loads even when the leaf file itself is a regular file.
+    for ancestor in path.ancestors().skip(1) {
+        if ancestor.as_os_str().is_empty() || ancestor.file_name().is_none() {
+            break;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if matches!(ancestor.to_str(), Some("/var" | "/tmp" | "/etc")) {
+                continue;
+            }
+        }
+        if let Ok(anc_meta) = fs::symlink_metadata(ancestor) {
+            if anc_meta.file_type().is_symlink() {
+                return Err(format!("refusing symlinked ancestor path: {}", ancestor.display()));
+            }
+        }
+    }
     Ok(())
+}
+
+#[allow(dead_code)]
+fn validate_ort_dylib_in_exe_dir(dylib_path: &Path, exe_dir: &Path) -> Result<PathBuf, String> {
+    check_no_symlink(exe_dir)?;
+    check_no_symlink(dylib_path)?;
+    let canon_exe = fs::canonicalize(exe_dir)
+        .map_err(|e| format!("canonicalize exe_dir {}: {e}", exe_dir.display()))?;
+    let canon_dylib = fs::canonicalize(dylib_path)
+        .map_err(|e| format!("canonicalize ort dylib {}: {e}", dylib_path.display()))?;
+    if !canon_dylib.starts_with(&canon_exe) {
+        return Err(format!(
+            "refusing ORT library outside executable directory: {}",
+            canon_dylib.display()
+        ));
+    }
+    Ok(canon_dylib)
+}
+
+fn validate_input_ids(ids: &[i64], vocab_size: usize) -> Result<(), String> {
+    if vocab_size == 0 {
+        return Err("tokenizer vocabulary is empty".to_string());
+    }
+    let upper = vocab_size as i64;
+    if ids.iter().any(|&id| id < 0 || id >= upper) {
+        return Err(format!("input_ids must be within [0, {vocab_size})"));
+    }
+    Ok(())
+}
+
+fn is_reset_authorized(provided_admin: &str, admin_token: Option<&str>) -> bool {
+    match admin_token {
+        Some(expected) => {
+            provided_admin.len() == expected.len()
+                && bool::from(provided_admin.as_bytes().ct_eq(expected.as_bytes()))
+        }
+        // Clean fallback when LOCKTIER_NEURAL_ADMIN_TOKEN is not configured (e.g. unit/standalone tests).
+        None => true,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum BodyReadError {
+    TooLarge,
+    Timeout,
+    Io,
+}
+
+fn read_bounded_body(
+    reader: &mut dyn Read,
+    max_bytes: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>, BodyReadError> {
+    let start = Instant::now();
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        if start.elapsed() > timeout {
+            return Err(BodyReadError::Timeout);
+        }
+        let n = reader.read(&mut chunk).map_err(|_| BodyReadError::Io)?;
+        if n == 0 {
+            break;
+        }
+        if buf.len().saturating_add(n) > max_bytes {
+            return Err(BodyReadError::TooLarge);
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    Ok(buf)
 }
 
 fn parse_model_version(version: &str) -> Option<(u32, u32, u32)> {
@@ -543,9 +635,7 @@ impl Engine {
                 .map_err(|e| format!("tokenize: {e}"))?;
             enc.get_ids().iter().map(|&x| x as i64).collect()
         };
-        if ids.iter().any(|&id| id < 0) {
-            return Err("input_ids must be non-negative token ids".to_string());
-        }
+        validate_input_ids(&ids, self.tokenizer.get_vocab_size(true))?;
         if ids.len() > self.calibration.max_text_tokens {
             ids.truncate(self.calibration.max_text_tokens);
         }
@@ -804,12 +894,30 @@ fn main() {
         }
     };
 
+    let exe_dir = env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."));
+
     let ort_env = if let Some(dylib_path) = ort_dylib {
-        if let Err(err) = check_no_symlink(Path::new(&dylib_path)) {
-            eprintln!("[locktier-neurald] FATAL: refusing ONNX Runtime library path: {err}");
-            std::process::exit(4);
-        }
-        match ort::init_from(&dylib_path) {
+        #[cfg(debug_assertions)]
+        let validated_path = {
+            let p = PathBuf::from(&dylib_path);
+            if let Err(err) = check_no_symlink(&p) {
+                eprintln!("[locktier-neurald] FATAL: refusing ONNX Runtime library path: {err}");
+                std::process::exit(4);
+            }
+            p
+        };
+        #[cfg(not(debug_assertions))]
+        let validated_path = match validate_ort_dylib_in_exe_dir(Path::new(&dylib_path), &exe_dir) {
+            Ok(p) => p,
+            Err(err) => {
+                eprintln!("[locktier-neurald] FATAL: refusing ONNX Runtime library override in release build: {err}");
+                std::process::exit(4);
+            }
+        };
+        match ort::init_from(&validated_path) {
             Ok(builder) => match builder.build() {
                 Ok(env) => env,
                 Err(err) => {
@@ -820,7 +928,7 @@ fn main() {
             Err(err) => {
                 eprintln!(
                     "[locktier-neurald] FATAL: failed to initialize ONNX Runtime from '{}': {err}",
-                    dylib_path
+                    validated_path.display()
                 );
                 std::process::exit(4);
             }
@@ -828,10 +936,6 @@ fn main() {
     } else {
         // Load the bundled ONNX Runtime library ONLY from the executable directory (never from
         // the writable model bundle directory, which could allow DLL/SO planting).
-        let exe_dir = env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-            .unwrap_or_else(|| PathBuf::from("."));
         #[cfg(target_os = "windows")]
         let lib_name = "onnxruntime.dll";
         #[cfg(target_os = "macos")]
@@ -935,112 +1039,168 @@ fn main() {
         std::process::exit(4);
     }
     token = token.trim().to_string();
+    let admin_token = env::var("LOCKTIER_NEURAL_ADMIN_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.len() >= 16);
 
     let bind_addr = format!("127.0.0.1:{port}");
-    let server = Server::http(&bind_addr).expect("bind 127.0.0.1");
+    let server = Arc::new(Server::http(&bind_addr).expect("bind 127.0.0.1"));
     eprintln!(
-        "[locktier-neurald] listening on http://{bind_addr} (model={}, threads={threads})",
+        "[locktier-neurald] listening on http://{bind_addr} (model={}, threads={threads}, workers={HTTP_WORKER_THREADS})",
         engine.calibration.model_version
     );
 
-    let engine = Mutex::new(engine);
-    for mut req in server.incoming_requests() {
-        // Anti-DNS-rebinding & CSRF checks
-        let has_origin = req
-            .headers()
-            .iter()
-            .any(|h| h.field.equiv("Origin"));
-        if has_origin {
-            let _ = req.respond(json_response(403, r#"{"error":"origin forbidden"}"#.into()));
-            continue;
-        }
-        let host_ok = req
-            .headers()
-            .iter()
-            .find(|h| h.field.equiv("Host"))
-            .map(|h| is_loopback_host(h.value.as_str()))
-            .unwrap_or(false);
-        if !host_ok {
-            let _ = req.respond(json_response(403, r#"{"error":"invalid host"}"#.into()));
-            continue;
-        }
-
-        let provided = req
-            .headers()
-            .iter()
-            .find(|h| h.field.equiv("X-LockTier-Neural-Token"))
-            .map(|h| h.value.as_str())
-            .unwrap_or("");
-        let auth_ok = provided.len() == token.len()
-            && bool::from(provided.as_bytes().ct_eq(token.as_bytes()));
-        if !auth_ok {
-            let _ = req.respond(json_response(401, r#"{"error":"unauthorized"}"#.into()));
-            continue;
-        }
-
-        let url = req.url().to_string();
-        match (req.method(), url.as_str()) {
-            (Method::Get, "/health") => {
-                let eng = engine.lock().unwrap();
-                let body = serde_json::json!({
-                    "status": "ok",
-                    "modelVersion": eng.calibration.model_version,
-                    "eventsScored": eng.events_scored,
-                    "trackedEntities": eng.states.len(),
-                    "p50LatencyMs": eng.p50_latency_ms(),
-                })
-                .to_string();
-                let _ = req.respond(json_response(200, body));
+    let engine = Arc::new(Mutex::new(engine));
+    let token = Arc::new(token);
+    let admin_token = Arc::new(admin_token);
+    let mut workers = Vec::with_capacity(HTTP_WORKER_THREADS);
+    for _ in 0..HTTP_WORKER_THREADS {
+        let srv = Arc::clone(&server);
+        let eng = Arc::clone(&engine);
+        let tok = Arc::clone(&token);
+        let adm = Arc::clone(&admin_token);
+        workers.push(thread::spawn(move || {
+            while let Ok(req) = srv.recv() {
+                handle_http_request(req, &eng, &tok, adm.as_deref());
             }
-            (Method::Post, "/score") => {
-                let mut buf = Vec::new();
-                let read_res = req
-                    .as_reader()
-                    .take((MAX_BODY_BYTES + 1) as u64)
-                    .read_to_end(&mut buf);
-                if read_res.is_err() || buf.len() > MAX_BODY_BYTES {
+        }));
+    }
+    for handle in workers {
+        let _ = handle.join();
+    }
+}
+
+fn handle_http_request(
+    mut req: tiny_http::Request,
+    engine: &Mutex<Engine>,
+    token: &str,
+    admin_token: Option<&str>,
+) {
+    // Anti-DNS-rebinding & CSRF checks
+    let has_origin = req
+        .headers()
+        .iter()
+        .any(|h| h.field.equiv("Origin"));
+    if has_origin {
+        let _ = req.respond(json_response(403, r#"{"error":"origin forbidden"}"#.into()));
+        return;
+    }
+    let host_ok = req
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("Host"))
+        .map(|h| is_loopback_host(h.value.as_str()))
+        .unwrap_or(false);
+    if !host_ok {
+        let _ = req.respond(json_response(403, r#"{"error":"invalid host"}"#.into()));
+        return;
+    }
+
+    let provided = req
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("X-LockTier-Neural-Token"))
+        .map(|h| h.value.as_str())
+        .unwrap_or("");
+    let auth_ok = provided.len() == token.len()
+        && bool::from(provided.as_bytes().ct_eq(token.as_bytes()));
+    if !auth_ok {
+        let _ = req.respond(json_response(401, r#"{"error":"unauthorized"}"#.into()));
+        return;
+    }
+
+    let url = req.url().to_string();
+    match (req.method(), url.as_str()) {
+        (Method::Get, "/health") => {
+            let eng = engine.lock().unwrap_or_else(|e| e.into_inner());
+            let body = serde_json::json!({
+                "status": "ok",
+                "modelVersion": eng.calibration.model_version,
+                "eventsScored": eng.events_scored,
+                "trackedEntities": eng.states.len(),
+                "p50LatencyMs": eng.p50_latency_ms(),
+            })
+            .to_string();
+            let _ = req.respond(json_response(200, body));
+        }
+        (Method::Post, "/score") => {
+            let buf = match read_bounded_body(req.as_reader(), MAX_BODY_BYTES, HTTP_READ_TIMEOUT) {
+                Ok(b) => b,
+                Err(BodyReadError::TooLarge) => {
                     let _ = req.respond(json_response(413, r#"{"error":"payload too large"}"#.into()));
-                    continue;
+                    return;
                 }
-                match serde_json::from_slice::<ScoreRequest>(&buf) {
-                    Ok(score_req) => {
-                        let mut eng = engine.lock().unwrap();
-                        match eng.score(score_req) {
-                            Ok(resp) => {
-                                let _ = req.respond(json_response(200, serde_json::to_string(&resp).unwrap()));
-                            }
-                            Err(err) => {
-                                let _ = req.respond(json_response(
-                                    400,
-                                    serde_json::json!({"error": err}).to_string(),
-                                ));
-                            }
+                Err(BodyReadError::Timeout) => {
+                    let _ = req.respond(json_response(408, r#"{"error":"request timeout"}"#.into()));
+                    return;
+                }
+                Err(BodyReadError::Io) => {
+                    let _ = req.respond(json_response(400, r#"{"error":"read error"}"#.into()));
+                    return;
+                }
+            };
+            match serde_json::from_slice::<ScoreRequest>(&buf) {
+                Ok(score_req) => {
+                    let mut eng = engine.lock().unwrap_or_else(|e| e.into_inner());
+                    match eng.score(score_req) {
+                        Ok(resp) => {
+                            let _ = req.respond(json_response(200, serde_json::to_string(&resp).unwrap()));
+                        }
+                        Err(err) => {
+                            let _ = req.respond(json_response(
+                                400,
+                                serde_json::json!({"error": err}).to_string(),
+                            ));
                         }
                     }
-                    Err(e) => {
-                        let _ = req.respond(json_response(
-                            400,
-                            serde_json::json!({"error": format!("invalid json: {e}")}).to_string(),
-                        ));
-                    }
+                }
+                Err(e) => {
+                    let _ = req.respond(json_response(
+                        400,
+                        serde_json::json!({"error": format!("invalid json: {e}")}).to_string(),
+                    ));
                 }
             }
-            (Method::Post, "/reset-entity") => {
-                let mut buf = Vec::new();
-                let _ = req.as_reader().take(4096).read_to_end(&mut buf);
-                if let Ok(rr) = serde_json::from_slice::<ResetRequest>(&buf) {
-                    let mut eng = engine.lock().unwrap();
-                    let key = entity_key(&rr.entity_id);
-                    eng.states.remove(&key);
-                    eng.emb_history.remove(&key);
-                    let _ = req.respond(json_response(200, r#"{"ok":true}"#.into()));
-                } else {
-                    let _ = req.respond(json_response(400, r#"{"error":"invalid json"}"#.into()));
+        }
+        (Method::Post, "/reset-entity") => {
+            let provided_admin = req
+                .headers()
+                .iter()
+                .find(|h| h.field.equiv("X-LockTier-Neural-Admin-Token"))
+                .map(|h| h.value.as_str())
+                .unwrap_or("");
+            if !is_reset_authorized(provided_admin, admin_token) {
+                let _ = req.respond(json_response(403, r#"{"error":"admin token required"}"#.into()));
+                return;
+            }
+            let buf = match read_bounded_body(req.as_reader(), MAX_RESET_BODY_BYTES, HTTP_READ_TIMEOUT) {
+                Ok(b) => b,
+                Err(BodyReadError::TooLarge) => {
+                    let _ = req.respond(json_response(413, r#"{"error":"payload too large"}"#.into()));
+                    return;
                 }
+                Err(BodyReadError::Timeout) => {
+                    let _ = req.respond(json_response(408, r#"{"error":"request timeout"}"#.into()));
+                    return;
+                }
+                Err(BodyReadError::Io) => {
+                    let _ = req.respond(json_response(400, r#"{"error":"read error"}"#.into()));
+                    return;
+                }
+            };
+            if let Ok(rr) = serde_json::from_slice::<ResetRequest>(&buf) {
+                let mut eng = engine.lock().unwrap_or_else(|e| e.into_inner());
+                let key = entity_key(&rr.entity_id);
+                eng.states.remove(&key);
+                eng.emb_history.remove(&key);
+                let _ = req.respond(json_response(200, r#"{"ok":true}"#.into()));
+            } else {
+                let _ = req.respond(json_response(400, r#"{"error":"invalid json"}"#.into()));
             }
-            _ => {
-                let _ = req.respond(json_response(404, r#"{"error":"not found"}"#.into()));
-            }
+        }
+        _ => {
+            let _ = req.respond(json_response(404, r#"{"error":"not found"}"#.into()));
         }
     }
 }
@@ -1300,5 +1460,54 @@ mod tests {
         fs::write(&path, b"tampered-bytes").unwrap();
         assert!(read_verified_file(&dir, "artifact.bin", &entry).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn input_ids_upper_bound_is_validated_against_vocab_size() {
+        assert!(validate_input_ids(&[0, 1, 999], 1000).is_ok());
+        assert!(validate_input_ids(&[-1, 5], 1000).is_err());
+        assert!(validate_input_ids(&[0, 1000], 1000).is_err());
+        assert!(validate_input_ids(&[0, 50_000], 1000).is_err());
+        assert!(validate_input_ids(&[0], 0).is_err());
+    }
+
+    #[test]
+    fn reset_entity_requires_admin_token_when_configured() {
+        assert!(is_reset_authorized("admin-secret-token-0123456789", Some("admin-secret-token-0123456789")));
+        assert!(!is_reset_authorized("wrong-secret-token-0123456789", Some("admin-secret-token-0123456789")));
+        assert!(!is_reset_authorized("", Some("admin-secret-token-0123456789")));
+        assert!(is_reset_authorized("", None));
+    }
+
+    #[test]
+    fn ort_dylib_release_validation_requires_path_inside_exe_dir() {
+        let base = std::env::temp_dir().join(format!("locktier-neural-ort-{}", std::process::id()));
+        let exe_dir = base.join("bin");
+        let outside_dir = base.join("outside");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&exe_dir).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+        let inside_lib = exe_dir.join("onnxruntime.dll");
+        let outside_lib = outside_dir.join("onnxruntime.dll");
+        fs::write(&inside_lib, b"stub").unwrap();
+        fs::write(&outside_lib, b"stub").unwrap();
+
+        assert!(validate_ort_dylib_in_exe_dir(&inside_lib, &exe_dir).is_ok());
+        assert!(validate_ort_dylib_in_exe_dir(&outside_lib, &exe_dir).is_err());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn read_bounded_body_enforces_size_limit() {
+        let small = b"{\"ok\":true}";
+        let mut cursor = std::io::Cursor::new(&small[..]);
+        assert_eq!(read_bounded_body(&mut cursor, 64, Duration::from_secs(1)), Ok(small.to_vec()));
+
+        let big = vec![b'a'; 128];
+        let mut big_cursor = std::io::Cursor::new(&big[..]);
+        assert_eq!(
+            read_bounded_body(&mut big_cursor, 64, Duration::from_secs(1)),
+            Err(BodyReadError::TooLarge)
+        );
     }
 }

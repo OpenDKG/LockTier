@@ -54,8 +54,11 @@ public sealed class NeuralGuardClient : IDisposable
     private nint _windowsJobHandle;
     private int _port;
     private string _sessionToken = string.Empty;
+    private string _adminToken = string.Empty;
     private CancellationTokenSource? _workerCts;
     private bool _disposed;
+
+    internal string? SidecarPathOverrideForTests { get; set; }
 
     public NeuralGuardClient(NeuralGuardSettingsStore? settingsStore = null)
     {
@@ -134,14 +137,17 @@ public sealed class NeuralGuardClient : IDisposable
 
     public string? ResolveSidecarBinary(NeuralGuardSettings? settings = null)
     {
-        var s = settings ?? _settingsStore.Load();
+        _ = settings;
         var exeName = OperatingSystem.IsWindows() ? "locktier-neurald.exe" : "locktier-neurald";
-        var candidates = new List<string?>
+        var candidates = new List<string?>();
+        if (!string.IsNullOrWhiteSpace(SidecarPathOverrideForTests))
         {
-            s.SidecarPath,
-            Environment.GetEnvironmentVariable("LOCKTIER_NEURALD_PATH"),
-            Path.Combine(AppContext.BaseDirectory, exeName),
-        };
+            candidates.Add(SidecarPathOverrideForTests);
+        }
+#if DEBUG
+        candidates.Add(Environment.GetEnvironmentVariable("LOCKTIER_NEURALD_PATH"));
+#endif
+        candidates.Add(Path.Combine(AppContext.BaseDirectory, exeName));
 
         foreach (var candidate in candidates)
         {
@@ -154,6 +160,27 @@ public sealed class NeuralGuardClient : IDisposable
         }
 
         return null;
+    }
+
+    private static readonly string[] BlockedSidecarEnvVars =
+    [
+        "ORT_DYLIB_PATH",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_FRAMEWORK_PATH",
+    ];
+
+    internal static void ScrubSidecarEnvironment(IDictionary<string, string?> env)
+    {
+        var keysToRemove = env.Keys
+            .Where(k => BlockedSidecarEnvVars.Contains(k, StringComparer.OrdinalIgnoreCase))
+            .ToList();
+        foreach (var key in keysToRemove)
+        {
+            env.Remove(key);
+        }
     }
 
     public async Task<(bool Started, string Message)> StartAsync(CancellationToken ct = default)
@@ -211,6 +238,7 @@ public sealed class NeuralGuardClient : IDisposable
 
         var port = AllocateLoopbackPort();
         var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        var adminToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
 
         var psi = new ProcessStartInfo
         {
@@ -227,7 +255,9 @@ public sealed class NeuralGuardClient : IDisposable
         psi.ArgumentList.Add(port.ToString(System.Globalization.CultureInfo.InvariantCulture));
         psi.ArgumentList.Add("--threads");
         psi.ArgumentList.Add("2");
+        ScrubSidecarEnvironment(psi.Environment);
         psi.Environment["LOCKTIER_NEURAL_TOKEN"] = token;
+        psi.Environment["LOCKTIER_NEURAL_ADMIN_TOKEN"] = adminToken;
 
         Process? proc;
         nint jobHandle = 0;
@@ -281,6 +311,7 @@ public sealed class NeuralGuardClient : IDisposable
             _sidecar = proc;
             _port = port;
             _sessionToken = token;
+            _adminToken = adminToken;
             _workerCts?.Cancel();
             _workerCts?.Dispose();
             _workerCts = new CancellationTokenSource();
@@ -344,6 +375,7 @@ public sealed class NeuralGuardClient : IDisposable
             _windowsJobHandle = 0;
             _port = 0;
             _sessionToken = string.Empty;
+            _adminToken = string.Empty;
             cts = _workerCts;
             _workerCts = null;
         }
@@ -382,11 +414,14 @@ public sealed class NeuralGuardClient : IDisposable
             return false;
         }
 
-        lock (_sync)
+        if (!NeuralGuardSettingsStore.IsMdmForceOnActive())
         {
-            if (_benignAllowlist.Contains(ev.AppFamily))
+            lock (_sync)
             {
-                return false;
+                if (_benignAllowlist.Contains(ev.AppFamily))
+                {
+                    return false;
+                }
             }
         }
 
@@ -395,7 +430,7 @@ public sealed class NeuralGuardClient : IDisposable
 
     public bool IsAllowlisted(string appFamily)
     {
-        if (string.IsNullOrWhiteSpace(appFamily)) return false;
+        if (string.IsNullOrWhiteSpace(appFamily) || NeuralGuardSettingsStore.IsMdmForceOnActive()) return false;
         lock (_sync)
         {
             return _benignAllowlist.Contains(appFamily.Trim());
@@ -404,7 +439,7 @@ public sealed class NeuralGuardClient : IDisposable
 
     public async Task MarkBenignAsync(string appFamily, string? entityId = null, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(appFamily)) return;
+        if (string.IsNullOrWhiteSpace(appFamily) || NeuralGuardSettingsStore.IsMdmForceOnActive()) return;
         var clean = appFamily.Trim();
         lock (_sync)
         {
@@ -423,7 +458,7 @@ public sealed class NeuralGuardClient : IDisposable
         {
             try
             {
-                using var req = CreateRequest(HttpMethod.Post, "/reset-entity", BuildResetEntityPayloadJson(entityId));
+                using var req = CreateRequest(HttpMethod.Post, "/reset-entity", BuildResetEntityPayloadJson(entityId), includeAdminToken: true);
                 using var _ = await _http.SendAsync(req, ct).ConfigureAwait(false);
             }
             catch
@@ -1574,9 +1609,20 @@ public sealed class NeuralGuardClient : IDisposable
             return localScore with { EscalationPayload = null };
         }
 
-        var targetUrl = string.IsNullOrWhiteSpace(endpointOverride)
-            ? (Environment.GetEnvironmentVariable("LOCKTIER_NEURAL_EDGE_URL") ?? DefaultEdgeJudgeEndpointUrl)
-            : endpointOverride.Trim();
+        string targetUrl;
+        if (!string.IsNullOrWhiteSpace(endpointOverride))
+        {
+            targetUrl = endpointOverride.Trim();
+        }
+        else
+        {
+#if DEBUG
+            targetUrl = Environment.GetEnvironmentVariable("LOCKTIER_NEURAL_EDGE_URL") ?? DefaultEdgeJudgeEndpointUrl;
+#else
+            targetUrl = DefaultEdgeJudgeEndpointUrl;
+#endif
+        }
+
         if (!Uri.TryCreate(targetUrl, UriKind.Absolute, out var uri) ||
             !(string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
               (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && uri.IsLoopback)))
@@ -1589,6 +1635,7 @@ public sealed class NeuralGuardClient : IDisposable
             using var handler = EdgeJudgeHandlerFactoryForTests?.Invoke() ?? new SocketsHttpHandler
             {
                 AllowAutoRedirect = false,
+                UseProxy = false,
                 ConnectTimeout = TimeSpan.FromMilliseconds(1500),
             };
             using var client = new HttpClient(handler, disposeHandler: true)
@@ -1604,7 +1651,8 @@ public sealed class NeuralGuardClient : IDisposable
                 : TryLoadRawEnterpriseLicenseKey();
             if (!string.IsNullOrWhiteSpace(rawLicense) &&
                 rawLicense.StartsWith("islic1.", StringComparison.Ordinal) &&
-                rawLicense.Length <= 8192)
+                rawLicense.Length <= 8192 &&
+                IsAllowedEdgeLicenseHost(uri))
             {
                 client.DefaultRequestHeaders.TryAddWithoutValidation("X-LockTier-License", rawLicense);
             }
@@ -2079,18 +2127,48 @@ public sealed class NeuralGuardClient : IDisposable
         }
     }
 
-    private HttpRequestMessage CreateRequest(HttpMethod method, string path, string? jsonBody)
+    internal static bool IsAllowedEdgeLicenseHost(Uri uri)
+    {
+        if (uri is null || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (string.Equals(uri.Host, "guard.opendkg.org", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var managed = LockTier.Core.StrictOfflineManagedPolicyBridge.LoadEffectivePolicy();
+        if (managed.IsEnforced &&
+            !string.IsNullOrWhiteSpace(managed.AllowedRelayHost) &&
+            string.Equals(uri.Host, managed.AllowedRelayHost.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private HttpRequestMessage CreateRequest(HttpMethod method, string path, string? jsonBody, bool includeAdminToken = false)
     {
         int port;
         string token;
+        string adminToken;
         lock (_sync)
         {
             port = _port;
             token = _sessionToken;
+            adminToken = _adminToken;
         }
 
         var req = new HttpRequestMessage(method, $"http://127.0.0.1:{port}{path}");
         req.Headers.TryAddWithoutValidation("X-LockTier-Neural-Token", token);
+        if (includeAdminToken && !string.IsNullOrEmpty(adminToken))
+        {
+            req.Headers.TryAddWithoutValidation("X-LockTier-Neural-Admin-Token", adminToken);
+        }
+
         if (jsonBody is not null)
         {
             req.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
