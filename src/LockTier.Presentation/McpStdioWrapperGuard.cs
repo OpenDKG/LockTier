@@ -860,13 +860,6 @@ public sealed class McpStdioWrapperGuard
                 return false;
             }
 
-            if (HasDuplicateJsonPropertyNames(toolsListResult))
-            {
-                status = "duplicate_json_key_blocked";
-                reason = "MCP tools/list contains duplicate JSON property names; ambiguous parser-dependent schemas are rejected fail-closed.";
-                return false;
-            }
-
             if (!HasUniqueToolNames(toolsListResult))
             {
                 status = "duplicate_tool_name_blocked";
@@ -968,43 +961,6 @@ public sealed class McpStdioWrapperGuard
         var joined = string.Join("\u001E", canonicalEntries);
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(joined));
         return Convert.ToHexString(bytes).ToLowerInvariant();
-    }
-
-    private static bool HasDuplicateJsonPropertyNames(JsonElement element)
-    {
-        switch (element.ValueKind)
-        {
-            case JsonValueKind.Object:
-                var names = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var prop in element.EnumerateObject())
-                {
-                    if (!names.Add(prop.Name))
-                    {
-                        return true;
-                    }
-
-                    if (HasDuplicateJsonPropertyNames(prop.Value))
-                    {
-                        return true;
-                    }
-                }
-
-                return false;
-
-            case JsonValueKind.Array:
-                foreach (var item in element.EnumerateArray())
-                {
-                    if (HasDuplicateJsonPropertyNames(item))
-                    {
-                        return true;
-                    }
-                }
-
-                return false;
-
-            default:
-                return false;
-        }
     }
 
     private static bool HasUniqueToolNames(JsonElement toolsListResult)
@@ -1265,32 +1221,8 @@ public sealed class McpStdioWrapperGuard
     }
 
     /// <summary>True when any JSON object in the tree repeats a property name (exact, ordinal).</summary>
-    internal static bool HasDuplicateJsonProperties(JsonElement element)
-    {
-        if (element.ValueKind == JsonValueKind.Object)
-        {
-            var names = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var property in element.EnumerateObject())
-            {
-                if (!names.Add(property.Name) || HasDuplicateJsonProperties(property.Value))
-                {
-                    return true;
-                }
-            }
-        }
-        else if (element.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var item in element.EnumerateArray())
-            {
-                if (HasDuplicateJsonProperties(item))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
+    internal static bool HasDuplicateJsonProperties(JsonElement element) =>
+        JsonGuardHelpers.HasDuplicatePropertyNames(element, StringComparer.Ordinal);
 
     private static void CollectGuardJsonStrings(JsonElement element, List<string> parts)
     {

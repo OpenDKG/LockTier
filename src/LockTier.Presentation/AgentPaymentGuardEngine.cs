@@ -173,6 +173,16 @@ public sealed class AgentPaymentGuardEngine
     private const string SelectorReceiveWithAuth = "ef55bec6";            // EIP-3009 receiveWithAuthorization(...)
     private const string SelectorTransferWithAuthBytes = "cf092995";      // EIP-3009 transferWithAuthorization(...,bytes)
 
+    // Pure view/pure-query EVM selectors that cannot move funds or change allowances.
+    private static readonly HashSet<string> ReadOnlyViewSelectors = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "06fdde03", "18160ddd", "313ce567", "70a08231",
+        "dd62ed3e", "95d89b41", "0902f1ac", "0dfe1681", "d21220a7",
+        "8da5cb5b", "7ecebe00", "3644e515", "081812fc", "e985e9c5",
+        "01ffc9a7", "6352211e", "c87b56dd", "4e1273f4", "0e89341c",
+        "2f745c59", "4f6ccce7", "ddca3f43", "1a686502",
+    };
+
     // Multicall / batch wrappers that can hide approve(MAX_UINT256) or drains inside nested calldata.
     private static readonly HashSet<string> MulticallSelectors = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -380,7 +390,7 @@ public sealed class AgentPaymentGuardEngine
                 try
                 {
                     doc = JsonDocument.Parse(raw);
-                    if (HasDuplicateJsonPropertyNames(doc.RootElement))
+                    if (JsonGuardHelpers.HasDuplicatePropertyNames(doc.RootElement, StringComparer.OrdinalIgnoreCase))
                     {
                         return ApplyMode(new PaymentGuardDecision(
                             false,
@@ -715,12 +725,7 @@ public sealed class AgentPaymentGuardEngine
             return false;
         }
 
-        var selector = calldata.Substring(2, 8).ToLowerInvariant();
-        return selector is "06fdde03" or "18160ddd" or "313ce567" or "70a08231"
-            or "dd62ed3e" or "95d89b41" or "0902f1ac" or "0dfe1681" or "d21220a7"
-            or "8da5cb5b" or "7ecebe00" or "3644e515" or "081812fc" or "e985e9c5"
-            or "01ffc9a7" or "6352211e" or "c87b56dd" or "4e1273f4" or "0e89341c"
-            or "2f745c59" or "4f6ccce7" or "ddca3f43" or "1a686502";
+        return ReadOnlyViewSelectors.Contains(calldata.Substring(2, 8));
     }
 
     /// <summary>
@@ -1995,7 +2000,7 @@ public sealed class AgentPaymentGuardEngine
             using (doc)
             {
                 var root = doc!.RootElement;
-                if (HasDuplicateJsonKeysInPayload(root))
+                if (JsonGuardHelpers.HasDuplicatePropertyNames(root, StringComparer.OrdinalIgnoreCase))
                 {
                     return ApplyMode(new PaymentGuardDecision(
                         false,
@@ -2059,28 +2064,6 @@ public sealed class AgentPaymentGuardEngine
         }
 
         return new PaymentGuardDecision(true, "ALLOW", "HTTP 402 challenge passed non-custodial pre-flight checks.");
-    }
-
-    private static bool HasDuplicateJsonKeysInPayload(JsonElement element)
-    {
-        if (element.ValueKind == JsonValueKind.Object)
-        {
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var prop in element.EnumerateObject())
-            {
-                if (!seen.Add(prop.Name)) return true;
-                if (HasDuplicateJsonKeysInPayload(prop.Value)) return true;
-            }
-        }
-        else if (element.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var item in element.EnumerateArray())
-            {
-                if (HasDuplicateJsonKeysInPayload(item)) return true;
-            }
-        }
-
-        return false;
     }
 
     private PaymentGuardDecision InspectEvmCalldata(
@@ -2271,11 +2254,7 @@ public sealed class AgentPaymentGuardEngine
         }
 
         // Known pure/view selectors carry no state-changing value movement.
-        if (selector is "06fdde03" or "18160ddd" or "313ce567" or "70a08231"
-            or "dd62ed3e" or "95d89b41" or "0902f1ac" or "0dfe1681" or "d21220a7"
-            or "8da5cb5b" or "7ecebe00" or "3644e515" or "081812fc" or "e985e9c5"
-            or "01ffc9a7" or "6352211e" or "c87b56dd" or "4e1273f4" or "0e89341c"
-            or "2f745c59" or "4f6ccce7" or "ddca3f43" or "1a686502")
+        if (ReadOnlyViewSelectors.Contains(selector))
         {
             return new PaymentGuardDecision(true, "ALLOW", $"Read-only view selector 0x{selector}.");
         }
@@ -2812,7 +2791,7 @@ public sealed class AgentPaymentGuardEngine
         try
         {
             var parsed = JsonDocument.Parse(json);
-            if (HasDuplicateJsonPropertyNames(parsed.RootElement))
+            if (JsonGuardHelpers.HasDuplicatePropertyNames(parsed.RootElement, StringComparer.OrdinalIgnoreCase))
             {
                 parsed.Dispose();
                 return false;
@@ -2825,29 +2804,6 @@ public sealed class AgentPaymentGuardEngine
         {
             return false;
         }
-    }
-
-    // Duplicate keys are parser-ambiguous (first-wins vs last-wins) and can hide payment fields.
-    private static bool HasDuplicateJsonPropertyNames(JsonElement element)
-    {
-        if (element.ValueKind == JsonValueKind.Object)
-        {
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var prop in element.EnumerateObject())
-            {
-                if (!seen.Add(prop.Name)) return true;
-                if (HasDuplicateJsonPropertyNames(prop.Value)) return true;
-            }
-        }
-        else if (element.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var item in element.EnumerateArray())
-            {
-                if (HasDuplicateJsonPropertyNames(item)) return true;
-            }
-        }
-
-        return false;
     }
 
     private static bool TryReadAbiAddress(string bodyHex, int wordIndex, out string address)

@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using LockTier.Contracts.Firewall;
 using LockTier.Core.Firewall;
+using LockTier.Infrastructure.Unix.Filter;
 
 namespace LockTier.Infrastructure.Linux.Nft;
 
@@ -1372,7 +1373,7 @@ public sealed class NftFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwnedRul
         SaveState(new ManagedRuleState { Generation = generation, Rules = rules, PendingRemovals = pending });
         _cgroups.Retain(rules.Where(rule => rule.Spec.Enabled).Select(rule => rule.Spec.AppPath.Trim()));
         var compilation = NftRuleCompiler.Compile(rules.Select(rule => rule.Spec), generation, _cgroups);
-        AtomicFile.Write(_paths.RulesFile, compilation.Script, AtomicFile.PublishedMode);
+        FilterRulesFile.WriteAtomic(_paths.RulesFile, compilation.Script, FilterRulesFile.PublishedMode);
         var applied = await _table.ApplyAsync(compilation.Script, ct).ConfigureAwait(false);
         var placements = applied.Success ? _cgroups.Attribute().Placements.Where(placement => !placement.Moved).ToList() : [];
         _tableApplied = applied.Success;
@@ -1490,7 +1491,7 @@ public sealed class NftFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwnedRul
     }
 
     private void SaveState(ManagedRuleState state) =>
-        AtomicFile.Write(_paths.ManagedRulesFile, JsonSerializer.Serialize(state, StateJson) + "\n", AtomicFile.PrivateMode);
+        FilterRulesFile.WriteAtomic(_paths.ManagedRulesFile, JsonSerializer.Serialize(state, StateJson) + "\n", FilterRulesFile.PrivateMode);
 
     private bool TryProbeWritable(out string problem)
     {
@@ -1552,36 +1553,3 @@ public sealed class NftFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwnedRul
 
 /// <summary>A removed rule whose BPF verdict cleanup is not confirmed (persisted in managed-rules.json).</summary>
 public sealed record PendingRemoval(Guid RuleId, string AppPath, long Generation, string Reason, DateTimeOffset SinceUtc);
-
-/// <summary>Write-temp-then-rename with a fixed mode (0600 private, 0644 published), as the macOS daemon does.</summary>
-public static class AtomicFile
-{
-    public const UnixFileMode PrivateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-    public const UnixFileMode PublishedMode = PrivateMode | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
-
-    public static void Write(string path, string content, UnixFileMode mode)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        ArgumentNullException.ThrowIfNull(content);
-        var directory = Path.GetDirectoryName(path) ?? ".";
-        Directory.CreateDirectory(directory);
-        var temp = Path.Combine(directory, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
-        try
-        {
-            File.WriteAllText(temp, content);
-            if (!OperatingSystem.IsWindows())
-            {
-                File.SetUnixFileMode(temp, mode);
-            }
-
-            File.Move(temp, path, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temp))
-            {
-                File.Delete(temp);
-            }
-        }
-    }
-}

@@ -601,6 +601,21 @@ internal sealed class SetupNativeWindow : IDisposable
         }
     }
 
+    private void CreateScaledFonts()
+    {
+        _editFont = NativeMethods.CreateFont(
+            -S(11), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Consolas");
+        _gpTitle = SetupGdiPlus.CreateFont("Segoe UI", S(18.5f), SetupGdiPlus.FontStyleBold);
+        _gpSubtitle = SetupGdiPlus.CreateFont("Segoe UI", S(11f));
+        _gpSection = SetupGdiPlus.CreateFont("Segoe UI", S(9.5f), SetupGdiPlus.FontStyleBold);
+        _gpCardTitle = SetupGdiPlus.CreateFont("Segoe UI", S(14f), SetupGdiPlus.FontStyleBold);
+        _gpBodyBold = SetupGdiPlus.CreateFont("Segoe UI", S(11.5f), SetupGdiPlus.FontStyleBold);
+        _gpBody = SetupGdiPlus.CreateFont("Segoe UI", S(11.5f));
+        _gpSmall = SetupGdiPlus.CreateFont("Segoe UI", S(10.5f));
+        _gpBadge = SetupGdiPlus.CreateFont("Segoe UI", S(9f), SetupGdiPlus.FontStyleBold);
+        _gpMono = SetupGdiPlus.CreateFont("Consolas", S(10.5f));
+    }
+
     private void RebuildFontsForScale()
     {
         SetupGdiPlus.DisposeFont(ref _gpTitle);
@@ -614,17 +629,7 @@ internal sealed class SetupNativeWindow : IDisposable
         SetupGdiPlus.DisposeFont(ref _gpMono);
         DeleteGdiObject(ref _editFont);
 
-        _editFont = NativeMethods.CreateFont(
-            -S(11), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Consolas");
-        _gpTitle = SetupGdiPlus.CreateFont("Segoe UI", S(18.5f), SetupGdiPlus.FontStyleBold);
-        _gpSubtitle = SetupGdiPlus.CreateFont("Segoe UI", S(11f));
-        _gpSection = SetupGdiPlus.CreateFont("Segoe UI", S(9.5f), SetupGdiPlus.FontStyleBold);
-        _gpCardTitle = SetupGdiPlus.CreateFont("Segoe UI", S(14f), SetupGdiPlus.FontStyleBold);
-        _gpBodyBold = SetupGdiPlus.CreateFont("Segoe UI", S(11.5f), SetupGdiPlus.FontStyleBold);
-        _gpBody = SetupGdiPlus.CreateFont("Segoe UI", S(11.5f));
-        _gpSmall = SetupGdiPlus.CreateFont("Segoe UI", S(10.5f));
-        _gpBadge = SetupGdiPlus.CreateFont("Segoe UI", S(9f), SetupGdiPlus.FontStyleBold);
-        _gpMono = SetupGdiPlus.CreateFont("Consolas", S(10.5f));
+        CreateScaledFonts();
 
         if (_hScopeEdit != nint.Zero) _ = NativeMethods.SendMessage(_hScopeEdit, WmSetFont, _editFont, 1);
         if (_hLogEdit != nint.Zero) _ = NativeMethods.SendMessage(_hLogEdit, WmSetFont, _editFont, 1);
@@ -647,18 +652,7 @@ internal sealed class SetupNativeWindow : IDisposable
     private void CreateResources()
     {
         UpdateClientSize();
-        _editFont = NativeMethods.CreateFont(
-            -S(11), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Consolas");
-
-        _gpTitle = SetupGdiPlus.CreateFont("Segoe UI", S(18.5f), SetupGdiPlus.FontStyleBold);
-        _gpSubtitle = SetupGdiPlus.CreateFont("Segoe UI", S(11f));
-        _gpSection = SetupGdiPlus.CreateFont("Segoe UI", S(9.5f), SetupGdiPlus.FontStyleBold);
-        _gpCardTitle = SetupGdiPlus.CreateFont("Segoe UI", S(14f), SetupGdiPlus.FontStyleBold);
-        _gpBodyBold = SetupGdiPlus.CreateFont("Segoe UI", S(11.5f), SetupGdiPlus.FontStyleBold);
-        _gpBody = SetupGdiPlus.CreateFont("Segoe UI", S(11.5f));
-        _gpSmall = SetupGdiPlus.CreateFont("Segoe UI", S(10.5f));
-        _gpBadge = SetupGdiPlus.CreateFont("Segoe UI", S(9f), SetupGdiPlus.FontStyleBold);
-        _gpMono = SetupGdiPlus.CreateFont("Consolas", S(10.5f));
+        CreateScaledFonts();
 
         _fmtNear = SetupGdiPlus.CreateStringFormat(SetupGdiPlus.AlignNear, SetupGdiPlus.AlignNear);
         _fmtNearCenter = SetupGdiPlus.CreateStringFormat(SetupGdiPlus.AlignNear, SetupGdiPlus.AlignCenter, noWrap: true);
