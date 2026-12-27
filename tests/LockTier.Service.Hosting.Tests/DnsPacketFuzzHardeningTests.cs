@@ -304,8 +304,8 @@ public sealed class DnsPacketFuzzHardeningTests
     [Fact]
     public async Task Proxy_fails_closed_with_formerr_when_policy_cannot_normalize_query_name()
     {
-        var singleLabelQuery = BuildQuery("localhost", id: 0x5555);
-        var result = await QueryDoHAsync((_, requestBytes) => Ok(ValidResponseFor(requestBytes, 0x0000)), singleLabelQuery);
+        var malformedLabelQuery = BuildQuery("-invalid.example", id: 0x5555);
+        var result = await QueryDoHAsync((_, requestBytes) => Ok(ValidResponseFor(requestBytes, 0x0000)), malformedLabelQuery);
         await result.Proxy.DisposeAsync();
 
         Assert.Equal(0, result.Handler.Calls);

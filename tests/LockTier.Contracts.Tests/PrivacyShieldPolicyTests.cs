@@ -160,7 +160,7 @@ public sealed class PrivacyShieldPolicyTests
     public void Block_decision_carries_the_matching_source_for_local_provenance()
     {
         var policy = PrivacyShieldPolicy.Create(
-            new PrivacyShieldSettings { Categories = PrivacyCategory.None },
+            new PrivacyShieldSettings { Categories = PrivacyCategory.Malware },
             [
                 new PrivacyShieldStoredRule(
                     "evil.example",
@@ -243,18 +243,30 @@ public sealed class PrivacyShieldPolicyTests
                 new PrivacyShieldStoredRule("catalog.example", "hagezi-pro", PrivacyCategory.Ads, DateTimeOffset.UtcNow),
             ]);
 
-        var updated = initial.WithSettings(new PrivacyShieldSettings
+        // Disabling Ads category suppresses Ads catalog rules while preserving custom rules (#61a).
+        var disabledAds = initial.WithSettings(new PrivacyShieldSettings
         {
             Categories = PrivacyCategory.None,
             AllowedDomains = ["sub.catalog.example"],
             BlockedDomains = ["custom-only.example"],
         });
 
-        Assert.True(updated.Evaluate("catalog.example").Blocked);
-        Assert.Equal("hagezi-pro", updated.Evaluate("catalog.example").SourceId);
-        Assert.False(updated.Evaluate("sub.catalog.example").Blocked);
-        Assert.True(updated.Evaluate("custom-only.example").Blocked);
-        Assert.Equal(2, updated.RuleCount);
+        Assert.False(disabledAds.Evaluate("catalog.example").Blocked);
+        Assert.False(disabledAds.Evaluate("sub.catalog.example").Blocked);
+        Assert.True(disabledAds.Evaluate("custom-only.example").Blocked);
+        Assert.Equal(1, disabledAds.RuleCount);
+
+        // Re-enabling Ads restores the compiled catalog rule without recompiling from disk.
+        var reenabled = disabledAds.WithSettings(new PrivacyShieldSettings
+        {
+            Categories = PrivacyCategory.Ads,
+            AllowedDomains = ["sub.catalog.example"],
+            BlockedDomains = ["custom-only.example"],
+        });
+        Assert.True(reenabled.Evaluate("catalog.example").Blocked);
+        Assert.Equal("hagezi-pro", reenabled.Evaluate("catalog.example").SourceId);
+        Assert.False(reenabled.Evaluate("sub.catalog.example").Blocked);
+        Assert.True(reenabled.Evaluate("custom-only.example").Blocked);
 
         using var reader = new StringReader("0.0.0.0 stream-a.example\nstream-b.example\n");
         var streamed = PrivacyShieldPolicy.ParseList(reader, 100);
@@ -276,7 +288,12 @@ public sealed class PrivacyShieldPolicyTests
         Assert.Equal("doubleclick.net", decision.MatchedRule);
         Assert.False(decision.InvalidDomain);
 
-        var unnormalizable = policy.Evaluate("localhost");
+        // Single-label localhost is a valid local passthrough (#60a); malformed labels remain InvalidDomain.
+        var local = policy.Evaluate("localhost");
+        Assert.False(local.Blocked);
+        Assert.False(local.InvalidDomain);
+
+        var unnormalizable = policy.Evaluate("-invalid.example");
         Assert.False(unnormalizable.Blocked);
         Assert.True(unnormalizable.InvalidDomain);
     }

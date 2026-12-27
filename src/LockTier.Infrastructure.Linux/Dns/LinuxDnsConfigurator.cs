@@ -130,7 +130,9 @@ public sealed class LinuxDnsConfigurator
             var failed = new List<string>();
             foreach (var entry in saved)
             {
-                var domains = _backend.Kind == LinuxDnsBackend.SystemdResolved ? [ResolvedDnsBackend.RouteAllDomain] : entry.Domains;
+                var domains = _backend.Kind == LinuxDnsBackend.SystemdResolved && !IsVpnInterface(entry.Name)
+                    ? [ResolvedDnsBackend.RouteAllDomain]
+                    : entry.Domains;
                 if (_backend.SetDns(entry.Name, [LoopbackResolver], domains))
                 {
                     changed.Add(entry.Name);
@@ -209,6 +211,42 @@ public sealed class LinuxDnsConfigurator
         {
             return null;
         }
+    }
+
+    private static readonly string[] VpnInterfacePrefixes =
+    [
+        "tailscale",
+        "wg",
+        "tun",
+        "tap",
+        "utun",
+        "zt",
+        "nebula",
+        "warp",
+        "nordlynx",
+    ];
+
+    /// <summary>
+    /// True for VPN tunnel interfaces whose split-DNS routing domains (e.g. Tailscale <c>~ts.net</c>,
+    /// corporate WireGuard domains) must not be overwritten with the catch-all <c>~.</c> route.
+    /// </summary>
+    public static bool IsVpnInterface(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return false;
+        }
+
+        var trimmed = name.Trim();
+        foreach (var prefix in VpnInterfacePrefixes)
+        {
+            if (trimmed.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public static bool IsLoopbackOnly(IReadOnlyList<string> servers) =>

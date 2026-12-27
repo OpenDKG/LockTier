@@ -266,18 +266,47 @@ public static class DnsUpstream
         new IPEndPoint(IPAddress.Parse("9.9.9.9"), 53),
     ]);
 
+    private static volatile IReadOnlyList<IPEndPoint> _preservedSystemResolvers = [];
+
+    private static readonly string[] PrivateDomainSuffixes =
+    [
+        "local",
+        "lan",
+        "home.arpa",
+        "home",
+        "corp",
+        "internal",
+        "intranet",
+        "localdomain",
+        "ts.net",
+    ];
+
+    /// <summary>
+    /// Non-loopback original system DNS resolvers captured from the most recent non-empty system
+    /// discovery, preserved for private/local/VPN suffix routing and custom DoH bootstrapping even
+    /// when <c>EncryptDnsViaDoh</c> is enabled.
+    /// </summary>
+    public static IReadOnlyList<IPEndPoint> PreservedSystemResolvers => _preservedSystemResolvers;
+
     /// <summary>
     /// Upstream targets for "no explicit upstream configured", from the platform's system
     /// resolvers: upstream's v0.24.0 selection, used at start and by every later rediscovery so the
     /// two can never disagree. With <paramref name="encryptDnsViaDoh"/> only the DoH members of the
     /// upgraded list are used, or <see cref="DefaultDohTargets"/> when there is none (a plain
-    /// router or VPN resolver is not used); without it the upgraded list is returned as it is,
-    /// possibly empty.
+    /// router or VPN resolver is not used for public internet queries); without it the upgraded
+    /// list is returned as it is, possibly empty. Non-loopback local/VPN system resolvers are
+    /// preserved separately for private/local/VPN suffix routing.
     /// </summary>
     public static IReadOnlyList<DnsUpstreamTarget> SelectSystemTargets(
         IReadOnlyList<IPEndPoint> systemEndpoints,
         bool encryptDnsViaDoh)
     {
+        var localResolvers = SelectLocalSystemEndpoints(systemEndpoints);
+        if (localResolvers.Count > 0)
+        {
+            _preservedSystemResolvers = localResolvers;
+        }
+
         var systemTargets = UpgradeEndpoints(systemEndpoints);
         if (encryptDnsViaDoh)
         {
@@ -288,6 +317,158 @@ public static class DnsUpstream
         }
 
         return systemTargets;
+    }
+
+    /// <summary>
+    /// Extracts valid non-loopback system resolvers suitable for local/private/VPN suffix routing
+    /// (e.g. corporate AD, LAN router, Pi-hole, Tailscale <c>100.100.100.100</c>, WireGuard),
+    /// ordering private/VPN addresses ahead of other non-public resolvers.
+    /// </summary>
+    public static IReadOnlyList<IPEndPoint> SelectLocalSystemEndpoints(IReadOnlyList<IPEndPoint> systemEndpoints)
+    {
+        ArgumentNullException.ThrowIfNull(systemEndpoints);
+        if (systemEndpoints.Count == 0)
+        {
+            return [];
+        }
+
+        var privateEndpoints = new List<IPEndPoint>();
+        var otherEndpoints = new List<IPEndPoint>();
+        var seen = new HashSet<IPEndPoint>();
+        foreach (var endpoint in systemEndpoints)
+        {
+            if (endpoint is null ||
+                IsDisallowedUpstreamAddress(endpoint.Address) ||
+                !seen.Add(endpoint))
+            {
+                continue;
+            }
+
+            if (IsPrivateOrVpnAddress(endpoint.Address))
+            {
+                privateEndpoints.Add(endpoint);
+            }
+            else if (!(endpoint.Port == 53 && TryGetKnownDohUri(endpoint.Address, out _)))
+            {
+                otherEndpoints.Add(endpoint);
+            }
+        }
+
+        privateEndpoints.AddRange(otherEndpoints);
+        return privateEndpoints;
+    }
+
+    /// <summary>
+    /// True for RFC 1918 private networks, RFC 6598 CGNAT/Tailscale (<c>100.64.0.0/10</c>,
+    /// including <c>100.100.100.100</c>), and IPv6 ULA (<c>fc00::/7</c>).
+    /// </summary>
+    public static bool IsPrivateOrVpnAddress(IPAddress address)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+
+        if (address.AddressFamily == AddressFamily.InterNetwork)
+        {
+            var b = address.GetAddressBytes();
+            return b[0] == 10 ||
+                   (b[0] == 172 && b[1] is >= 16 and <= 31) ||
+                   (b[0] == 192 && b[1] == 168) ||
+                   (b[0] == 100 && b[1] is >= 64 and <= 127);
+        }
+
+        if (address.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            var b = address.GetAddressBytes();
+            return (b[0] & 0xFE) == 0xFC;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// True when <paramref name="domain"/> belongs to a private, LAN, corporate, VPN
+    /// (<c>*.ts.net</c>, <c>*.corp</c>, <c>*.internal</c>, <c>*.local</c>, <c>*.lan</c>,
+    /// <c>*.home.arpa</c>), private reverse-DNS (<c>in-addr.arpa</c>/<c>ip6.arpa</c>), or
+    /// single-label hostname namespace that public DoH resolvers cannot answer.
+    /// </summary>
+    public static bool IsLocalOrPrivateDomain(string? domain)
+    {
+        if (string.IsNullOrWhiteSpace(domain))
+        {
+            return false;
+        }
+
+        var trimmed = domain.Trim().TrimEnd('.');
+        if (trimmed.Length == 0)
+        {
+            return false;
+        }
+
+        // Single-label hostname (e.g. nas, router, postgres, localhost).
+        if (!trimmed.Contains('.'))
+        {
+            return true;
+        }
+
+        foreach (var suffix in PrivateDomainSuffixes)
+        {
+            if (trimmed.Equals(suffix, StringComparison.OrdinalIgnoreCase) ||
+                (trimmed.Length > suffix.Length &&
+                 trimmed[trimmed.Length - suffix.Length - 1] == '.' &&
+                 trimmed.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+
+        return IsPrivateReverseDomain(trimmed);
+    }
+
+    private static bool IsPrivateReverseDomain(string domain)
+    {
+        if (domain.EndsWith(".in-addr.arpa", StringComparison.OrdinalIgnoreCase))
+        {
+            // Labels are reversed: <d>.<c>.<b>.<a>.in-addr.arpa
+            var prefix = domain[..^".in-addr.arpa".Length];
+            var labels = prefix.Split('.', StringSplitOptions.RemoveEmptyEntries);
+            if (labels.Length == 0 || !byte.TryParse(labels[^1], out var firstOctet))
+            {
+                return false;
+            }
+
+            if (firstOctet == 10)
+            {
+                return true;
+            }
+
+            if (labels.Length >= 2 && byte.TryParse(labels[^2], out var secondOctet))
+            {
+                return (firstOctet == 192 && secondOctet == 168) ||
+                       (firstOctet == 172 && secondOctet is >= 16 and <= 31) ||
+                       (firstOctet == 100 && secondOctet is >= 64 and <= 127) ||
+                       (firstOctet == 169 && secondOctet == 254);
+            }
+
+            return false;
+        }
+
+        if (domain.EndsWith(".ip6.arpa", StringComparison.OrdinalIgnoreCase))
+        {
+            var prefix = domain[..^".ip6.arpa".Length];
+            return prefix.EndsWith(".c.f", StringComparison.OrdinalIgnoreCase) ||
+                   prefix.EndsWith(".d.f", StringComparison.OrdinalIgnoreCase) ||
+                   prefix.Equals("c.f", StringComparison.OrdinalIgnoreCase) ||
+                   prefix.Equals("d.f", StringComparison.OrdinalIgnoreCase) ||
+                   prefix.EndsWith(".8.e.f", StringComparison.OrdinalIgnoreCase) ||
+                   prefix.EndsWith(".9.e.f", StringComparison.OrdinalIgnoreCase) ||
+                   prefix.EndsWith(".a.e.f", StringComparison.OrdinalIgnoreCase) ||
+                   prefix.EndsWith(".b.e.f", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
     }
 
     public static IReadOnlyList<DnsUpstreamTarget> UpgradeEndpoints(IReadOnlyList<IPEndPoint> endpoints)

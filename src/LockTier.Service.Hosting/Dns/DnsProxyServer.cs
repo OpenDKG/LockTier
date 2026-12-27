@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
 using LockTier.Contracts;
 using LockTier.Contracts.Privacy;
 
@@ -18,7 +21,13 @@ namespace LockTier.Service.Hosting.Dns;
 /// </summary>
 public sealed class DnsProxyServer : IAsyncDisposable
 {
-    private const int MaxUpstreamResponseBytes = 4096;
+    private const int MaxUpstreamResponseBytes = 65535;
+
+    private const int DefaultUdpPayloadSize = 512;
+
+    private const int MaxUdpPayloadSize = 65507;
+
+    private const int MaxTcpQueriesPerConnection = 64;
 
     // Bound concurrent in-flight lookups so a loopback packet flood cannot pin one outbound socket
     // and task per query inside the privileged service (resource exhaustion/DoS). Keep TCP on a
@@ -35,9 +44,19 @@ public sealed class DnsProxyServer : IAsyncDisposable
 
     private static readonly TimeSpan TcpReadTimeout = TimeSpan.FromSeconds(3);
 
+    private static readonly TimeSpan TcpIdleTimeout = TimeSpan.FromSeconds(10);
+
     private static readonly TimeSpan TcpClientTimeout = TimeSpan.FromSeconds(10);
 
     private static readonly TimeSpan MultiTargetAttemptTimeout = TimeSpan.FromMilliseconds(3500);
+
+    private static readonly TimeSpan BootstrapUdpTimeout = TimeSpan.FromMilliseconds(2500);
+
+    private static readonly IPEndPoint[] PublicBootstrapResolvers =
+    [
+        new IPEndPoint(IPAddress.Parse("1.1.1.1"), 53),
+        new IPEndPoint(IPAddress.Parse("9.9.9.9"), 53),
+    ];
 
     private readonly UdpClient _udp4;
 
@@ -65,7 +84,10 @@ public sealed class DnsProxyServer : IAsyncDisposable
     private volatile Dictionary<string, IPAddress> _bootstrapByHost =
         new(StringComparer.OrdinalIgnoreCase);
 
-    private readonly ConcurrentDictionary<string, byte> _resolvingHosts =
+    private readonly ConcurrentDictionary<string, (IPAddress Address, DateTimeOffset ExpiresUtc)> _resolvedBootstrapCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly ConcurrentDictionary<string, Task<IPAddress?>> _resolvingHosts =
         new(StringComparer.OrdinalIgnoreCase);
 
     private readonly HttpMessageHandler? _dohHandler;
@@ -253,6 +275,7 @@ public sealed class DnsProxyServer : IAsyncDisposable
     private void EnsureDohClient(IReadOnlyList<DnsUpstreamTarget> targets)
     {
         _bootstrapByHost = BuildBootstrapMap(targets);
+        _resolvedBootstrapCache.Clear();
         if (_httpClient is null && targets.Any(target => target.IsDoh))
         {
             _httpClient = _dohHandler is not null
@@ -466,80 +489,89 @@ public sealed class DnsProxyServer : IAsyncDisposable
         {
             try
             {
-                using var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                readTimeout.CancelAfter(TcpReadTimeout);
+                for (var queryIndex = 0; queryIndex < MaxTcpQueriesPerConnection && !cancellationToken.IsCancellationRequested; queryIndex++)
+                {
+                    queryReceived = false;
+                    using var lengthTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    lengthTimeout.CancelAfter(queryIndex == 0 ? TcpReadTimeout : TcpIdleTimeout);
 
-                var lengthBytes = await ReadExactAsync(stream, 2, readTimeout.Token).ConfigureAwait(false);
-                if (lengthBytes is null)
-                {
-                    return;
-                }
+                    var lengthBytes = await ReadExactAsync(stream, 2, lengthTimeout.Token).ConfigureAwait(false);
+                    if (lengthBytes is null)
+                    {
+                        return;
+                    }
 
-                var length = (lengthBytes[0] << 8) | lengthBytes[1];
-                if (length is <= 0 or > DnsProtocol.MaxQueryBytes)
-                {
-                    Interlocked.Increment(ref _errors);
-                    return;
-                }
-
-                var query = await ReadExactAsync(stream, length, readTimeout.Token).ConfigureAwait(false);
-                if (query is null)
-                {
-                    return;
-                }
-
-                queryReceived = true;
-                Interlocked.Increment(ref _queries);
-                if (!DnsProtocol.TryParseQuery(query, out var parsed) || parsed is null)
-                {
-                    Interlocked.Increment(ref _errors);
-                    await WriteTcpAsync(stream, DnsProtocol.BuildError(query, 1), readTimeout.Token)
-                        .ConfigureAwait(false);
-                    return;
-                }
-
-                var decision = _policy.Evaluate(parsed.Domain);
-                byte[] response;
-                if (decision.InvalidDomain)
-                {
-                    // Fail closed (FORMERR) when the query name cannot be normalized for policy evaluation
-                    // rather than forwarding raw bytes upstream uninspected.
-                    Interlocked.Increment(ref _errors);
-                    response = DnsProtocol.BuildResponse(query, parsed.QuestionEnd, 1);
-                }
-                else if (decision.Blocked)
-                {
-                    Interlocked.Increment(ref _blocked);
-                    RecordBlocked(
-                        parsed.Domain,
-                        decision,
-                        client.Client.RemoteEndPoint as IPEndPoint,
-                        tcp: true,
-                        cancellationToken);
-                    response = DnsProtocol.BuildResponse(query, parsed.QuestionEnd, 3);
-                }
-                else
-                {
-                    var forwarded = await ForwardToTargetsAsync(
-                        query,
-                        parsed.QuestionEnd,
-                        preferTcpForPlain: true,
-                        cancellationToken).ConfigureAwait(false);
-                    if (forwarded is null)
+                    var length = (lengthBytes[0] << 8) | lengthBytes[1];
+                    if (length is <= 0 or > DnsProtocol.MaxQueryBytes)
                     {
                         Interlocked.Increment(ref _errors);
-                        response = DnsProtocol.BuildResponse(query, parsed.QuestionEnd, 2);
+                        return;
+                    }
+
+                    using var bodyTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    bodyTimeout.CancelAfter(TcpReadTimeout);
+                    var query = await ReadExactAsync(stream, length, bodyTimeout.Token).ConfigureAwait(false);
+                    if (query is null)
+                    {
+                        return;
+                    }
+
+                    queryReceived = true;
+                    Interlocked.Increment(ref _queries);
+                    if (!DnsProtocol.TryParseQuery(query, out var parsed) || parsed is null)
+                    {
+                        Interlocked.Increment(ref _errors);
+                        using var errWriteTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                        errWriteTimeout.CancelAfter(TcpClientTimeout);
+                        await WriteTcpAsync(stream, DnsProtocol.BuildError(query, 1), errWriteTimeout.Token)
+                            .ConfigureAwait(false);
+                        return;
+                    }
+
+                    var decision = _policy.Evaluate(parsed.Domain);
+                    byte[] response;
+                    if (decision.InvalidDomain)
+                    {
+                        // Fail closed (FORMERR) when the query name cannot be normalized for policy evaluation
+                        // rather than forwarding raw bytes upstream uninspected.
+                        Interlocked.Increment(ref _errors);
+                        response = DnsProtocol.BuildResponse(query, parsed.QuestionEnd, 1);
+                    }
+                    else if (decision.Blocked)
+                    {
+                        Interlocked.Increment(ref _blocked);
+                        RecordBlocked(
+                            parsed.Domain,
+                            decision,
+                            client.Client.RemoteEndPoint as IPEndPoint,
+                            tcp: true,
+                            cancellationToken);
+                        response = DnsProtocol.BuildResponse(query, parsed.QuestionEnd, 3);
                     }
                     else
                     {
-                        Interlocked.Increment(ref _allowed);
-                        response = forwarded;
+                        var forwarded = await ForwardToTargetsAsync(
+                            parsed.Domain,
+                            query,
+                            parsed.QuestionEnd,
+                            preferTcpForPlain: true,
+                            cancellationToken).ConfigureAwait(false);
+                        if (forwarded is null)
+                        {
+                            Interlocked.Increment(ref _errors);
+                            response = DnsProtocol.BuildResponse(query, parsed.QuestionEnd, 2);
+                        }
+                        else
+                        {
+                            Interlocked.Increment(ref _allowed);
+                            response = forwarded;
+                        }
                     }
-                }
 
-                using var writeTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                writeTimeout.CancelAfter(TcpClientTimeout);
-                await WriteTcpAsync(stream, response, writeTimeout.Token).ConfigureAwait(false);
+                    using var writeTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    writeTimeout.CancelAfter(TcpClientTimeout);
+                    await WriteTcpAsync(stream, response, writeTimeout.Token).ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -556,6 +588,7 @@ public sealed class DnsProxyServer : IAsyncDisposable
     }
 
     private async Task<byte[]?> ForwardToTargetsAsync(
+        string domain,
         byte[] query,
         int questionEnd,
         bool preferTcpForPlain,
@@ -569,20 +602,45 @@ public sealed class DnsProxyServer : IAsyncDisposable
             return null;
         }
 
-        var response = await ForwardToTargetsCoreAsync(query, questionEnd, preferTcpForPlain, cancellationToken)
+        var response = await ForwardToTargetsCoreAsync(domain, query, questionEnd, preferTcpForPlain, cancellationToken)
             .ConfigureAwait(false);
         NoteForwardResult(response is not null);
         return response;
     }
 
     private async Task<byte[]?> ForwardToTargetsCoreAsync(
+        string domain,
         byte[] query,
         int questionEnd,
         bool preferTcpForPlain,
         CancellationToken cancellationToken)
     {
-        var attemptTimeout = _targets.Count > 1 ? MultiTargetAttemptTimeout : UpstreamTimeout;
-        foreach (var target in _targets)
+        var targets = _targets;
+        var attemptTimeout = targets.Count > 1 ? MultiTargetAttemptTimeout : UpstreamTimeout;
+
+        // Route private/LAN/corporate/VPN suffixes (e.g. *.local, *.lan, *.ts.net, *.corp,
+        // single-label hostnames, private reverse DNS) to preserved non-loopback system resolvers
+        // when outbound targets are public DoH, so EncryptDnsViaDoh does not break local/VPN DNS.
+        if (_dohHandler is null &&
+            DnsUpstream.IsLocalOrPrivateDomain(domain) &&
+            targets.Any(target => target.IsDoh))
+        {
+            var localResolvers = DnsUpstream.PreservedSystemResolvers;
+            foreach (var localEndpoint in localResolvers)
+            {
+                var localResponse = preferTcpForPlain
+                    ? await ForwardTcpEndpointAsync(localEndpoint, query, questionEnd, MultiTargetAttemptTimeout, cancellationToken)
+                        .ConfigureAwait(false)
+                    : await ForwardUdpEndpointAsync(localEndpoint, query, questionEnd, MultiTargetAttemptTimeout, cancellationToken)
+                        .ConfigureAwait(false);
+                if (localResponse is not null)
+                {
+                    return localResponse;
+                }
+            }
+        }
+
+        foreach (var target in targets)
         {
             if (target.IsDoh && target.DohUri is not null)
             {
@@ -687,23 +745,30 @@ public sealed class DnsProxyServer : IAsyncDisposable
         int maxBytes,
         CancellationToken cancellationToken)
     {
-        var buffer = new byte[maxBytes + 1];
+        using var memory = new MemoryStream(Math.Min(maxBytes, 4096));
+        var chunk = new byte[Math.Min(maxBytes + 1, 4096)];
         var total = 0;
-        while (total < buffer.Length)
+        while (true)
         {
+            var remaining = (maxBytes + 1) - total;
+            var toRead = Math.Min(chunk.Length, remaining);
             var read = await stream
-                .ReadAsync(buffer.AsMemory(total, buffer.Length - total), cancellationToken)
+                .ReadAsync(chunk.AsMemory(0, toRead), cancellationToken)
                 .ConfigureAwait(false);
             if (read == 0)
             {
-                return buffer[..total];
+                return memory.ToArray();
             }
 
             total += read;
-        }
+            if (total > maxBytes)
+            {
+                // Response exceeded MaxUpstreamResponseBytes.
+                return null;
+            }
 
-        // Response exceeded MaxUpstreamResponseBytes.
-        return null;
+            memory.Write(chunk, 0, read);
+        }
     }
 
     private HttpClient CreateDohHttpClient()
@@ -725,22 +790,8 @@ public sealed class DnsProxyServer : IAsyncDisposable
                      bootstrapIp is null ||
                      DnsUpstream.IsDisallowedUpstreamAddress(bootstrapIp)))
                 {
-                    bootstrapIp = null;
-                    if (_resolvingHosts.TryAdd(host, 0))
-                    {
-                        try
-                        {
-                            var addresses = await System.Net.Dns
-                                .GetHostAddressesAsync(host, cancellationToken)
-                                .ConfigureAwait(false);
-                            bootstrapIp = addresses.FirstOrDefault(address =>
-                                !DnsUpstream.IsDisallowedUpstreamAddress(address));
-                        }
-                        finally
-                        {
-                            _resolvingHosts.TryRemove(host, out _);
-                        }
-                    }
+                    bootstrapIp = await ResolveCustomDohBootstrapAsync(host, cancellationToken)
+                        .ConfigureAwait(false);
                 }
 
                 if (bootstrapIp is null || DnsUpstream.IsDisallowedUpstreamAddress(bootstrapIp))
@@ -771,6 +822,222 @@ public sealed class DnsProxyServer : IAsyncDisposable
         {
             Timeout = Timeout.InfiniteTimeSpan,
         };
+    }
+
+    /// <summary>
+    /// Resolves and caches custom DoH hostnames (NextDNS, Mullvad, ControlD, OpenDNS, etc.) via
+    /// direct non-loopback UDP DNS queries instead of calling <c>Dns.GetHostAddressesAsync</c>
+    /// back into <c>127.0.0.1:53</c>, avoiding bootstrap deadlocks.
+    /// </summary>
+    private async Task<IPAddress?> ResolveCustomDohBootstrapAsync(string host, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            return null;
+        }
+
+        if (_resolvedBootstrapCache.TryGetValue(host, out var cached) &&
+            cached.ExpiresUtc > DateTimeOffset.UtcNow &&
+            !DnsUpstream.IsDisallowedUpstreamAddress(cached.Address))
+        {
+            return cached.Address;
+        }
+
+        var inflight = _resolvingHosts.GetOrAdd(host, key => ResolveAndCacheBootstrapHostAsync(key));
+        try
+        {
+            return await inflight.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (inflight.IsCompleted)
+            {
+                _resolvingHosts.TryRemove(new KeyValuePair<string, Task<IPAddress?>>(host, inflight));
+            }
+        }
+    }
+
+    private async Task<IPAddress?> ResolveAndCacheBootstrapHostAsync(string host)
+    {
+        if (StrictOfflineGate.IsActive())
+        {
+            return null;
+        }
+
+        var resolvers = new List<IPEndPoint>();
+        var seen = new HashSet<IPEndPoint>();
+        foreach (var endpoint in DnsUpstream.PreservedSystemResolvers.Concat(PublicBootstrapResolvers))
+        {
+            if (!DnsUpstream.IsDisallowedUpstreamAddress(endpoint.Address) && seen.Add(endpoint))
+            {
+                resolvers.Add(endpoint);
+            }
+        }
+
+        foreach (var qtype in new ushort[] { 1, 28 }) // A first, then AAAA
+        {
+            var query = BuildBootstrapQuery(host, qtype);
+            if (query is null)
+            {
+                return null;
+            }
+
+            foreach (var resolver in resolvers)
+            {
+                var response = await ForwardUdpEndpointAsync(
+                    resolver,
+                    query,
+                    query.Length,
+                    BootstrapUdpTimeout,
+                    _cancellation.Token).ConfigureAwait(false);
+                if (response is not null &&
+                    TryExtractBootstrapAddress(response, query.Length, qtype, out var resolvedIp, out var ttlSeconds) &&
+                    resolvedIp is not null &&
+                    !DnsUpstream.IsDisallowedUpstreamAddress(resolvedIp))
+                {
+                    var ttl = TimeSpan.FromSeconds(Math.Clamp(ttlSeconds, 60, 300));
+                    _resolvedBootstrapCache[host] = (resolvedIp, DateTimeOffset.UtcNow + ttl);
+                    return resolvedIp;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static byte[]? BuildBootstrapQuery(string host, ushort qtype)
+    {
+        var trimmed = host.Trim().TrimEnd('.');
+        if (trimmed.Length == 0 || trimmed.Length > 253)
+        {
+            return null;
+        }
+
+        var labels = trimmed.Split('.');
+        var nameBytes = 1; // trailing zero label
+        foreach (var label in labels)
+        {
+            if (label.Length is 0 or > 63)
+            {
+                return null;
+            }
+
+            nameBytes += 1 + label.Length;
+        }
+
+        var query = new byte[DnsProtocol.HeaderLength + nameBytes + 4];
+        var id = (ushort)RandomNumberGenerator.GetInt32(1, 65535);
+        BinaryPrimitives.WriteUInt16BigEndian(query.AsSpan(0, 2), id);
+        BinaryPrimitives.WriteUInt16BigEndian(query.AsSpan(2, 2), 0x0100); // RD=1
+        BinaryPrimitives.WriteUInt16BigEndian(query.AsSpan(4, 2), 1); // QDCOUNT=1
+
+        var offset = DnsProtocol.HeaderLength;
+        foreach (var label in labels)
+        {
+            query[offset++] = (byte)label.Length;
+            Encoding.ASCII.GetBytes(label, query.AsSpan(offset, label.Length));
+            offset += label.Length;
+        }
+
+        query[offset++] = 0;
+        BinaryPrimitives.WriteUInt16BigEndian(query.AsSpan(offset, 2), qtype);
+        BinaryPrimitives.WriteUInt16BigEndian(query.AsSpan(offset + 2, 2), 1); // IN
+        return query;
+    }
+
+    private static bool TryExtractBootstrapAddress(
+        ReadOnlySpan<byte> response,
+        int questionEnd,
+        ushort expectedType,
+        out IPAddress? address,
+        out uint ttlSeconds)
+    {
+        address = null;
+        ttlSeconds = 300;
+        if (response.Length < questionEnd || (response[3] & 0x0F) != 0)
+        {
+            return false;
+        }
+
+        var answerCount = BinaryPrimitives.ReadUInt16BigEndian(response.Slice(6, 2));
+        var offset = questionEnd;
+        for (var i = 0; i < answerCount; i++)
+        {
+            if (!TrySkipDnsName(response, ref offset) || offset + 10 > response.Length)
+            {
+                return false;
+            }
+
+            var type = BinaryPrimitives.ReadUInt16BigEndian(response.Slice(offset, 2));
+            var rrClass = BinaryPrimitives.ReadUInt16BigEndian(response.Slice(offset + 2, 2));
+            var ttl = BinaryPrimitives.ReadUInt32BigEndian(response.Slice(offset + 4, 4));
+            var rdLength = BinaryPrimitives.ReadUInt16BigEndian(response.Slice(offset + 8, 2));
+            offset += 10;
+            if (offset + rdLength > response.Length)
+            {
+                return false;
+            }
+
+            if (rrClass == 1 && type == expectedType)
+            {
+                if (expectedType == 1 && rdLength == 4)
+                {
+                    address = new IPAddress(response.Slice(offset, 4));
+                    ttlSeconds = ttl;
+                    return true;
+                }
+
+                if (expectedType == 28 && rdLength == 16)
+                {
+                    address = new IPAddress(response.Slice(offset, 16));
+                    ttlSeconds = ttl;
+                    return true;
+                }
+            }
+
+            offset += rdLength;
+        }
+
+        return false;
+    }
+
+    private static bool TrySkipDnsName(ReadOnlySpan<byte> packet, ref int offset)
+    {
+        var steps = 0;
+        while (offset < packet.Length)
+        {
+            if (++steps > 128)
+            {
+                return false;
+            }
+
+            var len = packet[offset];
+            if (len == 0)
+            {
+                offset++;
+                return true;
+            }
+
+            if ((len & 0xC0) == 0xC0)
+            {
+                if (offset + 2 > packet.Length)
+                {
+                    return false;
+                }
+
+                offset += 2;
+                return true;
+            }
+
+            if ((len & 0xC0) != 0 || offset + 1 + len > packet.Length)
+            {
+                return false;
+            }
+
+            offset += 1 + len;
+        }
+
+        return false;
     }
 
     private static async Task<byte[]?> ForwardTcpEndpointAsync(
@@ -918,6 +1185,7 @@ public sealed class DnsProxyServer : IAsyncDisposable
         }
 
         var upstreamResponse = await ForwardToTargetsAsync(
+            parsed.Domain,
             query,
             parsed.QuestionEnd,
             preferTcpForPlain: false,
@@ -932,8 +1200,91 @@ public sealed class DnsProxyServer : IAsyncDisposable
             return;
         }
 
+        var clientMaxUdpBytes = ReadEdnsUdpPayloadSize(query, parsed.QuestionEnd);
+        var udpResponse = upstreamResponse.Length > clientMaxUdpBytes
+            ? BuildTruncatedUdpResponse(upstreamResponse, parsed.QuestionEnd)
+            : upstreamResponse;
+
         Interlocked.Increment(ref _allowed);
-        await SendAsync(client, upstreamResponse, request.RemoteEndPoint).ConfigureAwait(false);
+        await SendAsync(client, udpResponse, request.RemoteEndPoint).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Reads the client's advertised EDNS0 UDP payload size from the query's OPT RR (RFC 6891),
+    /// defaulting to 512 bytes when no OPT record is present.
+    /// </summary>
+    private static int ReadEdnsUdpPayloadSize(ReadOnlySpan<byte> query, int questionEnd)
+    {
+        if (query.Length <= questionEnd)
+        {
+            return DefaultUdpPayloadSize;
+        }
+
+        var anCount = BinaryPrimitives.ReadUInt16BigEndian(query.Slice(6, 2));
+        var nsCount = BinaryPrimitives.ReadUInt16BigEndian(query.Slice(8, 2));
+        var arCount = BinaryPrimitives.ReadUInt16BigEndian(query.Slice(10, 2));
+        if (arCount == 0)
+        {
+            return DefaultUdpPayloadSize;
+        }
+
+        var offset = questionEnd;
+        var skipBeforeAdditional = anCount + nsCount;
+        for (var i = 0; i < skipBeforeAdditional; i++)
+        {
+            if (!TrySkipDnsName(query, ref offset) || offset + 10 > query.Length)
+            {
+                return DefaultUdpPayloadSize;
+            }
+
+            var rdLen = BinaryPrimitives.ReadUInt16BigEndian(query.Slice(offset + 8, 2));
+            offset += 10 + rdLen;
+            if (offset > query.Length)
+            {
+                return DefaultUdpPayloadSize;
+            }
+        }
+
+        for (var i = 0; i < arCount; i++)
+        {
+            var nameStart = offset;
+            if (!TrySkipDnsName(query, ref offset) || offset + 10 > query.Length)
+            {
+                return DefaultUdpPayloadSize;
+            }
+
+            var rrType = BinaryPrimitives.ReadUInt16BigEndian(query.Slice(offset, 2));
+            var rrClass = BinaryPrimitives.ReadUInt16BigEndian(query.Slice(offset + 2, 2));
+            var rdLen = BinaryPrimitives.ReadUInt16BigEndian(query.Slice(offset + 8, 2));
+            offset += 10 + rdLen;
+            if (offset > query.Length)
+            {
+                return DefaultUdpPayloadSize;
+            }
+
+            // RFC 6891 §6.1.2: OPT RR has NAME = 0 (root, 1 byte) and TYPE = 41.
+            if (rrType == 41 && offset - (10 + rdLen) == nameStart + 1 && query[nameStart] == 0)
+            {
+                return Math.Clamp((int)rrClass, DefaultUdpPayloadSize, MaxUdpPayloadSize);
+            }
+        }
+
+        return DefaultUdpPayloadSize;
+    }
+
+    /// <summary>
+    /// Builds an RFC 1035 truncated UDP response (TC=1) containing the header and question section
+    /// so stub resolvers immediately retry over TCP instead of receiving an oversized datagram.
+    /// </summary>
+    private static byte[] BuildTruncatedUdpResponse(ReadOnlySpan<byte> upstreamResponse, int questionEnd)
+    {
+        var length = Math.Clamp(questionEnd, DnsProtocol.HeaderLength, upstreamResponse.Length);
+        var truncated = upstreamResponse[..length].ToArray();
+        truncated[2] |= 0x02; // Set TC (TrunCation) bit
+        BinaryPrimitives.WriteUInt16BigEndian(truncated.AsSpan(6, 2), 0); // ANCOUNT
+        BinaryPrimitives.WriteUInt16BigEndian(truncated.AsSpan(8, 2), 0); // NSCOUNT
+        BinaryPrimitives.WriteUInt16BigEndian(truncated.AsSpan(10, 2), 0); // ARCOUNT
+        return truncated;
     }
 
     private static async Task<byte[]?> ForwardUdpEndpointAsync(

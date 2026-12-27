@@ -101,11 +101,20 @@ public sealed class PrivacyShieldPolicy
         "ocsp.pki.goog",
         "crl.pki.goog",
         "o.lencr.org",
+        "c.lencr.org",
         "ocsp.sectigo.com",
         "crl.sectigo.com",
         "oneocsp.microsoft.com",
         "crl.microsoft.com",
         "mscrl.microsoft.com",
+        // Bot / human verification challenges
+        "challenges.cloudflare.com",
+        "hcaptcha.com",
+        "recaptcha.net",
+        // Linux OS security & package repositories
+        "archive.ubuntu.com",
+        "security.ubuntu.com",
+        "deb.debian.org",
     ];
 
     /// <summary>
@@ -255,6 +264,10 @@ public sealed class PrivacyShieldPolicy
         // Auth, Mail, Cloud & Productivity (Microsoft, Apple, Google — excluding ad/telemetry hosts)
         "login.microsoftonline.com",
         "login.live.com",
+        "msauth.net",
+        "msftauth.net",
+        "okta.com",
+        "auth0.com",
         "account.microsoft.com",
         "account.live.com",
         "outlook.com",
@@ -295,6 +308,7 @@ public sealed class PrivacyShieldPolicy
         "zoom.com",
         "slack.com",
         "slack-edge.com",
+        "slack-imgs.com",
         "webex.com",
         // Streaming & Media
         "spotify.com",
@@ -322,6 +336,9 @@ public sealed class PrivacyShieldPolicy
         "files.pythonhosted.org",
         "crates.io",
         "nuget.org",
+        "proxy.golang.org",
+        "static.rust-lang.org",
+        "formulae.brew.sh",
         "docker.com",
         "docker.io",
         "stackoverflow.com",
@@ -354,7 +371,9 @@ public sealed class PrivacyShieldPolicy
         "mullvad.net",
         "tailscale.com",
         "stripe.com",
+        "stripecdn.com",
         "paypal.com",
+        "paypalobjects.com",
         "wise.com",
         "revolut.com",
     ];
@@ -379,35 +398,60 @@ public sealed class PrivacyShieldPolicy
 
     private readonly record struct PackedRule(PrivacyCategory Category, ushort SourceIndex);
 
+    private static readonly Dictionary<string, PackedRule> EmptyCatalog =
+        new(0, StringComparer.OrdinalIgnoreCase);
+
     private readonly Dictionary<string, PackedRule> _overlayBlocked;
     private readonly Dictionary<string, PackedRule> _catalogBlocked;
     private readonly string[] _sourcePalette;
     private readonly HashSet<string> _allowed;
+    private readonly PrivacyCategory _activeCategories;
+    private readonly HashSet<ushort>? _enabledSourceIndices;
+    private readonly bool _sourceFilterActive;
 
     private PrivacyShieldPolicy(
         Dictionary<string, PackedRule> overlayBlocked,
         Dictionary<string, PackedRule> catalogBlocked,
         string[] sourcePalette,
         HashSet<string> allowed,
-        IReadOnlyList<PrivacyShieldStarterRule> starterRulesUsed)
+        IReadOnlyList<PrivacyShieldStarterRule> starterRulesUsed,
+        PrivacyCategory activeCategories,
+        HashSet<ushort>? enabledSourceIndices,
+        bool sourceFilterActive)
     {
         _overlayBlocked = overlayBlocked;
         _catalogBlocked = catalogBlocked;
         _sourcePalette = sourcePalette;
         _allowed = allowed;
-        var overlap = 0;
-        if (catalogBlocked.Count > 0)
+        _activeCategories = activeCategories;
+        _enabledSourceIndices = enabledSourceIndices;
+        _sourceFilterActive = sourceFilterActive;
+
+        var activeCatalogCount = 0;
+        if (catalogBlocked.Count > 0 &&
+            activeCategories != PrivacyCategory.None &&
+            enabledSourceIndices is not { Count: 0 })
         {
-            foreach (var key in overlayBlocked.Keys)
+            foreach (var (key, entry) in catalogBlocked)
             {
-                if (catalogBlocked.ContainsKey(key))
+                if ((entry.Category & activeCategories) == 0)
                 {
-                    overlap++;
+                    continue;
+                }
+
+                if (enabledSourceIndices is not null && !enabledSourceIndices.Contains(entry.SourceIndex))
+                {
+                    continue;
+                }
+
+                if (!overlayBlocked.ContainsKey(key))
+                {
+                    activeCatalogCount++;
                 }
             }
         }
 
-        RuleCount = Math.Min(MaxRules, overlayBlocked.Count + catalogBlocked.Count - overlap);
+        RuleCount = Math.Min(MaxRules, overlayBlocked.Count + activeCatalogCount);
         StarterRulesUsed = starterRulesUsed;
     }
 
@@ -469,23 +513,30 @@ public sealed class PrivacyShieldPolicy
             }
         }
 
-        return BuildOverlay(settings, catalogBlocked, [.. paletteList]);
+        var sourceFilterActive = settings.EnabledSourceIds.Count > 0;
+        return BuildOverlay(settings, catalogBlocked, [.. paletteList], sourceFilterActive);
     }
 
     /// <summary>
     /// Returns a policy updated with <paramref name="settings"/> while sharing the compiled
     /// third-party catalog dictionary so settings edits never duplicate catalog entries.
+    /// When all previously enabled sources are turned off, catalog entries are cleared.
     /// </summary>
     public PrivacyShieldPolicy WithSettings(PrivacyShieldSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        return BuildOverlay(settings, _catalogBlocked, _sourcePalette);
+        var sourceFilterActive = _sourceFilterActive || settings.EnabledSourceIds.Count > 0;
+        var catalog = sourceFilterActive && settings.EnabledSourceIds.Count == 0
+            ? EmptyCatalog
+            : _catalogBlocked;
+        return BuildOverlay(settings, catalog, _sourcePalette, sourceFilterActive);
     }
 
     private static PrivacyShieldPolicy BuildOverlay(
         PrivacyShieldSettings settings,
         Dictionary<string, PackedRule> catalogBlocked,
-        string[] sourcePalette)
+        string[] sourcePalette,
+        bool sourceFilterActive)
     {
         var overlayBlocked = new Dictionary<string, PackedRule>(StringComparer.OrdinalIgnoreCase);
         var used = new List<PrivacyShieldStarterRule>();
@@ -527,14 +578,48 @@ public sealed class PrivacyShieldPolicy
             }
         }
 
-        return new PrivacyShieldPolicy(overlayBlocked, catalogBlocked, sourcePalette, allowed, used);
+        HashSet<ushort>? enabledSourceIndices = null;
+        if (sourceFilterActive)
+        {
+            enabledSourceIndices = [];
+            if (settings.EnabledSourceIds.Count > 0)
+            {
+                var enabledSet = new HashSet<string>(settings.EnabledSourceIds, StringComparer.OrdinalIgnoreCase);
+                for (ushort i = 0; i < sourcePalette.Length; i++)
+                {
+                    if (enabledSet.Contains(sourcePalette[i]))
+                    {
+                        enabledSourceIndices.Add(i);
+                    }
+                }
+            }
+        }
+
+        return new PrivacyShieldPolicy(
+            overlayBlocked,
+            catalogBlocked,
+            sourcePalette,
+            allowed,
+            used,
+            settings.Categories,
+            enabledSourceIndices,
+            sourceFilterActive);
     }
+
+    private bool IsCatalogRuleActive(PackedRule entry) =>
+        (entry.Category & _activeCategories) != 0 &&
+        (_enabledSourceIndices is null || _enabledSourceIndices.Contains(entry.SourceIndex));
 
     public DnsPolicyDecision Evaluate(string? domain)
     {
         var normalized = NormalizeDomain(domain) ?? TryExtractLongestValidSuffix(domain);
         if (normalized is null)
         {
+            if (TryClassifyPassthroughQuery(domain, out var passthroughReason))
+            {
+                return new DnsPolicyDecision(false, PrivacyCategory.None, null, passthroughReason);
+            }
+
             return new DnsPolicyDecision(false, PrivacyCategory.None, null, "Invalid or empty domain name.", InvalidDomain: true);
         }
 
@@ -570,7 +655,9 @@ public sealed class PrivacyShieldPolicy
                     _sourcePalette[overlayEntry.SourceIndex]);
             }
 
-            if (!isProtected && catalogLookup.TryGetValue(current, out var catalogEntry))
+            if (!isProtected &&
+                catalogLookup.TryGetValue(current, out var catalogEntry) &&
+                IsCatalogRuleActive(catalogEntry))
             {
                 return new DnsPolicyDecision(
                     true,
@@ -659,6 +746,140 @@ public sealed class PrivacyShieldPolicy
         }
 
         return longestValid;
+    }
+
+    private static bool TryClassifyPassthroughQuery(string? value, out string reason)
+    {
+        reason = string.Empty;
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        var trimmed = value.Trim();
+        if (trimmed == ".")
+        {
+            reason = "Root domain query forwarded without blocklist lookup.";
+            return true;
+        }
+
+        var candidate = trimmed.EndsWith('.') ? trimmed[..^1] : trimmed;
+        if (candidate.Length == 0 || candidate.Length > 253 || IPAddress.TryParse(candidate, out _))
+        {
+            return false;
+        }
+
+        // Valid single-label hostname (e.g. localhost, nas, router, postgres).
+        if (!candidate.Contains('.'))
+        {
+            if (IsValidHostnameLabel(candidate))
+            {
+                reason = "Single-label hostname forwarded without blocklist lookup.";
+                return true;
+            }
+
+            return false;
+        }
+
+        // DNS-SD PTR/SRV/TXT service instance names may contain spaces in labels
+        // (e.g. "My Printer._ipp._tcp.local" or "My Printer.local").
+        if (candidate.Contains(' ') && IsValidDnsSdName(candidate))
+        {
+            reason = "DNS-SD service name forwarded without blocklist lookup.";
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsValidHostnameLabel(string label)
+    {
+        string ascii;
+        if (IsAsciiLowerable(label))
+        {
+            ascii = label;
+        }
+        else
+        {
+            try
+            {
+                ascii = (t_idnMapping ??= new IdnMapping()).GetAscii(label);
+            }
+            catch (ArgumentException)
+            {
+                return false;
+            }
+        }
+
+        if (ascii.Length is 0 or > 63 || ascii[0] == '-' || ascii[^1] == '-')
+        {
+            return false;
+        }
+
+        foreach (var ch in ascii)
+        {
+            if (!char.IsAsciiLetterOrDigit(ch) && ch is not '-' and not '_')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsValidDnsSdName(string name)
+    {
+        var labelStart = 0;
+        var labelCount = 0;
+        for (var i = 0; i <= name.Length; i++)
+        {
+            if (i < name.Length && name[i] != '.')
+            {
+                continue;
+            }
+
+            var labelLength = i - labelStart;
+            if (labelLength is 0 or > 63)
+            {
+                return false;
+            }
+
+            var isLast = i == name.Length;
+            if (isLast)
+            {
+                if (!IsValidHostnameLabel(name[labelStart..i]))
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                var hasNonSpace = false;
+                for (var j = labelStart; j < i; j++)
+                {
+                    var ch = name[j];
+                    if (ch is < (char)0x20 or > (char)0x7E)
+                    {
+                        return false;
+                    }
+
+                    if (ch != ' ')
+                    {
+                        hasNonSpace = true;
+                    }
+                }
+
+                if (!hasNonSpace)
+                {
+                    return false;
+                }
+            }
+
+            labelCount++;
+            labelStart = i + 1;
+        }
+
+        return labelCount >= 2;
     }
 
     public static string? NormalizeDomain(string? value)
