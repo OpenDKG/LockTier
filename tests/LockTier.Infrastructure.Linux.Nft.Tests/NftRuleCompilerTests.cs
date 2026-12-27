@@ -79,7 +79,7 @@ public sealed class NftRuleCompilerTests
         var guardAt = script.IndexOf("ip daddr 127.0.0.0/8 accept", StringComparison.Ordinal);
         Assert.True(guardAt < blockAt && blockAt < allowAt, script);
         Assert.Contains("meta l4proto tcp socket cgroupv2 level 2 \"locktier.slice/a-0011223344556677\" tcp dport { 80 } counter accept comment", script, StringComparison.Ordinal);
-        Assert.Contains("\tchain locktier_in {\n\t\ttype filter hook input priority filter; policy accept;\n\t\tip saddr 127.0.0.0/8 accept\n\t\tip6 saddr ::1 accept\n\t\tmeta l4proto tcp socket cgroupv2 level 2 \"locktier.slice/a-0011223344556677\" ip saddr { 10.0.0.0/8 } tcp sport { 1024-65535 } counter meta nftrace set 1 reject with tcp reset comment \"locktier:11111111-1111-1111-1111-111111111111:1\"\n\t}\n", script, StringComparison.Ordinal);
+        Assert.Contains("\tchain locktier_in {\n\t\ttype filter hook input priority filter; policy accept;\n\t\tct direction reply accept\n\t\tip saddr 127.0.0.0/8 accept\n\t\tip6 saddr ::1 accept\n\t\tmeta l4proto tcp socket cgroupv2 level 2 \"locktier.slice/a-0011223344556677\" ip saddr { 10.0.0.0/8 } tcp sport { 1024-65535 } counter meta nftrace set 1 reject with tcp reset comment \"locktier:11111111-1111-1111-1111-111111111111:1\"\n\t}\n", script, StringComparison.Ordinal);
     }
 
     [Fact]

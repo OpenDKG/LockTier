@@ -124,16 +124,17 @@ final class FilterDataProvider: NEFilterDataProvider {
 
         let info = FlowInspector.describe(socketFlow)
         let table = rules.snapshot()
-        // The real socket owner is only looked up for DNS ports: a resolver-delegated DNS flow is
-        // the one case where it changes the verdict (RuleTable.decide; v13 outage fix).
-        let owner = info.remotePort.flatMap { UInt16(exactly: $0) }.map(ResolverDelegation.dnsPorts.contains) == true
-            ? FlowInspector.socketOwner(flow, attributedPid: info.pid) : nil
+        // The real socket owner is looked up for DNS ports (53/443/853) and when remotePort is nil
+        // (unconnected UDP sockets) so mDNSResponder-delegated lookups are never misattributed.
+        let mayBeResolverDNS = info.remotePort == nil
+            || info.remotePort.flatMap { UInt16(exactly: $0) }.map(ResolverDelegation.dnsPorts.contains) == true
+        let owner = mayBeResolverDNS ? FlowInspector.socketOwner(flow, attributedPid: info.pid) : nil
         let decision = table.decide(info.key, attributedPid: info.pid, owner: owner)
 
         // Unconnected UDP sockets and hostname-only NWHostEndpoints can arrive with
-        // remoteAddress == nil (or remotePort == nil). When an app-matched scoped block rule
-        // exists (e.g. Agent Lockdown with NonLoopbackRanges), do not fail-open with `.allow()`;
-        // defer to handleOutboundData / handleInboundData so the flow is evaluated once data is sent.
+        // remoteAddress == nil (or remotePort == nil). Defer to handleOutboundData / handleInboundData
+        // only when a broad lockdown block rule (or port-scoped rule with missing port) applies;
+        // narrow IP-scoped block rules do not fail-closed drop unresolved UDP/QUIC or hostname flows.
         if decision.action == .allow,
            table.pendingScopedBlockRuleId(info.key, attributedPid: info.pid, owner: owner) != nil {
             let filterVerdict: NEFilterNewFlowVerdict = info.direction == .inbound
@@ -176,8 +177,9 @@ final class FilterDataProvider: NEFilterDataProvider {
 
         let info = FlowInspector.describe(socketFlow)
         let table = rules.snapshot()
-        let owner = info.remotePort.flatMap { UInt16(exactly: $0) }.map(ResolverDelegation.dnsPorts.contains) == true
-            ? FlowInspector.socketOwner(flow, attributedPid: info.pid) : nil
+        let mayBeResolverDNS = info.remotePort == nil
+            || info.remotePort.flatMap { UInt16(exactly: $0) }.map(ResolverDelegation.dnsPorts.contains) == true
+        let owner = mayBeResolverDNS ? FlowInspector.socketOwner(flow, attributedPid: info.pid) : nil
         let decision = table.decide(info.key, attributedPid: info.pid, owner: owner)
 
         if decision.action == .block {

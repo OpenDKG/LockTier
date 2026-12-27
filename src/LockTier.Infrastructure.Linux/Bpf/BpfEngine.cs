@@ -1528,6 +1528,93 @@ public sealed class BpfEngine : IEnforcementLayer, IDisposable
             .ToList();
     }
 
+    /// <summary>
+    /// Best-effort static recovery/uninstall cleanup: detaches every LockTier BPF program from
+    /// <c>cgroupRoot</c> and removes <c>/sys/fs/bpf/locktier*</c> pin trees when confirmed detached,
+    /// so uninstall or <c>--recover-network</c> never leaves apps with permanent <c>EPERM</c>.
+    /// </summary>
+    public static IReadOnlyList<string> DetachAndUnpinAll(
+        IProcessRunner runner,
+        BpfEnginePaths? paths = null,
+        Action<string>? log = null)
+    {
+        ArgumentNullException.ThrowIfNull(runner);
+        var effectivePaths = paths ?? BpfEnginePaths.Default;
+        var found = new List<string>();
+        var bpftool = ResolveBpftoolExecutable();
+        if (bpftool is null)
+        {
+            log?.Invoke("BPF cleanup skipped: bpftool was not found in trusted system paths.");
+            return found;
+        }
+
+        ProcessResult Exec(params string[] args)
+        {
+            try
+            {
+                return runner.Run(bpftool, args, Timeout);
+            }
+            catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                return new ProcessResult(127, string.Empty, exception.Message);
+            }
+        }
+
+        var trees = new[] { effectivePaths.PinDirectory, effectivePaths.PinDirectory + "-next" };
+        foreach (var tree in trees)
+        {
+            foreach (var (hook, program) in BpfLayout.Programs)
+            {
+                var pin = Path.Combine(tree, program);
+                if (File.Exists(pin) && Exec("cgroup", "detach", effectivePaths.CgroupRoot, hook, "pinned", pin).Succeeded)
+                {
+                    found.Add($"pinned {program}");
+                }
+            }
+        }
+
+        var hooks = BpfLayout.Programs.ToDictionary(program => program.Program, program => program.Hook, StringComparer.Ordinal);
+        var show = Exec("-j", "cgroup", "show", effectivePaths.CgroupRoot);
+        var listed = show.Succeeded ? BpfMapDump.ParseAttached(show.StandardOutput) : null;
+        if (listed is not null)
+        {
+            foreach (var attached in listed.Where(item => hooks.ContainsKey(item.Name)))
+            {
+                if (Exec("cgroup", "detach", effectivePaths.CgroupRoot, hooks[attached.Name], "id", attached.Id.ToString(CultureInfo.InvariantCulture)).Succeeded)
+                {
+                    found.Add($"attached {attached.Name} id {attached.Id}");
+                }
+            }
+        }
+
+        var verify = Exec("-j", "cgroup", "show", effectivePaths.CgroupRoot);
+        var remaining = verify.Succeeded ? BpfMapDump.ParseAttached(verify.StandardOutput) : null;
+        if (remaining is not null && !remaining.Any(item => hooks.ContainsKey(item.Name)))
+        {
+            foreach (var tree in trees)
+            {
+                try
+                {
+                    if (Directory.Exists(tree))
+                    {
+                        Directory.Delete(tree, recursive: true);
+                        found.Add("pins " + tree);
+                    }
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    log?.Invoke($"BPF cleanup: could not remove {tree}: {exception.Message}");
+                }
+            }
+        }
+
+        return found;
+    }
+
+    private static string? ResolveBpftoolExecutable() =>
+        BpfCapabilityProbe.ResolveBpftoolPath()
+        ?? (OperatingSystem.IsLinux() ? null : BpfCapabilityProbe.TrustedBpftoolPaths[0]);
+
     private ProcessResult Run(params string[] arguments) => Run((IReadOnlyList<string>)arguments);
 
     /// <summary>One bpftool call; a missing/unrunnable bpftool is a failed result (exit 127), never an exception.</summary>
@@ -1535,7 +1622,13 @@ public sealed class BpfEngine : IEnforcementLayer, IDisposable
     {
         try
         {
-            return _runner.Run(BpfCapabilityProbe.Bpftool, arguments, Timeout);
+            var bpftool = ResolveBpftoolExecutable();
+            if (bpftool is null)
+            {
+                return new ProcessResult(127, string.Empty, "bpftool could not be found in trusted system paths.");
+            }
+
+            return _runner.Run(bpftool, arguments, Timeout);
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException or InvalidOperationException)
         {

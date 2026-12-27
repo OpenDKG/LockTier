@@ -276,6 +276,9 @@ enum RuleAction: String {
 struct CompiledRule {
     let id: String
     let action: RuleAction
+    /// nil = any app. Otherwise the raw configured path before symlink resolution, kept so
+    /// `RuleStore` can detect symlink target changes (e.g. `brew upgrade`) and reload.
+    let rawAppPath: String?
     /// nil = any app. Otherwise the resolved (realpath) rule path, matched exactly or as a
     /// directory/bundle prefix, case-insensitively, against the socket owner *and* the
     /// responsible process of a flow (either match counts).
@@ -295,11 +298,16 @@ struct CompiledRule {
     /// apply to loopback flows (a "block app X" rule must not cut X off from local
     /// services such as the Privacy Shield resolver on 127.0.0.1:53).
     let coversLoopback: Bool
+    /// True when `addresses` represents a broad internet/non-loopback lockdown scope (e.g.
+    /// `NonLoopbackRanges` or `0.0.0.0/0` / `::/0`) rather than a narrow IP block. Only broad
+    /// lockdown rules fail-closed when `remoteAddress` is nil (unconnected UDP or `.name(...)`).
+    let isBroadNonLoopbackScope: Bool
 
     init(id: String, action: RuleAction, appPath: String?, inbound: Bool, outbound: Bool, proto: FlowProtocol?,
-         addresses: [AddressMatcher]?, ports: PortSet?) {
+         addresses: [AddressMatcher]?, ports: PortSet?, rawAppPath: String? = nil) {
         self.id = id
         self.action = action
+        self.rawAppPath = rawAppPath ?? appPath
         self.appPath = appPath
         self.foldedAppPath = appPath.map(PathMatch.fold)
         self.inbound = inbound
@@ -308,6 +316,22 @@ struct CompiledRule {
         self.addresses = addresses
         self.ports = ports
         self.coversLoopback = addresses?.contains(where: \.namesLoopback) ?? false
+        self.isBroadNonLoopbackScope = CompiledRule.computeIsBroadNonLoopbackScope(addresses)
+    }
+
+    private static func computeIsBroadNonLoopbackScope(_ addresses: [AddressMatcher]?) -> Bool {
+        guard let addresses, !addresses.isEmpty else { return false }
+        var coversBroadV4 = false
+        var coversBroadV6 = false
+        for matcher in addresses {
+            if case let .cidr(_, prefix) = matcher {
+                if prefix == 0 { return true }
+                // NonLoopbackRanges includes 128.0.0.0/1 for IPv4 and 2000::/3 for IPv6.
+                if prefix <= 1 { coversBroadV4 = true }
+                if prefix <= 3 { coversBroadV6 = true }
+            }
+        }
+        return coversBroadV4 && coversBroadV6
     }
 
     func matches(_ flow: FlowKey) -> Bool {
@@ -333,8 +357,9 @@ struct CompiledRule {
     }
 
     /// True when the rule matches the flow's direction, protocol and app, and was only prevented
-    /// from matching by a missing remote address (unconnected UDP or hostname-only NWHostEndpoint)
-    /// or missing remote port on an address- or port-scoped rule.
+    /// from matching by a missing remote address on a broad non-loopback lockdown rule (never on
+    /// narrow IP-scoped rules, so unconnected UDP/QUIC/HTTP3 and `.name(...)` flows are not
+    /// fail-closed dropped) or a missing remote port on a port-scoped rule.
     func matchesPendingEndpoint(_ flow: FlowKey) -> Bool {
         switch flow.direction {
         case .inbound where !inbound: return false
@@ -350,6 +375,9 @@ struct CompiledRule {
         if let remote = flow.remoteAddress, remote.isLoopback, !coversLoopback { return false }
         let missingAddress = addresses != nil && flow.remoteAddress == nil
         let missingPort = ports != nil && flow.remotePort == nil
+        if missingAddress && !isBroadNonLoopbackScope {
+            return false
+        }
         guard missingAddress || missingPort else { return false }
         if let addresses, let remote = flow.remoteAddress, !addresses.contains(where: { $0.contains(remote) }) {
             return false
@@ -525,6 +553,7 @@ final class RuleTable: @unchecked Sendable {
 
         // appPath: "" or "*" = any app; trailing slashes are ignored; symlinks resolved when
         // the path exists (so "/var/..." and "/private/var/..." compare equal).
+        var rawAppPath: String? = nil
         var appPath: String? = nil
         if let p = dict["appPath"] as? String {
             var trimmed = p.trimmingCharacters(in: .whitespaces)
@@ -533,6 +562,7 @@ final class RuleTable: @unchecked Sendable {
                 guard trimmed.hasPrefix("/") else {
                     return .failure(RuleProblem(message: "appPath is not absolute: \(trimmed)"))
                 }
+                rawAppPath = trimmed
                 appPath = resolvePath(trimmed)
             }
         }
@@ -578,7 +608,7 @@ final class RuleTable: @unchecked Sendable {
         }
 
         return .success(CompiledRule(id: id, action: action, appPath: appPath, inbound: inbound, outbound: outbound,
-                                     proto: proto, addresses: addresses, ports: ports))
+                                     proto: proto, addresses: addresses, ports: ports, rawAppPath: rawAppPath))
     }
 
     private static func int64(_ value: Any?) -> Int64? {
@@ -616,16 +646,19 @@ struct FlowDecision: Equatable {
 }
 
 enum ResolverDelegation {
-    /// DNS (53) and DNS over TLS (853), UDP or TCP. 5353 (mDNS) is link-local multicast that
-    /// mDNSResponder sends on its own sockets; it is not exempted.
-    static let dnsPorts: Set<UInt16> = [53, 853]
+    /// DNS (53), Encrypted DNS / DoH (443), and DNS over TLS (853), UDP or TCP. 5353 (mDNS) is
+    /// link-local multicast that mDNSResponder sends on its own sockets; it is not exempted.
+    static let dnsPorts: Set<UInt16> = [53, 443, 853]
 
     /// True when the flow is a DNS query that the verified system resolver sends from its own
     /// socket while macOS attributes it to another process (`attributedPid`).
     static func isDelegatedResolverDNS(_ flow: FlowKey, attributedPid: Int32, owner: SocketOwner?) -> Bool {
         guard let owner, owner.isSystemResolver, owner.pid > 0, owner.pid != attributedPid else { return false }
         guard flow.direction == .outbound, flow.proto == .udp || flow.proto == .tcp else { return false }
-        guard let port = flow.remotePort, dnsPorts.contains(port) else { return false }
+        if let port = flow.remotePort {
+            return dnsPorts.contains(port)
+        }
+        // Unconnected UDP sockets owned by verified mDNSResponder may have remotePort == nil.
         return true
     }
 }

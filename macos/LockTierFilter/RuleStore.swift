@@ -45,6 +45,9 @@ final class RuleStore: @unchecked Sendable {
     /// Rejected rules already logged, as "id\u{0}reason" (review #15: log once, not per reload).
     private var loggedRejections: Set<String> = []
     private var loggedFileRejection: String?
+    /// Counts 1-second poll ticks to periodically refresh symlink realpaths (e.g. after `brew upgrade`).
+    private var pollTicks: Int = 0
+    private static let realpathRefreshIntervalTicks = 15
 
     /// Called on the loader queue after a new table has been installed.
     var onReload: ((RuleTable) -> Void)?
@@ -71,6 +74,11 @@ final class RuleStore: @unchecked Sendable {
             timer.setEventHandler { [weak self] in
                 guard let self else { return }
                 if self.dirSource == nil { self.armDirectoryWatch() }
+                self.pollTicks += 1
+                if self.pollTicks >= Self.realpathRefreshIntervalTicks {
+                    self.pollTicks = 0
+                    self.refreshRealpathsIfNeeded()
+                }
                 self.reloadIfChanged(reason: "poll")
             }
             timer.resume()
@@ -154,6 +162,21 @@ final class RuleStore: @unchecked Sendable {
         return FileSignature(device: st.st_dev, inode: st.st_ino, size: st.st_size,
                              mtimeSec: st.st_mtimespec.tv_sec, mtimeNsec: st.st_mtimespec.tv_nsec,
                              uid: st.st_uid, mode: st.st_mode)
+    }
+
+    /// Re-checks `realpath` on active rules' raw `appPath`s so package upgrades (e.g. `brew upgrade`
+    /// updating `/opt/homebrew/bin/...` symlinks) automatically recompile the rule table.
+    private func refreshRealpathsIfNeeded() {
+        let table = snapshot()
+        let allRules = table.blockRules + table.allowRules
+        for rule in allRules {
+            guard let raw = rule.rawAppPath, let resolved = rule.appPath else { continue }
+            if PathMatch.resolve(raw) != resolved {
+                lastSignature = nil
+                reloadIfChanged(reason: "realpath-refresh")
+                return
+            }
+        }
     }
 
     private func reloadIfChanged(reason: String) {

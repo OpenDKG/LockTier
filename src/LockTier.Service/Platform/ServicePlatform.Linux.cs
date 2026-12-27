@@ -129,6 +129,58 @@ internal static class LinuxServicePlatform
     public static (INetworkRecoveryDnsAdapter Dns, IOwnedRuleRecoveryAdapter Firewall, IDisposable? Owner) CreateRecoveryAdapters()
     {
         var firewall = LinuxEnforcement.CreateAdapter(LinuxServicePaths.Default, NullFilterEventSink.Instance);
-        return (LinuxDnsRecoveryAdapter.Create(), firewall, firewall);
+        var recovery = new LinuxBpfRecoveryFirewallAdapter(firewall);
+        return (LinuxDnsRecoveryAdapter.Create(), recovery, recovery);
+    }
+
+    /// <summary>
+    /// Wraps <see cref="NftFirewallPolicyAdapter"/> during offline <c>--recover-network</c> so
+    /// pinned/attached LockTier BPF programs (<c>/sys/fs/bpf/locktier*</c>) are also detached and
+    /// unpinned instead of leaving apps with permanent <c>EPERM</c> until reboot.
+    /// </summary>
+    private sealed class LinuxBpfRecoveryFirewallAdapter(NftFirewallPolicyAdapter inner)
+        : IOwnedRuleRecoveryAdapter, IDisposable
+    {
+        private bool _bpfCleaned;
+        private bool _disposed;
+
+        public Task<OwnedRulePresence> InspectOwnedRuleAsync(
+            Guid managedRuleId,
+            LockTier.Contracts.Firewall.FirewallDirection direction,
+            CancellationToken ct) =>
+            inner.InspectOwnedRuleAsync(managedRuleId, direction, ct);
+
+        public async Task<LockTier.Contracts.Firewall.RuleApplyResult> RemoveCapturedOwnedRuleAsync(
+            Guid managedRuleId,
+            LockTier.Contracts.Firewall.FirewallDirection direction,
+            CancellationToken ct)
+        {
+            var result = await inner.RemoveCapturedOwnedRuleAsync(managedRuleId, direction, ct).ConfigureAwait(false);
+            CleanupBpfOnce();
+            return result;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            CleanupBpfOnce();
+            inner.Dispose();
+        }
+
+        private void CleanupBpfOnce()
+        {
+            if (_bpfCleaned || !Environment.IsPrivilegedProcess)
+            {
+                return;
+            }
+
+            _bpfCleaned = true;
+            _ = BpfEngine.DetachAndUnpinAll(LockTier.Infrastructure.Unix.Interop.ProcessRunner.Instance);
+        }
     }
 }

@@ -113,6 +113,7 @@ public static class NftRuleCompiler
         script.Append("\tcomment \"locktier generation ").Append(generation.ToString(CultureInfo.InvariantCulture)).Append("\"\n");
         script.Append('\t').Append("chain ").Append(OutputChain).Append(" {\n");
         script.Append("\t\ttype filter hook output priority filter; policy accept;\n");
+        script.Append("\t\tct direction reply accept\n");
         foreach (var line in outAbove)
         {
             script.Append("\t\t").Append(line).Append('\n');
@@ -128,6 +129,7 @@ public static class NftRuleCompiler
         script.Append("\t}\n");
         script.Append('\t').Append("chain ").Append(InputChain).Append(" {\n");
         script.Append("\t\ttype filter hook input priority filter; policy accept;\n");
+        script.Append("\t\tct direction reply accept\n");
         foreach (var line in inAbove)
         {
             script.Append("\t\t").Append(line).Append('\n');
@@ -445,10 +447,18 @@ public static class NftRuleCompiler
             var slash = entry.IndexOf('/', StringComparison.Ordinal);
             if (slash >= 0)
             {
-                if (!TryStrictAddress(entry[..slash], out var network) ||
+                var rawNetwork = entry[..slash];
+                if (!TryStrictAddress(rawNetwork, out var network) ||
                     !int.TryParse(entry[(slash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var prefix))
                 {
                     return false;
+                }
+
+                // An IPv4-mapped IPv6 CIDR (e.g. "::ffff:10.0.0.0/104") was normalised to IPv4.
+                if (rawNetwork.Contains(':', StringComparison.Ordinal) &&
+                    network.AddressFamily == AddressFamily.InterNetwork)
+                {
+                    prefix -= 96;
                 }
 
                 var bits = network.AddressFamily == AddressFamily.InterNetwork ? 32 : 128;

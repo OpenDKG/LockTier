@@ -181,13 +181,16 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
             var privateProfile = (bool)policy.FirewallEnabled(2);
             var publicProfile = (bool)policy.FirewallEnabled(4);
             var owned = CountOwnedRules(policy);
+            var anyProfileEnabled = domain || privateProfile || publicProfile;
 
             return new FirewallCapabilityReport
             {
-                Status = FirewallCapabilityStatus.Available,
-                Reason = domain || privateProfile || publicProfile
+                Status = anyProfileEnabled
+                    ? FirewallCapabilityStatus.Available
+                    : FirewallCapabilityStatus.Degraded,
+                Reason = anyProfileEnabled
                     ? null
-                    : "Windows Firewall is disabled for every profile.",
+                    : "Windows Firewall is disabled for every profile (for example managed by a third-party firewall/AV).",
                 FirewallServiceRunning = null,
                 ManagedRulesReadable = true,
                 ManagedRuleCount = owned,
@@ -284,10 +287,14 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
         }
 
         var name = OwnedRuleName.Create(spec.ManagedRuleId, spec.Direction);
+        var legacyName = OwnedRuleName.ToLegacyName(name);
         var policy = CreatePolicy();
 
         try
         {
+            // Remove any legacy Netpetra:: rule with the same id/direction so upgrading never leaves duplicates.
+            RemoveAllByName(policy, legacyName);
+
             var existing = FindRule(policy, name);
             var needsRebuild = false;
             if (existing is not null)
@@ -319,7 +326,7 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
                 // fixed by rebuilding the LockTier-owned rule once rather than reporting a half-state.
                 if (existing is not null)
                 {
-                    TryRemove(policy, name);
+                    RemoveAllByName(policy, name);
                     dynamic rebuilt = Activator.CreateInstance(
                         Type.GetTypeFromProgID("HNetCfg.FwRule")
                             ?? throw new InvalidOperationException("Windows Firewall COM rule is not available."))!;
@@ -330,7 +337,7 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
 
                 if (readBack is null || !MatchesSpec(readBack, spec))
                 {
-                    TryRemove(policy, name);
+                    RemoveAllByName(policy, name);
                     return Failed(spec.ManagedRuleId, "rule.verify_failed", "The OS rule did not read back as written.");
                 }
             }
@@ -363,29 +370,8 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
                 continue;
             }
 
-            if (FindRule(policy, name) is not null)
-            {
-                try
-                {
-                    policy.Rules.Remove(name);
-                }
-                catch (COMException)
-                {
-                    // Read-back below reports failure if the rule is still present.
-                }
-            }
-
-            if (FindRule(policy, legacyName) is not null)
-            {
-                try
-                {
-                    policy.Rules.Remove(legacyName);
-                }
-                catch (COMException)
-                {
-                    // The legacy rule may have disappeared during removal.
-                }
-            }
+            RemoveAllByName(policy, name);
+            RemoveAllByName(policy, legacyName);
 
             if (FindRule(policy, name) is not null || FindRule(policy, legacyName) is not null)
             {
@@ -456,14 +442,7 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
                     "The rule identity exists but no longer carries LockTier ownership metadata.");
             }
 
-            try
-            {
-                policy.Rules.Remove(candidate);
-            }
-            catch (COMException)
-            {
-                // A concurrent removal may have won; the read-back below decides.
-            }
+            RemoveAllByName(policy, candidate);
         }
 
         if (!found)
@@ -557,9 +536,12 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
         // The port scope is only meaningful for TCP/UDP. INetFwRule rejects any RemotePorts value
         // while the protocol is "any" (ArgumentException / E_INVALIDARG), which is the default
         // shape of a Shield block, so the property is left at its empty default there.
+        // For Shield Block rules with empty RemoteAddresses, default to NonLoopbackRanges.All so
+        // 127.0.0.1 and ::1 stay reachable (Privacy Shield DNS, local APIs, IPC).
+        var effectiveAddresses = EffectiveRemoteAddresses(spec);
         SetField(
-            () => rule.RemoteAddresses = spec.RemoteAddresses.Count > 0
-                ? string.Join(',', spec.RemoteAddresses)
+            () => rule.RemoteAddresses = effectiveAddresses.Count > 0
+                ? string.Join(',', effectiveAddresses)
                 : "*",
             "RemoteAddresses");
 
@@ -597,6 +579,13 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
             _ => NetFwProtocolAny,
         };
 
+        var actualRemoteAddresses = (string?)rule.RemoteAddresses;
+        var effectiveAddresses = EffectiveRemoteAddresses(spec);
+        var addressesMatch = AddressesMatch(actualRemoteAddresses, effectiveAddresses)
+            || (spec.Action == FirewallAction.Block &&
+                !HasExplicitRemoteAddresses(spec.RemoteAddresses) &&
+                AddressesMatch(actualRemoteAddresses, spec.RemoteAddresses));
+
         return string.Equals(
                 OwnedRuleName.ToDisplayName((string?)rule.Name ?? string.Empty),
                 OwnedRuleName.Create(spec.ManagedRuleId, spec.Direction),
@@ -605,13 +594,21 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
             && (int)rule.Action == (spec.Action == FirewallAction.Block ? NetFwActionBlock : NetFwActionAllow)
             && (int)rule.Direction == expectedDirection
             && (int)rule.Protocol == expectedProtocol
-            && (int)rule.Profiles == (int)spec.Profiles
+            && ((FirewallProfile)(int)rule.Profiles & FirewallProfile.All) == (spec.Profiles & FirewallProfile.All)
             && (bool)rule.Enabled == spec.Enabled
-            && AddressesMatch((string?)rule.RemoteAddresses, spec.RemoteAddresses)
+            && addressesMatch
             && PortsMatch(
                 (string?)rule.RemotePorts,
                 spec.Protocol == NetworkProtocol.Any ? null : spec.RemotePorts);
     }
+
+    private static bool HasExplicitRemoteAddresses(IReadOnlyList<string> addresses) =>
+        addresses.Any(value => !string.IsNullOrWhiteSpace(value) && value.Trim() != "*");
+
+    private static IReadOnlyList<string> EffectiveRemoteAddresses(RuleSpec spec) =>
+        spec.Action == FirewallAction.Block && !HasExplicitRemoteAddresses(spec.RemoteAddresses)
+            ? LockTier.Core.Protection.NonLoopbackRanges.All
+            : spec.RemoteAddresses;
 
     private static bool PortsMatch(string? actual, string? expected)
     {
@@ -628,10 +625,14 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
     private static bool AddressesMatch(string? actual, IReadOnlyList<string> expected)
     {
         var actualValues = SplitList(actual)
+            .Select(value => value.Trim())
+            .Where(value => value.Length > 0 && value != "*")
             .Select(value => NormalizeAddress(value) ?? value)
             .OrderBy(value => value, StringComparer.OrdinalIgnoreCase)
             .ToArray();
         var expectedValues = expected
+            .Select(value => value?.Trim() ?? string.Empty)
+            .Where(value => value.Length > 0 && value != "*")
             .Select(value => NormalizeAddress(value) ?? value)
             .OrderBy(value => value, StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -756,15 +757,28 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
         }
     }
 
-    private static void TryRemove(dynamic policy, string name)
+    /// <summary>
+    /// Windows Firewall <c>INetFwRules.Remove(name)</c> removes only one rule per call when
+    /// duplicate rules share the same name; loop until no rule with <paramref name="name"/> remains.
+    /// </summary>
+    private static void RemoveAllByName(dynamic policy, string name)
     {
-        try
+        const int MaxDuplicateRemovals = 32;
+        for (var attempt = 0; attempt < MaxDuplicateRemovals; attempt++)
         {
-            policy.Rules.Remove(name);
-        }
-        catch (COMException)
-        {
-            // Rollback is best effort; the caller already has a failure result.
+            if (FindRule(policy, name) is null)
+            {
+                return;
+            }
+
+            try
+            {
+                policy.Rules.Remove(name);
+            }
+            catch (COMException)
+            {
+                return;
+            }
         }
     }
 

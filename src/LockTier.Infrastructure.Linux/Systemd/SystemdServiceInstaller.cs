@@ -336,6 +336,12 @@ public sealed class SystemdServiceInstaller
             output.WriteLine($"Removed leftover table inet {Nft.NftRuleCompiler.TableName}.");
         }
 
+        var bpfRemoved = Bpf.BpfEngine.DetachAndUnpinAll(_runner, log: message => output.WriteLine(message));
+        if (bpfRemoved.Count > 0)
+        {
+            output.WriteLine($"Removed leftover BPF state: {string.Join(", ", bpfRemoved)}.");
+        }
+
         if (!Directory.Exists(Path.Combine(Nft.ProcCgroupFs.DefaultCgroupRoot, Nft.AppCgroupManager.DefaultSlice)))
         {
             return;

@@ -62,14 +62,22 @@ public sealed class AppCgroupManager : IAppCgroupResolver
 
     private readonly ICgroupFs _fs;
     private readonly string _slice;
+    private readonly Func<int, string?>? _readMountNamespace;
+    private readonly Func<string?>? _readSelfMountNamespace;
     private readonly object _gate = new();
     private readonly Dictionary<string, string> _apps = new(StringComparer.Ordinal);
     private readonly Dictionary<int, string> _origins = [];
 
-    public AppCgroupManager(ICgroupFs fs, string? slice = null)
+    public AppCgroupManager(
+        ICgroupFs fs,
+        string? slice = null,
+        Func<int, string?>? readMountNamespace = null,
+        Func<string?>? readSelfMountNamespace = null)
     {
         _fs = fs ?? throw new ArgumentNullException(nameof(fs));
         _slice = string.IsNullOrWhiteSpace(slice) ? DefaultSlice : slice.Trim('/');
+        _readMountNamespace = readMountNamespace;
+        _readSelfMountNamespace = readSelfMountNamespace;
     }
 
     public string Slice => _slice;
@@ -170,6 +178,7 @@ public sealed class AppCgroupManager : IAppCgroupResolver
         var placements = new List<CgroupPlacement>();
         if (apps.Count > 0)
         {
+            var selfMountNs = ReadSelfMountNamespace();
             foreach (var pid in _fs.ListPids())
             {
                 var exe = _fs.ReadProcessExe(pid);
@@ -192,10 +201,10 @@ public sealed class AppCgroupManager : IAppCgroupResolver
                 }
 
                 var kind = Classify(source);
-                if (IsContainerCgroup(source))
+                if (IsContainerCgroup(source) || IsInDifferentMountNamespace(pid, selfMountNs))
                 {
-                    // Never pull containerized processes (Docker/containerd/Podman/Kubernetes/LXC) out
-                    // of their container cgroup hierarchy into host locktier.slice.
+                    // Never pull containerized/sandboxed processes (Docker/containerd/Podman/Flatpak/
+                    // Snap/Distrobox/Kubernetes/LXC) out of their container hierarchy into host locktier.slice.
                     continue;
                 }
 
@@ -334,6 +343,50 @@ public sealed class AppCgroupManager : IAppCgroupResolver
         return best;
     }
 
+    private string? ReadSelfMountNamespace()
+    {
+        if (_readSelfMountNamespace is not null)
+        {
+            return _readSelfMountNamespace();
+        }
+
+        if (!OperatingSystem.IsLinux() || _fs is not ProcCgroupFs)
+        {
+            return null;
+        }
+
+        return TryReadLinkTarget("/proc/self/ns/mnt");
+    }
+
+    private bool IsInDifferentMountNamespace(int pid, string? selfMountNs)
+    {
+        if (string.IsNullOrEmpty(selfMountNs))
+        {
+            return false;
+        }
+
+        var pidMountNs = _readMountNamespace is not null
+            ? _readMountNamespace(pid)
+            : (OperatingSystem.IsLinux() && _fs is ProcCgroupFs
+                ? TryReadLinkTarget(string.Create(CultureInfo.InvariantCulture, $"/proc/{pid}/ns/mnt"))
+                : null);
+
+        return !string.IsNullOrEmpty(pidMountNs) &&
+               !string.Equals(pidMountNs, selfMountNs, StringComparison.Ordinal);
+    }
+
+    private static string? TryReadLinkTarget(string path)
+    {
+        try
+        {
+            return new FileInfo(path).LinkTarget;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     public static bool IsContainerCgroup(string? cgroupPath)
     {
         if (string.IsNullOrWhiteSpace(cgroupPath))
@@ -345,6 +398,21 @@ public sealed class AppCgroupManager : IAppCgroupResolver
         if (normalized.Length == 0)
         {
             return false;
+        }
+
+        // Rootless container and sandbox runtimes (Podman/Distrobox libpod-*, Flatpak app-flatpak-*,
+        // Snap snap.*, CRI containerd/cri-o, LXC payloads) can live under user.slice/.
+        foreach (var segment in normalized.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (segment.StartsWith("libpod-", StringComparison.OrdinalIgnoreCase) ||
+                segment.StartsWith("app-flatpak-", StringComparison.OrdinalIgnoreCase) ||
+                segment.StartsWith("snap.", StringComparison.OrdinalIgnoreCase) ||
+                segment.StartsWith("cri-containerd-", StringComparison.OrdinalIgnoreCase) ||
+                segment.StartsWith("crio-", StringComparison.OrdinalIgnoreCase) ||
+                segment.StartsWith("lxc.payload.", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
         }
 
         // Unprivileged processes under user.slice/ must never bypass cgroup herding simply by naming
