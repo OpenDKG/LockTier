@@ -473,14 +473,20 @@ fn sigmoid(x: f32) -> f32 {
 }
 
 impl Engine {
+    #[allow(dead_code)]
     fn load(ort_env: &Environment, bundle_dir: &Path, threads: usize) -> Result<Self, String> {
+        let verified = verify_bundle(bundle_dir)?;
+        Self::load_verified(ort_env, verified, threads)
+    }
+
+    fn load_verified(ort_env: &Environment, verified: VerifiedBundle, threads: usize) -> Result<Self, String> {
         let VerifiedBundle {
             payload,
             calibration: cal,
             tokenizer_bytes,
             encoder_onnx,
             state_onnx,
-        } = verify_bundle(bundle_dir)?;
+        } = verified;
 
         let mut tokenizer = Tokenizer::from_bytes(&tokenizer_bytes)
             .map_err(|e| format!("load tokenizer.json: {e}"))?;
@@ -784,7 +790,25 @@ fn main() {
         }
     }
 
+    // Verify the signed model bundle BEFORE loading any native ONNX Runtime library so an
+    // invalid/tampered bundle fails fast without executing native library init code.
+    let verified_bundle = if check_ort {
+        None
+    } else {
+        match verify_bundle(&bundle_dir) {
+            Ok(b) => Some(b),
+            Err(err) => {
+                eprintln!("[locktier-neurald] FATAL bundle verification/load error: {err}");
+                std::process::exit(2);
+            }
+        }
+    };
+
     let ort_env = if let Some(dylib_path) = ort_dylib {
+        if let Err(err) = check_no_symlink(Path::new(&dylib_path)) {
+            eprintln!("[locktier-neurald] FATAL: refusing ONNX Runtime library path: {err}");
+            std::process::exit(4);
+        }
         match ort::init_from(&dylib_path) {
             Ok(builder) => match builder.build() {
                 Ok(env) => env,
@@ -802,7 +826,8 @@ fn main() {
             }
         }
     } else {
-        // Look for the bundled ONNX Runtime library next to the binary or bundle directory.
+        // Load the bundled ONNX Runtime library ONLY from the executable directory (never from
+        // the writable model bundle directory, which could allow DLL/SO planting).
         let exe_dir = env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
@@ -814,12 +839,12 @@ fn main() {
         #[cfg(all(unix, not(target_os = "macos")))]
         let lib_name = "libonnxruntime.so";
 
-        let candidate = if bundle_dir.join(lib_name).exists() {
-            bundle_dir.join(lib_name)
-        } else {
-            exe_dir.join(lib_name)
-        };
+        let candidate = exe_dir.join(lib_name);
         if candidate.exists() {
+            if let Err(err) = check_no_symlink(&candidate) {
+                eprintln!("[locktier-neurald] FATAL: refusing ONNX Runtime library path: {err}");
+                std::process::exit(4);
+            }
             match ort::init_from(&candidate) {
                 Ok(builder) => match builder.build() {
                     Ok(env) => env,
@@ -842,9 +867,8 @@ fn main() {
                 // Never fall back to implicit LoadLibrary("onnxruntime.dll") on Windows:
                 // Windows 11 ships an inbox System32\onnxruntime.dll stub without OrtGetApiBase.
                 eprintln!(
-                    "[locktier-neurald] FATAL: bundled {lib_name} not found in '{}' or '{}'. Reinstall LockTier or set ORT_DYLIB_PATH.",
-                    exe_dir.display(),
-                    bundle_dir.display()
+                    "[locktier-neurald] FATAL: bundled {lib_name} not found in '{}'. Reinstall LockTier or set ORT_DYLIB_PATH.",
+                    exe_dir.display()
                 );
                 std::process::exit(3);
             }
@@ -861,7 +885,7 @@ fn main() {
         return;
     }
 
-    let engine = match Engine::load(&ort_env, &bundle_dir, threads) {
+    let engine = match Engine::load_verified(&ort_env, verified_bundle.expect("bundle verified"), threads) {
         Ok(e) => e,
         Err(err) => {
             eprintln!("[locktier-neurald] FATAL bundle verification/load error: {err}");

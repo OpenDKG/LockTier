@@ -141,7 +141,6 @@ public sealed class NeuralGuardClient : IDisposable
             s.SidecarPath,
             Environment.GetEnvironmentVariable("LOCKTIER_NEURALD_PATH"),
             Path.Combine(AppContext.BaseDirectory, exeName),
-            Path.Combine(ResolveModelDirectory(s), exeName),
         };
 
         foreach (var candidate in candidates)
