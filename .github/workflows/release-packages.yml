@@ -399,7 +399,9 @@ jobs:
               "$RUNNER_TEMP/onnxruntime-osx-arm64-1.32.0.tgz" | shasum -a 256 --check
             mkdir -p "$RUNNER_TEMP/ort-macos"
             tar -xzf "$RUNNER_TEMP/onnxruntime-osx-arm64-1.32.0.tgz" -C "$RUNNER_TEMP/ort-macos"
-            find "$RUNNER_TEMP/ort-macos" -name 'libonnxruntime*.dylib' -exec cp -a {} artifacts/publish/companions/ \;
+            real_ort=$(find "$RUNNER_TEMP/ort-macos" -type f -name 'libonnxruntime*.dylib' | head -n 1)
+            test -n "$real_ort"
+            cp "$real_ort" artifacts/publish/companions/libonnxruntime.dylib
           else
             # Homebrew dropped macOS Intel bottles (Sept 2026), causing brew install onnxruntime to
             # compile protobuf + onnxruntime from source and hit the 45-minute CI timeout. Download
@@ -411,7 +413,9 @@ jobs:
               "$RUNNER_TEMP/onnxruntime-osx-x86_64-1.23.2.tgz" | shasum -a 256 --check
             mkdir -p "$RUNNER_TEMP/ort-macos-x64"
             tar -xzf "$RUNNER_TEMP/onnxruntime-osx-x86_64-1.23.2.tgz" -C "$RUNNER_TEMP/ort-macos-x64"
-            find "$RUNNER_TEMP/ort-macos-x64" -name 'libonnxruntime*.dylib' -exec cp -a {} artifacts/publish/companions/ \;
+            real_ort=$(find "$RUNNER_TEMP/ort-macos-x64" -type f -name 'libonnxruntime*.dylib' | head -n 1)
+            test -n "$real_ort"
+            cp "$real_ort" artifacts/publish/companions/libonnxruntime.dylib
           fi
           ls -la artifacts/publish/companions/libonnxruntime*.dylib
           ./artifacts/publish/companions/locktier-neurald --check-ort --ort-dylib artifacts/publish/companions/libonnxruntime.dylib
