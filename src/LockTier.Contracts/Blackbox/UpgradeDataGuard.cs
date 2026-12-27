@@ -82,19 +82,43 @@ public static class UpgradeDataGuard
 
         var stamp = (now ?? DateTimeOffset.UtcNow).ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture);
         var directory = Path.Combine(root, "upgrade-" + stamp);
-        Directory.CreateDirectory(directory);
+        CreatePrivateDirectory(root);
+        CreatePrivateDirectory(directory);
+
+        var normalizedLocal = EnsureTrailingSeparator(Path.GetFullPath(local));
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var normalizedHome = string.IsNullOrWhiteSpace(home)
+            ? null
+            : EnsureTrailingSeparator(Path.GetFullPath(home));
 
         var entries = new List<UpgradeDataEntry>();
         var notes = new List<string>();
         foreach (var source in sources)
         {
-            var relative = Path.GetRelativePath(local, source);
+            if (IsReparsePointInPath(source))
+            {
+                notes.Add($"skipped symlink/reparse source: {Path.GetFileName(source)}");
+                continue;
+            }
+
+            if (!TryMakeBucketedRelativePath(source, local, normalizedLocal, home, normalizedHome, out var relative))
+            {
+                notes.Add($"skipped out-of-root source: {Path.GetFileName(source)}");
+                continue;
+            }
+
             var target = Path.Combine(directory, relative);
+            if (!TryResolveContainedPath(directory, EnsureTrailingSeparator(Path.GetFullPath(directory)), relative, out var safeTarget))
+            {
+                notes.Add($"skipped unsafe backup target: {relative}");
+                continue;
+            }
+
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                File.Copy(source, target, overwrite: true);
-                entries.Add(new UpgradeDataEntry(relative, new FileInfo(target).Length));
+                CreatePrivateDirectory(Path.GetDirectoryName(safeTarget)!);
+                CopyFilePrivate(source, safeTarget);
+                entries.Add(new UpgradeDataEntry(relative, new FileInfo(safeTarget).Length));
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -151,15 +175,25 @@ public static class UpgradeDataGuard
 
         var normalizedBackupRoot = EnsureTrailingSeparator(Path.GetFullPath(backupDirectory));
         var normalizedLocalRoot = EnsureTrailingSeparator(Path.GetFullPath(local));
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var normalizedHomeRoot = string.IsNullOrWhiteSpace(home)
+            ? null
+            : EnsureTrailingSeparator(Path.GetFullPath(home));
 
         foreach (var entry in manifest.Entries)
         {
             var relativePath = entry.RelativePath;
             if (string.IsNullOrWhiteSpace(relativePath) ||
                 !TryResolveContainedPath(backupDirectory, normalizedBackupRoot, relativePath, out var source) ||
-                !TryResolveContainedPath(local, normalizedLocalRoot, relativePath, out var target))
+                !TryResolveRestoreTarget(relativePath, local, normalizedLocalRoot, home, normalizedHomeRoot, out var target))
             {
                 failed.Add(relativePath ?? string.Empty);
+                continue;
+            }
+
+            if (IsReparsePointInPath(source) || IsReparsePointInPath(target))
+            {
+                failed.Add(relativePath);
                 continue;
             }
 
@@ -182,8 +216,8 @@ public static class UpgradeDataGuard
 
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                File.Copy(source, target, overwrite: true);
+                CreatePrivateDirectory(Path.GetDirectoryName(target)!);
+                CopyFilePrivate(source, target);
                 restored.Add(relativePath);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -361,6 +395,192 @@ public static class UpgradeDataGuard
             ? fullPath
             : fullPath + Path.DirectorySeparatorChar;
 
+    private static bool TryMakeBucketedRelativePath(
+        string sourcePath,
+        string localRoot,
+        string normalizedLocalRoot,
+        string? homeRoot,
+        string? normalizedHomeRoot,
+        out string bucketedRelativePath)
+    {
+        bucketedRelativePath = string.Empty;
+        string fullSource;
+        try
+        {
+            fullSource = Path.GetFullPath(sourcePath);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (fullSource.StartsWith(normalizedLocalRoot, comparison))
+        {
+            var rel = Path.GetRelativePath(localRoot, fullSource);
+            if (!ContainsParentTraversal(rel))
+            {
+                bucketedRelativePath = Path.Combine("local", rel);
+                return true;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(homeRoot) &&
+            !string.IsNullOrWhiteSpace(normalizedHomeRoot) &&
+            fullSource.StartsWith(normalizedHomeRoot, comparison))
+        {
+            var rel = Path.GetRelativePath(homeRoot, fullSource);
+            if (!ContainsParentTraversal(rel))
+            {
+                bucketedRelativePath = Path.Combine("home", rel);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryResolveRestoreTarget(
+        string relativePath,
+        string localRoot,
+        string normalizedLocalRoot,
+        string? homeRoot,
+        string? normalizedHomeRoot,
+        out string targetPath)
+    {
+        targetPath = string.Empty;
+        if (ContainsParentTraversal(relativePath))
+        {
+            return false;
+        }
+
+        var normalized = relativePath.Replace('\\', '/');
+        if (normalized.StartsWith("local/", StringComparison.Ordinal))
+        {
+            return TryResolveContainedPath(localRoot, normalizedLocalRoot, normalized["local/".Length..], out targetPath);
+        }
+
+        if (normalized.StartsWith("home/", StringComparison.Ordinal))
+        {
+            return !string.IsNullOrWhiteSpace(homeRoot) &&
+                   !string.IsNullOrWhiteSpace(normalizedHomeRoot) &&
+                   TryResolveContainedPath(homeRoot, normalizedHomeRoot, normalized["home/".Length..], out targetPath);
+        }
+
+        // Backward compatibility with legacy unprefixed backups under localAppData.
+        return TryResolveContainedPath(localRoot, normalizedLocalRoot, relativePath, out targetPath);
+    }
+
+    private static bool ContainsParentTraversal(string relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathRooted(relativePath))
+        {
+            return true;
+        }
+
+        return relativePath.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries)
+            .Any(seg => seg == "..");
+    }
+
+    private static bool IsReparsePointInPath(string path)
+    {
+        try
+        {
+            var current = Path.GetFullPath(path);
+            while (!string.IsNullOrEmpty(current))
+            {
+                try
+                {
+                    if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                    {
+                        if (!OperatingSystem.IsMacOS() || current is not ("/var" or "/tmp" or "/etc"))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                {
+                }
+
+                var parent = Path.GetDirectoryName(current);
+                if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+
+                current = parent;
+            }
+
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return true;
+        }
+    }
+
+    private static void CreatePrivateDirectory(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(path);
+            return;
+        }
+
+        if (!Directory.Exists(path))
+        {
+            Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        else
+        {
+            try
+            {
+                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    private static void CopyFilePrivate(string source, string destination)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            File.Copy(source, destination, overwrite: true);
+            return;
+        }
+
+        var tmp = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+            };
+            using (var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var output = new FileStream(tmp, options))
+            {
+                input.CopyTo(output);
+                output.Flush(flushToDisk: true);
+            }
+
+            File.Move(tmp, destination, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tmp))
+            {
+                try { File.Delete(tmp); } catch { }
+            }
+        }
+    }
+
     private static bool TryResolveContainedPath(
         string root,
         string normalizedRoot,
@@ -368,7 +588,7 @@ public static class UpgradeDataGuard
         out string fullPath)
     {
         fullPath = string.Empty;
-        if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathRooted(relativePath))
+        if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathRooted(relativePath) || ContainsParentTraversal(relativePath))
         {
             return false;
         }
@@ -376,7 +596,8 @@ public static class UpgradeDataGuard
         try
         {
             var candidate = Path.GetFullPath(Path.Combine(root, relativePath));
-            if (!candidate.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase))
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (!candidate.StartsWith(normalizedRoot, comparison))
             {
                 return false;
             }
