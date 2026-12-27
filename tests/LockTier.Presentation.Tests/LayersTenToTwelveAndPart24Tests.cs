@@ -50,7 +50,7 @@ public sealed class LayersTenToTwelveAndPart24Tests
     [Fact]
     public void Layer10_CopiedApiSecret_WarnsWithAutoClear()
     {
-        var res = ClipboardClickFixGuard.Inspect("sk-proj-TestSecretToken1234567890abcdef");
+        var res = ClipboardClickFixGuard.Inspect("sk-proj-9kLmQpXr2vNw8bZc4jTf6hYd0sAe3uGi");
         Assert.Equal(ClipboardVerdict.Warn, res.Verdict);
         Assert.True(res.ShouldAutoClear);
         Assert.Equal(45, res.RecommendedClearSeconds);

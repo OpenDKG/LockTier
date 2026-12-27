@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Collections.Concurrent;
 using System.IO;
+using System.Text.RegularExpressions;
 
 namespace LockTier.Presentation;
 
@@ -21,7 +22,31 @@ public sealed record RansomwareAlert(
 public sealed class AntiRansomwareWatcher : IDisposable
 {
     private const int BurstRenameThreshold = 8;
+    private const int GenericExtensionBurstThreshold = 3;
     private static readonly TimeSpan BurstWindow = TimeSpan.FromSeconds(3);
+
+    private static readonly HashSet<string> GenericBurstOnlyExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".enc", ".crypt", ".encrypted", ".play",
+    };
+
+    private static readonly string[] UnmistakableRansomNoteMarkers =
+    [
+        "readme_for_decrypt",
+        "readme_decrypt",
+        "readme-decrypt",
+        "how_to_decrypt",
+        "how_to_recover_your_files",
+        "decrypt_instructions",
+        "lockbit_readme",
+        "akira_readme",
+        "your_files_are_encrypted",
+    ];
+
+    private static readonly Regex RansomNoteContentKeywordRegex = new(
+        @"(?i)(?:\b(?:ransom|bitcoin|btc|monero|tor|decrypt|private\s+key|encrypted)\b|recover\s+your\s+files|\.onion\b)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(200));
 
     private static readonly ConcurrentDictionary<string, byte> RansomwareExtensions = CreateDefaultExtensions();
 
@@ -98,6 +123,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
     private readonly Action<RansomwareAlert> _onAlert;
     private readonly List<FileSystemWatcher> _watchers = new();
     private readonly ConcurrentQueue<DateTimeOffset> _renameTimestamps = new();
+    private readonly ConcurrentQueue<DateTimeOffset> _genericExtTimestamps = new();
     private readonly ConcurrentDictionary<string, DateTimeOffset> _alertCooldown = new(StringComparer.OrdinalIgnoreCase);
     private bool _disposed;
 
@@ -173,10 +199,68 @@ public sealed class AntiRansomwareWatcher : IDisposable
         return false;
     }
 
-    public RansomwareAlert? EvaluateFileEvent(string fullPath, bool isRename, DateTimeOffset? nowUtc = null)
+    public RansomwareAlert? EvaluateFileEvent(string fullPath, bool isRename, DateTimeOffset? nowUtc = null, string? oldFullPath = null)
     {
-        var all = EvaluateFileEvents(fullPath, isRename, nowUtc);
+        var all = EvaluateFileEvents(fullPath, isRename, nowUtc, oldFullPath);
         return all.Count > 0 ? all[0] : null;
+    }
+
+    private static bool IsUnmistakableRansomNoteFileName(string fullPath)
+    {
+        var fullName = Path.GetFileName(fullPath).ToLowerInvariant();
+        var name = Path.GetFileNameWithoutExtension(fullPath).ToLowerInvariant();
+        foreach (var marker in UnmistakableRansomNoteMarkers)
+        {
+            if (name.Contains(marker, StringComparison.Ordinal) || fullName.Contains(marker, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsLikelyBenignRecoveryDoc(string fullPath)
+    {
+        if (IsUnmistakableRansomNoteFileName(fullPath))
+        {
+            return false;
+        }
+
+        var ext = Path.GetExtension(fullPath);
+        if (!string.Equals(ext, ".md", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(ext, ".txt", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        try
+        {
+            if (!File.Exists(fullPath))
+            {
+                return false;
+            }
+
+            var info = new FileInfo(fullPath);
+            if (info.Length > 65_536)
+            {
+                return false;
+            }
+
+            if (info.Length == 0)
+            {
+                return true;
+            }
+
+            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var reader = new StreamReader(fs);
+            var content = reader.ReadToEnd();
+            return !RansomNoteContentKeywordRegex.IsMatch(content);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static readonly HashSet<string> AmbiguousDevExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -231,7 +315,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
         }
     }
 
-    public IReadOnlyList<RansomwareAlert> EvaluateFileEvents(string fullPath, bool isRename, DateTimeOffset? nowUtc = null)
+    public IReadOnlyList<RansomwareAlert> EvaluateFileEvents(string fullPath, bool isRename, DateTimeOffset? nowUtc = null, string? oldFullPath = null)
     {
         if (string.IsNullOrWhiteSpace(fullPath))
         {
@@ -244,7 +328,24 @@ public sealed class AntiRansomwareWatcher : IDisposable
         if (IsKnownRansomwareExtension(fullPath))
         {
             var ext = Path.GetExtension(fullPath).ToLowerInvariant();
-            if (!IsLikelyBenignPlaintextDevFile(fullPath, ext))
+            if (GenericBurstOnlyExtensions.Contains(ext))
+            {
+                _genericExtTimestamps.Enqueue(now);
+                while (_genericExtTimestamps.TryPeek(out var oldestGeneric) && now - oldestGeneric > BurstWindow)
+                {
+                    _genericExtTimestamps.TryDequeue(out _);
+                }
+
+                if (_genericExtTimestamps.Count >= GenericExtensionBurstThreshold || _renameTimestamps.Count >= GenericExtensionBurstThreshold)
+                {
+                    alerts.Add(new RansomwareAlert(
+                        $"ioc:behavior:ransomware-ext:{ext.TrimStart('.')}",
+                        $"Known ransomware extension '{ext}' burst ({_genericExtTimestamps.Count} files in <= 3s) detected on {Path.GetFileName(fullPath)}",
+                        fullPath,
+                        "Ransomware Extension Guard"));
+                }
+            }
+            else if (!IsLikelyBenignPlaintextDevFile(fullPath, ext))
             {
                 alerts.Add(new RansomwareAlert(
                     $"ioc:behavior:ransomware-ext:{ext.TrimStart('.')}",
@@ -253,7 +354,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
                     "Ransomware Extension Guard"));
             }
         }
-        else if (IsRansomNoteFileName(fullPath))
+        else if (IsRansomNoteFileName(fullPath) && !IsLikelyBenignRecoveryDoc(fullPath))
         {
             alerts.Add(new RansomwareAlert(
                 $"ioc:behavior:ransomware-note:{Path.GetFileName(fullPath).ToLowerInvariant()}",
@@ -264,8 +365,12 @@ public sealed class AntiRansomwareWatcher : IDisposable
 
         // Always track rename velocity independently of extension/note matches so mass-renaming
         // files to .locked/.wncry also triggers the mass-rename burst detector.
-        // Skip benign developer build/VCS directories and browser/Office atomic temp files to avoid false positives.
-        if (isRename && !IsBenignDevOrTempRename(fullPath))
+        // Skip benign developer build/VCS directories, atomic temp-to-target renames, and renames
+        // that keep the same benign extension (e.g. .jpg -> .jpg, .ts -> .ts).
+        if (isRename &&
+            !IsBenignDevOrTempRename(fullPath) &&
+            !IsAtomicTempToTargetRename(oldFullPath, fullPath) &&
+            !IsBenignNonEncryptingRename(oldFullPath, fullPath))
         {
             _renameTimestamps.Enqueue(now);
             while (_renameTimestamps.TryPeek(out var oldest) && now - oldest > BurstWindow)
@@ -295,12 +400,84 @@ public sealed class AntiRansomwareWatcher : IDisposable
         @"\.next\", "/.next/", @"\.nuxt\", "/.nuxt/", @"\.cargo\", "/.cargo/",
         @"\.gradle\", "/.gradle/", @"\.idea\", "/.idea/", @"\.terraform\", "/.terraform/",
         @"\vendor\", "/vendor/",
+        @"\.pnpm-store\", "/.pnpm-store/", @"\.vscode\", "/.vscode/",
+        @"\.pytest_cache\", "/.pytest_cache/", @"\.turbo\", "/.turbo/",
+        @"\.yarn\", "/.yarn/", @"\.nuget\", "/.nuget/", @"\out\", "/out/",
     ];
 
     private static readonly HashSet<string> BenignTempExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".tmp", ".temp", ".crdownload", ".part", ".download", ".partial", ".bak", ".swp",
     };
+
+    private static readonly HashSet<string> BenignKnownFileExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".txt", ".md", ".csv", ".json", ".xml", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".log",
+        ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".rtf",
+        ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg", ".ico", ".heic", ".tiff", ".tif",
+        ".mp4", ".mkv", ".mov", ".avi", ".webm", ".mp3", ".wav", ".flac", ".ogg", ".m4a",
+        ".html", ".htm", ".css", ".scss", ".less", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx",
+        ".cs", ".fs", ".vb", ".py", ".rs", ".go", ".java", ".kt", ".swift", ".c", ".cpp", ".cc", ".h", ".hpp",
+        ".rb", ".php", ".pl", ".lua", ".sql", ".sh", ".bash", ".zsh", ".ps1", ".bat", ".cmd",
+        ".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar",
+    };
+
+    private static bool IsAtomicTempToTargetRename(string? oldFullPath, string newFullPath)
+    {
+        if (string.IsNullOrWhiteSpace(oldFullPath) || string.IsNullOrWhiteSpace(newFullPath))
+        {
+            return false;
+        }
+
+        if (IsKnownRansomwareExtension(newFullPath))
+        {
+            return false;
+        }
+
+        var oldExt = Path.GetExtension(oldFullPath);
+        var oldFileName = Path.GetFileName(oldFullPath);
+        var newFileName = Path.GetFileName(newFullPath);
+        var isTempSource = (!string.IsNullOrEmpty(oldExt) && BenignTempExtensions.Contains(oldExt)) ||
+                           oldFileName.StartsWith("~$", StringComparison.Ordinal) ||
+                           oldFileName.StartsWith(".~", StringComparison.Ordinal);
+        if (!isTempSource)
+        {
+            return false;
+        }
+
+        // e.g. report.pdf.crdownload -> report.pdf, doc.docx.tmp -> doc.docx, .notes.txt.swp -> notes.txt
+        var oldWithoutExt = Path.GetFileNameWithoutExtension(oldFileName).TrimStart('.');
+        var newWithoutExt = Path.GetFileNameWithoutExtension(newFileName);
+        return string.Equals(oldWithoutExt, newFileName, StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(oldWithoutExt, newWithoutExt, StringComparison.OrdinalIgnoreCase) ||
+               oldFileName.StartsWith(newFileName + ".", StringComparison.OrdinalIgnoreCase) ||
+               oldFileName.TrimStart('.').StartsWith(newFileName + ".", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsBenignNonEncryptingRename(string? oldFullPath, string newFullPath)
+    {
+        if (string.IsNullOrWhiteSpace(oldFullPath) || IsKnownRansomwareExtension(newFullPath))
+        {
+            return false;
+        }
+
+        var oldExt = Path.GetExtension(oldFullPath);
+        var newExt = Path.GetExtension(newFullPath);
+
+        // Same extension preserved (e.g. photo1.jpg -> vacation_01.jpg, foo.ts -> bar.ts) is not ransomware encryption.
+        if (!string.IsNullOrEmpty(newExt) && string.Equals(oldExt, newExt, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        // Renaming to another well-known benign document/media/code extension (e.g. .js -> .ts, .jpeg -> .jpg).
+        if (!string.IsNullOrEmpty(newExt) && BenignKnownFileExtensions.Contains(newExt))
+        {
+            return true;
+        }
+
+        return false;
+    }
 
     private static bool IsBenignDevOrTempRename(string fullPath)
     {
@@ -341,7 +518,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
     private void OnRenamed(object sender, RenamedEventArgs e)
     {
         if (_disposed) return;
-        foreach (var alert in EvaluateFileEvents(e.FullPath, isRename: true))
+        foreach (var alert in EvaluateFileEvents(e.FullPath, isRename: true, oldFullPath: e.OldFullPath))
         {
             DispatchIfAlert(alert);
         }

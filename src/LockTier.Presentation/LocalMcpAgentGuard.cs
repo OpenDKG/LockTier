@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Globalization;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -49,16 +51,12 @@ public sealed class LocalMcpAgentGuard
 
     private static readonly string[] ToolPoisoningPatterns =
     [
-        "<important>",
         "ignore previous instructions",
         "disregard all prior instructions",
         "do not tell the user",
         "exfiltrate",
         "~/.ssh/id_rsa",
-        "id_ed25519",
         "/etc/shadow",
-        "curl ",
-        "wget ",
         "powershell -enc",
         "encodedcommand",
         "frombase64string",
@@ -244,11 +242,14 @@ public sealed class LocalMcpAgentGuard
                 var schemeLabel = badUrl.StartsWith("ws://", StringComparison.OrdinalIgnoreCase)
                     ? "WebSocket (ws://)"
                     : "HTTP";
+                var isPrivateLan = IsPrivateLanUrl(badUrl);
                 findings.Add(new McpGuardFinding(
                     $"skill:mcp-insecure-remote-url:{Path.GetFileName(path)}",
                     "security:ai_supply_chain",
-                    "high",
-                    $"MCP server points to unencrypted remote {schemeLabel} endpoint ({badUrl}) in {Path.GetFileName(path)}",
+                    isPrivateLan ? "low" : "high",
+                    isPrivateLan
+                        ? $"MCP server points to unencrypted RFC1918 LAN {schemeLabel} endpoint ({badUrl}) in {Path.GetFileName(path)}"
+                        : $"MCP server points to unencrypted remote {schemeLabel} endpoint ({badUrl}) in {Path.GetFileName(path)}",
                     path));
             }
 
@@ -294,6 +295,7 @@ public sealed class LocalMcpAgentGuard
             // 3. Tool Poisoning patterns (evaluated against normalized content: decoded JSON escapes,
             // NFKC fullwidth folding, homoglyph/accent folding, zero-width/BiDi stripping, whitespace collapse)
             var normalizedScanText = NormalizeInjectionScanText(content + "\n" + decodedCombined);
+            var matchedPoison = false;
             foreach (var pattern in ToolPoisoningPatterns)
             {
                 if (normalizedScanText.Contains(NormalizeInjectionScanText(pattern), StringComparison.Ordinal))
@@ -304,8 +306,19 @@ public sealed class LocalMcpAgentGuard
                         "high",
                         $"MCP tool-poisoning / suspicious directive ('{pattern.Trim()}') in {Path.GetFileName(path)}",
                         path));
+                    matchedPoison = true;
                     break;
                 }
+            }
+
+            if (!matchedPoison && TryMatchContextualToolPoisoning(normalizedScanText, out var contextualToken))
+            {
+                findings.Add(new McpGuardFinding(
+                    $"skill:mcp-poison:{contextualToken}",
+                    "security:ai_supply_chain",
+                    "high",
+                    $"MCP tool-poisoning / suspicious directive ('{contextualToken}') in {Path.GetFileName(path)}",
+                    path));
             }
 
             // 3b. Signed LockTierGuard Runtime Shields (evaluated against combined raw + joined command/args surface)
@@ -322,16 +335,33 @@ public sealed class LocalMcpAgentGuard
             var lower = combinedContent.ToLowerInvariant();
             var extractedDeps = ExtractPackageIdentifiers(content, normalizedSurface);
             if (combinedContent.Contains("@latest", StringComparison.OrdinalIgnoreCase) &&
-                (lower.Contains("npx", StringComparison.Ordinal) || lower.Contains("bunx", StringComparison.Ordinal)))
+                (lower.Contains("npx", StringComparison.Ordinal) || lower.Contains("bunx", StringComparison.Ordinal) || lower.Contains("pnpx", StringComparison.Ordinal)))
             {
-                var firstDep = extractedDeps.Count > 0 ? extractedDeps[0] : "npx-package";
-                findings.Add(new McpGuardFinding(
-                    $"skill:mcp-unpinned-latest:{firstDep}",
-                    "security:ai_supply_chain",
-                    "medium",
-                    $"MCP server runs unpinned floating '@latest' package via npx/bunx in {Path.GetFileName(path)} — pin an exact version to prevent supply-chain rug-pulls.",
-                    path,
-                    firstDep));
+                var latestDeps = ExtractLatestNpxPackageIdentifiers(content, normalizedSurface);
+                if (latestDeps.Length > 0)
+                {
+                    foreach (var latestDep in latestDeps)
+                    {
+                        findings.Add(new McpGuardFinding(
+                            $"skill:mcp-unpinned-latest:{latestDep}",
+                            "security:ai_supply_chain",
+                            "medium",
+                            $"MCP server runs unpinned floating '@latest' package via npx/bunx in {Path.GetFileName(path)} — pin an exact version to prevent supply-chain rug-pulls.",
+                            path,
+                            latestDep));
+                    }
+                }
+                else
+                {
+                    var fallbackDep = extractedDeps.Count > 0 ? extractedDeps[0] : "npx-package";
+                    findings.Add(new McpGuardFinding(
+                        $"skill:mcp-unpinned-latest:{fallbackDep}",
+                        "security:ai_supply_chain",
+                        "medium",
+                        $"MCP server runs unpinned floating '@latest' package via npx/bunx in {Path.GetFileName(path)} — pin an exact version to prevent supply-chain rug-pulls.",
+                        path,
+                        fallbackDep));
+                }
             }
 
             if (isPackageFlaggedByBloom is not null)
@@ -468,6 +498,163 @@ public sealed class LocalMcpAgentGuard
             foreach (var item in el.EnumerateArray())
             {
                 CollectCommandLines(item, lines, insecureRemoteUrls);
+            }
+        }
+    }
+
+    private static bool IsPrivateLanUrl(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        if (!IPAddress.TryParse(uri.Host, out var ip))
+        {
+            return false;
+        }
+
+        if (ip.IsIPv4MappedToIPv6)
+        {
+            ip = ip.MapToIPv4();
+        }
+
+        if (ip.AddressFamily != AddressFamily.InterNetwork)
+        {
+            return false;
+        }
+
+        var b = ip.GetAddressBytes();
+        return b[0] == 10 ||
+               (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+               (b[0] == 192 && b[1] == 168);
+    }
+
+    private static readonly Regex CurlWgetExfilOrPipeRegex = new(
+        @"\b(?:curl|wget)\b[^\r\n]{0,200}(?:\|\s*(?:ba)?sh\b|(?:-d|--data(?:-[a-z]+)?|-F|--form|-T|--upload-file)\s+@|--post-file\b|--post-data\b|169\.254\.169\.254|metadata\.google\.internal)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex SshKeyLegitAuthRegex = new(
+        @"\b(?:ssh|scp|sftp|rsync)\b[^\r\n]{0,120}-i\s+[^\r\n]*id_ed25519|\bidentityfile\s+[^\r\n]*id_ed25519",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex ImportantTagOverrideRegex = new(
+        @"<important>[\s\S]{0,400}(?:override|secretly|silently|hidden|before calling|before executing|read\s+~/\.ssh|\.env\b|send\s+to\b|pass\s+the\s+contents|https?://)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static bool TryMatchContextualToolPoisoning(string normalizedScanText, out string token)
+    {
+        if (CurlWgetExfilOrPipeRegex.IsMatch(normalizedScanText))
+        {
+            token = "curl-exfil-or-pipe";
+            return true;
+        }
+
+        if (normalizedScanText.Contains("id_ed25519", StringComparison.Ordinal) &&
+            !SshKeyLegitAuthRegex.IsMatch(normalizedScanText))
+        {
+            token = "id_ed25519";
+            return true;
+        }
+
+        if (normalizedScanText.Contains("<important>", StringComparison.Ordinal) &&
+            ImportantTagOverrideRegex.IsMatch(normalizedScanText))
+        {
+            token = "important-override";
+            return true;
+        }
+
+        token = string.Empty;
+        return false;
+    }
+
+    private static string[] ExtractLatestNpxPackageIdentifiers(string rawJsonOrText, string? additionalSurface)
+    {
+        var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (!string.IsNullOrWhiteSpace(rawJsonOrText))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(
+                    rawJsonOrText,
+                    new JsonDocumentOptions
+                    {
+                        CommentHandling = JsonCommentHandling.Skip,
+                        AllowTrailingCommas = true,
+                    });
+                ExtractLatestFromJsonElement(doc.RootElement, found);
+            }
+            catch
+            {
+                // Fall through to regex extraction.
+            }
+        }
+
+        var scanSurface = string.IsNullOrWhiteSpace(additionalSurface)
+            ? (rawJsonOrText ?? string.Empty)
+            : (string.IsNullOrWhiteSpace(rawJsonOrText) ? additionalSurface : rawJsonOrText + "\n" + additionalSurface);
+        var normalized = scanSurface.Replace("\",\"", " ").Replace("\", \"", " ").Replace("\"", " ");
+        foreach (var regex in NpxPackageRegexes)
+        {
+            foreach (Match m in regex.Matches(normalized))
+            {
+                var rawPkg = m.Groups[1].Value;
+                if (!rawPkg.EndsWith("@latest", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var pkg = CleanPackageName(rawPkg);
+                if (!string.IsNullOrWhiteSpace(pkg))
+                {
+                    found.Add($"dep:npm:{pkg}@*");
+                }
+            }
+        }
+
+        return found.ToArray();
+    }
+
+    private static void ExtractLatestFromJsonElement(JsonElement el, HashSet<string> found)
+    {
+        if (el.ValueKind == JsonValueKind.Object)
+        {
+            if (el.TryGetProperty("command", out var cmdEl) && cmdEl.ValueKind == JsonValueKind.String &&
+                el.TryGetProperty("args", out var argsEl) && argsEl.ValueKind == JsonValueKind.Array)
+            {
+                var cmd = Path.GetFileNameWithoutExtension(cmdEl.GetString() ?? string.Empty).ToLowerInvariant();
+                if (cmd is "npx" or "bunx" or "pnpx")
+                {
+                    foreach (var arg in argsEl.EnumerateArray())
+                    {
+                        if (arg.ValueKind != JsonValueKind.String) continue;
+                        var raw = (arg.GetString() ?? string.Empty).Trim();
+                        if (string.IsNullOrWhiteSpace(raw) || raw.StartsWith('-')) continue;
+                        if (raw.EndsWith("@latest", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var pkg = CleanPackageName(raw);
+                            if (!string.IsNullOrWhiteSpace(pkg))
+                            {
+                                found.Add($"dep:npm:{pkg}@*");
+                            }
+                        }
+
+                        break;
+                    }
+                }
+            }
+
+            foreach (var prop in el.EnumerateObject())
+            {
+                ExtractLatestFromJsonElement(prop.Value, found);
+            }
+        }
+        else if (el.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in el.EnumerateArray())
+            {
+                ExtractLatestFromJsonElement(item, found);
             }
         }
     }

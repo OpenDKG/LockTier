@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.IO;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -11,7 +12,8 @@ public sealed record PersistenceOrHostsFinding(
     string Category,
     string SourceLabel,
     string Summary,
-    string? FilePath = null);
+    string? FilePath = null,
+    string Severity = "high");
 
 /// <summary>
 /// Ultra-lightweight cross-platform Persistence / Startup Watcher &amp; Hosts-File Tamper Guard.
@@ -48,10 +50,69 @@ public sealed class PersistenceAndHostsGuard
         domain.EndsWith(".internal", StringComparison.OrdinalIgnoreCase) ||
         domain.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase);
 
+    private static bool IsLocalDevHostsSuffix(string domain) =>
+        domain.EndsWith(".test", StringComparison.OrdinalIgnoreCase) ||
+        domain.EndsWith(".example", StringComparison.OrdinalIgnoreCase) ||
+        domain.EndsWith(".invalid", StringComparison.OrdinalIgnoreCase) ||
+        domain.EndsWith(".lan", StringComparison.OrdinalIgnoreCase) ||
+        domain.EndsWith(".home.arpa", StringComparison.OrdinalIgnoreCase) ||
+        domain.EndsWith(".dev.localhost", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsLoopbackMapping(string mapping)
+    {
+        if (string.IsNullOrWhiteSpace(mapping)) return false;
+        var parts = mapping.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0) return false;
+        foreach (var part in parts)
+        {
+            if (!IPAddress.TryParse(part, out var ip) || !IPAddress.IsLoopback(ip))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static readonly string[] HighValueDomainTokens =
+    [
+        "bank", "paypal", "stripe", "coinbase", "binance", "metamask",
+        "windowsupdate", "microsoft", "defender", "virustotal", "malwarebytes",
+        "crowdstrike", "cloudflare", "github", "gitlab", "google", "apple",
+        "openai", "anthropic", "claude", "chatgpt", "opendkg", "locktier",
+        "security", "login.", "auth.", "ocsp.", "npmjs.org", "pypi.org",
+    ];
+
+    private static bool IsHighValueProtectedDomain(string domain)
+    {
+        foreach (var token in HighValueDomainTokens)
+        {
+            if (domain.Contains(token, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsInformationalDevHostsEntry(string domain, string mapping) =>
+        IsLocalDevHostsSuffix(domain) ||
+        (IsLoopbackMapping(mapping) && !IsHighValueProtectedDomain(domain));
+
     private static readonly string[] HighRiskPathMarkers =
     [
         @"\temp\", "/tmp/", @"\downloads\", "/downloads/", @"\appdata\local\temp\",
+        @"\users\public\", "/users/public/",
     ];
+
+    private static readonly HashSet<string> HighRiskLolBinNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "powershell.exe", "pwsh.exe", "cmd.exe", "wscript.exe", "cscript.exe",
+        "mshta.exe", "rundll32.exe", "regsvr32.exe", "certutil.exe", "bitsadmin.exe",
+        "msiexec.exe", "wmic.exe", "forfiles.exe", "pcalua.exe", "schtasks.exe",
+        "python.exe", "pythonw.exe", "bash", "sh",
+    };
 
     private readonly string _statePath;
     private readonly string _hostsPath;
@@ -129,23 +190,29 @@ public sealed class PersistenceAndHostsGuard
 
                         if (!knownSet.Contains(domain))
                         {
+                            var isDevInfo = IsInformationalDevHostsEntry(domain, mapping);
                             findings.Add(new PersistenceOrHostsFinding(
                                 $"ioc:domain:{domain}",
-                                "security:phishing",
+                                isDevInfo ? "info:hosts_dev" : "security:phishing",
                                 "Hosts Tamper Guard",
-                                $"System hosts file modified — unexpected redirect added for '{domain}'",
-                                _hostsPath));
+                                isDevInfo
+                                    ? $"Local dev hosts entry added for '{domain}' ({mapping})"
+                                    : $"System hosts file modified — unexpected redirect added for '{domain}'",
+                                _hostsPath,
+                                Severity: isDevInfo ? "info" : "high"));
                             reported++;
                         }
                         else if (knownMappings.TryGetValue(domain, out var previousMapping) &&
                                  !string.Equals(previousMapping, mapping, StringComparison.OrdinalIgnoreCase))
                         {
+                            var isDevInfo = IsInformationalDevHostsEntry(domain, mapping);
                             findings.Add(new PersistenceOrHostsFinding(
                                 "ioc:behavior:hosts-file-tampered",
-                                "security:spyware",
+                                isDevInfo ? "info:hosts_dev" : "security:spyware",
                                 "Hosts Tamper Guard",
                                 $"System hosts file mapping changed unexpectedly for '{domain}' (was {previousMapping}, now {mapping})",
-                                _hostsPath));
+                                _hostsPath,
+                                Severity: isDevInfo ? "info" : "high"));
                             reported++;
                         }
                     }
@@ -225,12 +292,13 @@ public sealed class PersistenceAndHostsGuard
                 var isHighRisk = IsHighRiskTarget(filePath);
                 findings.Add(new PersistenceOrHostsFinding(
                     indicator,
-                    "security:malware",
+                    isHighRisk ? "security:malware" : "info:startup_audited",
                     "Persistence Guard",
                     isHighRisk
                         ? $"Suspicious new startup persistence entry detected: {Path.GetFileName(filePath)}"
-                        : $"New startup persistence entry added: {Path.GetFileName(filePath)}",
-                    filePath));
+                        : $"New startup persistence entry audited: {Path.GetFileName(filePath)}",
+                    filePath,
+                    Severity: isHighRisk ? "high" : "info"));
             }
 
             if (findings.Any(f => f.SourceLabel == "Persistence Guard") ||
@@ -262,7 +330,13 @@ public sealed class PersistenceAndHostsGuard
         }
 
         var ext = Path.GetExtension(lower);
-        return ext is ".bat" or ".cmd" or ".ps1" or ".vbs" or ".js" or ".hta" or ".scr" or ".exe";
+        if (ext is ".bat" or ".cmd" or ".ps1" or ".vbs" or ".vbe" or ".js" or ".jse" or ".wsf" or ".wsh" or ".hta" or ".scr" or ".pif" or ".com")
+        {
+            return true;
+        }
+
+        var fileName = Path.GetFileName(lower);
+        return HighRiskLolBinNames.Contains(fileName);
     }
 
     public static List<string> ExtractHostsDomains(string content) =>

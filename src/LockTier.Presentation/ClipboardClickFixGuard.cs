@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -68,25 +69,33 @@ public static class ClipboardClickFixGuard
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
-    private static readonly Regex[] SecretClipboardPatterns =
+    private static readonly (string SecretType, Regex Pattern)[] SecretClipboardPatterns =
     [
-        new Regex(@"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----", RegexOptions.Compiled, RegexTimeout),
-        new Regex(@"sk-proj-[A-Za-z0-9_-]{20,}", RegexOptions.Compiled, RegexTimeout),
-        new Regex(@"sk-ant-[A-Za-z0-9_-]{20,}", RegexOptions.Compiled, RegexTimeout),
-        new Regex(@"ghp_[A-Za-z0-9]{30,}", RegexOptions.Compiled, RegexTimeout),
-        new Regex(@"github_pat_[A-Za-z0-9_]{30,}", RegexOptions.Compiled, RegexTimeout),
-        new Regex(@"AKIA[0-9A-Z]{16}", RegexOptions.Compiled, RegexTimeout),
-        new Regex(@"sk_live_[A-Za-z0-9]{20,}", RegexOptions.Compiled, RegexTimeout),
-        new Regex(@"xox[baprs]-[A-Za-z0-9-]{20,}", RegexOptions.Compiled, RegexTimeout),
+        ("PEM Private Key", new Regex(@"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----", RegexOptions.Compiled, RegexTimeout)),
+        ("OpenAI API Key", new Regex(@"sk-proj-[A-Za-z0-9_-]{20,}", RegexOptions.Compiled, RegexTimeout)),
+        ("Anthropic API Key", new Regex(@"sk-ant-[A-Za-z0-9_-]{20,}", RegexOptions.Compiled, RegexTimeout)),
+        ("GitHub Personal Access Token", new Regex(@"ghp_[A-Za-z0-9]{30,}", RegexOptions.Compiled, RegexTimeout)),
+        ("GitHub Fine-Grained Token", new Regex(@"github_pat_[A-Za-z0-9_]{30,}", RegexOptions.Compiled, RegexTimeout)),
+        ("AWS Access Key", new Regex(@"AKIA[0-9A-Z]{16}", RegexOptions.Compiled, RegexTimeout)),
+        ("Stripe Secret Key", new Regex(@"sk_live_[A-Za-z0-9]{20,}", RegexOptions.Compiled, RegexTimeout)),
+        ("Slack Token", new Regex(@"xox[baprs]-[A-Za-z0-9-]{20,}", RegexOptions.Compiled, RegexTimeout)),
     ];
 
     private static bool ContainsClipboardSecret(string value)
     {
-        foreach (var pattern in SecretClipboardPatterns)
+        foreach (var (secretType, pattern) in SecretClipboardPatterns)
         {
-            if (pattern.IsMatch(value))
+            foreach (Match match in pattern.Matches(value))
             {
-                return true;
+                if (!match.Success)
+                {
+                    continue;
+                }
+
+                if (!LocalDataProtectionGuard.IsKnownPlaceholderOrDocExample(secretType, match.Value, value, match.Index))
+                {
+                    return true;
+                }
             }
         }
 
@@ -116,8 +125,18 @@ public static class ClipboardClickFixGuard
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         RegexTimeout);
 
+    private static readonly Regex BenignLocalPromptInitRegex = new(
+        @"(?i)\b(?:oh-my-posh\s+init|starship\s+init|zoxide\s+init|fnm\s+env)\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex PromptInitDisqualifierRegex = new(
+        @"(?i)(?:https?://|\b(?:exec|eval|execsync|spawn|subprocess|popen|child_process|downloadstring|downloadfile|frombase64|frombase64string|encodedcommand|mshta|certutil|rundll32|regsvr32|bitsadmin|start-bitstransfer|net\.webclient)\b|(?:-|–|—|―|‒)\s*(?:w\s+(?:hidden|1)|win(?:dow)?(?:style)?\s+(?:hidden|1)|ep\s+bypass|executionpolicy\s+bypass|enc|encoded|encodedcommand|ec|en|enco)\b)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
     private static readonly Regex GreySuspiciousBodyRegex = new(
-        @"(?i)(?:\b(?:iex|invoke-expression|invoke-webrequest|invoke-restmethod|irm|iwr|downloadstring|downloadfile|webclient|frombase64|frombase64string|encodedcommand|scriptblock|exec|eval|execsync|execspawn|spawn|spawnsync|subprocess|popen|shell_exec|passthru|proc_open|pcntl_exec|child_process|activexobject|shellexecute|runhtmlapplication|loadstring|file_get_contents|open-uri|lwp|urlopen|urlretrieve|nsurl|urlwithstring|nstask|objc\.import|socket|tcpsocket|xmlhttprequest|net\.connect|curl|wget|bitsadmin|certutil|mshta|rundll32|regsvr32|urllib|base64)\b|\b(?:os|subprocess)\.(?:system|popen|run|call|check_output|popen)\s*\(|\b(?:requests|axios)\.\w+\s*\(|\bfetch\s*\(|\bhttps?\.(?:get|request)\s*\(|(?:-|–|—|―|‒)\s*(?:w\s+(?:hidden|1)|win(?:dow)?(?:style)?\s+(?:hidden|1)|enc|encoded|encodedcommand|ec|en|enco)\b|\bchmod\s+\+x\b|/dev/tcp/|\bmkfifo\b|\bnet\.webclient\b|\bstart-bitstransfer\b|\[char(?:\[\])?\]|['""]\s*\+\s*['""]|![A-Za-z_][A-Za-z0-9_]*![^\r\n]{0,200}https?://|%[A-Za-z_][A-Za-z0-9_]*%[^\r\n]{0,200}https?://)",
+        @"(?i)(?:\b(?:iex|invoke-expression|downloadstring|downloadfile|webclient|frombase64|frombase64string|encodedcommand|scriptblock|exec|eval|execsync|execspawn|spawn|spawnsync|subprocess|popen|shell_exec|passthru|proc_open|pcntl_exec|child_process|activexobject|shellexecute|runhtmlapplication|loadstring|urlretrieve|nstask|objc\.import|socket|tcpsocket|net\.connect|bitsadmin|certutil|mshta|rundll32|regsvr32)\b|\b(?:os|subprocess)\.(?:system|popen|run|call|check_output)\s*\(|(?:-|–|—|―|‒)\s*(?:w\s+(?:hidden|1)|win(?:dow)?(?:style)?\s+(?:hidden|1)|ep\s+bypass|executionpolicy\s+bypass|enc|encoded|encodedcommand|ec|en|enco)\b|-outfile\b[^\r\n]{0,160}(?:&&|;|\|\s*(?:iex|invoke-expression)|start-process|\.\s*[/\\]|&\s)|\bchmod\s+\+x\b|/dev/tcp/|\bmkfifo\b|\bnet\.webclient\b|\bstart-bitstransfer\b|\[char(?:\[\])?\]|['""]\s*\+\s*['""]|![A-Za-z_][A-Za-z0-9_]*![^\r\n]{0,200}https?://|%[A-Za-z_][A-Za-z0-9_]*%[^\r\n]{0,200}https?://)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         RegexTimeout);
 
@@ -185,6 +204,11 @@ public static class ClipboardClickFixGuard
     private static bool HasSuspiciousShellCandidate(string line)
     {
         if (string.IsNullOrWhiteSpace(line))
+        {
+            return false;
+        }
+
+        if (SafeIsMatch(BenignLocalPromptInitRegex, line) && !SafeIsMatch(PromptInitDisqualifierRegex, line))
         {
             return false;
         }
@@ -317,7 +341,7 @@ public static class ClipboardClickFixGuard
         }
 
         var raw = clipboardText.Trim();
-        if (raw.Length == 0 || IsMultiParagraphProseDocument(raw))
+        if (raw.Length == 0 || IsMultiParagraphProseDocument(raw) || IsShortProseDiscussingInlineCommand(raw))
         {
             return false;
         }
@@ -485,10 +509,10 @@ public static class ClipboardClickFixGuard
         }
 
         // 2. ClickFix / Command-Injection detection via CommandDeobfuscator + lure heuristics.
-        // Multi-paragraph natural-language documents (chat transcripts, audit reports, docs)
-        // that merely discuss attack syntax inside prose sentences are not Win+R / terminal
-        // ClickFix payloads and must never wipe the user's clipboard.
-        if (!IsMultiParagraphProseDocument(trimmed))
+        // Multi-paragraph natural-language documents (chat transcripts, audit reports, docs) and
+        // short chat/Slack messages that mention an inline backticked command inside prose sentences
+        // are not Win+R / terminal ClickFix payloads and must never wipe the user's clipboard.
+        if (!IsMultiParagraphProseDocument(trimmed) && !IsShortProseDiscussingInlineCommand(trimmed))
         {
             // Inspect an obfuscation-folded shell view so zero-width/format/combining characters,
             // fullwidth/mathematical compatibility forms, and Cyrillic/Greek homoglyphs cannot hide
@@ -611,6 +635,74 @@ public static class ClipboardClickFixGuard
             DetectedAddressType: currentChain);
     }
 
+    private static readonly Regex InlineBacktickSpanRegex = new(
+        @"`[^`\r\n]{2,}`",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static bool IsShortProseDiscussingInlineCommand(string trimmed)
+    {
+        if (string.IsNullOrWhiteSpace(trimmed) || trimmed.Length >= 600 || !trimmed.Contains('`', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (SafeIsMatch(HiddenWhitespaceLureRegex, trimmed))
+        {
+            return false;
+        }
+
+        var normalized = NormalizeShellInspectionText(trimmed);
+        if (SafeIsMatch(GreyLureCueRegex, normalized))
+        {
+            return false;
+        }
+
+        var lines = normalized.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+        var hasInlineBacktickAfterProse = false;
+        foreach (var rawLine in lines)
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0)
+            {
+                continue;
+            }
+
+            // Never exempt if any line itself starts as a shell/LOLBin command (even wrapped in backticks/quotes).
+            var strippedStart = line.TrimStart('`', '"', '\'', '$', '>', ' ');
+            if (SafeIsMatch(GreyCommandStartRegex, line) || SafeIsMatch(GreyCommandStartRegex, strippedStart))
+            {
+                return false;
+            }
+
+            var firstMatch = SafeMatch(InlineBacktickSpanRegex, line);
+            if (firstMatch is { Success: true } && firstMatch.Index > 0)
+            {
+                var before = line[..firstMatch.Index].Trim();
+                if (before.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length >= 2)
+                {
+                    hasInlineBacktickAfterProse = true;
+                }
+            }
+        }
+
+        if (!hasInlineBacktickAfterProse)
+        {
+            return false;
+        }
+
+        // Remove inline backticked spans and verify the surrounding text is natural-language prose
+        // and does not itself contain a suspicious shell command outside backticks.
+        var withoutBackticks = InlineBacktickSpanRegex.Replace(normalized, " ");
+        var proseWords = withoutBackticks.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries).Length;
+        if (proseWords < 4)
+        {
+            return false;
+        }
+
+        return !HasSuspiciousShellCandidate(withoutBackticks);
+    }
+
     private static bool IsMultiParagraphProseDocument(string trimmed)
     {
         if (string.IsNullOrWhiteSpace(trimmed) || trimmed.Length < 600)
@@ -697,22 +789,99 @@ public static class ClipboardClickFixGuard
             return "BTC-Bech32";
         }
 
-        if (TronAddressRegex.IsMatch(t) && HasMixedBase58Entropy(t))
+        if (TronAddressRegex.IsMatch(t) && HasMixedBase58Entropy(t) && IsValidBase58Check(t, 0x41))
         {
             return "TRON";
         }
 
-        if (BtcLegacyRegex.IsMatch(t) && HasMixedBase58Entropy(t))
+        if (BtcLegacyRegex.IsMatch(t) && HasMixedBase58Entropy(t) && IsValidBase58Check(t, 0x00, 0x05))
         {
             return "BTC-Legacy";
         }
 
-        if (t.Length is >= 32 and <= 44 && SolanaAddressRegex.IsMatch(t) && HasMixedBase58Entropy(t))
+        if (t.Length is >= 32 and <= 44 &&
+            SolanaAddressRegex.IsMatch(t) &&
+            HasMixedBase58Entropy(t) &&
+            TryDecodeBase58(t, out var solanaBytes) &&
+            solanaBytes.Length == 32)
         {
             return "SOL";
         }
 
         return null;
+    }
+
+    private const string Base58Alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+    private static bool TryDecodeBase58(string value, out byte[] decoded)
+    {
+        decoded = Array.Empty<byte>();
+        if (string.IsNullOrEmpty(value) || value.Length > 64)
+        {
+            return false;
+        }
+
+        var leadingZeros = 0;
+        while (leadingZeros < value.Length && value[leadingZeros] == '1')
+        {
+            leadingZeros++;
+        }
+
+        var size = (value.Length - leadingZeros) * 733 / 1000 + 1;
+        Span<byte> buffer = stackalloc byte[size];
+        buffer.Clear();
+
+        var length = 0;
+        for (var i = leadingZeros; i < value.Length; i++)
+        {
+            var digit = Base58Alphabet.IndexOf(value[i]);
+            if (digit < 0)
+            {
+                return false;
+            }
+
+            var carry = digit;
+            var j = 0;
+            for (var k = size - 1; (carry != 0 || j < length) && k >= 0; k--, j++)
+            {
+                carry += 58 * buffer[k];
+                buffer[k] = (byte)(carry % 256);
+                carry /= 256;
+            }
+
+            length = j;
+        }
+
+        var firstNonZero = size - length;
+        while (firstNonZero < size && buffer[firstNonZero] == 0)
+        {
+            firstNonZero++;
+        }
+
+        var result = new byte[leadingZeros + (size - firstNonZero)];
+        buffer[firstNonZero..size].CopyTo(result.AsSpan(leadingZeros));
+        decoded = result;
+        return true;
+    }
+
+    private static bool IsValidBase58Check(string value, byte expectedVersion1, byte? expectedVersion2 = null)
+    {
+        if (!TryDecodeBase58(value, out var decoded) || decoded.Length != 25)
+        {
+            return false;
+        }
+
+        var version = decoded[0];
+        if (version != expectedVersion1 && (!expectedVersion2.HasValue || version != expectedVersion2.Value))
+        {
+            return false;
+        }
+
+        Span<byte> hash1 = stackalloc byte[32];
+        Span<byte> hash2 = stackalloc byte[32];
+        SHA256.HashData(decoded.AsSpan(0, 21), hash1);
+        SHA256.HashData(hash1, hash2);
+        return hash2[..4].SequenceEqual(decoded.AsSpan(21, 4));
     }
 
     private static bool HasMixedBase58Entropy(string value)

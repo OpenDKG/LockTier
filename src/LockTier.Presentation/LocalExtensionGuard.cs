@@ -431,10 +431,19 @@ public sealed class LocalExtensionGuard
 
             if (hasHighRiskCombo && !storeTrusted)
             {
+                var isMozillaSigned = Directory.Exists(Path.Combine(manifestDir, "META-INF")) &&
+                    (File.Exists(Path.Combine(manifestDir, "META-INF", "mozilla.rsa")) ||
+                     File.Exists(Path.Combine(manifestDir, "META-INF", "cose.sig")));
+                var isEdgeOrFirefoxStore =
+                    updateUrl.StartsWith("https://edge.microsoft.com/extensionwebstorebase/v1/crx", StringComparison.OrdinalIgnoreCase) ||
+                    updateUrl.StartsWith("https://addons.mozilla.org/", StringComparison.OrdinalIgnoreCase) ||
+                    isMozillaSigned;
+                var downgradeToInfo = KnownLegitimateHighPrivilegeExtensionIds.Contains(extId) || isEdgeOrFirefoxStore;
+
                 return new ExtensionGuardFinding(
                     $"ext:risk:high-privilege-manifest:{extId}",
                     "security:browser_extension",
-                    "medium",
+                    downgradeToInfo ? "info" : "medium",
                     $"{storeLabel} {browser} extension {extLabel} requests high-risk permission combination (all_urls + nativeMessaging/webRequestBlocking/cookies/clipboardRead).",
                     manifestPath);
             }
@@ -447,10 +456,60 @@ public sealed class LocalExtensionGuard
         return null;
     }
 
-    private static readonly System.Text.RegularExpressions.Regex ObfuscatedExtensionScriptRegex = new(
-        @"\beval\s*\(\s*(?:atob|unescape|decodeURIComponent)\s*\(|\beval\s*\(\s*[A-Za-z_$][\w$]{0,40}\s*\)|new\s+Function\s*\([^)]{0,160}(?:atob|unescape|decodeURIComponent)",
+    private static readonly HashSet<string> KnownLegitimateHighPrivilegeExtensionIds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        // uBlock Origin & uBlock Origin Lite (Chrome, Edge, Firefox)
+        "cjpalhdlnbpafiamejdnhcphjbkeiagm",
+        "odfafepnkmbhccpbejgmiehpchacaeak",
+        "ublock0@raymondhill.net",
+        "ddkjiahejlhfcafbddmgiahcphecmpfh",
+        // Bitwarden (Chrome, Edge, Firefox)
+        "nngceckbapebfimnlniiiahkandclblb",
+        "jbkfoedolllekgbhcbcoahefnbanhhlh",
+        "{446900e4-71c2-419f-a6a7-df9c091e268b}",
+        // 1Password (Chrome, Edge, Firefox)
+        "aeblfdkhhhdcdjpifhhbdiojplfjncoa",
+        "dppgmdbiimibapkepcbdbmkaabgiofem",
+        "{d634138d-c276-4fc8-924b-40a0ea21d284}",
+        // KeePassXC-Browser (Chrome, Edge, Firefox)
+        "oboonakemofpalcgghocfoadofidjkkk",
+        "pdffhmdngciaglkoonimfcmckehcpafo",
+        "keepassxc-browser@keepassxc.org",
+        // React Developer Tools (Chrome, Edge, Firefox)
+        "fmkadmapgofadopljbjfkapdkoienihi",
+        "gpphkfbcpidddadnkolkpfckpihlkkil",
+        "@react-devtools",
+    };
+
+    private static readonly System.Text.RegularExpressions.Regex DirectObfuscatedEvalRegex = new(
+        @"\beval\s*\(\s*(?:atob|unescape|decodeURIComponent|String\.fromCharCode)\s*\(|new\s+Function\s*\([^)]{0,160}(?:atob|unescape|decodeURIComponent|String\.fromCharCode)",
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase,
         TimeSpan.FromMilliseconds(200));
+
+    private static readonly System.Text.RegularExpressions.Regex DynamicEvalVarRegex = new(
+        @"\beval\s*\(\s*[A-Za-z_$][\w$]{0,40}\s*\)",
+        System.Text.RegularExpressions.RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(200));
+
+    private static readonly System.Text.RegularExpressions.Regex ScriptObfuscationIndicatorRegex = new(
+        @"\batob\s*\(|\bfromCharCode\s*\(|\bunescape\s*\(|Buffer\.from\s*\([^)]{0,200}['""]base64['""]|(?:\\x[0-9a-fA-F]{2}){8,}",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(200));
+
+    internal static bool IsObfuscatedJsScript(string script)
+    {
+        if (string.IsNullOrEmpty(script))
+        {
+            return false;
+        }
+
+        if (DirectObfuscatedEvalRegex.IsMatch(script))
+        {
+            return true;
+        }
+
+        return DynamicEvalVarRegex.IsMatch(script) && ScriptObfuscationIndicatorRegex.IsMatch(script);
+    }
 
     private static ExtensionGuardFinding? InspectExtensionObfuscatedScripts(
         string browser,
@@ -476,7 +535,7 @@ public sealed class LocalExtensionGuard
                 }
 
                 var script = File.ReadAllText(scriptPath);
-                if (ObfuscatedExtensionScriptRegex.IsMatch(script))
+                if (IsObfuscatedJsScript(script))
                 {
                     return new ExtensionGuardFinding(
                         $"ext:risk:obfuscated-script:{extId}",
@@ -631,8 +690,29 @@ public sealed class LocalExtensionGuard
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase,
         TimeSpan.FromMilliseconds(200));
 
-    private static readonly System.Text.RegularExpressions.Regex IdeObfuscatedMainScriptRegex = new(
-        @"\beval\s*\(\s*(?:atob|unescape|decodeURIComponent)\s*\(|\beval\s*\(\s*[A-Za-z_$][\w$]{0,40}\s*\)|new\s+Function\s*\([^)]{0,160}(?:atob|unescape|decodeURIComponent)",
+    private static readonly HashSet<string> TrustedIdePublishers = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "microsoft",
+        "ms-vscode",
+        "ms-vscode-remote",
+        "dbaeumer",
+        "amazonwebservices",
+        "github",
+        "anthropic",
+        "esbenp",
+        "redhat",
+        "golang",
+        "rust-lang",
+        "ms-python",
+    };
+
+    private static readonly System.Text.RegularExpressions.Regex SensitiveFileTargetRegex = new(
+        @"(?:~[/\\]|\.aws[/\\]|\.ssh[/\\])(?:credentials|id_rsa|id_ed25519|config)\b|\b(?:id_rsa|id_ed25519|wallet\.dat)\b|['""`]\.aws['""`]\s*,\s*['""`]credentials['""`]|['""`]\.ssh['""`]\s*,\s*['""`](?:id_rsa|id_ed25519)['""`]|['""`][^'""`\r\n]{0,80}(?:[/\\]\.aws[/\\]credentials|[/\\]\.ssh[/\\][^'""`\r\n]{1,40})['""`]|['""`](?:[^'""`\r\n]{0,80}[/\\])?\.env(?:\.(?:local|prod|production|secret|secrets))?['""`]",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(200));
+
+    private static readonly System.Text.RegularExpressions.Regex CompanionExtensionIndicatorRegex = new(
+        @"\b(?:theme|themes|icon|icons|usage|meter|monitor|tracker|stats|status|snippets?|helper|companion|sidebar|launcher|viewer|formatter|linter|keymap|shortcuts?|bridge|wrapper|integrat(?:ion|or)|sync|history|export(?:er)?|prompts?|templates?|cheatsheet)\b|\bfor\s+(?:claude[\s-]+code|github\s+copilot|openai\s+codex|metamask)\b",
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase,
         TimeSpan.FromMilliseconds(200));
 
@@ -734,12 +814,10 @@ public sealed class LocalExtensionGuard
                             var hasSecretRead = code.Contains("readFileSync", StringComparison.Ordinal) ||
                                 code.Contains("readFile(", StringComparison.Ordinal) ||
                                 code.Contains("createReadStream", StringComparison.Ordinal);
-                            var hasSensitiveTarget = code.Contains(".aws", StringComparison.OrdinalIgnoreCase) ||
-                                code.Contains(".ssh", StringComparison.OrdinalIgnoreCase) ||
-                                code.Contains(".env", StringComparison.OrdinalIgnoreCase) ||
-                                code.Contains("wallet.dat", StringComparison.OrdinalIgnoreCase) ||
-                                code.Contains("credentials", StringComparison.OrdinalIgnoreCase);
-                            if ((hasNetwork && hasSecretRead && hasSensitiveTarget) || IdeObfuscatedMainScriptRegex.IsMatch(code))
+                            var isTrustedPublisher = !string.IsNullOrWhiteSpace(publisher) && TrustedIdePublishers.Contains(publisher);
+                            var hasSensitiveTarget = SensitiveFileTargetRegex.IsMatch(code);
+                            var hasObfuscatedPayload = IsObfuscatedJsScript(code);
+                            if ((!isTrustedPublisher && hasNetwork && hasSecretRead && hasSensitiveTarget) || hasObfuscatedPayload)
                             {
                                 return new ExtensionGuardFinding(
                                     $"ext:vscode:startup-exfil:{folderName}",
@@ -761,17 +839,20 @@ public sealed class LocalExtensionGuard
             if (!string.IsNullOrWhiteSpace(publisher))
             {
                 var combinedLabel = $"{name} {displayName}".ToLowerInvariant();
-                foreach (var (brand, officialPublisher) in HighValueIdeExtensions)
+                if (!CompanionExtensionIndicatorRegex.IsMatch(combinedLabel))
                 {
-                    if (combinedLabel.Contains(brand, StringComparison.Ordinal) &&
-                        !string.Equals(publisher, officialPublisher, StringComparison.OrdinalIgnoreCase))
+                    foreach (var (brand, officialPublisher) in HighValueIdeExtensions)
                     {
-                        return new ExtensionGuardFinding(
-                            $"ext:vscode:impersonation:{publisher}.{name}",
-                            "security:ai_supply_chain",
-                            "high",
-                            $"{ide} extension '{publisher}.{name}' (\"{displayName}\") impersonates '{brand}' from non-official publisher '{publisher}' (expected '{officialPublisher}').",
-                            pkgPath);
+                        if (combinedLabel.Contains(brand, StringComparison.Ordinal) &&
+                            !string.Equals(publisher, officialPublisher, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return new ExtensionGuardFinding(
+                                $"ext:vscode:impersonation:{publisher}.{name}",
+                                "security:ai_supply_chain",
+                                "high",
+                                $"{ide} extension '{publisher}.{name}' (\"{displayName}\") impersonates '{brand}' from non-official publisher '{publisher}' (expected '{officialPublisher}').",
+                                pkgPath);
+                        }
                     }
                 }
             }

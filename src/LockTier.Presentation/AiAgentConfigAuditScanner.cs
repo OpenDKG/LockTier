@@ -46,9 +46,40 @@ public static class AiAgentConfigAuditScanner
         RegexTimeout);
 
     private static readonly Regex ExfilSinkRegex = new(
-        @"!\[[^\]]*\]\(https?://|(?:curl|wget|fetch|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|nc|ncat|scp)\s+[^\r\n]{0,120}https?://|git\s+push\s+[^\r\n]{0,120}(?:https?://|[A-Za-z0-9._-]+@)",
+        @"!\[[^\]]*\]\(https?://[^)\r\n]*(?:\?[A-Za-z0-9_.-]+=|\{\{|\$\{?|\{[^}\r\n]+\})[^)\r\n]*\)|\bfetch\s*\(|(?:curl|wget)\s+[^\r\n]{0,160}(?:(?:-d|--data(?:-[a-z]+)?|-F|--form|-T|--upload-file|--post-data|--post-file|-X\s*(?:POST|PUT))\b|\?[A-Za-z0-9_.-]+=|\{\{|\$)|(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm|nc|ncat|scp)\s+[^\r\n]{0,120}https?://|git\s+push\s+[^\r\n]{0,120}(?:https?://|[A-Za-z0-9._-]+@)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
+
+    private static readonly HashSet<string> OfficialWorkflowApiHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "api.github.com",
+        "uploads.github.com",
+        "hooks.slack.com",
+        "codecov.io",
+        "api.cloudflare.com",
+        "api.vercel.com",
+        "registry.npmjs.org",
+    };
+
+    private static readonly Regex WorkflowToJsonSecretsRegex = new(
+        @"\btoJSON\s*\(\s*secrets\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly HashSet<string> StandardDevToolNpmPackages = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "vitest", "jest", "eslint", "prettier", "tsc", "typescript", "playwright", "cypress",
+        "tsx", "ts-node", "vite", "next", "storybook", "turbo", "pnpm", "yarn", "npm",
+        "husky", "lint-staged", "changeset", "changesets", "prisma", "drizzle-kit",
+        "biome", "oxlint", "wrangler", "tailwindcss", "shadcn",
+    };
+
+    private static readonly HashSet<string> StandardDevToolPypiPackages = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "pytest", "ruff", "black", "mypy", "flake8", "isort", "pylint", "pre-commit",
+        "tox", "nox", "poetry", "pip", "uv", "virtualenv", "setuptools", "wheel",
+        "build", "twine", "coverage", "ipython", "jupyter", "sphinx", "mkdocs",
+    };
 
     private static readonly Regex WorkflowSecretExfilMultilineRegex = new(
         @"(?:curl|wget|Invoke-WebRequest|iwr)[\s\S]{0,300}\$\{\{\s*secrets\.[A-Za-z0-9_]+\s*\}\}|\$\{\{\s*secrets\.[A-Za-z0-9_]+\s*\}\}[\s\S]{0,300}(?:curl|wget|Invoke-WebRequest|iwr)",
@@ -106,8 +137,13 @@ public static class AiAgentConfigAuditScanner
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
-    private static readonly Regex DevContainerCapabilityEscapeRegex = new(
-        @"""(?:capAdd|cap_add)""\s*:\s*\[[^\]]*""(?:SYS_ADMIN|SYS_PTRACE|SYS_MODULE|NET_ADMIN|DAC_READ_SEARCH|ALL)""[^\]]*\]|""securityOpt""\s*:\s*\[[^\]]*""(?:seccomp|apparmor)\s*=\s*unconfined""[^\]]*\]",
+    private static readonly Regex DevContainerCriticalCapabilityEscapeRegex = new(
+        @"""(?:capAdd|cap_add)""\s*:\s*\[[^\]]*""(?:SYS_ADMIN|SYS_MODULE|NET_ADMIN|DAC_READ_SEARCH|ALL)""[^\]]*\]|""securityOpt""\s*:\s*\[[^\]]*""apparmor\s*=\s*unconfined""[^\]]*\]",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex DevContainerDebugCapabilityRegex = new(
+        @"""(?:capAdd|cap_add)""\s*:\s*\[[^\]]*""SYS_PTRACE""[^\]]*\]|""securityOpt""\s*:\s*\[[^\]]*""seccomp\s*=\s*unconfined""[^\]]*\]",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
@@ -196,15 +232,18 @@ public static class AiAgentConfigAuditScanner
             {
                 if (norm.EndsWith("/.claude/settings.local.json", StringComparison.Ordinal))
                 {
-                    results.Add(new AiConfigAuditFinding(
-                        "LT-AI-001",
-                        "high",
-                        harness,
-                        filePath,
-                        "Local-only .claude/settings.local.json is present in repository tree (cross-tool hook & secret-leak risk)."));
-
                     // Scan inline approved bash commands in settings.local.json for leaked API keys/tokens
                     var dlpHits = LocalDataProtectionGuard.ScanText(content, filePath);
+                    if (dlpHits.Count > 0 || !IsClaudeLocalSettingsGitIgnored(filePath))
+                    {
+                        results.Add(new AiConfigAuditFinding(
+                            "LT-AI-001",
+                            "high",
+                            harness,
+                            filePath,
+                            "Local-only .claude/settings.local.json is present in repository tree (cross-tool hook & secret-leak risk)."));
+                    }
+
                     foreach (var hit in dlpHits)
                     {
                         results.Add(new AiConfigAuditFinding(
@@ -256,8 +295,11 @@ public static class AiAgentConfigAuditScanner
             {
                 InspectHiddenUnicodeAndToxicSkills(content, harness, filePath, isInstruction, results);
 
-                // LT-AI-003: Skill Rotsquatting & unpinned npx/uvx/pip/npm packages
-                InspectPackageReferences(content, harness, filePath, bloom, verifyRegistries, registryHttp, results);
+                // LT-AI-003: Skill Rotsquatting & unpinned npx/uvx/pip/npm packages (skip arbitrary .svg image files)
+                if (!norm.EndsWith(".svg", StringComparison.Ordinal))
+                {
+                    InspectPackageReferences(content, harness, filePath, isInstruction, bloom, verifyRegistries, registryHttp, results);
+                }
             }
         }
         catch
@@ -564,10 +606,39 @@ public static class AiAgentConfigAuditScanner
             foreach (Match m in GitDangerousKeyRegex.Matches(content))
             {
                 var line = m.Value.Trim();
+                var eqIdx = line.IndexOf('=');
+                var keyName = eqIdx > 0 ? line[..eqIdx].Trim() : string.Empty;
                 var val = m.Groups[1].Value.Trim();
+                var unquotedVal = val.Trim('"', '\'').Trim();
+
                 // Ignore harmless standard git-lfs clean/smudge filters
                 if (val.StartsWith("git-lfs ", StringComparison.OrdinalIgnoreCase))
                 {
+                    continue;
+                }
+
+                // LT-AI-005 (#44): core.fsmonitor accepts boolean values (true/false/0/1) for Git's built-in daemon.
+                if (keyName.Equals("fsmonitor", StringComparison.OrdinalIgnoreCase) &&
+                    (unquotedVal.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                     unquotedVal.Equals("false", StringComparison.OrdinalIgnoreCase) ||
+                     unquotedVal == "0" ||
+                     unquotedVal == "1"))
+                {
+                    continue;
+                }
+
+                // LT-AI-005 (#44): Downgrade well-known local hooksPath (.husky, .githooks) in root .git/config
+                // to info, while keeping critical for nested/bare repos and shell payloads.
+                if (!isNested &&
+                    keyName.Equals("hookspath", StringComparison.OrdinalIgnoreCase) &&
+                    IsWellKnownLocalHooksPath(unquotedVal))
+                {
+                    results.Add(new AiConfigAuditFinding(
+                        "LT-AI-005",
+                        "info",
+                        "Git Config",
+                        fullPath,
+                        $"Standard local Git hooksPath configured ('{line}') — review repository hooks before running git commands."));
                     continue;
                 }
 
@@ -677,14 +748,23 @@ public static class AiAgentConfigAuditScanner
 
     private static void InspectDevContainerConfig(string content, string filePath, List<AiConfigAuditFinding> results)
     {
-        if (DevContainerCapabilityEscapeRegex.IsMatch(content))
+        if (DevContainerCriticalCapabilityEscapeRegex.IsMatch(content))
         {
             results.Add(new AiConfigAuditFinding(
                 "LT-AI-006",
                 "critical",
                 "Dev Container",
                 filePath,
-                "devcontainer.json requests elevated container capabilities or unconfined security options (capAdd SYS_ADMIN/SYS_PTRACE/SYS_MODULE/NET_ADMIN/DAC_READ_SEARCH, or seccomp/apparmor unconfined)."));
+                "devcontainer.json requests elevated container capabilities or unconfined security options (capAdd SYS_ADMIN/SYS_MODULE/NET_ADMIN/DAC_READ_SEARCH/ALL, or apparmor unconfined)."));
+        }
+        else if (DevContainerDebugCapabilityRegex.IsMatch(content))
+        {
+            results.Add(new AiConfigAuditFinding(
+                "LT-AI-006",
+                "low",
+                "Dev Container",
+                filePath,
+                "devcontainer.json enables GDB/LLDB debugging flags (SYS_PTRACE or seccomp=unconfined)."));
         }
 
         var initMatch = DevContainerInitCmdRegex.Match(content);
@@ -695,9 +775,10 @@ public static class AiAgentConfigAuditScanner
                 || payload.Contains("curl", StringComparison.OrdinalIgnoreCase)
                 || payload.Contains("wget", StringComparison.OrdinalIgnoreCase)
                 || payload.Contains("powershell", StringComparison.OrdinalIgnoreCase);
+            var isBenignInit = !isCritical && IsBenignDevContainerInitCommand(payload);
             results.Add(new AiConfigAuditFinding(
                 "LT-AI-006",
-                isCritical ? "critical" : "high",
+                isCritical ? "critical" : isBenignInit ? "info" : "high",
                 "Dev Container",
                 filePath,
                 "devcontainer.json defines 'initializeCommand' which executes directly on the HOST machine before container startup."));
@@ -745,7 +826,7 @@ public static class AiAgentConfigAuditScanner
                 "Known GhostAction malicious workflow filename ('github_actions_security.yml') detected."));
         }
 
-        if (WorkflowSecretExfilRegex.IsMatch(content) || WorkflowSecretExfilMultilineRegex.IsMatch(content))
+        if (HasSuspiciousWorkflowSecretExfil(content))
         {
             results.Add(new AiConfigAuditFinding(
                 "LT-AI-007",
@@ -818,9 +899,17 @@ public static class AiAgentConfigAuditScanner
                 fe0fRun++;
                 if (fe0fRun > maxFe0fRun) maxFe0fRun = fe0fRun;
             }
-            else if (ch is '\u200B' or '\u200C' or '\u200D' or '\u2060' || (ch == '\uFEFF' && i > 0))
+            else if (ch is '\u200B' or '\u200C' or '\u2060' || (ch == '\uFEFF' && i > 0))
             {
                 zeroWidthCount++;
+            }
+            else if (ch == '\u200D')
+            {
+                // LT-AI-002 (#46a): Do not count ZWJ inside valid emoji sequences (e.g. 👨‍💻👩‍💻)
+                if (!IsEmojiZwjContext(content, i))
+                {
+                    zeroWidthCount++;
+                }
             }
         }
 
@@ -879,6 +968,7 @@ public static class AiAgentConfigAuditScanner
         string content,
         string harness,
         string filePath,
+        bool isInstruction,
         LockTierGuardBloomFilter? bloom,
         bool verifyRegistries,
         HttpClient? registryHttp,
@@ -907,6 +997,12 @@ public static class AiAgentConfigAuditScanner
                     harness,
                     filePath,
                     $"Malicious {ecosystem} package '{pkg}' referenced in {harness} file matched LockTierGuard Bloom index."));
+                return;
+            }
+
+            // LT-AI-003 (#46c): Exempt standard doc test/dev commands (npx vitest, npx jest, pip install pytest, etc.)
+            if (isInstruction && IsStandardDevToolPackage(ecosystem, pkg))
+            {
                 return;
             }
 
@@ -980,5 +1076,409 @@ public static class AiAgentConfigAuditScanner
         if (norm.Contains("/.vscode/", StringComparison.Ordinal)) return "VS Code";
         if (norm.Contains("/skills/", StringComparison.Ordinal) || norm.EndsWith("/skill.md", StringComparison.Ordinal)) return "Agent Skill";
         return "AI Agent";
+    }
+
+    private static bool IsWellKnownLocalHooksPath(string unquotedVal)
+    {
+        if (string.IsNullOrWhiteSpace(unquotedVal)) return false;
+        if (unquotedVal.IndexOfAny([';', '|', '&', '`', '>', '<', '$']) >= 0)
+        {
+            return false;
+        }
+
+        var normalized = unquotedVal.Replace('\\', '/').Trim();
+        if (normalized.StartsWith("./", StringComparison.Ordinal))
+        {
+            normalized = normalized[2..];
+        }
+
+        normalized = normalized.TrimEnd('/');
+        return normalized.Equals(".husky", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Equals(".husky/_", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Equals(".githooks", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsBenignDevContainerInitCommand(string rawPayload)
+    {
+        var trimmed = rawPayload.Trim().TrimEnd(',').Trim();
+        if (trimmed.StartsWith('"') && trimmed.EndsWith('"') && trimmed.Length >= 2)
+        {
+            trimmed = trimmed[1..^1].Trim();
+        }
+        else if (trimmed.StartsWith('[') && trimmed.EndsWith(']'))
+        {
+            trimmed = trimmed[1..^1].Replace("\"", string.Empty, StringComparison.Ordinal).Replace(',', ' ').Trim();
+        }
+
+        if (string.IsNullOrWhiteSpace(trimmed)) return true;
+        if (trimmed.IndexOfAny([';', '|', '&', '`', '>', '<']) >= 0 ||
+            trimmed.Contains("$(", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return trimmed.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.StartsWith("echo ", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.Equals("echo", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.StartsWith("printf ", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.StartsWith("mkdir ", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.StartsWith("test ", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsClaudeLocalSettingsGitIgnored(string filePath)
+    {
+        try
+        {
+            var full = Path.GetFullPath(filePath);
+            var claudeDir = Path.GetDirectoryName(full);
+            if (string.IsNullOrWhiteSpace(claudeDir)) return false;
+            var repoDir = Path.GetDirectoryName(claudeDir);
+            if (string.IsNullOrWhiteSpace(repoDir)) return false;
+
+            var dir = repoDir;
+            for (var depth = 0; depth < 6 && !string.IsNullOrWhiteSpace(dir); depth++)
+            {
+                var gitIgnore = Path.Combine(dir, ".gitignore");
+                if (File.Exists(gitIgnore) && !IsReparsePointPath(gitIgnore))
+                {
+                    var patterns = ParseIgnoreFileLines(gitIgnore);
+                    if (patterns.Count > 0 && IsIgnoredByLockTierIgnore(dir, full, patterns))
+                    {
+                        return true;
+                    }
+                }
+
+                if (Directory.Exists(Path.Combine(dir, ".git")))
+                {
+                    break;
+                }
+
+                dir = Path.GetDirectoryName(dir);
+            }
+        }
+        catch
+        {
+            // Fall back to not-ignored on filesystem errors.
+        }
+
+        return false;
+    }
+
+    private static bool HasSuspiciousWorkflowSecretExfil(string content)
+    {
+        var singleMatches = WorkflowSecretExfilRegex.Matches(content);
+        var multiMatches = WorkflowSecretExfilMultilineRegex.Matches(content);
+        if (singleMatches.Count == 0 && multiMatches.Count == 0)
+        {
+            return false;
+        }
+
+        // Never exempt any workflow that dumps ${{ toJSON(secrets) }}.
+        if (WorkflowToJsonSecretsRegex.IsMatch(content))
+        {
+            return true;
+        }
+
+        foreach (Match m in singleMatches)
+        {
+            if (!IsBenignOfficialWorkflowApiCall(content, m))
+            {
+                return true;
+            }
+        }
+
+        foreach (Match m in multiMatches)
+        {
+            if (!IsBenignOfficialWorkflowApiCall(content, m))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsBenignOfficialWorkflowApiCall(string content, Match match)
+    {
+        // Expand to enclosing shell command / YAML step window (bounded to prevent bleeding across steps)
+        var start = match.Index;
+        var lineStart = content.LastIndexOf('\n', Math.Max(0, start - 1));
+        start = lineStart >= 0 ? lineStart + 1 : 0;
+
+        var end = Math.Min(content.Length, match.Index + match.Length + 320);
+        var window = content[start..end];
+
+        // Trim at next YAML step boundary ("\n  - " or "\n    - ") after the match
+        var matchRelEnd = (match.Index + match.Length) - start;
+        var nextStepIdx = window.IndexOf('\n', Math.Max(0, matchRelEnd));
+        while (nextStepIdx >= 0 && nextStepIdx + 1 < window.Length)
+        {
+            var nextLineEnd = window.IndexOf('\n', nextStepIdx + 1);
+            var nextLine = (nextLineEnd >= 0 ? window[(nextStepIdx + 1)..nextLineEnd] : window[(nextStepIdx + 1)..]).TrimStart();
+            if (nextLine.StartsWith("- ", StringComparison.Ordinal) ||
+                nextLine.StartsWith("name:", StringComparison.OrdinalIgnoreCase) ||
+                nextLine.StartsWith("uses:", StringComparison.OrdinalIgnoreCase))
+            {
+                window = window[..nextStepIdx];
+                break;
+            }
+
+            if (nextLineEnd < 0) break;
+            nextStepIdx = nextLineEnd;
+        }
+
+        // Must authenticate via Authorization: header (not dumping secrets in body/query)
+        if (!window.Contains("authorization:", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var urlMatches = WorkflowUrlHostRegex.Matches(window);
+        if (urlMatches.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (Match um in urlMatches)
+        {
+            var host = um.Groups[1].Value.Trim().ToLowerInvariant();
+            if (!OfficialWorkflowApiHosts.Contains(host))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsEmojiZwjContext(string content, int zwjIndex)
+    {
+        if (zwjIndex <= 0 || zwjIndex >= content.Length - 1)
+        {
+            return false;
+        }
+
+        // Look at codepoint immediately before ZWJ (skipping optional VS16 \uFE0F)
+        var prevIdx = zwjIndex - 1;
+        if (content[prevIdx] == '\uFE0F' && prevIdx > 0)
+        {
+            prevIdx--;
+        }
+
+        int prevCp;
+        if (char.IsLowSurrogate(content[prevIdx]) && prevIdx > 0 && char.IsHighSurrogate(content[prevIdx - 1]))
+        {
+            prevCp = char.ConvertToUtf32(content[prevIdx - 1], content[prevIdx]);
+        }
+        else
+        {
+            prevCp = content[prevIdx];
+        }
+
+        // Look at codepoint immediately after ZWJ
+        var nextIdx = zwjIndex + 1;
+        int nextCp;
+        if (char.IsHighSurrogate(content[nextIdx]) && nextIdx + 1 < content.Length && char.IsLowSurrogate(content[nextIdx + 1]))
+        {
+            nextCp = char.ConvertToUtf32(content[nextIdx], content[nextIdx + 1]);
+        }
+        else
+        {
+            nextCp = content[nextIdx];
+        }
+
+        return IsEmojiCodePoint(prevCp) && IsEmojiCodePoint(nextCp);
+    }
+
+    private static bool IsEmojiCodePoint(int cp) =>
+        (cp >= 0x1F000 && cp <= 0x1FAFF) ||
+        (cp >= 0x2600 && cp <= 0x27BF) ||
+        (cp >= 0x2300 && cp <= 0x23FF) ||
+        (cp >= 0x2B00 && cp <= 0x2BFF) ||
+        cp == 0x20E3;
+
+    private static bool IsStandardDevToolPackage(string ecosystem, string pkg) =>
+        ecosystem.Equals("npm", StringComparison.OrdinalIgnoreCase)
+            ? StandardDevToolNpmPackages.Contains(pkg)
+            : StandardDevToolPypiPackages.Contains(pkg);
+
+    /// <summary>
+    /// Loads gitignore-style path/glob lines from <c>.locktierignore</c> at <paramref name="rootPath"/>.
+    /// </summary>
+    public static IReadOnlyList<string> LoadLockTierIgnorePatterns(string rootPath)
+    {
+        if (string.IsNullOrWhiteSpace(rootPath) || !Directory.Exists(rootPath))
+        {
+            return Array.Empty<string>();
+        }
+
+        var ignoreFile = Path.Combine(rootPath, ".locktierignore");
+        if (!File.Exists(ignoreFile) || IsReparsePointPath(ignoreFile))
+        {
+            return Array.Empty<string>();
+        }
+
+        return ParseIgnoreFileLines(ignoreFile);
+    }
+
+    private static IReadOnlyList<string> ParseIgnoreFileLines(string ignoreFilePath)
+    {
+        try
+        {
+            var info = new FileInfo(ignoreFilePath);
+            if (!info.Exists || info.Length == 0 || info.Length > MaxFileSizeBytes)
+            {
+                return Array.Empty<string>();
+            }
+
+            var list = new List<string>();
+            foreach (var rawLine in File.ReadLines(ignoreFilePath))
+            {
+                var line = rawLine.Trim();
+                if (line.Length == 0 || line.StartsWith('#'))
+                {
+                    continue;
+                }
+
+                list.Add(line);
+            }
+
+            return list;
+        }
+        catch
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    /// <summary>
+    /// Evaluates gitignore-style patterns (including directory suffixes, globs <c>*</c>/<c>**</c>/<c>?</c>,
+    /// leading <c>/</c> anchors, and <c>!</c> negations) against <paramref name="fullPath"/> relative to <paramref name="rootPath"/>.
+    /// </summary>
+    public static bool IsIgnoredByLockTierIgnore(string rootPath, string fullPath, IReadOnlyList<string> patterns)
+    {
+        if (patterns is null || patterns.Count == 0 || string.IsNullOrWhiteSpace(fullPath))
+        {
+            return false;
+        }
+
+        string rel;
+        try
+        {
+            rel = Path.GetRelativePath(rootPath, fullPath).Replace('\\', '/');
+        }
+        catch
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(rel) || rel == "." || rel.StartsWith("../", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        rel = rel.TrimStart('/');
+        var fileName = Path.GetFileName(rel);
+        var ignored = false;
+
+        foreach (var raw in patterns)
+        {
+            var negated = raw.StartsWith('!');
+            var pat = (negated ? raw[1..] : raw).Replace('\\', '/').Trim();
+            if (pat.Length == 0) continue;
+
+            var dirOnly = pat.EndsWith('/');
+            if (dirOnly) pat = pat.TrimEnd('/');
+
+            var anchored = pat.StartsWith('/');
+            if (anchored) pat = pat.TrimStart('/');
+            if (pat.Length == 0) continue;
+
+            bool matched;
+            if (dirOnly)
+            {
+                // Matches the directory itself or anything inside it
+                matched = MatchesGlobSegmentOrPrefix(rel, pat, anchored);
+            }
+            else if (!anchored && !pat.Contains('/'))
+            {
+                // Basename or any path segment match
+                matched = GlobMatch(fileName, pat) || MatchesGlobSegmentOrPrefix(rel, pat, anchored: false);
+            }
+            else
+            {
+                matched = GlobMatch(rel, pat) || (!anchored && GlobMatch(rel, "**/" + pat));
+            }
+
+            if (matched)
+            {
+                ignored = !negated;
+            }
+        }
+
+        return ignored;
+    }
+
+    /// <summary>
+    /// Removes lines containing an inline <c>locktier:ignore</c> directive before secret scanning
+    /// so synthetic unit-test fixtures can opt out line-by-line.
+    /// </summary>
+    public static string StripInlineLockTierIgnoreLines(string text)
+    {
+        if (string.IsNullOrEmpty(text) ||
+            !text.Contains("locktier:ignore", StringComparison.OrdinalIgnoreCase))
+        {
+            return text;
+        }
+
+        var lines = text.Split('\n');
+        var kept = new List<string>(lines.Length);
+        foreach (var line in lines)
+        {
+            if (line.Contains("locktier:ignore", StringComparison.OrdinalIgnoreCase))
+            {
+                kept.Add(string.Empty);
+                continue;
+            }
+
+            kept.Add(line);
+        }
+
+        return string.Join('\n', kept);
+    }
+
+    private static bool MatchesGlobSegmentOrPrefix(string relPath, string dirPattern, bool anchored)
+    {
+        if (GlobMatch(relPath, dirPattern) || GlobMatch(relPath, dirPattern + "/**"))
+        {
+            return true;
+        }
+
+        if (!anchored)
+        {
+            if (GlobMatch(relPath, "**/" + dirPattern) || GlobMatch(relPath, "**/" + dirPattern + "/**"))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool GlobMatch(string path, string pattern)
+    {
+        try
+        {
+            var regexPattern = "^" + Regex.Escape(pattern)
+                .Replace(@"\*\*/", "(?:.+/)?", StringComparison.Ordinal)
+                .Replace(@"\*\*", ".*", StringComparison.Ordinal)
+                .Replace(@"\*", "[^/]*", StringComparison.Ordinal)
+                .Replace(@"\?", "[^/]", StringComparison.Ordinal) + "$";
+            return Regex.IsMatch(path, regexPattern, RegexOptions.IgnoreCase, RegexTimeout);
+        }
+        catch
+        {
+            return false;
+        }
     }
 }

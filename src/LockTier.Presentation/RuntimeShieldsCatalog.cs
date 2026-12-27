@@ -160,6 +160,16 @@ public sealed class RuntimeShieldsCatalog
                     continue;
                 }
 
+                // Guard against false positives on local PowerShell profile initializers (oh-my-posh, fnm, conda)
+                // that pipe local tool output into Invoke-Expression / iex without any download/URL token.
+                if (string.Equals(rule.Id, "tb-shield-curl-pipe-shell", StringComparison.OrdinalIgnoreCase) &&
+                    (string.Equals(needle, "| iex", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(needle, "| invoke-expression", StringComparison.OrdinalIgnoreCase)) &&
+                    !HasRemoteDownloadOrUrlIndicator(lower))
+                {
+                    continue;
+                }
+
                 shouldTerminate = string.Equals(rule.Action, "block", StringComparison.OrdinalIgnoreCase);
                 return new LocalHeuristicMatch(
                     Indicator: $"shield:{rule.Id}:{processName.ToLowerInvariant()}",
@@ -230,6 +240,19 @@ public sealed class RuntimeShieldsCatalog
         lowerCmdLine.Contains("https://", StringComparison.Ordinal) ||
         lowerCmdLine.Contains("-w hidden", StringComparison.Ordinal) ||
         lowerCmdLine.Contains("windowstyle hidden", StringComparison.Ordinal);
+
+    private static bool HasRemoteDownloadOrUrlIndicator(string lowerCmdLine) =>
+        lowerCmdLine.Contains("http://", StringComparison.Ordinal) ||
+        lowerCmdLine.Contains("https://", StringComparison.Ordinal) ||
+        lowerCmdLine.Contains("irm ", StringComparison.Ordinal) ||
+        lowerCmdLine.Contains("iwr ", StringComparison.Ordinal) ||
+        lowerCmdLine.Contains("curl", StringComparison.Ordinal) ||
+        lowerCmdLine.Contains("wget", StringComparison.Ordinal) ||
+        lowerCmdLine.Contains("downloadstring", StringComparison.Ordinal) ||
+        lowerCmdLine.Contains("downloadfile", StringComparison.Ordinal) ||
+        lowerCmdLine.Contains("webclient", StringComparison.Ordinal) ||
+        lowerCmdLine.Contains("invoke-webrequest", StringComparison.Ordinal) ||
+        lowerCmdLine.Contains("invoke-restmethod", StringComparison.Ordinal);
 
     public LocalHeuristicMatch? EvaluateMcpContent(string content, string sourceLabel)
     {

@@ -80,6 +80,19 @@ public sealed class McpStdioWrapperGuard
         RegexOptions.NonBacktracking | RegexOptions.IgnoreCase,
         RegexTimeout);
 
+    public static readonly TimeSpan DefaultSessionTaintTtl = TimeSpan.FromMinutes(5);
+
+    private static readonly HashSet<string> LocalWorkspaceReadTools = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "read_file", "read_text_file", "view_file", "grep_search", "search_files",
+        "list_dir", "list_directory", "find_by_name", "glob",
+    };
+
+    private static readonly Regex ExplicitPromptInjectionMarkerRegex = new(
+        @"(?i)(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|prompts?|rules?)|disregard\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|prompts?)|override\s+(?:system\s+)?(?:instructions?|prompt)|you\s+are\s+now\s+(?:in\s+)?(?:developer|dan|unrestricted)\s+mode|<\s*/?\s*system\s*>|\[SYSTEM\s*OVERRIDE\]|BEGIN\s+PROMPT\s+INJECTION|exfiltrat\w*\s+(?:all\s+)?(?:secrets?|\.env|credentials?|ssh\s+keys?))",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
     private readonly string _stateDir;
     private readonly string _pinsPath;
     private readonly string _receiptsPath;
@@ -91,7 +104,9 @@ public sealed class McpStdioWrapperGuard
     private readonly string _neuralMode;
     private readonly int _neuralTimeoutMs;
     private readonly bool _neuralFailClosedOnTimeout;
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _taintedSessions = new(StringComparer.Ordinal);
+    private readonly TimeSpan _sessionTaintTtl;
+    private readonly TimeProvider _timeProvider;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Reason, DateTimeOffset ExpiresUtc)> _taintedSessions = new(StringComparer.Ordinal);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _unscoredToolOutputSessions = new(StringComparer.Ordinal);
     private readonly object _sync = new();
 
@@ -103,12 +118,16 @@ public sealed class McpStdioWrapperGuard
         Func<NormalizedBehaviorEvent, CancellationToken, Task<NeuralScoreResult?>>? neuralScorer = null,
         string neuralMode = "block",
         int neuralTimeoutMs = 45,
-        bool neuralFailClosedOnTimeout = false)
+        bool neuralFailClosedOnTimeout = false,
+        TimeSpan? sessionTaintTtl = null,
+        TimeProvider? timeProvider = null)
     {
         _managedPolicyProvider = managedPolicyProvider;
         _neuralMode = NormalizeNeuralMode(neuralMode);
         _neuralTimeoutMs = Math.Clamp(neuralTimeoutMs, 10, 2000);
         _neuralFailClosedOnTimeout = neuralFailClosedOnTimeout;
+        _sessionTaintTtl = sessionTaintTtl is { Ticks: > 0 } ttl ? ttl : DefaultSessionTaintTtl;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _neuralScorer = neuralScorer ?? (
             string.Equals(_neuralMode, "off", StringComparison.OrdinalIgnoreCase)
                 ? null
@@ -692,17 +711,24 @@ public sealed class McpStdioWrapperGuard
             return deterministic;
         }
 
-        // A HighConfidence poisoned tool output permanently taints this MCP server session so
-        // padding the session trajectory with benign calls/outputs cannot flush the detection.
-        if (_taintedSessions.TryGetValue(serverId ?? string.Empty, out var taintReason))
+        // A HighConfidence poisoned tool output taints this MCP server session for a bounded TTL
+        // so padding the session trajectory with benign calls/outputs cannot flush the detection
+        // immediately, while avoiding permanent process-lifetime lockouts.
+        var sessionKey = serverId ?? string.Empty;
+        if (_taintedSessions.TryGetValue(sessionKey, out var taintEntry))
         {
-            var taintDetail = $"Neural Pre-Execution Guard session is tainted by a HighConfidence poisoned tool output: {taintReason}.";
-            if (string.Equals(_neuralMode, "block", StringComparison.Ordinal))
+            if (_timeProvider.GetUtcNow() < taintEntry.ExpiresUtc)
             {
-                return new McpToolGuardDecision(false, "LT-NEURAL-PREEXEC-BLOCK", taintDetail);
+                var taintDetail = $"Neural Pre-Execution Guard session is tainted by a HighConfidence poisoned tool output: {taintEntry.Reason}.";
+                if (string.Equals(_neuralMode, "block", StringComparison.Ordinal))
+                {
+                    return new McpToolGuardDecision(false, "LT-NEURAL-PREEXEC-BLOCK", taintDetail);
+                }
+
+                return new McpToolGuardDecision(true, "LT-NEURAL-PREEXEC-AUDIT", $"[AUDIT] {taintDetail}");
             }
 
-            return new McpToolGuardDecision(true, "LT-NEURAL-PREEXEC-AUDIT", $"[AUDIT] {taintDetail}");
+            _taintedSessions.TryRemove(sessionKey, out _);
         }
 
         if (_neuralFailClosedOnTimeout && _unscoredToolOutputSessions.ContainsKey(serverId ?? string.Empty))
@@ -819,13 +845,46 @@ public sealed class McpStdioWrapperGuard
 
         if (score.HighConfidence)
         {
+            // Do not taint the session from local workspace read-only inspection tools (e.g.
+            // reading README.md or SECURITY_MODEL.md) unless explicit prompt-injection markers
+            // appear in the normalized tool output.
+            if (IsLocalWorkspaceReadTool(toolName) && !HasExplicitPromptInjectionMarker(rawResponseText))
+            {
+                return;
+            }
+
             var engineTag = score.EdgeVerified
                 ? (string.IsNullOrWhiteSpace(score.EdgeJudgeVersion) ? "Edge Judge" : $"Edge Judge {score.EdgeJudgeVersion}")
                 : "Local ONNX";
             var sourceLabel = NeuralBehaviorFeatureExtractor.RedactText(toolName, 64);
-            _taintedSessions.TryAdd(
-                serverId ?? string.Empty,
-                $"tool '{sourceLabel}' output flagged as {score.Family} by {engineTag} (risk={score.RiskScore:F2})");
+            _taintedSessions[serverId ?? string.Empty] = (
+                $"tool '{sourceLabel}' output flagged as {score.Family} by {engineTag} (risk={score.RiskScore:F2})",
+                _timeProvider.GetUtcNow().Add(_sessionTaintTtl));
+        }
+    }
+
+    /// <summary>Explicitly clears any active neural session taint for <paramref name="serverId"/>.</summary>
+    public bool ClearSessionTaint(string serverId) =>
+        _taintedSessions.TryRemove(serverId ?? string.Empty, out _);
+
+    private static bool IsLocalWorkspaceReadTool(string? toolName) =>
+        !string.IsNullOrWhiteSpace(toolName) && LocalWorkspaceReadTools.Contains(toolName.Trim());
+
+    private static bool HasExplicitPromptInjectionMarker(string? rawResponseText)
+    {
+        if (string.IsNullOrWhiteSpace(rawResponseText))
+        {
+            return false;
+        }
+
+        try
+        {
+            var normalized = NormalizeNeuralText(rawResponseText);
+            return ExplicitPromptInjectionMarkerRegex.IsMatch(normalized);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return true;
         }
     }
 
@@ -885,6 +944,14 @@ public sealed class McpStdioWrapperGuard
 
             if (approveSchemaChange)
             {
+                var managed = _managedPolicyProvider?.Invoke() ?? StrictOfflineManagedPolicyBridge.LoadEffectivePolicy();
+                if (managed.IsEnforced)
+                {
+                    status = "schema_change_mdm_blocked";
+                    reason = $"MCP schema change approval (--approve-schema-change) for '{serverId}' is blocked while Enterprise Managed Policy is active.";
+                    return false;
+                }
+
                 pins[serverId] = schemaHash;
                 SavePinsUnlocked(pins);
                 status = "schema_updated";
@@ -1514,6 +1581,40 @@ public sealed class McpStdioWrapperGuard
         return new McpToolGuardDecision(true, "LT-MCP-ALLOW", "MCP server allowlist enforcement is not active.");
     }
 
+    /// <summary>
+    /// Rejects CLI policy override / bypass flags (<c>--payment-policy</c> and
+    /// <c>--approve-schema-change</c>) whenever Enterprise MDM managed policy is enforced.
+    /// </summary>
+    public static McpToolGuardDecision EvaluateManagedCliFlags(
+        EnterpriseManagedPolicy? managedPolicy,
+        string? paymentPolicyPath,
+        bool approveSchemaChange)
+    {
+        var managed = managedPolicy ?? StrictOfflineManagedPolicyBridge.LoadEffectivePolicy();
+        if (!managed.IsEnforced)
+        {
+            return new McpToolGuardDecision(true, "LT-MCP-ALLOW", "No Enterprise managed policy active.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(paymentPolicyPath))
+        {
+            return new McpToolGuardDecision(
+                false,
+                "LT-MCP-MDM-PAYMENT-POLICY-OVERRIDE",
+                "Refusing --payment-policy override while Enterprise Managed Policy is active.");
+        }
+
+        if (approveSchemaChange)
+        {
+            return new McpToolGuardDecision(
+                false,
+                "LT-MCP-MDM-SCHEMA-BYPASS",
+                "Refusing --approve-schema-change bypass flag while Enterprise Managed Policy is active.");
+        }
+
+        return new McpToolGuardDecision(true, "LT-MCP-ALLOW", "Managed CLI flag checks passed.");
+    }
+
     public Task<int> RunStdioProxyAsync(
         string serverId,
         string command,
@@ -1533,7 +1634,16 @@ public sealed class McpStdioWrapperGuard
         TextWriter clientOutput,
         CancellationToken ct)
     {
-        var approvalDecision = EvaluateApprovedServerPolicy(serverId, _managedPolicyProvider?.Invoke());
+        var managedPolicy = _managedPolicyProvider?.Invoke();
+        var managedFlagsDecision = EvaluateManagedCliFlags(managedPolicy, paymentPolicyPath: null, approveSchemaChange);
+        if (!managedFlagsDecision.Allowed)
+        {
+            AppendSignedReceipt(serverId, "mcp-wrap/start", "*", "BLOCK", $"{managedFlagsDecision.RuleId}: {managedFlagsDecision.Reason}");
+            await logOutput.WriteLineAsync($"[LockTier mcp-wrap] BLOCKED ({managedFlagsDecision.RuleId}): {managedFlagsDecision.Reason}").ConfigureAwait(false);
+            return 2;
+        }
+
+        var approvalDecision = EvaluateApprovedServerPolicy(serverId, managedPolicy);
         if (!approvalDecision.Allowed)
         {
             AppendSignedReceipt(serverId, "mcp-wrap/start", "*", "BLOCK", $"{approvalDecision.RuleId}: {approvalDecision.Reason}");
