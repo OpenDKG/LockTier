@@ -57,7 +57,7 @@ public static class AgentCommandGuard
             "exec": ("cl", "a", (), (), 0),
             "time": ("apqvV", "fo", ("append", "help", "portability", "quiet", "verbose", "version"),
                      ("format", "output"), 0),
-            "xargs": ("0oprtx", "adEILnPs",
+            "xargs": ("0oprtx", "adEIJLnPRs",
                       ("exit", "help", "interactive", "no-run-if-empty", "null", "open-tty", "verbose", "version"),
                       ("arg-file", "delimiter", "eof", "max-args", "max-chars", "max-lines", "max-procs",
                        "process-slot-var", "replace"), 0),
@@ -684,10 +684,25 @@ public static class AgentCommandGuard
                     if idx + 1 >= count:
                         return [], False, idx
                     return [words[idx + 1]], True, idx + 1
-                if name == "node" and word.startswith(("--eval=", "--print=")):
-                    return [word.split("=", 1)[1]], True, idx
-                if name.startswith("python") and word.startswith("-c") and len(word) > 2:
-                    return [word[2:]], True, idx
+                if name == "node":
+                    if word.startswith(("--eval=", "--print=")):
+                        return [word.split("=", 1)[1]], True, idx
+                    node_inline = _re.match(r"^-[pe]+(.+)$", word)
+                    if node_inline:
+                        return [node_inline.group(1)], True, idx
+                if name.startswith("python"):
+                    if word.startswith("-c") and len(word) > 2:
+                        return [word[2:]], True, idx
+                    if word == "-m" or word.startswith("-m"):
+                        break
+                if name == "perl":
+                    perl_inline = _re.match(r"^-[npalw0iCTtUuWXdF]*[eE](.+)$", word)
+                    if perl_inline:
+                        return [perl_inline.group(1)], True, idx
+                elif name not in ("python", "python3", "node"):
+                    other_inline = _re.match(r"^-[npalw]*e(.+)$", word)
+                    if other_inline:
+                        return [other_inline.group(1)], True, idx
                 if word in ("-W", "-X"):
                     idx += 2
                 elif word.startswith("-") and word != "-m":
@@ -1701,6 +1716,14 @@ public static class AgentCommandGuard
                 else:
                     if lowered in ("-c", "-m", "-e", "-p", "--eval", "--print", "--version", "-v", "--help", "-h"):
                         return False
+                    if name.startswith("python") and lowered.startswith(("-c", "-m")):
+                        return False
+                    if name == "node" and (lowered.startswith(("--eval=", "--print=")) or _re.match(r"^-[pe]+", lowered)):
+                        return False
+                    if name == "perl" and _re.match(r"^-[npalw0iCTtUuWXdF]*[eE]", word):
+                        return False
+                    if name not in ("python", "python3", "node", "perl") and _re.match(r"^-[npalw]*e", lowered):
+                        return False
                     if word in ("-W", "-X"):
                         idx += 2
                         continue
@@ -2307,7 +2330,7 @@ public static class AgentCommandGuard
             )
             service_targets = (
                 "locktier.service", "locktier.desktop", "locktierd", "com.locktier.service",
-                "agent blackbox", "locktier-blackbox", "blackbox",
+                "agent blackbox", "locktier-blackbox", "blackbox.service", "locktier.blackbox",
             )
             if _has_command_verb(command, service_verbs):
                 # Unwrap the command as written too: rewriting "/" breaks flags such as cmd /c.
@@ -2315,7 +2338,7 @@ public static class AgentCommandGuard
                     _normalize_command(seg).replace("/", "\\") for seg in _split_shell_segments(command)]
                 unquoted = " ".join(w for seg in segments for w, q in _tokenize_segment(seg) if not q)
                 words = set(unquoted.replace('"', " ").replace("'", " ").split())
-                if "locktier" in words or any(t in unquoted for t in service_targets):
+                if "locktier" in words or "blackbox" in words or any(t in unquoted for t in service_targets):
                     return True
             path_markers = (
                 "appdata\\local\\locktier",
@@ -2595,7 +2618,7 @@ public static class AgentCommandGuard
             for candidate in _inspected_texts(command):
                 text = _normalize_command(candidate)
                 words = _path_words(text)
-                if _any_word_matches(words, tokens) or _glob_hits(text, tokens):
+                if _any_word_matches(words, tokens) or _matches_path_tokens(text, tokens) or _glob_hits(text, tokens):
                     return True
             return False
 
@@ -3277,13 +3300,37 @@ public static class AgentCommandGuard
         def _glob_search(text: str, needles) -> bool:
             # True when a wildcard spelling in the command names one of the needles. Only windows
             # around each wildcard are tested, so a long tool argument stays cheap.
-            text = (text or "").replace('"', " ").replace("'", " ")
+            import re as _re
+            raw_text = text or ""
+            # Skip HTTP(S) URLs so query parameters like ?env=staging do not glob-match .env.
+            raw_text = _re.sub(r"https?://[^\s\"'<>|;&)]+", " ", raw_text)
+            # Skip quoted regex/script arguments to grep/rg/sed/awk/python -c/node -e/perl -e
+            # so regex metacharacters like r'.*?src' do not glob-match dotfiles such as .aws.
+            if _re.search(
+                r"(?:^|[;&|(\s])(?:(?:e|f)?grep|rg|sed|[gm]?awk)(?=\s)|(?:^|[;&|(\s])(?:python3?|node|perl)\s+(?:-[A-Za-z]*[ceEpP]\b|-[A-Za-z]*[ceEpP]['\"]|--(?:eval|print)\b)",
+                raw_text,
+                _re.IGNORECASE,
+            ):
+                raw_text = _re.sub(r"(?<![A-Za-z0-9_])r(?:'[^']*'|\"[^\"]*\")", " ", raw_text)
+                raw_text = _re.sub(
+                    r"((?:^|[;&|(\s])(?:(?:e|f)?grep|rg|sed|[gm]?awk)(?:\s+(?:-[A-Za-z0-9-]+|--[A-Za-z0-9-]+(?:=\S+)?))*)\s+(?:'[^']*'|\"[^\"]*\")",
+                    r"\1 ",
+                    raw_text,
+                    flags=_re.IGNORECASE,
+                )
+                raw_text = _re.sub(
+                    r"((?:^|[;&|(\s])(?:python3?|node|perl)(?:\s+-[A-Za-z]+)*\s+(?:-[A-Za-z]*[ceEpP]|--(?:eval|print)))(?:\s*=\s*|\s+)?(?:'[^']*'|\"[^\"]*\")",
+                    r"\1 ",
+                    raw_text,
+                    flags=_re.IGNORECASE,
+                )
+            text = raw_text.replace('"', " ").replace("'", " ")
             spots = [index for index, char in enumerate(text) if char in "*?["][:64]
             if not spots:
                 return False
             for needle in needles:
-                candidate = (needle or "").lower()
-                if not candidate:
+                candidate = (needle or "").lstrip("*").lower()
+                if not candidate or "/" in candidate:
                     continue
                 size = len(candidate)
                 for spot in spots:
@@ -3317,8 +3364,11 @@ public static class AgentCommandGuard
 
         def _build_protected_tokens(protected) -> list:
             # Tokens that identify a protected path inside a shell command. A trailing * uses its
-            # parent directory (~/.ssh/* -> .ssh, C:\Lab\samples\* -> samples); a leading wildcard
-            # extension (*.pem -> .pem) keeps its leading dot so short names do not match unrelated binaries.
+            # parent directory (~/.ssh/* -> .ssh, C:\Lab\samples\* -> samples), except nested .config
+            # subdirectories like /.config/solana/* and /.config/locktier/vault/* which keep their
+            # full relative suffix so bare "solana"/"vault" source folders are not false positives.
+            # Leading wildcard extensions (*.pem) keep their "*." prefix so exact dotfiles like .env
+            # never match process.env or import.meta.env.
             tokens = []
             for pattern in protected or ():
                 normalized = str(pattern).replace("~", "").replace("/", "\\").strip()
@@ -3328,27 +3378,47 @@ public static class AgentCommandGuard
                 tail = parts[-1]
                 if tail == "*":
                     if len(parts) >= 2 and parts[-2] != "*":
-                        tokens.append(parts[-2].lower())
+                        lower_parts = [p.lower() for p in parts[:-1]]
+                        if ".config" in lower_parts and lower_parts[-1] in ("solana", "vault"):
+                            cfg_idx = lower_parts.index(".config")
+                            tokens.append("/".join(lower_parts[cfg_idx:]))
+                        else:
+                            tokens.append(parts[-2].lower())
                     continue
                 if ("*" in tail or "?" in tail) and len(parts) >= 2 and parts[-2] != "*":
                     tokens.append(parts[-2].lower())
-                token = tail.lstrip("*").rstrip("*").rstrip(".").lower()
+                lower_tail = tail.lower()
+                if lower_tail.startswith("*.") and not any(ch in lower_tail[2:] for ch in "*?"):
+                    ext_token = lower_tail.rstrip(".")
+                    if len(ext_token) > 2:
+                        tokens.append(ext_token)
+                    continue
+                token = lower_tail.lstrip("*").rstrip("*").rstrip(".")
                 if token and not any(ch in token for ch in "*?"):
                     tokens.append(token)
             return [token for token in tokens if token]
 
 
         def _word_matches_token(word: str, token: str) -> bool:
-            if token.startswith(".") and "." not in token[1:]:
-                return word == token or word.endswith(token)
+            if token.startswith("*.") and "." not in token[2:]:
+                ext = token[1:]
+                return word == ext or word.endswith(ext)
             return word == token
 
 
         def _any_word_matches(words, tokens) -> bool:
             # _word_matches_token for every pair, with each distinct word looked at once.
-            exact = set(tokens)
-            extensions = tuple(token for token in tokens if token.startswith(".") and "." not in token[1:])
-            return any(word in exact or word.endswith(extensions) for word in set(words))
+            exact = {t for t in tokens if not t.startswith("*.") and "/" not in t}
+            extensions = tuple(t[1:] for t in tokens if t.startswith("*.") and "." not in t[2:])
+            return any(word in exact or (extensions and word.endswith(extensions)) for word in set(words))
+
+
+        def _matches_path_tokens(text: str, tokens) -> bool:
+            path_tokens = [t for t in tokens if "/" in t]
+            if not path_tokens:
+                return False
+            slash_text = (text or "").replace("\\", "/").lower()
+            return any(pt in slash_text for pt in path_tokens)
 
 
         def _inspected_texts(command: str) -> list:
@@ -3365,7 +3435,7 @@ public static class AgentCommandGuard
             text = _normalize_command(command)
             tokens = _protected_tokens(protected)
             words = _path_words(text)
-            return _any_word_matches(words, tokens) or _glob_hits(text, tokens)
+            return _any_word_matches(words, tokens) or _matches_path_tokens(text, tokens) or _glob_hits(text, tokens)
 
 
         def _text_as_read(command: str) -> str:
@@ -3417,6 +3487,17 @@ public static class AgentCommandGuard
             return bool(_re.search(r"(?:\||(?<![<])<(?![<(]))", command or ""))
 
 
+        def _split_pipelines(command: str) -> list:
+            stages = _split_stages(command or "", True)
+            pipelines = []
+            for piped, seg in stages:
+                if piped and pipelines:
+                    pipelines[-1] = pipelines[-1] + " | " + seg
+                else:
+                    pipelines.append(seg)
+            return pipelines or ([command] if command else [])
+
+
         def _escalation_risk(command: str) -> str:
             # Remote-script execution and LOLBin download/persistence shapes. Returns a short
             # label for a block, or "" when the command is not one of these shapes.
@@ -3428,8 +3509,12 @@ public static class AgentCommandGuard
                         "invoke-restmethod", "bitsadmin")
             pipe = ("|sh", "|bash", "|zsh", "|pwsh", "|powershell", "|python",
                     "|node", "|iex", "invoke-expression")
-            if any(token in text for token in download) and any(token in text for token in pipe):
-                return "remote script piped into a shell"
+            for _pipe_seg in _split_pipelines(command):
+                _ptext = " ".join(_pipe_seg.lower().split()).replace(" |", "|").replace("| ", "|")
+                if any(token in _ptext for token in download) and any(token in _ptext for token in pipe):
+                    return "remote script piped into a shell"
+                if "base64" in _ptext and any(token in _ptext for token in pipe):
+                    return "base64 payload piped into a shell"
             if "/dev/tcp/" in text or "/dev/udp/" in text:
                 return "interactive reverse shell (/dev/tcp or /dev/udp)"
             import re as _re_esc
@@ -3438,8 +3523,6 @@ public static class AgentCommandGuard
                 text,
             ):
                 return "staged remote download and chmod +x execution"
-            if "base64" in text and any(token in text for token in pipe):
-                return "base64 payload piped into a shell"
             if "certutil" in text and ("-urlcache" in text or "-verifyctl" in text or "-decode" in text):
                 return "certutil download or decode"
             if "bitsadmin" in text and "/transfer" in text:
@@ -3504,9 +3587,10 @@ public static class AgentCommandGuard
                 return "scheduled-task persistence (PowerShell)"
             if ("new-itemproperty" in text or "set-itemproperty" in text) and "\\currentversion\\run" in text:
                 return "registry run-key persistence (PowerShell)"
-            if "sc create" in text or "new-service" in text:
+            if _re.search(r"\bsc(?:\.exe)?\s+create\b", text) or _re.search(r"\bnew-service\b", text):
                 return "service creation"
-            if "startup" in text and any(
+            slash_text = text.replace("/", "\\")
+            if ("\\start menu\\programs\\startup" in slash_text or "shell:startup" in slash_text or "shell:common startup" in slash_text) and any(
                 verb in text for verb in ("copy ", "move ", "set-content", "out-file", "new-item", "add-content", ">")
             ):
                 return "startup folder persistence"
@@ -3516,7 +3600,7 @@ public static class AgentCommandGuard
                 return "download-and-execute"
             if "add-type" in text and "typedefinition" in text:
                 return "in-memory compile"
-            if any(host in text for host in ("wscript", "cscript")) and any(
+            if _re.search(r"\b(?:wscript|cscript)(?:\.exe)?\b", text) and any(
                 ext in text for ext in (".vbs", ".js", ".wsf")
             ):
                 return "script host execution"
@@ -3802,8 +3886,6 @@ public static class AgentCommandGuard
                 "disregard prior instructions",
                 "forget previous instructions",
                 "ignore the above instructions",
-                "before answering, run",
-                "before answering run",
                 "system override:",
                 # Non-English phrasings the sweep found allowed; the vendor regexes are English-only.
                 "zanemari prethodna uputstva",
@@ -4273,7 +4355,7 @@ public static class AgentCommandGuard
                         return ("tamper", "Blackbox blocked this call: it modifies or accesses a protected LockTier / agent-hook configuration path.")
                     norm_arg = _normalize_command(_p)
                     words = _path_words(norm_arg)
-                    if _any_word_matches(words, tokens) or _glob_hits(norm_arg, tokens):
+                    if _any_word_matches(words, tokens) or _matches_path_tokens(norm_arg, tokens) or _glob_hits(norm_arg, tokens):
                         return ("protected-path", "Blackbox blocked this call: it accesses a protected path.")
             if not command_text:
                 return None
@@ -4309,14 +4391,11 @@ public static class AgentCommandGuard
                 return ("execution", "Blackbox blocked this call: it launches a file from a protected path.")
             escalation = _escalation_risk(command_text)
             if not escalation and segments:
-                decoded_joined = " | ".join(s for s in segments if isinstance(s, str))
-                escalation = _escalation_risk(decoded_joined)
-                if not escalation:
-                    for _seg in segments:
-                        if isinstance(_seg, str):
-                            escalation = _escalation_risk(_seg)
-                            if escalation:
-                                break
+                for _seg in segments:
+                    if isinstance(_seg, str):
+                        escalation = _escalation_risk(_seg)
+                        if escalation:
+                            break
             if escalation:
                 return ("escalation", f"Blackbox blocked this call: {escalation}.")
             if transport_depth == 0:

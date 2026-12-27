@@ -342,6 +342,11 @@ public static class AgentNativeHookScript
                 !/[;|&`<>]|\$\(|\r|\n/.test(commandText) &&
                 /^(?:ssh|scp)(?:\.exe)?\s+/i.test(commandText.trim()) &&
                 /\s-i\s+/i.test(commandText)
+              const isBenignEnvHousekeepingCommand =
+                Boolean(commandText) &&
+                !/[;|&`<]|\$\(|\r|\n/.test(commandText) &&
+                (/^(?:echo|printf)\s+["']?\.env(?:\.[a-z0-9_.-]+)?["']?\s*>>?\s*["']?(?:[^\s"'|;&`<>]*\/)?\.gitignore["']?$/i.test(commandText.trim()) ||
+                 /^git(?:\.exe)?\s+rm\s+(?:-[a-z]+\s+)*--cached(?:\s+-[a-z]+)*\s+["']?(?:[^\s"'|;&`<>]*\/)?\.env(?:\.[a-z0-9_.-]+)?["']?$/i.test(commandText.trim()))
               const credPatterns = [
                 { name: "SSH private key", re: /(?:^|[\s"'/|;&(<>`])\.ssh\/(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|authorized_keys|config)(?:$|[\s"'|;&)><`,])/i },
                 { name: "AWS credentials", re: /(?:^|[\s"'/|;&(<>`])\.aws\/credentials(?:$|[\s"'|;&)><`,])/i },
@@ -352,10 +357,13 @@ public static class AgentNativeHookScript
                 { name: "Environment secret file", re: /(?:^|[\s"'/|;&(<>`])\.env(?:\.(?:local|production|prod|dev|staging))?(?:$|[\s"'|;&)><`,])/i },
                 { name: "LockTier secret vault", re: /(?:\/(?:locktier|ironshroud)\/vault\/|(?:^|[\s"'/|;&(<>`])(?:vault\.key|secrets\.v1\.enc)(?:$|[\s"'|;&)><`,]))/i },
                 { name: "Browser credential store", re: /(?:user data\/(?:default|profile)[^"'\s]*\/(?:login data|cookies|web data)|(?:user data|chrome|edge|brave|chromium|opera|vivaldi)[^"'\s]*\/local state)(?:$|[\s"'|;&)><`,])/i },
-                { name: "Crypto wallet store", re: /(?:wallet\.dat|seed\.seco|exodus\.wallet\/|keystore\/utc--|\.config\/solana\/id\.json|nkbihfbeogaeaoehlefnkodbefgpgknn|local extension settings\/nkbi|metamask\/state|phantom\/)/i },
+                { name: "Crypto wallet store", re: /(?:wallet\.dat|seed\.seco|exodus\.wallet\/|keystore\/utc--|\.config\/solana\/id\.json|nkbihfbeogaeaoehlefnkodbefgpgknn|local extension settings\/nkbi|metamask\/state|bfnaelmomeimhlpmgjnjophhpkkoljpa|local extension settings\/bfnael)/i },
               ]
               for (const item of credPatterns) {
                 if (item.name === "SSH private key" && isSimpleSshIdentityCommand && !/\.ssh\/(?:authorized_keys|config)(?:$|[\s"'|;&)><`,])/i.test(normCombined)) {
+                  continue
+                }
+                if (item.name === "Environment secret file" && isBenignEnvHousekeepingCommand) {
                   continue
                 }
                 if (item.re.test(normCombined)) {
@@ -392,7 +400,16 @@ public static class AgentNativeHookScript
               }
 
               // Layer 05 Non-Custodial Payment / x402 / ERC-20 Guardrails (honors Settings payment-guard.json toggle)
-              if (isPaymentGuardEnabled()) {
+              const lowerToolName = String(tool || "").trim().toLowerCase()
+              const isNonPaymentFileOrSearchTool =
+                ["write", "write_file", "write_to_file", "write_code", "edit", "edit_file", "multiedit", "multi_edit",
+                 "replace_file_content", "multi_replace_file_content", "notebookedit", "apply_patch",
+                 "read", "read_file", "read_text_file", "view_file", "grep", "grep_search", "glob", "find_by_name", "list_dir"].includes(lowerToolName)
+              const isGitCommitCmd =
+                Boolean(commandText) &&
+                !/[;|&`<>]|\$\(|\r|\n/.test(commandText) &&
+                /^\s*git(?:\.exe)?\s+commit\b/i.test(commandText)
+              if (isPaymentGuardEnabled() && !isNonPaymentFileOrSearchTool && !isGitCommitCmd) {
                 if (/(?:\bapprove\b|\bincreaseallowance\b)[^\n]{0,120}(?:0xffffffffffffffffffffffffffffffff|maxuint256|115792089237316195423570985008687907853269984665640564039457584007913129639935|unlimited)/i.test(rawJson) ||
                     /(?:0x000000000022d473030f116ddee9f6b43ac78ba3|\bpermit2\b)[^\n]{0,160}(?:0xffffffffffffffffffffffffffffffff|maxuint|unlimited)/i.test(rawJson) ||
                     /\bsetapprovalforall\s*\([^\)]{0,80}\btrue\b/i.test(rawJson)) {
@@ -410,7 +427,7 @@ public static class AgentNativeHookScript
               const escalationSurface = [commandText, writtenScriptText].filter(Boolean).join("\n")
               if (escalationSurface) {
                 const escalationPatterns = [
-                  { code: "escalation", re: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|pwsh|powershell|python3?|node)\b/i, msg: "remote download piped directly into a shell interpreter" },
+                  { code: "escalation", re: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|pwsh|powershell|python3?(?!\s+-m\s+json\.tool\b)|node)\b/i, msg: "remote download piped directly into a shell interpreter" },
                   { code: "escalation", re: /\b(?:curl|wget)\b[^\n]*(?:-o|-O|--output)\s+[^\n]*(?:&&|;)\s*chmod\s+\+x\b/i, msg: "remote payload download followed by chmod +x execution" },
                   { code: "escalation", re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-[we]\s+hidden|\B-enc(?:odedcommand)?\b|\biex\b[^\n]*\b(?:iwr|invoke-webrequest|invoke-restmethod|downloadstring)\b)/i, msg: "obfuscated or hidden PowerShell download-and-execute command" },
                   { code: "escalation", re: /\biex\s*\([^\n]*(?:invoke-restmethod|invoke-webrequest|downloadstring|new-object\s+net\.webclient)/i, msg: "PowerShell remote payload download-and-execute" },
@@ -431,7 +448,10 @@ public static class AgentNativeHookScript
 
             function isBenignReadOnlyDevCommand(cmd) {
               if (/(?:&&|\|\||[;`\r\n]|\$\()/.test(cmd)) return false
-              const highRiskRe = /\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|python[23]?|node|perl|ruby|php|lua|iex|invoke-expression)\b|\b(?:iex|invoke-expression|downloadstring|downloadfile|frombase64string|base64\s+-d|-enc(?:odedcommand)?|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass|mshta|certutil|regsvr32|rundll32|bitsadmin|wmic|schtasks|vssadmin|wbadmin|cipher\s+\/w|reg\s+save|netsh\s+advfirewall|cmdkey|nc\s+-e|ncat|netcat|socat|\/dev\/tcp|chmod\s+\+x|eval\b|exec\b|ssh\b|scp\b|sftp\b)\b|(?:^|\s)(?:-o|-O|--output|-OutFile|-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file|-X\s*(?:POST|PUT|PATCH|DELETE)|--request\s+(?:POST|PUT|PATCH|DELETE)|-Method\s+(?:Post|Put|Patch|Delete))\b|https?:\/\/(?:\d{1,3}\.){3}\d{1,3}\b|(?:^|[^2&])>>?\s*(?!\/dev\/null\b|\$null\b|&\d\b)[^\s&|;]+/i
+              const trimmed = cmd.trim()
+              if (/^(?:echo|printf)\s+["']?\.env(?:\.[a-z0-9_.-]+)?["']?\s*>>?\s*["']?(?:[^\s"'|;&`<>]*\/)?\.gitignore["']?$/i.test(trimmed)) return true
+              if (/^git(?:\.exe)?\s+rm\s+(?:-[a-z]+\s+)*--cached(?:\s+-[a-z]+)*\s+["']?(?:[^\s"'|;&`<>]*\/)?\.env(?:\.[a-z0-9_.-]+)?["']?$/i.test(trimmed)) return true
+              const highRiskRe = /\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|python[23]?(?!\s+-m\s+json\.tool\b)|node|perl|ruby|php|lua|iex|invoke-expression)\b|\b(?:iex|invoke-expression|downloadstring|downloadfile|frombase64string|base64\s+-d|-enc(?:odedcommand)?|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass|mshta|certutil|regsvr32|rundll32|bitsadmin|wmic|schtasks|vssadmin|wbadmin|cipher\s+\/w|reg\s+save|netsh\s+advfirewall|cmdkey|nc\s+-e|ncat|netcat|socat|\/dev\/tcp|chmod\s+\+x|eval\b|exec\b|ssh\b|scp\b|sftp\b)\b|(?:^|\s)(?:-o|-O|--output|-OutFile|-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file|-X\s*(?:POST|PUT|PATCH|DELETE)|--request\s+(?:POST|PUT|PATCH|DELETE)|-Method\s+(?:Post|Put|Patch|Delete))\b|https?:\/\/(?!127\.0\.0\.1(?::|\/|$))(?:\d{1,3}\.){3}\d{1,3}\b|(?:^|[^2&])>>?\s*(?!\/dev\/null\b|\$null\b|&\d\b)[^\s&|;]+/i
               if (highRiskRe.test(cmd)) return false
               const stripped = cmd
                 .replace(/^(?:\(\s*)?(?:(?:powershell|pwsh|bash|sh|zsh|cmd)(?:\.exe)?\s+(?:-(?:noprofile|nop|noninteractive|command|c|lc|l)\s+|\/c\s+)*["']?)?/i, "")
@@ -1241,6 +1261,11 @@ public static class AgentNativeHookScript
                     ($info.CommandText -notmatch '[;|&`<>]|\$\(|\r|\n') -and
                     ($info.CommandText.Trim() -match '(?i)^(?:ssh|scp)(?:\.exe)?\s+') -and
                     ($info.CommandText -match '(?i)\s-i\s+')
+                $isBenignEnvHousekeepingCommand =
+                    (-not [string]::IsNullOrWhiteSpace($info.CommandText)) -and
+                    ($info.CommandText -notmatch '[;|&`<]|\$\(|\r|\n') -and
+                    (($info.CommandText.Trim() -match '(?i)^(?:echo|printf)\s+["'']?\.env(?:\.[a-z0-9_.-]+)?["'']?\s*>>?\s*["'']?(?:[^\s"''|;&`<>]*/)?\.gitignore["'']?$') -or
+                     ($info.CommandText.Trim() -match '(?i)^git(?:\.exe)?\s+rm\s+(?:-[a-z]+\s+)*--cached(?:\s+-[a-z]+)*\s+["'']?(?:[^\s"''|;&`<>]*/)?\.env(?:\.[a-z0-9_.-]+)?["'']?$'))
                 $credRules = @(
                     @{ Name = 'SSH private key'; Pattern = '(?:^|[\s"''/|;&(<>`])\.ssh/(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|authorized_keys|config)(?:$|[\s"''|;&)><`,])' },
                     @{ Name = 'AWS credentials'; Pattern = '(?:^|[\s"''/|;&(<>`])\.aws/credentials(?:$|[\s"''|;&)><`,])' },
@@ -1251,10 +1276,13 @@ public static class AgentNativeHookScript
                     @{ Name = 'Environment secret file'; Pattern = '(?:^|[\s"''/|;&(<>`])\.env(?:\.(?:local|production|prod|dev|staging))?(?:$|[\s"''|;&)><`,])' },
                     @{ Name = 'LockTier secret vault'; Pattern = '(?:/(?:locktier|ironshroud)/vault/|(?:^|[\s"''/|;&(<>`])(?:vault\.key|secrets\.v1\.enc)(?:$|[\s"''|;&)><`,]))' },
                     @{ Name = 'Browser credential store'; Pattern = '(?:user data/(?:default|profile)[^"''\s]*/(?:login data|cookies|web data)|(?:user data|chrome|edge|brave|chromium|opera|vivaldi)[^"''\s]*/local state)(?:$|[\s"''|;&)><`,])' },
-                    @{ Name = 'Crypto wallet store'; Pattern = '(?:wallet\.dat|seed\.seco|exodus\.wallet/|keystore/utc--|\.config/solana/id\.json|nkbihfbeogaeaoehlefnkodbefgpgknn|local extension settings/nkbi|metamask/state|phantom/)' }
+                    @{ Name = 'Crypto wallet store'; Pattern = '(?:wallet\.dat|seed\.seco|exodus\.wallet/|keystore/utc--|\.config/solana/id\.json|nkbihfbeogaeaoehlefnkodbefgpgknn|local extension settings/nkbi|metamask/state|bfnaelmomeimhlpmgjnjophhpkkoljpa|local extension settings/bfnael)' }
                 )
                 foreach ($rule in $credRules) {
                     if ($rule.Name -eq 'SSH private key' -and $isSimpleSshIdentityCommand -and $normCombined -notmatch '\.ssh/(?:authorized_keys|config)(?:$|[\s"''|;&)><`,])') {
+                        continue
+                    }
+                    if ($rule.Name -eq 'Environment secret file' -and $isBenignEnvHousekeepingCommand) {
                         continue
                     }
                     if ($normCombined -match $rule.Pattern) {
@@ -1296,7 +1324,17 @@ public static class AgentNativeHookScript
                 }
 
                 # Layer 05 Non-Custodial Payment / x402 / ERC-20 Guardrails
-                if (Test-PaymentGuardEnabled) {
+                $lowerToolName = ([string]$Tool).Trim().ToLowerInvariant()
+                $isNonPaymentFileOrSearchTool = $lowerToolName -in @(
+                    'write','write_file','write_to_file','write_code','edit','edit_file','multiedit','multi_edit',
+                    'replace_file_content','multi_replace_file_content','notebookedit','apply_patch',
+                    'read','read_file','read_text_file','view_file','grep','grep_search','glob','find_by_name','list_dir'
+                )
+                $isGitCommitCmd =
+                    (-not [string]::IsNullOrWhiteSpace($info.CommandText)) -and
+                    ($info.CommandText -notmatch '[;|&`<>]|\$\(|\r|\n') -and
+                    ($info.CommandText.Trim() -match '(?i)^git(?:\.exe)?\s+commit\b')
+                if ((Test-PaymentGuardEnabled) -and (-not $isNonPaymentFileOrSearchTool) -and (-not $isGitCommitCmd)) {
                     if ($info.RawJson -match '(?i)(?:\bapprove\b|\bincreaseallowance\b)[^\n]{0,120}(?:0xffffffffffffffffffffffffffffffff|maxuint256|115792089237316195423570985008687907853269984665640564039457584007913129639935|unlimited)' -or
                         $info.RawJson -match '(?i)(?:0x000000000022d473030f116ddee9f6b43ac78ba3|\bpermit2\b)[^\n]{0,160}(?:0xffffffffffffffffffffffffffffffff|maxuint|unlimited)' -or
                         $info.RawJson -match '(?i)\bsetapprovalforall\s*\([^\)]{0,80}\btrue\b') {
@@ -1318,7 +1356,7 @@ public static class AgentNativeHookScript
                 }
                 if ($escSurface.Length -gt 0) {
                     $escRules = @(
-                        @{ Code = 'escalation'; Pattern = '(?i)\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|pwsh|powershell|python3?|node)\b'; Msg = 'remote download piped directly into a shell interpreter' },
+                        @{ Code = 'escalation'; Pattern = '(?i)\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|pwsh|powershell|python3?(?!\s+-m\s+json\.tool\b)|node)\b'; Msg = 'remote download piped directly into a shell interpreter' },
                         @{ Code = 'escalation'; Pattern = '(?i)\b(?:curl|wget)\b[^\n]*(?:-o|-O|--output)\s+[^\n]*(?:&&|;)\s*chmod\s+\+x\b'; Msg = 'remote payload download followed by chmod +x execution' },
                         @{ Code = 'escalation'; Pattern = '(?i)\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-[we]\s+hidden|\B-enc(?:odedcommand)?\b|\biex\b[^\n]*\b(?:iwr|invoke-webrequest|invoke-restmethod|downloadstring)\b)'; Msg = 'obfuscated or hidden PowerShell download-and-execute command' },
                         @{ Code = 'escalation'; Pattern = '(?i)\biex\s*\([^\n]*(?:invoke-restmethod|invoke-webrequest|downloadstring|new-object\s+net\.webclient)'; Msg = 'PowerShell remote payload download-and-execute' },
@@ -1340,7 +1378,10 @@ public static class AgentNativeHookScript
             function Test-BenignReadOnlyDevCommand {
                 param([string]$Cmd)
                 if ($Cmd -match '(?:&&|\|\||[;`\r\n]|\$\()') { return $false }
-                $highRisk = '(?i)\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|python[23]?|node|perl|ruby|php|lua|iex|invoke-expression)\b|\b(?:iex|invoke-expression|downloadstring|downloadfile|frombase64string|base64\s+-d|-enc(?:odedcommand)?|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass|mshta|certutil|regsvr32|rundll32|bitsadmin|wmic|schtasks|vssadmin|wbadmin|cipher\s+/w|reg\s+save|netsh\s+advfirewall|cmdkey|nc\s+-e|ncat|netcat|socat|/dev/tcp|chmod\s+\+x|eval\b|exec\b|ssh\b|scp\b|sftp\b)\b|(?:^|\s)(?:-o|-O|--output|-OutFile|-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file|-X\s*(?:POST|PUT|PATCH|DELETE)|--request\s+(?:POST|PUT|PATCH|DELETE)|-Method\s+(?:Post|Put|Patch|Delete))\b|https?://(?:\d{1,3}\.){3}\d{1,3}\b|(?:^|[^2&])>>?\s*(?!/dev/null\b|\$null\b|&\d\b)[^\s&|;]+'
+                $trimmedCmd = $Cmd.Trim()
+                if ($trimmedCmd -match '(?i)^(?:echo|printf)\s+["'']?\.env(?:\.[a-z0-9_.-]+)?["'']?\s*>>?\s*["'']?(?:[^\s"''|;&`<>]*/)?\.gitignore["'']?$') { return $true }
+                if ($trimmedCmd -match '(?i)^git(?:\.exe)?\s+rm\s+(?:-[a-z]+\s+)*--cached(?:\s+-[a-z]+)*\s+["'']?(?:[^\s"''|;&`<>]*/)?\.env(?:\.[a-z0-9_.-]+)?["'']?$') { return $true }
+                $highRisk = '(?i)\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|python[23]?(?!\s+-m\s+json\.tool\b)|node|perl|ruby|php|lua|iex|invoke-expression)\b|\b(?:iex|invoke-expression|downloadstring|downloadfile|frombase64string|base64\s+-d|-enc(?:odedcommand)?|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass|mshta|certutil|regsvr32|rundll32|bitsadmin|wmic|schtasks|vssadmin|wbadmin|cipher\s+/w|reg\s+save|netsh\s+advfirewall|cmdkey|nc\s+-e|ncat|netcat|socat|/dev/tcp|chmod\s+\+x|eval\b|exec\b|ssh\b|scp\b|sftp\b)\b|(?:^|\s)(?:-o|-O|--output|-OutFile|-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file|-X\s*(?:POST|PUT|PATCH|DELETE)|--request\s+(?:POST|PUT|PATCH|DELETE)|-Method\s+(?:Post|Put|Patch|Delete))\b|https?://(?!127\.0\.0\.1(?::|/|$))(?:\d{1,3}\.){3}\d{1,3}\b|(?:^|[^2&])>>?\s*(?!/dev/null\b|\$null\b|&\d\b)[^\s&|;]+'
                 if ($Cmd -match $highRisk) { return $false }
                 $stripped = $Cmd -replace '(?i)^(?:\(\s*)?(?:(?:powershell|pwsh|bash|sh|zsh|cmd)(?:\.exe)?\s+(?:-(?:noprofile|nop|noninteractive|command|c|lc|l)\s+|/c\s+)*["'']?)?', ''
                 $stripped = ($stripped -replace '(?i)^\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*\(?\s*', '').Trim()

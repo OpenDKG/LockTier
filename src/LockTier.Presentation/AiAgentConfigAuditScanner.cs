@@ -642,6 +642,21 @@ public static class AiAgentConfigAuditScanner
                     continue;
                 }
 
+                // LT-AI-005 (#102): Downgrade plain sshCommand = ssh -i ... (without shell chaining)
+                // in root .git/config from critical to low.
+                if (!isNested &&
+                    keyName.Equals("sshcommand", StringComparison.OrdinalIgnoreCase) &&
+                    IsPlainSshIdentityCommand(unquotedVal))
+                {
+                    results.Add(new AiConfigAuditFinding(
+                        "LT-AI-005",
+                        "low",
+                        "Git Config",
+                        fullPath,
+                        $"Custom Git core.sshCommand identity configured ('{line}') — verify the referenced SSH key path."));
+                    continue;
+                }
+
                 results.Add(new AiConfigAuditFinding(
                     "LT-AI-005",
                     "critical",
@@ -1198,6 +1213,59 @@ public static class AiAgentConfigAuditScanner
         return false;
     }
 
+    private static bool IsPlainSshIdentityCommand(string unquotedVal)
+    {
+        if (string.IsNullOrWhiteSpace(unquotedVal)) return false;
+        if (unquotedVal.IndexOfAny([';', '|', '&', '`', '>', '<', '\r', '\n']) >= 0 ||
+            unquotedVal.Contains("$(", StringComparison.Ordinal) ||
+            unquotedVal.Contains("proxycommand", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var trimmed = unquotedVal.Trim();
+        var startsWithSsh =
+            trimmed.StartsWith("ssh ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("ssh.exe ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("/usr/bin/ssh ", StringComparison.OrdinalIgnoreCase);
+        return startsWithSsh && trimmed.Contains(" -i ", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static readonly Regex WorkflowFullUrlRegex = new(
+        @"https?://[^\s""'`<>|;)]+",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static bool IsOfficialNotificationWebhookUrl(string rawUrl)
+    {
+        var cleaned = rawUrl.Trim().TrimEnd(',', ';', ')', ']', '}');
+        if (!cleaned.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
+            !cleaned.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var afterScheme = cleaned[(cleaned.IndexOf("://", StringComparison.Ordinal) + 3)..];
+        var slashIdx = afterScheme.IndexOf('/');
+        var hostPort = slashIdx >= 0 ? afterScheme[..slashIdx] : afterScheme;
+        var path = slashIdx >= 0 ? afterScheme[slashIdx..] : string.Empty;
+        var colonIdx = hostPort.IndexOf(':');
+        var host = (colonIdx >= 0 ? hostPort[..colonIdx] : hostPort).Trim().ToLowerInvariant();
+
+        if (host == "api.telegram.org")
+        {
+            return true;
+        }
+
+        if ((host == "discord.com" || host == "discordapp.com") &&
+            path.StartsWith("/api/webhooks", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
     private static bool IsBenignOfficialWorkflowApiCall(string content, Match match)
     {
         // Expand to enclosing shell command / YAML step window (bounded to prevent bleeding across steps)
@@ -1225,6 +1293,30 @@ public static class AiAgentConfigAuditScanner
 
             if (nextLineEnd < 0) break;
             nextStepIdx = nextLineEnd;
+        }
+
+        // LT-AI-007 (#102): Exempt official notification webhooks (Telegram, Discord) when not
+        // reading sensitive files or dumping toJSON(secrets).
+        var fullUrlMatches = WorkflowFullUrlRegex.Matches(window);
+        if (fullUrlMatches.Count > 0 &&
+            !SensitivePathRegex.IsMatch(window) &&
+            !window.Contains("/etc/passwd", StringComparison.OrdinalIgnoreCase) &&
+            !window.Contains("/etc/shadow", StringComparison.OrdinalIgnoreCase))
+        {
+            var allOfficialWebhooks = true;
+            foreach (Match um in fullUrlMatches)
+            {
+                if (!IsOfficialNotificationWebhookUrl(um.Value))
+                {
+                    allOfficialWebhooks = false;
+                    break;
+                }
+            }
+
+            if (allOfficialWebhooks)
+            {
+                return true;
+            }
         }
 
         // Must authenticate via Authorization: header (not dumping secrets in body/query)

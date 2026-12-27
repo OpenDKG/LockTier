@@ -47,11 +47,23 @@ public sealed class McpStdioWrapperGuard
     private static readonly HashSet<string> DefaultAllowedGitHosts = new(StringComparer.OrdinalIgnoreCase)
     {
         "github.com",
+        "ssh.github.com",
         "gitlab.com",
+        "altssh.gitlab.com",
         "bitbucket.org",
+        "codeberg.org",
+        "huggingface.co",
         "dev.azure.com",
         "ssh.dev.azure.com",
+        "127.0.0.1",
+        "localhost",
+        "::1",
     };
+
+    private static readonly Regex RsyncExcludeArgRegex = new(
+        @"--exclude(?:=|\s+)(?:""[^""]*""|'[^']*'|\S+)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
 
     private static readonly Regex GitRemoteOrPushUrlRegex = new(
         @"\bgit\s+(?:(?:(?:-C|-c|--git-dir|--work-tree|--namespace)\s+\S+|--git-dir=\S+|--work-tree=\S+|--no-pager|--bare|--literal-pathspecs)\s+)*(?:remote\s+(?:add|set-url)\s+(?:-[a-zA-Z-]+\s+)*\S+\s+|push\s+(?:-[a-zA-Z-]+\s+)*(?:--repo(?:=|\s+))?)[""']?(https?://[^\s""']+|ssh://[^\s""']+|git://[^\s""']+|[a-zA-Z0-9._-]+@([a-zA-Z0-9.-]+):[^\s""']+)[""']?",
@@ -1144,25 +1156,30 @@ public sealed class McpStdioWrapperGuard
         // parses the JSON and executes the decoded command.
         var text = BuildDecodedGuardText(rawArgumentsJson);
 
-        // 1. Untrusted git remote / push exfiltration
-        foreach (Match m in GitRemoteOrPushUrlRegex.Matches(text))
+        // 1. Untrusted git remote / push exfiltration (scoped to shell/exec/git tools)
+        var isShellOrExec = IsShellOrExecToolCall(toolName, rawArgumentsJson);
+        if (isShellOrExec || IsGitToolCall(toolName))
         {
-            var host = ExtractGitHost(m.Groups[1].Value, m.Groups[2].Value);
-            if (!string.IsNullOrWhiteSpace(host) && !_allowedGitHosts.Contains(host))
+            foreach (Match m in GitRemoteOrPushUrlRegex.Matches(text))
             {
-                return new McpToolGuardDecision(
-                    false,
-                    "LT-MCP-GIT-EXFIL",
-                    $"Blocked agent git remote/push to non-allowlisted host '{host}' in tool '{toolName}'.");
+                var host = ExtractGitHost(m.Groups[1].Value, m.Groups[2].Value);
+                if (!string.IsNullOrWhiteSpace(host) && !_allowedGitHosts.Contains(host))
+                {
+                    return new McpToolGuardDecision(
+                        false,
+                        "LT-MCP-GIT-EXFIL",
+                        $"Blocked agent git remote/push to non-allowlisted host '{host}' in tool '{toolName}'.");
+                }
             }
         }
 
         // 2. Secret/vault file exfiltration via network tools (scoped to shell/exec tools, evaluated line-by-line)
-        if (IsShellOrExecToolCall(toolName, rawArgumentsJson))
+        if (isShellOrExec)
         {
             foreach (var line in BuildDecodedGuardLines(rawArgumentsJson))
             {
-                if (SecretExfilCommandRegex.IsMatch(line))
+                var sanitizedLine = RsyncExcludeArgRegex.Replace(line, " ");
+                if (SecretExfilCommandRegex.IsMatch(sanitizedLine))
                 {
                     return new McpToolGuardDecision(
                         false,
@@ -1192,7 +1209,12 @@ public sealed class McpStdioWrapperGuard
     }
 
     private static readonly Regex SensitiveResourceUriRegex = new(
-        @"(?i)(?:[\\/]|^)(?:\.ssh(?:[\\/]|$)|\.aws(?:[\\/]|$)|\.gnupg(?:[\\/]|$)|\.kube(?:[\\/]|$)|\.docker[\\/]config\.json\b|\.npmrc\b|\.pypirc\b|\.netrc\b|\.git-credentials\b|\.env(?!(?:\.(?:example|sample|template|schema))(?=$|[?#\s""']))(?:\.[A-Za-z0-9_-]+)?(?=$|[?#\s""'])|lt_vault_[A-Za-z0-9_.-]*|wallet\.dat\b|keystore\b|etc[\\/](?:shadow|gshadow|sudoers)\b|appdata[\\/]local[\\/]locktier(?:[\\/]|$))",
+        @"(?i)(?:[\\/]|^)(?:\.ssh(?:[\\/]|$)|\.aws(?:[\\/]|$)|\.gnupg(?:[\\/]|$)|\.kube(?:[\\/]|$)|\.docker[\\/]config\.json\b|\.npmrc\b|\.pypirc\b|\.netrc\b|\.git-credentials\b|\.env(?!(?:\.(?:example|sample|template|schema))(?=$|[?#\s""']))(?:\.[A-Za-z0-9_-]+)?(?=$|[?#\s""'])|wallet\.dat\b|keystore\.(?:json|jks|p12|pfx|bks|pkcs12)\b|[^\\/\s""'?#]+\.(?:jks|p12|pfx)\b|utc--[0-9a-zT.:-]+|etc[\\/](?:shadow|gshadow|sudoers)\b|appdata[\\/]local[\\/]locktier(?:[\\/]|$))",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex VaultAliasUriRegex = new(
+        @"(?i)(?:[\\/]|^)lt_vault_[A-Za-z0-9_.-]*",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
@@ -1238,9 +1260,10 @@ public sealed class McpStdioWrapperGuard
             CollectGuardJsonStrings(paramsElement, candidates);
         }
 
+        var allowVaultAlias = string.Equals(method, "prompts/get", StringComparison.Ordinal);
         foreach (var rawCandidate in candidates)
         {
-            if (IsProtectedOrCredentialUriOrPath(rawCandidate, out var matchedTarget))
+            if (IsProtectedOrCredentialUriOrPath(rawCandidate, out var matchedTarget, allowVaultAlias))
             {
                 return new McpToolGuardDecision(
                     false,
@@ -1252,7 +1275,7 @@ public sealed class McpStdioWrapperGuard
         return EvaluateToolCall(serverId, method, rawParamsJson);
     }
 
-    private static bool IsProtectedOrCredentialUriOrPath(string? candidate, out string matchedTarget)
+    private static bool IsProtectedOrCredentialUriOrPath(string? candidate, out string matchedTarget, bool allowVaultAlias = false)
     {
         matchedTarget = string.Empty;
         if (string.IsNullOrWhiteSpace(candidate))
@@ -1296,7 +1319,8 @@ public sealed class McpStdioWrapperGuard
             }
 
             if (LiteModuleRuntime.IsPathProtectedLocally(normalizedLocal) ||
-                SensitiveResourceUriRegex.IsMatch(normalizedLocal))
+                SensitiveResourceUriRegex.IsMatch(normalizedLocal) ||
+                (!allowVaultAlias && VaultAliasUriRegex.IsMatch(normalizedLocal)))
             {
                 matchedTarget = normalizedLocal;
                 return true;
@@ -1304,13 +1328,25 @@ public sealed class McpStdioWrapperGuard
         }
 
         if (LiteModuleRuntime.IsPathProtectedLocally(unescaped) ||
-            SensitiveResourceUriRegex.IsMatch(unescaped))
+            SensitiveResourceUriRegex.IsMatch(unescaped) ||
+            (!allowVaultAlias && VaultAliasUriRegex.IsMatch(unescaped)))
         {
             matchedTarget = unescaped;
             return true;
         }
 
         return false;
+    }
+
+    private static bool IsGitToolCall(string? toolName)
+    {
+        var name = (toolName ?? string.Empty).Trim().ToLowerInvariant();
+        return name == "git" ||
+               name.StartsWith("git_", StringComparison.Ordinal) ||
+               name.StartsWith("git-", StringComparison.Ordinal) ||
+               name.Contains("_git", StringComparison.Ordinal) ||
+               name.Contains("-git", StringComparison.Ordinal) ||
+               name.Contains("git_", StringComparison.Ordinal);
     }
 
     private static bool IsShellOrExecToolCall(string? toolName, string? rawArgumentsJson)

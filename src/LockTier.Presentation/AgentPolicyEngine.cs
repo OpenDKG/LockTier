@@ -195,11 +195,16 @@ public static class AgentPolicyEngine
         }
     }
 
+    private static readonly Regex SudoCommandHeadRegex = new(
+        @"(?:^|[;&|(]\s*)sudo\s+",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(150));
+
     private static bool IsDestructiveShellCommand(string normalizedLower)
     {
         try
         {
-            if (DestructiveRmRegex.IsMatch(normalizedLower))
+            if (DestructiveRmRegex.IsMatch(normalizedLower) || SudoCommandHeadRegex.IsMatch(normalizedLower))
             {
                 return true;
             }
@@ -211,8 +216,6 @@ public static class AgentPolicyEngine
 
         return normalizedLower.Contains("del /f /s /q", StringComparison.Ordinal) ||
                normalizedLower.Contains("format c:", StringComparison.Ordinal) ||
-               normalizedLower.StartsWith("sudo ", StringComparison.Ordinal) ||
-               normalizedLower.Contains(" sudo ", StringComparison.Ordinal) ||
                normalizedLower.Contains("chmod 777 ", StringComparison.Ordinal);
     }
 
@@ -324,8 +327,29 @@ public static class AgentPolicyEngine
             compact.Append(char.ToLowerInvariant(ch));
         }
 
-        return compact.ToString().Contains("disableallhooks", StringComparison.Ordinal);
+        var compactStr = compact.ToString();
+        const string needle = "disableallhooks";
+        var searchIdx = 0;
+        var found = false;
+        while ((searchIdx = compactStr.IndexOf(needle, searchIdx, StringComparison.Ordinal)) >= 0)
+        {
+            found = true;
+            var after = compactStr[(searchIdx + needle.Length)..];
+            if (!DisableHooksExplicitFalseRegex.IsMatch(after))
+            {
+                return true;
+            }
+
+            searchIdx += needle.Length;
+        }
+
+        return found && false;
     }
+
+    private static readonly Regex DisableHooksExplicitFalseRegex = new(
+        @"^[""']?[:=][""']?false[""']?(?=[,}\]|;&]|$)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(100));
 
     private static string CanonicalizeCommandText(string command)
     {
