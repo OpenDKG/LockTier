@@ -18,6 +18,11 @@ public static class ProtectionPathFamily
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         TimeSpan.FromMilliseconds(100));
 
+    private static readonly Regex YearlyCreativeFolderRegex = new(
+        @"^(?<prefix>(?:Adobe\s+[A-Za-z0-9 +\-]+|Premiere Pro|After Effects|Photoshop|Illustrator|InDesign|Lightroom(?:\s+Classic)?|Cinema 4D|FL Studio|Ableton Live|DaVinci Resolve|Clip Studio(?:\s+Paint)?|Affinity\s+[A-Za-z]+))\s+20\d{2}(?:\.\d+)?$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(100));
+
     private static readonly string[] MsixArchMarkers = ["_x64_", "_arm64_", "_x86_", "_neutral_"];
 
     public static string Key(string path)
@@ -36,9 +41,19 @@ public static class ProtectionPathFamily
         for (var index = 0; index < segments.Length - 1; index++)
         {
             var segment = segments[index];
-            if (TryNormalizePackageSegment(segment, out var normalizedPkg))
+            if (index >= 2 &&
+                string.Equals(segments[index - 2], "snap", StringComparison.OrdinalIgnoreCase) &&
+                IsSnapRevisionSegment(segment))
+            {
+                segments[index] = "*";
+            }
+            else if (TryNormalizePackageSegment(segment, out var normalizedPkg))
             {
                 segments[index] = normalizedPkg;
+            }
+            else if (TryNormalizeYearlyCreativeSegment(segment, out var normalizedCreative))
+            {
+                segments[index] = normalizedCreative;
             }
             else if (TryNormalizeVersionSegment(segment, out var normalizedVer))
             {
@@ -51,6 +66,33 @@ public static class ProtectionPathFamily
         }
 
         return string.Join('\\', segments);
+    }
+
+    private static bool IsSnapRevisionSegment(string segment) =>
+        segment.Length > 0 && segment.All(char.IsAsciiDigit);
+
+    private static bool TryNormalizeYearlyCreativeSegment(string segment, out string normalized)
+    {
+        normalized = segment;
+        if (string.IsNullOrWhiteSpace(segment) || !segment.Contains(' ', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        try
+        {
+            var match = YearlyCreativeFolderRegex.Match(segment);
+            if (match.Success)
+            {
+                normalized = $"{match.Groups["prefix"].Value} *";
+                return true;
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+        }
+
+        return false;
     }
 
     private static bool TryNormalizeVersionSegment(string segment, out string normalized)

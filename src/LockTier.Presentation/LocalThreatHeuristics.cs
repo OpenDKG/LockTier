@@ -26,18 +26,18 @@ public static class LocalThreatHeuristics
 
     private static readonly (string Brand, string[] OfficialRoots)[] ProtectedBrands =
     [
-        ("metamask", ["metamask.io"]),
-        ("phantom", ["phantom.app", "phantomjs.org"]),
-        ("ledger", ["ledger.com", "ledger-cli.org", "ledgerlive.com"]),
+        ("metamask", ["metamask.io", "metamask.com"]),
+        ("phantom", ["phantom.app", "phantom.com", "phantomjs.org"]),
+        ("ledger", ["ledger.com", "ledgerwallet.com", "ledger-cli.org", "ledgerlive.com"]),
         ("trezor", ["trezor.io"]),
         ("rabby", ["rabby.io"]),
-        ("binance", ["binance.com", "binance.us"]),
-        ("coinbase", ["coinbase.com"]),
-        ("kraken", ["kraken.com", "gitkraken.com"]),
+        ("binance", ["binance.com", "binance.us", "binance.vision"]),
+        ("coinbase", ["coinbase.com", "coinbase.cloud"]),
+        ("kraken", ["kraken.com", "kraken.io", "gitkraken.com"]),
         ("exodus", ["exodus.com", "exodusmovement.com"]),
         ("trustwallet", ["trustwallet.com"]),
-        ("uniswap", ["uniswap.org"]),
-        ("opensea", ["opensea.io"]),
+        ("uniswap", ["uniswap.org", "uniswapfoundation.org"]),
+        ("opensea", ["opensea.io", "openseauserdata.com"]),
         ("paypal", ["paypal.com"]),
         ("microsoft", ["microsoft.com", "microsoftonline.com", "microsoftonline.us", "partner.microsoftonline.cn", "microsoftonline.de", "live.com", "office.com", "azure.com", "sharepoint.com", "onedrive.com"]),
     ];
@@ -202,7 +202,9 @@ public static class LocalThreatHeuristics
         }
 
         // Anti-Infostealer: non-browser process targeting credential stores or crypto wallets
-        var isBrowser = proc is "chrome" or "chrome.exe" or "msedge" or "msedge.exe" or "brave" or "brave.exe" or "firefox" or "firefox.exe";
+        var procBase = proc.EndsWith(".exe", StringComparison.Ordinal) ? proc[..^4] : proc;
+        var isBrowser = procBase is "chrome" or "msedge" or "brave" or "firefox"
+            or "opera" or "vivaldi" or "arc" or "zen" or "librewolf" or "waterfox" or "tor" or "chromium";
         if (!isBrowser &&
             (TargetsBrowserLoginData(lower) ||
              lower.Contains("nkbihfbeogaeaoehlefnkodbefgpgknn", StringComparison.Ordinal) ||
@@ -365,7 +367,7 @@ public static class LocalThreatHeuristics
                 continue;
             }
 
-            var hasKeyword = PhishKeywords.Any(k => domain.Contains(k, StringComparison.Ordinal));
+            var hasKeyword = PhishKeywords.Any(k => ContainsPhishKeywordToken(domain, brand, k));
             var hasSuspiciousTld = SuspiciousTlds.Any(tld => domain.EndsWith(tld, StringComparison.Ordinal));
             var isBenignDevDocs = BenignDevDocsMarkers.Any(m => domain.Contains(m, StringComparison.Ordinal));
             var isStrictCryptoBrand = HighValueCryptoBrands.Contains(brand) &&
@@ -384,6 +386,48 @@ public static class LocalThreatHeuristics
         return null;
     }
 
+    private static bool ContainsPhishKeywordToken(string domain, string brand, string keyword)
+    {
+        var index = 0;
+        while ((index = domain.IndexOf(keyword, index, StringComparison.Ordinal)) >= 0)
+        {
+            var end = index + keyword.Length;
+            var beforeOk = index == 0 || !char.IsAsciiLetter(domain[index - 1]) ||
+                           (index >= brand.Length && domain.AsSpan(index - brand.Length, brand.Length).Equals(brand.AsSpan(), StringComparison.Ordinal));
+            var afterOk = end >= domain.Length || !char.IsAsciiLetter(domain[end]) ||
+                          (end + brand.Length <= domain.Length && domain.AsSpan(end, brand.Length).Equals(brand.AsSpan(), StringComparison.Ordinal));
+            if (beforeOk && afterOk)
+            {
+                return true;
+            }
+
+            index = end;
+        }
+
+        return false;
+    }
+
+    private static readonly Regex IpfsCidV1LabelRegex = new(
+        @"^baf[a-z2-7]{50,}$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(50));
+
+    private static bool IsIpfsCidV1Subdomain(string canonicalDomain)
+    {
+        var dot = canonicalDomain.IndexOf('.');
+        if (dot <= 0 || dot >= canonicalDomain.Length - 1)
+        {
+            return false;
+        }
+
+        var firstLabel = canonicalDomain[..dot];
+        var rest = canonicalDomain[dot..];
+        var isIpfsGateway = rest.StartsWith(".ipfs.", StringComparison.Ordinal) ||
+                            string.Equals(rest, ".dweb.link", StringComparison.Ordinal) ||
+                            rest.EndsWith(".dweb.link", StringComparison.Ordinal);
+        return isIpfsGateway && IpfsCidV1LabelRegex.IsMatch(firstLabel);
+    }
+
     private static LocalHeuristicMatch? CheckDgaOrPunycode(string domain)
     {
         var canonical = domain;
@@ -397,6 +441,11 @@ public static class LocalThreatHeuristics
             {
                 // Keep raw domain if IdnMapping rejects malformed Unicode.
             }
+        }
+
+        if (IsIpfsCidV1Subdomain(canonical))
+        {
+            return null;
         }
 
         var hasSuspiciousTld = SuspiciousTlds.Any(tld => canonical.EndsWith(tld, StringComparison.Ordinal));
@@ -673,6 +722,8 @@ public static class LocalThreatHeuristics
         "huggingface.co", "hf.co", "cursor.com", "cursor.sh", "windsurf.com", "deepseek.com",
         "x.ai", "mistral.ai", "groq.com", "openrouter.ai", "neon.tech",
         "gitkraken.com", "phantomjs.org", "ledger-cli.org", "exodusmovement.com",
+        "phantom.com", "metamask.com", "openseauserdata.com", "uniswapfoundation.org",
+        "coinbase.cloud", "binance.vision", "ledgerwallet.com", "kraken.io",
         // SME, Corporate & Regulated Enterprise productivity / identity / accounting / collaboration
         "slack.com", "slack-edge.com", "sharepoint.com", "onedrive.com", "1drv.com", "skype.com",
         "webex.com", "ringcentral.com", "atlassian.net", "atlassian.com", "jira.com", "trello.com",
@@ -842,6 +893,8 @@ public static class LocalThreatHeuristics
         // Telegram Messenger DCs (AS62041 / AS59930)
         if (b[0] == 149 && b[1] == 154 && b[2] >= 160 && b[2] <= 175) return true;
         if (b[0] == 91 && b[1] == 108 && ((b[2] >= 4 && b[2] <= 23) || (b[2] >= 56 && b[2] <= 59))) return true;
+        if (b[0] == 91 && b[1] == 105 && (b[2] == 192 || b[2] == 193)) return true;
+        if (b[0] == 185 && b[1] == 76 && b[2] == 151) return true;
         if (b[0] == 95 && b[1] == 161 && b[2] >= 64 && b[2] <= 79) return true;
         // Cloudflare & public DNS
         if ((b[0] == 1 && ((b[1] == 1 && b[2] == 1 && b[3] == 1) || (b[1] == 0 && b[2] == 0 && b[3] == 1))) || (b[0] == 9 && b[1] == 9 && b[2] == 9)) return true;

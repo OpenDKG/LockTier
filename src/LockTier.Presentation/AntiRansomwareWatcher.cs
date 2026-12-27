@@ -403,12 +403,23 @@ public sealed class AntiRansomwareWatcher : IDisposable
         @"\.pnpm-store\", "/.pnpm-store/", @"\.vscode\", "/.vscode/",
         @"\.pytest_cache\", "/.pytest_cache/", @"\.turbo\", "/.turbo/",
         @"\.yarn\", "/.yarn/", @"\.nuget\", "/.nuget/", @"\out\", "/out/",
+        @"\Monero\wallets\", "/Monero/wallets/",
+        @"\artifacts\", "/artifacts/", @"\test-ledger\", "/test-ledger/",
+        @"\chainstate\", "/chainstate/", @"\blocks\", "/blocks/",
     ];
 
     private static readonly HashSet<string> BenignTempExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".tmp", ".temp", ".crdownload", ".part", ".download", ".partial", ".bak", ".swp",
+        ".!qb", ".!ut", ".bc!", ".aria2", ".fdmdownload", ".lrcat.lock", ".lrcat-wal", ".lrcat-shm",
     };
+
+    private static bool HasBenignTempExtension(string path)
+    {
+        var ext = Path.GetExtension(path);
+        return (!string.IsNullOrEmpty(ext) && BenignTempExtensions.Contains(ext)) ||
+               path.EndsWith(".lrcat.lock", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static readonly HashSet<string> BenignKnownFileExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -434,10 +445,9 @@ public sealed class AntiRansomwareWatcher : IDisposable
             return false;
         }
 
-        var oldExt = Path.GetExtension(oldFullPath);
         var oldFileName = Path.GetFileName(oldFullPath);
         var newFileName = Path.GetFileName(newFullPath);
-        var isTempSource = (!string.IsNullOrEmpty(oldExt) && BenignTempExtensions.Contains(oldExt)) ||
+        var isTempSource = HasBenignTempExtension(oldFullPath) ||
                            oldFileName.StartsWith("~$", StringComparison.Ordinal) ||
                            oldFileName.StartsWith(".~", StringComparison.Ordinal);
         if (!isTempSource)
@@ -489,8 +499,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
             return true;
         }
 
-        var ext = Path.GetExtension(fullPath);
-        if (!string.IsNullOrEmpty(ext) && BenignTempExtensions.Contains(ext))
+        if (HasBenignTempExtension(fullPath))
         {
             return true;
         }
