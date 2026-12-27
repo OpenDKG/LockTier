@@ -37,6 +37,10 @@ jobs:
     timeout-minutes: 10
     outputs:
       version: ${{ steps.meta.outputs.version }}
+      apt_enabled: ${{ steps.meta.outputs.apt_enabled }}
+      hb_enabled: ${{ steps.meta.outputs.hb_enabled }}
+      scoop_enabled: ${{ steps.meta.outputs.scoop_enabled }}
+      winget_enabled: ${{ steps.meta.outputs.winget_enabled }}
     steps:
       - name: Validate workflow run and tag provenance
         id: meta
@@ -44,8 +48,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_ID: ${{ inputs.run_id }}
           TAG: ${{ inputs.tag }}
+          APT_KEY: ${{ secrets.APT_REPO_DEPLOY_KEY }}
+          APT_GPG: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          HB_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          SCOOP_KEY: ${{ secrets.SCOOP_BUCKET_DEPLOY_KEY }}
+          WINGET_TOK: ${{ secrets.WINGET_TOKEN }}
         run: |
           set -euo pipefail
+          [ -n "${APT_KEY:-}" ] && [ -n "${APT_GPG:-}" ] && echo "apt_enabled=true" >> "$GITHUB_OUTPUT" || echo "apt_enabled=false" >> "$GITHUB_OUTPUT"
+          [ -n "${HB_KEY:-}" ] && echo "hb_enabled=true" >> "$GITHUB_OUTPUT" || echo "hb_enabled=false" >> "$GITHUB_OUTPUT"
+          [ -n "${SCOOP_KEY:-}" ] && echo "scoop_enabled=true" >> "$GITHUB_OUTPUT" || echo "scoop_enabled=false" >> "$GITHUB_OUTPUT"
+          [ -n "${WINGET_TOK:-}" ] && echo "winget_enabled=true" >> "$GITHUB_OUTPUT" || echo "winget_enabled=false" >> "$GITHUB_OUTPUT"
           case "$RUN_ID" in
             ''|*[!0-9]*) echo "Invalid numeric run_id: $RUN_ID" >&2; exit 1 ;;
           esac
@@ -127,7 +140,7 @@ jobs:
   publish-apt:
     name: Publish Debian/Ubuntu APT repository (conditional)
     needs: publish
-    if: ${{ github.repository == 'OpenDKG/LockTier' && secrets.APT_REPO_DEPLOY_KEY != '' && secrets.APT_GPG_PRIVATE_KEY != '' }}
+    if: ${{ github.repository == 'OpenDKG/LockTier' && needs.publish.outputs.apt_enabled == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -204,7 +217,7 @@ jobs:
   publish-homebrew-tap:
     name: Update Homebrew Tap (conditional)
     needs: publish
-    if: ${{ github.repository == 'OpenDKG/LockTier' && secrets.HOMEBREW_TAP_DEPLOY_KEY != '' }}
+    if: ${{ github.repository == 'OpenDKG/LockTier' && needs.publish.outputs.hb_enabled == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -309,7 +322,7 @@ jobs:
   publish-scoop:
     name: Update Windows Scoop Bucket (conditional)
     needs: publish
-    if: ${{ github.repository == 'OpenDKG/LockTier' && secrets.SCOOP_BUCKET_DEPLOY_KEY != '' }}
+    if: ${{ github.repository == 'OpenDKG/LockTier' && needs.publish.outputs.scoop_enabled == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -379,7 +392,7 @@ jobs:
   publish-winget:
     name: Submit Winget manifest PR (conditional)
     needs: publish
-    if: ${{ github.repository == 'OpenDKG/LockTier' && secrets.WINGET_TOKEN != '' }}
+    if: ${{ github.repository == 'OpenDKG/LockTier' && needs.publish.outputs.winget_enabled == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

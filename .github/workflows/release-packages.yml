@@ -144,6 +144,17 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - name: Detect optional Windows signing secrets
+        id: signing
+        env:
+          CERTUM_USER_ID: ${{ secrets.CERTUM_USER_ID }}
+          CERTUM_TOTP_SECRET: ${{ secrets.CERTUM_TOTP_SECRET }}
+        run: |
+          if (-not [string]::IsNullOrWhiteSpace($env:CERTUM_USER_ID) -and -not [string]::IsNullOrWhiteSpace($env:CERTUM_TOTP_SECRET)) {
+            'enabled=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          } else {
+            'enabled=false' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -189,19 +200,20 @@ jobs:
           Copy-Item "$env:RUNNER_TEMP/locktier-cli-win-x64/locktier.exe" "$companionDir/locktier.exe" -Force
       - name: Connect Certum OV Cloud (SimplySign, conditional)
         id: certum
-        if: ${{ secrets.CERTUM_USER_ID != '' && secrets.CERTUM_TOTP_SECRET != '' }}
+        if: ${{ steps.signing.outputs.enabled == 'true' }}
         uses: jay0lee/certum-cloud-code-sign@a3324503499c49090869856eeeecfe95fb613d87 # main
         with:
           username: ${{ secrets.CERTUM_USER_ID }}
           totp_secret: ${{ secrets.CERTUM_TOTP_SECRET }}
           cert_sha1: ${{ secrets.CERTUM_CERT_THUMBPRINT }}
       - name: Sign inner Windows executables with Certum OV Cloud (conditional)
-        if: ${{ secrets.CERTUM_USER_ID != '' && secrets.CERTUM_TOTP_SECRET != '' }}
+        if: ${{ steps.signing.outputs.enabled == 'true' }}
         env:
           SIGNTOOL: ${{ steps.certum.outputs.signtool-path }}
           CERT_SHA1: ${{ steps.certum.outputs.cert-thumbprint }}
+          CERTUM_THUMB: ${{ secrets.CERTUM_CERT_THUMBPRINT }}
         run: |
-          $thumb = if (-not [string]::IsNullOrWhiteSpace($env:CERT_SHA1)) { $env:CERT_SHA1 } else { '${{ secrets.CERTUM_CERT_THUMBPRINT }}' }
+          $thumb = if (-not [string]::IsNullOrWhiteSpace($env:CERT_SHA1)) { $env:CERT_SHA1 } else { $env:CERTUM_THUMB }
           if ([string]::IsNullOrWhiteSpace($thumb)) { throw 'Certum certificate thumbprint not available.' }
           $signtool = if (-not [string]::IsNullOrWhiteSpace($env:SIGNTOOL) -and (Test-Path $env:SIGNTOOL)) { $env:SIGNTOOL } else { 'signtool.exe' }
           $targets = @(
@@ -232,12 +244,13 @@ jobs:
           Compress-Archive -Path "$env:RUNNER_TEMP/locktier-cli-win-x64/locktier.exe" -DestinationPath "$PWD/release/locktier-cli-win-x64.zip" -Force
           git rev-parse HEAD | Set-Content release/SOURCE-COMMIT.txt -Encoding ascii
       - name: Sign LockTier-Setup.exe with Certum OV Cloud (conditional)
-        if: ${{ secrets.CERTUM_USER_ID != '' && secrets.CERTUM_TOTP_SECRET != '' }}
+        if: ${{ steps.signing.outputs.enabled == 'true' }}
         env:
           SIGNTOOL: ${{ steps.certum.outputs.signtool-path }}
           CERT_SHA1: ${{ steps.certum.outputs.cert-thumbprint }}
+          CERTUM_THUMB: ${{ secrets.CERTUM_CERT_THUMBPRINT }}
         run: |
-          $thumb = if (-not [string]::IsNullOrWhiteSpace($env:CERT_SHA1)) { $env:CERT_SHA1 } else { '${{ secrets.CERTUM_CERT_THUMBPRINT }}' }
+          $thumb = if (-not [string]::IsNullOrWhiteSpace($env:CERT_SHA1)) { $env:CERT_SHA1 } else { $env:CERTUM_THUMB }
           $signtool = if (-not [string]::IsNullOrWhiteSpace($env:SIGNTOOL) -and (Test-Path $env:SIGNTOOL)) { $env:SIGNTOOL } else { 'signtool.exe' }
           & $signtool sign /sha1 $thumb /fd sha256 /tr http://time.certum.pl /td sha256 /d 'LockTier Setup' /du 'https://opendkg.org/locktier/' 'release/LockTier-Setup.exe'
           if ($LASTEXITCODE -ne 0) { throw "signtool failed for release/LockTier-Setup.exe (exit $LASTEXITCODE)" }
@@ -448,7 +461,6 @@ jobs:
             dotnet test tests/LockTier.UI.Avalonia.Tests -c Release -m:1
           fi
       - name: Import Apple Developer ID signing certificate (conditional)
-        if: ${{ secrets.APPLE_CERT_P12_BASE64 != '' && secrets.APPLE_CERT_PASSWORD != '' && secrets.APPLE_SIGN_IDENTITY != '' }}
         env:
           CERT_B64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
           CERT_PW: ${{ secrets.APPLE_CERT_PASSWORD }}
@@ -456,6 +468,10 @@ jobs:
           TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
+          if [ -z "${CERT_B64:-}" ] || [ -z "${CERT_PW:-}" ] || [ -z "${SIGN_ID:-}" ]; then
+            echo "Apple Developer ID signing secrets not configured; using ad-hoc signing."
+            exit 0
+          fi
           KEYCHAIN="$RUNNER_TEMP/locktier-signing.keychain-db"
           KC_PASS="$(openssl rand -hex 24)"
           security create-keychain -p "$KC_PASS" "$KEYCHAIN"
