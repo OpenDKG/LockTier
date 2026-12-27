@@ -59,18 +59,18 @@ provision_enterprise_unix_files() {
     if [[ -n $license_src ]]; then
         [[ ! -L /etc/locktier/license.key ]] || fail 'Refusing to overwrite symlinked /etc/locktier/license.key.'
         if [[ $(uname -s) == Darwin ]]; then
-            sudo install -o root -g wheel -m 0600 "$license_src" /etc/locktier/license.key
+            sudo install -o root -g wheel -m 0644 "$license_src" /etc/locktier/license.key
         else
-            sudo install -o root -g root -m 0600 "$license_src" /etc/locktier/license.key
+            sudo install -o root -g root -m 0644 "$license_src" /etc/locktier/license.key
         fi
         printf 'Deployed Enterprise license to /etc/locktier/license.key\n'
     fi
     if [[ -n $policy_src ]]; then
         [[ ! -L /etc/locktier/managed-policy.json ]] || fail 'Refusing to overwrite symlinked /etc/locktier/managed-policy.json.'
         if [[ $(uname -s) == Darwin ]]; then
-            sudo install -o root -g wheel -m 0600 "$policy_src" /etc/locktier/managed-policy.json
+            sudo install -o root -g wheel -m 0644 "$policy_src" /etc/locktier/managed-policy.json
         else
-            sudo install -o root -g root -m 0600 "$policy_src" /etc/locktier/managed-policy.json
+            sudo install -o root -g root -m 0644 "$policy_src" /etc/locktier/managed-policy.json
         fi
         printf 'Deployed Enterprise managed policy to /etc/locktier/managed-policy.json\n'
     fi

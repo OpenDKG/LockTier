@@ -89,11 +89,15 @@ jobs:
             cd /tmp/stage
             sha256sum $(ls -1 | grep -v '^SHA256SUMS.txt' | grep -v '^SOURCE-COMMIT.txt$' | sort) > SHA256SUMS.txt
             if [ -n "${RELEASE_SIGNING_KEY_PEM:-}" ]; then
+              trap 'rm -f /tmp/release-sign.pem' EXIT
+              install -m 600 /dev/null /tmp/release-sign.pem
               printf '%s\n' "$RELEASE_SIGNING_KEY_PEM" > /tmp/release-sign.pem
-              chmod 600 /tmp/release-sign.pem
               openssl dgst -sha256 -sign /tmp/release-sign.pem SHA256SUMS.txt | base64 -w 0 > SHA256SUMS.txt.sig
               rm -f /tmp/release-sign.pem
               echo "Signed SHA256SUMS.txt with ECDSA P-256 -> SHA256SUMS.txt.sig"
+            elif [ "${GITHUB_REPOSITORY}" = "OpenDKG/LockTier" ]; then
+              echo "Refusing to publish official release without LOCKTIER_RELEASE_SIGNING_KEY_PEM" >&2
+              exit 1
             fi
           )
           ls -lh /tmp/stage

@@ -106,8 +106,10 @@ public sealed class R110EInstallerScriptTests
         Assert.Contains("[[ ! -L /etc/locktier/managed-policy.json ]]", body, StringComparison.Ordinal);
         Assert.Contains("[[ $license_src == /* ]] || license_src=\"./$license_src\"", body, StringComparison.Ordinal);
         Assert.Contains("[[ $policy_src == /* ]] || policy_src=\"./$policy_src\"", body, StringComparison.Ordinal);
-        Assert.Contains("sudo install -o root -g root -m 0600 \"$license_src\" /etc/locktier/license.key", body, StringComparison.Ordinal);
-        Assert.Contains("sudo install -o root -g root -m 0600 \"$policy_src\" /etc/locktier/managed-policy.json", body, StringComparison.Ordinal);
+        Assert.Contains("sudo install -o root -g wheel -m 0644 \"$license_src\" /etc/locktier/license.key", body, StringComparison.Ordinal);
+        Assert.Contains("sudo install -o root -g root -m 0644 \"$license_src\" /etc/locktier/license.key", body, StringComparison.Ordinal);
+        Assert.Contains("sudo install -o root -g wheel -m 0644 \"$policy_src\" /etc/locktier/managed-policy.json", body, StringComparison.Ordinal);
+        Assert.Contains("sudo install -o root -g root -m 0644 \"$policy_src\" /etc/locktier/managed-policy.json", body, StringComparison.Ordinal);
     }
 
     private static string? FindBash()

@@ -78,7 +78,7 @@ jobs:
           $companionDir = "$PWD/artifacts/publish/companions"
           New-Item -ItemType Directory -Force -Path $companionDir | Out-Null
           $mbDir = "$env:RUNNER_TEMP/membridge"
-          $mbSha = '8e57d6beb4f40e8fa46d90df3ba23b0a7a0e1b94'
+          $mbSha = '3b574f1be05c63b7bfa4055d2e497ac27e6bc78d'
           git init $mbDir
           git -C $mbDir remote add origin https://github.com/a-51-50/membridge.git
           git -C $mbDir fetch --depth 1 origin $mbSha

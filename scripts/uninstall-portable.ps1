@@ -123,6 +123,10 @@ $installedFiles = @(
     (Join-Path $InstallDir "membridge-mcp.exe"),
     (Join-Path $InstallDir "e_sqlite3.dll"),
     (Join-Path $InstallDir "onnxruntime.dll"),
+    (Join-Path $InstallDir "vcruntime140.dll"),
+    (Join-Path $InstallDir "vcruntime140_1.dll"),
+    (Join-Path $InstallDir "msvcp140.dll"),
+    (Join-Path $InstallDir "msvcp140_1.dll"),
     (Join-Path $InstallDir "install.json")
 )
 
