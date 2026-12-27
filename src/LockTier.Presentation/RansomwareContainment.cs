@@ -63,9 +63,39 @@ public static class RansomwareContainment
         if (!string.IsNullOrWhiteSpace(executablePath))
         {
             var p = executablePath.Trim();
-            if (LocalQuarantineStore.IsProtectedSystemPath(p) ||
-                p.Contains(@"\Windows\", StringComparison.OrdinalIgnoreCase) ||
-                p.Contains(@"\LockTier\", StringComparison.OrdinalIgnoreCase))
+            if (LocalQuarantineStore.IsProtectedSystemPath(p) || IsCanonicalLockTierInstallPath(p))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsCanonicalLockTierInstallPath(string executablePath)
+    {
+        string full;
+        try
+        {
+            full = Path.GetFullPath(executablePath);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+
+        var roots = new[]
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "LockTier"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "LockTier"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "LockTier"),
+        };
+
+        foreach (var root in roots)
+        {
+            if (string.IsNullOrWhiteSpace(root)) continue;
+            var prefix = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }

@@ -518,21 +518,17 @@ internal static class EnforcementScopeMatcher
             normalized = normalized[4..];
         }
 
-        // K61: Canonicalize Windows loopback administrative shares (//127.0.0.1/C$/... or //localhost/C$/...) to C:/...
-        if (normalized.StartsWith("//127.0.0.1/", StringComparison.OrdinalIgnoreCase))
+        // K61: Canonicalize Windows loopback administrative shares (//127.0.0.1/C$/..., //localhost/C$/..., //[::1]/C$/...) to C:/...
+        foreach (var loopbackPrefix in new[] { "//127.0.0.1/", "//localhost/", "//localhost./", "//[::1]/", "//[0:0:0:0:0:0:0:1]/" })
         {
-            var rest = normalized["//127.0.0.1/".Length..];
-            if (rest.Length >= 2 && char.IsAsciiLetter(rest[0]) && rest[1] == '$' && (rest.Length == 2 || rest[2] == '/'))
+            if (normalized.StartsWith(loopbackPrefix, StringComparison.OrdinalIgnoreCase))
             {
-                normalized = $"{rest[0]}:{rest[2..]}";
-            }
-        }
-        else if (normalized.StartsWith("//localhost/", StringComparison.OrdinalIgnoreCase))
-        {
-            var rest = normalized["//localhost/".Length..];
-            if (rest.Length >= 2 && char.IsAsciiLetter(rest[0]) && rest[1] == '$' && (rest.Length == 2 || rest[2] == '/'))
-            {
-                normalized = $"{rest[0]}:{rest[2..]}";
+                var rest = normalized[loopbackPrefix.Length..];
+                if (rest.Length >= 2 && char.IsAsciiLetter(rest[0]) && rest[1] == '$' && (rest.Length == 2 || rest[2] == '/'))
+                {
+                    normalized = $"{rest[0]}:{rest[2..]}";
+                }
+                break;
             }
         }
 
@@ -584,6 +580,17 @@ internal static class EnforcementScopeMatcher
                 }
 
                 continue;
+            }
+
+            // Windows strips trailing dots and spaces on NTFS path components; normalize them
+            // so "id_rsa." or ".ssh /id_rsa " cannot evade protected-scope matching.
+            if (stripStreams && !(isDriveRoot && index == 0))
+            {
+                part = part.TrimEnd('.', ' ');
+                if (part.Length == 0)
+                {
+                    continue;
+                }
             }
 
             resolved.Add(part);
