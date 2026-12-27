@@ -57,7 +57,7 @@ jobs:
           $companionDir = "$PWD/artifacts/publish/companions"
           New-Item -ItemType Directory -Force -Path $companionDir | Out-Null
           $guardDir = "$env:RUNNER_TEMP/axiom-mcp-guard"
-          $guardSha = '295f841b1b88e9f8dc2432267fa4eee7077702fb'
+          $guardSha = 'db513b99817c5c9d873ecf9a3a61098013afadc5'
           git init $guardDir
           git -C $guardDir remote add origin https://github.com/a-51-50/axiom-mcp-guard.git
           git -C $guardDir fetch --depth 1 origin $guardSha
@@ -78,7 +78,7 @@ jobs:
           $companionDir = "$PWD/artifacts/publish/companions"
           New-Item -ItemType Directory -Force -Path $companionDir | Out-Null
           $mbDir = "$env:RUNNER_TEMP/membridge"
-          $mbSha = 'a3370a2194f88d8d40ec670ac13fa8bed7f9b04d'
+          $mbSha = '8e57d6beb4f40e8fa46d90df3ba23b0a7a0e1b94'
           git init $mbDir
           git -C $mbDir remote add origin https://github.com/a-51-50/membridge.git
           git -C $mbDir fetch --depth 1 origin $mbSha
@@ -87,7 +87,7 @@ jobs:
           if ((git -C $mbDir rev-parse HEAD).Trim() -ne $mbSha) { throw 'membridge SHA mismatch' }
           Push-Location $mbDir
           try {
-            cargo build --release -p membridged -p membridge-mcp
+            cargo build --release --locked -p membridged -p membridge-mcp
             if ($LASTEXITCODE -ne 0) { throw 'Failed to build membridged / membridge-mcp' }
             Copy-Item "$mbDir/target/release/membridged.exe" "$companionDir/membridged.exe" -Force
             Copy-Item "$mbDir/target/release/membridge-mcp.exe" "$companionDir/membridge-mcp.exe" -Force
@@ -147,7 +147,7 @@ jobs:
         run: |
           $companionDir = "$PWD/artifacts/publish/companions"
           New-Item -ItemType Directory -Force -Path $companionDir | Out-Null
-          cargo build --release --manifest-path tools/locktier-neurald/Cargo.toml
+          cargo build --release --locked --manifest-path tools/locktier-neurald/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw 'Failed to build locktier-neurald' }
           Copy-Item "tools/locktier-neurald/target/release/locktier-neurald.exe" "$companionDir/locktier-neurald.exe" -Force
           # Bundle official Microsoft ONNX Runtime v1.32.0 (SHA-256 verified) so Windows 11's inbox System32\onnxruntime.dll stub never hijacks locktier-neurald.
@@ -275,7 +275,7 @@ jobs:
       - name: Build bundled locktier-neurald sidecar (linux-x64)
         run: |
           mkdir -p artifacts/publish/companions
-          cargo build --release --manifest-path tools/locktier-neurald/Cargo.toml
+          cargo build --release --locked --manifest-path tools/locktier-neurald/Cargo.toml
           cp tools/locktier-neurald/target/release/locktier-neurald artifacts/publish/companions/locktier-neurald
           curl --fail --silent --show-error --location \
             https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz \
@@ -389,7 +389,7 @@ jobs:
       - name: Build bundled locktier-neurald sidecar (${{ matrix.rid }})
         run: |
           mkdir -p artifacts/publish/companions
-          cargo build --release --manifest-path tools/locktier-neurald/Cargo.toml
+          cargo build --release --locked --manifest-path tools/locktier-neurald/Cargo.toml
           cp tools/locktier-neurald/target/release/locktier-neurald artifacts/publish/companions/locktier-neurald
           if [ "${{ matrix.rid }}" = "osx-arm64" ]; then
             curl --fail --silent --show-error --location \
