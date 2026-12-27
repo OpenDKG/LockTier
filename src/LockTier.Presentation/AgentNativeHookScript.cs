@@ -1380,7 +1380,7 @@ public static class AgentNativeHookScript
                         $paySurface -match '(?i)\bsetapprovalforall\b[^\n]{0,160}\btrue\b') {
                         return @{ Code = 'payment-guard'; Message = 'LockTier Payment Guard blocked this call: unlimited ERC-20/NFT/Permit2 token approval detected.' }
                     }
-                    if ($paySurface -match '(?i)\beth[_ ]?sign\b' -and $paySurface -match '(?i)\b0x[0-9a-f]{64}\b') {
+                    if ($paySurface -match '(?i)\beth[_ ]?sign\b') {
                         return @{ Code = 'payment-guard'; Message = 'LockTier Payment Guard blocked this call: raw eth_sign blind-signing request detected.' }
                     }
                 }

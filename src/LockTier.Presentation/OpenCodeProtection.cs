@@ -685,13 +685,21 @@ public sealed class OpenCodeProtection
                 }
               }
 
-              if (isPaymentGuardEnabled()) {
-                if (/(?:\bapprove\b|\bincreaseallowance\b)[^\n]{0,120}(?:0xffffffffffffffffffffffffffffffff|maxuint256|115792089237316195423570985008687907853269984665640564039457584007913129639935|unlimited)/i.test(rawJson) ||
-                    /(?:0x000000000022d473030f116ddee9f6b43ac78ba3|\bpermit2\b)[^\n]{0,160}(?:0xffffffffffffffffffffffffffffffff|maxuint|unlimited)/i.test(rawJson) ||
-                    /\bsetapprovalforall\s*\([^\)]{0,80}\btrue\b/i.test(rawJson)) {
+              const lowerToolName = String(tool || "").trim().toLowerCase()
+              const isNonPaymentFileOrSearchTool =
+                /^(?:read|read_file|view|view_file|write|write_file|edit|edit_file|multiedit|multi_edit|notebookedit|apply_patch|patch|grep|grep_search|glob|find|find_by_name|list_dir|ls|search|codebase_search|webfetch|web_fetch|websearch|web_search)$/.test(lowerToolName)
+              const isGitCommitCmd =
+                !!commandText &&
+                !/[;|&`<>]|\$\(|\r|\n/.test(commandText) &&
+                /^\s*git(?:\.exe)?\s+commit\b/i.test(commandText)
+              if (isPaymentGuardEnabled() && !isNonPaymentFileOrSearchTool && !isGitCommitCmd) {
+                const paySurface = `${lowerToolName.replace(/__+/g, " ")} ${lowerToolName.replace(/[_\-.:]+/g, " ")} ${rawJson}`
+                if (/(?:\bapprove\b|\bincreaseallowance\b)[^\n]{0,160}(?:0xffffffffffffffffffffffffffffffff|maxuint256|115792089237316195423570985008687907853269984665640564039457584007913129639935|unlimited)/i.test(paySurface) ||
+                    /(?:0x000000000022d473030f116ddee9f6b43ac78ba3|\bpermit2\b)[^\n]{0,160}(?:0xffffffffffffffffffffffffffffffff|maxuint|unlimited)/i.test(paySurface) ||
+                    /\bsetapprovalforall\b[^\n]{0,160}\btrue\b/i.test(paySurface)) {
                   return { code: "payment-guard", message: "LockTier Payment Guard blocked this call: unlimited ERC-20/NFT/Permit2 token approval detected." }
                 }
-                if (/\beth_sign\b/i.test(rawJson) && /\b0x[0-9a-f]{64}\b/i.test(rawJson)) {
+                if (/\beth[_ ]?sign\b/i.test(paySurface)) {
                   return { code: "payment-guard", message: "LockTier Payment Guard blocked this call: raw eth_sign blind-signing request detected." }
                 }
               }
