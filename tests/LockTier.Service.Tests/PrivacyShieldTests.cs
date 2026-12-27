@@ -321,6 +321,15 @@ public sealed class PrivacyShieldTests
                 new PrivacyShieldStoredRule("ad.example", "hagezi-pro", PrivacyCategory.Ads, freshTime),
                 new PrivacyShieldStoredRule("old.example", "oisd-big", PrivacyCategory.Ads, staleTime),
             ]));
+            var rawHeader = File.ReadAllBytes(rulesPath);
+            Assert.True(rawHeader.Length >= 2 && rawHeader[0] == 0x1F && rawHeader[1] == 0x8B, "RuleStore should GZip-compress rules on disk.");
+
+            // Legacy uncompressed JSON files must still load seamlessly on upgrade.
+            var legacyPath = Path.Combine(directory, "legacy-uncompressed.json");
+            File.WriteAllText(legacyPath, "[{\"domain\":\"legacy-ad.example\",\"sourceId\":\"hagezi-pro\",\"category\":1,\"updatedUtc\":\"2026-12-26T00:00:00Z\"}]");
+            var legacyLoaded = new PrivacyShieldRuleStore(legacyPath).Load();
+            Assert.Single(legacyLoaded);
+            Assert.Equal("legacy-ad.example", legacyLoaded[0].Domain);
 
             await using var first = new PrivacyShieldController(
                 new PrivacyShieldSettingsStore(settingsPath),

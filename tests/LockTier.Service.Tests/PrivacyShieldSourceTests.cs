@@ -134,7 +134,7 @@ public sealed class PrivacyShieldSourceTests
 
             Assert.Equal("second.example", Assert.Single(store.Load()).Domain);
             Assert.True(File.Exists(previous));
-            Assert.Contains("first.example", File.ReadAllText(previous), StringComparison.Ordinal);
+            Assert.Equal("first.example", Assert.Single(new PrivacyShieldRuleStore(previous).Load()).Domain);
         }
         finally
         {
