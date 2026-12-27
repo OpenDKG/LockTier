@@ -79,7 +79,7 @@ public static class WindowsPipeCaller
                 return null;
             }
 
-            return $"{basic.VolumeSerialNumber:X8}:{basic.FileIndexHigh:X8}{basic.FileIndexLow:X8}:{info.LastWriteTime}";
+            return $"{basic.VolumeSerialNumber:X8}:{basic.FileIndexHigh:X8}{basic.FileIndexLow:X8}:{info.ChangeTime}";
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -241,9 +241,18 @@ public static class WindowsPipeCaller
         string fileName,
         string? manifestPath)
     {
-        if (string.IsNullOrWhiteSpace(manifestPath) || !File.Exists(manifestPath))
+        if (string.IsNullOrWhiteSpace(manifestPath))
         {
             return true;
+        }
+
+        var clientDir = Path.GetDirectoryName(fullClientPath);
+        var isProtectedDir = !string.IsNullOrWhiteSpace(clientDir) && IsProtectedInstallDirectory(clientDir);
+
+        if (!File.Exists(manifestPath))
+        {
+            // Fail closed for user-writable install paths when the ProgramData pin manifest is missing.
+            return isProtectedDir;
         }
 
         try
@@ -252,7 +261,7 @@ public static class WindowsPipeCaller
             var hashes = JsonSerializer.Deserialize<Dictionary<string, string>>(json);
             if (hashes is null || hashes.Count == 0)
             {
-                return true;
+                return isProtectedDir;
             }
 
             string? expectedHex = null;
@@ -269,8 +278,7 @@ public static class WindowsPipeCaller
             {
                 // Executable is in the protected Program Files directory (admin-only ACL),
                 // or no pin was recorded for this specific companion binary.
-                var clientDir = Path.GetDirectoryName(fullClientPath);
-                return !string.IsNullOrWhiteSpace(clientDir) && IsProtectedInstallDirectory(clientDir);
+                return isProtectedDir;
             }
 
             if (!File.Exists(fullClientPath))

@@ -93,4 +93,30 @@ public sealed class WindowsPipeCallerPeerTests
         Assert.Null(caller.WriteDenialReason);
         Assert.Equal(Sid, caller.Actor);
     }
+
+    [Fact]
+    public void Missing_or_empty_manifest_fails_closed_for_per_user_install_but_allows_program_files()
+    {
+        var missingManifest = Path.Combine(Path.GetTempPath(), "locktier-missing-" + Guid.NewGuid().ToString("N") + ".json");
+        var perUserClient = @"C:\Users\alice\AppData\Local\Programs\LockTier\LockTier.Desktop.exe";
+        var programFilesClient = @"C:\Program Files\LockTier\LockTier.Desktop.exe";
+
+        var perUserMissing = WindowsPipeCaller.ForPeer(Sid, perUserClient, @"C:\Program Files\LockTier\Service", isElevatedAdmin: false, trustedClientsManifestPath: missingManifest);
+        Assert.False(perUserMissing.CanWrite);
+
+        var programFilesMissing = WindowsPipeCaller.ForPeer(Sid, programFilesClient, @"C:\Program Files\LockTier\Service", isElevatedAdmin: false, trustedClientsManifestPath: missingManifest);
+        Assert.True(programFilesMissing.CanWrite);
+
+        var emptyManifest = Path.Combine(Path.GetTempPath(), "locktier-empty-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(emptyManifest, "{}");
+        try
+        {
+            var perUserEmpty = WindowsPipeCaller.ForPeer(Sid, perUserClient, @"C:\Program Files\LockTier\Service", isElevatedAdmin: false, trustedClientsManifestPath: emptyManifest);
+            Assert.False(perUserEmpty.CanWrite);
+        }
+        finally
+        {
+            try { File.Delete(emptyManifest); } catch { }
+        }
+    }
 }
