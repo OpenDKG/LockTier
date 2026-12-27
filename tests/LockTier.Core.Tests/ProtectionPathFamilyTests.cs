@@ -25,9 +25,24 @@ public sealed class ProtectionPathFamilyTests
             ProtectionPathFamily.Key(@"C:\Users\llm\AppData\Local\OpenAI\Codex\bin\f71a721e0e6193a9\codex.exe"));
 
         Assert.Equal(
-            @"C:\Program Files\WindowsApps\*\app\ChatGPT.exe",
+            @"C:\Program Files\WindowsApps\OpenAI.Codex_*__2p2nqsd0c76g0\app\ChatGPT.exe",
             ProtectionPathFamily.Key(
                 @"C:\Program Files\WindowsApps\OpenAI.Codex_26.1103.4239.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe"));
+
+        Assert.NotEqual(
+            ProtectionPathFamily.Key(@"C:\Program Files\WindowsApps\OpenAI.Codex_26.1103.4239.0_x64__2p2nqsd0c76g0\app\app.exe"),
+            ProtectionPathFamily.Key(@"C:\Program Files\WindowsApps\OtherVendor.Tool_1.0.0.0_x64__9z8y7x6w5v4u3\app\app.exe"));
+    }
+
+    [Fact]
+    public void Versioned_folders_with_distinct_component_suffixes_do_not_collide()
+    {
+        var backendV1 = ProtectionPathFamily.Key(@"C:\Apps\v1.0-backend\service.exe");
+        var backendV2 = ProtectionPathFamily.Key(@"C:\Apps\v2.0-backend\service.exe");
+        var frontendV2 = ProtectionPathFamily.Key(@"C:\Apps\v2.0-frontend\service.exe");
+
+        Assert.Equal(backendV1, backendV2);
+        Assert.NotEqual(backendV1, frontendV2);
     }
 
     [Fact]

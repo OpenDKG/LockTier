@@ -1,14 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Text.RegularExpressions;
+
 namespace LockTier.Core.Protection;
 
 /// <summary>
 /// A stable identity for an executable across versioned install folders. Updates move
 /// <c>GoogleUpdater\157.0.8089.0\updater.exe</c> to <c>158.x\updater.exe</c> and Codex uses a hash
 /// folder, so a path-exact decision asked again after every update. The family key replaces version
-/// and hash segments with <c>*</c> while keeping the executable name and the rest of the path.
+/// and hash segments with <c>*</c> while preserving MSIX package/publisher identity, component
+/// suffixes (e.g. <c>v1.0-backend</c> vs <c>v2.0-frontend</c>), the executable name, and the rest
+/// of the path so blocking one app never blocks unrelated sibling apps.
 /// </summary>
 public static class ProtectionPathFamily
 {
+    private static readonly Regex SemverPrereleaseSuffixRegex = new(
+        @"^(?:alpha|beta|rc|pre|preview|dev|nightly|canary|snapshot|insiders?|next|build|exp|experimental|[0-9]+)(?:[.\-_]?[0-9a-z]+)*$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(100));
+
+    private static readonly string[] MsixArchMarkers = ["_x64_", "_arm64_", "_x86_", "_neutral_"];
+
     public static string Key(string path)
     {
         if (string.IsNullOrWhiteSpace(path))
@@ -24,9 +35,16 @@ public static class ProtectionPathFamily
 
         for (var index = 0; index < segments.Length - 1; index++)
         {
-            if (IsVersionSegment(segments[index]) ||
-                IsHashSegment(segments[index]) ||
-                IsPackageSegment(segments[index]))
+            var segment = segments[index];
+            if (TryNormalizePackageSegment(segment, out var normalizedPkg))
+            {
+                segments[index] = normalizedPkg;
+            }
+            else if (TryNormalizeVersionSegment(segment, out var normalizedVer))
+            {
+                segments[index] = normalizedVer;
+            }
+            else if (IsHashSegment(segment))
             {
                 segments[index] = "*";
             }
@@ -35,8 +53,9 @@ public static class ProtectionPathFamily
         return string.Join('\\', segments);
     }
 
-    private static bool IsVersionSegment(string segment)
+    private static bool TryNormalizeVersionSegment(string segment, out string normalized)
     {
+        normalized = segment;
         if (string.IsNullOrWhiteSpace(segment) || segment.Length < 3)
         {
             return false;
@@ -63,13 +82,38 @@ public static class ProtectionPathFamily
             span = span[1..];
         }
 
-        // Strip optional semver pre-release/build suffix (e.g. 1.2.3-beta.1 or 1.2.3+build42)
+        // Preserve non-prerelease component/app suffixes (e.g. v1.0-backend vs v2.0-frontend)
+        // so unrelated sibling apps never collapse into the same wildcard family.
+        string? preservedSuffix = null;
         var suffixIdx = span.IndexOfAny('-', '+');
         if (suffixIdx > 0)
         {
+            var sep = span[suffixIdx];
+            var rest = span[(suffixIdx + 1)..];
             span = span[..suffixIdx];
+            if (sep == '-')
+            {
+                var plusIdx = rest.IndexOf('+');
+                var tag = plusIdx >= 0 ? rest[..plusIdx] : rest;
+                var tagText = tag.ToString();
+                if (tagText.Length > 0 && !SemverPrereleaseSuffixRegex.IsMatch(tagText))
+                {
+                    preservedSuffix = tagText;
+                }
+            }
         }
 
+        if (!IsNumericVersion(span))
+        {
+            return false;
+        }
+
+        normalized = preservedSuffix is null ? "*" : $"*-{preservedSuffix}";
+        return true;
+    }
+
+    private static bool IsNumericVersion(ReadOnlySpan<char> span)
+    {
         if (span.Length < 3 || !char.IsAsciiDigit(span[0]) || !char.IsAsciiDigit(span[^1]))
         {
             return false;
@@ -105,8 +149,48 @@ public static class ProtectionPathFamily
     private static bool IsHashSegment(string segment) =>
         segment.Length >= 16 && segment.All(char.IsAsciiHexDigit);
 
-    private static bool IsPackageSegment(string segment) =>
-        segment.Contains("_x64__", StringComparison.OrdinalIgnoreCase) ||
-        segment.Contains("_arm64__", StringComparison.OrdinalIgnoreCase) ||
-        segment.Contains("_x86__", StringComparison.OrdinalIgnoreCase);
+    /// <summary>
+    /// Normalizes an MSIX package folder (<c>PackageName_Version_Arch_ResourceId_PublisherId</c>)
+    /// to <c>PackageName_*__PublisherId</c> (preserving package and publisher identity across updates
+    /// while preventing different WindowsApps packages from colliding on a bare <c>*</c>).
+    /// </summary>
+    private static bool TryNormalizePackageSegment(string segment, out string normalized)
+    {
+        normalized = segment;
+        foreach (var marker in MsixArchMarkers)
+        {
+            var archIdx = segment.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (archIdx <= 0)
+            {
+                continue;
+            }
+
+            var beforeArch = segment[..archIdx];
+            var verSepIdx = beforeArch.LastIndexOf('_');
+            if (verSepIdx <= 0 || verSepIdx >= beforeArch.Length - 1)
+            {
+                continue;
+            }
+
+            var packageName = beforeArch[..verSepIdx];
+            var versionPart = beforeArch.AsSpan(verSepIdx + 1);
+            if (!IsNumericVersion(versionPart))
+            {
+                continue;
+            }
+
+            var afterArch = segment[(archIdx + marker.Length)..];
+            var pubSepIdx = afterArch.LastIndexOf('_');
+            if (pubSepIdx < 0 || pubSepIdx >= afterArch.Length - 1)
+            {
+                continue;
+            }
+
+            var publisherId = afterArch[(pubSepIdx + 1)..];
+            normalized = $"{packageName}_*__{publisherId}";
+            return true;
+        }
+
+        return false;
+    }
 }

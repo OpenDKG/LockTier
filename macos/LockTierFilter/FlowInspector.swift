@@ -66,12 +66,18 @@ enum FlowInspector {
         let (remoteText, remotePort) = remoteEndpoint(flow)
         let (localText, localPort) = localEndpoint(flow)
 
-        // Normalise numeric addresses (strip zone ids, unmap ::ffff:a.b.c.d).
-        let remoteIP = remoteText.flatMap(IPAddress.init)
-        let localIP = localText.flatMap(IPAddress.init)
-
         var host = flow.remoteHostname
         if host?.isEmpty == true { host = nil }
+
+        // Normalise numeric addresses (strip zone ids, unmap ::ffff:a.b.c.d).
+        // Explicitly recognise `.name("localhost")` and `*.localhost` as loopback (127.0.0.1) so
+        // NEFilterDataProvider never drops legitimate localhost traffic (Gateway :8787, Ollama :11434, local DNS).
+        let remoteIP = remoteText.flatMap(IPAddress.init)
+            ?? (isLoopbackHostName(remoteText) || (remoteText == nil && isLoopbackHostName(host))
+                ? IPAddress(bytes: [127, 0, 0, 1])
+                : nil)
+        let localIP = localText.flatMap(IPAddress.init)
+            ?? (isLoopbackHostName(localText) ? IPAddress(bytes: [127, 0, 0, 1]) : nil)
 
         return FlowDescription(
             pid: who.pid,
@@ -87,6 +93,17 @@ enum FlowInspector {
             remotePort: remotePort,
             remoteHost: host
         )
+    }
+
+    /// Recognises RFC 6761 loopback hostnames (`localhost` and `*.localhost`, with optional
+    /// trailing DNS root dot) so hostname-only endpoints (`.name("localhost")` / `NWHostEndpoint`)
+    /// resolve to loopback instead of leaving `remoteIP == nil` and tripping fail-closed scoped
+    /// block rules (e.g. Agent Lockdown) on local services.
+    static func isLoopbackHostName(_ text: String?) -> Bool {
+        guard var host = text?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !host.isEmpty else { return false }
+        while host.hasSuffix(".") { host.removeLast() }
+        return host == "localhost" || host.hasSuffix(".localhost")
     }
 
     // MARK: Process identity

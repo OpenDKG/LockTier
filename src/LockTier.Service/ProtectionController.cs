@@ -172,6 +172,7 @@ public sealed partial class ProtectionController(
     {
         var blockedDecisions = (settings.Decisions ?? [])
             .Where(d => d.Action == ProtectionDecisionAction.Block &&
+                        (!d.IsAgentLockdown || settings.AgentLockdown) &&
                         !string.IsNullOrWhiteSpace(d.AppPath) &&
                         Path.IsPathFullyQualified(d.AppPath))
             .ToList();
@@ -208,8 +209,11 @@ public sealed partial class ProtectionController(
                     Action = FirewallAction.Block,
                     Profiles = FirewallProfile.All,
                     Protocol = NetworkProtocol.Any,
+                    RemoteAddresses = decision.IsAgentLockdown ? NonLoopbackRanges.All : [],
                     CreatedBy = actor,
-                    Description = $"LockTier Shield block for {decision.AppName}",
+                    Description = decision.IsAgentLockdown
+                        ? "LockTier Shield agent lockdown (localhost only)"
+                        : $"LockTier Shield block for {decision.AppName}",
                 };
                 _ = await coordinator.ApplyAsync(spec, actor, cancellationToken).ConfigureAwait(false);
                 existingRuleIds.Add(ruleId);
@@ -232,7 +236,8 @@ public sealed partial class ProtectionController(
         var blockedFamilies = new Dictionary<string, ProtectionDecision>(StringComparer.OrdinalIgnoreCase);
         foreach (var decision in decisions)
         {
-            if (decision.Action == ProtectionDecisionAction.Block)
+            if (decision.Action == ProtectionDecisionAction.Block &&
+                (!decision.IsAgentLockdown || settings.AgentLockdown))
             {
                 var key = ProtectionPathFamily.Key(decision.AppPath);
                 if (!string.IsNullOrWhiteSpace(key))
@@ -284,8 +289,11 @@ public sealed partial class ProtectionController(
                     Action = FirewallAction.Block,
                     Profiles = FirewallProfile.All,
                     Protocol = NetworkProtocol.Any,
+                    RemoteAddresses = parentDecision.IsAgentLockdown ? NonLoopbackRanges.All : [],
                     CreatedBy = "locktier-shield-family-carryover",
-                    Description = $"LockTier Shield block carried over from {parentDecision.AppName}",
+                    Description = parentDecision.IsAgentLockdown
+                        ? "LockTier Shield agent lockdown (localhost only)"
+                        : $"LockTier Shield block carried over from {parentDecision.AppName}",
                 };
                 var applied = await coordinator.ApplyAsync(spec, "locktier-shield", cancellationToken).ConfigureAwait(false);
                 if (!applied.Success)
@@ -302,6 +310,7 @@ public sealed partial class ProtectionController(
                 AppName = conn.AppDisplayName,
                 Action = ProtectionDecisionAction.Block,
                 DecidedUtc = DateTimeOffset.UtcNow,
+                IsAgentLockdown = parentDecision.IsAgentLockdown,
                 ManagedRuleId = ruleId,
             });
             exactPaths.Add(conn.AppPath);
@@ -347,10 +356,17 @@ public sealed partial class ProtectionController(
 
             // Preserve the user's saved Allow/Block decisions and dismissals when Shield is paused
             // or updated so re-enabling Shield never forces the user to re-approve every app.
+            // Strip temporary Agent Lockdown entries because AgentLockdown is cleared to false on
+            // disable; leaving them behind would turn temporary localhost-only lockdown entries into
+            // permanent unscoped blocks on the next EnableAsync.
+            var preservedDecisions = (settings.Decisions ?? [])
+                .Where(d => !d.IsAgentLockdown)
+                .ToList();
             var disabled = settings with
             {
                 Enabled = false,
                 AgentLockdown = false,
+                Decisions = preservedDecisions,
                 Pending = [],
                 EnabledUtc = null,
             };

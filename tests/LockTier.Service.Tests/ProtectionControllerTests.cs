@@ -175,4 +175,65 @@ public sealed class ProtectionControllerTests : IDisposable
             d => d.Action == ProtectionDecisionAction.Block &&
                  string.Equals(d.AppPath, @"C:\Users\llm\AppData\Local\Discord\app-1.0.9164\Discord.exe", StringComparison.OrdinalIgnoreCase));
     }
+
+    [Fact]
+    public async Task Disable_then_enable_does_not_turn_agent_lockdown_into_permanent_unscoped_block()
+    {
+        Directory.CreateDirectory(_directory);
+        var settingsPath = Path.Combine(_directory, "protection.json");
+        var settingsStore = new ProtectionSettingsStore(settingsPath);
+        var agentPath = OperatingSystem.IsWindows() ? @"C:\Agents\opencode.exe" : "/usr/local/bin/opencode";
+        var permanentBlockPath = OperatingSystem.IsWindows() ? @"C:\Apps\blocked.exe" : "/opt/apps/blocked";
+
+        Assert.True(settingsStore.Save(new ProtectionSettings
+        {
+            Enabled = true,
+            AgentLockdown = true,
+            DefaultPolicy = "ask",
+            Decisions =
+            [
+                new ProtectionDecision
+                {
+                    AppPath = agentPath,
+                    AppName = Path.GetFileName(agentPath),
+                    Action = ProtectionDecisionAction.Block,
+                    DecidedUtc = DateTimeOffset.UtcNow,
+                    IsAgentLockdown = true,
+                },
+                new ProtectionDecision
+                {
+                    AppPath = permanentBlockPath,
+                    AppName = Path.GetFileName(permanentBlockPath),
+                    Action = ProtectionDecisionAction.Block,
+                    DecidedUtc = DateTimeOffset.UtcNow,
+                    IsAgentLockdown = false,
+                },
+            ],
+        }));
+
+        var history = new HistoryStore(Path.Combine(_directory, "locktier.db"));
+        await history.InitializeAsync(CancellationToken.None);
+        var cache = new ConnectionSnapshotCache();
+        var adapter = new FakeFirewallPolicyAdapter();
+        using var coordinator = new FirewallRuleCoordinator(
+            adapter,
+            history,
+            NullLogger<FirewallRuleCoordinator>.Instance);
+        using var controller = new ProtectionController(
+            settingsStore,
+            cache,
+            coordinator,
+            NullLogger<ProtectionController>.Instance);
+
+        var disabled = await controller.DisableAsync("test", CancellationToken.None);
+        Assert.False(disabled.Enabled);
+        Assert.False(disabled.AgentLockdown);
+        Assert.DoesNotContain(disabled.Decisions, d => d.IsAgentLockdown);
+        Assert.Contains(disabled.Decisions, d => string.Equals(d.AppPath, permanentBlockPath, StringComparison.OrdinalIgnoreCase));
+
+        // Even if EnableAsync is called next, it must never apply an unscoped block for the cleared lockdown entry.
+        _ = await controller.EnableAsync("ask", "test", CancellationToken.None);
+        var rules = await coordinator.ListAsync(CancellationToken.None);
+        Assert.DoesNotContain(rules, r => string.Equals(r.Spec.AppPath, agentPath, StringComparison.OrdinalIgnoreCase));
+    }
 }

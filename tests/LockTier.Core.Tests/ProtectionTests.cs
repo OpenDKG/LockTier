@@ -217,6 +217,49 @@ public sealed class ProtectionTests
     }
 
     [Fact]
+    public void Agent_executable_detection_avoids_bare_cli_collisions_without_agent_context()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.False(AgentExecutables.IsAgentPath(@"C:\Tools\goose.exe"));
+            Assert.False(AgentExecutables.IsAgentPath(@"C:\Tools\dsh.exe"));
+            Assert.False(AgentExecutables.IsAgentPath(@"C:\ReactNative\sdks\hermesc\hermes.exe"));
+            Assert.False(AgentExecutables.IsAgentPath(@"C:\Scripts\continue.exe"));
+
+            Assert.True(AgentExecutables.IsAgentPath(@"C:\Users\me\AppData\Local\Block\goose\goose.exe"));
+            Assert.True(AgentExecutables.IsAgentPath(@"C:\Users\me\.deepseek\bin\dsh.exe"));
+            Assert.True(AgentExecutables.IsAgentPath(@"C:\Users\me\.hermes\hermes.exe"));
+            Assert.True(AgentExecutables.IsAgentPath(@"C:\Users\me\.continue\bin\continue.exe"));
+        }
+        else
+        {
+            Assert.False(AgentExecutables.IsAgentPath("/usr/local/bin/goose"));
+            Assert.False(AgentExecutables.IsAgentPath("/usr/bin/dsh"));
+            Assert.False(AgentExecutables.IsAgentPath("/opt/react-native/hermes"));
+            Assert.False(AgentExecutables.IsAgentPath("/usr/local/bin/continue"));
+
+            Assert.True(AgentExecutables.IsAgentPath("/home/me/.goose/bin/goose"));
+            Assert.True(AgentExecutables.IsAgentPath("/home/me/.deepseek/dsh"));
+            Assert.True(AgentExecutables.IsAgentPath("/home/me/.hermes/hermes"));
+            Assert.True(AgentExecutables.IsAgentPath("/home/me/.continue/continue"));
+        }
+    }
+
+    [Fact]
+    public void Critical_system_processes_include_essential_linux_networking_daemons()
+    {
+        foreach (var daemon in new[]
+                 {
+                     "systemd-timesyncd", "chronyd", "ntpd", "avahi-daemon",
+                     "dhclient", "dhcpcd", "sshd", "NetworkManager",
+                     "systemd-networkd", "systemd-resolved",
+                 })
+        {
+            Assert.True(ProtectedProcesses.IsCriticalSystemProcess(daemon, null), $"Expected {daemon} to be protected.");
+        }
+    }
+
+    [Fact]
     public void Non_loopback_ranges_are_valid_cidr_and_exclude_loopback()
     {
         Assert.InRange(NonLoopbackRanges.All.Count, 1, RuleSpecValidator.MaxRemoteAddresses);
