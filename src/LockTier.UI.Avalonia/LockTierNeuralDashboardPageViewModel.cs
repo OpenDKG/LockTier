@@ -179,7 +179,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     private static readonly HashSet<string> BrowserProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "safari", "arc", "zen",
-        "waterfox", "librewolf", "thorium", "chromium", "tor", "msedgewebview2", "webview2", "guardian",
+        "waterfox", "librewolf", "thorium", "chromium", "msedgewebview2", "webview2", "guardian",
     };
 
     private static readonly HashSet<string> TrustedP2pAndMediaProcessNames = new(StringComparer.OrdinalIgnoreCase)
@@ -370,7 +370,8 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             appPath.StartsWith("/sbin/", StringComparison.OrdinalIgnoreCase);
 
         var isLolbin = LolbinProcessNames.Contains(normalizedApp);
-        var isLoopbackDest = (IPAddress.TryParse(host, out var parsedHostIp) && IPAddress.IsLoopback(parsedHostIp)) ||
+        var isLoopbackDest = (IPAddress.TryParse(host, out var parsedHostIp) &&
+                              IPAddress.IsLoopback(parsedHostIp.IsIPv4MappedToIPv6 ? parsedHostIp.MapToIPv4() : parsedHostIp)) ||
                              string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase);
         var isHighRiskC2Port = HighRiskC2Ports.Contains(port) && !isLoopbackDest;
         var hasValidTempSignature = isTempOrDownloads && !isLolbin && HasTrustedAuthenticodeSignature(appPath);
@@ -1503,9 +1504,9 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             _ = StartNeuralAsync();
         }
 
-        if (NeuralGuardClient.CanDownloadModelBundle(out _))
+        if (saved.AutoSyncModel && NeuralGuardClient.CanDownloadModelBundle(out _))
         {
-            var autoDownload = saved.Enabled && saved.AutoSyncModel;
+            var autoDownload = saved.Enabled;
             _ = CheckAndAutoSyncModelAsync(hasValidLocalBundle: verify.IsValid, autoDownload: autoDownload);
         }
     }
@@ -1701,10 +1702,13 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         }
 
         StatusBadge = "DOWNLOADING…";
-        ActionStatus = "Downloading ECDSA P-256 signed LockTier Neural bundle (~4.9 MB) from guard.opendkg.org…";
+        ActionStatus = "Resolving latest ECDSA P-256 signed LockTier Neural bundle from guard.opendkg.org…";
         HasActionStatus = true;
 
-        var (ok, message, _) = await _client.DownloadSignedBundleAsync().ConfigureAwait(true);
+        var (_, resolvedLatest, resolvedBaseUrl) = await _client.CheckForModelUpdateAsync("0.0.0").ConfigureAwait(true);
+        ActionStatus = $"Downloading ECDSA P-256 signed LockTier Neural {(string.IsNullOrWhiteSpace(resolvedLatest) ? "latest" : "v" + resolvedLatest)} bundle (~4.7 MB) from guard.opendkg.org…";
+
+        var (ok, message, _) = await _client.DownloadSignedBundleAsync(baseUrlOverride: resolvedBaseUrl).ConfigureAwait(true);
         ActionStatus = message;
         HasActionStatus = true;
         if (ok)

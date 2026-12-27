@@ -2108,7 +2108,12 @@ public sealed class NeuralGuardClient : IDisposable
                         FindingRaised?.Invoke(ev, score);
                         if (score.HighConfidence)
                         {
-                            _ = TryShareAnonymousFindingAsync(ev, score, "1.1.0", ct: CancellationToken.None);
+                            var activeVer = NeuralModelVerifier.VerifyBundle(ResolveModelDirectory(_settingsStore.Load())).ModelVersion;
+                            _ = TryShareAnonymousFindingAsync(
+                                ev,
+                                score,
+                                string.IsNullOrWhiteSpace(activeVer) ? "1.3.5" : activeVer,
+                                ct: CancellationToken.None);
                         }
                     }
                 }

@@ -83,6 +83,8 @@ struct ManifestFileEntry {
 #[serde(rename_all = "camelCase")]
 struct CalibrationConfig {
     model_version: String,
+    #[serde(default)]
+    encoder_version: String,
     temperature: f32,
     advisory_threshold: f32,
     high_confidence_threshold: f32,
@@ -326,6 +328,16 @@ fn check_no_symlink(path: &Path) -> Result<(), String> {
                 continue;
             }
         }
+        #[cfg(target_os = "linux")]
+        {
+            if ancestor == Path::new("/home") {
+                if let Ok(target) = fs::read_link(ancestor) {
+                    if target == Path::new("var/home") || target == Path::new("/var/home") {
+                        continue;
+                    }
+                }
+            }
+        }
         if let Ok(anc_meta) = fs::symlink_metadata(ancestor) {
             if anc_meta.file_type().is_symlink() {
                 return Err(format!("refusing symlinked ancestor path: {}", ancestor.display()));
@@ -393,7 +405,14 @@ fn read_bounded_body(
         if start.elapsed() > timeout {
             return Err(BodyReadError::Timeout);
         }
-        let n = reader.read(&mut chunk).map_err(|_| BodyReadError::Io)?;
+        let n = match reader.read(&mut chunk) {
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                return Err(BodyReadError::Timeout);
+            }
+            Err(_) => return Err(BodyReadError::Io),
+        };
         if n == 0 {
             break;
         }
@@ -580,12 +599,20 @@ fn is_low_static_risk(features: &[f32]) -> bool {
         return false;
     }
     // Feature indices from NeuralBehaviorFeatureExtractor:
-    // [7]=IsTempOrDownloads, [13]=b64Ratio, [17]=hasIp, [18]=hasHidden,
-    // [25]=DeterministicRuleHit, [28]=TouchesSensitivePath, [29]=PaymentIntentFlag, [30]=DlpHitCount.
+    // [0]=surfId (network_flow=0.2), [5]=IsSignedBinary, [7]=IsTempOrDownloads,
+    // [9]=IsLolbin, [13]=b64Ratio, [15]=pipeChains, [17]=hasIp, [18]=hasHidden,
+    // [21]=PortBucket (C2=0.9), [25]=DeterministicRuleHit, [28]=TouchesSensitivePath,
+    // [29]=PaymentIntentFlag, [30]=DlpHitCount.
+    let is_network_flow = (features[0] - 0.2).abs() < 0.05;
+    let is_signed = features[5] >= 0.5;
+    let ip_ok = features[17] < 0.5 || (is_network_flow && is_signed && features[9] < 0.5 && features[21] < 0.85);
     features[7] < 0.5
+        && features[9] < 0.5
         && features[13] < 0.35
-        && features[17] < 0.5
+        && features[15] < 0.5
+        && ip_ok
         && features[18] < 0.5
+        && features[21] < 0.85
         && features[25] < 0.5
         && features[28] < 0.5
         && features[29] < 0.5
@@ -790,8 +817,13 @@ impl Engine {
                     scales.push(*sc);
                     dts.push(*dt);
                 }
+                let resolved_encoder_version = if self.calibration.encoder_version.trim().is_empty() {
+                    self.calibration.model_version.clone()
+                } else {
+                    self.calibration.encoder_version.trim().to_string()
+                };
                 EscalationPayload {
-                    encoder_version: self.calibration.model_version.clone(),
+                    encoder_version: resolved_encoder_version,
                     embeddings_base64: base64::engine::general_purpose::STANDARD.encode(&raw_bytes),
                     scales,
                     dts,
@@ -916,6 +948,7 @@ fn read_http_request(stream: &mut TcpStream) -> Result<ParsedHttpRequest, HttpPa
         match stream.read(&mut chunk) {
             Ok(0) => return Err(HttpParseError::BadRequest),
             Ok(n) => raw.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
                 return Err(HttpParseError::Timeout);
             }
@@ -1707,11 +1740,28 @@ mod tests {
     fn is_low_static_risk_distinguishes_benign_from_suspicious_features() {
         let benign = vec![0.0f32; 32];
         assert!(is_low_static_risk(&benign));
-        for idx in [7usize, 13, 17, 18, 25, 28, 29, 30] {
+        for idx in [7usize, 9, 13, 15, 17, 18, 21, 25, 28, 29, 30] {
             let mut suspicious = benign.clone();
             suspicious[idx] = 1.0;
             assert!(!is_low_static_risk(&suspicious), "feature index {idx} should not be low static risk");
         }
+        // Signed non-LOLBin network_flow to non-C2 port with IP literal is allowed low static risk.
+        let mut signed_net_ip = vec![0.0f32; 32];
+        signed_net_ip[0] = 0.2; // network_flow
+        signed_net_ip[5] = 1.0; // IsSignedBinary
+        signed_net_ip[17] = 1.0; // hasIp
+        signed_net_ip[21] = 0.2; // PortBucket (443)
+        assert!(is_low_static_risk(&signed_net_ip));
+
+        // C2 port on network_flow is never low static risk even when signed.
+        let mut signed_net_c2 = signed_net_ip.clone();
+        signed_net_c2[21] = 0.9;
+        assert!(!is_low_static_risk(&signed_net_c2));
+
+        // LOLBin on network_flow is never low static risk even when signed.
+        let mut lolbin_net = signed_net_ip.clone();
+        lolbin_net[9] = 1.0;
+        assert!(!is_low_static_risk(&lolbin_net));
     }
 
     #[test]
