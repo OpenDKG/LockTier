@@ -75,9 +75,22 @@ switch ($Action) {
             throw "Pass -InterfaceAlias explicitly. This script does not change every adapter by default."
         }
 
-        Set-DnsClientServerAddress -InterfaceAlias $InterfaceAlias -ServerAddresses @("127.0.0.1")
+        $snapshot = Get-Content $BackupPath -Raw | ConvertFrom-Json
+        $v4Fallbacks = @()
+        $v6Fallbacks = @()
+        foreach ($entry in @($snapshot.interfaces)) {
+            if ($entry.interfaceAlias -ne $InterfaceAlias) { continue }
+            foreach ($addr in @($entry.serverAddresses)) {
+                if ([string]::IsNullOrWhiteSpace($addr) -or $addr -eq "127.0.0.1" -or $addr -eq "::1") { continue }
+                if ($addr -match ":") { $v6Fallbacks += $addr } else { $v4Fallbacks += $addr }
+            }
+        }
+        $v4Targets = @("127.0.0.1") + @($v4Fallbacks | Select-Object -Unique)
+        $v6Targets = @("::1") + @($v6Fallbacks | Select-Object -Unique)
+
+        Set-DnsClientServerAddress -InterfaceAlias $InterfaceAlias -ServerAddresses $v4Targets
         try {
-            Set-DnsClientServerAddress -InterfaceAlias $InterfaceAlias -ServerAddresses @("::1")
+            Set-DnsClientServerAddress -InterfaceAlias $InterfaceAlias -ServerAddresses $v6Targets
         }
         catch {
             Write-Warning "IPv6 loopback DNS could not be set for '$InterfaceAlias': $($_.Exception.Message)"
@@ -96,15 +109,16 @@ switch ($Action) {
         $snapshot = Get-Content $BackupPath -Raw | ConvertFrom-Json
         foreach ($entry in @($snapshot.interfaces)) {
             try {
+                $family = if ($entry.addressFamily -eq 23 -or "$($entry.addressFamily)" -ieq "IPv6") { "IPv6" } else { "IPv4" }
                 if (@($entry.serverAddresses).Count -eq 0) {
-                    Set-DnsClientServerAddress -InterfaceAlias $entry.interfaceAlias -ResetServerAddresses
+                    Get-DnsClientServerAddress -InterfaceAlias $entry.interfaceAlias -AddressFamily $family -ErrorAction Stop |
+                        Set-DnsClientServerAddress -ResetServerAddresses
                 }
                 else {
-                    Set-DnsClientServerAddress `
-                        -InterfaceAlias $entry.interfaceAlias `
-                        -ServerAddresses @($entry.serverAddresses)
+                    Get-DnsClientServerAddress -InterfaceAlias $entry.interfaceAlias -AddressFamily $family -ErrorAction Stop |
+                        Set-DnsClientServerAddress -ServerAddresses @($entry.serverAddresses)
                 }
-                Write-Host "Restored $($entry.interfaceAlias) ($($entry.addressFamily))" -ForegroundColor Green
+                Write-Host "Restored $($entry.interfaceAlias) ($family)" -ForegroundColor Green
             }
             catch {
                 Write-Warning "Could not restore '$($entry.interfaceAlias)': $($_.Exception.Message)"

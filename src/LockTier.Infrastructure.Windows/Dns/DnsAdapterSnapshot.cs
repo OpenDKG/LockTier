@@ -33,6 +33,9 @@ public static class DnsAdapterSnapshot
                 return false;
             }
 
+            var aggregated = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var matchedAny = false;
             foreach (var entry in interfaces.EnumerateArray())
             {
                 if (!entry.TryGetProperty("interfaceAlias", out var alias) ||
@@ -43,13 +46,25 @@ public static class DnsAdapterSnapshot
                     continue;
                 }
 
-                addresses = servers
-                    .EnumerateArray()
-                    .Where(server => server.ValueKind == JsonValueKind.String)
-                    .Select(server => server.GetString())
-                    .Where(server => !string.IsNullOrWhiteSpace(server))
-                    .Select(server => server!)
-                    .ToArray();
+                matchedAny = true;
+                foreach (var server in servers.EnumerateArray())
+                {
+                    if (server.ValueKind != JsonValueKind.String)
+                    {
+                        continue;
+                    }
+
+                    var value = server.GetString();
+                    if (!string.IsNullOrWhiteSpace(value) && seen.Add(value))
+                    {
+                        aggregated.Add(value);
+                    }
+                }
+            }
+
+            if (matchedAny)
+            {
+                addresses = aggregated;
                 return true;
             }
 

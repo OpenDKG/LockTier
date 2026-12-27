@@ -223,7 +223,8 @@ public sealed class WindowsDnsRecoveryAdapter : INetworkRecoveryDnsAdapter
     {
         foreach (var network in NetworkInterface.GetAllNetworkInterfaces())
         {
-            if (!string.Equals(network.Id, adapterId.ToString("D"), StringComparison.OrdinalIgnoreCase) ||
+            if (!Guid.TryParse(network.Id, out var parsedId) ||
+                parsedId != adapterId ||
                 network.OperationalStatus != OperationalStatus.Up ||
                 network.NetworkInterfaceType == NetworkInterfaceType.Loopback)
             {
@@ -243,7 +244,7 @@ public sealed class WindowsDnsRecoveryAdapter : INetworkRecoveryDnsAdapter
         {
             var network = NetworkInterface.GetAllNetworkInterfaces()
                 .FirstOrDefault(candidate =>
-                    string.Equals(candidate.Id, adapterId.ToString("D"), StringComparison.OrdinalIgnoreCase));
+                    Guid.TryParse(candidate.Id, out var parsedId) && parsedId == adapterId);
             return string.IsNullOrWhiteSpace(network?.Name) ? fallback : network.Name;
         }
         catch (NetworkInformationException)
