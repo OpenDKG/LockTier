@@ -501,15 +501,15 @@ public sealed class LaunchdServiceInstaller
             store.Save(settings with { AllowedUid = ownerUid });
         }
 
-        // H1 parity: Pin SHA-256 hashes of installed macOS LockTier client binaries in root-owned MachineDataDirectory.
+        // H1 parity: Pin SHA-256 hashes of installed macOS LockTier client binaries in root-owned MachineDataDirectory
+        // (root-owned directories only; never pin user-writable /usr/local/bin).
         var appBundleMacOsDir = ResolveAppBundleMacOsDirectory(sourceDirectory);
         _ = LockTier.Infrastructure.Unix.Ipc.PeerAuthorization.WriteTrustedClientsManifest(
             _options.MachineDataDirectory,
             _options.HelperDirectory,
             Path.GetDirectoryName(_options.HelperDirectory),
             appBundleMacOsDir,
-            "/Applications/LockTier.app/Contents/MacOS",
-            "/usr/local/bin");
+            "/Applications/LockTier.app/Contents/MacOS");
 
         output.WriteLine(ownerUid is { } uid
             ? $"IPC write commands are allowed for uid {uid.ToString(CultureInfo.InvariantCulture)} (installing user), root and members of the admin group."

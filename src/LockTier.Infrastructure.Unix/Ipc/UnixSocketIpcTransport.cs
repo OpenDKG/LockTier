@@ -24,7 +24,9 @@ public sealed class UnixSocketIpcTransport : IIpcTransport
 
     public const int MaxConnectionsPerUid = 4;
 
-    private readonly Dictionary<uint, int> _perUid = [];
+    // Separate per-UID quotas for verified (CanWrite) vs unverified clients so unverified same-UID
+    // processes cannot exhaust the UID cap and DoS LockTier Desktop/CLI.
+    private readonly Dictionary<(uint Uid, bool Verified), int> _perUid = [];
 
     private readonly UnixServicePaths _paths;
 
@@ -138,10 +140,10 @@ public sealed class UnixSocketIpcTransport : IIpcTransport
         }
     }
 
-    private bool TryCountConnection(uint? uid)
+    internal bool TryCountConnection(uint? uid, bool isVerified = true)
     {
         // Peers without credentials share one bucket (uint.MaxValue) so they cannot bypass the cap.
-        var key = uid ?? uint.MaxValue;
+        var key = (uid ?? uint.MaxValue, isVerified);
         lock (_perUid)
         {
             var active = _perUid.GetValueOrDefault(key);
@@ -155,9 +157,9 @@ public sealed class UnixSocketIpcTransport : IIpcTransport
         }
     }
 
-    private void ReleaseConnection(uint? uid)
+    internal void ReleaseConnection(uint? uid, bool isVerified = true)
     {
-        var key = uid ?? uint.MaxValue;
+        var key = (uid ?? uint.MaxValue, isVerified);
         lock (_perUid)
         {
             if (_perUid.TryGetValue(key, out var active))
@@ -182,12 +184,13 @@ public sealed class UnixSocketIpcTransport : IIpcTransport
         CancellationToken cancellationToken)
     {
         uint? uid = null;
+        var isVerified = false;
         var counted = false;
         try
         {
             uid = _readPeerUid(client);
             var decision = _authorize(uid);
-            if (decision.Allowed && decision.CanWrite && uid is not null && uid != PeerAuthorization.RootUid)
+            if (decision.Allowed && (decision.CanWrite || decision.CanReadPrivate) && uid is not null && uid != PeerAuthorization.RootUid)
             {
                 var manifestPath = Path.Combine(_paths.MachineDataDirectory, "trusted-clients.json");
                 string? peerExePath = null;
@@ -206,7 +209,8 @@ public sealed class UnixSocketIpcTransport : IIpcTransport
                 return;
             }
 
-            if (!TryCountConnection(uid))
+            isVerified = decision.CanWrite;
+            if (!TryCountConnection(uid, isVerified))
             {
                 log($"Rejected IPC client {decision.Actor}: more than {MaxConnectionsPerUid} concurrent connections");
                 client.Dispose();
@@ -236,7 +240,7 @@ public sealed class UnixSocketIpcTransport : IIpcTransport
             client.Dispose();
             if (counted)
             {
-                ReleaseConnection(uid);
+                ReleaseConnection(uid, isVerified);
             }
 
             try

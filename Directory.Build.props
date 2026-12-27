@@ -10,6 +10,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Deterministic>true</Deterministic>
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+    <StartupHookSupport>false</StartupHookSupport>
 
     <!-- Warnings are errors so that nullable/analyzer regressions fail the build. -->
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

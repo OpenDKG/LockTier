@@ -28,7 +28,6 @@ public static class WindowsPipeCaller
         "LockTier.Desktop.Avalonia.Windows.exe",
         "LockTier.Setup.exe",
         "LockTier-Setup.exe",
-        "LockTier.Service.exe",
         "LockTier.McpGuard.exe",
     };
 

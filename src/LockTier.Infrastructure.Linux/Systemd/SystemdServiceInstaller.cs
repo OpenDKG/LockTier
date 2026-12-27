@@ -440,14 +440,14 @@ public sealed class SystemdServiceInstaller
             store.Save(settings with { AllowedUid = ownerUid });
         }
 
-        // H1 parity: Pin SHA-256 hashes of installed Linux LockTier client binaries in root-owned MachineDataDirectory.
+        // H1 parity: Pin SHA-256 hashes of installed Linux LockTier client binaries in root-owned MachineDataDirectory
+        // (root-owned directories only; never pin user-writable /usr/local/bin).
         _ = LockTier.Infrastructure.Unix.Ipc.PeerAuthorization.WriteTrustedClientsManifest(
             _options.MachineDataDirectory,
             _options.ImageDirectory,
             "/usr/lib/locktier-firewall",
             "/usr/lib/locktier",
-            "/usr/bin",
-            "/usr/local/bin");
+            "/usr/bin");
 
         output.WriteLine(ownerUid is { } uid
             ? $"IPC write commands are allowed for uid {uid.ToString(CultureInfo.InvariantCulture)} (installing user), root and members of the locktier, sudo or wheel groups."

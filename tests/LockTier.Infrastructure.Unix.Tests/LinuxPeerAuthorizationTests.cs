@@ -173,4 +173,59 @@ public sealed class LinuxPeerAuthorizationTests
         Assert.Equal([IpcCommandAccess.HealthRedactedNote], redacted.Limitations);
         Assert.DoesNotContain("/home/alice", System.Text.Json.JsonSerializer.Serialize(redacted, IpcJson.Options), StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void PinnedClientHashPolicyFailsClosedOnWriteAndPrivateReadWhenHashMissingEmptyOrMismatched()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "locktier-unix-pin-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var ownerDecision = PeerAuthorization.Decide(1000, OwnerAndAdmins, UnixAccountRange.Linux);
+            var rootDecision = PeerAuthorization.Decide(0, OwnerAndAdmins, UnixAccountRange.Linux);
+            var fakeClient = Path.Combine(tempRoot, "LockTier");
+            File.WriteAllText(fakeClient, "legitimate-unix-client");
+            var goodHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(fakeClient)));
+
+            // Missing manifest fails closed for non-root, preserves root.
+            var missingManifest = Path.Combine(tempRoot, "missing.json");
+            var missingNonRoot = PeerAuthorization.ApplyPinnedClientHashPolicy(ownerDecision, 1000, fakeClient, missingManifest);
+            Assert.True(missingNonRoot.Allowed);
+            Assert.False(missingNonRoot.CanWrite);
+            Assert.False(missingNonRoot.CanReadPrivate);
+            Assert.NotNull(missingNonRoot.WriteDenialReason);
+            Assert.NotNull(missingNonRoot.ReadDenialReason);
+
+            var missingRoot = PeerAuthorization.ApplyPinnedClientHashPolicy(rootDecision, 0, fakeClient, missingManifest);
+            Assert.True(missingRoot.CanWrite);
+            Assert.True(missingRoot.CanReadPrivate);
+
+            // Empty manifest fails closed for non-root.
+            var emptyManifest = Path.Combine(tempRoot, "empty.json");
+            File.WriteAllText(emptyManifest, "{}");
+            var emptyNonRoot = PeerAuthorization.ApplyPinnedClientHashPolicy(ownerDecision, 1000, fakeClient, emptyManifest);
+            Assert.False(emptyNonRoot.CanWrite);
+            Assert.False(emptyNonRoot.CanReadPrivate);
+
+            // Valid manifest accepts matching client and fails closed on tampered client.
+            var validManifest = Path.Combine(tempRoot, "trusted-clients.json");
+            File.WriteAllText(validManifest, System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, string>
+            {
+                ["LockTier"] = goodHash,
+            }));
+
+            var verified = PeerAuthorization.ApplyPinnedClientHashPolicy(ownerDecision, 1000, fakeClient, validManifest);
+            Assert.True(verified.CanWrite);
+            Assert.True(verified.CanReadPrivate);
+
+            File.WriteAllText(fakeClient, "tampered-unix-client");
+            var tampered = PeerAuthorization.ApplyPinnedClientHashPolicy(ownerDecision, 1000, fakeClient, validManifest);
+            Assert.False(tampered.CanWrite);
+            Assert.False(tampered.CanReadPrivate);
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
 }

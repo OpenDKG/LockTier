@@ -125,12 +125,16 @@ public static class PeerAuthorization
     public const uint UnknownUid = uint.MaxValue;
 
     private const string UnverifiedBinaryWriteReason =
-        "Write commands on the LockTier daemon socket require a hash-verified installed LockTier client executable; same-user processes have read-only access.";
+        "Write commands on the LockTier daemon socket require a hash-verified installed LockTier client executable; same-user processes have public health access only.";
+
+    private const string UnverifiedBinaryPrivateReadReason =
+        "Private telemetry and history queries on the LockTier daemon socket require a hash-verified installed LockTier client executable or root.";
 
     /// <summary>
-    /// Enforces H1 parity on macOS and Linux: when a root-owned <c>trusted-clients.json</c>
-    /// SHA-256 manifest exists in the daemon's machine data directory, non-root peers must match
-    /// a pinned client binary hash to retain write access; otherwise they are downgraded to read-only.
+    /// Enforces H1 parity on macOS and Linux: non-root peers must match a pinned SHA-256 hash in the
+    /// root-owned <c>trusted-clients.json</c> manifest to retain write or private-read access; when
+    /// the manifest is missing/empty or the peer binary does not match, both <see cref="PeerDecision.CanWrite"/>
+    /// and <see cref="PeerDecision.CanReadPrivate"/> fail closed (root uid 0 is preserved).
     /// </summary>
     public static PeerDecision ApplyPinnedClientHashPolicy(
         PeerDecision decision,
@@ -139,14 +143,20 @@ public static class PeerAuthorization
         string? trustedClientsManifestPath)
     {
         ArgumentNullException.ThrowIfNull(decision);
-        if (!decision.Allowed || !decision.CanWrite || uid == RootUid)
+        if (!decision.Allowed || (!decision.CanWrite && !decision.CanReadPrivate) || uid == RootUid)
         {
             return decision;
         }
 
         if (string.IsNullOrWhiteSpace(trustedClientsManifestPath) || !File.Exists(trustedClientsManifestPath))
         {
-            return decision;
+            return decision with
+            {
+                CanWrite = false,
+                WriteDenialReason = UnverifiedBinaryWriteReason,
+                CanReadPrivate = false,
+                ReadDenialReason = UnverifiedBinaryPrivateReadReason,
+            };
         }
 
         if (VerifyPinnedClientHash(peerExecutablePath, trustedClientsManifestPath))
@@ -158,6 +168,8 @@ public static class PeerAuthorization
         {
             CanWrite = false,
             WriteDenialReason = UnverifiedBinaryWriteReason,
+            CanReadPrivate = false,
+            ReadDenialReason = UnverifiedBinaryPrivateReadReason,
         };
     }
 
@@ -173,7 +185,7 @@ public static class PeerAuthorization
             var hashes = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(manifestPath));
             if (hashes is null || hashes.Count == 0)
             {
-                return true;
+                return false;
             }
 
             byte[] actualBytes;
@@ -227,6 +239,13 @@ public static class PeerAuthorization
             foreach (var dir in candidateDirectories)
             {
                 if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+                {
+                    continue;
+                }
+
+                // Never pin binaries from user-writable /usr/local/bin (e.g. Homebrew on macOS).
+                var normalizedDir = dir.TrimEnd('/', '\\');
+                if (string.Equals(normalizedDir, "/usr/local/bin", StringComparison.Ordinal))
                 {
                     continue;
                 }
