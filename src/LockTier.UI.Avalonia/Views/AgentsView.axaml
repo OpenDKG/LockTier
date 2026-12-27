@@ -236,7 +236,7 @@
               </StackPanel>
               <Button Grid.Column="1" Content="Reconnect relays" Padding="11,5" FontSize="11"
                       VerticalAlignment="Center"
-                      IsVisible="{Binding IsAgentProtectionAvailable}"
+                      IsVisible="{Binding Security.IsAgentProtectionAvailable}"
                       ToolTip.Tip="Reconnects Blackbox and OriginTrail DKG lightweight relays."
                       Command="{Binding Security.StartAllModulesCommand}" />
             </Grid>

@@ -120,7 +120,7 @@
             </StackPanel>
             <controls:LockTierSelectableTextBlock Text="{Binding UpdateCheckStatusText}" FontSize="10.5"
                                                Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
-            <controls:LockTierSelectableTextBlock Text="Checks OpenDKG/LockTier for newer stable releases on startup and every 15 minutes."
+            <controls:LockTierSelectableTextBlock Text="Checks OpenDKG/LockTier for newer stable releases on startup and every 6 hours."
                        FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
             <Border Height="1" Background="{DynamicResource LockTier.Border}" Margin="0,4,0,2" />
             <controls:LockTierSelectableTextBlock Text="Local data &amp; privacy" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />

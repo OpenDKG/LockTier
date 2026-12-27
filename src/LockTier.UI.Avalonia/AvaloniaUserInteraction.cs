@@ -134,10 +134,16 @@ public sealed class AvaloniaUserInteraction(Func<Window?> ownerProvider) : IUser
         var close = CreateButton("Close", destructive: false);
         copy.Click += async (_, _) =>
         {
-            var clipboard = dialog.Clipboard;
-            if (clipboard is not null)
+            try
             {
-                await clipboard.SetValueAsync(DataFormat.Text, document).ConfigureAwait(true);
+                var clipboard = dialog.Clipboard;
+                if (clipboard is not null)
+                {
+                    await clipboard.SetValueAsync(DataFormat.Text, document).ConfigureAwait(true);
+                }
+            }
+            catch
+            {
             }
         };
         close.Click += (_, _) => dialog.Close();

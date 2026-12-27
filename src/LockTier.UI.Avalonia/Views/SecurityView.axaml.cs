@@ -41,31 +41,37 @@ public partial class SecurityView : UserControl
 
     private async void OnFileDropAsync(object? sender, DragEventArgs e)
     {
-        if (sender is Border border)
+        try
         {
-            border.Classes.Remove("drag-over");
-        }
+            if (sender is Border border)
+            {
+                border.Classes.Remove("drag-over");
+            }
 
-        var items = e.DataTransfer.TryGetFiles();
-        if (items is null)
-        {
-            return;
-        }
+            var items = e.DataTransfer.TryGetFiles();
+            if (items is null)
+            {
+                return;
+            }
 
-        var paths = items
-            .Select(item => item.TryGetLocalPath())
-            .Where(path => !string.IsNullOrWhiteSpace(path))
-            .Select(path => path!)
-            .ToArray();
-        if (paths.Length == 0)
-        {
-            return;
-        }
+            var paths = items
+                .Select(item => item.TryGetLocalPath())
+                .Where(path => !string.IsNullOrWhiteSpace(path))
+                .Select(path => path!)
+                .ToArray();
+            if (paths.Length == 0)
+            {
+                return;
+            }
 
-        e.Handled = true;
-        if (DataContext is SecurityPageViewModel vm)
+            e.Handled = true;
+            if (DataContext is SecurityPageViewModel vm)
+            {
+                await vm.ScanDroppedPathsAsync(paths).ConfigureAwait(true);
+            }
+        }
+        catch
         {
-            await vm.ScanDroppedPathsAsync(paths).ConfigureAwait(true);
         }
     }
 }

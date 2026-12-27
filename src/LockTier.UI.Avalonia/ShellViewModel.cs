@@ -1423,8 +1423,16 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         _disposed = true;
         _updateTimer.StopTimer();
         _updateTimer.Tick -= OnUpdateTimerTick;
+        if (_updateTimer is IDisposable d1)
+        {
+            d1.Dispose();
+        }
         _trayProtectionTimer.StopTimer();
         _trayProtectionTimer.Tick -= OnTrayProtectionTimerTick;
+        if (_trayProtectionTimer is IDisposable d2)
+        {
+            d2.Dispose();
+        }
         _updateChecker.Changed -= OnUpdateCheckerChanged;
         _monitor.Updated -= OnMonitorUpdated;
         LockTierNeural.Dispose();

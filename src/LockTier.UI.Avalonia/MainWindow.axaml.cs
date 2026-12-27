@@ -844,12 +844,9 @@ public partial class MainWindow : Window
             WindowIcon selectedIcon;
             if (isLightTheme)
             {
-                _lightActiveWindowIcon ??= new WindowIcon(AssetLoader.Open(
-                    new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-light-active.ico")));
-                _lightPartialWindowIcon ??= new WindowIcon(AssetLoader.Open(
-                    new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-light-partial.ico")));
-                _lightInactiveWindowIcon ??= new WindowIcon(AssetLoader.Open(
-                    new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-light-inactive.ico")));
+                _lightActiveWindowIcon ??= LoadWindowIcon("avares://LockTier.UI.Avalonia/Assets/locktier-light-active.ico");
+                _lightPartialWindowIcon ??= LoadWindowIcon("avares://LockTier.UI.Avalonia/Assets/locktier-light-partial.ico");
+                _lightInactiveWindowIcon ??= LoadWindowIcon("avares://LockTier.UI.Avalonia/Assets/locktier-light-inactive.ico");
 
                 selectedIcon = defenseVisualState switch
                 {
@@ -860,12 +857,9 @@ public partial class MainWindow : Window
             }
             else
             {
-                _activeWindowIcon ??= new WindowIcon(AssetLoader.Open(
-                    new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-active.ico")));
-                _partialWindowIcon ??= new WindowIcon(AssetLoader.Open(
-                    new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-partial.ico")));
-                _inactiveWindowIcon ??= new WindowIcon(AssetLoader.Open(
-                    new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-inactive.ico")));
+                _activeWindowIcon ??= LoadWindowIcon("avares://LockTier.UI.Avalonia/Assets/locktier-active.ico");
+                _partialWindowIcon ??= LoadWindowIcon("avares://LockTier.UI.Avalonia/Assets/locktier-partial.ico");
+                _inactiveWindowIcon ??= LoadWindowIcon("avares://LockTier.UI.Avalonia/Assets/locktier-inactive.ico");
 
                 selectedIcon = defenseVisualState switch
                 {
@@ -890,7 +884,11 @@ public partial class MainWindow : Window
 
                 foreach (var item in trayIcons)
                 {
-                    item.Icon = selectedIcon;
+                    if (OperatingSystem.IsWindows())
+                    {
+                        item.Icon = selectedIcon;
+                    }
+
                     item.ToolTipText = tooltip;
                 }
             }
@@ -900,5 +898,11 @@ public partial class MainWindow : Window
 #pragma warning restore CA1031
         {
         }
+    }
+
+    private static WindowIcon LoadWindowIcon(string uri)
+    {
+        using var stream = AssetLoader.Open(new Uri(uri));
+        return new WindowIcon(stream);
     }
 }

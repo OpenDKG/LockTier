@@ -27,7 +27,16 @@ public sealed class LockTierSelectableTextBlock : SelectableTextBlock
         }
 
         var copyItem = new MenuItem { Header = "Copy" };
-        copyItem.Click += async (_, _) => await CopySelectionOrAllAsync().ConfigureAwait(true);
+        copyItem.Click += async (_, _) =>
+        {
+            try
+            {
+                await CopySelectionOrAllAsync().ConfigureAwait(true);
+            }
+            catch
+            {
+            }
+        };
 
         var selectAllItem = new MenuItem { Header = "Select All" };
         selectAllItem.Click += (_, _) => SelectAll();

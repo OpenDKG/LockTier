@@ -13,10 +13,16 @@ public partial class SettingsView : UserControl
 
     private async void OnRunOnboardingClick(object? sender, RoutedEventArgs e)
     {
-        if (TopLevel.GetTopLevel(this) is Window window &&
-            DataContext is ShellViewModel shell)
+        try
         {
-            await shell.RunOnboardingAsync(window);
+            if (TopLevel.GetTopLevel(this) is Window window &&
+                window.DataContext is ShellViewModel shell)
+            {
+                await shell.RunOnboardingAsync(window);
+            }
+        }
+        catch
+        {
         }
     }
 }

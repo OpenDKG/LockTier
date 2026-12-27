@@ -729,6 +729,15 @@ public sealed partial class EnterprisePageViewModel : PageViewModel, IDisposable
             var allowlist = ApprovedMcpAllowlistStore.Load();
             var assets = ApprovedMcpAllowlistStore.DiscoverLocalMcpAssets(allowlist);
             var neuralGuardOn = new NeuralGuardSettingsStore().Load().Enabled || managedPolicy.ForceNeuralGuardOn;
+            int vaultSecretCount;
+            try
+            {
+                vaultSecretCount = new LockTier.Presentation.AgentSecretVault().ListSecrets().Count;
+            }
+            catch
+            {
+                vaultSecretCount = 0;
+            }
 
             var input = new ComplianceEvidenceInput(
                 License: license,
@@ -745,7 +754,7 @@ public sealed partial class EnterprisePageViewModel : PageViewModel, IDisposable
                 McpAllowlist: allowlist,
                 DiscoveredMcpAssets: assets,
                 OsPosture: osPosture,
-                VaultSecretCount: 0,
+                VaultSecretCount: vaultSecretCount,
                 NeuralGuardOn: neuralGuardOn);
 
             return ComplianceEvidencePackBuilder.ExportZipBundle(input);
@@ -910,6 +919,10 @@ public sealed partial class EnterprisePageViewModel : PageViewModel, IDisposable
         {
             _fleetHeartbeatTimer.StopTimer();
             _fleetHeartbeatTimer.Tick -= OnFleetHeartbeatTimerTick;
+            if (_fleetHeartbeatTimer is IDisposable disposableTimer)
+            {
+                disposableTimer.Dispose();
+            }
         }
     }
 }

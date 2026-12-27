@@ -124,75 +124,81 @@ public sealed class AvaloniaBlackboxDialogs(Func<Window?> ownerProvider)
         close.Click += (_, _) => window.Close();
         save.Click += async (_, _) =>
         {
-            if (loaded is null)
-            {
-                status.Text = "Settings are not loaded; nothing was saved.";
-                return;
-            }
-
-            if (nativeLightweightMode)
-            {
-                var selectedMode = mode.SelectedItem?.ToString() ?? "block";
-                var savedMode = LiteModuleRuntime.SetLocalGuardMode(selectedMode);
-                var savedPaths = LiteModuleRuntime.SetLocalProtectedPaths(paths);
-                if (savedMode && savedPaths &&
-                    string.Equals(LiteModuleRuntime.GetLocalGuardMode(), selectedMode, StringComparison.OrdinalIgnoreCase))
-                {
-                    status.Text = $"Saved and verified locally (Native Agent Guard · {selectedMode}, {paths.Count} protected path(s)) at {DateTimeOffset.Now:HH:mm:ss}.";
-                }
-                else
-                {
-                    status.Text = "Save failed: could not persist local Native Agent Guard settings.";
-                }
-
-                return;
-            }
-
-            var patch = new JsonObject
-            {
-                ["mode"] = mode.SelectedItem?.ToString() ?? "audit",
-                ["block_severity"] = blockSeverity.SelectedItem?.ToString() ?? "critical",
-                ["discover"] = discover.IsChecked == true,
-                ["osv_lookup"] = osv.IsChecked == true,
-                ["report"] = report.IsChecked == true,
-                ["categories"] = new JsonObject(
-                    categories.ToDictionary(
-                        category => category.Key,
-                        category => (JsonNode?)new JsonObject
-                        {
-                            ["enabled"] = category.Enabled.IsChecked == true,
-                            ["min_severity"] = category.Severity.SelectedItem?.ToString() ?? "info",
-                        })),
-                ["protected_paths"] = new JsonArray(
-                    paths.Select(path => (JsonNode?)JsonValue.Create(path)).ToArray()),
-            };
-
             try
             {
-                var result = await client.SaveSettingsAsync(patch, CancellationToken.None).ConfigureAwait(true);
-                if (!result.Ok || result.Settings is null)
+                if (loaded is null)
                 {
-                    status.Text = "Save failed: " + (result.Errors.Count == 0
-                        ? "Blackbox rejected the update."
-                        : string.Join("; ", result.Errors));
+                    status.Text = "Settings are not loaded; nothing was saved.";
                     return;
                 }
 
-                var verification = Verify(result.Settings, mode, blockSeverity, report, paths);
-                if (verification is not null)
+                if (nativeLightweightMode)
                 {
-                    status.Text = $"Save verification failed: {verification}";
+                    var selectedMode = mode.SelectedItem?.ToString() ?? "block";
+                    var savedMode = LiteModuleRuntime.SetLocalGuardMode(selectedMode);
+                    var savedPaths = LiteModuleRuntime.SetLocalProtectedPaths(paths);
+                    if (savedMode && savedPaths &&
+                        string.Equals(LiteModuleRuntime.GetLocalGuardMode(), selectedMode, StringComparison.OrdinalIgnoreCase))
+                    {
+                        status.Text = $"Saved and verified locally (Native Agent Guard · {selectedMode}, {paths.Count} protected path(s)) at {DateTimeOffset.Now:HH:mm:ss}.";
+                    }
+                    else
+                    {
+                        status.Text = "Save failed: could not persist local Native Agent Guard settings.";
+                    }
+
                     return;
                 }
 
-                loaded = result.Settings;
-                Populate(result.Settings, mode, blockSeverity, discover, osv, report, categories, paths);
-                status.Text = $"Saved and verified at {DateTimeOffset.Now:HH:mm:ss}.";
+                var patch = new JsonObject
+                {
+                    ["mode"] = mode.SelectedItem?.ToString() ?? "audit",
+                    ["block_severity"] = blockSeverity.SelectedItem?.ToString() ?? "critical",
+                    ["discover"] = discover.IsChecked == true,
+                    ["osv_lookup"] = osv.IsChecked == true,
+                    ["report"] = report.IsChecked == true,
+                    ["categories"] = new JsonObject(
+                        categories.ToDictionary(
+                            category => category.Key,
+                            category => (JsonNode?)new JsonObject
+                            {
+                                ["enabled"] = category.Enabled.IsChecked == true,
+                                ["min_severity"] = category.Severity.SelectedItem?.ToString() ?? "info",
+                            })),
+                    ["protected_paths"] = new JsonArray(
+                        paths.Select(path => (JsonNode?)JsonValue.Create(path)).ToArray()),
+                };
+
+                try
+                {
+                    var result = await client.SaveSettingsAsync(patch, CancellationToken.None).ConfigureAwait(true);
+                    if (!result.Ok || result.Settings is null)
+                    {
+                        status.Text = "Save failed: " + (result.Errors.Count == 0
+                            ? "Blackbox rejected the update."
+                            : string.Join("; ", result.Errors));
+                        return;
+                    }
+
+                    var verification = Verify(result.Settings, mode, blockSeverity, report, paths);
+                    if (verification is not null)
+                    {
+                        status.Text = $"Save verification failed: {verification}";
+                        return;
+                    }
+
+                    loaded = result.Settings;
+                    Populate(result.Settings, mode, blockSeverity, discover, osv, report, categories, paths);
+                    status.Text = $"Saved and verified at {DateTimeOffset.Now:HH:mm:ss}.";
+                }
+                catch (Exception exception) when (exception is
+                             HttpRequestException or TaskCanceledException or InvalidDataException or System.Text.Json.JsonException)
+                {
+                    status.Text = $"Save failed: {exception.Message}";
+                }
             }
-            catch (Exception exception) when (exception is
-                         HttpRequestException or TaskCanceledException or InvalidDataException or System.Text.Json.JsonException)
+            catch
             {
-                status.Text = $"Save failed: {exception.Message}";
             }
         };
 

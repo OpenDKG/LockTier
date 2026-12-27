@@ -494,7 +494,9 @@ public sealed partial class ShellViewModel
                 continue;
             }
 
-            var filePath = TryExtractLocalFileFromText($"{hit.Indicator} {hit.Detail} {hit.ProcessOrSource}");
+            var filePath = !string.IsNullOrWhiteSpace(hit.FilePath) && File.Exists(hit.FilePath)
+                ? hit.FilePath
+                : TryExtractLocalFileFromText($"{hit.Indicator} {hit.Detail} {hit.ProcessOrSource}");
             var hasQuarantinableFile = filePath is not null;
             TotalScanFindingItem? item = null;
 
