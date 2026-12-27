@@ -58,6 +58,8 @@ public sealed class NeuralGuardClient : IDisposable
     private CancellationTokenSource? _workerCts;
     private bool _disposed;
 
+    private volatile string? _activeModelVersion;
+
     internal string? SidecarPathOverrideForTests { get; set; }
 
     public NeuralGuardClient(NeuralGuardSettingsStore? settingsStore = null)
@@ -226,6 +228,8 @@ public sealed class NeuralGuardClient : IDisposable
         {
             return (false, verification.Summary);
         }
+
+        _activeModelVersion = string.IsNullOrWhiteSpace(verification.ModelVersion) ? null : verification.ModelVersion;
 
         var sidecarPath = ResolveSidecarBinary(settings);
         if (sidecarPath is null)
@@ -2058,6 +2062,19 @@ public sealed class NeuralGuardClient : IDisposable
                 return (false, "Refused symlinked or junctioned model destination directory.", null);
             }
 
+            // Anti-downgrade: refuse installing an older verified model over a newer verified bundle.
+            if (File.Exists(Path.Combine(targetDir, "manifest.json")))
+            {
+                var existing = NeuralModelVerifier.VerifyBundle(targetDir);
+                if (existing.IsValid &&
+                    Version.TryParse((verify.ModelVersion ?? string.Empty).TrimStart('v', 'V'), out var newVer) &&
+                    Version.TryParse((existing.ModelVersion ?? string.Empty).TrimStart('v', 'V'), out var curVer) &&
+                    newVer < curVer)
+                {
+                    return (false, $"Refused model downgrade from {existing.ModelVersion} to {verify.ModelVersion}.", null);
+                }
+            }
+
             // Stop the live sidecar before promoting verified artifacts so Windows mmap/file locks
             // on onnx/weights files never abort the update mid-copy.
             var wasRunning = IsRunning;
@@ -2066,9 +2083,33 @@ public sealed class NeuralGuardClient : IDisposable
                 Stop();
             }
 
-            foreach (var fileName in SignedBundleArtifacts)
+            var promotedTemps = new List<(string TempPath, string DestPath)>(SignedBundleArtifacts.Length);
+            try
             {
-                File.Copy(Path.Combine(stagingDir, fileName), Path.Combine(targetDir, fileName), overwrite: true);
+                foreach (var fileName in SignedBundleArtifacts)
+                {
+                    var destPath = Path.Combine(targetDir, fileName);
+                    var tmpPath = destPath + ".stage.tmp";
+                    File.Copy(Path.Combine(stagingDir, fileName), tmpPath, overwrite: true);
+                    promotedTemps.Add((tmpPath, destPath));
+                }
+
+                foreach (var (tmpPath, destPath) in promotedTemps)
+                {
+                    File.Move(tmpPath, destPath, overwrite: true);
+                }
+            }
+            finally
+            {
+                foreach (var (tmpPath, _) in promotedTemps)
+                {
+                    try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(verify.ModelVersion))
+            {
+                _activeModelVersion = verify.ModelVersion;
             }
 
             var current = _settingsStore.Load();
@@ -2108,7 +2149,7 @@ public sealed class NeuralGuardClient : IDisposable
                         FindingRaised?.Invoke(ev, score);
                         if (score.HighConfidence)
                         {
-                            var activeVer = NeuralModelVerifier.VerifyBundle(ResolveModelDirectory(_settingsStore.Load())).ModelVersion;
+                            var activeVer = _activeModelVersion;
                             _ = TryShareAnonymousFindingAsync(
                                 ev,
                                 score,

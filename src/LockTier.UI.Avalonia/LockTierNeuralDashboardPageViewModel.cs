@@ -2485,14 +2485,21 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         {
             var note = concept.Trim().ToLowerInvariant() switch
             {
-                "staging_drop" => "ran from a temporary/Downloads folder or staged a new file",
+                "staging_drop" or "temp_staging" => "ran from a temporary/Downloads folder or staged a new file",
                 "unfamiliar_egress" => "connected to an unfamiliar external IP or port",
-                "dga_or_dns_tunnel" => "used a raw IP or algorithm-like hostname",
-                "hidden_shell" => "used obfuscated or hidden shell flags",
-                "credential_access" => "touched a password, cookie, or key store",
+                "dga_or_dns_tunnel" or "c2_beacon" => "used a raw IP, beaconing cadence, or algorithm-like hostname",
+                "hidden_shell" or "obfuscated_shell" or "hidden_exec" => "used obfuscated or hidden shell flags",
+                "credential_access" or "credential_harvest" or "credential_target" or "sensitive_path_access" => "touched a password, cookie, or key store",
+                "secret_exfiltration" or "prompt_exfil" => "attempted to exfiltrate sensitive tokens or local secrets",
                 "lolbin_chain" => "chained built-in OS admin tools (LOLBins)",
-                "prompt_injection" => "contained prompt-injection phrasing",
-                "mcp_tamper" => "modified or bypassed MCP/agent guard configuration",
+                "prompt_injection" or "prompt_injection_cue" => "contained prompt-injection phrasing",
+                "mcp_tamper" or "mcp_schema_tamper" or "tool_schema_anomaly" => "modified or tampered with MCP/agent tool schemas or guard config",
+                "mcp_privilege_escalation" or "tool_abuse" => "escalated privileges or abused an AI agent tool",
+                "clickfix_pipe_or_lure" => "matched a ClickFix copy-paste remote execution lure",
+                "crypto_clipper_swap" => "swapped a cryptocurrency address in the clipboard",
+                "webshell_chain" or "webshell_server_child" or "reverse_shell" => "spawned a suspicious server-child or reverse-shell command chain",
+                "rapid_recon_chain" => "executed a rapid host/network reconnaissance command burst",
+                "ransomware_prep" or "ransomware_burst" or "shadow_copy_delete" or "mass_file_staging" => "showed shadow-copy deletion or rapid mass file modification",
                 _ => null,
             };
             if (note is not null && !notes.Contains(note))
