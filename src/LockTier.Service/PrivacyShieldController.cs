@@ -27,6 +27,8 @@ public sealed class PrivacyShieldController : IAsyncDisposable
 
     private readonly IPrivacyDnsPlatform _dns;
 
+    private readonly Func<LockTier.Core.EnterpriseManagedPolicy> _loadManagedPolicy;
+
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     private readonly SemaphoreSlim _sourceUpdateGate = new(1, 1);
@@ -65,12 +67,15 @@ public sealed class PrivacyShieldController : IAsyncDisposable
         PrivacyShieldSettingsStore store,
         PrivacyShieldRuleStore? ruleStore = null,
         PrivacyShieldSourceUpdater? sourceUpdater = null,
-        IPrivacyDnsPlatform? dnsPlatform = null)
+        IPrivacyDnsPlatform? dnsPlatform = null,
+        Func<LockTier.Core.EnterpriseManagedPolicy>? loadManagedPolicy = null)
     {
         _dns = dnsPlatform ?? ServicePlatform.CreateDefaultPrivacyDnsPlatform();
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _ruleStore = ruleStore ?? new PrivacyShieldRuleStore();
         _sourceUpdater = sourceUpdater ?? new PrivacyShieldSourceUpdater();
+        _loadManagedPolicy = loadManagedPolicy ?? (() => LockTier.Core.EnterpriseManagedPolicy.Load(
+            LockTier.Core.LockTierLicenseVerifier.LoadFromMachineOrEnvironment()));
         _settings = Normalize(store.Load());
     }
 
@@ -182,15 +187,32 @@ public sealed class PrivacyShieldController : IAsyncDisposable
         try
         {
             var normalized = Normalize(requested);
-            if (!normalized.Enabled)
+            var managedPolicy = _loadManagedPolicy();
+            if (managedPolicy.IsEnforced && managedPolicy.LockPrivacyShieldOn)
             {
-                var managedPolicy = LockTier.Core.EnterpriseManagedPolicy.Load(
-                    LockTier.Core.LockTierLicenseVerifier.LoadFromMachineOrEnvironment());
-                if (managedPolicy.IsEnforced && managedPolicy.LockPrivacyShieldOn)
+                string? mdmError = null;
+                if (!normalized.Enabled)
+                {
+                    mdmError = "Privacy Shield cannot be disabled while Enterprise Managed Policy (lockPrivacyShieldOn) is active.";
+                }
+                else if (requested.Categories == PrivacyCategory.None || normalized.Categories == PrivacyCategory.None)
+                {
+                    mdmError = "Privacy Shield blocklist categories cannot be cleared while Enterprise Managed Policy (lockPrivacyShieldOn) is active.";
+                }
+                else if (!normalized.AutoPointAdapterDns)
+                {
+                    mdmError = "Privacy Shield adapter DNS protection cannot be disabled while Enterprise Managed Policy (lockPrivacyShieldOn) is active.";
+                }
+                else if (!normalized.EncryptDnsViaDoh)
+                {
+                    mdmError = "Privacy Shield encrypted DoH cannot be disabled while Enterprise Managed Policy (lockPrivacyShieldOn) is active.";
+                }
+
+                if (mdmError is not null)
                 {
                     lock (_statusGate)
                     {
-                        _lastError = "Privacy Shield cannot be disabled while Enterprise Managed Policy (lockPrivacyShieldOn) is active.";
+                        _lastError = mdmError;
                     }
 
                     return CreateStatus();

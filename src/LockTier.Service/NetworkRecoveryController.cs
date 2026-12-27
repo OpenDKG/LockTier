@@ -24,6 +24,8 @@ public sealed partial class NetworkRecoveryController : IDisposable
     private readonly string _snapshotPath;
     private readonly HistoryStore? _history;
     private readonly ILogger<NetworkRecoveryController> _logger;
+    private readonly Func<LockTier.Core.EnterpriseManagedPolicy> _loadManagedPolicy;
+    private readonly bool _isElevatedBreakGlass;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     public NetworkRecoveryController(
@@ -35,7 +37,9 @@ public sealed partial class NetworkRecoveryController : IDisposable
         HistoryStore? history = null,
         ILogger<NetworkRecoveryController>? logger = null,
         Func<DateTimeOffset>? clock = null,
-        Func<bool>? isLoopbackResolverExpected = null)
+        Func<bool>? isLoopbackResolverExpected = null,
+        Func<LockTier.Core.EnterpriseManagedPolicy>? loadManagedPolicy = null,
+        bool isElevatedBreakGlass = false)
     {
         ArgumentNullException.ThrowIfNull(dns);
         ArgumentNullException.ThrowIfNull(firewall);
@@ -52,6 +56,9 @@ public sealed partial class NetworkRecoveryController : IDisposable
         _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<NetworkRecoveryController>.Instance;
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
         _isLoopbackResolverExpected = isLoopbackResolverExpected;
+        _loadManagedPolicy = loadManagedPolicy ?? (() => LockTier.Core.EnterpriseManagedPolicy.Load(
+            LockTier.Core.LockTierLicenseVerifier.LoadFromMachineOrEnvironment()));
+        _isElevatedBreakGlass = isElevatedBreakGlass;
     }
 
     public string SnapshotPath => _snapshotPath;
@@ -240,6 +247,17 @@ public sealed partial class NetworkRecoveryController : IDisposable
                 NetworkRecoveryStatus.NotAuthorized,
                 "recovery.not_authorized",
                 "Network restore requires the elevated LockTier service or an administrator recovery command. Nothing was changed.");
+        }
+
+        var managedPolicy = _loadManagedPolicy();
+        if (managedPolicy.IsEnforced &&
+            (managedPolicy.LockProtectionOn || managedPolicy.LockPrivacyShieldOn) &&
+            !_isElevatedBreakGlass)
+        {
+            return RestoreFailure(
+                NetworkRecoveryStatus.NotAuthorized,
+                "recovery.mdm_locked",
+                "Network recovery restore is blocked while Enterprise Managed Policy (lockProtectionOn / lockPrivacyShieldOn) is active. Use an elevated administrator break-glass recovery command.");
         }
 
         if (!await _gate.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false))

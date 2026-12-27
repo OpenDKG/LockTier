@@ -17,9 +17,14 @@ public sealed partial class ProtectionController(
     ProtectionSettingsStore store,
     ConnectionSnapshotCache snapshots,
     FirewallRuleCoordinator coordinator,
-    ILogger<ProtectionController> logger) : IDisposable
+    ILogger<ProtectionController> logger,
+    Func<LockTier.Core.EnterpriseManagedPolicy>? loadManagedPolicy = null) : IDisposable
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
+
+    private readonly Func<LockTier.Core.EnterpriseManagedPolicy> _loadManagedPolicy = loadManagedPolicy ??
+        (() => LockTier.Core.EnterpriseManagedPolicy.Load(
+            LockTier.Core.LockTierLicenseVerifier.LoadFromMachineOrEnvironment()));
 
     public ProtectionSettings Settings => store.Load();
 
@@ -120,10 +125,21 @@ public sealed partial class ProtectionController(
                     cancellationToken).ConfigureAwait(false);
             }
 
+            var effectivePolicy = string.IsNullOrWhiteSpace(defaultPolicy) ? "ask" : defaultPolicy;
+            var managedPolicy = _loadManagedPolicy();
+            if (managedPolicy.IsEnforced &&
+                managedPolicy.LockProtectionOn &&
+                string.Equals(effectivePolicy, "allow", StringComparison.OrdinalIgnoreCase))
+            {
+                return await GetStatusLockedAsync(
+                    "LockTier Shield default policy cannot be weakened to 'allow' while Enterprise Managed Policy (lockProtectionOn) is active.",
+                    cancellationToken).ConfigureAwait(false);
+            }
+
             var settings = store.Load() with
             {
                 Enabled = true,
-                DefaultPolicy = string.IsNullOrWhiteSpace(defaultPolicy) ? "ask" : defaultPolicy,
+                DefaultPolicy = effectivePolicy,
                 EnabledUtc = DateTimeOffset.UtcNow,
             };
 
@@ -307,8 +323,7 @@ public sealed partial class ProtectionController(
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var managedPolicy = LockTier.Core.EnterpriseManagedPolicy.Load(
-                LockTier.Core.LockTierLicenseVerifier.LoadFromMachineOrEnvironment());
+            var managedPolicy = _loadManagedPolicy();
             if (managedPolicy.IsEnforced && managedPolicy.LockProtectionOn)
             {
                 return await GetStatusLockedAsync(
@@ -416,6 +431,19 @@ public sealed partial class ProtectionController(
             {
                 var existing = (await coordinator.ListAsync(cancellationToken).ConfigureAwait(false))
                     .FirstOrDefault(rule => rule.ManagedRuleId == ruleId);
+                var existingDecision = (settings.Decisions ?? [])
+                    .FirstOrDefault(decision => string.Equals(decision.AppPath, request.AppPath, StringComparison.OrdinalIgnoreCase));
+                var isBlockedOrLocked = existing is not null ||
+                    existingDecision is { Action: ProtectionDecisionAction.Block } or { IsAgentLockdown: true };
+
+                var managedPolicy = _loadManagedPolicy();
+                if (managedPolicy.IsEnforced && managedPolicy.LockProtectionOn && isBlockedOrLocked)
+                {
+                    return await GetStatusLockedAsync(
+                        "Blocked or locked applications cannot be allowed while Enterprise Managed Policy (lockProtectionOn) is active.",
+                        cancellationToken).ConfigureAwait(false);
+                }
+
                 if (existing is not null)
                 {
                     var removed = await coordinator
@@ -529,6 +557,17 @@ public sealed partial class ProtectionController(
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (!enabled)
+            {
+                var managedPolicy = _loadManagedPolicy();
+                if (managedPolicy.IsEnforced && managedPolicy.LockProtectionOn)
+                {
+                    return await GetStatusLockedAsync(
+                        "Agent lockdown cannot be disabled while Enterprise Managed Policy (lockProtectionOn) is active.",
+                        cancellationToken).ConfigureAwait(false);
+                }
+            }
+
             var settings = store.Load();
             if (!settings.Enabled)
             {

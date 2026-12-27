@@ -61,6 +61,14 @@ internal static class Program
 
     private static int RunRemoveHooks()
     {
+        var license = LockTierLicenseVerifier.LoadFromMachineOrEnvironment();
+        var managedPolicy = EnterpriseManagedPolicy.Load(license);
+        if (managedPolicy.IsEnforced && managedPolicy.LockProtectionOn)
+        {
+            Console.Error.WriteLine("[ERROR] Refusing to remove LockTier AI agent hooks while Enterprise Managed Policy (lockProtectionOn) is active.");
+            return 2;
+        }
+
         try
         {
             new CodexProtection().Remove();
@@ -898,6 +906,27 @@ internal static class Program
                 Console.Error.WriteLine("[ERROR] Enterprise managed policy requires --auth-token (or LOCKTIER_GATEWAY_TOKEN) on AI Gateway.");
                 return 1;
             }
+
+            if (managedPolicy.LockProtectionOn)
+            {
+                if (string.Equals(mode, "audit", StringComparison.OrdinalIgnoreCase))
+                {
+                    Console.Error.WriteLine("[ERROR] Refusing --mode audit while Enterprise Managed Policy (lockProtectionOn) is active.");
+                    return 2;
+                }
+
+                if (args.Any(a => string.Equals(a, "--no-payment-guard", StringComparison.OrdinalIgnoreCase)))
+                {
+                    Console.Error.WriteLine("[ERROR] Refusing --no-payment-guard while Enterprise Managed Policy (lockProtectionOn) is active.");
+                    return 2;
+                }
+
+                if (args.Any(a => string.Equals(a, "--allow-unauthenticated-vault", StringComparison.OrdinalIgnoreCase)))
+                {
+                    Console.Error.WriteLine("[ERROR] Refusing --allow-unauthenticated-vault while Enterprise Managed Policy (lockProtectionOn) is active.");
+                    return 2;
+                }
+            }
         }
 
         var adminConfig = EnterpriseAdminConfigStore.Load();
@@ -1367,6 +1396,31 @@ internal static class Program
         {
             Console.Error.WriteLine($"Invalid --neural-mode '{neuralMode}'. Expected: block, audit, or off.");
             return 1;
+        }
+
+        var license = LockTierLicenseVerifier.LoadFromMachineOrEnvironment();
+        var managedPolicy = EnterpriseManagedPolicy.Load(license);
+        if (managedPolicy.IsEnforced && (managedPolicy.LockProtectionOn || managedPolicy.ForceNeuralGuardOn))
+        {
+            if (noNeuralGuard ||
+                string.Equals(neuralMode, "off", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(neuralMode, "audit", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.Error.WriteLine("[ERROR] Refusing --no-neural-guard / --neural-mode off|audit while Enterprise Managed Policy (lockProtectionOn / forceNeuralGuardOn) is active.");
+                return 2;
+            }
+
+            if (noPaymentGuard)
+            {
+                Console.Error.WriteLine("[ERROR] Refusing --no-payment-guard while Enterprise Managed Policy (lockProtectionOn / forceNeuralGuardOn) is active.");
+                return 2;
+            }
+
+            if (!string.IsNullOrWhiteSpace(stateDir))
+            {
+                Console.Error.WriteLine("[ERROR] Refusing --state-dir override while Enterprise Managed Policy (lockProtectionOn / forceNeuralGuardOn) is active.");
+                return 2;
+            }
         }
 
         var paymentGuard = noPaymentGuard

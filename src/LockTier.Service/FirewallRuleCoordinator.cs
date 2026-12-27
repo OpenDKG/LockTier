@@ -14,9 +14,14 @@ namespace LockTier.Service;
 public sealed partial class FirewallRuleCoordinator(
     IFirewallPolicyAdapter adapter,
     HistoryStore store,
-    ILogger<FirewallRuleCoordinator> logger) : IDisposable
+    ILogger<FirewallRuleCoordinator> logger,
+    Func<LockTier.Core.EnterpriseManagedPolicy>? loadManagedPolicy = null) : IDisposable
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
+
+    private readonly Func<LockTier.Core.EnterpriseManagedPolicy> _loadManagedPolicy = loadManagedPolicy ??
+        (() => LockTier.Core.EnterpriseManagedPolicy.Load(
+            LockTier.Core.LockTierLicenseVerifier.LoadFromMachineOrEnvironment()));
 
     public void Dispose() => _gate.Dispose();
 
@@ -172,6 +177,20 @@ public sealed partial class FirewallRuleCoordinator(
 
         try
         {
+            var managedPolicy = _loadManagedPolicy();
+            if (managedPolicy.IsEnforced && managedPolicy.LockProtectionOn)
+            {
+                var stored = (await store.ListFirewallRulesAsync(cancellationToken).ConfigureAwait(false))
+                    .FirstOrDefault(rule => rule.ManagedRuleId == managedRuleId);
+                if (stored is null || !IsInternalOsBoundaryCanary(stored.Spec))
+                {
+                    return Failed(
+                        managedRuleId,
+                        "rule.mdm_locked",
+                        "Firewall rules cannot be removed while Enterprise Managed Policy (lockProtectionOn) is active.");
+                }
+            }
+
             try
             {
                 var result = await adapter.RemoveOwnedRuleAsync(managedRuleId, cancellationToken).ConfigureAwait(false);

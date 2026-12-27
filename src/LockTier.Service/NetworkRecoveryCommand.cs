@@ -98,7 +98,8 @@ internal static class NetworkRecoveryCommand
             () => snapshot.ProtectionWasActive,
             path,
             history,
-            NullLogger<NetworkRecoveryController>.Instance);
+            NullLogger<NetworkRecoveryController>.Instance,
+            isElevatedBreakGlass: Environment.IsPrivilegedProcess);
 
         var actor = ServicePlatform.CurrentActor();
         NetworkRecoveryRestoreResult result;
