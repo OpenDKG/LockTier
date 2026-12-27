@@ -74,6 +74,8 @@ public sealed class PrivacyShieldProvisionerTests
 
         Assert.True(upgraded.Enabled);
         Assert.Equal(PrivacyShieldProfile.Balanced, upgraded.Profile);
+        Assert.True(upgraded.Categories.HasFlag(PrivacyCategory.Malware));
+        Assert.True(upgraded.Categories.HasFlag(PrivacyCategory.Phishing));
         Assert.Equal(PrivacyShieldSourceCatalog.All.Count - 1, upgraded.EnabledSourceIds.Count);
         Assert.DoesNotContain("windowsspyblocker", upgraded.EnabledSourceIds);
         Assert.True(upgraded.AutoPointAdapterDns);

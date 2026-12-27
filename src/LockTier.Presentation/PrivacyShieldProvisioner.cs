@@ -89,6 +89,8 @@ public static class PrivacyShieldProvisioner
         {
             Profile = PrivacyShieldProfile.Balanced,
             Categories = PrivacyShieldCategories.ForProfile(PrivacyShieldProfile.Balanced)
+                         | PrivacyCategory.Malware
+                         | PrivacyCategory.Phishing
                          | PrivacyCategory.Custom,
             Port = settings.Port <= 0 ? 53 : settings.Port,
             UpstreamDns = string.IsNullOrWhiteSpace(settings.UpstreamDns)
