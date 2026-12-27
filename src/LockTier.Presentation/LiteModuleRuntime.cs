@@ -86,9 +86,7 @@ public static class LiteModuleRuntime
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .Take(100)
                 .ToArray();
-            Directory.CreateDirectory(LockTierPaths.UserDataDirectory);
-            File.WriteAllText(LocalProtectedPathsPath, JsonSerializer.Serialize(normalized, JsonOptions));
-            return true;
+            return TryWriteTextAtomically(LocalProtectedPathsPath, JsonSerializer.Serialize(normalized, JsonOptions));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -103,16 +101,34 @@ public static class LiteModuleRuntime
             return false;
         }
 
-        var fullCandidate = Path.GetFullPath(candidatePath);
+        string fullCandidate;
+        try
+        {
+            fullCandidate = Path.GetFullPath(candidatePath);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+
+        var resolvedCandidate = TryResolveFinalLinkTarget(fullCandidate);
+        var comparison = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+
         foreach (var entry in GetLocalProtectedPaths())
         {
             try
             {
                 var fullEntry = Path.GetFullPath(entry);
-                if (string.Equals(fullCandidate, fullEntry, StringComparison.OrdinalIgnoreCase) ||
-                    fullCandidate.StartsWith(
-                        fullEntry.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar,
-                        StringComparison.OrdinalIgnoreCase))
+                if (IsSameOrUnderDirectory(fullCandidate, fullEntry, comparison) ||
+                    (resolvedCandidate is not null && IsSameOrUnderDirectory(resolvedCandidate, fullEntry, comparison)))
+                {
+                    return true;
+                }
+
+                var resolvedEntry = TryResolveFinalLinkTarget(fullEntry);
+                if (resolvedEntry is not null &&
+                    (IsSameOrUnderDirectory(fullCandidate, resolvedEntry, comparison) ||
+                     (resolvedCandidate is not null && IsSameOrUnderDirectory(resolvedCandidate, resolvedEntry, comparison))))
                 {
                     return true;
                 }
@@ -125,12 +141,48 @@ public static class LiteModuleRuntime
         return false;
     }
 
+    private static bool IsSameOrUnderDirectory(string candidate, string directory, StringComparison comparison)
+    {
+        var trimmedCandidate = candidate.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var trimmedDirectory = directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return string.Equals(trimmedCandidate, trimmedDirectory, comparison) ||
+               candidate.StartsWith(trimmedDirectory + Path.DirectorySeparatorChar, comparison);
+    }
+
+    private static string? TryResolveFinalLinkTarget(string fullPath)
+    {
+        try
+        {
+            FileSystemInfo? target = null;
+            if (File.Exists(fullPath))
+            {
+                target = File.ResolveLinkTarget(fullPath, returnFinalTarget: true);
+            }
+            else if (Directory.Exists(fullPath))
+            {
+                target = Directory.ResolveLinkTarget(fullPath, returnFinalTarget: true);
+            }
+
+            return target is null ? null : Path.GetFullPath(target.FullName);
+        }
+        catch (Exception exception) when (exception is
+                     IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>
     /// Returns the local native Agent Guard enforcement mode (<c>block</c>, <c>audit</c>, or <c>off</c>),
     /// defaulting to <c>block</c> when no explicit override has been saved.
     /// </summary>
     public static string GetLocalGuardMode()
     {
+        if (IsProtectionLockedByManagedPolicy())
+        {
+            return "block";
+        }
+
         try
         {
             if (File.Exists(LocalGuardModePath))
@@ -138,12 +190,6 @@ public static class LiteModuleRuntime
                 var value = File.ReadAllText(LocalGuardModePath).Trim().ToLowerInvariant();
                 if (value is "audit" or "block" or "off")
                 {
-                    var managed = LockTier.Core.StrictOfflineManagedPolicyBridge.LoadEffectivePolicy();
-                    if (value == "off" && managed.IsEnforced && managed.LockProtectionOn)
-                    {
-                        return "block";
-                    }
-
                     return value;
                 }
             }
@@ -161,8 +207,7 @@ public static class LiteModuleRuntime
         {
             if (!File.Exists(LocalGuardModePath))
             {
-                Directory.CreateDirectory(LockTierPaths.UserDataDirectory);
-                File.WriteAllText(LocalGuardModePath, "block");
+                TryWriteTextAtomically(LocalGuardModePath, "block");
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -183,16 +228,14 @@ public static class LiteModuleRuntime
             return false;
         }
 
-        if (mode == "off" && IsProtectionLockedByManagedPolicy())
+        if (mode != "block" && IsProtectionLockedByManagedPolicy())
         {
             return false;
         }
 
         try
         {
-            Directory.CreateDirectory(LockTierPaths.UserDataDirectory);
-            File.WriteAllText(LocalGuardModePath, mode);
-            return true;
+            return TryWriteTextAtomically(LocalGuardModePath, mode);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -222,13 +265,52 @@ public static class LiteModuleRuntime
         ArgumentNullException.ThrowIfNull(settings);
         try
         {
-            Directory.CreateDirectory(LockTierPaths.UserDataDirectory);
-            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(settings, JsonOptions));
-            return true;
+            return TryWriteTextAtomically(SettingsPath, JsonSerializer.Serialize(settings, JsonOptions));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {
             return false;
+        }
+    }
+
+    private static bool TryWriteTextAtomically(string path, string content)
+    {
+        if (StorageSafety.IsReparsePointInPath(path))
+        {
+            return false;
+        }
+
+        var dir = Path.GetDirectoryName(path);
+        if (string.IsNullOrWhiteSpace(dir))
+        {
+            return false;
+        }
+
+        Directory.CreateDirectory(dir);
+        if (StorageSafety.IsReparsePointInPath(path))
+        {
+            return false;
+        }
+
+        var tempPath = Path.Combine(dir, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllText(tempPath, content);
+            File.Move(tempPath, path, overwrite: true);
+            return true;
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(tempPath))
+                {
+                    File.Delete(tempPath);
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+            }
         }
     }
 
@@ -292,7 +374,14 @@ public static class LiteModuleRuntime
             }
         }
 
-        return new DkgMemoryClient(uri, string.IsNullOrWhiteSpace(token) ? null : token);
+        try
+        {
+            return new DkgMemoryClient(uri, string.IsNullOrWhiteSpace(token) ? null : token, allowRemoteHttps: true);
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
     }
 
     public static string McpGuardBinaryName =>
@@ -353,7 +442,13 @@ public static class LiteModuleRuntime
         var tokenPath = Path.Combine(dir, "session.token");
         try
         {
-            if (!File.Exists(tokenPath))
+            if (StorageSafety.IsReparsePointInPath(tokenPath) || !File.Exists(tokenPath))
+            {
+                return null;
+            }
+
+            var info = new FileInfo(tokenPath);
+            if (info.Length > 4096)
             {
                 return null;
             }
@@ -367,6 +462,7 @@ public static class LiteModuleRuntime
         }
     }
 
+    private static readonly object s_membridgeLock = new();
     private static int s_membridgeAutoStartAttempts;
     private static DateTimeOffset s_lastMembridgeAutoStartAttempt = DateTimeOffset.MinValue;
     private const int MaxMembridgeAutoStartAttempts = 3;
@@ -413,7 +509,7 @@ public static class LiteModuleRuntime
     public static bool TryEnsureMembridgedStarted(
         string? installDir = null,
         string? dataDirectory = null,
-        int port = DefaultMembridgePort,
+        int? port = null,
         string? byoNodeUrl = null,
         string? byoNodeTokenFile = null)
     {
@@ -423,16 +519,24 @@ public static class LiteModuleRuntime
             return false;
         }
 
-        if (LocalModuleRuntime.IsPortListening(port, timeoutMilliseconds: 250))
+        var saved = LoadSettings();
+        var effectivePort = port is > 0 and <= 65535
+            ? port.Value
+            : (saved.Port is > 0 and <= 65535 ? saved.Port : DefaultMembridgePort);
+
+        if (LocalModuleRuntime.IsPortListening(effectivePort, timeoutMilliseconds: 250))
         {
             LastMembridgeUnavailableReason = null;
             return true;
         }
 
-        if (s_membridgeAutoStartAttempts >= MaxMembridgeAutoStartAttempts ||
-            DateTimeOffset.UtcNow - s_lastMembridgeAutoStartAttempt < MembridgeAutoStartCooldown)
+        lock (s_membridgeLock)
         {
-            return false;
+            if (s_membridgeAutoStartAttempts >= MaxMembridgeAutoStartAttempts ||
+                DateTimeOffset.UtcNow - s_lastMembridgeAutoStartAttempt < MembridgeAutoStartCooldown)
+            {
+                return false;
+            }
         }
 
         var binary = FindMembridgedExecutable(installDir);
@@ -448,27 +552,58 @@ public static class LiteModuleRuntime
             return false;
         }
 
-        LastMembridgeUnavailableReason = null;
+        var dir = string.IsNullOrWhiteSpace(dataDirectory) ? DefaultMembridgeDataDirectory : dataDirectory.Trim();
+        if (dir.StartsWith('-') || StorageSafety.IsReparsePointInPath(dir))
+        {
+            LastMembridgeUnavailableReason = "Rejected unsafe DKG Edge Lite data directory.";
+            return false;
+        }
 
-        s_lastMembridgeAutoStartAttempt = DateTimeOffset.UtcNow;
-        s_membridgeAutoStartAttempts++;
-
-        var dir = string.IsNullOrWhiteSpace(dataDirectory) ? DefaultMembridgeDataDirectory : dataDirectory;
-        var saved = LoadSettings();
         var effectiveNodeUrl = !string.IsNullOrWhiteSpace(byoNodeUrl)
             ? byoNodeUrl.Trim()
             : !string.IsNullOrWhiteSpace(saved.RemoteNodeUrl)
                 ? saved.RemoteNodeUrl.Trim()
                 : Environment.GetEnvironmentVariable("LOCKTIER_DKG_URL")?.Trim();
+        if (!string.IsNullOrWhiteSpace(effectiveNodeUrl) && !IsAllowedMembridgeNodeUrl(effectiveNodeUrl))
+        {
+            LastMembridgeUnavailableReason = "Rejected unsafe DKG node URL (must be https:// without userinfo or loopback http://).";
+            return false;
+        }
+
         var effectiveTokenFile = !string.IsNullOrWhiteSpace(byoNodeTokenFile)
             ? byoNodeTokenFile.Trim()
             : !string.IsNullOrWhiteSpace(saved.RemoteNodeTokenFile)
                 ? saved.RemoteNodeTokenFile.Trim()
                 : Environment.GetEnvironmentVariable("LOCKTIER_DKG_TOKEN_FILE")?.Trim();
+        if (!string.IsNullOrWhiteSpace(effectiveTokenFile) &&
+            (effectiveTokenFile.StartsWith('-') || StorageSafety.IsReparsePointInPath(effectiveTokenFile)))
+        {
+            LastMembridgeUnavailableReason = "Rejected unsafe DKG node token file path.";
+            return false;
+        }
+
+        lock (s_membridgeLock)
+        {
+            if (s_membridgeAutoStartAttempts >= MaxMembridgeAutoStartAttempts ||
+                DateTimeOffset.UtcNow - s_lastMembridgeAutoStartAttempt < MembridgeAutoStartCooldown)
+            {
+                return false;
+            }
+
+            s_lastMembridgeAutoStartAttempt = DateTimeOffset.UtcNow;
+            s_membridgeAutoStartAttempts++;
+        }
+
+        LastMembridgeUnavailableReason = null;
 
         try
         {
             Directory.CreateDirectory(dir);
+            if (StorageSafety.IsReparsePointInPath(dir))
+            {
+                return false;
+            }
+
             var startInfo = new ProcessStartInfo(binary)
             {
                 UseShellExecute = false,
@@ -480,7 +615,7 @@ public static class LiteModuleRuntime
             startInfo.ArgumentList.Add("--data-dir");
             startInfo.ArgumentList.Add(dir);
             startInfo.ArgumentList.Add("--port");
-            startInfo.ArgumentList.Add(port.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            startInfo.ArgumentList.Add(effectivePort.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
             if (!string.IsNullOrWhiteSpace(effectiveNodeUrl))
             {
@@ -504,6 +639,36 @@ public static class LiteModuleRuntime
         }
     }
 
+    private static bool IsAllowedMembridgeNodeUrl(string rawUrl)
+    {
+        if (string.IsNullOrWhiteSpace(rawUrl) || rawUrl.StartsWith('-'))
+        {
+            return false;
+        }
+
+        if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri) ||
+            !string.IsNullOrEmpty(uri.UserInfo) ||
+            string.IsNullOrWhiteSpace(uri.Host))
+        {
+            return false;
+        }
+
+        if (uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (!uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var host = uri.DnsSafeHost;
+        return string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(host, "127.0.0.1", StringComparison.Ordinal) ||
+               string.Equals(host, "::1", StringComparison.Ordinal);
+    }
+
     private static string? FindBundledBinary(string binaryName, string? installDir, string? subDirectory)
     {
         var candidates = new List<string>();
@@ -515,27 +680,30 @@ public static class LiteModuleRuntime
                 candidates.Add(Path.Combine(installDir, subDirectory, binaryName));
             }
         }
-
-        var baseDir = AppContext.BaseDirectory;
-        if (!string.IsNullOrWhiteSpace(baseDir))
+        else
         {
-            candidates.Add(Path.Combine(baseDir, binaryName));
+            var baseDir = AppContext.BaseDirectory;
+            if (!string.IsNullOrWhiteSpace(baseDir))
+            {
+                candidates.Add(Path.Combine(baseDir, binaryName));
+                if (!string.IsNullOrWhiteSpace(subDirectory))
+                {
+                    candidates.Add(Path.Combine(baseDir, subDirectory, binaryName));
+                }
+            }
+
+            var localPrograms = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Programs",
+                "LockTier");
+            candidates.Add(Path.Combine(localPrograms, binaryName));
             if (!string.IsNullOrWhiteSpace(subDirectory))
             {
-                candidates.Add(Path.Combine(baseDir, subDirectory, binaryName));
+                candidates.Add(Path.Combine(localPrograms, subDirectory, binaryName));
             }
         }
 
-        var localPrograms = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Programs",
-            "LockTier");
-        candidates.Add(Path.Combine(localPrograms, binaryName));
-        if (!string.IsNullOrWhiteSpace(subDirectory))
-        {
-            candidates.Add(Path.Combine(localPrograms, subDirectory, binaryName));
-        }
-
-        return candidates.FirstOrDefault(File.Exists);
+        return candidates.FirstOrDefault(candidate =>
+            !StorageSafety.IsReparsePointInPath(candidate) && File.Exists(candidate));
     }
 }

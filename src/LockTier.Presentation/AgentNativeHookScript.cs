@@ -1198,10 +1198,10 @@ public static class AgentNativeHookScript
                     if ($body.Length -gt 384) { $body = $body.Substring(0, 384) }
                     $canonicalText = "[SURF:mcp_agent_tool] [APP:$Framework] [PARENT:ai_agent] $body"
                     $blen = [Math]::Max(1, $body.Length)
-                    $freq = @{}
+                    $freq = [System.Collections.Generic.Dictionary[char,int]]::new()
                     $nonAscii = 0
                     foreach ($ch in $body.ToCharArray()) {
-                        $freq[$ch] = [int]$freq[$ch] + 1
+                        if ($freq.ContainsKey($ch)) { $freq[$ch] = $freq[$ch] + 1 } else { $freq[$ch] = 1 }
                         if ([int][char]$ch -gt 127) { $nonAscii++ }
                     }
                     $ent = 0.0
@@ -1468,7 +1468,13 @@ public static class AgentNativeHookScript
             #!/bin/sh
             # Managed by LockTier. Python-free POSIX shell fallback guard hook for {{{fw}}}.
             FRAMEWORK="{{{fw}}}"
-            DATA_ROOT="${LOCALAPPDATA:-${XDG_DATA_HOME:-$HOME/.local/share}}/LockTier"
+            if [ "$(uname -s)" = "Darwin" ]; then
+              DATA_ROOT="$HOME/Library/Application Support/LockTier"
+              MANAGED_POLICY_FILE="/Library/Application Support/LockTier/managed-policy.json"
+            else
+              DATA_ROOT="${LOCALAPPDATA:-${XDG_DATA_HOME:-$HOME/.local/share}}/LockTier"
+              MANAGED_POLICY_FILE="/etc/locktier/managed-policy.json"
+            fi
             DISK_MODE="block"
             if [ -f "$DATA_ROOT/agent-guard-mode.txt" ]; then
               RAW_DISK="$(tr -d '\r\n ' < "$DATA_ROOT/agent-guard-mode.txt" 2>/dev/null | tr '[:upper:]' '[:lower:]')"
@@ -1484,6 +1490,11 @@ public static class AgentNativeHookScript
               MODE_VAL="block"
             elif [ "$DISK_MODE" = "off" ] && { [ "$ENV_MODE" = "audit" ] || [ "$ENV_MODE" = "monitor" ]; }; then
               MODE_VAL="audit"
+            fi
+            if [ -f "$MANAGED_POLICY_FILE" ]; then
+              if tr -d '[:space:]' < "$MANAGED_POLICY_FILE" 2>/dev/null | grep -qi '"lockprotectionon":true'; then
+                MODE_VAL="block"
+              fi
             fi
             PAYLOAD="$(cat 2>/dev/null || true)"
             LOWER="$(printf '%s' "$PAYLOAD" | tr '[:upper:]' '[:lower:]')"

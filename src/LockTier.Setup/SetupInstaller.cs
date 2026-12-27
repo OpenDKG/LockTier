@@ -787,6 +787,10 @@ internal static class SetupInstaller
                 {
                     Report("Strict Offline Mode is active: DKG Edge Lite (membridged) was not started.");
                 }
+                else if (Environment.IsPrivilegedProcess)
+                {
+                    Report("DKG Edge Lite (membridged): skipped auto-start from elevated Setup; LockTier Desktop will start it under the user session.");
+                }
                 else if (LiteModuleRuntime.TryEnsureMembridgedStarted(options.InstallDir))
                 {
                     Report($"DKG Edge Lite (membridged) started on loopback port {LiteModuleRuntime.DefaultMembridgePort}.");
