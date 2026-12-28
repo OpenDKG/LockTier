@@ -5,7 +5,7 @@
 //! - Bounded LRU state table (max 4,096 entities x 2 KB = 8 MB max state RAM).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::env;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
@@ -104,6 +104,10 @@ struct ScoreRequest {
     delta_t: f32,
     #[serde(default)]
     input_ids: Option<Vec<i64>>,
+    #[serde(default)]
+    surface: String,
+    #[serde(default)]
+    stateless: bool,
 }
 
 #[derive(Serialize)]
@@ -188,6 +192,7 @@ impl GoldenVector {
 struct EntityStates {
     active: LruCache<String, Vec<f32>>,
     passive: LruCache<String, Vec<f32>>,
+    consecutive_benign: HashMap<String, u32>,
 }
 
 impl EntityStates {
@@ -198,6 +203,7 @@ impl EntityStates {
         Self {
             active: LruCache::new(NonZeroUsize::new(active_cap).unwrap()),
             passive: LruCache::new(NonZeroUsize::new(passive_cap).unwrap()),
+            consecutive_benign: HashMap::new(),
         }
     }
 
@@ -212,13 +218,26 @@ impl EntityStates {
         self.active.peek(key).is_some()
     }
 
-    fn insert(&mut self, key: String, value: Vec<f32>, active: bool) {
+    fn insert(&mut self, key: String, mut value: Vec<f32>, active: bool) {
         if active {
+            self.consecutive_benign.remove(&key);
             self.passive.pop(&key);
-            self.active.put(key, value);
+            if let Some((evicted, _)) = self.active.push(key, value) {
+                self.consecutive_benign.remove(&evicted);
+            }
         } else if self.active.peek(&key).is_some() {
-            self.active.put(key, value);
+            let count = self.consecutive_benign.entry(key.clone()).or_insert(0);
+            *count = count.saturating_add(1);
+            if *count >= 2 {
+                self.active.pop(&key);
+                self.consecutive_benign.remove(&key);
+                decay_hidden_state(&mut value, BENIGN_HIDDEN_STATE_DECAY, BENIGN_HIDDEN_STATE_CLAMP);
+                self.passive.put(key, value);
+            } else {
+                self.active.put(key, value);
+            }
         } else {
+            self.consecutive_benign.remove(&key);
             self.passive.put(key, value);
         }
     }
@@ -226,6 +245,7 @@ impl EntityStates {
     fn remove(&mut self, key: &str) {
         self.active.pop(key);
         self.passive.pop(key);
+        self.consecutive_benign.remove(key);
     }
 
     fn len(&self) -> usize {
@@ -753,6 +773,10 @@ impl Engine {
         }
 
         let low_static_risk = is_low_static_risk(&req.features);
+        let is_mcp_agent_tool = req.surface.eq_ignore_ascii_case("mcp_agent_tool")
+            || req.canonical_text.starts_with("[SURF:mcp_agent_tool]")
+            || (req.features.first().copied().unwrap_or(0.0) - 0.8).abs() < 0.05;
+        let stateless = req.stateless;
         let seq_len = ids.len();
         let ids_tensor = Tensor::from_array(([1usize, seq_len], ids)).map_err(|e| format!("ids tensor: {e}"))?;
         let feat_tensor = Tensor::from_array(([1usize, self.calibration.num_features], req.features))
@@ -771,25 +795,28 @@ impl Engine {
 
         let entity_key = entity_key(&req.entity_id);
         let clean_dt = req.delta_t.clamp(0.0, 86_400.0);
-        let was_active = self.states.is_active(&entity_key);
-        let mut h_in_vec = self
-            .states
-            .get(&entity_key)
-            .cloned()
-            .unwrap_or_else(|| vec![0.0f32; STATE_FLOATS]);
-        if !was_active && low_static_risk {
+        let was_active = !stateless && self.states.is_active(&entity_key);
+        let mut h_in_vec = if stateless {
+            vec![0.0f32; STATE_FLOATS]
+        } else {
+            self.states
+                .get(&entity_key)
+                .cloned()
+                .unwrap_or_else(|| vec![0.0f32; STATE_FLOATS])
+        };
+        if !stateless && !was_active && low_static_risk {
             decay_hidden_state(&mut h_in_vec, BENIGN_PRE_STEP_DECAY, BENIGN_HIDDEN_STATE_CLAMP);
         }
 
         let (q_emb, q_scale) = quantize_embedding_i8(&emb_vec);
-        let emb_tensor = Tensor::from_array(([1usize, emb_vec.len()], emb_vec))
+        let emb_tensor = Tensor::from_array(([1usize, emb_vec.len()], emb_vec.clone()))
             .map_err(|e| format!("emb tensor: {e}"))?;
         let dt_tensor = Tensor::from_array(([1usize, 1usize], vec![clean_dt]))
             .map_err(|e| format!("dt tensor: {e}"))?;
         let h_tensor = Tensor::from_array(([GRU_LAYERS, 1usize, GRU_HIDDEN], h_in_vec))
             .map_err(|e| format!("h_in tensor: {e}"))?;
 
-        let (risk_logit, fam_slice, conc_slice, mut h_out_vec) = {
+        let (risk_logit, mut fam_slice, mut conc_slice, mut h_out_vec) = {
             let st_out = self
                 .state_step
                 .run(ort::inputs!["embedding" => emb_tensor, "delta_t" => dt_tensor, "h_in" => h_tensor])
@@ -802,22 +829,52 @@ impl Engine {
         };
 
         let temp = self.calibration.temperature.max(0.05);
-        let risk_score = sigmoid(risk_logit / temp);
-        let advisory = risk_score >= self.calibration.advisory_threshold;
-        let high_confidence = risk_score >= self.calibration.high_confidence_threshold;
-        if !advisory && !high_confidence && low_static_risk {
-            decay_hidden_state(&mut h_out_vec, BENIGN_HIDDEN_STATE_DECAY, BENIGN_HIDDEN_STATE_CLAMP);
+        let mut risk_score = sigmoid(risk_logit / temp);
+        let mut advisory = risk_score >= self.calibration.advisory_threshold;
+        let mut high_confidence = risk_score >= self.calibration.high_confidence_threshold;
+
+        if !stateless && is_mcp_agent_tool && advisory && was_active && low_static_risk {
+            let ss_emb_tensor = Tensor::from_array(([1usize, emb_vec.len()], emb_vec))
+                .map_err(|e| format!("single-shot emb tensor: {e}"))?;
+            let ss_dt_tensor = Tensor::from_array(([1usize, 1usize], vec![clean_dt]))
+                .map_err(|e| format!("single-shot dt tensor: {e}"))?;
+            let ss_h_tensor = Tensor::from_array(([GRU_LAYERS, 1usize, GRU_HIDDEN], vec![0.0f32; STATE_FLOATS]))
+                .map_err(|e| format!("single-shot h_in tensor: {e}"))?;
+            let (ss_risk_logit, ss_fam_slice, ss_conc_slice) = {
+                let st_out = self
+                    .state_step
+                    .run(ort::inputs!["embedding" => ss_emb_tensor, "delta_t" => ss_dt_tensor, "h_in" => ss_h_tensor])
+                    .map_err(|e| format!("single-shot state_step run: {e}"))?;
+                let (_, r) = st_out[0].try_extract_tensor::<f32>().map_err(|e| format!("ss risk: {e}"))?;
+                let (_, f) = st_out[1].try_extract_tensor::<f32>().map_err(|e| format!("ss fam: {e}"))?;
+                let (_, c) = st_out[2].try_extract_tensor::<f32>().map_err(|e| format!("ss conc: {e}"))?;
+                (r[0], f.to_vec(), c.to_vec())
+            };
+            let single_shot_risk = sigmoid(ss_risk_logit / temp);
+            if single_shot_risk < 0.50 {
+                risk_score = single_shot_risk;
+                advisory = risk_score >= self.calibration.advisory_threshold;
+                high_confidence = risk_score >= self.calibration.high_confidence_threshold;
+                fam_slice = ss_fam_slice;
+                conc_slice = ss_conc_slice;
+            }
         }
-        self.states.insert(entity_key.clone(), h_out_vec, advisory || high_confidence);
-        let history_active = advisory || high_confidence || risk_score >= EDGE_ESCALATION_THRESHOLD;
-        self.emb_history.push_step(
-            entity_key.clone(),
-            q_emb,
-            q_scale,
-            clean_dt,
-            history_active,
-            EDGE_MAX_HISTORY_STEPS,
-        );
+
+        if !stateless {
+            if !advisory && !high_confidence && low_static_risk {
+                decay_hidden_state(&mut h_out_vec, BENIGN_HIDDEN_STATE_DECAY, BENIGN_HIDDEN_STATE_CLAMP);
+            }
+            self.states.insert(entity_key.clone(), h_out_vec, advisory || high_confidence);
+            let history_active = advisory || high_confidence || risk_score >= EDGE_ESCALATION_THRESHOLD;
+            self.emb_history.push_step(
+                entity_key.clone(),
+                q_emb,
+                q_scale,
+                clean_dt,
+                history_active,
+                EDGE_MAX_HISTORY_STEPS,
+            );
+        }
 
         let mut best_fam_idx = 0usize;
         let mut best_fam_val = f32::NEG_INFINITY;
@@ -849,7 +906,7 @@ impl Engine {
         }
         self.recent_latencies_ms.push_back(latency_ms);
 
-        let escalation_payload = if risk_score >= EDGE_ESCALATION_THRESHOLD {
+        let escalation_payload = if !stateless && risk_score >= EDGE_ESCALATION_THRESHOLD {
             self.emb_history.get(&entity_key).map(|hist| {
                 let mut raw_bytes = Vec::with_capacity(hist.len() * 128);
                 let mut scales = Vec::with_capacity(hist.len());
@@ -1279,6 +1336,8 @@ fn main() {
                         features: step.feats.clone(),
                         delta_t: step.dt,
                         input_ids: step.input_ids.clone(),
+                        surface: String::new(),
+                        stateless: false,
                     })
                     .unwrap_or_else(|e| {
                         panic!("golden vector {} step {} score failed: {e}", v.index, step_idx + 1)
@@ -1475,7 +1534,51 @@ mod tests {
             features,
             delta_t,
             input_ids: None,
+            surface: String::new(),
+            stateless: false,
         }
+    }
+
+    #[test]
+    fn entity_states_demotes_active_entity_after_two_consecutive_benign_steps() {
+        let mut states = EntityStates::new(40);
+        states.insert("sess".to_string(), vec![1.0f32; STATE_FLOATS], true);
+        assert!(states.is_active("sess"));
+
+        // 1st benign step: still active.
+        states.insert("sess".to_string(), vec![1.0f32; STATE_FLOATS], false);
+        assert!(states.is_active("sess"));
+
+        // Another alert resets the consecutive benign counter.
+        states.insert("sess".to_string(), vec![1.0f32; STATE_FLOATS], true);
+        assert!(states.is_active("sess"));
+
+        // 1st benign step after reset: still active.
+        states.insert("sess".to_string(), vec![1.0f32; STATE_FLOATS], false);
+        assert!(states.is_active("sess"));
+
+        // 2nd consecutive benign step: demoted out of active AND decayed.
+        states.insert("sess".to_string(), vec![1.0f32; STATE_FLOATS], false);
+        assert!(!states.is_active("sess"));
+        let stored = states.get("sess").expect("demoted state should remain in passive tier");
+        assert!(stored.iter().all(|&v| (v - BENIGN_HIDDEN_STATE_DECAY).abs() < 1e-5));
+    }
+
+    #[test]
+    fn score_request_stateless_deserializes_with_false_default_and_true_override() {
+        let default_req: ScoreRequest = serde_json::from_str(
+            r#"{"entityId":"mcp-session:wiki","canonicalText":"[SURF:mcp_agent_tool]","features":[0.8],"deltaT":0.2}"#,
+        )
+        .unwrap();
+        assert!(!default_req.stateless);
+        assert!(default_req.surface.is_empty());
+
+        let stateless_req: ScoreRequest = serde_json::from_str(
+            r#"{"entityId":"mcp-session:wiki","canonicalText":"[SURF:mcp_agent_tool]","features":[0.8],"deltaT":0.2,"surface":"mcp_agent_tool","stateless":true}"#,
+        )
+        .unwrap();
+        assert!(stateless_req.stateless);
+        assert_eq!(stateless_req.surface, "mcp_agent_tool");
     }
 
     #[test]
