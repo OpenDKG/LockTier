@@ -71,6 +71,7 @@ public sealed class AiHarnessPrivacyUiTests : IDisposable
             Path.Combine(repoRoot, "src", "LockTier.UI.Avalonia", "Views", "PrivacyShieldView.axaml"),
             Path.Combine(repoRoot, "src", "LockTier.UI.Avalonia", "Views", "AgentHealthView.axaml"),
             Path.Combine(repoRoot, "src", "LockTier.UI.Avalonia", "Views", "SimpleHomeView.axaml"),
+            Path.Combine(repoRoot, "src", "LockTier.UI.Avalonia", "Views", "PlansAndPricingView.axaml"),
         };
 
         foreach (var path in files)

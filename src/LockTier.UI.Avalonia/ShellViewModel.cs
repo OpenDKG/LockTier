@@ -233,6 +233,13 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             apiKeyProtector: apiKeyProtector ?? new UnsupportedApiKeyProtector(),
             timers: timers,
             openDeploymentKit: () => NavigatePreservingUiMode(EnterpriseGuide));
+        PlansAndPricing = new PlansAndPricingPageViewModel(
+            interaction,
+            openLicenseActivation: () =>
+            {
+                Enterprise.ShowLicenseOverview();
+                NavigatePreservingUiMode(Enterprise);
+            });
         EnterpriseCompliance = new EnterpriseCompliancePageViewModel(
             interaction,
             Enterprise,
@@ -1243,6 +1250,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     public AboutLockTierPageViewModel AboutLockTier { get; }
 
+    public PlansAndPricingPageViewModel PlansAndPricing { get; }
+
     public EnterprisePageViewModel Enterprise { get; }
 
     public EnterpriseCompliancePageViewModel EnterpriseCompliance { get; }
@@ -1275,6 +1284,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsSettingsPageSelected));
         OnPropertyChanged(nameof(IsSupportPageSelected));
         OnPropertyChanged(nameof(IsAboutPageSelected));
+        OnPropertyChanged(nameof(IsPlansPricingPageSelected));
 
         if (_presentationVisible)
         {

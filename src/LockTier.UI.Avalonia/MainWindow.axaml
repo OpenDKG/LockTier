@@ -125,6 +125,9 @@
     <DataTemplate DataType="local:AboutLockTierPageViewModel">
       <views:AboutLockTierView />
     </DataTemplate>
+    <DataTemplate DataType="local:PlansAndPricingPageViewModel">
+      <views:PlansAndPricingView />
+    </DataTemplate>
     <DataTemplate DataType="local:EnterprisePageViewModel">
       <views:EnterpriseView />
     </DataTemplate>
@@ -899,6 +902,15 @@
               <PathIcon Width="14" Height="14" Data="{DynamicResource LockTier.Icon.InfoCircle}"
                         Foreground="{DynamicResource LockTier.TextSecondary}" VerticalAlignment="Center" />
               <TextBlock Text="About LockTier" FontSize="12" VerticalAlignment="Center"
+                         IsVisible="{Binding IsSidebarExpanded}" />
+            </StackPanel>
+          </Button>
+          <Button Classes="sidebar-utility" Classes.active="{Binding IsPlansPricingPageSelected}"
+                  Command="{Binding OpenPlansPricingPageCommand}" ToolTip.Tip="Plans &amp; Pricing">
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+              <PathIcon Width="14" Height="14" Data="{DynamicResource LockTier.Icon.Pricing}"
+                        Foreground="{DynamicResource LockTier.Accent}" VerticalAlignment="Center" />
+              <TextBlock Text="Plans &amp; Pricing" FontSize="12" VerticalAlignment="Center"
                          IsVisible="{Binding IsSidebarExpanded}" />
             </StackPanel>
           </Button>

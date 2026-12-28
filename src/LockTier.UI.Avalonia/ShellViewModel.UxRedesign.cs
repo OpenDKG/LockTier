@@ -74,6 +74,8 @@ public sealed partial class ShellViewModel
 
     public bool IsAboutPageSelected => ReferenceEquals(SelectedPage, AboutLockTier);
 
+    public bool IsPlansPricingPageSelected => ReferenceEquals(SelectedPage, PlansAndPricing);
+
     [RelayCommand]
     private void OpenSettingsPage()
     {
@@ -93,6 +95,13 @@ public sealed partial class ShellViewModel
     {
         _explicitActiveSubTab = null;
         SelectedPage = AboutLockTier;
+    }
+
+    [RelayCommand]
+    private void OpenPlansPricingPage()
+    {
+        _explicitActiveSubTab = null;
+        SelectedPage = PlansAndPricing;
     }
 
     public bool IsCompactScale => string.Equals(SelectedUiScale, "Compact", StringComparison.OrdinalIgnoreCase);
@@ -205,12 +214,12 @@ public sealed partial class ShellViewModel
             _allQuickJumpItems.Add(new QuickJumpItem("Enterprise", "Compliance", "2-Way PII DLP, industry packs and evidence export", EnterpriseCompliance));
             _allQuickJumpItems.Add(new QuickJumpItem("Enterprise", "Deployment Kit", "MDM policy generator (Intune/Jamf/GPO)", EnterpriseGuide));
             _allQuickJumpItems.Add(new QuickJumpItem("Enterprise", "Enterprise Guide", "Team walkthrough: licensing, SIEM and rollout", EnterpriseHowTo));
-            _allQuickJumpItems.Add(new QuickJumpItem("Enterprise", "Plans & Pricing", "Compare Free, Pro, Team and Enterprise plans", Enterprise, () => Enterprise.ShowPlansPricing()));
         }
 
         _allQuickJumpItems.Add(new QuickJumpItem("General", "Settings", "Appearance, updates, install profile and license", Settings));
         _allQuickJumpItems.Add(new QuickJumpItem("General", "Community Guide", "Visual walkthrough of LockTier's 13 free layers", Support));
         _allQuickJumpItems.Add(new QuickJumpItem("General", "About LockTier", "Core architecture and version details", AboutLockTier));
+        _allQuickJumpItems.Add(new QuickJumpItem("General", "Plans & Pricing", "Compare Free, Pro, Team and Enterprise plans", PlansAndPricing));
 
         FilterQuickJumpItems();
     }
@@ -342,7 +351,6 @@ public sealed partial class ShellViewModel
             ActiveDomainSubTabs.Add(new DomainSubTabItem("Compliance", EnterpriseCompliance));
             ActiveDomainSubTabs.Add(new DomainSubTabItem("Deployment Kit", EnterpriseGuide));
             ActiveDomainSubTabs.Add(new DomainSubTabItem("Enterprise Guide", EnterpriseHowTo));
-            ActiveDomainSubTabs.Add(new DomainSubTabItem("Plans & Pricing", Enterprise, () => Enterprise.ShowPlansPricing()));
         }
 
         // Highlight the matching sub-tab (prefer explicit selection when multiple sub-tabs share a target page).
