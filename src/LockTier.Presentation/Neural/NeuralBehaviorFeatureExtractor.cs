@@ -51,8 +51,25 @@ public static class NeuralBehaviorFeatureExtractor
 
     private static readonly Regex MultiSpaceRx = new(@"\s{2,}", RegexOptions.Compiled, RxTimeout);
     private static readonly Regex UrlRx = new(@"(?i)\b(?:https?|ftp|ssh)://[^\s""']+", RegexOptions.Compiled, RxTimeout);
-    private static readonly Regex IpLiteralRx = new(@"\b(?:\d{1,3}\.){3}\d{1,3}\b", RegexOptions.Compiled, RxTimeout);
-    private static readonly Regex HiddenFlagRx = new(@"(?i)(?:(?:\s|^)-[we]\s+hidden|(?:\s|^)-enc(?:odedcommand)?\b|(?:\s|^)-ec\b|(?:\s|^)-ep\s+bypass\b|(?:\s|^)-nop\b|\bmshta\b|\bcertutil\b.*-urlcache)", RegexOptions.Compiled, RxTimeout);
+    private static readonly Regex IpLiteralRx = new(@"\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b", RegexOptions.Compiled, RxTimeout);
+    private static readonly Regex VersionPrefixRx = new(@"(?i)(?:\b(?:assembly|file|informational|product)?version\s*[=:(]\s*[""']?|\bv)$", RegexOptions.Compiled, RxTimeout);
+    private static readonly Regex NetworkContextRx = new(@"(?i)(?:://|@|\b(?:curl|wget|ssh|scp|sftp|nc|ncat|netcat|ping|telnet|ftp|http|https|tcp|udp|connect|socket|invoke-webrequest|iwr|irm|invoke-restmethod)\b)", RegexOptions.Compiled, RxTimeout);
+    private static readonly Regex Base64CandidateRx = new(@"[A-Za-z0-9+/]{24,}={0,2}", RegexOptions.Compiled, RxTimeout);
+    private static readonly Regex PureHexRx = new(@"^[0-9a-fA-F]+$", RegexOptions.Compiled, RxTimeout);
+    private static readonly Regex HiddenDirectRx = new(@"(?i)(?:(?:\s|^)-[we]\s+hidden\b|(?:\s|^)-windowstyle\s+hidden\b|(?:\s|^)-ep\s+bypass\b|(?:\s|^)-executionpolicy\s+bypass\b|\bmshta(?:\.exe)?\b)", RegexOptions.Compiled, RxTimeout);
+    private static readonly Regex HiddenCertutilRx = new(@"(?i)\bcertutil(?:\.exe)?\b.*[-/](?:urlcache|verifyctl|decode|exportpfx)\b", RegexOptions.Compiled, RxTimeout);
+    private static readonly Regex HiddenNopIexRx = new(@"(?i)(?:\s|^)-nop(?:rofile)?\b.*\b(?:iex|invoke-expression)\b", RegexOptions.Compiled, RxTimeout);
+    private static readonly Regex PowerShellBinaryRx = new(@"(?i)\b(?:powershell|pwsh)(?:\.exe)?\b", RegexOptions.Compiled, RxTimeout);
+    private static readonly Regex PowerShellCommandFlagRx = new(@"(?i)(?:\s)-(?:command|c)\b", RegexOptions.Compiled, RxTimeout);
+    private static readonly Regex PowerShellEncodedFlagRx = new(@"(?i)(?:\s|^)-(?:enc(?:odedcommand)?|ec)\b", RegexOptions.Compiled, RxTimeout);
+
+    private static readonly HashSet<string> BenignPowerShellTailPipes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ConvertTo-Json",
+        "Format-Table",
+        "Out-String",
+        "Out-Null",
+    };
 
     private static bool IsZeroWidthOrBidi(int runeValue) =>
         runeValue is 0x200B or 0x200C or 0x200D or 0x200E or 0x200F
@@ -136,7 +153,8 @@ public static class NeuralBehaviorFeatureExtractor
     {
         ArgumentNullException.ThrowIfNull(ev);
 
-        var redactedBody = RedactText(ev.Text, 384);
+        var redactedFull = RedactText(ev.Text, 4096);
+        var redactedBody = SliceByRunes(redactedFull, 384);
         var redactedDom = RedactText(ev.Domain, 128);
         var surfClean = (ev.Surface ?? string.Empty).Trim();
         var appClean = SliceByRunes((ev.AppFamily ?? "unknown").Trim().ToLowerInvariant(), 32);
@@ -172,20 +190,7 @@ public static class NeuralBehaviorFeatureExtractor
             }
         }
 
-        var pipes = 0;
-        if (!ev.SuppressPipeChains)
-        {
-            for (var i = 0; i < redactedBody.Length; i++)
-            {
-                var ch = redactedBody[i];
-                if (ch == '|' || ch == ';') pipes++;
-                else if (ch == '&' && i + 1 < redactedBody.Length && redactedBody[i + 1] == '&')
-                {
-                    pipes++;
-                    i++;
-                }
-            }
-        }
+        var pipes = ev.SuppressPipeChains ? 0 : CountQuoteAwarePipeChains(redactedFull);
 
         var textLenNorm = (float)Math.Min(1.0, Math.Log(1.0 + runeCount) / 7.0);
         var entNorm = (float)Math.Min(1.0, ShannonEntropy(redactedBody) / 6.0);
@@ -193,8 +198,8 @@ public static class NeuralBehaviorFeatureExtractor
         var nonAsciiRatio = (float)Math.Min(1.0, nonAsciiCount / Math.Max(1.0, runeCount));
         var pipeChains = (float)Math.Min(1.0, pipes / 6.0);
         var urlCnt = (float)Math.Min(1.0, UrlRx.Count(redactedBody) / 4.0);
-        var hasIp = IpLiteralRx.IsMatch(redactedBody) ? 1.0f : 0.0f;
-        var hasHidden = HiddenFlagRx.IsMatch(redactedBody) ? 1.0f : 0.0f;
+        var hasIp = HasPublicIpLiteral(redactedBody, surfClean) ? 1.0f : 0.0f;
+        var hasHidden = HasHiddenFlags(redactedBody) ? 1.0f : 0.0f;
         var (dnsEnt, dnsDepth) = DnsStats(redactedDom);
 
         var feats = new float[NumFeatures]
@@ -259,27 +264,298 @@ public static class NeuralBehaviorFeatureExtractor
         return ent;
     }
 
-    private static float LongestBase64Ratio(string s, int runeCount)
+    private static int CountQuoteAwarePipeChains(string text)
     {
-        if (string.IsNullOrEmpty(s) || runeCount <= 0) return 0.0f;
-        var best = 0;
-        var cur = 0;
-        foreach (var rune in s.EnumerateRunes())
+        if (string.IsNullOrEmpty(text)) return 0;
+
+        var pipes = 0;
+        var inSingle = false;
+        var inDouble = false;
+
+        for (var i = 0; i < text.Length; i++)
         {
-            var v = rune.Value;
-            var isB64 = (v is >= 'A' and <= 'Z') || (v is >= 'a' and <= 'z') || (v is >= '0' and <= '9') || v is '+' or '/' or '=';
-            if (isB64)
+            var ch = text[i];
+            if (inDouble)
             {
-                cur++;
-                if (cur > best) best = cur;
+                if (ch == '\\' && i + 1 < text.Length)
+                {
+                    i++;
+                }
+                else if (ch == '"')
+                {
+                    inDouble = false;
+                }
+                continue;
             }
-            else
+
+            if (inSingle)
             {
-                cur = 0;
+                if (ch == '\'')
+                {
+                    inSingle = false;
+                }
+                continue;
+            }
+
+            if (ch == '"')
+            {
+                inDouble = true;
+                continue;
+            }
+
+            if (ch == '\'')
+            {
+                inSingle = true;
+                continue;
+            }
+
+            if (ch == ';')
+            {
+                pipes++;
+            }
+            else if (ch == '&' && i + 1 < text.Length && text[i + 1] == '&')
+            {
+                pipes++;
+                i++;
+            }
+            else if (ch == '|')
+            {
+                if (i + 1 < text.Length && text[i + 1] == '|')
+                {
+                    pipes++;
+                    i++;
+                }
+                else if (!IsBenignPowerShellFormattingPipe(text, i + 1))
+                {
+                    pipes++;
+                }
             }
         }
 
+        return pipes;
+    }
+
+    private static bool IsBenignPowerShellFormattingPipe(string text, int startIndex)
+    {
+        var i = startIndex;
+        while (i < text.Length && char.IsWhiteSpace(text[i]))
+        {
+            i++;
+        }
+
+        var tokenStart = i;
+        while (i < text.Length && (char.IsLetterOrDigit(text[i]) || text[i] == '-'))
+        {
+            i++;
+        }
+
+        if (i <= tokenStart) return false;
+        var cmdlet = text.Substring(tokenStart, i - tokenStart);
+        return BenignPowerShellTailPipes.Contains(cmdlet);
+    }
+
+    private static bool HasHiddenFlags(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        try
+        {
+            if (HiddenDirectRx.IsMatch(text) || HiddenCertutilRx.IsMatch(text) || HiddenNopIexRx.IsMatch(text))
+            {
+                return true;
+            }
+
+            foreach (Match psMatch in PowerShellBinaryRx.Matches(text))
+            {
+                var afterPs = text.Substring(psMatch.Index + psMatch.Length);
+                var cmdMatch = PowerShellCommandFlagRx.Match(afterPs);
+                var preCommand = cmdMatch.Success ? afterPs.Substring(0, cmdMatch.Index) : afterPs;
+                if (PowerShellEncodedFlagRx.IsMatch(preCommand))
+                {
+                    return true;
+                }
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+        }
+
+        return false;
+    }
+
+    private static bool HasPublicIpLiteral(string text, string surface)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+
+        var isNetworkSurface = surface.Equals("network_flow", StringComparison.OrdinalIgnoreCase)
+            || surface.Equals("dns_query", StringComparison.OrdinalIgnoreCase);
+
+        try
+        {
+            var hasNetworkContext = isNetworkSurface || NetworkContextRx.IsMatch(text);
+            foreach (Match m in IpLiteralRx.Matches(text))
+            {
+                if (!int.TryParse(m.Groups[1].Value, out var a) || a > 255
+                    || !int.TryParse(m.Groups[2].Value, out var b) || b > 255
+                    || !int.TryParse(m.Groups[3].Value, out var c) || c > 255
+                    || !int.TryParse(m.Groups[4].Value, out var d) || d > 255)
+                {
+                    continue;
+                }
+
+                // Exclude 0.0.0.0/8, loopback 127.0.0.0/8, RFC1918, and link-local 169.254.0.0/16.
+                if (a == 0
+                    || a == 127
+                    || a == 10
+                    || (a == 192 && b == 168)
+                    || (a == 172 && b is >= 16 and <= 31)
+                    || (a == 169 && b == 254))
+                {
+                    continue;
+                }
+
+                // Ignore .NET / SemVer 4-octet version strings outside network contexts.
+                var prefixStart = Math.Max(0, m.Index - 24);
+                var prefix = text.Substring(prefixStart, m.Index - prefixStart);
+                if (VersionPrefixRx.IsMatch(prefix))
+                {
+                    continue;
+                }
+
+                var afterIdx = m.Index + m.Length;
+                var hasPortOrPath = afterIdx < text.Length && (text[afterIdx] == ':' || text[afterIdx] == '/');
+                if (!hasNetworkContext && !hasPortOrPath && a <= 9)
+                {
+                    continue;
+                }
+
+                return true;
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+        }
+
+        return false;
+    }
+
+    private static float LongestBase64Ratio(string s, int runeCount)
+    {
+        if (string.IsNullOrEmpty(s) || runeCount <= 0) return 0.0f;
+
+        List<(int Start, int End)>? urlSpans = null;
+        try
+        {
+            foreach (Match um in UrlRx.Matches(s))
+            {
+                urlSpans ??= [];
+                urlSpans.Add((um.Index, um.Index + um.Length));
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+        }
+
+        var best = 0;
+        try
+        {
+            foreach (Match m in Base64CandidateRx.Matches(s))
+            {
+                var token = m.Value;
+                if (token.Length < 24) continue;
+
+                var start = m.Index;
+                var end = m.Index + m.Length;
+                if (urlSpans is not null && OverlapsAnySpan(start, end, urlSpans))
+                {
+                    continue;
+                }
+
+                if (IsPureHex(token)) continue;
+                if (IsLikelyPathSegment(s, start, end, token)) continue;
+
+                var hasUpper = false;
+                var hasLower = false;
+                var hasDigit = false;
+                var hasSymbol = false;
+                var hasTrailingEquals = token.EndsWith('=');
+
+                foreach (var ch in token)
+                {
+                    if (ch is >= 'A' and <= 'Z') hasUpper = true;
+                    else if (ch is >= 'a' and <= 'z') hasLower = true;
+                    else if (ch is >= '0' and <= '9') hasDigit = true;
+                    else if (ch is '+' or '/') hasSymbol = true;
+                }
+
+                // Reject pure letters.
+                if (!hasDigit && !hasSymbol && !hasTrailingEquals)
+                {
+                    continue;
+                }
+
+                var charClasses = (hasUpper ? 1 : 0) + (hasLower ? 1 : 0) + (hasDigit ? 1 : 0) + (hasSymbol ? 1 : 0);
+                var classesOk = charClasses >= 3 || (hasTrailingEquals && hasUpper && hasLower && hasDigit);
+                if (!classesOk)
+                {
+                    continue;
+                }
+
+                if (ShannonEntropy(token) < 3.8)
+                {
+                    continue;
+                }
+
+                if (token.Length > best)
+                {
+                    best = token.Length;
+                }
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+        }
+
         return best >= 24 ? (float)Math.Min(1.0, best / Math.Max(1.0, runeCount)) : 0.0f;
+    }
+
+    private static bool OverlapsAnySpan(int start, int end, List<(int Start, int End)> spans)
+    {
+        foreach (var (s, e) in spans)
+        {
+            if (start < e && end > s) return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsPureHex(string token) =>
+        !token.EndsWith('=') && PureHexRx.IsMatch(token);
+
+    private static bool IsLikelyPathSegment(string fullText, int start, int end, string token)
+    {
+        if (!token.Contains('/')) return false;
+        if (token.Contains('+') || token.EndsWith('=')) return false;
+
+        // Preceded by path root/prefix or followed by a file extension (e.g. .cs, .json).
+        if (start > 0 && (fullText[start - 1] == '/' || fullText[start - 1] == '\\'))
+        {
+            return true;
+        }
+
+        if (end + 1 < fullText.Length && fullText[end] == '.' && char.IsLetter(fullText[end + 1]))
+        {
+            return true;
+        }
+
+        var digitCount = 0;
+        var slashCount = 0;
+        foreach (var ch in token)
+        {
+            if (ch == '/') slashCount++;
+            else if (ch is >= '0' and <= '9') digitCount++;
+        }
+
+        return slashCount >= 2 && digitCount <= 2;
     }
 
     private static (float Entropy, float Depth) DnsStats(string domain)

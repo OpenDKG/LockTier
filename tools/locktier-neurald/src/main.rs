@@ -218,27 +218,30 @@ impl EntityStates {
         self.active.peek(key).is_some()
     }
 
-    fn insert(&mut self, key: String, mut value: Vec<f32>, active: bool) {
+    fn insert(&mut self, key: String, value: Vec<f32>, active: bool) -> bool {
         if active {
             self.consecutive_benign.remove(&key);
             self.passive.pop(&key);
             if let Some((evicted, _)) = self.active.push(key, value) {
                 self.consecutive_benign.remove(&evicted);
             }
+            false
         } else if self.active.peek(&key).is_some() {
             let count = self.consecutive_benign.entry(key.clone()).or_insert(0);
             *count = count.saturating_add(1);
-            if *count >= 2 {
+            if *count >= 4 {
                 self.active.pop(&key);
                 self.consecutive_benign.remove(&key);
-                decay_hidden_state(&mut value, BENIGN_HIDDEN_STATE_DECAY, BENIGN_HIDDEN_STATE_CLAMP);
                 self.passive.put(key, value);
+                true
             } else {
                 self.active.put(key, value);
+                false
             }
         } else {
             self.consecutive_benign.remove(&key);
             self.passive.put(key, value);
+            false
         }
     }
 
@@ -662,8 +665,10 @@ fn is_low_static_risk(features: &[f32]) -> bool {
     }
     // Feature indices from NeuralBehaviorFeatureExtractor:
     // [0]=surfId (network_flow=0.2), [5]=IsSignedBinary, [7]=IsTempOrDownloads,
-    // [9]=IsLolbin, [13]=b64Ratio, [15]=pipeChains, [17]=hasIp, [18]=hasHidden,
-    // [21]=PortBucket (C2=0.9), [25]=DeterministicRuleHit, [28]=TouchesSensitivePath,
+    // [9]=IsLolbin, [13]=b64Ratio, [15]=pipeChains, [16]=urlCnt, [17]=hasIp,
+    // [18]=hasHidden, [19]=DestIsPublic, [20]=DestIsNewEndpoint,
+    // [21]=PortBucket (C2=0.9), [22]=dnsEnt, [24]=IsProtectedInfraDomain (1.0=benign),
+    // [25]=DeterministicRuleHit, [28]=TouchesSensitivePath,
     // [29]=PaymentIntentFlag, [30]=DlpHitCount.
     let is_network_flow = (features[0] - 0.2).abs() < 0.05;
     let is_signed = features[5] >= 0.5;
@@ -671,14 +676,25 @@ fn is_low_static_risk(features: &[f32]) -> bool {
     features[7] < 0.5
         && features[9] < 0.5
         && features[13] < 0.35
-        && features[15] < 0.5
+        && features[15] < 0.1
+        && features[16] < 0.1
         && ip_ok
         && features[18] < 0.5
+        && features[19] < 0.5
+        && features[20] < 0.5
         && features[21] < 0.85
+        && features[22] < 0.6
         && features[25] < 0.5
         && features[28] < 0.5
         && features[29] < 0.5
         && features[30] < 0.1
+}
+
+fn l2_norm(v: &[f32]) -> f32 {
+    v.iter()
+        .map(|&x| if x.is_finite() { x * x } else { 0.0 })
+        .sum::<f32>()
+        .sqrt()
 }
 
 fn decay_hidden_state(state: &mut [f32], factor: f32, max_abs: f32) {
@@ -807,6 +823,7 @@ impl Engine {
         if !stateless && !was_active && low_static_risk {
             decay_hidden_state(&mut h_in_vec, BENIGN_PRE_STEP_DECAY, BENIGN_HIDDEN_STATE_CLAMP);
         }
+        let h_in_l2 = l2_norm(&h_in_vec);
 
         let (q_emb, q_scale) = quantize_embedding_i8(&emb_vec);
         let emb_tensor = Tensor::from_array(([1usize, emb_vec.len()], emb_vec.clone()))
@@ -833,7 +850,8 @@ impl Engine {
         let mut advisory = risk_score >= self.calibration.advisory_threshold;
         let mut high_confidence = risk_score >= self.calibration.high_confidence_threshold;
 
-        if !stateless && is_mcp_agent_tool && advisory && was_active && low_static_risk {
+        let mut rescued = false;
+        if !stateless && is_mcp_agent_tool && advisory && low_static_risk && (was_active || h_in_l2 > 0.5) {
             let ss_emb_tensor = Tensor::from_array(([1usize, emb_vec.len()], emb_vec))
                 .map_err(|e| format!("single-shot emb tensor: {e}"))?;
             let ss_dt_tensor = Tensor::from_array(([1usize, 1usize], vec![clean_dt]))
@@ -851,20 +869,24 @@ impl Engine {
                 (r[0], f.to_vec(), c.to_vec())
             };
             let single_shot_risk = sigmoid(ss_risk_logit / temp);
-            if single_shot_risk < 0.50 {
+            if single_shot_risk < 0.20 {
                 risk_score = single_shot_risk;
                 advisory = risk_score >= self.calibration.advisory_threshold;
                 high_confidence = risk_score >= self.calibration.high_confidence_threshold;
                 fam_slice = ss_fam_slice;
                 conc_slice = ss_conc_slice;
+                rescued = true;
             }
         }
 
         if !stateless {
-            if !advisory && !high_confidence && low_static_risk {
+            if rescued || (!advisory && !high_confidence && low_static_risk) {
                 decay_hidden_state(&mut h_out_vec, BENIGN_HIDDEN_STATE_DECAY, BENIGN_HIDDEN_STATE_CLAMP);
             }
-            self.states.insert(entity_key.clone(), h_out_vec, advisory || high_confidence);
+            let demoted = self.states.insert(entity_key.clone(), h_out_vec, advisory || high_confidence);
+            if demoted {
+                self.emb_history.remove(&entity_key);
+            }
             let history_active = advisory || high_confidence || risk_score >= EDGE_ESCALATION_THRESHOLD;
             self.emb_history.push_step(
                 entity_key.clone(),
@@ -1540,28 +1562,30 @@ mod tests {
     }
 
     #[test]
-    fn entity_states_demotes_active_entity_after_two_consecutive_benign_steps() {
+    fn entity_states_demotes_active_entity_after_four_consecutive_benign_steps_without_double_decay() {
         let mut states = EntityStates::new(40);
-        states.insert("sess".to_string(), vec![1.0f32; STATE_FLOATS], true);
+        assert!(!states.insert("sess".to_string(), vec![1.0f32; STATE_FLOATS], true));
         assert!(states.is_active("sess"));
 
         // 1st benign step: still active.
-        states.insert("sess".to_string(), vec![1.0f32; STATE_FLOATS], false);
+        assert!(!states.insert("sess".to_string(), vec![1.0f32; STATE_FLOATS], false));
         assert!(states.is_active("sess"));
 
         // Another alert resets the consecutive benign counter.
-        states.insert("sess".to_string(), vec![1.0f32; STATE_FLOATS], true);
+        assert!(!states.insert("sess".to_string(), vec![1.0f32; STATE_FLOATS], true));
         assert!(states.is_active("sess"));
 
-        // 1st benign step after reset: still active.
-        states.insert("sess".to_string(), vec![1.0f32; STATE_FLOATS], false);
-        assert!(states.is_active("sess"));
+        // 1st, 2nd, 3rd benign steps after reset: still active.
+        for _ in 0..3 {
+            assert!(!states.insert("sess".to_string(), vec![0.45f32; STATE_FLOATS], false));
+            assert!(states.is_active("sess"));
+        }
 
-        // 2nd consecutive benign step: demoted out of active AND decayed.
-        states.insert("sess".to_string(), vec![1.0f32; STATE_FLOATS], false);
+        // 4th consecutive benign step: demoted out of active WITHOUT double-decaying the passed state.
+        assert!(states.insert("sess".to_string(), vec![0.45f32; STATE_FLOATS], false));
         assert!(!states.is_active("sess"));
         let stored = states.get("sess").expect("demoted state should remain in passive tier");
-        assert!(stored.iter().all(|&v| (v - BENIGN_HIDDEN_STATE_DECAY).abs() < 1e-5));
+        assert!(stored.iter().all(|&v| (v - 0.45f32).abs() < 1e-5));
     }
 
     #[test]
@@ -1897,18 +1921,45 @@ mod tests {
     fn is_low_static_risk_distinguishes_benign_from_suspicious_features() {
         let benign = vec![0.0f32; 32];
         assert!(is_low_static_risk(&benign));
-        for idx in [7usize, 9, 13, 15, 17, 18, 21, 25, 28, 29, 30] {
+        for idx in [7usize, 9, 13, 15, 16, 17, 18, 19, 20, 21, 22, 25, 28, 29, 30] {
             let mut suspicious = benign.clone();
             suspicious[idx] = 1.0;
             assert!(!is_low_static_risk(&suspicious), "feature index {idx} should not be low static risk");
         }
-        // Signed non-LOLBin network_flow to non-C2 port with IP literal is allowed low static risk.
+        // Tightened threshold boundaries: pipes >= 0.1, urlCnt >= 0.1, dnsEnt >= 0.6.
+        let mut with_pipe = benign.clone();
+        with_pipe[15] = 0.1;
+        assert!(!is_low_static_risk(&with_pipe));
+
+        let mut with_url = benign.clone();
+        with_url[16] = 0.1;
+        assert!(!is_low_static_risk(&with_url));
+
+        let mut with_dns_ent = benign.clone();
+        with_dns_ent[22] = 0.6;
+        assert!(!is_low_static_risk(&with_dns_ent));
+
+        // IsProtectedInfraDomain (index 24) being 1.0 is benign and must not disqualify low static risk.
+        let mut protected_infra = benign.clone();
+        protected_infra[24] = 1.0;
+        assert!(is_low_static_risk(&protected_infra));
+
+        // Signed non-LOLBin network_flow to non-C2 port with IP literal (non-public/non-new) is allowed low static risk.
         let mut signed_net_ip = vec![0.0f32; 32];
         signed_net_ip[0] = 0.2; // network_flow
         signed_net_ip[5] = 1.0; // IsSignedBinary
         signed_net_ip[17] = 1.0; // hasIp
         signed_net_ip[21] = 0.2; // PortBucket (443)
         assert!(is_low_static_risk(&signed_net_ip));
+
+        // Public or new endpoint on network_flow is never low static risk even when signed.
+        let mut signed_net_public = signed_net_ip.clone();
+        signed_net_public[19] = 1.0;
+        assert!(!is_low_static_risk(&signed_net_public));
+
+        let mut signed_net_new = signed_net_ip.clone();
+        signed_net_new[20] = 1.0;
+        assert!(!is_low_static_risk(&signed_net_new));
 
         // C2 port on network_flow is never low static risk even when signed.
         let mut signed_net_c2 = signed_net_ip.clone();
