@@ -108,31 +108,6 @@
                        FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
           </StackPanel>
         </Border>
-
-        <Border Classes="card" Padding="16">
-          <StackPanel Spacing="8">
-            <controls:LockTierSelectableTextBlock Text="Updates" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
-            <CheckBox Content="Check for updates" IsChecked="{Binding CheckForUpdates}"
-                      Foreground="{DynamicResource LockTier.TextPrimary}" />
-            <StackPanel Orientation="Horizontal" Spacing="8">
-              <Button Content="Check for updates now" Command="{Binding CheckForUpdatesNowCommand}"
-                      IsEnabled="{Binding !IsCheckingForUpdates}" Padding="12,6" />
-            </StackPanel>
-            <controls:LockTierSelectableTextBlock Text="{Binding UpdateCheckStatusText}" FontSize="10.5"
-                                               Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
-            <controls:LockTierSelectableTextBlock Text="Checks OpenDKG/LockTier for newer stable releases on startup and every 6 hours."
-                       FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
-            <Border Height="1" Background="{DynamicResource LockTier.Border}" Margin="0,4,0,2" />
-            <controls:LockTierSelectableTextBlock Text="Local data &amp; privacy" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
-            <StackPanel Orientation="Horizontal" Spacing="8">
-              <Button Content="Clear local logs &amp; cache" Command="{Binding ClearLocalDataCommand}" Padding="12,6" />
-            </StackPanel>
-            <controls:LockTierSelectableTextBlock Text="{Binding ClearLocalDataStatusText}" FontSize="10.5"
-                                               Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
-            <controls:LockTierSelectableTextBlock Text="Removes per-user logs, evidence trails, cached snapshots, and crash dumps without changing firewall rules."
-                       FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
-          </StackPanel>
-        </Border>
       </StackPanel>
 
       <StackPanel Grid.Column="2" Spacing="14" VerticalAlignment="Top">
@@ -268,6 +243,31 @@
                                                Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
             <controls:LockTierSelectableTextBlock Text="{Binding AboutAffiliation}" FontSize="10"
                                                Foreground="{DynamicResource LockTier.Accent}" TextWrapping="Wrap" />
+          </StackPanel>
+        </Border>
+
+        <Border Classes="card" Padding="16">
+          <StackPanel Spacing="8">
+            <controls:LockTierSelectableTextBlock Text="Updates" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
+            <CheckBox Content="Check for updates" IsChecked="{Binding CheckForUpdates}"
+                      Foreground="{DynamicResource LockTier.TextPrimary}" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Button Content="Check for updates now" Command="{Binding CheckForUpdatesNowCommand}"
+                      IsEnabled="{Binding !IsCheckingForUpdates}" Padding="12,6" />
+            </StackPanel>
+            <controls:LockTierSelectableTextBlock Text="{Binding UpdateCheckStatusText}" FontSize="10.5"
+                                               Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+            <controls:LockTierSelectableTextBlock Text="Checks OpenDKG/LockTier for newer stable releases on startup and every 6 hours."
+                       FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+            <Border Height="1" Background="{DynamicResource LockTier.Border}" Margin="0,4,0,2" />
+            <controls:LockTierSelectableTextBlock Text="Local data &amp; privacy" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Button Content="Clear local logs &amp; cache" Command="{Binding ClearLocalDataCommand}" Padding="12,6" />
+            </StackPanel>
+            <controls:LockTierSelectableTextBlock Text="{Binding ClearLocalDataStatusText}" FontSize="10.5"
+                                               Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+            <controls:LockTierSelectableTextBlock Text="Removes per-user logs, evidence trails, cached snapshots, and crash dumps without changing firewall rules."
+                       FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
           </StackPanel>
         </Border>
       </StackPanel>
