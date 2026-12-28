@@ -288,6 +288,12 @@ public sealed class LockTierGatewayEngine : IDisposable
     private readonly AgentPaymentGuardEngine? _paymentGuard;
     private readonly HttpClient _upstreamHttp;
     private readonly bool _ownsHttp;
+    private readonly int _maxRequestsPerMinute;
+    private readonly long _maxTokensPerHour;
+    private readonly object _velocityGate = new();
+    private readonly Queue<DateTimeOffset> _requestTimestamps = new();
+    private readonly Queue<(DateTimeOffset Timestamp, long Tokens)> _tokenUsageWindow = new();
+    private long _windowTokenTotal;
     private long _requestsInspected;
     private long _requestsBlocked;
     private long _requestsAudited;
@@ -311,7 +317,9 @@ public sealed class LockTierGatewayEngine : IDisposable
         AgentPaymentGuardEngine? paymentGuard = null,
         bool? enableInboundPiiDlp = null,
         bool enableSemanticShield = true,
-        bool allowUpstreamAuthPassthrough = false)
+        bool allowUpstreamAuthPassthrough = false,
+        int maxRequestsPerMinute = 0,
+        long maxTokensPerHour = 0)
     {
         _upstreamBaseUri = upstreamBaseUri ?? throw new ArgumentNullException(nameof(upstreamBaseUri));
         _mode = string.Equals(mode, "audit", StringComparison.OrdinalIgnoreCase) ? "audit" : "block";
@@ -323,6 +331,8 @@ public sealed class LockTierGatewayEngine : IDisposable
         _enableInboundPiiDlp = (enableInboundPiiDlp ?? enablePiiDlp) && _license.HasFeature("pii-dlp");
         _enableSemanticShield = enableSemanticShield;
         _allowUpstreamAuthPassthrough = allowUpstreamAuthPassthrough;
+        _maxRequestsPerMinute = Math.Max(0, maxRequestsPerMinute);
+        _maxTokensPerHour = Math.Max(0L, maxTokensPerHour);
         _customDlpRules = _license.HasFeature("custom-rules") && customDlpRules is not null
             ? customDlpRules
             : Array.Empty<CustomDlpRule>();
@@ -367,6 +377,175 @@ public sealed class LockTierGatewayEngine : IDisposable
     public bool IsSecretVaultActive => _secretVault is not null;
 
     public long VaultSecretsInjected => Interlocked.Read(ref _vaultSecretsInjected);
+
+    public int MaxRequestsPerMinute => _maxRequestsPerMinute;
+
+    public long MaxTokensPerHour => _maxTokensPerHour;
+
+    /// <summary>
+    /// Enforces the opt-in sliding 60-second request rate cap (<see cref="MaxRequestsPerMinute"/>).
+    /// Returns <c>true</c> when allowed (or when the cap is disabled / 0); returns <c>false</c>
+    /// when the cap is exceeded and the caller should respond with HTTP 429.
+    /// </summary>
+    public bool TryConsumeRequestSlot(DateTimeOffset? utcNow = null)
+    {
+        if (_maxRequestsPerMinute <= 0)
+        {
+            return true;
+        }
+
+        var now = utcNow ?? DateTimeOffset.UtcNow;
+        var cutoff = now - TimeSpan.FromSeconds(60);
+        lock (_velocityGate)
+        {
+            while (_requestTimestamps.Count > 0 && _requestTimestamps.Peek() <= cutoff)
+            {
+                _requestTimestamps.Dequeue();
+            }
+
+            if (_requestTimestamps.Count >= _maxRequestsPerMinute)
+            {
+                return false;
+            }
+
+            _requestTimestamps.Enqueue(now);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Returns <c>true</c> when the opt-in sliding 3600-second token budget
+    /// (<see cref="MaxTokensPerHour"/>) would be exceeded by <paramref name="incomingEstimatedTokens"/>.
+    /// </summary>
+    public bool IsTokenBudgetExceeded(long incomingEstimatedTokens = 0, DateTimeOffset? utcNow = null)
+    {
+        if (_maxTokensPerHour <= 0)
+        {
+            return false;
+        }
+
+        var now = utcNow ?? DateTimeOffset.UtcNow;
+        var cutoff = now - TimeSpan.FromSeconds(3600);
+        lock (_velocityGate)
+        {
+            PruneTokenWindowLocked(cutoff);
+            return _windowTokenTotal + Math.Max(0L, incomingEstimatedTokens) > _maxTokensPerHour;
+        }
+    }
+
+    /// <summary>
+    /// Records billable token usage into the sliding 3600-second velocity window.
+    /// </summary>
+    public void RecordTokenUsage(long tokens, DateTimeOffset? utcNow = null)
+    {
+        if (_maxTokensPerHour <= 0 || tokens <= 0)
+        {
+            return;
+        }
+
+        var now = utcNow ?? DateTimeOffset.UtcNow;
+        var cutoff = now - TimeSpan.FromSeconds(3600);
+        lock (_velocityGate)
+        {
+            PruneTokenWindowLocked(cutoff);
+            _tokenUsageWindow.Enqueue((now, tokens));
+            _windowTokenTotal += tokens;
+        }
+    }
+
+    private void PruneTokenWindowLocked(DateTimeOffset cutoff)
+    {
+        while (_tokenUsageWindow.Count > 0 && _tokenUsageWindow.Peek().Timestamp <= cutoff)
+        {
+            var expired = _tokenUsageWindow.Dequeue();
+            _windowTokenTotal = Math.Max(0L, _windowTokenTotal - expired.Tokens);
+        }
+    }
+
+    /// <summary>
+    /// Estimates token count from UTF-8 body byte length (~4 bytes per token).
+    /// </summary>
+    public static long EstimateTokensFromBody(string? bodyText)
+    {
+        if (string.IsNullOrEmpty(bodyText))
+        {
+            return 0;
+        }
+
+        return Math.Max(1L, Encoding.UTF8.GetByteCount(bodyText) / 4L);
+    }
+
+    /// <summary>
+    /// Extracts uncached billable token usage from an OpenAI/Anthropic JSON <c>usage</c> object,
+    /// explicitly excluding prompt-cache read tokens (<c>cache_read_input_tokens</c> and
+    /// <c>prompt_tokens_details.cached_tokens</c>) so long cached sessions do not trip false 429s.
+    /// Falls back to <paramref name="fallbackRequestTokens"/> + body-size estimation when no JSON
+    /// <c>usage</c> block is present.
+    /// </summary>
+    public static long ExtractOrEstimateResponseTokens(string? responseBody, long fallbackRequestTokens = 0)
+    {
+        if (!string.IsNullOrWhiteSpace(responseBody))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(responseBody, new JsonDocumentOptions { MaxDepth = 32 });
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("usage", out var usage) &&
+                    usage.ValueKind == JsonValueKind.Object)
+                {
+                    var cacheReadTokens = TryGetInt64(usage, "cache_read_input_tokens");
+                    var cachedPromptTokens = 0L;
+                    if (usage.TryGetProperty("prompt_tokens_details", out var details) &&
+                        details.ValueKind == JsonValueKind.Object)
+                    {
+                        cachedPromptTokens = TryGetInt64(details, "cached_tokens");
+                    }
+
+                    var totalCached = Math.Max(0L, cacheReadTokens) + Math.Max(0L, cachedPromptTokens);
+
+                    if (TryGetNullableInt64(usage, "total_tokens") is { } totalTokens)
+                    {
+                        return Math.Max(0L, totalTokens - totalCached);
+                    }
+
+                    var inputTokens = TryGetNullableInt64(usage, "input_tokens");
+                    var outputTokens = TryGetNullableInt64(usage, "output_tokens");
+                    if (inputTokens.HasValue || outputTokens.HasValue)
+                    {
+                        var cacheCreate = Math.Max(0L, TryGetInt64(usage, "cache_creation_input_tokens"));
+                        return Math.Max(0L, (inputTokens ?? 0L) + (outputTokens ?? 0L) + cacheCreate);
+                    }
+
+                    var promptTokens = TryGetNullableInt64(usage, "prompt_tokens");
+                    var completionTokens = TryGetNullableInt64(usage, "completion_tokens");
+                    if (promptTokens.HasValue || completionTokens.HasValue)
+                    {
+                        return Math.Max(0L, (promptTokens ?? 0L) + (completionTokens ?? 0L) - totalCached);
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+            }
+        }
+
+        return Math.Max(0L, fallbackRequestTokens) + EstimateTokensFromBody(responseBody);
+    }
+
+    private static long TryGetInt64(JsonElement obj, string propertyName) =>
+        TryGetNullableInt64(obj, propertyName) ?? 0L;
+
+    private static long? TryGetNullableInt64(JsonElement obj, string propertyName)
+    {
+        if (obj.TryGetProperty(propertyName, out var el) &&
+            el.ValueKind == JsonValueKind.Number &&
+            el.TryGetInt64(out var val))
+        {
+            return val;
+        }
+
+        return null;
+    }
 
     public static Uri BuildUpstreamUri(Uri upstreamBaseUri, string rawPathAndQuery)
     {
@@ -1539,6 +1718,22 @@ public sealed class LockTierGatewayEngine : IDisposable
                 return;
             }
 
+            // Opt-in Layer 05 request velocity cap (--max-requests-min)
+            if (!TryConsumeRequestSlot())
+            {
+                Interlocked.Increment(ref _requestsBlocked);
+                await logOutput.WriteLineAsync($"[RATE LIMITED] {req.HttpMethod} {safeLogPath} :: exceeded {_maxRequestsPerMinute} requests/min").ConfigureAwait(false);
+                var rateLimitJson = JsonSerializer.Serialize(new
+                {
+                    error = "locktier_gateway_rate_limit",
+                    message = $"Gateway request rate limit exceeded ({_maxRequestsPerMinute} requests/min).",
+                    max_requests_per_minute = _maxRequestsPerMinute,
+                });
+                resp.Headers["Retry-After"] = "60";
+                await WriteJsonResponseAsync(resp, 429, rateLimitJson, "blocked", 1, ct).ConfigureAwait(false);
+                return;
+            }
+
             // Secret-bearing HTTP header names cannot be redacted without breaking protocol fields.
             var requestHeaderNameFindings = InspectDlpHeaderNames(req.Headers.AllKeys, "request-header-name");
             if (requestHeaderNameFindings.Count > 0 && string.Equals(_mode, "block", StringComparison.OrdinalIgnoreCase))
@@ -1867,6 +2062,23 @@ public sealed class LockTierGatewayEngine : IDisposable
                 reqBody = outbound.ProcessedBody;
                 outboundAction = outbound.Action;
                 outboundFindingsCount = outbound.Findings.Count;
+            }
+
+            // Opt-in Layer 05 hourly token budget cap (--max-tokens-hour)
+            var reqEstimatedTokens = _maxTokensPerHour > 0 ? EstimateTokensFromBody(reqBody) : 0L;
+            if (_maxTokensPerHour > 0 && IsTokenBudgetExceeded(reqEstimatedTokens))
+            {
+                Interlocked.Increment(ref _requestsBlocked);
+                await logOutput.WriteLineAsync($"[TOKEN BUDGET EXCEEDED] {req.HttpMethod} {safeLogPath} :: exceeded {_maxTokensPerHour} tokens/hour").ConfigureAwait(false);
+                var budgetJson = JsonSerializer.Serialize(new
+                {
+                    error = "locktier_gateway_token_budget_exceeded",
+                    message = $"Gateway hourly token budget exceeded ({_maxTokensPerHour} tokens/hour).",
+                    max_tokens_per_hour = _maxTokensPerHour,
+                });
+                resp.Headers["Retry-After"] = "60";
+                await WriteJsonResponseAsync(resp, 429, budgetJson, "blocked", 1, ct).ConfigureAwait(false);
+                return;
             }
 
             Uri targetUri;
@@ -2271,6 +2483,11 @@ public sealed class LockTierGatewayEngine : IDisposable
                     bytes = readInbound.Bytes ?? Array.Empty<byte>();
                 }
 
+                if (_maxTokensPerHour > 0)
+                {
+                    RecordTokenUsage(ExtractOrEstimateResponseTokens(respText, reqEstimatedTokens));
+                }
+
                 resp.ContentLength64 = bytes.Length;
                 await resp.OutputStream.WriteAsync(bytes, ct).ConfigureAwait(false);
                 resp.Close();
@@ -2281,6 +2498,10 @@ public sealed class LockTierGatewayEngine : IDisposable
             // and full Secret + Enterprise PII + Custom DLP redaction across multi-delta streams.
             if (isStreaming)
             {
+                if (_maxTokensPerHour > 0 && reqEstimatedTokens > 0)
+                {
+                    RecordTokenUsage(reqEstimatedTokens);
+                }
                 resp.StatusCode = (int)upstreamResp.StatusCode;
                 CopyResponseHeaders(upstreamResp, resp, redactedRespHeaders);
                 resp.Headers["X-LockTier-Gateway"] = typeof(LockTierGatewayEngine).Assembly.GetName().Version?.ToString(3) ?? "1.0.7";

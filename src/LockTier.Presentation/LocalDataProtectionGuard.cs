@@ -73,6 +73,22 @@ public static class LocalDataProtectionGuard
     [
         "id_rsa", "id_ed25519", ".aws/credentials", @".aws\credentials",
         "login data", "exodus.wallet", "metamask",
+        "/etc/kubernetes/admin.conf", "etc/kubernetes/admin.conf",
+        "/etc/kubernetes/super-admin.conf", "etc/kubernetes/super-admin.conf",
+        "/etc/kubernetes/controller-manager.conf", "etc/kubernetes/controller-manager.conf",
+        "/etc/kubernetes/scheduler.conf", "etc/kubernetes/scheduler.conf",
+    ];
+
+    private static readonly Regex AgentTranscriptPathRegex = new(
+        @"(?:(?:\.claude[/\\]projects[/\\][^\s'""|;&)]+\.jsonl)|(?:\.codex[/\\]sessions[/\\][^\s'""|;&)]+\.jsonl)|(?:\.gemini[/\\]antigravity[/\\]brain[/\\][^\s'""|;&)]+[/\\]\.system_generated[/\\]logs[/\\]transcript[^\s'""|;&)]*\.jsonl)|(?:(?:^|[\s/\\='""<:@])agent-evidence\.jsonl(?=$|[\s'""|;&)>])))",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly string[] TranscriptNetworkEgressNeedles =
+    [
+        "curl ", "wget ", "invoke-webrequest", "invoke-restmethod",
+        "nc ", "ncat ", "netcat ", "scp ",
+        "requests.post", "requests.put", "urllib.request", "http.client", "httpx.post", "fetch(", "axios.post",
     ];
 
     private static readonly Regex SensitiveEnvTokenRegex = new(
@@ -734,6 +750,17 @@ public static class LocalDataProtectionGuard
         if (string.IsNullOrWhiteSpace(commandLine)) return null;
         var lower = commandLine.ToLowerInvariant();
 
+        // Agent conversation transcript (.jsonl) exfiltration guard: block only when paired with
+        // network egress/upload so local read-only inspection (cat, rg, jq) remains allowed.
+        if (ContainsAgentTranscriptTarget(lower) && HasTranscriptNetworkEgress(lower, commandLine))
+        {
+            return new LocalHeuristicMatch(
+                Indicator: "dlp:exfil:agent-transcript",
+                PolicyCategory: "security:spyware",
+                Reason: $"Data Protection (DLP) flagged {processName} attempting to exfiltrate AI agent conversation transcript (.jsonl) over the network.",
+                Confidence: 0.92);
+        }
+
         // Ignore legitimate SSH/SCP key authentication (-i ~/.ssh/id_ed25519)
         if ((lower.Contains("scp ", StringComparison.Ordinal) || lower.Contains("ssh ", StringComparison.Ordinal)) &&
             lower.Contains(" -i ", StringComparison.Ordinal))
@@ -763,6 +790,65 @@ public static class LocalDataProtectionGuard
             PolicyCategory: "security:spyware",
             Reason: $"Data Protection (DLP) flagged {processName} attempting to upload sensitive file/store ('{matchedTarget}') over network.",
             Confidence: 0.85);
+    }
+
+    private static bool ContainsAgentTranscriptTarget(string lower)
+    {
+        if (!lower.Contains(".jsonl", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        try
+        {
+            return AgentTranscriptPathRegex.IsMatch(lower);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return true;
+        }
+    }
+
+    private static bool HasTranscriptNetworkEgress(string lower, string rawCommandLine)
+    {
+        // Block packaging/archiving of agent transcripts (tar -c/cf/czf, zip, 7z a, Compress-Archive)
+        // as well as network egress/upload, while leaving read-only cat/rg/grep/jq/ls untouched.
+        if (lower.Contains("zip ", StringComparison.Ordinal) ||
+            lower.Contains("7z a ", StringComparison.Ordinal) ||
+            lower.Contains("compress-archive", StringComparison.Ordinal) ||
+            Regex.IsMatch(lower, @"(?:^|[\s;|&(])tar\s+(?:--create|-?[a-z]*c[a-z]*)\b", RegexOptions.None, RegexTimeout))
+        {
+            return true;
+        }
+
+        if (lower.Contains("requests.post", StringComparison.Ordinal) ||
+            lower.Contains("requests.put", StringComparison.Ordinal) ||
+            lower.Contains("urllib.request", StringComparison.Ordinal) ||
+            lower.Contains("http.client", StringComparison.Ordinal) ||
+            lower.Contains("httpx.post", StringComparison.Ordinal) ||
+            lower.Contains("fetch(", StringComparison.Ordinal) ||
+            lower.Contains("axios.post", StringComparison.Ordinal) ||
+            lower.Contains("scp ", StringComparison.Ordinal) ||
+            lower.Contains("nc ", StringComparison.Ordinal) ||
+            lower.Contains("ncat ", StringComparison.Ordinal) ||
+            lower.Contains("netcat ", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var hasHttpCli = TranscriptNetworkEgressNeedles.Any(n => lower.Contains(n, StringComparison.Ordinal));
+        if (!hasHttpCli)
+        {
+            return false;
+        }
+
+        return ExfilUploadIndicators.Any(u => lower.Contains(u, StringComparison.Ordinal)) ||
+               rawCommandLine.Contains(" -F ", StringComparison.Ordinal) ||
+               rawCommandLine.Contains(" -T ", StringComparison.Ordinal) ||
+               lower.Contains(" -d@", StringComparison.Ordinal) ||
+               lower.Contains("--data-binary", StringComparison.Ordinal) ||
+               lower.Contains("--post-data", StringComparison.Ordinal) ||
+               lower.Contains("--post-file", StringComparison.Ordinal);
     }
 
     private static bool ContainsSensitiveEnvTarget(string lower)

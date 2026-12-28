@@ -2,6 +2,8 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Net;
+using System.Net.NetworkInformation;
 using System.Runtime.Versioning;
 using System.Security;
 using System.Security.Principal;
@@ -360,32 +362,123 @@ public static class OsHardeningAuditor
             return new HardeningRemediationResult(checkId, false, ex.Message, rollbackCommand);
         }
     }
+    private static readonly (int Port, string Label)[] HighRiskAiDebugPorts =
+    [
+        (11434, "Ollama"),
+        (4000, "LiteLLM"),
+        (8787, "LockTier Gateway"),
+        (9222, "Chrome CDP"),
+        (9229, "Node.js Inspector"),
+    ];
+
+    /// <summary>
+    /// Cross-platform check (<c>ai.exposed.ports</c>) for high-risk AI / browser CDP / debug
+    /// listeners bound to wildcard interfaces (<c>0.0.0.0</c> or <c>::</c>). Excludes loopback
+    /// listeners, macOS AirPlay (<c>:5000</c>), and general dev ports (<c>3000/5173/8080/8888</c>).
+    /// Optional <paramref name="allowedPorts"/> lets homelab LAN deployments allowlist specific ports.
+    /// </summary>
+    public static HardeningCheckItem BuildExposedAiPortsCheck(
+        IReadOnlyList<IPEndPoint> listeners,
+        IReadOnlySet<int>? allowedPorts = null)
+    {
+        ArgumentNullException.ThrowIfNull(listeners);
+
+        var exposed = new List<string>();
+        var seenPorts = new HashSet<int>();
+        foreach (var ep in listeners)
+        {
+            if (ep is null)
+            {
+                continue;
+            }
+
+            if (!IPAddress.Any.Equals(ep.Address) && !IPAddress.IPv6Any.Equals(ep.Address))
+            {
+                continue;
+            }
+
+            if (allowedPorts is not null && allowedPorts.Contains(ep.Port))
+            {
+                continue;
+            }
+
+            foreach (var (port, label) in HighRiskAiDebugPorts)
+            {
+                if (ep.Port == port && seenPorts.Add(port))
+                {
+                    exposed.Add($"{port} ({label}) on {ep.Address}");
+                }
+            }
+        }
+
+        if (exposed.Count == 0)
+        {
+            return new HardeningCheckItem(
+                "ai.exposed.ports",
+                "Exposed AI / Dev Debug Ports (0.0.0.0)",
+                "PASS",
+                "No high-risk AI or debug ports (11434, 4000, 8787, 9222, 9229) are exposed on 0.0.0.0 or ::.",
+                "None required.",
+                PlainExplanation: "Ensures local AI runtimes (Ollama, LiteLLM, LockTier Gateway) and debug ports (Chrome CDP, Node inspector) are not reachable from your LAN.");
+        }
+
+        return new HardeningCheckItem(
+            "ai.exposed.ports",
+            "Exposed AI / Dev Debug Ports (0.0.0.0)",
+            "WARN",
+            $"Exposed wildcard listener(s) detected: {string.Join(", ", exposed)}.",
+            "Bind to 127.0.0.1 instead of 0.0.0.0 (e.g. OLLAMA_HOST=127.0.0.1:11434, --remote-debugging-address=127.0.0.1).",
+            PlainExplanation: "Local AI servers and Chrome CDP bound to 0.0.0.0/:: allow any device on the network to hijack sessions or invoke models without authentication.");
+    }
+
+    private static HardeningCheckItem RunExposedAiPortsCheck()
+    {
+        try
+        {
+            var listeners = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
+            return BuildExposedAiPortsCheck(listeners);
+        }
+        catch
+        {
+            return new HardeningCheckItem(
+                "ai.exposed.ports",
+                "Exposed AI / Dev Debug Ports (0.0.0.0)",
+                "SKIPPED",
+                "Could not enumerate active local TCP listeners on this host.",
+                "Verify AI/debug services (9222, 11434, 4000, 9229) are bound strictly to 127.0.0.1.");
+        }
+    }
+
     public static IReadOnlyList<HardeningCheckItem> RunAudit()
     {
+        List<HardeningCheckItem> items;
         if (OperatingSystem.IsWindows())
         {
-            return RunWindowsAudit();
+            items = RunWindowsAudit();
         }
-
-        if (OperatingSystem.IsMacOS())
+        else if (OperatingSystem.IsMacOS())
         {
-            return RunMacOsAudit();
+            items = RunMacOsAudit();
         }
-
-        if (OperatingSystem.IsLinux())
+        else if (OperatingSystem.IsLinux())
         {
-            return RunLinuxAudit();
+            items = RunLinuxAudit();
+        }
+        else
+        {
+            return
+            [
+                new HardeningCheckItem(
+                    "os.platform",
+                    "Operating System Posture",
+                    "INFO",
+                    "Unsupported platform for OS hardening audit.",
+                    "Run on Windows, Linux, or macOS."),
+            ];
         }
 
-        return
-        [
-            new HardeningCheckItem(
-                "os.platform",
-                "Operating System Posture",
-                "INFO",
-                "Unsupported platform for OS hardening audit.",
-                "Run on Windows, Linux, or macOS."),
-        ];
+        items.Add(RunExposedAiPortsCheck());
+        return items;
     }
 
     [SupportedOSPlatform("windows")]

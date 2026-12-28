@@ -72,7 +72,8 @@ public static class AgentPolicyEngine
                     "Privileged or destructive shell operation requires explicit user approval.");
             }
 
-            var leak = LocalDataProtectionGuard.EvaluateCommandLineForDataLeak(normalized, request.AgentName ?? "agent");
+            var leak = LocalDataProtectionGuard.EvaluateCommandLineForDataLeak(request.CommandLine, request.AgentName ?? "agent")
+                ?? LocalDataProtectionGuard.EvaluateCommandLineForDataLeak(normalized, request.AgentName ?? "agent");
             if (leak is not null)
             {
                 return new AgentPolicyEvaluation(
@@ -118,6 +119,14 @@ public static class AgentPolicyEngine
                     $"Protected credential, keystore, or secret path blocked ({Path.GetFileName(request.TargetPath)}).");
             }
 
+            if (IsKubernetesAdminConfigPath(request.TargetPath))
+            {
+                return new AgentPolicyEvaluation(
+                    AgentPolicyDecision.Block,
+                    "policy:path:kubernetes-admin-config",
+                    $"Protected Kubernetes cluster admin credential path blocked ({Path.GetFileName(request.TargetPath)}).");
+            }
+
             if (IsSystemCriticalPath(request.TargetPath) && IsWriteTool(tool))
             {
                 return new AgentPolicyEvaluation(
@@ -153,6 +162,18 @@ public static class AgentPolicyEngine
                     AgentPolicyDecision.Block,
                     $"policy:secret:{secrets[0].SecretType.ToLowerInvariant().Replace(' ', '-')}",
                     secrets[0].Summary);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.CommandLine))
+        {
+            var normalizedForAudit = CommandDeobfuscator.NormalizeAndDecode(request.CommandLine);
+            if (CommandDeobfuscator.ContainsSuspiciousCloudAgentActivity(normalizedForAudit, request.CommandLine))
+            {
+                return new AgentPolicyEvaluation(
+                    AgentPolicyDecision.Allow,
+                    "audit:cloud-agent-activity",
+                    "Suspicious cloud VM guest/SSM agent activity detected (non-blocking audit signal; review for unexpected lateral movement).");
             }
         }
 
@@ -533,6 +554,10 @@ public static class AgentPolicyEngine
             "/ironshroud/vault/",
             "/programdata/locktier/",
             "/etc/locktier/",
+            "etc/kubernetes/admin.conf",
+            "etc/kubernetes/super-admin.conf",
+            "etc/kubernetes/controller-manager.conf",
+            "etc/kubernetes/scheduler.conf",
             "wallet.dat",
             "exodus.wallet",
             "vault.key",
@@ -571,6 +596,16 @@ public static class AgentPolicyEngine
         }
 
         return null;
+    }
+
+    private static bool IsKubernetesAdminConfigPath(string path)
+    {
+        var canonical = CanonicalizePathForPolicy(path);
+        var norm = canonical.StartsWith('/') ? canonical : "/" + canonical;
+        return norm.Equals("/etc/kubernetes/admin.conf", StringComparison.Ordinal) ||
+               norm.Equals("/etc/kubernetes/super-admin.conf", StringComparison.Ordinal) ||
+               norm.Equals("/etc/kubernetes/controller-manager.conf", StringComparison.Ordinal) ||
+               norm.Equals("/etc/kubernetes/scheduler.conf", StringComparison.Ordinal);
     }
 
     private static bool IsSystemCriticalPath(string path)

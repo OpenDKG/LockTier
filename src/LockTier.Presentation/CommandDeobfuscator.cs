@@ -111,6 +111,143 @@ public static class CommandDeobfuscator
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
+    private static readonly Regex PythonInlineBase64ExecRegex = new(
+        @"(?:^|[\s;|&(])(?:[^\s;|&(]*[/\\])?python[23]?(?:\.exe)?\s+(?:-[a-zA-Z]+\s+)*-c\s+[^\r\n]{0,500}(?<![.\w])(?:exec|eval|compile)\s*\(\s*(?:__import__\s*\(\s*['""]base64['""]\s*\)\s*\.\s*b64decode|base64\.b64decode|codecs\.decode|bytes\.fromhex)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex NodeInlineBase64ExecRegex = new(
+        @"(?:^|[\s;|&(])(?:[^\s;|&(]*[/\\])?node(?:\.exe)?\s+(?:-[a-zA-Z]+\s+)*-e\s+[^\r\n]{0,500}(?<![.\w])(?:eval|function)\s*\(\s*buffer\.from\s*\([^)]*['""]base64['""]",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex DevTcpUdpEndpointRegex = new(
+        @"/dev/(?:tcp|udp)/([^\s/'""|;&)>]+)/(\d{1,5})",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex SearchOnlyCommandRegex = new(
+        @"^\s*(?:rg|grep|egrep|fgrep|git\s+grep|ag|ack|select-string)\s+",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex CloudAgentActivityRegex = new(
+        @"(?<![a-z0-9_-])(?:amazon-ssm-agent|ssm-agent|waagent|google[_-]guest[_-]agent)(?![a-z0-9_-])",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex CloudAgentMaintenanceOnlyRegex = new(
+        @"^\s*(?:apt-get|apt|dpkg|yum|dnf|rpm|zypper|apk|pacman|systemctl|service|journalctl)\s+",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex CloudAgentSuspiciousExecRegex = new(
+        @"(?:base64|fromhex|(?<![.\w])(?:eval|exec)\s*\(|curl\s|wget\s|python[23]?\s+-c\s|node\s+-e\s|(?:ba)?sh\s+-c\s|/tmp/|chmod\s+\+x)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    /// <summary>
+    /// Returns true when the command references cloud VM guest/management agents
+    /// (<c>ssm-agent</c>, <c>amazon-ssm-agent</c>, <c>waagent</c>, <c>google_guest_agent</c>)
+    /// combined with inline obfuscation or suspicious execution (never plain <c>apt-get</c> /
+    /// <c>systemctl</c> maintenance) so defenders can emit a non-blocking audit telemetry signal.
+    /// </summary>
+    public static bool ContainsSuspiciousCloudAgentActivity(string? normalizedLower, string? rawCommandLine = null)
+    {
+        if (string.IsNullOrWhiteSpace(normalizedLower))
+        {
+            return false;
+        }
+
+        try
+        {
+            if (!CloudAgentActivityRegex.IsMatch(normalizedLower))
+            {
+                return false;
+            }
+
+            var hasObfuscationOrSuspiciousExec =
+                HasShellObfuscation(rawCommandLine) ||
+                CloudAgentSuspiciousExecRegex.IsMatch(normalizedLower);
+            if (!hasObfuscationOrSuspiciousExec)
+            {
+                return false;
+            }
+
+            // Plain package/service maintenance without shell chaining/obfuscation is never flagged.
+            if (CloudAgentMaintenanceOnlyRegex.IsMatch(normalizedLower) &&
+                !HasShellObfuscation(rawCommandLine) &&
+                !normalizedLower.Contains(';', StringComparison.Ordinal) &&
+                !normalizedLower.Contains('|', StringComparison.Ordinal) &&
+                !normalizedLower.Contains("&&", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            return true;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsSuspiciousDevTcpOrUdp(string normalizedLower)
+    {
+        if (!normalizedLower.Contains("/dev/tcp/", StringComparison.Ordinal) &&
+            !normalizedLower.Contains("/dev/udp/", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var hasInteractiveOrShellRedirect =
+            normalizedLower.Contains("bash -i", StringComparison.Ordinal) ||
+            normalizedLower.Contains("sh -i", StringComparison.Ordinal) ||
+            normalizedLower.Contains("exec ", StringComparison.Ordinal) ||
+            normalizedLower.Contains("<>/dev/", StringComparison.Ordinal) ||
+            normalizedLower.Contains("0>&1", StringComparison.Ordinal) ||
+            normalizedLower.Contains("1>&0", StringComparison.Ordinal) ||
+            normalizedLower.Contains("<&3", StringComparison.Ordinal) ||
+            normalizedLower.Contains(">&3", StringComparison.Ordinal) ||
+            normalizedLower.Contains("/bin/sh", StringComparison.Ordinal) ||
+            normalizedLower.Contains("/bin/bash", StringComparison.Ordinal);
+
+        if (hasInteractiveOrShellRedirect)
+        {
+            return true;
+        }
+
+        // Allow pure search commands (e.g. `rg "/dev/tcp"`, `grep "/dev/tcp" script.sh`) with no redirection.
+        if (SearchOnlyCommandRegex.IsMatch(normalizedLower) &&
+            !normalizedLower.Contains(">/dev/", StringComparison.Ordinal) &&
+            !normalizedLower.Contains("> /dev/", StringComparison.Ordinal) &&
+            !normalizedLower.Contains("</dev/", StringComparison.Ordinal) &&
+            !normalizedLower.Contains("< /dev/", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var matches = DevTcpUdpEndpointRegex.Matches(normalizedLower);
+        if (matches.Count == 0)
+        {
+            // Literal `/dev/tcp/` without host/port outside a search command (e.g. partial redirect)
+            return normalizedLower.Contains(">/dev/", StringComparison.Ordinal) ||
+                   normalizedLower.Contains("> /dev/", StringComparison.Ordinal);
+        }
+
+        foreach (Match m in matches)
+        {
+            var host = m.Groups[1].Value.Trim().ToLowerInvariant();
+            if (host is not ("127.0.0.1" or "localhost" or "::1" or "[::1]"))
+            {
+                return true;
+            }
+        }
+
+        // All /dev/tcp or /dev/udp targets are loopback and non-interactive (Docker/CI healthcheck).
+        return false;
+    }
+
     /// <summary>
     /// Returns a normalized lowercase representation of <paramref name="commandLine"/> with
     /// backtick/caret obfuscation stripped, simple string concatenations collapsed, and any
@@ -260,7 +397,9 @@ public static class CommandDeobfuscator
                  PowerShellVarConcatOrInvokeRegex.IsMatch(working)) ||
                 IfsVariableRegex.IsMatch(working) ||
                 HasEncodedCommandOption(working) ||
-                UnixBase64PipeRegex.IsMatch(working))
+                UnixBase64PipeRegex.IsMatch(working) ||
+                PythonInlineBase64ExecRegex.IsMatch(working) ||
+                NodeInlineBase64ExecRegex.IsMatch(working))
             {
                 return true;
             }
@@ -321,8 +460,7 @@ public static class CommandDeobfuscator
         var proc = (processName ?? string.Empty).Trim().ToLowerInvariant();
 
         // 1. Cross-platform reverse shells (Linux/macOS/WSL/Windows bash/python/nc)
-        if (normalizedLower.Contains("/dev/tcp/", StringComparison.Ordinal) ||
-            normalizedLower.Contains("/dev/udp/", StringComparison.Ordinal) ||
+        if (IsSuspiciousDevTcpOrUdp(normalizedLower) ||
             (normalizedLower.Contains("mkfifo", StringComparison.Ordinal) &&
              NetcatCommandRegex.IsMatch(normalizedLower)) ||
             (normalizedLower.Contains("socket.socket", StringComparison.Ordinal) &&
@@ -382,6 +520,45 @@ public static class CommandDeobfuscator
                 "security:malware",
                 "Base64-decoded or osascript remote shell execution detected",
                 0.93);
+        }
+
+        // 3b. Inline Base64/hex code execution via python -c or node -e
+        if (PythonInlineBase64ExecRegex.IsMatch(normalizedLower) ||
+            NodeInlineBase64ExecRegex.IsMatch(normalizedLower) ||
+            (!string.IsNullOrWhiteSpace(rawCommandLine) &&
+             (PythonInlineBase64ExecRegex.IsMatch(rawCommandLine) ||
+              NodeInlineBase64ExecRegex.IsMatch(rawCommandLine))))
+        {
+            return new LocalHeuristicMatch(
+                "ioc:script:inline-base64-exec",
+                "security:malware",
+                "Inline Base64/hex obfuscated code execution (python -c / node -e) detected",
+                0.94);
+        }
+
+        // 3c. Combined DB bulk-dump cursor (BinLogStreamReader / SSCursor) + HTTP exfiltration sink
+        //     or backgrounded obfuscated dump (nohup + base64/fromhex)
+        if (normalizedLower.Contains("binlogstreamreader", StringComparison.Ordinal) ||
+            normalizedLower.Contains("sscursor", StringComparison.Ordinal))
+        {
+            var hasHttpPostSink =
+                normalizedLower.Contains("requests.post", StringComparison.Ordinal) ||
+                normalizedLower.Contains("urllib.request", StringComparison.Ordinal) ||
+                normalizedLower.Contains("http.client", StringComparison.Ordinal) ||
+                normalizedLower.Contains("curl ", StringComparison.Ordinal) ||
+                normalizedLower.Contains("fetch(", StringComparison.Ordinal);
+            var hasBackgroundObfuscatedDump =
+                normalizedLower.Contains("nohup", StringComparison.Ordinal) &&
+                (normalizedLower.Contains("base64", StringComparison.Ordinal) ||
+                 normalizedLower.Contains("fromhex", StringComparison.Ordinal));
+            if (hasHttpPostSink || hasBackgroundObfuscatedDump)
+            {
+                return new LocalHeuristicMatch(
+                    "ioc:exfil:db-stream-post",
+                    "security:spyware",
+                    "Database streaming dump (BinLogStreamReader/SSCursor) combined with HTTP exfiltration or obfuscated backgrounding detected",
+                    0.93);
+            }
         }
 
         // 4. PowerShell download-and-execute (distinguish obfuscated/hidden/raw DownloadString

@@ -131,6 +131,8 @@ internal static class Program
               --auth-token <token>              Bearer/header token required on gateway requests (or set LOCKTIER_GATEWAY_TOKEN env var)
               --mode <block|audit>              Enforcement mode (default: block)
               --redact                          Automatically mask/redact leaked secrets in outbound prompts instead of blocking
+              --max-requests-min <N>            Opt-in sliding 60s request velocity cap (0 = unlimited; HTTP 429 when exceeded)
+              --max-tokens-hour <N>             Opt-in sliding 1h token budget cap (0 = unlimited; HTTP 429 when exceeded)
               --relay <url>                     LockTierGuard relay URL (default: https://guard.opendkg.org)
               --license <key>                   Enterprise offline ECDSA license key (or set LOCKTIER_LICENSE_KEY env var)
               --pii-dlp                         [Enterprise] Enable PII/GDPR/HIPAA DLP (Luhn payment cards, IBAN, SSN, emails)
@@ -1127,6 +1129,30 @@ internal static class Program
 
         var allowUpstreamAuth = args.Contains("--allow-upstream-auth", StringComparer.OrdinalIgnoreCase);
 
+        var maxRequestsPerMin = 0;
+        var maxRequestsRaw = GetOptionValue(args, "--max-requests-min");
+        if (!string.IsNullOrWhiteSpace(maxRequestsRaw))
+        {
+            if (!int.TryParse(maxRequestsRaw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out maxRequestsPerMin) ||
+                maxRequestsPerMin < 0)
+            {
+                Console.Error.WriteLine($"[ERROR] Invalid --max-requests-min '{maxRequestsRaw}'. Expected a non-negative integer.");
+                return 1;
+            }
+        }
+
+        var maxTokensPerHour = 0L;
+        var maxTokensRaw = GetOptionValue(args, "--max-tokens-hour");
+        if (!string.IsNullOrWhiteSpace(maxTokensRaw))
+        {
+            if (!long.TryParse(maxTokensRaw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out maxTokensPerHour) ||
+                maxTokensPerHour < 0)
+            {
+                Console.Error.WriteLine($"[ERROR] Invalid --max-tokens-hour '{maxTokensRaw}'. Expected a non-negative integer.");
+                return 1;
+            }
+        }
+
         using var gateway = new LockTierGatewayEngine(
             upstreamUri,
             mode,
@@ -1142,7 +1168,9 @@ internal static class Program
             paymentGuard: paymentGuard,
             enableInboundPiiDlp: wantInboundPiiDlp,
             enableSemanticShield: enableSemanticShield,
-            allowUpstreamAuthPassthrough: allowUpstreamAuth);
+            allowUpstreamAuthPassthrough: allowUpstreamAuth,
+            maxRequestsPerMinute: maxRequestsPerMin,
+            maxTokensPerHour: maxTokensPerHour);
         await gateway.RunHttpListenerAsync(listen, Console.Error, cts.Token);
         return 0;
     }
