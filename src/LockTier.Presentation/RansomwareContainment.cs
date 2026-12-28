@@ -113,6 +113,27 @@ public static class RansomwareContainment
         return false;
     }
 
+    private static bool IsWritableWindowsSubpath(string normalizedWinPath)
+    {
+        string[] writableSubpaths =
+        [
+            @"\Windows\Temp\",
+            @"\Windows\Tasks\",
+            @"\Windows\Tracing\",
+            @"\Windows\System32\Tasks\",
+            @"\Windows\SysWOW64\Tasks\",
+        ];
+        foreach (var sub in writableSubpaths)
+        {
+            if (normalizedWinPath.Contains(sub, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static bool IsCanonicalSystemOrTrustedRoot(string executablePath)
     {
         if (string.IsNullOrWhiteSpace(executablePath) || IsUncOrDevicePath(executablePath))
@@ -129,7 +150,7 @@ public static class RansomwareContainment
         if (!OperatingSystem.IsWindows() && isWindowsDrivePath)
         {
             var normalizedWin = NormalizeWindowsDrivePath(trimmed);
-            if (normalizedWin is null)
+            if (normalizedWin is null || IsWritableWindowsSubpath(normalizedWin))
             {
                 return false;
             }
@@ -161,26 +182,55 @@ public static class RansomwareContainment
             return false;
         }
 
-        string[] roots =
-        [
-            Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-            Environment.GetFolderPath(Environment.SpecialFolder.System),
-            Environment.GetFolderPath(Environment.SpecialFolder.SystemX86),
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
-        ];
-
-        foreach (var root in roots)
+        if (OperatingSystem.IsWindows())
         {
-            if (string.IsNullOrWhiteSpace(root))
+            if (IsWritableWindowsSubpath(full.Replace('/', '\\')))
             {
-                continue;
+                return false;
             }
 
-            var prefix = Path.GetFullPath(root)
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                + Path.DirectorySeparatorChar;
-            if (full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            string[] roots =
+            [
+                Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                Environment.GetFolderPath(Environment.SpecialFolder.System),
+                Environment.GetFolderPath(Environment.SpecialFolder.SystemX86),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+            ];
+
+            foreach (var root in roots)
+            {
+                if (string.IsNullOrWhiteSpace(root))
+                {
+                    continue;
+                }
+
+                var prefix = Path.GetFullPath(root)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    + Path.DirectorySeparatorChar;
+                if (full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        string[] unixRoots =
+        [
+            "/usr/bin/",
+            "/usr/sbin/",
+            "/usr/local/bin/",
+            "/bin/",
+            "/sbin/",
+            "/System/",
+            "/Applications/",
+            "/opt/homebrew/",
+        ];
+        foreach (var root in unixRoots)
+        {
+            if (full.StartsWith(root, StringComparison.Ordinal))
             {
                 return true;
             }

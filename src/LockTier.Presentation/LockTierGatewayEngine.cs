@@ -1120,7 +1120,7 @@ public sealed class LockTierGatewayEngine : IDisposable
 
     private static bool HasValidBinaryMediaMagicForRawBase64(string? mimeType, string base64Payload)
     {
-        if (string.IsNullOrWhiteSpace(base64Payload))
+        if (string.IsNullOrWhiteSpace(base64Payload) || base64Payload.Length < 4096)
         {
             return false;
         }
@@ -1132,7 +1132,40 @@ public sealed class LockTierGatewayEngine : IDisposable
             return false;
         }
 
-        if (!TryDecodeBase64Prefix(base64Payload, maxDecodedBytes: 24, out var header) || header.Length < 4)
+        if (!TryDecodeBase64Prefix(base64Payload, maxDecodedBytes: 576, out var header) || header.Length < 128)
+        {
+            return false;
+        }
+
+        // Guard against polyglots (e.g., "%PDF-sk_live_..." or PNG header followed by plaintext secrets):
+        // require the decoded body sample past the header (bytes 64..576) to be genuinely non-text binary
+        // (< 70% printable ASCII and not UTF-16 text).
+        var sampleStart = 64;
+        var sampleLen = header.Length - sampleStart;
+        var printableAscii = 0;
+        var zeroEven = 0;
+        var zeroOdd = 0;
+        for (var i = sampleStart; i < header.Length; i++)
+        {
+            var b = header[i];
+            if (b is >= 0x20 and <= 0x7E or (byte)'\r' or (byte)'\n' or (byte)'\t')
+            {
+                printableAscii++;
+            }
+            if (b == 0)
+            {
+                if (((i - sampleStart) & 1) == 0) zeroEven++;
+                else zeroOdd++;
+            }
+        }
+
+        if ((double)printableAscii / sampleLen >= 0.70)
+        {
+            return false;
+        }
+
+        var halfSample = sampleLen / 2;
+        if (halfSample > 0 && ((double)zeroOdd / halfSample >= 0.70 || (double)zeroEven / halfSample >= 0.70))
         {
             return false;
         }

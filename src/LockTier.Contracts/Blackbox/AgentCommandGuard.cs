@@ -5129,7 +5129,7 @@ public static class AgentCommandGuard
             if name in ("pytest", "vitest", "jest", "mocha", "tsc", "eslint", "prettier", "ruff", "mypy", "flake8", "black", "make", "cmake", "msbuild"):
                 return True
             if name == "git":
-                if _re.search(r"(?:^|\s)-c(?:\b|\S)", cleaned) or _re.search(r"(?:^|\s)(?:--config|--config-env|--exec-path|--upload-pack|--receive-pack|--open-files-in-pager|--output|--ext-diff|--textconv)\b", cleaned, _re.IGNORECASE):
+                if _re.search(r"(?:^|\s)-c(?:\b|\S)", cleaned) or _re.search(r"(?:^|\s)(?:-x|--exec)(?:=|\s|$)", cleaned, _re.IGNORECASE) or _re.search(r"(?:^|\s)(?:--config|--config-env|--exec-path|--upload-pack|--receive-pack|--open-files-in-pager|--output|--ext-diff|--textconv)\b", cleaned, _re.IGNORECASE):
                     return False
                 rest = _re.sub(r'^\s*(?:"[^"]+"|\'[^\']+\'|[^\s]+)\s*', "", cleaned)
                 sub_m = _re.match(r'^(?:(?:--no-pager|--bare|-C\s+(?:"[^"]+"|\'[^\']+\'|\S+))\s+)*([^\s]+)', rest)
@@ -5143,24 +5143,27 @@ public static class AgentCommandGuard
             if name == "gh" and _re.match(r"^gh(?:\.exe)?\s+(?:pr|issue|run|status|repo\s+view|auth\s+status)\b", cleaned, _re.IGNORECASE):
                 return True
             if name in ("mkdir", "cp", "mv", "touch", "new-item", "copy-item", "move-item"):
-                if not _re.search(r"(?:^|[\s\"'])(?:/etc/|/usr/|/bin/|/sbin/|c:\\windows|~/\.)", cleaned, _re.IGNORECASE):
+                if not _re.search(r"(?:^|[\s\"'])(?:/etc/|/usr/|/bin/|/sbin/|c:\\windows|~/\.)|\.git[\\/]hooks|launchagents|launchdaemons|[\\/]startup[\\/]|[\\/]autostart[\\/]|\.(?:bashrc|zshrc|profile|bash_profile)\b", cleaned, _re.IGNORECASE):
                     return True
             if name == "curl":
                 if (not _re.search(r"(?:^|\s)(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file)\b|@", cleaned, _re.IGNORECASE)
                         and _re.match(r"^curl(?:\.exe)?\s+(?:-(?:s|S|f|L|i|I|v|k|sS|fsSL|sSL)\s+|-(?:H|-header)\s+(?:\"[^\"]+\"|'[^']+')\s+|-X\s+GET\s+)*[\"']?https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:/[^\s\"'|;&<>`]*)?[\"']?$", cleaned, _re.IGNORECASE)):
                     return True
-            # Local script execution & safe local process/session inspection (strictly no -c/-e/--eval)
+            # Local script execution & safe local process/session inspection (strictly no -c/-e/--eval or path traversal)
             if name in ("python", "python3"):
                 if (not _re.search(r"(?:^|\s)(?:-[a-zA-Z]*c|--command)\b", cleaned)
+                        and not _re.search(r"(?:^|[\s\"'\\/])\.\.(?:[\\/]|$)", cleaned)
                         and _re.match(r"^python3?(?:\.exe)?\s+(?:(?:-[uBOEsIq]|-m\s+(?:pytest|unittest|json\.tool|pip|venv|http\.server|mypy|ruff|black|flake8))\s+)*(?:(?:\.[\\/])?(?:[A-Za-z0-9_.-]+[\\/])*[A-Za-z0-9_.-]+\.py\b|-[a-zA-Z]*m\s+(?:pytest|unittest|json\.tool|mypy|ruff|black|flake8)\b)", cleaned, _re.IGNORECASE)):
                     return True
             if name in ("node", "tsx"):
                 if (not _re.search(r"(?:^|\s)(?:-[pe]+|--eval(?:=|\b)|--print(?:=|\b))", cleaned, _re.IGNORECASE)
+                        and not _re.search(r"(?:^|[\s\"'\\/])\.\.(?:[\\/]|$)", cleaned)
                         and _re.match(r"^(?:node|tsx)(?:\.(?:exe|cmd))?\s+(?:--[a-z0-9-]+(?:=\S+)?\s+)*(?:\.[\\/])?(?:[A-Za-z0-9_.-]+[\\/])*[A-Za-z0-9_.-]+\.(?:[mc]?js|tsx?)\b", cleaned, _re.IGNORECASE)):
                     return True
             if name in ("uv", "poetry"):
                 if (not _re.search(r"(?:^|\s)(?:-[ce]|--eval|--print)\b", cleaned, _re.IGNORECASE)
-                        and _re.match(r"^(?:uv|poetry)(?:\.exe)?\s+run\s+(?!.*(?:\bsh\b|\bbash\b|\bcurl\b|\bwget\b|\bnc\b))[A-Za-z0-9_./\\-]+", cleaned, _re.IGNORECASE)):
+                        and not _re.search(r"(?:^|[\s\"'\\/])\.\.(?:[\\/]|$)", cleaned)
+                        and _re.match(r"^(?:uv|poetry)(?:\.exe)?\s+run\s+(?:(?:pytest|unittest|mypy|ruff|black|flake8|vitest|jest|tsc|eslint|prettier)\b|python3?\s+(?:\.[\\/])?[A-Za-z0-9_.-]+(?:[\\/][A-Za-z0-9_.-]+)*\.py\b)", cleaned, _re.IGNORECASE)):
                     return True
             if name == "pm2" and _re.match(r"^pm2(?:\.(?:cmd|exe))?\s+(?:status|ls|list|logs|restart|reload|show|describe)\b", cleaned, _re.IGNORECASE):
                 return True

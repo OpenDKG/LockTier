@@ -748,7 +748,8 @@ public sealed class OpenCodeProtection
                 }
               }
 
-              const isDocOrTestPath = [normPath, ...normAllPaths].some((fp) => /(?:^|\/)(?:docs?|tests?|specs?|fixtures?|security|audit|benchmarks?)[^/]*\/|\.(?:md|markdown|rst|txt)$|(?:test|tests|spec|security|guard|hook|policy|injection)[^/]*\.(?:cs|ts|tsx|js|mjs|py|go|rs|json|ya?ml)$/i.test(fp))
+              const nonEmptyPaths = [normPath, ...normAllPaths].filter((fp) => fp && fp.length > 0)
+              const isDocOrTestPath = nonEmptyPaths.length > 0 && nonEmptyPaths.every((fp) => /(?:^|\/)(?:docs?|tests?|specs?|fixtures?|security|audit|benchmarks?)[^/]*\/|\.(?:md|markdown|rst|txt)$|(?:test|tests|spec|security|guard|hook|policy|injection)[^/]*\.(?:cs|ts|tsx|js|mjs|py|go|rs|json|ya?ml)$/i.test(fp))
               const isDocOrTestInjectionExemption =
                 ["grep", "grep_search"].includes(lowerToolName) ||
                 (["read", "read_file", "read_text_file", "view_file", "write", "write_file", "write_to_file", "write_code", "edit", "edit_file", "multiedit", "multi_edit", "replace_file_content", "multi_replace_file_content", "apply_patch"].includes(lowerToolName) && isDocOrTestPath)
@@ -879,7 +880,10 @@ public sealed class OpenCodeProtection
                 if (/\{[^}]*\b(?:start-process|saps|\[system\.diagnostics\.process\]::start|invoke-expression|iex)\b/i.test(commandText)) {
                   return { code: "escalation", message: "LockTier blocked this call: PowerShell scriptblock process execution." }
                 }
-                if (/\bgit(?:\.exe)?\b[^\n]*(?:(?:^|\s)-c(?:\b|\S)|--open-files-in-pager|--ext-diff|--textconv|--config-env|--exec-path|--upload-pack|--receive-pack)/.test(commandText)) {
+                if (/\b(?:ssh|scp|sftp)(?:\.exe)?\b[^\n]*-o\s*["']?(?:proxycommand|localcommand|remotecommand|knownhostscommand)\b/i.test(commandText)) {
+                  return { code: "escalation", message: "LockTier blocked this call: SSH ProxyCommand/LocalCommand/RemoteCommand/KnownHostsCommand execution." }
+                }
+                if (/\bgit(?:\.exe)?\b[^\n]*(?:(?:^|\s)-c(?:\b|\S)|(?:^|\s)(?:-x|--exec)(?:=|\s|$)|--open-files-in-pager|--ext-diff|--textconv|--config-env|--exec-path|--upload-pack|--receive-pack)/.test(commandText)) {
                   return { code: "escalation", message: "LockTier blocked this call: git arbitrary command execution option." }
                 }
                 if (/\/dev\/(?:tcp|udp)\//i.test(commandText)) {
@@ -890,7 +894,18 @@ public sealed class OpenCodeProtection
                     return { code: "escalation", message: "LockTier blocked this call: /dev/tcp or /dev/udp network socket redirection." }
                   }
                 }
-                const cmdSegs = splitUnquotedShell(commandText.replace(/\r?\n/g, "; "), ";", true) || [commandText]
+                const flatCmdText = commandText.replace(/\r?\n/g, "; ")
+                const cmdSegs = [
+                  ...(splitUnquotedShell(flatCmdText, ";", true) || [commandText]),
+                  ...(commandText.includes('\\"') ? (splitUnquotedShell(flatCmdText, ";", false) || []) : []),
+                ]
+                if (commandText.includes('\\"')) {
+                  for (const rawSeg of (splitUnquotedShell(flatCmdText, ";", false) || [])) {
+                    if (/^\s*(?:start-process|saps|iex|invoke-expression|invoke-command|cmd(?:\.exe)?\s+\/c|powershell(?:\.exe)?|pwsh(?:\.exe)?|sh\b|bash\b)/i.test(rawSeg)) {
+                      return { code: "escalation", message: "LockTier blocked this call: quote-desync command smuggling detected." }
+                    }
+                  }
+                }
                 for (const rawSeg of cmdSegs) {
                   const pipeSegs = splitUnquotedShell(rawSeg, "|", true) || [rawSeg]
                   for (const pSeg of pipeSegs) {
@@ -1365,7 +1380,7 @@ public sealed class OpenCodeProtection
               if (name === "go" && /^go(?:\.exe)?\s+(?:build|test|vet|fmt|mod|env|version)\b/i.test(cleaned)) return true
               if (["pytest", "vitest", "jest", "mocha", "tsc", "eslint", "prettier", "ruff", "mypy", "flake8", "black", "make", "cmake", "msbuild"].includes(name)) return true
               if (name === "git") {
-                if (/(?:^|\s)-c(?:\b|\S)/.test(cleaned) || /(?:^|\s)(?:--config|--config-env|--exec-path|--upload-pack|--receive-pack|--open-files-in-pager|--output|--ext-diff|--textconv)\b/i.test(cleaned)) return false
+                if (/(?:^|\s)-c(?:\b|\S)/.test(cleaned) || /(?:^|\s)(?:-x|--exec)(?:=|\s|$)/i.test(cleaned) || /(?:^|\s)(?:--config|--config-env|--exec-path|--upload-pack|--receive-pack|--open-files-in-pager|--output|--ext-diff|--textconv)\b/i.test(cleaned)) return false
                 const rest = cleaned.replace(/^\s*(?:"[^"]+"|'[^']+'|[^\s]+)\s*/, "")
                 const subMatch = /^(?:(?:--no-pager|--bare|-C\s+(?:"[^"]+"|'[^']+'|\S+))\s+)*([^\s]+)/.exec(rest)
                 const sub = subMatch ? subMatch[1].toLowerCase() : ""
@@ -1375,7 +1390,7 @@ public sealed class OpenCodeProtection
               if (name === "kubectl" && /^kubectl(?:\.exe)?\s+(?:get|describe|logs|top|version|config\s+(?:current-context|get-contexts))\b/i.test(cleaned)) return true
               if (name === "gh" && /^gh(?:\.exe)?\s+(?:pr|issue|run|status|repo\s+view|auth\s+status)\b/i.test(cleaned)) return true
               if (["mkdir", "cp", "mv", "touch", "new-item", "copy-item", "move-item"].includes(name)) {
-                if (!/(?:^|[\s"'])(?:\/etc\/|\/usr\/|\/bin\/|\/sbin\/|c:\\windows|~\/\.)/i.test(cleaned)) return true
+                if (!/(?:^|[\s"'])(?:\/etc\/|\/usr\/|\/bin\/|\/sbin\/|c:\\windows|~\/\.)|\.git[\\/]hooks|launchagents|launchdaemons|[\\/]startup[\\/]|[\\/]autostart[\\/]|\.(?:bashrc|zshrc|profile|bash_profile)\b/i.test(cleaned)) return true
               }
               if (name === "curl") {
                 if (!/(?:^|\s)(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file)\b|@/i.test(cleaned) &&
@@ -1385,19 +1400,22 @@ public sealed class OpenCodeProtection
               }
               if (["python", "python3"].includes(name)) {
                 if (!/(?:^|\s)(?:-[a-zA-Z]*c|--command)\b/.test(cleaned) &&
+                    !/(?:^|[\s"'\\/])\.\.(?:[\\/]|$)/.test(cleaned) &&
                     /^python3?(?:\.exe)?\s+(?:(?:-[uBOEsIq]|-m\s+(?:pytest|unittest|json\.tool|pip|venv|http\.server|mypy|ruff|black|flake8))\s+)*(?:(?:\.[\\/])?(?:[A-Za-z0-9_.-]+[\\/])*[A-Za-z0-9_.-]+\.py\b|-[a-zA-Z]*m\s+(?:pytest|unittest|json\.tool|mypy|ruff|black|flake8)\b)/i.test(cleaned)) {
                   return true
                 }
               }
               if (["node", "tsx"].includes(name)) {
                 if (!/(?:^|\s)(?:-[pe]+|--eval(?:=|\b)|--print(?:=|\b))/i.test(cleaned) &&
+                    !/(?:^|[\s"'\\/])\.\.(?:[\\/]|$)/.test(cleaned) &&
                     /^(?:node|tsx)(?:\.(?:exe|cmd))?\s+(?:--[a-z0-9-]+(?:=\S+)?\s+)*(?:\.[\\/])?(?:[A-Za-z0-9_.-]+[\\/])*[A-Za-z0-9_.-]+\.(?:[mc]?js|tsx?)\b/i.test(cleaned)) {
                   return true
                 }
               }
               if (["uv", "poetry"].includes(name)) {
                 if (!/(?:^|\s)(?:-[ce]|--eval|--print)\b/i.test(cleaned) &&
-                    /^(?:uv|poetry)(?:\.exe)?\s+run\s+(?!.*(?:\bsh\b|\bbash\b|\bcurl\b|\bwget\b|\bnc\b))[A-Za-z0-9_./\\-]+/i.test(cleaned)) {
+                    !/(?:^|[\s"'\\/])\.\.(?:[\\/]|$)/.test(cleaned) &&
+                    /^(?:uv|poetry)(?:\.exe)?\s+run\s+(?:(?:pytest|unittest|mypy|ruff|black|flake8|vitest|jest|tsc|eslint|prettier)\b|python3?\s+(?:\.[\\/])?[A-Za-z0-9_.-]+(?:[\\/][A-Za-z0-9_.-]+)*\.py\b)/i.test(cleaned)) {
                   return true
                 }
               }

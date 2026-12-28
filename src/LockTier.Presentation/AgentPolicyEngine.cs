@@ -531,19 +531,37 @@ public static class AgentPolicyEngine
             return null;
         }
 
+        var hasSshExecOption = Regex.IsMatch(
+            normalizedLower,
+            @"\b(?:ssh|scp|sftp)(?:\.exe)?\b[^\n]*-o\s*[""']?(?:proxycommand|localcommand|remotecommand|knownhostscommand)\b",
+            RegexOptions.IgnoreCase);
+        if (hasSshExecOption)
+        {
+            return "ssh-command-option";
+        }
+
         var isSimpleSshIdentityCommand =
             isSimpleUnchained &&
-            (((trimmedSlash.StartsWith("ssh ", StringComparison.Ordinal) ||
-               trimmedSlash.StartsWith("scp ", StringComparison.Ordinal)) &&
-              slashNorm.Contains(" -i ", StringComparison.Ordinal)) ||
-             (trimmedSlash.StartsWith("rsync ", StringComparison.Ordinal) &&
-              (slashNorm.Contains(" -e ", StringComparison.Ordinal) || slashNorm.Contains("--rsh", StringComparison.Ordinal)) &&
-              slashNorm.Contains("ssh ", StringComparison.Ordinal) &&
-              slashNorm.Contains(" -i ", StringComparison.Ordinal)));
+            (trimmedSlash.StartsWith("ssh ", StringComparison.Ordinal) ||
+             trimmedSlash.StartsWith("scp ", StringComparison.Ordinal)) &&
+            slashNorm.Contains(" -i ", StringComparison.Ordinal);
+
+        var isRsyncEmbeddedSshIdentity =
+            isSimpleUnchained &&
+            trimmedSlash.StartsWith("rsync ", StringComparison.Ordinal) &&
+            (slashNorm.Contains(" -e ", StringComparison.Ordinal) || slashNorm.Contains("--rsh", StringComparison.Ordinal)) &&
+            slashNorm.Contains("ssh ", StringComparison.Ordinal) &&
+            slashNorm.Contains(" -i ", StringComparison.Ordinal);
 
         var effectiveSlashNorm = isSimpleSshIdentityCommand
             ? SshIdentityFlagArgRegex.Replace(slashNorm, string.Empty)
-            : slashNorm;
+            : isRsyncEmbeddedSshIdentity
+                ? Regex.Replace(
+                    slashNorm,
+                    @"(?:^|\s)(?:-e|--rsh)(?:=|\s+)[""']ssh\s+[^""']*\s-i\s+\S+[^""']*[""']",
+                    " ",
+                    RegexOptions.IgnoreCase)
+                : slashNorm;
 
         string[] protectedNeedles =
         [

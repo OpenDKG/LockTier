@@ -426,7 +426,8 @@ public static class AgentNativeHookScript
                 }
               }
 
-              const isDocOrTestPath = [normPath, ...normAllPaths].some((fp) => /(?:^|\/)(?:docs?|tests?|specs?|fixtures?|security|audit|benchmarks?)[^/]*\/|\.(?:md|markdown|rst|txt)$|(?:test|tests|spec|security|guard|hook|policy|injection)[^/]*\.(?:cs|ts|tsx|js|mjs|py|go|rs|json|ya?ml)$/i.test(fp))
+              const nonEmptyPaths = [normPath, ...normAllPaths].filter((fp) => fp && fp.length > 0)
+              const isDocOrTestPath = nonEmptyPaths.length > 0 && nonEmptyPaths.every((fp) => /(?:^|\/)(?:docs?|tests?|specs?|fixtures?|security|audit|benchmarks?)[^/]*\/|\.(?:md|markdown|rst|txt)$|(?:test|tests|spec|security|guard|hook|policy|injection)[^/]*\.(?:cs|ts|tsx|js|mjs|py|go|rs|json|ya?ml)$/i.test(fp))
               const isDocOrTestInjectionExemption =
                 ["grep", "grep_search"].includes(lowerToolName) ||
                 (["read", "read_file", "read_text_file", "view_file", "write", "write_file", "write_to_file", "write_code", "edit", "edit_file", "multiedit", "multi_edit", "replace_file_content", "multi_replace_file_content", "apply_patch"].includes(lowerToolName) && isDocOrTestPath)
@@ -560,7 +561,10 @@ public static class AgentNativeHookScript
                 if (/\{[^}]*\b(?:start-process|saps|\[system\.diagnostics\.process\]::start|invoke-expression|iex)\b/i.test(commandText)) {
                   return { code: "escalation", message: "LockTier blocked this call: PowerShell scriptblock process execution." }
                 }
-                if (/\bgit(?:\.exe)?\b[^\n]*(?:(?:^|\s)-c(?:\b|\S)|--open-files-in-pager|--ext-diff|--textconv|--config-env|--exec-path|--upload-pack|--receive-pack)/.test(commandText)) {
+                if (/\b(?:ssh|scp|sftp)(?:\.exe)?\b[^\n]*-o\s*["']?(?:proxycommand|localcommand|remotecommand|knownhostscommand)\b/i.test(commandText)) {
+                  return { code: "escalation", message: "LockTier blocked this call: SSH ProxyCommand/LocalCommand/RemoteCommand/KnownHostsCommand execution." }
+                }
+                if (/\bgit(?:\.exe)?\b[^\n]*(?:(?:^|\s)-c(?:\b|\S)|(?:^|\s)(?:-x|--exec)(?:=|\s|$)|--open-files-in-pager|--ext-diff|--textconv|--config-env|--exec-path|--upload-pack|--receive-pack)/.test(commandText)) {
                   return { code: "escalation", message: "LockTier blocked this call: git arbitrary command execution option." }
                 }
                 if (/\/dev\/(?:tcp|udp)\//i.test(commandText)) {
@@ -571,7 +575,18 @@ public static class AgentNativeHookScript
                     return { code: "escalation", message: "LockTier blocked this call: /dev/tcp or /dev/udp network socket redirection." }
                   }
                 }
-                const cmdSegs = splitUnquotedShell(commandText.replace(/\r?\n/g, "; "), ";", true) || [commandText]
+                const flatCmdText = commandText.replace(/\r?\n/g, "; ")
+                const cmdSegs = [
+                  ...(splitUnquotedShell(flatCmdText, ";", true) || [commandText]),
+                  ...(commandText.includes('\\"') ? (splitUnquotedShell(flatCmdText, ";", false) || []) : []),
+                ]
+                if (commandText.includes('\\"')) {
+                  for (const rawSeg of (splitUnquotedShell(flatCmdText, ";", false) || [])) {
+                    if (/^\s*(?:start-process|saps|iex|invoke-expression|invoke-command|cmd(?:\.exe)?\s+\/c|powershell(?:\.exe)?|pwsh(?:\.exe)?|sh\b|bash\b)/i.test(rawSeg)) {
+                      return { code: "escalation", message: "LockTier blocked this call: quote-desync command smuggling detected." }
+                    }
+                  }
+                }
                 for (const rawSeg of cmdSegs) {
                   const pipeSegs = splitUnquotedShell(rawSeg, "|", true) || [rawSeg]
                   for (const pSeg of pipeSegs) {
@@ -1046,7 +1061,7 @@ public static class AgentNativeHookScript
               if (name === "go" && /^go(?:\.exe)?\s+(?:build|test|vet|fmt|mod|env|version)\b/i.test(cleaned)) return true
               if (["pytest", "vitest", "jest", "mocha", "tsc", "eslint", "prettier", "ruff", "mypy", "flake8", "black", "make", "cmake", "msbuild"].includes(name)) return true
               if (name === "git") {
-                if (/(?:^|\s)-c(?:\b|\S)/.test(cleaned) || /(?:^|\s)(?:--config|--config-env|--exec-path|--upload-pack|--receive-pack|--open-files-in-pager|--output|--ext-diff|--textconv)\b/i.test(cleaned)) return false
+                if (/(?:^|\s)-c(?:\b|\S)/.test(cleaned) || /(?:^|\s)(?:-x|--exec)(?:=|\s|$)/i.test(cleaned) || /(?:^|\s)(?:--config|--config-env|--exec-path|--upload-pack|--receive-pack|--open-files-in-pager|--output|--ext-diff|--textconv)\b/i.test(cleaned)) return false
                 const rest = cleaned.replace(/^\s*(?:"[^"]+"|'[^']+'|[^\s]+)\s*/, "")
                 const subMatch = /^(?:(?:--no-pager|--bare|-C\s+(?:"[^"]+"|'[^']+'|\S+))\s+)*([^\s]+)/.exec(rest)
                 const sub = subMatch ? subMatch[1].toLowerCase() : ""
@@ -1056,7 +1071,7 @@ public static class AgentNativeHookScript
               if (name === "kubectl" && /^kubectl(?:\.exe)?\s+(?:get|describe|logs|top|version|config\s+(?:current-context|get-contexts))\b/i.test(cleaned)) return true
               if (name === "gh" && /^gh(?:\.exe)?\s+(?:pr|issue|run|status|repo\s+view|auth\s+status)\b/i.test(cleaned)) return true
               if (["mkdir", "cp", "mv", "touch", "new-item", "copy-item", "move-item"].includes(name)) {
-                if (!/(?:^|[\s"'])(?:\/etc\/|\/usr\/|\/bin\/|\/sbin\/|c:\\windows|~\/\.)/i.test(cleaned)) return true
+                if (!/(?:^|[\s"'])(?:\/etc\/|\/usr\/|\/bin\/|\/sbin\/|c:\\windows|~\/\.)|\.git[\\/]hooks|launchagents|launchdaemons|[\\/]startup[\\/]|[\\/]autostart[\\/]|\.(?:bashrc|zshrc|profile|bash_profile)\b/i.test(cleaned)) return true
               }
               if (name === "curl") {
                 if (!/(?:^|\s)(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file)\b|@/i.test(cleaned) &&
@@ -1066,19 +1081,22 @@ public static class AgentNativeHookScript
               }
               if (["python", "python3"].includes(name)) {
                 if (!/(?:^|\s)(?:-[a-zA-Z]*c|--command)\b/.test(cleaned) &&
+                    !/(?:^|[\s"'\\/])\.\.(?:[\\/]|$)/.test(cleaned) &&
                     /^python3?(?:\.exe)?\s+(?:(?:-[uBOEsIq]|-m\s+(?:pytest|unittest|json\.tool|pip|venv|http\.server|mypy|ruff|black|flake8))\s+)*(?:(?:\.[\\/])?(?:[A-Za-z0-9_.-]+[\\/])*[A-Za-z0-9_.-]+\.py\b|-[a-zA-Z]*m\s+(?:pytest|unittest|json\.tool|mypy|ruff|black|flake8)\b)/i.test(cleaned)) {
                   return true
                 }
               }
               if (["node", "tsx"].includes(name)) {
                 if (!/(?:^|\s)(?:-[pe]+|--eval(?:=|\b)|--print(?:=|\b))/i.test(cleaned) &&
+                    !/(?:^|[\s"'\\/])\.\.(?:[\\/]|$)/.test(cleaned) &&
                     /^(?:node|tsx)(?:\.(?:exe|cmd))?\s+(?:--[a-z0-9-]+(?:=\S+)?\s+)*(?:\.[\\/])?(?:[A-Za-z0-9_.-]+[\\/])*[A-Za-z0-9_.-]+\.(?:[mc]?js|tsx?)\b/i.test(cleaned)) {
                   return true
                 }
               }
               if (["uv", "poetry"].includes(name)) {
                 if (!/(?:^|\s)(?:-[ce]|--eval|--print)\b/i.test(cleaned) &&
-                    /^(?:uv|poetry)(?:\.exe)?\s+run\s+(?!.*(?:\bsh\b|\bbash\b|\bcurl\b|\bwget\b|\bnc\b))[A-Za-z0-9_./\\-]+/i.test(cleaned)) {
+                    !/(?:^|[\s"'\\/])\.\.(?:[\\/]|$)/.test(cleaned) &&
+                    /^(?:uv|poetry)(?:\.exe)?\s+run\s+(?:(?:pytest|unittest|mypy|ruff|black|flake8|vitest|jest|tsc|eslint|prettier)\b|python3?\s+(?:\.[\\/])?[A-Za-z0-9_.-]+(?:[\\/][A-Za-z0-9_.-]+)*\.py\b)/i.test(cleaned)) {
                   return true
                 }
               }
@@ -2208,10 +2226,11 @@ public static class AgentNativeHookScript
                     }
                 }
 
-                $isDocOrTestPathHit = $false
-                foreach ($fp in (@($normPath) + @($normAllPaths))) {
-                    if ($fp -match '(?i)(?:^|/)(?:docs?|tests?|specs?|fixtures?|security|audit|benchmarks?)[^/]*/|\.(?:md|markdown|rst|txt)$|(?:test|tests|spec|security|guard|hook|policy|injection)[^/]*\.(?:cs|ts|tsx|js|mjs|py|go|rs|json|ya?ml)$') {
-                        $isDocOrTestPathHit = $true
+                $nonEmptyPaths = @((@($normPath) + @($normAllPaths)) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                $isDocOrTestPathHit = $nonEmptyPaths.Count -gt 0
+                foreach ($fp in $nonEmptyPaths) {
+                    if ($fp -notmatch '(?i)(?:^|/)(?:docs?|tests?|specs?|fixtures?|security|audit|benchmarks?)[^/]*/|\.(?:md|markdown|rst|txt)$|(?:test|tests|spec|security|guard|hook|policy|injection)[^/]*\.(?:cs|ts|tsx|js|mjs|py|go|rs|json|ya?ml)$') {
+                        $isDocOrTestPathHit = $false
                         break
                     }
                 }
@@ -2339,7 +2358,10 @@ public static class AgentNativeHookScript
                     if ($info.CommandText -match '(?i)\{[^}]*\b(?:start-process|saps|\[system\.diagnostics\.process\]::start|invoke-expression|iex)\b') {
                         return @{ Code = 'escalation'; Message = 'LockTier blocked this call: PowerShell scriptblock process execution.' }
                     }
-                    if ($info.CommandText -cmatch '\bgit(?:\.exe)?\b[^\n]*(?:(?:^|\s)-c(?:\b|\S)|--open-files-in-pager|--ext-diff|--textconv|--config-env|--exec-path|--upload-pack|--receive-pack)') {
+                    if ($info.CommandText -match '(?i)\b(?:ssh|scp|sftp)(?:\.exe)?\b[^\n]*-o\s*["'']?(?:proxycommand|localcommand|remotecommand|knownhostscommand)\b') {
+                        return @{ Code = 'escalation'; Message = 'LockTier blocked this call: SSH ProxyCommand/LocalCommand/RemoteCommand/KnownHostsCommand execution.' }
+                    }
+                    if ($info.CommandText -cmatch '\bgit(?:\.exe)?\b[^\n]*(?:(?:^|\s)-c(?:\b|\S)|(?:^|\s)(?:-x|--exec)(?:=|\s|$)|--open-files-in-pager|--ext-diff|--textconv|--config-env|--exec-path|--upload-pack|--receive-pack)') {
                         return @{ Code = 'escalation'; Message = 'LockTier blocked this call: git arbitrary command execution option.' }
                     }
                     if ($info.CommandText -match '(?i)/dev/(?:tcp|udp)/') {
@@ -2350,8 +2372,20 @@ public static class AgentNativeHookScript
                             return @{ Code = 'escalation'; Message = 'LockTier blocked this call: /dev/tcp or /dev/udp network socket redirection.' }
                         }
                     }
-                    $cmdSegs = Split-UnquotedShell ([regex]::Replace($info.CommandText, '\r?\n', '; ')) ';' $true
+                    $flatCmd = [regex]::Replace($info.CommandText, '\r?\n', '; ')
+                    $cmdSegs = Split-UnquotedShell $flatCmd ';' $true
                     if ($null -eq $cmdSegs) { $cmdSegs = @($info.CommandText) }
+                    if ($info.CommandText.Contains('\"')) {
+                        $noEscSegs = Split-UnquotedShell $flatCmd ';' $false
+                        if ($null -ne $noEscSegs) {
+                            foreach ($rawNoEsc in $noEscSegs) {
+                                if ($rawNoEsc -match '(?i)^\s*(?:start-process|saps|iex|invoke-expression|invoke-command|cmd(?:\.exe)?\s+/c|powershell(?:\.exe)?|pwsh(?:\.exe)?|sh\b|bash\b)') {
+                                    return @{ Code = 'escalation'; Message = 'LockTier blocked this call: quote-desync command smuggling detected.' }
+                                }
+                            }
+                            $cmdSegs = @($cmdSegs) + @($noEscSegs)
+                        }
+                    }
                     foreach ($rawSeg in $cmdSegs) {
                         $pipeSegs = Split-UnquotedShell $rawSeg '|' $true
                         if ($null -eq $pipeSegs) { $pipeSegs = @($rawSeg) }
@@ -2828,7 +2862,7 @@ public static class AgentNativeHookScript
                 if ($name -eq 'go' -and $Cleaned -match '(?i)^go(?:\.exe)?\s+(?:build|test|vet|fmt|mod|env|version)\b') { return $true }
                 if ($name -in @('pytest','vitest','jest','mocha','tsc','eslint','prettier','ruff','mypy','flake8','black','make','cmake','msbuild')) { return $true }
                 if ($name -eq 'git') {
-                    if ($Cleaned -cmatch '(?:^|\s)-c(?:\b|\S)' -or $Cleaned -match '(?i)(?:^|\s)(?:--config|--config-env|--exec-path|--upload-pack|--receive-pack|--open-files-in-pager|--output|--ext-diff|--textconv)\b') { return $false }
+                    if ($Cleaned -cmatch '(?:^|\s)-c(?:\b|\S)' -or $Cleaned -match '(?i)(?:^|\s)(?:-x|--exec)(?:=|\s|$)' -or $Cleaned -match '(?i)(?:^|\s)(?:--config|--config-env|--exec-path|--upload-pack|--receive-pack|--open-files-in-pager|--output|--ext-diff|--textconv)\b') { return $false }
                     $rest = [regex]::Replace($Cleaned, '^\s*(?:"[^"]+"|''[^'']+''|[^\s]+)\s*', '')
                     $subM = [regex]::Match($rest, '^(?:(?:--no-pager|--bare|-C\s+(?:"[^"]+"|''[^'']+''|\S+))\s+)*([^\s]+)')
                     $sub = if ($subM.Success) { $subM.Groups[1].Value.ToLowerInvariant() } else { '' }
@@ -2838,7 +2872,7 @@ public static class AgentNativeHookScript
                 if ($name -eq 'kubectl' -and $Cleaned -match '(?i)^kubectl(?:\.exe)?\s+(?:get|describe|logs|top|version|config\s+(?:current-context|get-contexts))\b') { return $true }
                 if ($name -eq 'gh' -and $Cleaned -match '(?i)^gh(?:\.exe)?\s+(?:pr|issue|run|status|repo\s+view|auth\s+status)\b') { return $true }
                 if ($name -in @('mkdir','cp','mv','touch','new-item','copy-item','move-item')) {
-                    if ($Cleaned -notmatch '(?i)(?:^|[\s"''])(?:/etc/|/usr/|/bin/|/sbin/|c:\\windows|~/\.)') { return $true }
+                    if ($Cleaned -notmatch '(?i)(?:^|[\s"''])(?:/etc/|/usr/|/bin/|/sbin/|c:\\windows|~/\.)|\.git[\\/]hooks|launchagents|launchdaemons|[\\/]startup[\\/]|[\\/]autostart[\\/]|\.(?:bashrc|zshrc|profile|bash_profile)\b') { return $true }
                 }
                 if ($name -eq 'curl') {
                     if ($Cleaned -notmatch '(?i)(?:^|\s)(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file)\b|@' -and
@@ -2848,19 +2882,22 @@ public static class AgentNativeHookScript
                 }
                 if ($name -in @('python','python3')) {
                     if ($Cleaned -notmatch '(?:^|\s)(?:-[a-zA-Z]*c|--command)\b' -and
+                        $Cleaned -notmatch '(?:^|[\s"''\\/])\.\.(?:[\\/]|$)' -and
                         $Cleaned -match '(?i)^python3?(?:\.exe)?\s+(?:(?:-[uBOEsIq]|-m\s+(?:pytest|unittest|json\.tool|pip|venv|http\.server|mypy|ruff|black|flake8))\s+)*(?:(?:\.[\\/])?(?:[A-Za-z0-9_.-]+[\\/])*[A-Za-z0-9_.-]+\.py\b|-[a-zA-Z]*m\s+(?:pytest|unittest|json\.tool|mypy|ruff|black|flake8)\b)') {
                         return $true
                     }
                 }
                 if ($name -in @('node','tsx')) {
                     if ($Cleaned -notmatch '(?i)(?:^|\s)(?:-[pe]+|--eval(?:=|\b)|--print(?:=|\b))' -and
+                        $Cleaned -notmatch '(?:^|[\s"''\\/])\.\.(?:[\\/]|$)' -and
                         $Cleaned -match '(?i)^(?:node|tsx)(?:\.(?:exe|cmd))?\s+(?:--[a-z0-9-]+(?:=\S+)?\s+)*(?:\.[\\/])?(?:[A-Za-z0-9_.-]+[\\/])*[A-Za-z0-9_.-]+\.(?:[mc]?js|tsx?)\b') {
                         return $true
                     }
                 }
                 if ($name -in @('uv','poetry')) {
                     if ($Cleaned -notmatch '(?i)(?:^|\s)(?:-[ce]|--eval|--print)\b' -and
-                        $Cleaned -match '(?i)^(?:uv|poetry)(?:\.exe)?\s+run\s+(?!.*(?:\bsh\b|\bbash\b|\bcurl\b|\bwget\b|\bnc\b))[A-Za-z0-9_./\\-]+') {
+                        $Cleaned -notmatch '(?:^|[\s"''\\/])\.\.(?:[\\/]|$)' -and
+                        $Cleaned -match '(?i)^(?:uv|poetry)(?:\.exe)?\s+run\s+(?:(?:pytest|unittest|mypy|ruff|black|flake8|vitest|jest|tsc|eslint|prettier)\b|python3?\s+(?:\.[\\/])?[A-Za-z0-9_.-]+(?:[\\/][A-Za-z0-9_.-]+)*\.py\b)') {
                         return $true
                     }
                 }
@@ -3610,12 +3647,12 @@ public static class AgentNativeHookScript
               fi
             fi
 
-            if printf '%s' "$LOWER" | grep -Eq '(python[0-9.]*[[:space:]]+[^"]*-c[[:space:]].*(exec|eval|compile)[[:space:]]*\(.*(base64|b64decode|fromhex|codecs\.decode)|node[[:space:]]+[^"]*(-e|--eval)[[:space:]].*(eval|function)[[:space:]]*\(.*(buffer\.from.*base64|atob[[:space:]]*\())'; then
+            if (printf '%s' "$LOWER" | grep -Eq 'python[0-9.]*[[:space:]]+[^"]*-c[[:space:]]' && printf '%s' "$LOWER" | grep -Eq '(^|[^a-z0-9_.])(exec|eval|compile)[[:space:]]*\(' && printf '%s' "$LOWER" | grep -Eq '(base64|b64decode|fromhex|codecs\.decode)') || (printf '%s' "$LOWER" | grep -Eq 'node[[:space:]]+[^"]*(-e|--eval)[[:space:]]' && printf '%s' "$LOWER" | grep -Eq '(^|[^a-z0-9_.])(eval|function)[[:space:]]*\(' && printf '%s' "$LOWER" | grep -Eq '(buffer\.from.*base64|atob[[:space:]]*\()'); then
               emit_deny "LockTier blocked this call: inline base64 code execution detected."
               exit 0
             fi
 
-            if printf '%s' "$LOWER" | grep -Eq '(curl|wget|scp|tar|zip|iwr|irm)' && printf '%s' "$LOWER" | grep -Eq '(\.claude/projects|\.codex/sessions|\.gemini/antigravity/brain|agent-evidence\.jsonl)'; then
+            if printf '%s' "$LOWER" | grep -Eq '(^|[^a-z0-9_])(curl|wget|scp|tar|zip|iwr|irm)([^a-z0-9_]|$)' && printf '%s' "$LOWER" | grep -Eq '(\.claude/projects|\.codex/sessions|\.gemini/antigravity/brain|agent-evidence\.jsonl)'; then
               emit_deny "LockTier blocked this call: agent transcript exfiltration detected."
               exit 0
             fi
