@@ -65,9 +65,12 @@ public sealed class Wave3DnsProxyAndProtocolTests
     [Theory]
     [InlineData("desktop.mshome.net", true)]
     [InlineData("fritz.box", true)]
+    [InlineData("nas.fritz.box", true)]
     [InlineData("app.private", true)]
     [InlineData("mysite.ddev.site", true)]
     [InlineData("api.test", true)]
+    [InlineData("example.box", false)]
+    [InlineData("my.box", false)]
     [InlineData("example.com", false)]
     [InlineData("cloudflare.net", false)]
     public void PrivateDomainSuffixes_includes_wave3_local_suffixes_and_excludes_public_domains(string domain, bool expectedPrivate)

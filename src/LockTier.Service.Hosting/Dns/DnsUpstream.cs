@@ -280,7 +280,7 @@ public static class DnsUpstream
         "localdomain",
         "ts.net",
         "mshome.net",
-        "box",
+        "fritz.box",
         "private",
         "ddev.site",
         "test",

@@ -126,7 +126,7 @@ public sealed class LockTierGatewayEngine : IDisposable
         ("JWT-TOKEN", "JWT Token", new Regex(@"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b", RegexOptions.Compiled, RegexTimeout)),
         ("DB-CONNECTION-STRING", "Database Connection String", new Regex(@"(?i)\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|amqp|mssql)://[^:\s/'""\\]+:[^@\s'""\\]{4,}@[^\s'""\\]+", RegexOptions.Compiled, RegexTimeout)),
         ("BEARER-TOKEN", "Authorization Bearer Token", new Regex(@"(?i)\bAuthorization\s*:\s*Bearer\s+[A-Za-z0-9._-]{20,}", RegexOptions.Compiled, RegexTimeout)),
-        ("HARDCODED-SECRET", "Hardcoded Password / Secret", new Regex(@"(?i)\b(?:DB_PASSWORD|DATABASE_PASSWORD|API_SECRET|CLIENT_SECRET|JWT_SECRET|APP_SECRET)\s*[:=]\s*(?:\\""[^\s'""#\\]{8,}\\""|'[^\s'""#\\]{8,}'|""[^\s'""#\\]{8,}""|[^\s'""#\\]{8,})", RegexOptions.NonBacktracking, RegexTimeout)),
+        ("HARDCODED-SECRET", "Hardcoded Password / Secret", new Regex(@"(?i)\b(?:DB_PASSWORD|DATABASE_PASSWORD|API_SECRET|CLIENT_SECRET|JWT_SECRET|APP_SECRET)\s*[:=]\s*(?:\\""[^\s'""#\\]{8,}\\""|'[^\s'""#\\]{8,}'|""[^\s'""#\\]{8,}""|[^\s'""#\\&]{8,})", RegexOptions.NonBacktracking, RegexTimeout)),
     ];
 
     private static readonly HashSet<string> HopByHopHeaders = new(StringComparer.OrdinalIgnoreCase)
@@ -1058,11 +1058,14 @@ public sealed class LockTierGatewayEngine : IDisposable
         var working = view;
 
         // 1. Strip inline data:image/...;base64,..., data:audio/...;base64,..., data:application/pdf;base64,...
+        //    ONLY when the decoded prefix matches real binary media magic bytes (prevents fake
+        //    data:image/png;base64,<base64-encoded-secret> DLP bypasses and never strips text/SVG).
         if (working.Contains(";base64,", StringComparison.OrdinalIgnoreCase))
         {
             try
             {
-                working = BinaryMediaDataUriRegex.Replace(working, " ");
+                working = BinaryMediaDataUriRegex.Replace(working, static match =>
+                    HasValidBinaryMediaMagic(match.Value) ? " " : match.Value);
             }
             catch (RegexMatchTimeoutException)
             {
@@ -1070,7 +1073,8 @@ public sealed class LockTierGatewayEngine : IDisposable
         }
 
         // 2. Strip JSON binary media blocks ("type": "image"|"image_url"|"input_image"|"audio"|"input_audio"|"document",
-        //    "image_url", "input_audio", "inlineData"/"inline_data", or media_type/mime_type image/*, audio/*, application/pdf).
+        //    "image_url", "input_audio", "inlineData"/"inline_data", or media_type/mime_type image/*, audio/*, application/pdf)
+        //    ONLY when the payload has verified binary media magic bytes.
         var trimmed = working.TrimStart();
         if (trimmed.Length > 0 && trimmed[0] is '{' or '[' &&
             (working.Contains("\"image", StringComparison.OrdinalIgnoreCase) ||
@@ -1082,7 +1086,7 @@ public sealed class LockTierGatewayEngine : IDisposable
             try
             {
                 var node = JsonNode.Parse(working);
-                if (node is not null && StripBinaryMediaJsonNodes(node, inMediaContext: false))
+                if (node is not null && StripBinaryMediaJsonNodes(node, inMediaContext: false, inheritedMimeType: null))
                 {
                     working = node.ToJsonString();
                 }
@@ -1095,12 +1099,164 @@ public sealed class LockTierGatewayEngine : IDisposable
         return working;
     }
 
-    private static bool StripBinaryMediaJsonNodes(JsonNode? node, bool inMediaContext)
+    private static bool HasValidBinaryMediaMagic(string dataUri)
+    {
+        if (string.IsNullOrWhiteSpace(dataUri) ||
+            !dataUri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var b64MarkerIdx = dataUri.IndexOf(";base64,", StringComparison.OrdinalIgnoreCase);
+        if (b64MarkerIdx <= 5)
+        {
+            return false;
+        }
+
+        var mimeType = dataUri[5..b64MarkerIdx].Trim();
+        var payload = dataUri[(b64MarkerIdx + ";base64,".Length)..];
+        return HasValidBinaryMediaMagicForRawBase64(mimeType, payload);
+    }
+
+    private static bool HasValidBinaryMediaMagicForRawBase64(string? mimeType, string base64Payload)
+    {
+        if (string.IsNullOrWhiteSpace(base64Payload))
+        {
+            return false;
+        }
+
+        var mime = (mimeType ?? string.Empty).Trim().ToLowerInvariant();
+        if (mime.Contains("svg", StringComparison.Ordinal) ||
+            mime.StartsWith("text/", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (!TryDecodeBase64Prefix(base64Payload, maxDecodedBytes: 24, out var header) || header.Length < 4)
+        {
+            return false;
+        }
+
+        bool IsPng() => header.Length >= 8 &&
+            header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47 &&
+            header[4] == 0x0D && header[5] == 0x0A && header[6] == 0x1A && header[7] == 0x0A;
+        bool IsJpeg() => header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF;
+        bool IsGif() => header.Length >= 6 &&
+            header[0] == (byte)'G' && header[1] == (byte)'I' && header[2] == (byte)'F' &&
+            header[3] == (byte)'8' && (header[4] == (byte)'7' || header[4] == (byte)'9') && header[5] == (byte)'a';
+        bool IsWebp() => header.Length >= 12 &&
+            header[0] == (byte)'R' && header[1] == (byte)'I' && header[2] == (byte)'F' && header[3] == (byte)'F' &&
+            header[8] == (byte)'W' && header[9] == (byte)'E' && header[10] == (byte)'B' && header[11] == (byte)'P';
+        bool IsBmp() => header[0] == (byte)'B' && header[1] == (byte)'M';
+        bool IsIco() => header[0] == 0x00 && header[1] == 0x00 && header[2] == 0x01 && header[3] == 0x00;
+        bool IsTiff() =>
+            (header[0] == 0x49 && header[1] == 0x49 && header[2] == 0x2A && header[3] == 0x00) ||
+            (header[0] == 0x4D && header[1] == 0x4D && header[2] == 0x00 && header[3] == 0x2A);
+        bool IsFtyp() => header.Length >= 8 &&
+            header[4] == (byte)'f' && header[5] == (byte)'t' && header[6] == (byte)'y' && header[7] == (byte)'p';
+        bool IsPdf() => header.Length >= 5 &&
+            header[0] == (byte)'%' && header[1] == (byte)'P' && header[2] == (byte)'D' &&
+            header[3] == (byte)'F' && header[4] == (byte)'-';
+        bool IsWav() => header.Length >= 12 &&
+            header[0] == (byte)'R' && header[1] == (byte)'I' && header[2] == (byte)'F' && header[3] == (byte)'F' &&
+            header[8] == (byte)'W' && header[9] == (byte)'A' && header[10] == (byte)'V' && header[11] == (byte)'E';
+        bool IsMp3() =>
+            (header[0] == (byte)'I' && header[1] == (byte)'D' && header[2] == (byte)'3') ||
+            (header[0] == 0xFF && (header[1] & 0xE0) == 0xE0);
+        bool IsOgg() => header[0] == (byte)'O' && header[1] == (byte)'g' && header[2] == (byte)'g' && header[3] == (byte)'S';
+        bool IsFlac() => header[0] == (byte)'f' && header[1] == (byte)'L' && header[2] == (byte)'a' && header[3] == (byte)'C';
+        bool IsWebm() => header[0] == 0x1A && header[1] == 0x45 && header[2] == 0xDF && header[3] == 0xA3;
+
+        if (mime == "image/png") return IsPng();
+        if (mime is "image/jpeg" or "image/jpg") return IsJpeg();
+        if (mime == "image/gif") return IsGif();
+        if (mime == "image/webp") return IsWebp();
+        if (mime == "image/bmp") return IsBmp();
+        if (mime is "image/x-icon" or "image/vnd.microsoft.icon") return IsIco();
+        if (mime == "image/tiff") return IsTiff();
+        if (mime is "image/avif" or "image/heic" or "image/heif") return IsFtyp();
+        if (mime == "application/pdf") return IsPdf();
+        if (mime is "audio/wav" or "audio/x-wav" or "audio/wave") return IsWav();
+        if (mime is "audio/mpeg" or "audio/mp3") return IsMp3();
+        if (mime == "audio/ogg") return IsOgg();
+        if (mime == "audio/flac") return IsFlac();
+        if (mime is "audio/mp4" or "audio/m4a" or "audio/aac") return IsFtyp() || (header[0] == 0xFF && (header[1] & 0xF0) == 0xF0);
+        if (mime == "audio/webm") return IsWebm();
+
+        if (mime.StartsWith("image/", StringComparison.Ordinal))
+        {
+            return IsPng() || IsJpeg() || IsGif() || IsWebp() || IsBmp() || IsIco() || IsTiff() || IsFtyp();
+        }
+
+        if (mime.StartsWith("audio/", StringComparison.Ordinal))
+        {
+            return IsWav() || IsMp3() || IsOgg() || IsFlac() || IsFtyp() || IsWebm();
+        }
+
+        // Unspecified mime type (e.g. OpenAI image_url/input_audio node without explicit media_type):
+        // require a recognized binary media header so plain text/secrets can never masquerade as media.
+        return IsPng() || IsJpeg() || IsGif() || IsWebp() || IsBmp() || IsIco() || IsTiff() ||
+               IsFtyp() || IsPdf() || IsWav() || IsMp3() || IsOgg() || IsFlac() || IsWebm();
+    }
+
+    private static bool TryDecodeBase64Prefix(string input, int maxDecodedBytes, out byte[] bytes)
+    {
+        bytes = Array.Empty<byte>();
+        var maxChars = ((maxDecodedBytes + 2) / 3) * 4;
+        var sb = new StringBuilder(maxChars);
+        foreach (var ch in input)
+        {
+            if (char.IsWhiteSpace(ch))
+            {
+                continue;
+            }
+
+            if (ch == '-') sb.Append('+');
+            else if (ch == '_') sb.Append('/');
+            else if ((ch is >= 'A' and <= 'Z') || (ch is >= 'a' and <= 'z') || (ch is >= '0' and <= '9') || ch is '+' or '/' or '=')
+            {
+                sb.Append(ch);
+            }
+            else
+            {
+                return false;
+            }
+
+            if (sb.Length >= maxChars)
+            {
+                break;
+            }
+        }
+
+        if (sb.Length < 8)
+        {
+            return false;
+        }
+
+        var alignedLen = (sb.Length / 4) * 4;
+        if (alignedLen < 8)
+        {
+            return false;
+        }
+
+        try
+        {
+            bytes = Convert.FromBase64String(sb.ToString(0, alignedLen));
+            return bytes.Length >= 4;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
+    private static bool StripBinaryMediaJsonNodes(JsonNode? node, bool inMediaContext, string? inheritedMimeType)
     {
         var modified = false;
         if (node is JsonObject obj)
         {
             var isMediaObj = inMediaContext;
+            var objMime = inheritedMimeType;
             if (!isMediaObj &&
                 obj.TryGetPropertyValue("type", out var typeNode) &&
                 typeNode is JsonValue tv &&
@@ -1114,20 +1270,22 @@ public sealed class LockTierGatewayEngine : IDisposable
                 isMediaObj = true;
             }
 
-            if (!isMediaObj)
+            foreach (var mimeKey in new[] { "media_type", "mime_type", "mimeType" })
             {
-                foreach (var mimeKey in new[] { "media_type", "mime_type", "mimeType" })
+                if (obj.TryGetPropertyValue(mimeKey, out var mimeNode) &&
+                    mimeNode is JsonValue mv &&
+                    mv.TryGetValue<string>(out var mimeStr) &&
+                    !string.IsNullOrWhiteSpace(mimeStr))
                 {
-                    if (obj.TryGetPropertyValue(mimeKey, out var mimeNode) &&
-                        mimeNode is JsonValue mv &&
-                        mv.TryGetValue<string>(out var mimeStr) &&
-                        (mimeStr.StartsWith("image/", StringComparison.OrdinalIgnoreCase) ||
-                         mimeStr.StartsWith("audio/", StringComparison.OrdinalIgnoreCase) ||
-                         string.Equals(mimeStr, "application/pdf", StringComparison.OrdinalIgnoreCase)))
+                    objMime = mimeStr;
+                    if (mimeStr.StartsWith("image/", StringComparison.OrdinalIgnoreCase) ||
+                        mimeStr.StartsWith("audio/", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(mimeStr, "application/pdf", StringComparison.OrdinalIgnoreCase))
                     {
                         isMediaObj = true;
-                        break;
                     }
+
+                    break;
                 }
             }
 
@@ -1148,12 +1306,19 @@ public sealed class LockTierGatewayEngine : IDisposable
                     val.TryGetValue<string>(out var strVal) &&
                     strVal.Length >= 24)
                 {
-                    obj[key] = string.Empty;
-                    modified = true;
+                    var isVerifiedBinaryMedia = strVal.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+                        ? HasValidBinaryMediaMagic(strVal)
+                        : HasValidBinaryMediaMagicForRawBase64(objMime, strVal);
+                    if (isVerifiedBinaryMedia)
+                    {
+                        obj[key] = string.Empty;
+                        modified = true;
+                    }
+
                     continue;
                 }
 
-                if (StripBinaryMediaJsonNodes(child, childMedia))
+                if (StripBinaryMediaJsonNodes(child, childMedia, objMime))
                 {
                     modified = true;
                 }
@@ -1163,7 +1328,7 @@ public sealed class LockTierGatewayEngine : IDisposable
         {
             for (var i = 0; i < arr.Count; i++)
             {
-                if (StripBinaryMediaJsonNodes(arr[i], inMediaContext))
+                if (StripBinaryMediaJsonNodes(arr[i], inMediaContext, inheritedMimeType))
                 {
                     modified = true;
                 }
@@ -2392,14 +2557,14 @@ public sealed class LockTierGatewayEngine : IDisposable
             }
 
             // 0b. Inspect URL path & query string for leaked secrets (e.g. ?api_key=sk_live_...)
-            var unescapedUrl = Uri.UnescapeDataString(rawPath);
+            var unescapedUrl = SafeUnescapeUrlForDlp(rawPath);
             var urlCheck = InspectOutboundPayload(unescapedUrl, "url");
             var urlBlocked = urlCheck.Blocked;
             if (urlCheck.SecretsRedacted > 0 && !urlBlocked)
             {
                 var redactedUrl = RedactUrlPreservingEncoding(rawPath, out var preservedRedactedCount);
                 if (preservedRedactedCount > 0 &&
-                    !HasResidualSecretOrPii(Uri.UnescapeDataString(redactedUrl), "url", _enableOutboundPiiDlp))
+                    !HasResidualSecretOrPii(SafeUnescapeUrlForDlp(redactedUrl), "url", _enableOutboundPiiDlp))
                 {
                     Interlocked.Add(ref _secretsRedacted, preservedRedactedCount);
                     rawPath = redactedUrl;
@@ -2956,6 +3121,15 @@ public sealed class LockTierGatewayEngine : IDisposable
                     commitTokens = true;
                 }
 
+                // Commit token accounting BEFORE writing response bytes so a sequential client
+                // firing its next request immediately upon reading the response cannot race ahead of finally.
+                if (reservedTokens > 0 || commitTokens)
+                {
+                    ReleaseOrCommitTokenReservation(reservedTokens, actualCommittedTokens, commitTokens);
+                    reservedTokens = 0;
+                    commitTokens = false;
+                }
+
                 resp.ContentLength64 = bytes.Length;
                 await resp.OutputStream.WriteAsync(bytes, ct).ConfigureAwait(false);
                 resp.Close();
@@ -3179,6 +3353,8 @@ public sealed class LockTierGatewayEngine : IDisposable
                     return true;
                 }
 
+                try
+                {
                 while (!ct.IsCancellationRequested)
                 {
                     var (lineTooLong, line) = await boundedSseReader.ReadLineAsync(maxStreamingSseLineChars, ct).ConfigureAwait(false);
@@ -3262,11 +3438,19 @@ public sealed class LockTierGatewayEngine : IDisposable
                         pendingNonDataLines.Add(line);
                     }
                 }
-
-                if (sseUsageAccumulator is not null && (int)upstreamResp.StatusCode is >= 200 and < 300)
+                }
+                finally
                 {
-                    actualCommittedTokens = sseUsageAccumulator.ComputeBillableTokens(reqEstimatedTokens);
-                    commitTokens = true;
+                    // Commit delivered SSE tokens BEFORE resp.Close() AND on mid-stream disconnect/abort
+                    // so disconnected streams still account for delivered tokens and sequential callers cannot race.
+                    if (sseUsageAccumulator is not null && (int)upstreamResp.StatusCode is >= 200 and < 300)
+                    {
+                        actualCommittedTokens = sseUsageAccumulator.ComputeBillableTokens(reqEstimatedTokens);
+                        commitTokens = true;
+                        ReleaseOrCommitTokenReservation(reservedTokens, actualCommittedTokens, commitActual: true);
+                        reservedTokens = 0;
+                        commitTokens = false;
+                    }
                 }
 
                 resp.Close();
@@ -3508,7 +3692,7 @@ public sealed class LockTierGatewayEngine : IDisposable
                 return rawComponent;
             }
 
-            var unescaped = Uri.UnescapeDataString(rawComponent);
+            var unescaped = SafeUnescapeUrlForDlp(rawComponent);
             var working = unescaped;
             var componentCount = 0;
 
@@ -3557,8 +3741,52 @@ public sealed class LockTierGatewayEngine : IDisposable
             var eqIdx = pair.IndexOf('=', StringComparison.Ordinal);
             if (eqIdx >= 0)
             {
-                var key = RedactComponent(pair[..eqIdx], isQueryValue: false);
-                var val = RedactComponent(pair[(eqIdx + 1)..], isQueryValue: true);
+                var rawKey = pair[..eqIdx];
+                var rawVal = pair[(eqIdx + 1)..];
+                var key = RedactComponent(rawKey, isQueryValue: false);
+                var val = RedactComponent(rawVal, isQueryValue: true);
+                if (string.Equals(key, rawKey, StringComparison.Ordinal) &&
+                    string.Equals(val, rawVal, StringComparison.Ordinal))
+                {
+                    // Also inspect the full `key=value` pair so patterns anchored on `NAME=VALUE`
+                    // (e.g. DB_PASSWORD=..., API_SECRET=..., aws_secret_access_key=..., AccountKey=...)
+                    // do not leak when split across '='.
+                    var combinedUnescaped = SafeUnescapeUrlForDlp(rawKey) + "=" + SafeUnescapeUrlForDlp(rawVal);
+                    var combinedWorking = combinedUnescaped;
+                    var combinedCount = 0;
+                    if (TryRedactSecretsInPlace(combinedWorking, out var afterCombinedSecrets, out var combinedSecCount, out _))
+                    {
+                        combinedWorking = afterCombinedSecrets;
+                        combinedCount += combinedSecCount;
+                    }
+
+                    if (_enableOutboundPiiDlp || _customDlpRules.Count > 0)
+                    {
+                        var combinedEnt = EnterpriseDlpEngine.Inspect(combinedWorking, _enableOutboundPiiDlp, _customDlpRules, redact: true);
+                        if (combinedEnt.RedactedCount > 0)
+                        {
+                            combinedWorking = combinedEnt.ProcessedText;
+                            combinedCount += combinedEnt.RedactedCount;
+                        }
+                    }
+
+                    if (combinedCount > 0)
+                    {
+                        totalRedacted += combinedCount;
+                        var unescapedKeyPrefix = SafeUnescapeUrlForDlp(rawKey) + "=";
+                        if (combinedWorking.StartsWith(unescapedKeyPrefix, StringComparison.Ordinal))
+                        {
+                            pairs[i] = rawKey + "=" + Uri.EscapeDataString(combinedWorking[unescapedKeyPrefix.Length..]);
+                        }
+                        else
+                        {
+                            pairs[i] = Uri.EscapeDataString(combinedWorking);
+                        }
+
+                        continue;
+                    }
+                }
+
                 pairs[i] = key + "=" + val;
             }
             else
@@ -3569,6 +3797,32 @@ public sealed class LockTierGatewayEngine : IDisposable
 
         redactedCount = totalRedacted;
         return rebuiltPath + "?" + string.Join('&', pairs);
+    }
+
+    private static string SafeUnescapeUrlForDlp(string value)
+    {
+        if (string.IsNullOrEmpty(value) || !value.Contains('%', StringComparison.Ordinal))
+        {
+            return value;
+        }
+
+        try
+        {
+            return Uri.UnescapeDataString(value);
+        }
+        catch (UriFormatException)
+        {
+            // Decode valid %XX sequences even if an unrelated malformed %ZZ token is present.
+            try
+            {
+                return PercentEncodedByteRegex.Replace(value, static m =>
+                    Uri.UnescapeDataString(m.Value));
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                return value;
+            }
+        }
     }
 
     private static string RedactSecretText(string input, out int count)

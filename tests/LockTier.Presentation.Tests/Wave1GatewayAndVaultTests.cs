@@ -350,6 +350,7 @@ public sealed class Wave1GatewayAndVaultTests : IDisposable
         // 2. Large binary PNG image & PDF base64 attachment (~700 KB base64)
         var fakePngBytes = new byte[500_000];
         new Random(42).NextBytes(fakePngBytes);
+        new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }.CopyTo(fakePngBytes, 0);
         var pngBase64 = Convert.ToBase64String(fakePngBytes);
 
         var anthropicImageJson = $$"""
@@ -633,6 +634,174 @@ public sealed class Wave1GatewayAndVaultTests : IDisposable
         cts.Cancel();
         try { await hfServer; } catch (OperationCanceledException) { }
         try { await orServer; } catch (OperationCanceledException) { }
+    }
+
+    // =========================================================================
+    // Block 2 Gateway Hardening: Fake binary media DLP bypass, Query `=` DLP,
+    // Pre-response token commit & SSE disconnect token accounting
+    // =========================================================================
+
+    [Fact]
+    public void Gateway_fake_binary_media_data_uri_and_json_do_not_bypass_dlp_while_real_png_passes()
+    {
+        using var gateway = new LockTierGatewayEngine(new Uri("https://api.openai.com"), mode: "block");
+        var secret = "sk-proj-" + new string('A', 32);
+        var b64Secret = Convert.ToBase64String(Encoding.UTF8.GetBytes(secret));
+
+        // TP 1: Crafted data:image/png;base64,<base64-encoded-secret> MUST be blocked
+        var fakeDataUri = $"{{\"messages\":[{{\"role\":\"user\",\"content\":\"data:image/png;base64,{b64Secret}\"}}]}}";
+        var fakeUriRes = gateway.InspectOutboundPayload(fakeDataUri, "/v1/chat/completions");
+        Assert.True(fakeUriRes.Blocked, "Fake PNG data URI containing base64 secret must be blocked.");
+
+        // TP 2: Crafted JSON image block with fake base64 secret MUST be blocked
+        var fakeJsonImg = $"{{\"messages\":[{{\"role\":\"user\",\"content\":[{{\"type\":\"image\",\"source\":{{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"{b64Secret}\"}}}}]}}]}}";
+        var fakeJsonRes = gateway.InspectOutboundPayload(fakeJsonImg, "/v1/messages");
+        Assert.True(fakeJsonRes.Blocked, "Fake JSON image block containing base64 secret must be blocked.");
+
+        // FP: Real PNG binary header (89 50 4E 47 0D 0A 1A 0A + benign bytes) MUST be allowed
+        var realPngBytes = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01 };
+        var realPngB64 = Convert.ToBase64String(realPngBytes);
+        var realPngBody = $"{{\"messages\":[{{\"role\":\"user\",\"content\":\"data:image/png;base64,{realPngB64}\"}}]}}";
+        var realPngRes = gateway.InspectOutboundPayload(realPngBody, "/v1/chat/completions");
+        Assert.False(realPngRes.Blocked, $"Real PNG data URI should not be blocked: {string.Join(", ", realPngRes.Findings)}");
+    }
+
+    [Fact]
+    public async Task Gateway_query_equals_secret_is_redacted_without_leaking_and_benign_query_passes()
+    {
+        var seenUris = new List<string>();
+        using var upstreamHttp = new HttpClient(new StubResponseHandler(req =>
+        {
+            seenUris.Add(req.RequestUri?.PathAndQuery ?? string.Empty);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"ok":true}""", Encoding.UTF8, "application/json"),
+            };
+        }));
+
+        using var gateway = new LockTierGatewayEngine(
+            new Uri("http://127.0.0.1:9999"),
+            mode: "block",
+            redactSecrets: true,
+            upstreamHttp: upstreamHttp);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var (listenPrefix, serverTask) = await StartGatewayWithRetryAsync(gateway, cts.Token);
+        using var client = new HttpClient();
+
+        // TP: Query `DB_PASSWORD=supersecretpassword123` split across `=` MUST be redacted before upstream
+        using var secretResp = await client.GetAsync($"{listenPrefix}v1/models?DB_PASSWORD=supersecretpassword123&mode=fast", cts.Token);
+        Assert.Equal(HttpStatusCode.OK, secretResp.StatusCode);
+        Assert.Single(seenUris);
+        Assert.DoesNotContain("supersecretpassword123", seenUris[0], StringComparison.Ordinal);
+        Assert.Contains("mode=fast", seenUris[0], StringComparison.Ordinal);
+
+        // FP: Benign query parameters with `=` MUST pass untouched
+        using var benignResp = await client.GetAsync($"{listenPrefix}v1/models?model=gpt-4o&limit=10", cts.Token);
+        Assert.Equal(HttpStatusCode.OK, benignResp.StatusCode);
+        Assert.Equal(2, seenUris.Count);
+        Assert.Contains("model=gpt-4o&limit=10", seenUris[1], StringComparison.Ordinal);
+
+        cts.Cancel();
+        try { await serverTask; } catch (OperationCanceledException) { }
+    }
+
+    [Fact]
+    public async Task Gateway_sse_midstream_disconnect_still_commits_delivered_tokens()
+    {
+        var firstChunkSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holdSecondChunk = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var upstreamHttp = new HttpClient(new StubResponseHandler(_ =>
+        {
+            var stream = new DelayedTwoChunkStream(
+                Encoding.UTF8.GetBytes("data: {\"choices\":[{\"delta\":{\"content\":\"" + new string('Z', 400) + "\"}}]}\n\n"),
+                firstChunkSent,
+                holdSecondChunk);
+            var msg = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(stream),
+            };
+            msg.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream");
+            return msg;
+        }));
+
+        using var gateway = new LockTierGatewayEngine(
+            new Uri("http://127.0.0.1:9999"),
+            upstreamHttp: upstreamHttp,
+            maxRequestsPerMinute: 20,
+            maxTokensPerHour: 90);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var (listenPrefix, serverTask) = await StartGatewayWithRetryAsync(gateway, cts.Token);
+
+        // Start SSE request, read first chunk, then abruptly abort client connection mid-stream
+        using (var client1 = new HttpClient())
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{listenPrefix}v1/chat/completions")
+            {
+                Content = new StringContent("{\"stream\":true}", Encoding.UTF8, "application/json"),
+            };
+            using var resp = await client1.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            using var bodyStream = await resp.Content.ReadAsStreamAsync(cts.Token);
+            var buf = new byte[512];
+            var n = await bodyStream.ReadAsync(buf, cts.Token);
+            Assert.True(n > 0);
+        }
+
+        // Unblock upstream so server finishes detecting disconnect cleanly
+        holdSecondChunk.TrySetResult();
+        for (var i = 0; i < 30 && gateway.GetCurrentWindowTokenTotal() < 90; i++)
+        {
+            await Task.Delay(50, cts.Token);
+        }
+
+        Assert.True(gateway.GetCurrentWindowTokenTotal() >= 100L,
+            $"Expected >= 100 committed tokens after SSE disconnect, got {gateway.GetCurrentWindowTokenTotal()}");
+
+        cts.Cancel();
+        try { await serverTask; } catch (OperationCanceledException) { }
+    }
+
+    private sealed class DelayedTwoChunkStream(
+        byte[] firstChunk,
+        TaskCompletionSource firstChunkSent,
+        TaskCompletionSource holdSecondChunk) : Stream
+    {
+        private int _stage;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_stage == 0)
+            {
+                _stage = 1;
+                firstChunk.CopyTo(buffer);
+                firstChunkSent.TrySetResult();
+                return firstChunk.Length;
+            }
+
+            if (_stage == 1)
+            {
+                _stage = 2;
+                await holdSecondChunk.Task.WaitAsync(cancellationToken);
+                var second = "data: {\"choices\":[{\"delta\":{\"content\":\"tail\"}}]}\n\n"u8.ToArray();
+                second.CopyTo(buffer);
+                return second.Length;
+            }
+
+            return 0;
+        }
     }
 
     // =========================================================================

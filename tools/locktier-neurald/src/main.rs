@@ -672,7 +672,9 @@ fn is_low_static_risk(features: &[f32]) -> bool {
     // [29]=PaymentIntentFlag, [30]=DlpHitCount.
     let is_network_flow = (features[0] - 0.2).abs() < 0.05;
     let is_signed = features[5] >= 0.5;
-    let ip_ok = features[17] < 0.5 || (is_network_flow && is_signed && features[9] < 0.5 && features[21] < 0.85);
+    let normal_signed_netflow = is_network_flow && is_signed && features[7] < 0.5 && features[9] < 0.5 && features[21] < 0.85;
+    let ip_ok = features[17] < 0.5 || normal_signed_netflow;
+    let dest_public_ok = features[19] < 0.5 || normal_signed_netflow;
     features[7] < 0.5
         && features[9] < 0.5
         && features[13] < 0.35
@@ -680,7 +682,7 @@ fn is_low_static_risk(features: &[f32]) -> bool {
         && features[16] < 0.1
         && ip_ok
         && features[18] < 0.5
-        && features[19] < 0.5
+        && dest_public_ok
         && features[20] < 0.5
         && features[21] < 0.85
         && features[22] < 0.6
@@ -1944,7 +1946,8 @@ mod tests {
         protected_infra[24] = 1.0;
         assert!(is_low_static_risk(&protected_infra));
 
-        // Signed non-LOLBin network_flow to non-C2 port with IP literal (non-public/non-new) is allowed low static risk.
+        // Signed non-LOLBin network_flow to non-C2 port with IP literal (including outbound
+        // public internet connections) qualifies for benign-decay low static risk.
         let mut signed_net_ip = vec![0.0f32; 32];
         signed_net_ip[0] = 0.2; // network_flow
         signed_net_ip[5] = 1.0; // IsSignedBinary
@@ -1952,22 +1955,37 @@ mod tests {
         signed_net_ip[21] = 0.2; // PortBucket (443)
         assert!(is_low_static_risk(&signed_net_ip));
 
-        // Public or new endpoint on network_flow is never low static risk even when signed.
+        // Outbound public internet network_flow from a normal signed process qualifies for benign-decay.
         let mut signed_net_public = signed_net_ip.clone();
-        signed_net_public[19] = 1.0;
-        assert!(!is_low_static_risk(&signed_net_public));
+        signed_net_public[19] = 1.0; // DestIsPublic
+        assert!(is_low_static_risk(&signed_net_public));
 
-        let mut signed_net_new = signed_net_ip.clone();
+        // Unsigned binary or temp/downloads binary making outbound public network_flow is NOT low static risk.
+        let mut unsigned_net_public = signed_net_public.clone();
+        unsigned_net_public[5] = 0.0;
+        assert!(!is_low_static_risk(&unsigned_net_public));
+
+        let mut temp_net_public = signed_net_public.clone();
+        temp_net_public[7] = 1.0;
+        assert!(!is_low_static_risk(&temp_net_public));
+
+        // High DNS entropy (DGA) on outbound network_flow is NOT low static risk.
+        let mut dga_net_public = signed_net_public.clone();
+        dga_net_public[22] = 0.75;
+        assert!(!is_low_static_risk(&dga_net_public));
+
+        // New never-before-seen endpoint on network_flow is not low static risk even when signed.
+        let mut signed_net_new = signed_net_public.clone();
         signed_net_new[20] = 1.0;
         assert!(!is_low_static_risk(&signed_net_new));
 
-        // C2 port on network_flow is never low static risk even when signed.
-        let mut signed_net_c2 = signed_net_ip.clone();
+        // C2 port on outbound network_flow is never low static risk even when signed.
+        let mut signed_net_c2 = signed_net_public.clone();
         signed_net_c2[21] = 0.9;
         assert!(!is_low_static_risk(&signed_net_c2));
 
-        // LOLBin on network_flow is never low static risk even when signed.
-        let mut lolbin_net = signed_net_ip.clone();
+        // LOLBin on outbound network_flow is never low static risk even when signed.
+        let mut lolbin_net = signed_net_public.clone();
         lolbin_net[9] = 1.0;
         assert!(!is_low_static_risk(&lolbin_net));
     }

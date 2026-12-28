@@ -94,6 +94,17 @@ public sealed class AgentPaymentGuardEngine
         "get_", "list_", "decode_", "verify_", "search_", "quote_", "estimate_", "cancel_", "fetch_", "preview_",
     ];
 
+    private static readonly HashSet<string> ReadOnlyQuerySuffixNouns = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "address", "addresses", "status", "history", "details", "detail", "info", "list",
+        "log", "logs", "receipt", "receipts", "record", "records", "summary", "report",
+        "count", "id", "ids", "hash", "fee", "fees", "limit", "limits", "rate", "rates",
+        "config", "settings", "metadata", "balance", "balances", "state", "result", "results",
+        "proof", "nonce", "quote", "estimate", "preview", "event", "events", "instructions",
+        "memo", "tag", "network", "networks", "method", "methods", "option", "options",
+        "schedule", "url", "link", "qr", "code",
+    };
+
     private static bool ContainsHybridPaymentOrSigningVerb(string normalizedToolName)
     {
         if (string.IsNullOrWhiteSpace(normalizedToolName)) return false;
@@ -114,6 +125,14 @@ public sealed class AgentPaymentGuardEngine
             {
                 // Avoid false positives on benign phrases like "sign_in" / "sign_up" / "sign_out".
                 if (tok == "sign" && i + 1 < tokens.Length && tokens[i + 1] is "in" or "up" or "out" or "off")
+                {
+                    continue;
+                }
+
+                // Avoid false positives on read-only query tools where a payment word is a noun modifier
+                // followed by a read-only suffix noun (e.g. `get_deposit_address`, `get_transfer_status`,
+                // `list_payout_history`) without an `and`/`then` execution conjunction.
+                if (!hasAndConjunction && i + 1 < tokens.Length && ReadOnlyQuerySuffixNouns.Contains(tokens[^1]))
                 {
                     continue;
                 }
@@ -149,6 +168,7 @@ public sealed class AgentPaymentGuardEngine
                    or SelectorTransfer or SelectorTransferFrom
                    or SelectorPermitEip2612 or SelectorPermit2Approve or SelectorPermit2Single or SelectorPermit2Batch
                    or SelectorTransferWithAuth or SelectorReceiveWithAuth or SelectorTransferWithAuthBytes
+                   or SelectorSafeExecTransaction
                || MulticallSelectors.Contains(selector);
     }
 
@@ -235,6 +255,15 @@ public sealed class AgentPaymentGuardEngine
         "access", "request", "leave", "timeoff", "pto", "ownership", "lead", "deal", "call", "chat",
     };
 
+    private static readonly HashSet<string> FinancialApproveTransferNouns = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "payment", "payments", "pay", "fund", "funds", "token", "tokens", "usdc", "usdt",
+        "eth", "sol", "btc", "tx", "transaction", "transactions", "invoice", "invoices",
+        "escrow", "allowance", "spend", "payout", "payouts", "withdrawal", "withdraw",
+        "deposit", "crypto", "wallet", "money", "cash", "usd", "eur", "charge", "refund",
+        "transfer", "order", "session", "x402", "l402", "mpp",
+    };
+
     private static bool IsContextGatedApproveOrTransferToolName(string normalizedName)
     {
         if (string.IsNullOrWhiteSpace(normalizedName)) return false;
@@ -252,8 +281,19 @@ public sealed class AgentPaymentGuardEngine
             return false;
         }
 
+        var parts = remainder.Split('_', StringSplitOptions.RemoveEmptyEntries);
+        foreach (var part in parts)
+        {
+            if (FinancialApproveTransferNouns.Contains(part))
+            {
+                // Explicit financial/payment tools like `approve_payment_request` must NEVER be
+                // context-gated as generic non-crypto tools just because they contain "request".
+                return false;
+            }
+        }
+
         if (NonCryptoApproveTransferNouns.Contains(remainder)) return true;
-        foreach (var part in remainder.Split('_', StringSplitOptions.RemoveEmptyEntries))
+        foreach (var part in parts)
         {
             if (NonCryptoApproveTransferNouns.Contains(part)) return true;
         }
@@ -324,7 +364,7 @@ public sealed class AgentPaymentGuardEngine
         "pay", "payment", "send_payment", "transfer", "send_usdc", "send_usdt", "send_token", "send_eth",
         "send_sol", "send_tx", "send_transaction", "eth_sendtransaction", "eth_sendrawtransaction",
         "sign_transaction", "sign_tx", "approve", "increase_allowance", "set_approval_for_all", "permit",
-        "x402", "l402", "pay_invoice", "pay_lightning", "broadcast_tx", "execute_tx", "swap_tokens",
+        "x402", "l402", "pay_invoice", "pay_lightning", "broadcast_tx", "execute_tx", "exec_transaction", "exectransaction", "swap_tokens",
         "mpp", "payment_session", "tempo_session", "create_payment_session", "fund_session",
         "erc8183", "erc_8183", "fund_job", "escrow_job",
     ];
@@ -3075,11 +3115,20 @@ public sealed class AgentPaymentGuardEngine
                 }
 
                 // Multi-option HTTP 402 accepts[]:
-                // 1) Check EVERY option's payTo address against the threat Bloom filter first — if ANY
+                // 1) Empty `accepts: []` fails closed (cannot silently allow an uninspectable 402 challenge).
+                // 2) Check EVERY option's payTo address against the threat Bloom filter first — if ANY
                 //    option hits the threat Bloom filter, block immediately.
-                // 2) Then allow if >= 1 option passes allowlist + spend cap policy; if none pass, return first failure.
-                if (isMultiAccepts && candidates.Count > 0)
+                // 3) Then allow if >= 1 option passes allowlist + spend cap policy; if none pass, return first failure.
+                if (isMultiAccepts)
                 {
+                    if (candidates.Count == 0)
+                    {
+                        return ApplyMode(new PaymentGuardDecision(
+                            false,
+                            "LT-PAY-402-MALFORMED",
+                            "Blocked HTTP 402 challenge with empty accepts[] list (fail-closed)."));
+                    }
+
                     foreach (var entry in candidates)
                     {
                         TryExtractFirstStringProperty(entry, out var payToBloom, "payTo", "to", "recipient");
@@ -3101,7 +3150,7 @@ public sealed class AgentPaymentGuardEngine
 
                     foreach (var entry in candidates)
                     {
-                        var optionDecision = EvaluateHttp402Candidate(entry);
+                        var optionDecision = EvaluateHttp402Candidate(entry, requireInspectableFields: true);
                         if (optionDecision.Allowed)
                         {
                             anyOptionPassed = true;
@@ -3119,9 +3168,11 @@ public sealed class AgentPaymentGuardEngine
                 }
                 else
                 {
+                    var isEmptyJsonObject = root.ValueKind == JsonValueKind.Object && !root.EnumerateObject().MoveNext();
+                    var requireInspectable = fromHeader || isEmptyJsonObject;
                     foreach (var entry in candidates)
                     {
-                        var optionDecision = EvaluateHttp402Candidate(entry);
+                        var optionDecision = EvaluateHttp402Candidate(entry, requireInspectable);
                         if (!optionDecision.Allowed)
                         {
                             return ApplyMode(optionDecision);
@@ -3134,7 +3185,7 @@ public sealed class AgentPaymentGuardEngine
         return new PaymentGuardDecision(true, "ALLOW", "HTTP 402 challenge passed non-custodial pre-flight checks.");
     }
 
-    private PaymentGuardDecision EvaluateHttp402Candidate(JsonElement entry)
+    private PaymentGuardDecision EvaluateHttp402Candidate(JsonElement entry, bool requireInspectableFields = false)
     {
         TryExtractFirstStringProperty(entry, out var payTo, "payTo", "to", "recipient");
         TryExtractFirstStringProperty(entry, out var asset, "asset", "token", "contract");
@@ -3143,6 +3194,13 @@ public sealed class AgentPaymentGuardEngine
 
         var normTo = NormalizeAddress(payTo ?? string.Empty);
         var normChain = NormalizeChainId(network ?? string.Empty);
+        if (requireInspectableFields && string.IsNullOrEmpty(normTo) && string.IsNullOrWhiteSpace(maxAmt))
+        {
+            return new PaymentGuardDecision(
+                false,
+                "LT-PAY-402-MALFORMED",
+                "Blocked empty or uninspectable HTTP 402 payment challenge payload (fail-closed).");
+        }
         if (!string.IsNullOrEmpty(normTo))
         {
             var addrDecision = CheckAddressPolicy(normTo, normChain);
@@ -4984,36 +5042,39 @@ public sealed class AgentPaymentGuardEngine
     private static bool TryReadAbiBytes(string bodyHex, BigInteger byteOffset, out string bytesHex)
     {
         bytesHex = string.Empty;
-        if (byteOffset < BigInteger.Zero || byteOffset > int.MaxValue / 2) return false;
-        var hexOffset = (int)byteOffset * 2;
-        if (bodyHex.Length < hexOffset + 64) return false;
-        var lenWord = bodyHex.Substring(hexOffset, 64);
+        long totalHexLen = bodyHex.Length;
+        if (byteOffset < BigInteger.Zero || byteOffset > totalHexLen / 2) return false;
+        var hexOffset = (long)byteOffset * 2L;
+        if (hexOffset < 0 || totalHexLen - hexOffset < 64) return false;
+        var lenWord = bodyHex.Substring((int)hexOffset, 64);
         if (!BigInteger.TryParse("0" + lenWord, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var byteLen) ||
-            byteLen < BigInteger.Zero || byteLen > int.MaxValue / 2)
+            byteLen < BigInteger.Zero || byteLen > (totalHexLen - hexOffset - 64) / 2)
         {
             return false;
         }
 
-        var dataHexLen = (int)byteLen * 2;
-        if (bodyHex.Length < hexOffset + 64 + dataHexLen) return false;
-        bytesHex = bodyHex.Substring(hexOffset + 64, dataHexLen);
+        var dataHexLen = (long)byteLen * 2L;
+        var dataStart = hexOffset + 64L;
+        if (dataHexLen < 0 || totalHexLen - dataStart < dataHexLen) return false;
+        bytesHex = bodyHex.Substring((int)dataStart, (int)dataHexLen);
         return true;
     }
 
     private static bool TryReadAbiAddressArrayFirst(string bodyHex, BigInteger byteOffset, out string firstAddress)
     {
         firstAddress = string.Empty;
-        if (byteOffset < BigInteger.Zero || byteOffset > int.MaxValue / 2) return false;
-        var hexOffset = (int)byteOffset * 2;
-        if (bodyHex.Length < hexOffset + 128) return false;
-        var lenWord = bodyHex.Substring(hexOffset, 64);
+        long totalHexLen = bodyHex.Length;
+        if (byteOffset < BigInteger.Zero || byteOffset > totalHexLen / 2) return false;
+        var hexOffset = (long)byteOffset * 2L;
+        if (hexOffset < 0 || totalHexLen - hexOffset < 128) return false;
+        var lenWord = bodyHex.Substring((int)hexOffset, 64);
         if (!BigInteger.TryParse("0" + lenWord, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var arrLen) ||
             arrLen < BigInteger.One)
         {
             return false;
         }
 
-        var firstWord = bodyHex.Substring(hexOffset + 64, 64);
+        var firstWord = bodyHex.Substring((int)(hexOffset + 64L), 64);
         firstAddress = "0x" + firstWord.Substring(24, 40).ToLowerInvariant();
         return true;
     }

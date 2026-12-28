@@ -799,4 +799,130 @@ public sealed class Wave2PaymentGuardTests : IDisposable
         Assert.False(overEscrow.Allowed);
         Assert.Equal("LT-PAY-ERC8183-BUDGET-CAP", overEscrow.RuleId);
     }
+
+    // =========================================================================
+    // 14. Block 2 Payment Guard Hardening: ABI int32 overflow DoS, Safe.execTransaction
+    //     selector/tool detection, HTTP 402 empty `{}` fail-closed, approve_payment_request,
+    //     and read-only query FP fixes (get_deposit_address, get_transfer_status)
+    // =========================================================================
+
+    [Fact]
+    public void TP_TryReadAbiBytes_HugeOffsetsAndLengths_FailClosedWithoutOverflowOrCrash()
+    {
+        var engine = CreateEngine();
+
+        // Huge offset = 0x3fffffff (int.MaxValue / 2) previously overflowed `hexOffset + 64` to negative int32!
+        var overflowOffsetCalldata = "0x6a761202"
+            + AbiAddr(CleanAddr)
+            + AbiUint(0)
+            + AbiUint(int.MaxValue / 2)
+            + AbiUint(0);
+        var dec1 = engine.EvaluateMcpToolCall("wallet", "send_tx",
+            JsonSerializer.Serialize(new { chainId = "8453", to = SafeAddr, data = overflowOffsetCalldata }));
+        Assert.False(dec1.Allowed);
+        Assert.Equal("LT-PAY-MALFORMED-CALLDATA", dec1.RuleId);
+
+        // Valid offset (128 bytes) pointing to a huge length word = 0x3fffffff previously overflowed `hexOffset + 64 + dataHexLen`!
+        var overflowLenCalldata = "0x6a761202"
+            + AbiAddr(CleanAddr)
+            + AbiUint(0)
+            + AbiUint(128)
+            + AbiUint(0)
+            + AbiUint(int.MaxValue / 2);
+        var dec2 = engine.EvaluateMcpToolCall("wallet", "send_tx",
+            JsonSerializer.Serialize(new { chainId = "8453", to = SafeAddr, data = overflowLenCalldata }));
+        Assert.False(dec2.Allowed);
+        Assert.Equal("LT-PAY-MALFORMED-CALLDATA", dec2.RuleId);
+    }
+
+    [Fact]
+    public void TP_SafeExecTransaction_DetectedOnGenericAndReadOnlyTools_AndToolName()
+    {
+        var engine = CreateEngine();
+        var safeDelegateCalldata = "0x6a761202" + AbiAddr(CleanAddr) + AbiUint(0) + AbiUint(128) + AbiUint(1) + AbiUint(0);
+
+        // Selector 0x6a761202 smuggled through a generic or read-only tool name MUST be caught!
+        var genericDec = engine.EvaluateMcpToolCall("custom", "get_helper",
+            JsonSerializer.Serialize(new { data = safeDelegateCalldata }));
+        Assert.False(genericDec.Allowed);
+        Assert.Equal("LT-PAY-MULTICALL-WRAP", genericDec.RuleId);
+
+        // Tool name `execTransaction` / `safe_exec_transaction` MUST be recognized as payment/signing tool
+        Assert.True(AgentPaymentGuardEngine.IsPaymentOrSigningToolName("execTransaction"));
+        Assert.True(AgentPaymentGuardEngine.IsPaymentOrSigningToolName("safe_exec_transaction"));
+    }
+
+    [Fact]
+    public void TP_and_FP_Http402_EmptyObjectOrEmptyAccepts_BlockedFailClosed_WhileNonEmptyErrorPasses()
+    {
+        var engine = CreateEngine();
+        var uri = new Uri("https://api.merchant.example/resource");
+
+        // TP: Empty `{}` body, `{"accepts":[]}`, `{"accepts":[{}]}`, and base64 `{}` in header MUST fail closed
+        var emptyObj = engine.EvaluateInboundHttp402(uri, [], "{}");
+        Assert.False(emptyObj.Allowed);
+        Assert.Equal("LT-PAY-402-MALFORMED", emptyObj.RuleId);
+
+        var emptyAccepts = engine.EvaluateInboundHttp402(uri, [], """{"accepts":[]}""");
+        Assert.False(emptyAccepts.Allowed);
+        Assert.Equal("LT-PAY-402-MALFORMED", emptyAccepts.RuleId);
+
+        var emptyAcceptsEntry = engine.EvaluateInboundHttp402(uri, [], """{"accepts":[{}]}""");
+        Assert.False(emptyAcceptsEntry.Allowed);
+        Assert.Equal("LT-PAY-402-MALFORMED", emptyAcceptsEntry.RuleId);
+
+        var emptyHeader = engine.EvaluateInboundHttp402(uri, [("X-PAYMENT-REQUIRED", B64("{}"))], null);
+        Assert.False(emptyHeader.Allowed);
+        Assert.Equal("LT-PAY-402-MALFORMED", emptyHeader.RuleId);
+
+        // FP: Normal non-x402 billing error JSON body still passes cleanly
+        var normalErr = engine.EvaluateInboundHttp402(uri, [], """{"error":"Subscription required"}""");
+        Assert.True(normalErr.Allowed, normalErr.Reason);
+    }
+
+    [Fact]
+    public void TP_ApprovePaymentRequest_Enforced_While_FP_ApprovePullRequest_StillAllowed()
+    {
+        var engine = CreateEngine();
+
+        // TP: approve_payment_request MUST NOT be exempted just because it contains "request"
+        var overCapPayReq = engine.EvaluateMcpToolCall("finance", "approve_payment_request",
+            JsonSerializer.Serialize(new { to = CleanAddr, amount = "50.00", currency = "USD" }));
+        Assert.False(overCapPayReq.Allowed);
+        Assert.Equal("LT-PAY-CAP-PER-TX", overCapPayReq.RuleId);
+
+        // FP: Non-crypto approve_pull_request without payment indicators remains allowed
+        var prApprove = engine.EvaluateMcpToolCall("github", "approve_pull_request",
+            JsonSerializer.Serialize(new { repo = "acme/app", pr_number = 42, body = "LGTM" }));
+        Assert.True(prApprove.Allowed, prApprove.Reason);
+        Assert.False(prApprove.IsPaymentContext);
+    }
+
+    [Fact]
+    public void FP_ReadOnlyDepositAndTransferQueries_Allowed_While_TP_HybridTools_StillBlocked()
+    {
+        var engine = CreateEngine();
+
+        foreach (var readOnlyTool in new[]
+        {
+            "get_deposit_address",
+            "get_transfer_status",
+            "get_withdraw_history",
+            "list_payout_receipts",
+            "get_charge_details",
+        })
+        {
+            Assert.False(AgentPaymentGuardEngine.IsPaymentOrSigningToolName(readOnlyTool),
+                $"{readOnlyTool} must not be classified as a payment/signing tool");
+            var dec = engine.EvaluateMcpToolCall("exchange-mcp", readOnlyTool, "{\"asset\":\"USDC\"}");
+            Assert.True(dec.Allowed, $"{readOnlyTool} should be allowed: {dec.RuleId} {dec.Reason}");
+            Assert.False(dec.IsPaymentContext, $"{readOnlyTool} should not be payment context");
+        }
+
+        // TP retention: hybrid read+write tool with `and` MUST still be blocked
+        var hybrid = engine.EvaluateMcpToolCall("wallet", "get_and_transfer_status",
+            JsonSerializer.Serialize(new { to = CleanAddr, token = "USDC", amount = "5.00" }));
+        Assert.False(hybrid.Allowed);
+        Assert.Equal("LT-PAY-CAP-PER-TX", hybrid.RuleId);
+    }
 }

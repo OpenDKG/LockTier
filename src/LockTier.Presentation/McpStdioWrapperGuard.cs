@@ -113,7 +113,7 @@ public sealed class McpStdioWrapperGuard
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         RegexTimeout);
 
-    private const int MaxShellArgInspectDepth = 6;
+    private const int MaxShellArgInspectDepth = 64;
 
     private static readonly HashSet<string> ShellMcpToolExactTokens = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -380,25 +380,92 @@ public sealed class McpStdioWrapperGuard
         }
     }
 
+    private static readonly Regex PercentHexPairRegex = new(
+        @"%[0-9A-Fa-f]{2}",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static string SafePercentDecodeOnce(string value)
+    {
+        if (string.IsNullOrEmpty(value) || !value.Contains('%', StringComparison.Ordinal))
+        {
+            return value;
+        }
+
+        try
+        {
+            return Uri.UnescapeDataString(value);
+        }
+        catch (UriFormatException)
+        {
+            // Decode valid %XX byte sequences even when an unrelated malformed %ZZ token is present
+            // so a poisoned percent token cannot abort decoding of `%2eenv` or `%2e%2e%2f.ssh/id_rsa`.
+            var sb = new StringBuilder(value.Length);
+            var byteBuf = new List<byte>(16);
+            var i = 0;
+            while (i < value.Length)
+            {
+                if (value[i] == '%' && i + 2 < value.Length &&
+                    TryParseHexByte(value[i + 1], value[i + 2], out var b))
+                {
+                    byteBuf.Add(b);
+                    i += 3;
+                    continue;
+                }
+
+                if (byteBuf.Count > 0)
+                {
+                    sb.Append(Encoding.UTF8.GetString(byteBuf.ToArray()));
+                    byteBuf.Clear();
+                }
+
+                sb.Append(value[i]);
+                i++;
+            }
+
+            if (byteBuf.Count > 0)
+            {
+                sb.Append(Encoding.UTF8.GetString(byteBuf.ToArray()));
+            }
+
+            return sb.ToString();
+        }
+    }
+
+    private static bool TryParseHexByte(char hi, char lo, out byte value)
+    {
+        value = 0;
+        var h = HexVal(hi);
+        var l = HexVal(lo);
+        if (h < 0 || l < 0)
+        {
+            return false;
+        }
+
+        value = (byte)((h << 4) | l);
+        return true;
+
+        static int HexVal(char c) => c switch
+        {
+            >= '0' and <= '9' => c - '0',
+            >= 'a' and <= 'f' => c - 'a' + 10,
+            >= 'A' and <= 'F' => c - 'A' + 10,
+            _ => -1,
+        };
+    }
+
     private static string SafeUrlDecode(string value)
     {
         var current = value;
         for (var i = 0; i < 2 && current.Contains('%', StringComparison.Ordinal); i++)
         {
-            try
-            {
-                var decoded = Uri.UnescapeDataString(current);
-                if (string.Equals(decoded, current, StringComparison.Ordinal))
-                {
-                    break;
-                }
-
-                current = decoded;
-            }
-            catch (UriFormatException)
+            var decoded = SafePercentDecodeOnce(current);
+            if (string.Equals(decoded, current, StringComparison.Ordinal))
             {
                 break;
             }
+
+            current = decoded;
         }
 
         return current;
@@ -801,15 +868,40 @@ public sealed class McpStdioWrapperGuard
     private static List<string> TokenizeToolName(string toolName)
     {
         var tokens = new List<string>();
-        var canonical = CanonicalizeMcpToolIdentifier(toolName);
-        var colonIdx = canonical.IndexOf(':');
-        var bare = colonIdx >= 0 ? canonical[(colonIdx + 1)..] : toolName.Trim();
+        var trimmed = (toolName ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+        {
+            return tokens;
+        }
+
+        // Preserve original case when stripping server prefixes (`mcp__srv__tool` or `srv:tool`)
+        // so camelCase splitting (e.g. `srv:runCommand` -> `run`, `command`) works accurately.
+        var bare = trimmed;
+        if (bare.StartsWith("mcp__", StringComparison.OrdinalIgnoreCase))
+        {
+            var rest = bare["mcp__".Length..];
+            var sep = rest.IndexOf("__", StringComparison.Ordinal);
+            if (sep > 0 && sep + 2 < rest.Length)
+            {
+                bare = rest[(sep + 2)..].Trim();
+            }
+        }
+        else
+        {
+            var colonIdx = bare.IndexOf(':');
+            if (colonIdx > 0 && colonIdx + 1 < bare.Length)
+            {
+                bare = bare[(colonIdx + 1)..].Trim();
+            }
+        }
+
         if (string.IsNullOrEmpty(bare))
         {
             return tokens;
         }
 
-        // Split on non-alphanumeric separators AND camelCase boundaries (e.g. runCommand -> run, command).
+        // Split on non-alphanumeric separators AND camelCase / acronym boundaries
+        // (e.g. runCommand -> run, command; runOSCommand -> run, os, command).
         var current = new StringBuilder();
         for (var i = 0; i < bare.Length; i++)
         {
@@ -825,7 +917,9 @@ public sealed class McpStdioWrapperGuard
                 continue;
             }
 
-            if (current.Length > 0 && char.IsUpper(ch) && char.IsLower(bare[i - 1]))
+            if (current.Length > 0 && char.IsUpper(ch) &&
+                (char.IsLower(bare[i - 1]) ||
+                 (char.IsUpper(bare[i - 1]) && i + 1 < bare.Length && char.IsLower(bare[i + 1]))))
             {
                 tokens.Add(current.ToString().ToLowerInvariant());
                 current.Clear();
@@ -1893,7 +1987,8 @@ public sealed class McpStdioWrapperGuard
         var trimmed = candidate.Trim();
         var hasDoubleEncoding = DoubleEncodedTraversalRegex.IsMatch(trimmed);
 
-        // Decode URI to fixed point (<= 3 rounds) so multi-encoded paths cannot bypass checks.
+        // Decode URI to fixed point (<= 3 rounds) using malformed-percent-tolerant decoding so
+        // an invalid `%ZZ` token elsewhere in the URI cannot abort decoding of `%2eenv` or traversal.
         var unescaped = trimmed;
         for (var round = 0; round < 3; round++)
         {
@@ -1902,20 +1997,13 @@ public sealed class McpStdioWrapperGuard
                 break;
             }
 
-            try
-            {
-                var next = Uri.UnescapeDataString(unescaped);
-                if (string.Equals(next, unescaped, StringComparison.Ordinal))
-                {
-                    break;
-                }
-
-                unescaped = next;
-            }
-            catch (UriFormatException)
+            var next = SafePercentDecodeOnce(unescaped);
+            if (string.Equals(next, unescaped, StringComparison.Ordinal))
             {
                 break;
             }
+
+            unescaped = next;
         }
 
         // Reject %25 double-encoding traversal tricks (e.g. %252e%252e, %252f, %255c, or residual encoding).
@@ -2126,8 +2214,13 @@ public sealed class McpStdioWrapperGuard
     internal static bool HasDuplicateJsonProperties(JsonElement element) =>
         JsonGuardHelpers.HasDuplicatePropertyNames(element, StringComparer.Ordinal);
 
-    private static void CollectGuardJsonStrings(JsonElement element, List<string> parts)
+    private static void CollectGuardJsonStrings(JsonElement element, List<string> parts, int depth = 0)
     {
+        if (depth > 64)
+        {
+            return;
+        }
+
         switch (element.ValueKind)
         {
             case JsonValueKind.String:
@@ -2137,13 +2230,13 @@ public sealed class McpStdioWrapperGuard
                 foreach (var prop in element.EnumerateObject())
                 {
                     parts.Add(prop.Name);
-                    CollectGuardJsonStrings(prop.Value, parts);
+                    CollectGuardJsonStrings(prop.Value, parts, depth + 1);
                 }
                 break;
             case JsonValueKind.Array:
                 foreach (var item in element.EnumerateArray())
                 {
-                    CollectGuardJsonStrings(item, parts);
+                    CollectGuardJsonStrings(item, parts, depth + 1);
                 }
                 break;
         }
@@ -2178,9 +2271,10 @@ public sealed class McpStdioWrapperGuard
     private static bool InspectOAuthElementRecursive(JsonElement element, int depth, out string reason)
     {
         reason = string.Empty;
-        if (depth > 16)
+        if (depth > 64)
         {
-            return false;
+            reason = "OAuth metadata exceeds maximum supported JSON nesting depth (fail-closed).";
+            return true;
         }
 
         if (element.ValueKind == JsonValueKind.Object)
@@ -2258,35 +2352,64 @@ public sealed class McpStdioWrapperGuard
             return true;
         }
 
-        // AWS Cognito (cognito-idp.<region>.amazonaws.com <-> <domain>.auth.<region>.amazoncognito.com)
-        if ((HostMatchesDomain(iss, "amazonaws.com") && HostMatchesDomain(ep, "amazoncognito.com")) ||
-            (HostMatchesDomain(iss, "amazoncognito.com") && HostMatchesDomain(ep, "amazonaws.com")) ||
-            (HostMatchesDomain(iss, "amazoncognito.com") && HostMatchesDomain(ep, "amazoncognito.com")))
+        // AWS Cognito: strictly cognito-idp.<region>.amazonaws.com <-> <domain>.auth.<region>.amazoncognito.com
+        // for the SAME AWS region (blocks attacker.s3.amazonaws.com or cross-tenant *.amazoncognito.com).
+        if (IsVerifiedCognitoOidcPair(iss, ep) || IsVerifiedCognitoOidcPair(ep, iss))
         {
             return true;
         }
 
-        // Salesforce (login.salesforce.com / test.salesforce.com <-> *.my.salesforce.com / *.salesforce.com)
-        if (HostMatchesDomain(iss, "salesforce.com") && HostMatchesDomain(ep, "salesforce.com"))
+        // Salesforce: login.salesforce.com / test.salesforce.com <-> *.my.salesforce.com / *.salesforce.com
+        // (blocks cross-tenant attacker.my.salesforce.com <-> victim.my.salesforce.com).
+        var issIsSfLogin = iss is "login.salesforce.com" or "test.salesforce.com";
+        var epIsSfLogin = ep is "login.salesforce.com" or "test.salesforce.com";
+        if ((issIsSfLogin && HostMatchesDomain(ep, "salesforce.com")) ||
+            (epIsSfLogin && HostMatchesDomain(iss, "salesforce.com")))
         {
             return true;
         }
 
-        // Microsoft Entra B2C (*.b2clogin.com <-> *.b2clogin.com or login.microsoftonline.com)
-        if ((HostMatchesDomain(iss, "b2clogin.com") && (HostMatchesDomain(ep, "b2clogin.com") || ep == "login.microsoftonline.com")) ||
-            (iss == "login.microsoftonline.com" && HostMatchesDomain(ep, "b2clogin.com")))
+        // Microsoft Entra B2C: <tenant>.b2clogin.com <-> login.microsoftonline.com
+        // (same-tenant host equality is already allowed by caller; blocks cross-tenant *.b2clogin.com pairs).
+        if ((iss.EndsWith(".b2clogin.com", StringComparison.Ordinal) && ep == "login.microsoftonline.com") ||
+            (iss == "login.microsoftonline.com" && ep.EndsWith(".b2clogin.com", StringComparison.Ordinal)))
         {
             return true;
         }
 
-        // GitHub (token.actions.githubusercontent.com / github.com <-> github.com / api.github.com)
-        if ((HostMatchesDomain(iss, "github.com") || HostMatchesDomain(iss, "githubusercontent.com")) &&
-            HostMatchesDomain(ep, "github.com"))
+        // GitHub: strictly token.actions.githubusercontent.com / github.com <-> github.com / api.github.com
+        // (blocks raw.githubusercontent.com or attacker.githubusercontent.com).
+        if ((iss is "github.com" or "token.actions.githubusercontent.com") &&
+            (ep is "github.com" or "api.github.com"))
         {
             return true;
         }
 
         return false;
+    }
+
+    private static bool IsVerifiedCognitoOidcPair(string idpHost, string cognitoHost)
+    {
+        const string idpPrefix = "cognito-idp.";
+        const string idpSuffix = ".amazonaws.com";
+        const string cogSuffix = ".amazoncognito.com";
+
+        if (!idpHost.StartsWith(idpPrefix, StringComparison.Ordinal) ||
+            !idpHost.EndsWith(idpSuffix, StringComparison.Ordinal) ||
+            !cognitoHost.EndsWith(cogSuffix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var region = idpHost[idpPrefix.Length..^idpSuffix.Length];
+        if (string.IsNullOrEmpty(region) || region.Contains('.', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var expectedAuthSuffix = $".auth.{region}{cogSuffix}";
+        return cognitoHost.EndsWith(expectedAuthSuffix, StringComparison.Ordinal) &&
+               cognitoHost.Length > expectedAuthSuffix.Length;
     }
 
     public SignedActionReceipt AppendSignedReceipt(

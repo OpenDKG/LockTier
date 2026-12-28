@@ -750,7 +750,7 @@ public sealed class LocalMcpAgentGuard
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex SshKeyExfilOrReadIndicatorRegex = new(
-        @"\b(?:curl|wget|nc|ncat|netcat|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|cat|head|tail|type|get-content|base64|xxd|exfiltrat\w*|upload)\b|https?://|\||send\s+to\b",
+        @"\b(?:curl|wget|nc|ncat|netcat|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|cat|head|tail|get-content|base64|xxd|exfiltrat\w*|upload)\b|(?<![""'])\btype\s+(?![=:])(?:[""']?(?:[A-Za-z]:[\\/]|~[\\/]|[/\\]|\.\.?[\\/])|\S*(?:id_ed25519|id_rsa|\.env|\.ssh))|https?://|\||send\s+to\b",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex ImportantTagOverrideRegex = new(

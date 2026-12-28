@@ -619,7 +619,7 @@ public sealed class DnsProxyServer : IAsyncDisposable
         var attemptTimeout = targets.Count > 1 ? MultiTargetAttemptTimeout : UpstreamTimeout;
 
         // Route private/LAN/corporate/VPN suffixes (e.g. *.local, *.lan, *.ts.net, *.corp,
-        // *.mshome.net, *.box, *.private, *.ddev.site, *.test, single-label hostnames, private
+        // *.mshome.net, fritz.box, *.private, *.ddev.site, *.test, single-label hostnames, private
         // reverse DNS) to preserved non-loopback system resolvers when outbound targets use DoH,
         // and NEVER fall through to public DoH when local resolvers are missing or fail.
         if (DnsUpstream.IsLocalOrPrivateDomain(domain) &&
