@@ -2252,6 +2252,28 @@ public static class RedactedDiagnosticsReport
                 }
 
                 var root = doc.RootElement;
+                if (root.TryGetProperty("payload", out var payload) &&
+                    payload.ValueKind == JsonValueKind.Object)
+                {
+                    if (payload.TryGetProperty("modelVersion", out var pmv) && pmv.ValueKind == JsonValueKind.String)
+                    {
+                        var v = SanitizeSafeField(pmv.GetString(), 48);
+                        if (!string.IsNullOrEmpty(v))
+                        {
+                            return v;
+                        }
+                    }
+
+                    if (payload.TryGetProperty("version", out var pver) && pver.ValueKind == JsonValueKind.String)
+                    {
+                        var v = SanitizeSafeField(pver.GetString(), 48);
+                        if (!string.IsNullOrEmpty(v))
+                        {
+                            return v;
+                        }
+                    }
+                }
+
                 if (root.TryGetProperty("modelVersion", out var mv) && mv.ValueKind == JsonValueKind.String)
                 {
                     var v = SanitizeSafeField(mv.GetString(), 48);

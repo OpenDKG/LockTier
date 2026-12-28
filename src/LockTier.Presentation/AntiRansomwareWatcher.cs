@@ -843,7 +843,8 @@ public sealed class AntiRansomwareWatcher : IDisposable
             if (now - entry.Timestamp <= BurstWindow)
             {
                 distinct.Add(entry.Path);
-                var dir = Path.GetDirectoryName(entry.Path);
+                var lastSep = entry.Path.LastIndexOfAny(['\\', '/']);
+                var dir = lastSep > 0 ? entry.Path[..lastSep] : Path.GetDirectoryName(entry.Path);
                 if (!string.IsNullOrEmpty(dir))
                 {
                     dirs.Add(dir);

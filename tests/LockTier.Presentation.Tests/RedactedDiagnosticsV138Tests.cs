@@ -171,4 +171,37 @@ public sealed class RedactedDiagnosticsV138Tests
             }
         }
     }
+
+    [Fact]
+    public void BuildRedactedDiagnosticsJson_reads_modelVersion_from_signed_payload_wrapper_and_root_fallback()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"locktier-diag-signed-manifest-{Guid.NewGuid():N}");
+        var modelDir = Path.Combine(tempDir, "models", "neural-guard");
+        Directory.CreateDirectory(modelDir);
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(modelDir, "manifest.json"),
+                """
+                {
+                  "payload": {
+                    "modelVersion": "1.3.9-signed",
+                    "expiresUtc": "2027-01-01T00:00:00Z"
+                  },
+                  "signature": "base64sig=="
+                }
+                """);
+
+            var json = RedactedDiagnosticsReport.BuildRedactedDiagnosticsJson(tempDir, lastN: 10);
+            using var doc = JsonDocument.Parse(json);
+            Assert.Equal("1.3.9-signed", doc.RootElement.GetProperty("neuralGuard").GetProperty("modelVersion").GetString());
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
 }

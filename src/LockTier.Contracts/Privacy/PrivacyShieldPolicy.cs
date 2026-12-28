@@ -530,6 +530,41 @@ public sealed class PrivacyShieldPolicy
         "notion.so",
     ];
 
+    /// <summary>
+    /// Protected domains whose strict subdomains may still be blocked by exact-host Malware or
+    /// Phishing catalog entries (e.g. file-sharing/cloud/chat-invite hosts where attackers abuse
+    /// tenant subdomains), while their apex and non-threat categories remain protected. Essential
+    /// app/chat/P2P roots NOT in this set (such as telegram.org, opentrackr.org, exodus.desync.com,
+    /// slack-redir.net) keep all subdomains protected from third-party catalog blocks.
+    /// </summary>
+    private static readonly string[] ProtectedMultiTenantThreatSubdomainRoots =
+    [
+        "dropbox.com",
+        "dropboxstatic.com",
+        "box.com",
+        "onedrive.live.com",
+        "onedrive.com",
+        "1drv.ms",
+        "sharepoint.com",
+        "sharepointonline.com",
+        "mega.nz",
+        "drive.google.com",
+        "docs.google.com",
+        "discord.com",
+        "discordapp.com",
+        "discord.gg",
+        "discordapp.net",
+        "discordcdn.com",
+        "githubusercontent.com",
+        "gitlab.com",
+        "bitbucket.org",
+        "figma.com",
+        "canva.com",
+        "slack-files.com",
+        "telegra.ph",
+        "t.me",
+    ];
+
     private static readonly HashSet<string> ProtectedSecuritySet =
         new(ProtectedSecurityDomains, StringComparer.OrdinalIgnoreCase);
 
@@ -541,6 +576,9 @@ public sealed class PrivacyShieldPolicy
 
     private static readonly HashSet<string> ProtectedExactApexHostingSet =
         new(ProtectedExactApexHostingDomains, StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HashSet<string> ProtectedMultiTenantThreatSubdomainSet =
+        new(ProtectedMultiTenantThreatSubdomainRoots, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Security-critical domains that catalog blocklists cannot override.</summary>
     public static IReadOnlyList<string> ProtectedSecurityDomainsAll => ProtectedSecurityDomains;
@@ -826,6 +864,11 @@ public sealed class PrivacyShieldPolicy
             ProtectedGamingSet.Contains(normalized) ||
             ProtectedEssentialAppSet.Contains(normalized) ||
             ProtectedExactApexHostingSet.Contains(normalized));
+        var isMultiTenantThreatSubdomain =
+            isProtected &&
+            !isProtectedSecurity &&
+            !isExactProtectedApex &&
+            MatchesSuffix(ProtectedMultiTenantThreatSubdomainSet.GetAlternateLookup<ReadOnlySpan<char>>(), span);
         var current = span;
         while (true)
         {
@@ -842,13 +885,12 @@ public sealed class PrivacyShieldPolicy
             if (catalogLookup.TryGetValue(current, out var catalogEntry) &&
                 IsCatalogRuleActive(catalogEntry))
             {
-                // Allow exact-host Malware/Phishing catalog blocks on strict subdomains of
-                // non-security protected domains (so threat-intel feeds can block a specific
-                // malicious subdomain without ever letting broad parent blocks or ad/tracker
-                // lists break the protected service).
+                // Allow exact-host Malware/Phishing catalog blocks ONLY on strict subdomains of
+                // multi-tenant hosting/cloud/file-sharing roots, while essential app/chat/P2P roots
+                // (e.g. telegram.org, opentrackr.org, exodus.desync.com, slack-redir.net) keep
+                // their subdomains protected from catalog blocks.
                 var allowExactThreatSubdomain =
-                    !isProtectedSecurity &&
-                    !isExactProtectedApex &&
+                    isMultiTenantThreatSubdomain &&
                     current.Length == span.Length &&
                     (catalogEntry.Category & (PrivacyCategory.Malware | PrivacyCategory.Phishing)) != 0;
 

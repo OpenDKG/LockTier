@@ -1877,11 +1877,7 @@ public sealed class NeuralGuardClient : IDisposable
             var raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             if (raw.Length > 8192) return (false, null, null);
 
-            using var doc = JsonDocument.Parse(raw);
-            var root = doc.RootElement;
-            var latest = root.TryGetProperty("latestVersion", out var lv) ? lv.GetString()?.Trim() : null;
-            var baseUrl = root.TryGetProperty("baseUrl", out var bu) ? bu.GetString()?.Trim() : null;
-            if (string.IsNullOrWhiteSpace(latest) || string.IsNullOrWhiteSpace(baseUrl))
+            if (!TryParseLatestCatalogPayload(raw, uri, out var latest, out var baseUrl))
             {
                 return (false, null, null);
             }
@@ -1897,6 +1893,125 @@ public sealed class NeuralGuardClient : IDisposable
         {
             return (false, null, null);
         }
+    }
+
+    internal static bool TryParseLatestCatalogPayload(
+        string raw,
+        Uri catalogUri,
+        out string latestVersion,
+        out string baseUrl)
+    {
+        latestVersion = string.Empty;
+        baseUrl = string.Empty;
+        if (string.IsNullOrWhiteSpace(raw) || raw.Length > 8192 || catalogUri is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(raw);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            var root = doc.RootElement;
+            var latest = TryReadNonEmptyString(root, "latestVersion")
+                         ?? TryReadNonEmptyString(root, "version");
+            if (string.IsNullOrWhiteSpace(latest))
+            {
+                return false;
+            }
+
+            var candidateBase = TryReadNonEmptyString(root, "baseUrl");
+            if (string.IsNullOrWhiteSpace(candidateBase))
+            {
+                var manifestUrl = TryReadNonEmptyString(root, "manifestUrl");
+                if (string.IsNullOrWhiteSpace(manifestUrl))
+                {
+                    return false;
+                }
+
+                candidateBase = DeriveBaseUrlFromManifestUrl(manifestUrl, catalogUri);
+                if (string.IsNullOrWhiteSpace(candidateBase))
+                {
+                    return false;
+                }
+            }
+
+            if (!Uri.TryCreate(candidateBase, UriKind.Absolute, out var baseUri) ||
+                !IsTrustedBundleBaseUri(baseUri, catalogUri))
+            {
+                return false;
+            }
+
+            latestVersion = latest;
+            baseUrl = candidateBase.TrimEnd('/');
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static string? TryReadNonEmptyString(JsonElement root, string propertyName)
+    {
+        if (root.TryGetProperty(propertyName, out var prop) && prop.ValueKind == JsonValueKind.String)
+        {
+            var value = prop.GetString()?.Trim();
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                return value;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? DeriveBaseUrlFromManifestUrl(string manifestUrl, Uri catalogUri)
+    {
+        if (!Uri.TryCreate(manifestUrl, UriKind.Absolute, out var manifestUri))
+        {
+            if (!Uri.TryCreate(catalogUri, manifestUrl, out manifestUri))
+            {
+                return null;
+            }
+        }
+
+        var builder = new UriBuilder(manifestUri) { Query = string.Empty, Fragment = string.Empty };
+        var path = builder.Path.TrimEnd('/');
+        var lastSlash = path.LastIndexOf('/');
+        if (lastSlash < 0)
+        {
+            return null;
+        }
+
+        var lastSegment = path[(lastSlash + 1)..];
+        if (lastSegment.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            path = path[..lastSlash];
+        }
+
+        builder.Path = path;
+        return builder.Uri.GetLeftPart(UriPartial.Path).TrimEnd('/');
+    }
+
+    private static bool IsTrustedBundleBaseUri(Uri baseUri, Uri catalogUri)
+    {
+        if (IsAllowedEdgeLicenseHost(baseUri))
+        {
+            return true;
+        }
+
+        // Allow loopback HTTP/HTTPS bundle servers only when the catalog itself was loaded from the
+        // same loopback host (used by local integration/unit tests).
+        return catalogUri.IsLoopback &&
+               baseUri.IsLoopback &&
+               (string.Equals(baseUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(baseUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) &&
+               string.Equals(baseUri.Host, catalogUri.Host, StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool CanShareAnonymousTelemetry(NeuralGuardSettings? settings, out string reason)

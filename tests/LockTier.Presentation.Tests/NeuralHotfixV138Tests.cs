@@ -305,4 +305,42 @@ public sealed class NeuralHotfixV138Tests : IDisposable
         var decision = await guard.EvaluateToolCallWithNeuralAsync("shell-srv", "run_command", argsJson);
         Assert.False(decision.Allowed);
     }
+
+    [Fact]
+    public void TryParseLatestCatalogPayload_accepts_legacy_and_production_schemas_and_pins_trusted_host()
+    {
+        var prodCatalog = new Uri("https://guard.opendkg.org/v1/neural/latest.json");
+
+        // Legacy schema: latestVersion + baseUrl
+        Assert.True(NeuralGuardClient.TryParseLatestCatalogPayload(
+            """{"latestVersion":"1.2.0","baseUrl":"https://guard.opendkg.org/v1/neural/v1.2.0/"}""",
+            prodCatalog,
+            out var legacyVersion,
+            out var legacyBase));
+        Assert.Equal("1.2.0", legacyVersion);
+        Assert.Equal("https://guard.opendkg.org/v1/neural/v1.2.0", legacyBase);
+
+        // Production schema: version + manifestUrl
+        Assert.True(NeuralGuardClient.TryParseLatestCatalogPayload(
+            """{"version":"1.3.9","manifestUrl":"https://guard.opendkg.org/v1/neural/v1.3.9/manifest.json"}""",
+            prodCatalog,
+            out var prodVersion,
+            out var prodBase));
+        Assert.Equal("1.3.9", prodVersion);
+        Assert.Equal("https://guard.opendkg.org/v1/neural/v1.3.9", prodBase);
+
+        // Untrusted origin must be rejected even with valid version + manifestUrl
+        Assert.False(NeuralGuardClient.TryParseLatestCatalogPayload(
+            """{"version":"9.9.9","manifestUrl":"https://evil.example/v1/neural/v9.9.9/manifest.json"}""",
+            prodCatalog,
+            out _,
+            out _));
+
+        // Plain HTTP on non-loopback must be rejected
+        Assert.False(NeuralGuardClient.TryParseLatestCatalogPayload(
+            """{"version":"1.4.0","manifestUrl":"http://guard.opendkg.org/v1/neural/v1.4.0/manifest.json"}""",
+            prodCatalog,
+            out _,
+            out _));
+    }
 }

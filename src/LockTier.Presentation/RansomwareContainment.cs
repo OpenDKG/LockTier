@@ -97,7 +97,9 @@ public static class RansomwareContainment
             normalizedName = normalizedName[..^4];
         }
 
-        var exeName = Path.GetFileNameWithoutExtension(p);
+        var lastSep = p.LastIndexOfAny(['\\', '/']);
+        var fileName = lastSep >= 0 ? p[(lastSep + 1)..] : p;
+        var exeName = Path.GetFileNameWithoutExtension(fileName);
         if ((normalizedName.Length > 0 && ProtectedProcessNames.Contains(normalizedName)) ||
             (!string.IsNullOrEmpty(exeName) && ProtectedProcessNames.Contains(exeName)))
         {
@@ -113,10 +115,46 @@ public static class RansomwareContainment
 
     private static bool IsCanonicalSystemOrTrustedRoot(string executablePath)
     {
+        if (string.IsNullOrWhiteSpace(executablePath) || IsUncOrDevicePath(executablePath))
+        {
+            return false;
+        }
+
+        var trimmed = executablePath.Trim();
+        var isWindowsDrivePath = trimmed.Length >= 3 &&
+                                 char.IsAsciiLetter(trimmed[0]) &&
+                                 trimmed[1] == ':' &&
+                                 trimmed[2] is '\\' or '/';
+
+        if (!OperatingSystem.IsWindows() && isWindowsDrivePath)
+        {
+            var normalizedWin = NormalizeWindowsDrivePath(trimmed);
+            if (normalizedWin is null)
+            {
+                return false;
+            }
+
+            string[] canonicalWinRoots =
+            [
+                @"C:\Windows\",
+                @"C:\Program Files\",
+                @"C:\Program Files (x86)\",
+            ];
+            foreach (var root in canonicalWinRoots)
+            {
+                if (normalizedWin.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         string full;
         try
         {
-            full = Path.GetFullPath(executablePath);
+            full = Path.GetFullPath(trimmed);
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
@@ -149,6 +187,40 @@ public static class RansomwareContainment
         }
 
         return false;
+    }
+
+    private static string? NormalizeWindowsDrivePath(string path)
+    {
+        var unified = path.Replace('/', '\\');
+        if (unified.Length < 3 || !char.IsAsciiLetter(unified[0]) || unified[1] != ':')
+        {
+            return null;
+        }
+
+        var drive = unified[..2];
+        var parts = unified[2..].Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        var stack = new List<string>(parts.Length);
+        foreach (var part in parts)
+        {
+            if (part == ".")
+            {
+                continue;
+            }
+
+            if (part == "..")
+            {
+                if (stack.Count > 0)
+                {
+                    stack.RemoveAt(stack.Count - 1);
+                }
+
+                continue;
+            }
+
+            stack.Add(part);
+        }
+
+        return stack.Count == 0 ? drive + @"\" : drive + @"\" + string.Join('\\', stack);
     }
 
     private static bool IsUncOrDevicePath(string path) =>

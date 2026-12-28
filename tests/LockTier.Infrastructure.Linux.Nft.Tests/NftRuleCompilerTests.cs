@@ -54,8 +54,8 @@ public sealed class NftRuleCompilerTests
 
         var lines = Assert.Single(compilation.Applied).Lines;
         Assert.Equal(4, lines.Count);
-        Assert.Contains("meta l4proto tcp socket cgroupv2 level 2 \"locktier.slice/a-0011223344556677\" ip daddr { 1.2.3.4, 10.0.0.0/8, 1.2.3.4-1.2.3.9 } tcp dport { 443, 8000-8100, 53 } counter meta nftrace set 1 reject with tcp reset comment \"locktier:0f8fad5b-d9cb-469f-a165-70867728950e:1\"", lines);
-        Assert.Contains("meta l4proto udp socket cgroupv2 level 2 \"locktier.slice/a-0011223344556677\" ip daddr { 1.2.3.4, 10.0.0.0/8, 1.2.3.4-1.2.3.9 } udp dport { 443, 8000-8100, 53 } counter meta nftrace set 1 drop comment \"locktier:0f8fad5b-d9cb-469f-a165-70867728950e:2\"", lines);
+        Assert.Contains("meta l4proto tcp socket cgroupv2 level 2 \"locktier.slice/a-0011223344556677\" ip daddr { 1.2.3.4-1.2.3.9, 10.0.0.0/8 } tcp dport { 443, 8000-8100, 53 } counter meta nftrace set 1 reject with tcp reset comment \"locktier:0f8fad5b-d9cb-469f-a165-70867728950e:1\"", lines);
+        Assert.Contains("meta l4proto udp socket cgroupv2 level 2 \"locktier.slice/a-0011223344556677\" ip daddr { 1.2.3.4-1.2.3.9, 10.0.0.0/8 } udp dport { 443, 8000-8100, 53 } counter meta nftrace set 1 drop comment \"locktier:0f8fad5b-d9cb-469f-a165-70867728950e:2\"", lines);
         Assert.Contains("meta l4proto tcp socket cgroupv2 level 2 \"locktier.slice/a-0011223344556677\" ip6 daddr { 2001:db8::/32 } tcp dport { 443, 8000-8100, 53 } counter meta nftrace set 1 reject with tcp reset comment \"locktier:0f8fad5b-d9cb-469f-a165-70867728950e:3\"", lines);
         Assert.DoesNotContain(lines, line => line.Contains("!= { tcp, udp }", StringComparison.Ordinal));
     }

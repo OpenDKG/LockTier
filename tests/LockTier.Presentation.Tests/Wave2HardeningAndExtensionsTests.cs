@@ -11,6 +11,10 @@ using Xunit;
 
 namespace LockTier.Presentation.Tests;
 
+[CollectionDefinition("Wave2EnvVarNonParallel", DisableParallelization = true)]
+public sealed class Wave2EnvVarNonParallelGroup;
+
+[Collection("Wave2EnvVarNonParallel")]
 public sealed class Wave2HardeningAndExtensionsTests : IDisposable
 {
     private readonly DirectoryInfo _tempDir =

@@ -584,13 +584,13 @@ final class RuleTable: @unchecked Sendable {
             var anyToken = false
             for entry in list {
                 guard let rawText = entry as? String else {
-                    return .failure(RuleProblem(message: "invalid remoteAddress entry \(entry)"))
+                    return .failure(RuleProblem(message: "invalid remoteAddresses entry \(entry)"))
                 }
                 let text = rawText.trimmingCharacters(in: .whitespaces)
                 if text.isEmpty { continue }
                 if text == "*" || text.lowercased() == "any" { anyToken = true; continue }
                 guard let m = AddressMatcher(text) else {
-                    return .failure(RuleProblem(message: "invalid remoteAddress \(text)"))
+                    return .failure(RuleProblem(message: "remoteAddresses: invalid remoteAddress \(text)"))
                 }
                 matchers.append(m)
             }

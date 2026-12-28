@@ -478,7 +478,9 @@ public static class AgentProcessSpawnPolicy
         }
 
         raw = StripExtendedPrefix(raw.Replace('/', '\\'));
-        resolved = TryResolveRealPath(raw) ?? raw;
+        var isWindowsRooted = raw.StartsWith(@"\\", StringComparison.Ordinal) ||
+                              (raw.Length >= 2 && char.IsAsciiLetter(raw[0]) && raw[1] == ':');
+        resolved = (OperatingSystem.IsWindows() || !isWindowsRooted ? TryResolveRealPath(raw) : null) ?? raw;
         resolved = StripExtendedPrefix(resolved.Replace('/', '\\'));
 
         var isUnc = resolved.StartsWith(@"\\", StringComparison.Ordinal);
