@@ -51,6 +51,7 @@ public sealed partial class TraderShieldSectionViewModel : ObservableObject
         };
 
     private readonly string _configPath;
+    private readonly string _nativeConfigPath;
     private readonly Func<string, bool> _fileExists;
     private readonly Func<string, string?> _readFile;
     private readonly Func<string, string, bool> _writeFile;
@@ -66,7 +67,7 @@ public sealed partial class TraderShieldSectionViewModel : ObservableObject
     private string _statusText = "Trader Shield status not loaded.";
 
     [ObservableProperty]
-    private string _selfTestStatusText = "Not tested yet. Runs a synthetic seed-phrase write and wallet keystore read through the local Blackbox guard.";
+    private string _selfTestStatusText = "Not tested yet. Runs a synthetic seed-phrase write and wallet keystore read through LockTier's native guard & relay.";
 
     [ObservableProperty]
     private bool _isTesting;
@@ -80,6 +81,7 @@ public sealed partial class TraderShieldSectionViewModel : ObservableObject
     {
         _platformSupported = true;
         _configPath = configPath ?? TraderShieldProvisioner.ResolveConfigPath();
+        _nativeConfigPath = configPath ?? TraderShieldProvisioner.ResolveNativeConfigPath();
         _fileExists = fileExists ?? File.Exists;
         _readFile = readFile ?? DefaultReadFile;
         _writeFile = writeFile ?? DefaultWriteFile;
@@ -119,17 +121,23 @@ public sealed partial class TraderShieldSectionViewModel : ObservableObject
             return;
         }
 
-        if (!_fileExists(_configPath))
+        var activePath = _fileExists(_configPath)
+            ? _configPath
+            : _fileExists(_nativeConfigPath)
+                ? _nativeConfigPath
+                : null;
+
+        if (activePath is null)
         {
             ApplySettings(new TraderShieldSettings(false, TraderShieldProvisioner.SupportedWallets, []));
-            StatusText = "Hermes config not found yet — install Blackbox on Agents to persist Trader Shield.";
+            StatusText = "Ready (LockTier native guard & relay) — toggle Enabled and click Save.";
             return;
         }
 
-        var yaml = _readFile(_configPath);
+        var yaml = _readFile(activePath);
         if (yaml is null)
         {
-            StatusText = "Could not read Hermes config; Trader Shield settings may be locked.";
+            StatusText = "Could not read Trader Shield config; file may be locked.";
             return;
         }
 
@@ -188,30 +196,46 @@ public sealed partial class TraderShieldSectionViewModel : ObservableObject
             return;
         }
 
-        if (!_fileExists(_configPath))
-        {
-            StatusText = "Hermes config not found — install Blackbox before saving Trader Shield settings.";
-            return;
-        }
-
-        var current = _readFile(_configPath);
-        if (current is null)
-        {
-            StatusText = "Could not read Hermes config before saving.";
-            return;
-        }
-
         var selectedWallets = Wallets.Where(wallet => wallet.IsSelected).Select(wallet => wallet.Id).ToArray();
-        var updated = TraderShieldProvisioner.Apply(current, IsEnabled, Addresses, selectedWallets);
-        if (!_writeFile(_configPath, updated))
+
+        if (_fileExists(_configPath))
         {
-            StatusText = "Failed to save Trader Shield settings to Hermes config.";
+            var current = _readFile(_configPath);
+            if (current is null)
+            {
+                StatusText = "Could not read Hermes config before saving.";
+                return;
+            }
+
+            var updated = TraderShieldProvisioner.Apply(current, IsEnabled, Addresses, selectedWallets);
+            if (!_writeFile(_configPath, updated))
+            {
+                StatusText = "Failed to save Trader Shield settings.";
+                return;
+            }
+
+            if (!string.Equals(_nativeConfigPath, _configPath, StringComparison.OrdinalIgnoreCase))
+            {
+                _ = _writeFile(_nativeConfigPath, updated);
+            }
+
+            var verified = TraderShieldProvisioner.Read(updated);
+            ApplySettings(verified);
+            StatusText = "Saved — " + BuildSummaryStatus(verified);
             return;
         }
 
-        var verified = TraderShieldProvisioner.Read(updated);
-        ApplySettings(verified);
-        StatusText = "Saved — " + BuildSummaryStatus(verified);
+        var existingNative = _fileExists(_nativeConfigPath) ? (_readFile(_nativeConfigPath) ?? string.Empty) : string.Empty;
+        var nativeUpdated = TraderShieldProvisioner.Apply(existingNative, IsEnabled, Addresses, selectedWallets);
+        if (!_writeFile(_nativeConfigPath, nativeUpdated))
+        {
+            StatusText = "Failed to save Trader Shield settings to LockTier local config.";
+            return;
+        }
+
+        var nativeVerified = TraderShieldProvisioner.Read(nativeUpdated);
+        ApplySettings(nativeVerified);
+        StatusText = "Saved (native guard & relay) — " + BuildSummaryStatus(nativeVerified);
     }
 
     [RelayCommand]
@@ -304,6 +328,12 @@ public sealed partial class TraderShieldSectionViewModel : ObservableObject
     {
         try
         {
+            var parent = Path.GetDirectoryName(path);
+            if (!string.IsNullOrWhiteSpace(parent))
+            {
+                Directory.CreateDirectory(parent);
+            }
+
             if (StorageSafety.IsReparsePointInPath(path))
             {
                 return false;

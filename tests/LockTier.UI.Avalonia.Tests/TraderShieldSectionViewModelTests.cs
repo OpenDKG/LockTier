@@ -104,6 +104,34 @@ public sealed class TraderShieldSectionViewModelTests
     }
 
     [Fact]
+    public void Save_works_without_hermes_config_using_native_locktier_storage()
+    {
+        string? writtenPath = null;
+        string? writtenContent = null;
+        var temp = Path.Combine(Path.GetTempPath(), "locktier-ts-native-" + Guid.NewGuid().ToString("N") + ".yaml");
+        var vm = new TraderShieldSectionViewModel(
+            configPath: temp,
+            fileExists: _ => writtenContent is not null,
+            readFile: _ => writtenContent,
+            writeFile: (path, content) =>
+            {
+                writtenPath = path;
+                writtenContent = content;
+                return true;
+            },
+            selfTestRunner: () => []);
+
+        vm.IsEnabled = true;
+        vm.SaveSettingsCommand.Execute(null);
+
+        Assert.Equal(temp, writtenPath);
+        Assert.NotNull(writtenContent);
+        Assert.Contains("enabled: true", writtenContent, StringComparison.Ordinal);
+        Assert.StartsWith("Saved (native guard & relay)", vm.StatusText, StringComparison.Ordinal);
+        Assert.True(vm.IsEnabled);
+    }
+
+    [Fact]
     public void Add_address_rejects_invalid_evm_input()
     {
         var saved = false;

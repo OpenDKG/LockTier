@@ -40,6 +40,16 @@ public static class TraderShieldProvisioner
         return HermesConfigLocation.Resolve(local, profile, System.IO.File.Exists);
     }
 
+    /// <summary>
+    /// Resolves LockTier's standalone native Trader Shield config path so Trader Shield works
+    /// out of the box with LockTier's native guard &amp; lightweight relay without installing Blackbox.
+    /// </summary>
+    public static string ResolveNativeConfigPath(string? localAppData = null)
+    {
+        var local = localAppData ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return System.IO.Path.Combine(local, "LockTier", "trader-shield.yaml");
+    }
+
     /// <summary>Guard the chosen wallets (or all supported wallets when null) and keep validated addresses.</summary>
     public static string BuildSection(
         bool enabled = true,
