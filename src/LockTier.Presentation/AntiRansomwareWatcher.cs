@@ -24,12 +24,15 @@ public sealed class AntiRansomwareWatcher : IDisposable
 {
     private const int BurstRenameThreshold = 8;
     private const int InPlaceBurstThreshold = 12;
+    private const int MassDeleteUncorrelatedThreshold = 40;
     private const int GenericExtensionBurstThreshold = 3;
     private const int EntropyProbeBytes = 4096;
     private const int MinEntropyFileBytes = 64;
     private const double HighEntropyThreshold = 7.6;
+    private const double UnbaselinedHighEntropyThreshold = 7.75;
     private const double EntropyJumpFloor = 7.6;
     private const double MaxPlaintextBaselineEntropy = 6.0;
+    private const double MaxBenignDevFileEntropy = 6.2;
     private const double MinEntropyJumpDelta = 1.5;
     private const int MaxEntropyBaselineEntries = 4096;
     private const int ChangedDebounceMs = 300;
@@ -39,7 +42,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
 
     private static readonly HashSet<string> GenericBurstOnlyExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".enc", ".crypt", ".encrypted", ".play",
+        ".enc", ".crypt", ".encrypted", ".play", ".hive",
     };
 
     private static readonly string[] UnmistakableRansomNoteMarkers =
@@ -55,8 +58,13 @@ public sealed class AntiRansomwareWatcher : IDisposable
         "your_files_are_encrypted",
     ];
 
-    private static readonly Regex RansomNoteContentKeywordRegex = new(
-        @"(?i)(?:\b(?:ransom|bitcoin|btc|monero|tor|decrypt|private\s+key|encrypted)\b|recover\s+your\s+files|\.onion\b)",
+    private static readonly Regex RansomNoteExtortionPaymentRegex = new(
+        @"(?i)(?:\b(?:ransom|bitcoin|btc|monero|xmr|tor\s+browser|extortion|pay\s+us|payment|wallet|deadline|leak\s+site)\b|\.onion\b)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(200));
+
+    private static readonly Regex RansomNoteDecryptCueRegex = new(
+        @"(?i)(?:\b(?:decrypt|decryption|private\s+key|encrypted)\b|(?:recover|restore)\s+your\s+files|all\s+your\s+files)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         TimeSpan.FromMilliseconds(200));
 
@@ -137,6 +145,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
     private readonly ConcurrentQueue<DateTimeOffset> _renameTimestamps = new();
     private readonly ConcurrentQueue<DateTimeOffset> _genericExtTimestamps = new();
     private readonly ConcurrentQueue<(string Path, DateTimeOffset Timestamp)> _inPlaceModifyEvents = new();
+    private readonly ConcurrentQueue<(string Path, DateTimeOffset Timestamp)> _recentCreateOrModifyEvents = new();
     private readonly ConcurrentQueue<(string Path, DateTimeOffset Timestamp)> _deleteEvents = new();
     private readonly ConcurrentDictionary<string, double> _fileEntropyBaseline = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _alertCooldown = new(StringComparer.OrdinalIgnoreCase);
@@ -236,7 +245,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
         return all.Count > 0 ? all[0] : null;
     }
 
-    private static bool IsUnmistakableRansomNoteFileName(string fullPath)
+    internal static bool IsUnmistakableRansomNoteFileName(string fullPath)
     {
         var fullName = Path.GetFileName(fullPath).ToLowerInvariant();
         var name = Path.GetFileNameWithoutExtension(fullPath).ToLowerInvariant();
@@ -284,9 +293,12 @@ public sealed class AntiRansomwareWatcher : IDisposable
             }
 
             using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var reader = new StreamReader(fs);
+            using var reader = new StreamReader(fs, detectEncodingFromByteOrderMarks: true);
             var content = reader.ReadToEnd();
-            return !RansomNoteContentKeywordRegex.IsMatch(content);
+            var indicators = 0;
+            if (RansomNoteExtortionPaymentRegex.IsMatch(content)) indicators++;
+            if (RansomNoteDecryptCueRegex.IsMatch(content)) indicators++;
+            return indicators < 2;
         }
         catch
         {
@@ -296,7 +308,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
 
     private static readonly HashSet<string> AmbiguousDevExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".inc", ".play", ".fog", ".stop", ".vice", ".royal", ".cactus", ".enc", ".locked",
+        ".inc", ".play", ".fog", ".stop", ".vice", ".enc", ".locked",
     };
 
     private bool IsLikelyBenignPlaintextDevFile(string fullPath, string ext)
@@ -307,8 +319,8 @@ public sealed class AntiRansomwareWatcher : IDisposable
         }
 
         // Only suppress when it's a single-file create or atomic editor rename of an ambiguous
-        // extension without an active rename burst, and the file either doesn't exist yet or
-        // starts with non-binary plaintext (0-byte or UTF-8/ASCII text without NUL bytes).
+        // extension without an active rename burst, and up to 4 KB of the file is valid
+        // printable UTF-8/UTF-16 text with Shannon entropy < 6.2.
         if (_renameTimestamps.Count >= 3)
         {
             return false;
@@ -332,18 +344,23 @@ public sealed class AntiRansomwareWatcher : IDisposable
                 return true;
             }
 
-            Span<byte> probe = stackalloc byte[(int)Math.Min(info.Length, 256)];
+            var toRead = (int)Math.Min(info.Length, EntropyProbeBytes);
+            var probe = new byte[toRead];
             using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            var read = fs.Read(probe);
-            for (var i = 0; i < read; i++)
+            var read = fs.Read(probe, 0, toRead);
+            if (read == 0)
             {
-                if (probe[i] == 0)
-                {
-                    return false; // binary/encrypted content -> still alert
-                }
+                return true;
             }
 
-            return true;
+            var span = probe.AsSpan(0, read);
+            if (!IsValidPrintableUtf8OrUtf16(span, isTruncatedProbe: info.Length > read))
+            {
+                return false;
+            }
+
+            var entropy = ComputeShannonEntropy(span);
+            return entropy < MaxBenignDevFileEntropy;
         }
         catch
         {
@@ -360,6 +377,11 @@ public sealed class AntiRansomwareWatcher : IDisposable
 
         var alerts = new List<RansomwareAlert>(2);
         var now = nowUtc ?? DateTimeOffset.UtcNow;
+
+        if (!isRename && !IsBenignDevOrTempRename(fullPath))
+        {
+            RecordBurstAndCountDistinct(_recentCreateOrModifyEvents, fullPath, now);
+        }
 
         if (IsKnownRansomwareExtension(fullPath))
         {
@@ -402,9 +424,12 @@ public sealed class AntiRansomwareWatcher : IDisposable
         // Always track rename velocity independently of extension/note matches so mass-renaming
         // files to .locked/.wncry also triggers the mass-rename burst detector.
         // Skip benign developer build/VCS directories, atomic temp-to-target renames, and renames
-        // that keep the same benign extension (e.g. .jpg -> .jpg, .ts -> .ts).
+        // that keep the same benign extension (e.g. .jpg -> .jpg, .ts -> .ts), EXCEPT never exempt
+        // appended-extension renames (e.g. report.docx -> report.docx.txt/.zip/.tmp/.bak).
+        var isAppendedExt = isRename && IsAppendedExtensionRename(oldFullPath, fullPath);
         if (isRename &&
-            !IsBenignDevOrTempRename(fullPath) &&
+            !IsBenignBuildOrVcsPath(fullPath) &&
+            (isAppendedExt || !IsBenignDevOrTempRename(fullPath)) &&
             !IsAtomicTempToTargetRename(oldFullPath, fullPath) &&
             !IsBenignNonEncryptingRename(oldFullPath, fullPath))
         {
@@ -483,6 +508,19 @@ public sealed class AntiRansomwareWatcher : IDisposable
 
         var oldFileName = Path.GetFileName(oldFullPath);
         var newFileName = Path.GetFileName(newFullPath);
+
+        // Syncthing atomic temp renames: ~syncthing~report.pdf.tmp -> report.pdf or .syncthing.report.pdf.tmp -> report.pdf
+        if (IsSyncthingTempName(oldFileName, newFileName))
+        {
+            return true;
+        }
+
+        // Qt QSaveFile (report.pdf.XXXXXX -> report.pdf) and rsync (.report.pdf.XXXXXX -> report.pdf)
+        if (IsQtOrRsyncTempName(oldFileName, newFileName))
+        {
+            return true;
+        }
+
         var isTempSource = HasBenignTempExtension(oldFullPath) ||
                            oldFileName.StartsWith("~$", StringComparison.Ordinal) ||
                            oldFileName.StartsWith(".~", StringComparison.Ordinal);
@@ -491,13 +529,82 @@ public sealed class AntiRansomwareWatcher : IDisposable
             return false;
         }
 
-        // e.g. report.pdf.crdownload -> report.pdf, doc.docx.tmp -> doc.docx, .notes.txt.swp -> notes.txt
+        // e.g. report.pdf.crdownload -> report.pdf, report.pdf.part -> report.pdf,
+        // doc.docx.tmp -> doc.docx, .notes.txt.swp -> notes.txt
         var oldWithoutExt = Path.GetFileNameWithoutExtension(oldFileName).TrimStart('.');
         var newWithoutExt = Path.GetFileNameWithoutExtension(newFileName);
         return string.Equals(oldWithoutExt, newFileName, StringComparison.OrdinalIgnoreCase) ||
                string.Equals(oldWithoutExt, newWithoutExt, StringComparison.OrdinalIgnoreCase) ||
                oldFileName.StartsWith(newFileName + ".", StringComparison.OrdinalIgnoreCase) ||
                oldFileName.TrimStart('.').StartsWith(newFileName + ".", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsSyncthingTempName(string oldFileName, string newFileName)
+    {
+        string? stripped = null;
+        if (oldFileName.StartsWith("~syncthing~", StringComparison.OrdinalIgnoreCase))
+        {
+            stripped = oldFileName["~syncthing~".Length..];
+        }
+        else if (oldFileName.StartsWith(".syncthing.", StringComparison.OrdinalIgnoreCase))
+        {
+            stripped = oldFileName[".syncthing.".Length..];
+        }
+
+        if (stripped is null || !stripped.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var target = stripped[..^4];
+        return string.Equals(target, newFileName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsQtOrRsyncTempName(string oldFileName, string newFileName)
+    {
+        var candidate = oldFileName.StartsWith('.') && !newFileName.StartsWith('.')
+            ? oldFileName[1..]
+            : oldFileName;
+        if (!candidate.StartsWith(newFileName + ".", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var suffix = candidate[(newFileName.Length + 1)..];
+        if (suffix.Length != 6)
+        {
+            return false;
+        }
+
+        foreach (var ch in suffix)
+        {
+            if (!char.IsAsciiLetterOrDigit(ch) && ch is not ('_' or '-'))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsAppendedExtensionRename(string? oldFullPath, string newFullPath)
+    {
+        if (string.IsNullOrWhiteSpace(oldFullPath) || string.IsNullOrWhiteSpace(newFullPath))
+        {
+            return false;
+        }
+
+        var oldFileName = Path.GetFileName(oldFullPath);
+        var newFileName = Path.GetFileName(newFullPath);
+        var oldExt = Path.GetExtension(oldFileName);
+        if (string.IsNullOrEmpty(oldExt))
+        {
+            return false;
+        }
+
+        // e.g. report.docx -> report.docx.txt / report.docx.zip / report.docx.tmp / report.docx.bak
+        return newFileName.StartsWith(oldFileName + ".", StringComparison.OrdinalIgnoreCase) &&
+               newFileName.Length > oldFileName.Length + 1;
     }
 
     private static bool IsBenignNonEncryptingRename(string? oldFullPath, string newFullPath)
@@ -507,39 +614,47 @@ public sealed class AntiRansomwareWatcher : IDisposable
             return false;
         }
 
+        // Never exempt appended extensions (report.docx -> report.docx.txt/.zip/.tmp/.bak).
+        if (IsAppendedExtensionRename(oldFullPath, newFullPath))
+        {
+            return false;
+        }
+
         var oldExt = Path.GetExtension(oldFullPath);
         var newExt = Path.GetExtension(newFullPath);
 
-        // Same extension preserved (e.g. photo1.jpg -> vacation_01.jpg, foo.ts -> bar.ts) is not ransomware encryption.
-        if (!string.IsNullOrEmpty(newExt) && string.Equals(oldExt, newExt, StringComparison.OrdinalIgnoreCase))
+        var isSameExt = !string.IsNullOrEmpty(newExt) && string.Equals(oldExt, newExt, StringComparison.OrdinalIgnoreCase);
+        var isKnownBenignExt = !string.IsNullOrEmpty(newExt) && BenignKnownFileExtensions.Contains(newExt);
+        if (!isSameExt && !isKnownBenignExt)
         {
-            return true;
+            return false;
         }
 
-        // Renaming to another well-known benign document/media/code extension (e.g. .js -> .ts, .jpeg -> .jpg).
-        if (!string.IsNullOrEmpty(newExt) && BenignKnownFileExtensions.Contains(newExt))
+        // Sample entropy/magic on existing files during same-ext/benign-ext renames so ransomware
+        // that encrypts in-place and renames with the same extension (e.g. a.docx -> b.docx) is caught.
+        if (TrySampleFileEntropy(newFullPath, out var entropy, out var header, out var headerLen, out var isValidText))
         {
-            return true;
+            var isCompressedExt = NaturallyCompressedExtensions.Contains(newExt);
+            if (isCompressedExt)
+            {
+                if (!IsNaturallyCompressedWithValidHeader(newFullPath, header.AsSpan(0, headerLen)) &&
+                    entropy >= HighEntropyThreshold)
+                {
+                    return false;
+                }
+            }
+            else if (entropy >= HighEntropyThreshold && !isValidText)
+            {
+                return false;
+            }
         }
 
-        return false;
+        return true;
     }
 
-    private static bool IsBenignDevOrTempRename(string fullPath)
+    private static bool IsBenignBuildOrVcsPath(string fullPath)
     {
         if (string.IsNullOrWhiteSpace(fullPath)) return false;
-        var fileName = Path.GetFileName(fullPath);
-        if (fileName.StartsWith("~$", StringComparison.Ordinal) ||
-            fileName.StartsWith(".~", StringComparison.Ordinal))
-        {
-            return true;
-        }
-
-        if (HasBenignTempExtension(fullPath))
-        {
-            return true;
-        }
-
         foreach (var seg in BenignBuildOrVcsSegments)
         {
             if (fullPath.Contains(seg, StringComparison.OrdinalIgnoreCase))
@@ -550,6 +665,35 @@ public sealed class AntiRansomwareWatcher : IDisposable
 
         return false;
     }
+
+    private static bool IsBenignDevOrTempRename(string fullPath)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath)) return false;
+        var fileName = Path.GetFileName(fullPath);
+        if (fileName.StartsWith("~$", StringComparison.Ordinal) ||
+            fileName.StartsWith(".~", StringComparison.Ordinal) ||
+            fileName.StartsWith("~syncthing~", StringComparison.OrdinalIgnoreCase) ||
+            fileName.StartsWith(".syncthing.", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (HasBenignTempExtension(fullPath))
+        {
+            return true;
+        }
+
+        return IsBenignBuildOrVcsPath(fullPath);
+    }
+
+    private static readonly HashSet<string> PlaintextExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".log", ".rtf",
+        ".html", ".htm", ".css", ".scss", ".less", ".svg", ".tex",
+        ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx",
+        ".cs", ".fs", ".vb", ".py", ".rs", ".go", ".java", ".kt", ".swift", ".c", ".cpp", ".cc", ".h", ".hpp",
+        ".rb", ".php", ".pl", ".lua", ".sql", ".sh", ".bash", ".zsh", ".ps1", ".bat", ".cmd",
+    };
 
     private static readonly HashSet<string> NaturallyCompressedExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -569,37 +713,42 @@ public sealed class AntiRansomwareWatcher : IDisposable
             return null;
         }
 
-        if (!TrySampleFileEntropy(fullPath, out var entropy, out var headerBytes, out var headerLen))
+        if (!TrySampleFileEntropy(fullPath, out var entropy, out var headerBytes, out var headerLen, out var isValidText))
         {
             return null;
         }
 
+        var now = nowUtc ?? DateTimeOffset.UtcNow;
         var hasBaseline = _fileEntropyBaseline.TryGetValue(fullPath, out var previousEntropy);
         if (_fileEntropyBaseline.Count >= MaxEntropyBaselineEntries && !hasBaseline)
         {
             _fileEntropyBaseline.Clear();
         }
 
+        var ext = Path.GetExtension(fullPath);
+        var isCompressedExt = !string.IsNullOrEmpty(ext) && NaturallyCompressedExtensions.Contains(ext);
+        var isPlaintextExt = !string.IsNullOrEmpty(ext) && PlaintextExtensions.Contains(ext);
         var isNaturallyCompressed = IsNaturallyCompressedWithValidHeader(fullPath, headerBytes.AsSpan(0, headerLen));
 
-        // Require an existing low-entropy baseline (< 6.0) jumping to high entropy (>= 7.6)
-        // and apply !isNaturallyCompressed in both branches so freshly created high-entropy files
-        // (e.g. downloads, archives, camera RAWs, ML weights) never trigger in-place encryption alerts.
+        // Baselined files: require low-entropy baseline (< 6.0) jumping to high entropy (>= 7.6).
+        // Unbaselined files: detect plaintext extensions with entropy >= 7.75 + non-UTF8/UTF16 text,
+        // OR compressed extensions with broken magic header + entropy >= 7.75.
         var isHighEntropyJump = hasBaseline
             ? !isNaturallyCompressed &&
               previousEntropy < MaxPlaintextBaselineEntropy &&
               entropy >= EntropyJumpFloor &&
               (entropy - previousEntropy) >= MinEntropyJumpDelta
-            : !isNaturallyCompressed && false;
+            : (isPlaintextExt && entropy >= UnbaselinedHighEntropyThreshold && !isValidText) ||
+              (isCompressedExt && !isNaturallyCompressed && entropy >= UnbaselinedHighEntropyThreshold);
 
         _fileEntropyBaseline[fullPath] = entropy;
 
         if (!isHighEntropyJump)
         {
+            RecordBurstAndCountDistinct(_recentCreateOrModifyEvents, fullPath, now);
             return null;
         }
 
-        var now = nowUtc ?? DateTimeOffset.UtcNow;
         var distinctCount = RecordBurstAndCountDistinct(_inPlaceModifyEvents, fullPath, now);
         if (distinctCount >= InPlaceBurstThreshold)
         {
@@ -623,17 +772,86 @@ public sealed class AntiRansomwareWatcher : IDisposable
         _fileEntropyBaseline.TryRemove(fullPath, out _);
 
         var now = nowUtc ?? DateTimeOffset.UtcNow;
-        var distinctCount = RecordBurstAndCountDistinct(_deleteEvents, fullPath, now);
-        if (distinctCount >= InPlaceBurstThreshold)
+        var (distinctCount, distinctDirs) = RecordBurstAndCountDistinctWithDirs(_deleteEvents, fullPath, now);
+
+        var hasCorrelatedActivity = HasRecentCorrelatedActivity(now);
+        var shouldAlert =
+            (distinctCount >= InPlaceBurstThreshold && hasCorrelatedActivity) ||
+            (distinctCount >= MassDeleteUncorrelatedThreshold && distinctDirs >= 2);
+
+        if (shouldAlert)
         {
             return new RansomwareAlert(
                 "ioc:behavior:ransomware-mass-delete-burst",
-                $"Rapid mass-deletion burst ({distinctCount} distinct files deleted in <= 3s) near {Path.GetFileName(fullPath)}",
+                $"Rapid mass-deletion burst ({distinctCount} distinct files across {distinctDirs} folder(s) deleted in <= 3s) near {Path.GetFileName(fullPath)}",
                 fullPath,
                 "Ransomware Burst Guard");
         }
 
         return null;
+    }
+
+    private bool HasRecentCorrelatedActivity(DateTimeOffset now)
+    {
+        foreach (var entry in _inPlaceModifyEvents)
+        {
+            if (now - entry.Timestamp <= BurstWindow)
+            {
+                return true;
+            }
+        }
+
+        foreach (var ts in _renameTimestamps)
+        {
+            if (now - ts <= BurstWindow)
+            {
+                return true;
+            }
+        }
+
+        var recentWrites = 0;
+        foreach (var entry in _recentCreateOrModifyEvents)
+        {
+            if (now - entry.Timestamp <= BurstWindow)
+            {
+                recentWrites++;
+                if (recentWrites >= 3)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static (int DistinctFiles, int DistinctDirs) RecordBurstAndCountDistinctWithDirs(
+        ConcurrentQueue<(string Path, DateTimeOffset Timestamp)> queue,
+        string fullPath,
+        DateTimeOffset now)
+    {
+        queue.Enqueue((fullPath, now));
+        while (queue.TryPeek(out var oldest) && now - oldest.Timestamp > BurstWindow)
+        {
+            queue.TryDequeue(out _);
+        }
+
+        var distinct = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in queue)
+        {
+            if (now - entry.Timestamp <= BurstWindow)
+            {
+                distinct.Add(entry.Path);
+                var dir = Path.GetDirectoryName(entry.Path);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    dirs.Add(dir);
+                }
+            }
+        }
+
+        return (distinct.Count, Math.Max(1, dirs.Count));
     }
 
     private static int RecordBurstAndCountDistinct(
@@ -687,11 +905,129 @@ public sealed class AntiRansomwareWatcher : IDisposable
         }
     }
 
-    private static bool TrySampleFileEntropy(string fullPath, out double entropy, out byte[] header, out int headerLen)
+    internal static bool TrySampleFileEntropyForContainment(string fullPath, out double entropy)
+    {
+        return TrySampleFileEntropy(fullPath, out entropy, out _, out _, out _);
+    }
+
+    private static double ComputeShannonEntropy(ReadOnlySpan<byte> buffer)
+    {
+        if (buffer.Length == 0)
+        {
+            return 0;
+        }
+
+        Span<int> counts = stackalloc int[256];
+        for (var i = 0; i < buffer.Length; i++)
+        {
+            counts[buffer[i]]++;
+        }
+
+        double h = 0;
+        double len = buffer.Length;
+        for (var i = 0; i < 256; i++)
+        {
+            if (counts[i] == 0) continue;
+            var p = counts[i] / len;
+            h -= p * Math.Log2(p);
+        }
+
+        return h;
+    }
+
+    private static bool IsValidPrintableUtf8OrUtf16(ReadOnlySpan<byte> data, bool isTruncatedProbe)
+    {
+        if (data.Length == 0)
+        {
+            return true;
+        }
+
+        // UTF-16 LE BOM (FF FE) or UTF-16 BE BOM (FE FF)
+        if (data.Length >= 2 && ((data[0] == 0xFF && data[1] == 0xFE) || (data[0] == 0xFE && data[1] == 0xFF)))
+        {
+            var bigEndian = data[0] == 0xFE;
+            var body = data[2..];
+            var evenLen = body.Length & ~1;
+            if (evenLen == 0)
+            {
+                return true;
+            }
+
+            try
+            {
+                var enc = new System.Text.UnicodeEncoding(bigEndian, byteOrderMark: false, throwOnInvalidBytes: true);
+                var text = enc.GetString(body[..evenLen]);
+                return IsPrintableText(text);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        // Strip UTF-8 BOM if present
+        var utf8Body = data;
+        if (utf8Body.Length >= 3 && utf8Body[0] == 0xEF && utf8Body[1] == 0xBB && utf8Body[2] == 0xBF)
+        {
+            utf8Body = utf8Body[3..];
+        }
+
+        // Trim up to 3 trailing incomplete UTF-8 sequence bytes when the probe cut mid-character.
+        if (isTruncatedProbe && utf8Body.Length > 3)
+        {
+            var trim = 0;
+            while (trim < 3 && utf8Body.Length - trim > 0 && (utf8Body[utf8Body.Length - 1 - trim] & 0xC0) == 0x80)
+            {
+                trim++;
+            }
+
+            if (utf8Body.Length - trim > 0 && (utf8Body[utf8Body.Length - 1 - trim] & 0xC0) == 0xC0)
+            {
+                trim++;
+            }
+
+            if (trim > 0 && trim <= 3 && trim < utf8Body.Length)
+            {
+                utf8Body = utf8Body[..^trim];
+            }
+        }
+
+        try
+        {
+            var enc = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+            var text = enc.GetString(utf8Body);
+            return IsPrintableText(text);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool IsPrintableText(string text)
+    {
+        foreach (var ch in text)
+        {
+            if (ch == '\0')
+            {
+                return false;
+            }
+
+            if (char.IsControl(ch) && ch is not ('\r' or '\n' or '\t' or '\f' or '\v'))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TrySampleFileEntropy(string fullPath, out double entropy, out byte[] header, out int headerLen, out bool isValidText)
     {
         entropy = 0;
         header = Array.Empty<byte>();
         headerLen = 0;
+        isValidText = false;
         try
         {
             if (!File.Exists(fullPath) || ShouldSkipUnsafeOrCloudPlaceholderFile(fullPath))
@@ -714,22 +1050,9 @@ public sealed class AntiRansomwareWatcher : IDisposable
                 return false;
             }
 
-            Span<int> counts = stackalloc int[256];
-            for (var i = 0; i < read; i++)
-            {
-                counts[buffer[i]]++;
-            }
-
-            double h = 0;
-            double len = read;
-            for (var i = 0; i < 256; i++)
-            {
-                if (counts[i] == 0) continue;
-                var p = counts[i] / len;
-                h -= p * Math.Log2(p);
-            }
-
-            entropy = h;
+            var span = buffer.AsSpan(0, read);
+            entropy = ComputeShannonEntropy(span);
+            isValidText = IsValidPrintableUtf8OrUtf16(span, isTruncatedProbe: info.Length > read);
             headerLen = Math.Min(read, 16);
             header = new byte[headerLen];
             Buffer.BlockCopy(buffer, 0, header, 0, headerLen);
@@ -754,7 +1077,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
             return false;
         }
 
-        // Verify common magic signatures so encrypted .pdf/.docx/.jpg/.png/.zip are still caught.
+        // Verify common magic signatures so encrypted .pdf/.docx/.jpg/.png/.zip/.mp4/.mkv/.mp3/.sqlite/.psd/.blend/.exe are still caught.
         return ext.ToLowerInvariant() switch
         {
             ".pdf" => header[0] == (byte)'%' && header[1] == (byte)'P' && header[2] == (byte)'D' && header[3] == (byte)'F',
@@ -766,6 +1089,26 @@ public sealed class AntiRansomwareWatcher : IDisposable
             ".gz" or ".tgz" => header[0] == 0x1F && header[1] == 0x8B,
             ".7z" => header[0] == 0x37 && header[1] == 0x7A && header[2] == 0xBC && header[3] == 0xAF,
             ".rar" => header[0] == (byte)'R' && header[1] == (byte)'a' && header[2] == (byte)'r' && header[3] == (byte)'!',
+            ".mp4" or ".mov" or ".m4a" or ".heic" or ".avif" => header.Length >= 8 &&
+                ((header[4] == (byte)'f' && header[5] == (byte)'t' && header[6] == (byte)'y' && header[7] == (byte)'p') ||
+                 (header[4] == (byte)'m' && header[5] == (byte)'o' && header[6] == (byte)'o' && header[7] == (byte)'v') ||
+                 (header[4] == (byte)'m' && header[5] == (byte)'d' && header[6] == (byte)'a' && header[7] == (byte)'t') ||
+                 (header[4] == (byte)'f' && header[5] == (byte)'r' && header[6] == (byte)'e' && header[7] == (byte)'e')),
+            ".mkv" or ".webm" => header[0] == 0x1A && header[1] == 0x45 && header[2] == 0xDF && header[3] == 0xA3,
+            ".mp3" => (header[0] == (byte)'I' && header[1] == (byte)'D' && header[2] == (byte)'3') ||
+                      (header[0] == 0xFF && (header[1] & 0xE0) == 0xE0),
+            ".sqlite" or ".sqlite3" => header.Length >= 15 &&
+                header[0] == (byte)'S' && header[1] == (byte)'Q' && header[2] == (byte)'L' && header[3] == (byte)'i' &&
+                header[4] == (byte)'t' && header[5] == (byte)'e' && header[6] == (byte)' ' && header[7] == (byte)'f' &&
+                header[8] == (byte)'o' && header[9] == (byte)'r' && header[10] == (byte)'m' && header[11] == (byte)'a' &&
+                header[12] == (byte)'t' && header[13] == (byte)' ' && header[14] == (byte)'3',
+            ".psd" => header[0] == (byte)'8' && header[1] == (byte)'B' && header[2] == (byte)'P' && header[3] == (byte)'S',
+            ".blend" => (header.Length >= 7 &&
+                         header[0] == (byte)'B' && header[1] == (byte)'L' && header[2] == (byte)'E' &&
+                         header[3] == (byte)'N' && header[4] == (byte)'D' && header[5] == (byte)'E' && header[6] == (byte)'R') ||
+                        (header[0] == 0x1F && header[1] == 0x8B) ||
+                        (header[0] == 0x28 && header[1] == 0xB5 && header[2] == 0x2F && header[3] == 0xFD),
+            ".exe" or ".dll" => header[0] == (byte)'M' && header[1] == (byte)'Z',
             _ => true,
         };
     }

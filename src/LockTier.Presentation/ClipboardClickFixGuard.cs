@@ -38,6 +38,111 @@ public static class ClipboardClickFixGuard
 {
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(200);
     private const int MaxInspectLength = 16_384;
+    private const int MaxDeepScanLength = 262_144;
+    private const int DeepScanStride = 12_288;
+    private static readonly TimeSpan DefaultCryptoClipperWindow = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan SolanaHardBlockClipperWindow = TimeSpan.FromMilliseconds(1500);
+
+    private static readonly HashSet<string> ProtectedInfraDomains = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "sh.rustup.rs",
+        "astral.sh",
+        "brew.sh",
+        "bun.sh",
+        "get.docker.com",
+        "get.scoop.sh",
+        "claude.ai",
+        "deno.land",
+        "get.pnpm.io",
+        "starship.rs",
+        "ohmyposh.dev",
+        "ollama.com",
+        "dot.net",
+        "aka.ms",
+        "mise.run",
+        "nixos.org",
+    };
+
+    private static readonly Regex UrlExtractionRegex = new(
+        @"https?://[^\s'""`<>()\[\]{}|;]+",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    public static bool IsProtectedInfraHost(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            return false;
+        }
+
+        var normalized = host.Trim().TrimEnd('.').ToLowerInvariant();
+        if (ProtectedInfraDomains.Contains(normalized))
+        {
+            return true;
+        }
+
+        foreach (var domain in ProtectedInfraDomains)
+        {
+            if (normalized.EndsWith("." + domain, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static (string Domain, bool IsProtectedInfraDomain) ExtractPrimaryUrlDomain(string? clipboardText)
+    {
+        if (string.IsNullOrWhiteSpace(clipboardText))
+        {
+            return (string.Empty, false);
+        }
+
+        var sample = clipboardText.Length > MaxInspectLength
+            ? clipboardText[..MaxInspectLength]
+            : clipboardText;
+
+        string primaryDomain = string.Empty;
+        var urlCount = 0;
+        var allProtectedHttps = true;
+
+        try
+        {
+            foreach (Match match in UrlExtractionRegex.Matches(sample))
+            {
+                if (!match.Success)
+                {
+                    continue;
+                }
+
+                var rawUrl = match.Value.TrimEnd('.', ',', ';', ')', ']', '}', '"', '\'', '`');
+                if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri) || string.IsNullOrWhiteSpace(uri.Host))
+                {
+                    continue;
+                }
+
+                urlCount++;
+                var host = uri.Host.ToLowerInvariant();
+                if (primaryDomain.Length == 0)
+                {
+                    primaryDomain = host;
+                }
+
+                if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+                    !IsProtectedInfraHost(host))
+                {
+                    allProtectedHttps = false;
+                }
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return (primaryDomain, false);
+        }
+
+        return (primaryDomain, urlCount > 0 && allProtectedHttps);
+    }
 
     private static readonly Regex EvmAddressRegex = new(
         @"^0x[0-9a-fA-F]{40}$",
@@ -111,7 +216,22 @@ public static class ClipboardClickFixGuard
         RegexTimeout);
 
     private static readonly Regex GreyLureCueRegex = new(
-        @"(?i)\b(?:verify\s+(?:you|that\s+you)\s+are\s+human|human\s+verification|security\s+verification|verification\s+(?:required|needed|failed|id)|captcha|recaptcha|turnstile|are\s+you\s+a\s+robot|not\s+a\s+robot|security\s+check|cloudflare|claude|cursor|clickfix|installfix|press\s+(?:win(?:dows)?\+r|win\+r)|windows\+r|run\s+dialog|paste\s+(?:this|the\s+following|the\s+command|the\s+code|the\s+script)|copy\s+and\s+paste|update\s+(?:required|available)|open\s+(?:powershell|terminal)|to\s+continue)\b",
+        @"(?i)\b(?:verify\s+(?:you|that\s+you)\s+are\s+human|human\s+verification|security\s+verification|verification\s+(?:required|needed|failed|id)|captcha|recaptcha|turnstile|are\s+you\s+a\s+robot|not\s+a\s+robot|security\s+check|(?:cloudflare|claude|cursor)\b[^\r\n]{0,40}?\b(?:verif(?:y|ication)|captcha|recaptcha|turnstile|human|robot|security\s+check|update\s+(?:required|available)|fix|installfix|clickfix)|clickfix|installfix|press\s+(?:win(?:dows)?\+r|win\+r)|windows\+r|run\s+dialog|paste\s+(?:this|the\s+following|the\s+command|the\s+code|the\s+script)|copy\s+and\s+paste|update\s+(?:required|available)|open\s+(?:powershell|terminal)|to\s+continue)\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex ShellBuiltinOrCommentStartRegex = new(
+        @"^(?:[:#]|(?:true|cd|cls|set|start|rem)(?:\s|[;&|]|$))",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex CommentLineStartRegex = new(
+        @"^(?:#|rem(?:\s|$))",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex DeepScanKeywordRegex = new(
+        @"(?i)(?:powershell|pwsh|mshta|certutil|bitsadmin|rundll32|regsvr32|wscript|cscript|osascript|curl|wget|\birm\b|\biwr\b|\biex\b|invoke-expression|invoke-webrequest|invoke-restmethod|frombase64|encodedcommand|https?://|downloadstring|child_process|subprocess|-----BEGIN |sk-proj-|sk-ant-|ghp_|github_pat_|AKIA|sk_live_|xox[baprs]-)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         RegexTimeout);
 
@@ -444,7 +564,8 @@ public static class ClipboardClickFixGuard
         string? clipboardText,
         string? previousClipboardText = null,
         TimeSpan? timeSincePrevious = null,
-        bool strictRemotePipeBlock = false)
+        bool strictRemotePipeBlock = false,
+        TimeSpan? cryptoClipperWindow = null)
     {
         if (string.IsNullOrWhiteSpace(clipboardText))
         {
@@ -457,33 +578,75 @@ public static class ClipboardClickFixGuard
                 RecommendedClearSeconds: 0);
         }
 
-        // Trim BEFORE bounding the inspection window, and inspect both head and tail of oversized
-        // clipboards so whitespace/payload padding (or a lure pasted after long padding) cannot hide
-        // the command or secret in the truncated middle/outside.
-        var fullTrimmed = clipboardText.Trim();
-        var surfaces = fullTrimmed.Length <= MaxInspectLength
-            ? new[] { fullTrimmed }
-            : new[] { fullTrimmed[..MaxInspectLength], fullTrimmed[^MaxInspectLength..] };
-        ClipboardInspectionResult? cleanFallback = null;
-        foreach (var surface in surfaces)
-        {
-            var result = InspectSurface(surface, previousClipboardText, timeSincePrevious, strictRemotePipeBlock);
-            if (result.Verdict != ClipboardVerdict.Clean)
-            {
-                return result;
-            }
+        var effectiveClipperWindow = cryptoClipperWindow ?? DefaultCryptoClipperWindow;
 
-            cleanFallback ??= result;
+        // Trim BEFORE bounding the inspection window. For oversized clipboards (> 16 KB, up to 256 KB),
+        // scan head, tail, and overlapping keyword/line sliding windows across the middle so padding
+        // before and after a ClickFix payload or secret cannot hide it from inspection.
+        var fullTrimmed = clipboardText.Trim();
+        if (fullTrimmed.Length <= MaxInspectLength)
+        {
+            return InspectSurface(fullTrimmed, previousClipboardText, timeSincePrevious, strictRemotePipeBlock, effectiveClipperWindow);
         }
 
-        return cleanFallback!;
+        var headResult = InspectSurface(fullTrimmed[..MaxInspectLength], null, null, strictRemotePipeBlock, effectiveClipperWindow);
+        if (headResult.Verdict != ClipboardVerdict.Clean)
+        {
+            return headResult;
+        }
+
+        var tailResult = InspectSurface(fullTrimmed[^MaxInspectLength..], null, null, strictRemotePipeBlock, effectiveClipperWindow);
+        if (tailResult.Verdict != ClipboardVerdict.Clean)
+        {
+            return tailResult;
+        }
+
+        var scanLimit = Math.Min(fullTrimmed.Length, MaxDeepScanLength);
+        for (var offset = DeepScanStride; offset < scanLimit; offset += DeepScanStride)
+        {
+            var length = Math.Min(MaxInspectLength, scanLimit - offset);
+            if (length <= 0)
+            {
+                break;
+            }
+
+            var window = fullTrimmed.Substring(offset, length);
+            var windowResult = InspectSurface(window, null, null, strictRemotePipeBlock, effectiveClipperWindow);
+            if (windowResult.Verdict != ClipboardVerdict.Clean)
+            {
+                return windowResult;
+            }
+
+            // Also inspect individual keyword-matching lines in the window so a single ClickFix line
+            // embedded inside a 200 KB document/log cannot be masked by surrounding prose.
+            if (SafeIsMatch(DeepScanKeywordRegex, window))
+            {
+                foreach (var rawLine in window.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var line = rawLine.Trim();
+                    if (line.Length < 10 || !SafeIsMatch(DeepScanKeywordRegex, line))
+                    {
+                        continue;
+                    }
+
+                    var lineResult = InspectSurface(line, null, null, strictRemotePipeBlock, effectiveClipperWindow);
+                    if (lineResult.Verdict != ClipboardVerdict.Clean)
+                    {
+                        return lineResult;
+                    }
+                }
+            }
+        }
+
+        return headResult;
     }
 
     private static ClipboardInspectionResult InspectSurface(
         string trimmed,
         string? previousClipboardText,
         TimeSpan? timeSincePrevious,
-        bool strictRemotePipeBlock)
+        bool strictRemotePipeBlock,
+        TimeSpan cryptoClipperWindow)
     {
         // 1. Crypto-Clipper rapid address-swap detection (highest priority when previous address known)
         var currentChain = DetectStandaloneCryptoAddress(trimmed);
@@ -494,8 +657,24 @@ public static class ClipboardClickFixGuard
             var sameChain = string.Equals(currentChain, prevChain, StringComparison.Ordinal);
             if (sameChain &&
                 !string.Equals(StripInvisibleAddress(trimmed), StripInvisibleAddress(prevTrimmed), StringComparison.Ordinal) &&
-                (timeSincePrevious is null || timeSincePrevious.Value <= TimeSpan.FromSeconds(5)))
+                (timeSincePrevious is null || timeSincePrevious.Value <= cryptoClipperWindow))
             {
+                // Downgrade SOL -> SOL swaps > 1.5s to Warn without auto-clearing to avoid false positives
+                // on manual back-to-back Solana address/token copies while keeping instant (<= 1.5s) clipper blocks.
+                if (string.Equals(currentChain, "SOL", StringComparison.Ordinal) &&
+                    timeSincePrevious.HasValue &&
+                    timeSincePrevious.Value > SolanaHardBlockClipperWindow)
+                {
+                    return new ClipboardInspectionResult(
+                        ClipboardVerdict.Warn,
+                        "security:crypto-clipper",
+                        "clipboard.crypto-clipper",
+                        $"Possible Solana address change observed in clipboard after {timeSincePrevious.Value.TotalSeconds:0.0}s. Verify destination address before sending.",
+                        ShouldAutoClear: false,
+                        RecommendedClearSeconds: 0,
+                        DetectedAddressType: currentChain);
+                }
+
                 return new ClipboardInspectionResult(
                     ClipboardVerdict.Block,
                     "security:crypto-clipper",
@@ -667,9 +846,13 @@ public static class ClipboardClickFixGuard
                 continue;
             }
 
-            // Never exempt if any line itself starts as a shell/LOLBin command (even wrapped in backticks/quotes).
+            // Never exempt if any line itself starts as a shell/LOLBin command or shell builtin/no-op
+            // (:, true, cd, cls, set, start, #, rem) even when wrapped in backticks/quotes.
             var strippedStart = line.TrimStart('`', '"', '\'', '$', '>', ' ');
-            if (SafeIsMatch(GreyCommandStartRegex, line) || SafeIsMatch(GreyCommandStartRegex, strippedStart))
+            if (SafeIsMatch(GreyCommandStartRegex, line) ||
+                SafeIsMatch(GreyCommandStartRegex, strippedStart) ||
+                SafeIsMatch(ShellBuiltinOrCommentStartRegex, line) ||
+                SafeIsMatch(ShellBuiltinOrCommentStartRegex, strippedStart))
             {
                 return false;
             }
@@ -726,16 +909,28 @@ public static class ClipboardClickFixGuard
             }
 
             nonEmptyCount++;
-            // Never exempt a document if any standalone line begins with a suspicious ClickFix shell/LOLBin command.
             var normalizedLine = NormalizeShellInspectionText(line);
-            if (SafeIsMatch(GreyCommandStartRegex, normalizedLine) && HasSuspiciousShellCandidate(normalizedLine))
+            var isCommentLine = SafeIsMatch(CommentLineStartRegex, normalizedLine);
+
+            // Check every non-comment line for hard ClickFix lures or suspicious shell candidates
+            // without requiring GreyCommandStartRegex (prevents bypasses via `true && ...`, `foo=1; ...`, etc.).
+            if (!isCommentLine)
             {
-                return false;
+                var lineLower = CommandDeobfuscator.NormalizeAndDecode(normalizedLine);
+                if (IsHardClickFixLureCommand(normalizedLine, lineLower) ||
+                    HasSuspiciousShellCandidate(normalizedLine))
+                {
+                    return false;
+                }
             }
 
-            // Natural-language prose/report/table line: multiple words with normal spacing, not a shell one-liner.
+            // Natural-language prose/report/table line: multiple words with normal spacing,
+            // never counting # or REM comment lines or shell/builtin lines as prose.
             var wordCount = line.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
-            if (wordCount >= 4 && !SafeIsMatch(GreyCommandStartRegex, normalizedLine))
+            if (!isCommentLine &&
+                wordCount >= 4 &&
+                !SafeIsMatch(GreyCommandStartRegex, normalizedLine) &&
+                !SafeIsMatch(ShellBuiltinOrCommentStartRegex, normalizedLine))
             {
                 proseLineCount++;
             }
@@ -1151,7 +1346,7 @@ public static class ClipboardClickFixGuard
                 pos++;
             }
 
-            var token = segment[start..pos].Trim('"', '\'', '(', ')');
+            var token = segment[start..pos].Trim('"', '\'', '(', ')', '`');
             if (token.Length == 0 || IsEnvironmentAssignment(token))
             {
                 continue;
@@ -1352,6 +1547,46 @@ public static class ClipboardClickFixGuard
         return OperatingSystem.IsWindows() ? NativeMethods.GetClipboardSequenceNumber() : 0u;
     }
 
+    /// <summary>
+    /// Reads macOS <c>NSPasteboard.generalPasteboard.changeCount</c> via Objective-C runtime
+    /// with zero subprocess spawns. Returns -1 on non-macOS platforms or on error.
+    /// </summary>
+    public static long GetMacOsClipboardChangeCount()
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            return -1;
+        }
+
+        try
+        {
+            var nsPasteboardClass = MacNativeMethods.objc_getClass("NSPasteboard\0"u8.ToArray());
+            if (nsPasteboardClass == IntPtr.Zero)
+            {
+                return -1;
+            }
+
+            var generalSel = MacNativeMethods.sel_registerName("generalPasteboard\0"u8.ToArray());
+            var changeCountSel = MacNativeMethods.sel_registerName("changeCount\0"u8.ToArray());
+            if (generalSel == IntPtr.Zero || changeCountSel == IntPtr.Zero)
+            {
+                return -1;
+            }
+
+            var pasteboard = MacNativeMethods.objc_msgSend_IntPtr(nsPasteboardClass, generalSel);
+            if (pasteboard == IntPtr.Zero)
+            {
+                return -1;
+            }
+
+            return MacNativeMethods.objc_msgSend_nint(pasteboard, changeCountSel);
+        }
+        catch
+        {
+            return -1;
+        }
+    }
+
     [SupportedOSPlatform("windows")]
     private static string? TryReadWindowsClipboardText()
     {
@@ -1495,5 +1730,20 @@ public static class ClipboardClickFixGuard
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool GlobalUnlock(IntPtr hMem);
+    }
+
+    private static class MacNativeMethods
+    {
+        [DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_getClass")]
+        public static extern IntPtr objc_getClass(byte[] name);
+
+        [DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "sel_registerName")]
+        public static extern IntPtr sel_registerName(byte[] name);
+
+        [DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")]
+        public static extern IntPtr objc_msgSend_IntPtr(IntPtr receiver, IntPtr selector);
+
+        [DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")]
+        public static extern nint objc_msgSend_nint(IntPtr receiver, IntPtr selector);
     }
 }

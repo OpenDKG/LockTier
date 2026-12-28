@@ -22,6 +22,12 @@ public sealed record RansomwareContainmentResult(
 public static class RansomwareContainment
 {
     private const int ErrorMoreData = 234;
+    private const double MassRenameKillEntropyThreshold = 7.5;
+
+    private static readonly HashSet<string> AmbiguousRecoveryDocProtectedExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".pdf", ".docx", ".xlsx", ".pptx",
+    };
 
     private static readonly HashSet<string> ProtectedProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -32,12 +38,22 @@ public static class RansomwareContainment
         "locktier.desktop", "locktier.service", "locktier", "locktierd", "locktier-neurald",
         "membridged", "membridge-mcp", "locktier.mcpguard", "locktier.setup",
         "onedrive", "dropbox", "googledrivefs", "icloudservices", "iclouddrive", "megasync", "nextcloud",
+        "syncthing", "rsync", "rclone", "robocopy",
         "obsidian", "telegram",
-        "photoshop", "afterfx", "premiere", "lightroom", "krita", "gimp", "davinci", "resolve", "fl64", "ableton",
+        "photoshop", "afterfx", "premiere", "lightroom", "illustrator", "indesign", "mediaencoder",
+        "krita", "gimp", "davinci", "resolve", "fl64", "ableton", "blender", "audacity", "reaper",
+        "cubase", "handbrake", "handbrakecli", "ffmpeg", "magick", "darktable", "rawtherapee",
+        "captureone", "affinityphoto", "affinitydesigner", "affinitypublisher", "figma",
+        "unity", "unrealeditor", "godot",
         "qbittorrent", "transmission", "deluge", "aria2c",
+        "7z", "7zg", "winrar", "tar",
         "monerod", "monero-wallet-gui", "bitcoin-qt", "obs64", "sharex",
         "devenv", "code", "cursor", "windsurf", "rider64", "idea64", "pycharm64", "webstorm64",
-        "git", "git-remote-https", "dotnet", "msbuild", "cargo", "rustc",
+        "goland64", "clion64", "datagrip64", "phpstorm64", "rubymine64", "fleet", "zed",
+        "sublime_text", "notepad++",
+        "git", "git-remote-https", "dotnet", "msbuild", "cargo", "rustc", "go", "java", "javaw",
+        "node", "npm", "pnpm", "yarn", "bun", "deno", "python", "python3", "uv", "pip",
+        "cmake", "ninja", "clang", "gcc", "docker", "dockerd", "wsl",
         "chrome", "msedge", "firefox", "brave", "opera", "vivaldi",
         "winword", "excel", "powerpnt", "outlook", "teams", "antigravity", "openchamber", "opencode",
     };
@@ -61,7 +77,16 @@ public static class RansomwareContainment
         }
 
         var p = executablePath.Trim();
-        if (LocalQuarantineStore.IsProtectedSystemPath(p) || IsCanonicalLockTierInstallPath(p))
+
+        // Never exempt UNC (\\server\share) or Windows device paths from termination, and never
+        // call LocalQuarantineStore.IsProtectedSystemPath (which exempts user-writable
+        // %LOCALAPPDATA%\LockTier\* and UNC paths).
+        if (IsUncOrDevicePath(p))
+        {
+            return false;
+        }
+
+        if (IsCanonicalLockTierInstallPath(p))
         {
             return true;
         }
@@ -126,13 +151,31 @@ public static class RansomwareContainment
         return false;
     }
 
+    private static bool IsUncOrDevicePath(string path) =>
+        path.StartsWith(@"\\", StringComparison.Ordinal) ||
+        path.StartsWith("//", StringComparison.Ordinal) ||
+        path.StartsWith(@"UNC\", StringComparison.OrdinalIgnoreCase);
+
     private static bool HasValidAuthenticodeSignature(string executablePath)
     {
-        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(executablePath) || !File.Exists(executablePath))
+        if (!OperatingSystem.IsWindows() ||
+            string.IsNullOrWhiteSpace(executablePath) ||
+            IsUncOrDevicePath(executablePath) ||
+            !File.Exists(executablePath))
         {
             return false;
         }
 
+        if (HasValidEmbeddedAuthenticodeSignature(executablePath))
+        {
+            return true;
+        }
+
+        return HasValidCatalogAuthenticodeSignature(executablePath);
+    }
+
+    private static bool HasValidEmbeddedAuthenticodeSignature(string executablePath)
+    {
         var fileInfo = new WinTrustFileInfo
         {
             cbStruct = (uint)Marshal.SizeOf<WinTrustFileInfo>(),
@@ -170,6 +213,175 @@ public static class RansomwareContainment
 
             Marshal.FreeCoTaskMem(pFileInfo);
         }
+    }
+
+    private static bool HasValidCatalogAuthenticodeSignature(string executablePath)
+    {
+        nint hCatAdmin = nint.Zero;
+        nint hCatInfo = nint.Zero;
+        nint pCatInfo = nint.Zero;
+        nint pCatalogPath = nint.Zero;
+        nint pMemberTag = nint.Zero;
+        nint pMemberFilePath = nint.Zero;
+        nint pHash = nint.Zero;
+        try
+        {
+            if (!CryptCATAdminAcquireContext2(out hCatAdmin, nint.Zero, "SHA256", nint.Zero, 0) || hCatAdmin == nint.Zero)
+            {
+                return false;
+            }
+
+            using var handle = File.OpenHandle(executablePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var rawHandle = handle.DangerousGetHandle();
+
+            uint hashSize = 0;
+            _ = CryptCATAdminCalcHashFromFileHandle2(hCatAdmin, rawHandle, ref hashSize, null, 0);
+            if (hashSize == 0 || hashSize > 128)
+            {
+                return false;
+            }
+
+            var hashBytes = new byte[hashSize];
+            if (!CryptCATAdminCalcHashFromFileHandle2(hCatAdmin, rawHandle, ref hashSize, hashBytes, 0))
+            {
+                return false;
+            }
+
+            hCatInfo = CryptCATAdminEnumCatalogFromHash(hCatAdmin, hashBytes, hashSize, 0, nint.Zero);
+            if (hCatInfo == nint.Zero)
+            {
+                return false;
+            }
+
+            var catalogInfo = new CatalogInfo { cbStruct = (uint)Marshal.SizeOf<CatalogInfo>() };
+            if (!CryptCATCatalogInfoFromContext(hCatInfo, ref catalogInfo, 0) ||
+                string.IsNullOrWhiteSpace(catalogInfo.wszCatalogFile))
+            {
+                return false;
+            }
+
+            var memberTag = Convert.ToHexString(hashBytes);
+            pCatalogPath = Marshal.StringToCoTaskMemUni(catalogInfo.wszCatalogFile);
+            pMemberTag = Marshal.StringToCoTaskMemUni(memberTag);
+            pMemberFilePath = Marshal.StringToCoTaskMemUni(executablePath);
+            pHash = Marshal.AllocCoTaskMem(hashBytes.Length);
+            Marshal.Copy(hashBytes, 0, pHash, hashBytes.Length);
+
+            var wtCatInfo = new WinTrustCatalogInfo
+            {
+                cbStruct = (uint)Marshal.SizeOf<WinTrustCatalogInfo>(),
+                dwCatalogVersion = 0,
+                pcwszCatalogFilePath = pCatalogPath,
+                pcwszMemberTag = pMemberTag,
+                pcwszMemberFilePath = pMemberFilePath,
+                hMemberFile = rawHandle,
+                pbCalculatedFileHash = pHash,
+                cbCalculatedFileHash = hashSize,
+                pcCatalogContext = nint.Zero,
+                hCatAdmin = hCatAdmin,
+            };
+
+            pCatInfo = Marshal.AllocCoTaskMem(Marshal.SizeOf<WinTrustCatalogInfo>());
+            Marshal.StructureToPtr(wtCatInfo, pCatInfo, false);
+
+            var data = new WinTrustData
+            {
+                cbStruct = (uint)Marshal.SizeOf<WinTrustData>(),
+                dwUIChoice = 2, // WTD_UI_NONE
+                fdwRevocationChecks = 0, // WTD_REVOKE_NONE
+                dwUnionChoice = 2, // WTD_CHOICE_CATALOG
+                pFile = pCatInfo,
+                dwStateAction = 0, // WTD_STATEACTION_IGNORE
+                dwProvFlags = 0x00001000, // WTD_CACHE_ONLY_URL_RETRIEVAL
+            };
+
+            var action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE"); // WINTRUST_ACTION_GENERIC_VERIFY_V2
+            return WinVerifyTrust(nint.Zero, ref action, ref data) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (pCatalogPath != nint.Zero) Marshal.FreeCoTaskMem(pCatalogPath);
+            if (pMemberTag != nint.Zero) Marshal.FreeCoTaskMem(pMemberTag);
+            if (pMemberFilePath != nint.Zero) Marshal.FreeCoTaskMem(pMemberFilePath);
+            if (pHash != nint.Zero) Marshal.FreeCoTaskMem(pHash);
+            if (pCatInfo != nint.Zero) Marshal.FreeCoTaskMem(pCatInfo);
+            if (hCatInfo != nint.Zero && hCatAdmin != nint.Zero) CryptCATAdminReleaseCatalogContext(hCatAdmin, hCatInfo, 0);
+            if (hCatAdmin != nint.Zero) CryptCATAdminReleaseContext(hCatAdmin, 0);
+        }
+    }
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CryptCATAdminAcquireContext2(
+        out nint phCatAdmin,
+        nint pgSubsystem,
+        string? pwszHashAlgorithm,
+        nint pStrongHashPolicy,
+        uint dwFlags);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CryptCATAdminCalcHashFromFileHandle2(
+        nint hCatAdmin,
+        nint hFile,
+        ref uint pcbHash,
+        byte[]? pbHash,
+        uint dwFlags);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern nint CryptCATAdminEnumCatalogFromHash(
+        nint hCatAdmin,
+        byte[] pbHash,
+        uint cbHash,
+        uint dwFlags,
+        nint phPrevCatInfo);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CryptCATCatalogInfoFromContext(
+        nint hCatInfo,
+        ref CatalogInfo psCatInfo,
+        uint dwFlags);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CryptCATAdminReleaseCatalogContext(nint hCatAdmin, nint hCatInfo, uint dwFlags);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CryptCATAdminReleaseContext(nint hCatAdmin, uint dwFlags);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct CatalogInfo
+    {
+        public uint cbStruct;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string wszCatalogFile;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WinTrustCatalogInfo
+    {
+        public uint cbStruct;
+        public uint dwCatalogVersion;
+        public nint pcwszCatalogFilePath;
+        public nint pcwszMemberTag;
+        public nint pcwszMemberFilePath;
+        public nint hMemberFile;
+        public nint pbCalculatedFileHash;
+        public uint cbCalculatedFileHash;
+        public nint pcCatalogContext;
+        public nint hCatAdmin;
     }
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -265,6 +477,22 @@ public static class RansomwareContainment
                 DetailSuffix: " — Alert only (automatic process termination is reserved for corroborated ransomware extensions, ransom notes, or mass-rename encryption bursts).");
         }
 
+        // For mass-rename bursts on an existing file, verify high entropy (>= 7.5) before killing
+        // the locking process so benign batch renamers are never terminated.
+        if (string.Equals(alert.Indicator, "ioc:behavior:ransomware-mass-rename-burst", StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(alert.FilePath) &&
+            File.Exists(alert.FilePath) &&
+            AntiRansomwareWatcher.TrySampleFileEntropyForContainment(alert.FilePath, out var sampleEntropy) &&
+            sampleEntropy < MassRenameKillEntropyThreshold)
+        {
+            return new RansomwareContainmentResult(
+                Action: "DETECTED",
+                ProcessTerminated: false,
+                FileQuarantined: false,
+                TerminatedProcesses: [],
+                DetailSuffix: $" — Alert only (mass-rename burst file entropy {sampleEntropy:F2} < {MassRenameKillEntropyThreshold:F1}; skipping automatic process termination).");
+        }
+
         var terminated = new List<string>();
         var lockingProcesses = FindLockingProcesses(alert.FilePath);
         foreach (var (pid, name, exePath) in lockingProcesses)
@@ -288,6 +516,7 @@ public static class RansomwareContainment
             alert.Indicator.StartsWith("ioc:behavior:ransomware-note:", StringComparison.OrdinalIgnoreCase) &&
             !string.IsNullOrWhiteSpace(alert.FilePath) &&
             File.Exists(alert.FilePath) &&
+            !IsProtectedOfficeOrPdfAmbiguousNote(alert.FilePath) &&
             !LocalQuarantineStore.IsProtectedSystemPath(alert.FilePath) &&
             !IsFileHashAllowed(quarantineStore, alert.FilePath))
         {
@@ -322,6 +551,14 @@ public static class RansomwareContainment
             FileQuarantined: false,
             TerminatedProcesses: [],
             DetailSuffix: " — No active non-system file-locking process remained when checked. Enable Windows Defender Controlled Folder Access (Device Shield → OS Hardening) for zero-file kernel blocking.");
+    }
+
+    private static bool IsProtectedOfficeOrPdfAmbiguousNote(string filePath)
+    {
+        var ext = Path.GetExtension(filePath);
+        return !string.IsNullOrEmpty(ext) &&
+               AmbiguousRecoveryDocProtectedExtensions.Contains(ext) &&
+               !AntiRansomwareWatcher.IsUnmistakableRansomNoteFileName(filePath);
     }
 
     private static bool TerminateProcessTree(int pid)

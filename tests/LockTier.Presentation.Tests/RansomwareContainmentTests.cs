@@ -152,12 +152,13 @@ public sealed class RansomwareContainmentTests
             Assert.Null(watcher.EvaluateFileDeleted($@"C:\Users\demo\Documents\file{i}.tmp", t0.AddMilliseconds(i * 50)));
         }
 
-        // 12 distinct user document deletions in <= 3s triggers mass-delete burst alert.
+        // 40 distinct user document deletions across >= 2 directories in <= 3s triggers mass-delete burst alert.
         RansomwareAlert? alert = null;
-        for (var i = 0; i < 12; i++)
+        for (var i = 0; i < 40; i++)
         {
-            alert = watcher.EvaluateFileDeleted($@"C:\Users\demo\Documents\invoice-{i}.docx", t0.AddMilliseconds(i * 100));
-            if (i < 11)
+            var subDir = (i % 2 == 0) ? "DocsA" : "DocsB";
+            alert = watcher.EvaluateFileDeleted($@"C:\Users\demo\Documents\{subDir}\invoice-{i}.docx", t0.AddMilliseconds(i * 50));
+            if (i < 39)
             {
                 Assert.Null(alert);
             }

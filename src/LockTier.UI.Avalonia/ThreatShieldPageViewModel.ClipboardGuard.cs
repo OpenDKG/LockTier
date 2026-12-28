@@ -66,18 +66,70 @@ public sealed partial class ThreatShieldPageViewModel
         return ClipboardClickFixGuard.IsGreyZoneShellCandidate(clipboardText, deterministicResult);
     }
 
+    internal static TimeSpan GetClipboardPollDelay(bool isWindows, bool isMacOs, bool isLinux)
+    {
+        if (isMacOs)
+        {
+            return TimeSpan.FromMilliseconds(750);
+        }
+
+        if (isLinux)
+        {
+            return TimeSpan.FromSeconds(1);
+        }
+
+        return TimeSpan.FromSeconds(2);
+    }
+
+    internal static TimeSpan GetCryptoClipperWindow(bool isLinux) =>
+        isLinux ? TimeSpan.FromSeconds(3) : TimeSpan.FromSeconds(5);
+
+    internal static NormalizedBehaviorEvent BuildClipboardBehaviorEvent(string clipboardText)
+    {
+        var (domain, isProtectedInfra) = ClipboardClickFixGuard.ExtractPrimaryUrlDomain(clipboardText);
+        return new NormalizedBehaviorEvent(
+            EntityId: $"clipboard:{Guid.NewGuid():N}",
+            Surface: "clipboard_event",
+            AppFamily: "clipboard-guard",
+            ParentClass: "browser",
+            Text: clipboardText,
+            Domain: domain,
+            IsProtectedInfraDomain: isProtectedInfra);
+    }
+
+    internal static bool ShouldSuppressProtectedInfraAutoClear(
+        NormalizedBehaviorEvent behaviorEvent,
+        ClipboardInspectionResult deterministicResult,
+        bool strictRemotePipeBlock)
+    {
+        if (strictRemotePipeBlock || !behaviorEvent.IsProtectedInfraDomain)
+        {
+            return false;
+        }
+
+        return deterministicResult.Verdict == ClipboardVerdict.Warn &&
+               string.Equals(deterministicResult.Category, "security:clickfix-pipe", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>
     /// Layer 10: Ultra-lightweight background Clipboard &amp; ClickFix watcher.
     /// On Windows checks GetClipboardSequenceNumber() (zero allocations when unchanged).
+    /// On macOS polls NSPasteboard.general.changeCount every 750ms (zero subprocesses when unchanged).
+    /// On Linux polls every 1s with a 3s crypto-clipper window.
     /// Clears confirmed ClickFix / Crypto-Clipper hijacks in Block mode and auto-clears copied API secrets after 45s.
     /// </summary>
     private async Task RunClipboardClickFixGuardLoopAsync(CancellationToken ct)
     {
         uint lastSeq = OperatingSystem.IsWindows() ? ClipboardClickFixGuard.GetWindowsClipboardSequenceNumber() : 0u;
+        long lastMacChangeCount = OperatingSystem.IsMacOS() ? ClipboardClickFixGuard.GetMacOsClipboardChangeCount() : -1L;
         string? lastText = null;
         string? lastCryptoAddress = null;
         var lastCryptoAt = DateTimeOffset.MinValue;
-        var pollDelay = OperatingSystem.IsWindows() ? TimeSpan.FromSeconds(2) : TimeSpan.FromSeconds(5);
+        var pollDelay = GetClipboardPollDelay(
+            OperatingSystem.IsWindows(),
+            OperatingSystem.IsMacOS(),
+            OperatingSystem.IsLinux());
+        var clipperWindow = GetCryptoClipperWindow(OperatingSystem.IsLinux());
 
         while (!ct.IsCancellationRequested && !_disposed)
         {
@@ -92,6 +144,15 @@ public sealed partial class ThreatShieldPageViewModel
                     var seq = ClipboardClickFixGuard.GetWindowsClipboardSequenceNumber();
                     if (seq == lastSeq) continue;
                     lastSeq = seq;
+                }
+                else if (OperatingSystem.IsMacOS())
+                {
+                    var changeCount = ClipboardClickFixGuard.GetMacOsClipboardChangeCount();
+                    if (changeCount >= 0)
+                    {
+                        if (changeCount == lastMacChangeCount) continue;
+                        lastMacChangeCount = changeCount;
+                    }
                 }
 
                 var current = ClipboardClickFixGuard.TryReadOsClipboardText();
@@ -114,7 +175,8 @@ public sealed partial class ThreatShieldPageViewModel
                     current,
                     lastCryptoAddress,
                     elapsedSinceCrypto,
-                    strictRemotePipeBlock: ClipboardStrictRemotePipeBlock);
+                    strictRemotePipeBlock: ClipboardStrictRemotePipeBlock,
+                    cryptoClipperWindow: clipperWindow);
                 if (ClipboardClickFixEnabled &&
                     ClipboardClickFixGuard.IsGreyZoneShellCandidate(current, result) &&
                     ShouldEscalateClipboardToHybridNeural(
@@ -122,17 +184,14 @@ public sealed partial class ThreatShieldPageViewModel
                         result,
                         IsHybridClickFixEscalationEnabledCached()))
                 {
+                    var behaviorEvent = BuildClipboardBehaviorEvent(current);
                     var neuralScore = await NeuralGuardClient.TryScoreViaRunningSidecarAsync(
-                        new NormalizedBehaviorEvent(
-                            EntityId: $"clipboard:{Guid.NewGuid():N}",
-                            Surface: "clipboard_event",
-                            AppFamily: "clipboard-guard",
-                            ParentClass: "browser",
-                            Text: current),
+                        behaviorEvent,
                         timeoutMs: 45,
                         ct: ct).ConfigureAwait(false);
                     if (neuralScore is { HighConfidence: true } &&
-                        string.Equals(neuralScore.Family, "clickfix_lure", StringComparison.OrdinalIgnoreCase))
+                        string.Equals(neuralScore.Family, "clickfix_lure", StringComparison.OrdinalIgnoreCase) &&
+                        !ShouldSuppressProtectedInfraAutoClear(behaviorEvent, result, ClipboardStrictRemotePipeBlock))
                     {
                         var engineLabel = neuralScore.EdgeVerified
                             ? "Edge Neural Judge"
@@ -192,6 +251,10 @@ public sealed partial class ThreatShieldPageViewModel
                         {
                             lastSeq = ClipboardClickFixGuard.GetWindowsClipboardSequenceNumber();
                         }
+                        else if (OperatingSystem.IsMacOS())
+                        {
+                            lastMacChangeCount = ClipboardClickFixGuard.GetMacOsClipboardChangeCount();
+                        }
                     }
 
                     _auditStore.RecordHit(
@@ -221,6 +284,23 @@ public sealed partial class ThreatShieldPageViewModel
                          string.Equals(result.Category, "security:clickfix-pipe", StringComparison.OrdinalIgnoreCase))
                 {
                     if (!ClipboardClickFixEnabled)
+                    {
+                        continue;
+                    }
+
+                    _auditStore.RecordHit(
+                        indicator: result.RuleId,
+                        category: result.Category,
+                        decision: "FLAGGED",
+                        processOrSource: "LockTier Clipboard Shield (Layer 10)",
+                        detail: $"{result.Summary} Flagged without clearing clipboard.");
+                }
+                else if (result.Verdict == ClipboardVerdict.Warn &&
+                         string.Equals(result.Category, "security:crypto-clipper", StringComparison.OrdinalIgnoreCase))
+                {
+                    lastCryptoAddress = current.Trim();
+                    lastCryptoAt = DateTimeOffset.UtcNow;
+                    if (!ClipboardCryptoClipperEnabled)
                     {
                         continue;
                     }
