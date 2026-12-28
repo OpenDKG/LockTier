@@ -231,29 +231,38 @@
             </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
               <DataTemplate>
-                <Border Classes="mini-tile"
-                        Background="{DynamicResource LockTier.SurfaceAlt}"
-                        BorderBrush="{DynamicResource LockTier.Border}"
-                        BorderThickness="1"
-                        CornerRadius="6"
-                        Padding="8,5"
-                        Margin="2">
-                  <StackPanel Spacing="1">
-                    <controls:LockTierSelectableTextBlock Text="{Binding Label}"
-                                                          FontSize="9.5"
-                                                          Foreground="{DynamicResource LockTier.TextMuted}"
-                                                          TextTrimming="CharacterEllipsis" />
-                    <controls:LockTierSelectableTextBlock Text="{Binding Value}"
-                                                          FontSize="12.5"
-                                                          FontWeight="SemiBold"
-                                                          TextTrimming="CharacterEllipsis"
-                                                          Classes.metric-ok="{Binding IsToneOk}"
-                                                          Classes.metric-warn="{Binding IsToneWarn}"
-                                                          Classes.metric-critical="{Binding IsToneCritical}"
-                                                          Classes.metric-accent="{Binding IsToneAccent}"
-                                                          Classes.metric-default="{Binding IsToneDefault}" />
-                  </StackPanel>
-                </Border>
+                <Button Classes="ghost"
+                        Command="{Binding $parent[ItemsControl].DataContext.ClickMetricTileCommand}"
+                        CommandParameter="{Binding}"
+                        HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Stretch"
+                        Padding="0"
+                        Margin="2"
+                        Cursor="Hand"
+                        ToolTip.Tip="Click to inspect this category on the right panel">
+                  <Border Classes="mini-tile"
+                          Background="{DynamicResource LockTier.SurfaceAlt}"
+                          BorderBrush="{DynamicResource LockTier.Border}"
+                          BorderThickness="1"
+                          CornerRadius="6"
+                          Padding="8,5">
+                    <StackPanel Spacing="1">
+                      <TextBlock Text="{Binding Label}"
+                                 FontSize="9.5"
+                                 Foreground="{DynamicResource LockTier.TextMuted}"
+                                 TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding Value}"
+                                 FontSize="12.5"
+                                 FontWeight="SemiBold"
+                                 TextTrimming="CharacterEllipsis"
+                                 Classes.metric-ok="{Binding IsToneOk}"
+                                 Classes.metric-warn="{Binding IsToneWarn}"
+                                 Classes.metric-critical="{Binding IsToneCritical}"
+                                 Classes.metric-accent="{Binding IsToneAccent}"
+                                 Classes.metric-default="{Binding IsToneDefault}" />
+                    </StackPanel>
+                  </Border>
+                </Button>
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
@@ -353,22 +362,23 @@
         </ScrollViewer>
       </Border>
 
-      <!-- Right Column: Full-Height Live Agent Activity Stream (up to 20 entries) -->
+      <!-- Right Column: Dynamic Category Panel (Agent Activity primary when 6/6 ring is unselected) -->
       <Border Grid.Column="2" Classes="card" Padding="10">
         <Grid RowDefinitions="Auto,*,Auto" RowSpacing="8">
 
-          <!-- Header: LIVE AGENT ACTIVITY + Segmented Filter (All | Blocked | Flagged) -->
+          <!-- Dynamic Header -->
           <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
             <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
               <Ellipse Width="7" Height="7" VerticalAlignment="Center"
                        Classes.tone-ok="{Binding Agents.Security.BlackboxConnected}"
                        Classes.tone-warn="{Binding !Agents.Security.BlackboxConnected}" />
-              <controls:LockTierSelectableTextBlock Text="LIVE AGENT ACTIVITY"
+              <controls:LockTierSelectableTextBlock Text="{Binding RightPanelHeaderTitle}"
                                                     Classes="kpi-label"
                                                     VerticalAlignment="Center" />
             </StackPanel>
 
-            <Border Grid.Column="2" Classes="segmented-control" VerticalAlignment="Center">
+            <Border Grid.Column="2" Classes="segmented-control" VerticalAlignment="Center"
+                    IsVisible="{Binding IsRightPanelAgent}">
               <StackPanel Orientation="Horizontal" Spacing="1">
                 <Button Content="All"
                         Classes="segment"
@@ -390,10 +400,17 @@
                         Padding="8,2" MinHeight="22" FontSize="10" />
               </StackPanel>
             </Border>
+            <Button Grid.Column="2"
+                    Content="← Agent Activity"
+                    IsVisible="{Binding !IsRightPanelAgent}"
+                    Command="{Binding ClearSelectedShieldCommand}"
+                    Padding="8,2" MinHeight="22" FontSize="10" VerticalAlignment="Center" />
           </Grid>
 
-          <!-- Scrollable List of up to 20 Agent Actions -->
+          <!-- Dynamic Category Body -->
           <Grid Grid.Row="1">
+            <!-- 1. AGENT ACTIVITY (Primary) -->
+            <Grid IsVisible="{Binding IsRightPanelAgent}">
             <ScrollViewer VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled"
                           IsVisible="{Binding HasFilteredAgentActivity}">
@@ -509,18 +526,232 @@
                            HorizontalAlignment="Center" />
               </StackPanel>
             </Border>
+            </Grid>
+
+            <!-- 2. FIREWALL: Pending approvals (1-click Block/Allow) + Active Online Apps -->
+            <ScrollViewer IsVisible="{Binding IsRightPanelFirewall}"
+                          VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled">
+              <StackPanel Spacing="6">
+                <TextBlock Text="PENDING PERMISSIONS" Classes="kpi-label" FontSize="9.5"
+                           IsVisible="{Binding HasMiniFirewallPending}" />
+                <ItemsControl ItemsSource="{Binding Firewall.Pending}" IsVisible="{Binding HasMiniFirewallPending}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <Border Classes="mini-activity-row" Background="{DynamicResource LockTier.SurfaceAlt}"
+                              BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1"
+                              CornerRadius="6" Padding="8,6" Margin="0,0,0,4">
+                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                          <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding AppName}" FontSize="11" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding RemoteText}" FontSize="9.5"
+                                       Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                          </StackPanel>
+                          <Button Grid.Column="1" Content="Block" Classes="danger" Padding="8,2" MinHeight="22" FontSize="10"
+                                  Command="{Binding $parent[ItemsControl].DataContext.Firewall.BlockPendingCommand}"
+                                  CommandParameter="{Binding}" />
+                          <Button Grid.Column="2" Content="Allow" Classes="primary" Padding="8,2" MinHeight="22" FontSize="10"
+                                  Command="{Binding $parent[ItemsControl].DataContext.Firewall.AllowPendingCommand}"
+                                  CommandParameter="{Binding}" />
+                        </Grid>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <TextBlock Text="ACTIVE ONLINE APPS" Classes="kpi-label" FontSize="9.5" Margin="0,4,0,0" />
+                <ItemsControl ItemsSource="{Binding Overview.TopApps}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <Border Classes="mini-activity-row" Background="{DynamicResource LockTier.SurfaceAlt}"
+                              BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1"
+                              CornerRadius="6" Padding="8,6" Margin="0,0,0,4">
+                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                          <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Name}" FontSize="11" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding PathText}" FontSize="9.5"
+                                       Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                          </StackPanel>
+                          <TextBlock Grid.Column="1" Text="{Binding SocketsText}" FontSize="10"
+                                     Foreground="{DynamicResource LockTier.TextSecondary}" VerticalAlignment="Center" />
+                          <Button Grid.Column="2" Content="Block" Classes="danger" Padding="8,2" MinHeight="22" FontSize="10"
+                                  Command="{Binding $parent[ItemsControl].DataContext.Overview.BlockTopAppOutboundCommand}"
+                                  CommandParameter="{Binding}" />
+                        </Grid>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </ScrollViewer>
+
+            <!-- 3. PRIVACY DNS: Recent Blocked Domains -->
+            <Grid IsVisible="{Binding IsRightPanelPrivacy}">
+              <ScrollViewer IsVisible="{Binding HasMiniPrivacyBlocked}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ItemsControl ItemsSource="{Binding BlockedPrivacy}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <Border Classes="mini-activity-row" Background="{DynamicResource LockTier.SurfaceAlt}"
+                              BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1"
+                              CornerRadius="6" Padding="8,6" Margin="0,0,0,4">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                          <StackPanel Grid.Column="0" Spacing="1">
+                            <TextBlock Text="{Binding Domain}" FontSize="11" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding CategoryText}" FontSize="9.5"
+                                       Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                          </StackPanel>
+                          <TextBlock Grid.Column="1" Text="{Binding CountText}" FontSize="10" FontWeight="SemiBold"
+                                     Foreground="{DynamicResource LockTier.Warning}" VerticalAlignment="Center" />
+                        </Grid>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </ScrollViewer>
+              <Border IsVisible="{Binding !HasMiniPrivacyBlocked}" Background="{DynamicResource LockTier.SurfaceAlt}"
+                      BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="6" Padding="16">
+                <TextBlock Text="No blocked DNS domains recorded yet." FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Border>
+            </Grid>
+
+            <!-- 4. NEURAL AI: Detections or Live Scored Events -->
+            <Grid IsVisible="{Binding IsRightPanelNeural}">
+              <ScrollViewer IsVisible="{Binding HasMiniNeuralFindings}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ItemsControl ItemsSource="{Binding Neural.Findings}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <Border Classes="mini-activity-row" Background="{DynamicResource LockTier.SurfaceAlt}"
+                              BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1"
+                              CornerRadius="6" Padding="8,6" Margin="0,0,0,4">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                          <TextBlock Grid.Column="0" Text="{Binding SeverityLabel}" FontSize="9.5" FontWeight="Bold"
+                                     Foreground="{DynamicResource LockTier.Critical}" VerticalAlignment="Center" />
+                          <StackPanel Grid.Column="1" Spacing="1">
+                            <TextBlock Text="{Binding Family}" FontSize="11" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding Detail}" FontSize="9.5"
+                                       Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                          </StackPanel>
+                          <TextBlock Grid.Column="2" Text="{Binding ScoreText}" Classes="mono" FontSize="10.5" FontWeight="Bold"
+                                     Foreground="{DynamicResource LockTier.Accent}" VerticalAlignment="Center" />
+                        </Grid>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </ScrollViewer>
+              <ScrollViewer IsVisible="{Binding HasMiniNeuralScoredOnly}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ItemsControl ItemsSource="{Binding Neural.RecentScoredEvents}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <Border Classes="mini-activity-row" Background="{DynamicResource LockTier.SurfaceAlt}"
+                              BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1"
+                              CornerRadius="6" Padding="8,6" Margin="0,0,0,4">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                          <TextBlock Grid.Column="0" Text="{Binding Verdict}" FontSize="9.5" FontWeight="Bold"
+                                     Foreground="{DynamicResource LockTier.Success}" VerticalAlignment="Center" />
+                          <StackPanel Grid.Column="1" Spacing="1">
+                            <TextBlock Text="{Binding AppFamily}" FontSize="11" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding Detail}" FontSize="9.5"
+                                       Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                          </StackPanel>
+                          <TextBlock Grid.Column="2" Text="{Binding ScoreText}" Classes="mono" FontSize="10"
+                                     Foreground="{DynamicResource LockTier.TextSecondary}" VerticalAlignment="Center" />
+                        </Grid>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </ScrollViewer>
+              <Border IsVisible="{Binding HasMiniNeuralEmpty}" Background="{DynamicResource LockTier.SurfaceAlt}"
+                      BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="6" Padding="16">
+                <TextBlock Text="No Neural AI detections or scored events yet." FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Border>
+            </Grid>
+
+            <!-- 5. THREAT GUARD: Live Hits -->
+            <Grid IsVisible="{Binding IsRightPanelGuard}">
+              <ScrollViewer IsVisible="{Binding HasMiniGuardHits}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ItemsControl ItemsSource="{Binding ThreatShield.LiveHits}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <Border Classes="mini-activity-row" Background="{DynamicResource LockTier.SurfaceAlt}"
+                              BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1"
+                              CornerRadius="6" Padding="8,6" Margin="0,0,0,4">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                          <TextBlock Grid.Column="0" Text="{Binding Decision}" FontSize="9.5" FontWeight="Bold"
+                                     Foreground="{DynamicResource LockTier.Critical}" VerticalAlignment="Center" />
+                          <StackPanel Grid.Column="1" Spacing="1">
+                            <TextBlock Text="{Binding Indicator}" FontSize="11" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding Detail}" FontSize="9.5"
+                                       Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                          </StackPanel>
+                          <TextBlock Grid.Column="2" Text="{Binding TimeLabel}" Classes="mono" FontSize="9.5"
+                                     Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
+                        </Grid>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </ScrollViewer>
+              <Border IsVisible="{Binding !HasMiniGuardHits}" Background="{DynamicResource LockTier.SurfaceAlt}"
+                      BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="6" Padding="16">
+                <TextBlock Text="No Threat Guard hits recorded yet." FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Border>
+            </Grid>
+
+            <!-- 6. DEVICE SHIELD: Clipboard & ClickFix Events -->
+            <Grid IsVisible="{Binding IsRightPanelDevice}">
+              <ScrollViewer IsVisible="{Binding HasMiniDeviceEvents}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ItemsControl ItemsSource="{Binding DeviceShield.ClipboardEvents}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <Border Classes="mini-activity-row" Background="{DynamicResource LockTier.SurfaceAlt}"
+                              BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1"
+                              CornerRadius="6" Padding="8,6" Margin="0,0,0,4">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                          <TextBlock Grid.Column="0" Text="{Binding VerdictText}" FontSize="9.5" FontWeight="Bold"
+                                     Foreground="{DynamicResource LockTier.Warning}" VerticalAlignment="Center" />
+                          <StackPanel Grid.Column="1" Spacing="1">
+                            <TextBlock Text="{Binding Indicator}" FontSize="11" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding Detail}" FontSize="9.5"
+                                       Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                          </StackPanel>
+                          <TextBlock Grid.Column="2" Text="{Binding TimeText}" Classes="mono" FontSize="9.5"
+                                     Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
+                        </Grid>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </ScrollViewer>
+              <Border IsVisible="{Binding !HasMiniDeviceEvents}" Background="{DynamicResource LockTier.SurfaceAlt}"
+                      BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="6" Padding="16">
+                <TextBlock Text="No clipboard or device shield alerts yet." FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Border>
+            </Grid>
           </Grid>
 
-          <!-- Right Panel Footer: Count + Open Agents -->
+          <!-- Right Panel Footer: Dynamic Count + Open Active Category -->
           <Grid Grid.Row="2" ColumnDefinitions="*,Auto" VerticalAlignment="Center">
             <controls:LockTierSelectableTextBlock Grid.Column="0"
-                                                  Text="{Binding FilteredAgentActivityCountText}"
+                                                  Text="{Binding RightPanelFooterSummary}"
                                                   FontSize="10"
                                                   Foreground="{DynamicResource LockTier.TextMuted}"
                                                   VerticalAlignment="Center" />
             <Button Grid.Column="1"
-                    Content="Open Agents"
-                    Command="{Binding OpenAgentsCommand}"
+                    Content="{Binding RightPanelOpenButtonText}"
+                    Command="{Binding OpenRightPanelCategoryCommand}"
                     Padding="10,4" MinHeight="26" FontSize="10.5" />
           </Grid>
         </Grid>
@@ -534,6 +765,7 @@
             Padding="0,7,0,0">
       <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
         <Button Grid.Column="0" Command="{Binding OpenWebsiteCommand}" Classes="website-logo"
+                Padding="0,0,6,0"
                 Cursor="Hand" ToolTip.Tip="Open opendkg.org/locktier"
                 AutomationProperties.Name="Open the LockTier website">
           <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">

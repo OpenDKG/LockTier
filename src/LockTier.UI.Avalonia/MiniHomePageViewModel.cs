@@ -13,7 +13,12 @@ namespace LockTier.UI.Avalonia;
 
 public sealed record MiniBlockedNetworkItem(string Title, string Detail, string Badge);
 
-public sealed record MiniMetricTile(string Label, string Value, string Tone = "default")
+public sealed record MiniMetricTile(
+    string Label,
+    string Value,
+    string Tone = "default",
+    string? TargetShieldId = null,
+    string? TargetAgentFilter = null)
 {
     public bool IsToneOk => string.Equals(Tone, "ok", StringComparison.OrdinalIgnoreCase);
     public bool IsToneWarn => string.Equals(Tone, "warn", StringComparison.OrdinalIgnoreCase);
@@ -294,8 +299,114 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
             OnPropertyChanged(nameof(HasSelectedShield));
             OnPropertyChanged(nameof(SelectedShieldTitle));
             OnPropertyChanged(nameof(OpenSelectedShieldButtonText));
+            RaiseRightPanelProperties();
             SyncSelectedShieldMetrics();
         }
+    }
+
+    public bool IsRightPanelAgent => _selectedShieldId is null or "agent";
+    public bool IsRightPanelFirewall => string.Equals(_selectedShieldId, "firewall", StringComparison.Ordinal);
+    public bool IsRightPanelPrivacy => string.Equals(_selectedShieldId, "privacy", StringComparison.Ordinal);
+    public bool IsRightPanelNeural => string.Equals(_selectedShieldId, "neural", StringComparison.Ordinal);
+    public bool IsRightPanelGuard => string.Equals(_selectedShieldId, "guard", StringComparison.Ordinal);
+    public bool IsRightPanelDevice => string.Equals(_selectedShieldId, "device", StringComparison.Ordinal);
+
+    public string RightPanelHeaderTitle => _selectedShieldId switch
+    {
+        "firewall" => "FIREWALL · PENDING & APPS",
+        "privacy" => "PRIVACY DNS BLOCKED",
+        "neural" => "NEURAL AI DETECTIONS",
+        "guard" => "THREAT GUARD HITS",
+        "device" => "DEVICE SHIELD & CLIPBOARD",
+        _ => "LIVE AGENT ACTIVITY",
+    };
+
+    public string RightPanelFooterSummary => _selectedShieldId switch
+    {
+        "firewall" => Firewall.Pending.Count > 0
+            ? $"{Firewall.Pending.Count} pending · {Overview.TopApps.Count} online"
+            : $"{Overview.TopApps.Count} active apps · {Overview.ConnectionsText} sockets",
+        "privacy" => $"{PrivacyShield.BlockedCountText} blocked · {PrivacyShield.QueriesCountText} queries",
+        "neural" => Neural is null
+            ? "Neural AI offline"
+            : $"{Neural.Findings.Count} detections · {Neural.EventsScoredText} scored",
+        "guard" => ThreatShield is null
+            ? "Threat Guard offline"
+            : $"{ThreatShield.LiveHits.Count} recent hits · {ThreatShield.BlockedHitCount} blocked",
+        "device" => DeviceShield is null
+            ? "Device Shield offline"
+            : $"{DeviceShield.ClipboardEvents.Count} clipboard events · OS {DeviceShield.OsPostureScoreBadge}",
+        _ => FilteredAgentActivityCountText,
+    };
+
+    public string RightPanelOpenButtonText => _selectedShieldId switch
+    {
+        "firewall" => "Open Firewall",
+        "privacy" => "Open Privacy",
+        "neural" => "Open Neural",
+        "guard" => "Open Guard",
+        "device" => "Open Device",
+        _ => "Open Agents",
+    };
+
+    public bool HasMiniFirewallPending => Firewall.Pending.Count > 0;
+    public bool HasMiniPrivacyBlocked => BlockedPrivacy.Count > 0;
+    public bool HasMiniNeuralFindings => Neural?.Findings.Count > 0;
+    public bool HasMiniNeuralScoredOnly => !HasMiniNeuralFindings && Neural?.RecentScoredEvents.Count > 0;
+    public bool HasMiniNeuralEmpty => !HasMiniNeuralFindings && !HasMiniNeuralScoredOnly;
+    public bool HasMiniGuardHits => ThreatShield?.LiveHits.Count > 0;
+    public bool HasMiniDeviceEvents => DeviceShield?.ClipboardEvents.Count > 0;
+
+    [RelayCommand]
+    private void ClickMetricTile(MiniMetricTile? tile)
+    {
+        if (tile is null)
+        {
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(tile.TargetShieldId))
+        {
+            SelectedShieldId = tile.TargetShieldId;
+        }
+
+        if (!string.IsNullOrWhiteSpace(tile.TargetAgentFilter))
+        {
+            SetAgentActivityFilter(tile.TargetAgentFilter);
+        }
+    }
+
+    [RelayCommand]
+    private void OpenRightPanelCategory()
+    {
+        if (HasSelectedShield)
+        {
+            OpenSelectedShield();
+        }
+        else
+        {
+            OpenAgents();
+        }
+    }
+
+    private void RaiseRightPanelProperties()
+    {
+        OnPropertyChanged(nameof(IsRightPanelAgent));
+        OnPropertyChanged(nameof(IsRightPanelFirewall));
+        OnPropertyChanged(nameof(IsRightPanelPrivacy));
+        OnPropertyChanged(nameof(IsRightPanelNeural));
+        OnPropertyChanged(nameof(IsRightPanelGuard));
+        OnPropertyChanged(nameof(IsRightPanelDevice));
+        OnPropertyChanged(nameof(RightPanelHeaderTitle));
+        OnPropertyChanged(nameof(RightPanelFooterSummary));
+        OnPropertyChanged(nameof(RightPanelOpenButtonText));
+        OnPropertyChanged(nameof(HasMiniFirewallPending));
+        OnPropertyChanged(nameof(HasMiniPrivacyBlocked));
+        OnPropertyChanged(nameof(HasMiniNeuralFindings));
+        OnPropertyChanged(nameof(HasMiniNeuralScoredOnly));
+        OnPropertyChanged(nameof(HasMiniNeuralEmpty));
+        OnPropertyChanged(nameof(HasMiniGuardHits));
+        OnPropertyChanged(nameof(HasMiniDeviceEvents));
     }
 
     public bool HasSelectedShield => !string.IsNullOrEmpty(_selectedShieldId);
@@ -474,9 +585,12 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
     public bool ShowAttentionList => HasAttentionItems && IsAttentionExpanded;
 
-    public string AttentionSummaryText => HasAttentionItems
-        ? $"{AttentionItems.Count} item{(AttentionItems.Count == 1 ? string.Empty : "s")} need your attention"
-        : "All clear — nothing needs your attention";
+    public string AttentionSummaryText => AttentionItems.Count switch
+    {
+        0 => "All clear — nothing needs your attention",
+        1 => "1 item needs your attention",
+        _ => $"{AttentionItems.Count} items need your attention",
+    };
 
     public string AttentionToggleText => IsAttentionExpanded ? "Hide ▴" : "Review ▾";
 
@@ -877,6 +991,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         OnPropertyChanged(nameof(ActiveShieldsCount));
         OnPropertyChanged(nameof(TotalBlockedCount));
         OnPropertyChanged(nameof(ActivityPulseRatio));
+        RaiseRightPanelProperties();
         SyncSelectedShieldMetrics();
     }
 
@@ -896,66 +1011,66 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         {
             "agent" =>
             [
-                new("Mode", IsAgentGuardBlock ? "BLOCK" : "AUDIT", IsAgentGuardBlock ? "ok" : "warn"),
-                new("Active rules", Agents.ActiveRulesCountText),
-                new("Tool calls", Agents.ToolCallCount.ToString("N0", CultureInfo.InvariantCulture)),
-                new("Blocked", Agents.BlockSummary.Blocked.ToString("N0", CultureInfo.InvariantCulture), Agents.BlockSummary.Blocked > 0 ? "critical" : "default"),
-                new("Flagged", Agents.FlaggedFindingCount.ToString("N0", CultureInfo.InvariantCulture), Agents.FlaggedFindingCount > 0 ? "warn" : "default"),
-                new("Enforcement", Agents.Enforcement.LevelText, Agents.Enforcement.IsProtected ? "ok" : Agents.Enforcement.IsUnprotected ? "critical" : "warn"),
+                new("Mode", IsAgentGuardBlock ? "BLOCK" : "AUDIT", IsAgentGuardBlock ? "ok" : "warn", "agent", "all"),
+                new("Active rules", Agents.ActiveRulesCountText, "default", "agent", "all"),
+                new("Tool calls", Agents.ToolCallCount.ToString("N0", CultureInfo.InvariantCulture), "default", "agent", "all"),
+                new("Blocked", Agents.BlockSummary.Blocked.ToString("N0", CultureInfo.InvariantCulture), Agents.BlockSummary.Blocked > 0 ? "critical" : "default", "agent", "blocked"),
+                new("Flagged", Agents.FlaggedFindingCount.ToString("N0", CultureInfo.InvariantCulture), Agents.FlaggedFindingCount > 0 ? "warn" : "default", "agent", "flagged"),
+                new("Enforcement", Agents.Enforcement.LevelText, Agents.Enforcement.IsProtected ? "ok" : Agents.Enforcement.IsUnprotected ? "critical" : "warn", "agent", "all"),
             ],
             "guard" =>
             [
-                new("Mode", ThreatShield is null ? "OFF" : (ThreatShield.IsBlockMode ? "BLOCK" : "AUDIT"), ThreatShield?.IsBlockMode == true ? "ok" : "warn"),
-                new("Indicators", ThreatShield?.SyncedIndicatorsText ?? "0"),
-                new("Checked", (ThreatShield?.TotalCheckedCount ?? 0).ToString("N0", CultureInfo.InvariantCulture)),
-                new("Blocked", (ThreatShield?.BlockedHitCount ?? 0).ToString("N0", CultureInfo.InvariantCulture), (ThreatShield?.BlockedHitCount ?? 0) > 0 ? "critical" : "default"),
-                new("Audited", (ThreatShield?.AuditedFlaggedCount ?? 0).ToString("N0", CultureInfo.InvariantCulture), (ThreatShield?.AuditedFlaggedCount ?? 0) > 0 ? "warn" : "default"),
-                new("Engine", ThreatShield?.IsConnected == true ? "Online" : "Offline", ThreatShield?.IsConnected == true ? "ok" : "warn"),
+                new("Mode", ThreatShield is null ? "OFF" : (ThreatShield.IsBlockMode ? "BLOCK" : "AUDIT"), ThreatShield?.IsBlockMode == true ? "ok" : "warn", "guard"),
+                new("Indicators", ThreatShield?.SyncedIndicatorsText ?? "0", "default", "guard"),
+                new("Checked", (ThreatShield?.TotalCheckedCount ?? 0).ToString("N0", CultureInfo.InvariantCulture), "default", "guard"),
+                new("Blocked", (ThreatShield?.BlockedHitCount ?? 0).ToString("N0", CultureInfo.InvariantCulture), (ThreatShield?.BlockedHitCount ?? 0) > 0 ? "critical" : "default", "guard"),
+                new("Audited", (ThreatShield?.AuditedFlaggedCount ?? 0).ToString("N0", CultureInfo.InvariantCulture), (ThreatShield?.AuditedFlaggedCount ?? 0) > 0 ? "warn" : "default", "guard"),
+                new("Engine", ThreatShield?.IsConnected == true ? "Online" : "Offline", ThreatShield?.IsConnected == true ? "ok" : "warn", "guard"),
             ],
             "neural" =>
             [
-                new("AI Engine", IsNeuralOn ? "ON" : "OFF", IsNeuralOn ? "ok" : "warn"),
-                new("Status", Neural?.StatusBadge ?? "Offline", "accent"),
-                new("Checked", Neural?.EventsScoredText ?? "0"),
-                new("Alerts", (Neural?.HighConfCount ?? 0).ToString("N0", CultureInfo.InvariantCulture), (Neural?.HighConfCount ?? 0) > 0 ? "critical" : "default"),
-                new("Neural p50", Neural?.LatencyP50Text ?? "—", "ok"),
-                new("Pipeline", IsNeuralOn ? "Behavioral" : "Paused"),
+                new("AI Engine", IsNeuralOn ? "ON" : "OFF", IsNeuralOn ? "ok" : "warn", "neural"),
+                new("Status", Neural?.StatusBadge ?? "Offline", "accent", "neural"),
+                new("Checked", Neural?.EventsScoredText ?? "0", "default", "neural"),
+                new("Alerts", (Neural?.HighConfCount ?? 0).ToString("N0", CultureInfo.InvariantCulture), (Neural?.HighConfCount ?? 0) > 0 ? "critical" : "default", "neural"),
+                new("Neural p50", Neural?.LatencyP50Text ?? "—", "ok", "neural"),
+                new("Pipeline", IsNeuralOn ? "Behavioral" : "Paused", "default", "neural"),
             ],
             "firewall" =>
             [
-                new("Shield", FirewallModeShort, Firewall.ShieldEnabled ? "ok" : "warn"),
-                new("Posture", ShieldLevelText, IsShieldToneOk ? "ok" : IsShieldToneFail ? "critical" : "warn"),
-                new("Pending", Firewall.Pending.Count.ToString("N0", CultureInfo.InvariantCulture), Firewall.Pending.Count > 0 ? "warn" : "default"),
-                new("Active sockets", Overview.ConnectionsText),
-                new("Processes", Overview.ProcessesText),
-                new("Download", Overview.DownloadText, "accent"),
+                new("Shield", FirewallModeShort, Firewall.ShieldEnabled ? "ok" : "warn", "firewall"),
+                new("Posture", ShieldLevelText, IsShieldToneOk ? "ok" : IsShieldToneFail ? "critical" : "warn", "firewall"),
+                new("Pending", Firewall.Pending.Count.ToString("N0", CultureInfo.InvariantCulture), Firewall.Pending.Count > 0 ? "warn" : "default", "firewall"),
+                new("Active sockets", Overview.ConnectionsText, "default", "firewall"),
+                new("Processes", Overview.ProcessesText, "default", "firewall"),
+                new("Download", Overview.DownloadText, "accent", "firewall"),
             ],
             "privacy" =>
             [
-                new("DNS Shield", PrivacyModeShort, PrivacyShield.Enabled ? "ok" : "warn"),
-                new("Active rules", PrivacyShield.RuleCountText),
-                new("Queries", PrivacyShield.QueriesCountText),
-                new("DNS blocked", PrivacyShield.BlockedCountText, ParseMetricCount(PrivacyShield.BlockedCountText) > 0 ? "critical" : "default"),
-                new("State", PrivacyShield.IsBusy ? "Applying" : (PrivacyShield.Enabled ? "Filtering" : "Idle"), PrivacyShield.Enabled ? "ok" : "default"),
-                new("Support", PrivacyShield.IsSupported ? "Ready" : "Unavailable"),
+                new("DNS Shield", PrivacyModeShort, PrivacyShield.Enabled ? "ok" : "warn", "privacy"),
+                new("Active rules", PrivacyShield.RuleCountText, "default", "privacy"),
+                new("Queries", PrivacyShield.QueriesCountText, "default", "privacy"),
+                new("DNS blocked", PrivacyShield.BlockedCountText, ParseMetricCount(PrivacyShield.BlockedCountText) > 0 ? "critical" : "default", "privacy"),
+                new("State", PrivacyShield.IsBusy ? "Applying" : (PrivacyShield.Enabled ? "Filtering" : "Idle"), PrivacyShield.Enabled ? "ok" : "default", "privacy"),
+                new("Support", PrivacyShield.IsSupported ? "Ready" : "Unavailable", "default", "privacy"),
             ],
             "device" =>
             [
-                new("Clipboard", DeviceModeShort, IsDeviceShieldOn ? "ok" : "warn"),
-                new("Intercepts", (DeviceShield?.ClipboardBlockedCount ?? 0).ToString("N0", CultureInfo.InvariantCulture), (DeviceShield?.ClipboardBlockedCount ?? 0) > 0 ? "critical" : "default"),
-                new("OS posture", DeviceShield?.OsPostureScoreBadge ?? "—", "ok"),
-                new("Vault", DeviceShield?.VaultSummaryBadge ?? "—", "accent"),
-                new("Checks pass", DeviceShield is null ? "0" : $"{DeviceShield.OsPostureChecks.Count(c => c.IsPass)}/{DeviceShield.OsPostureChecks.Count}"),
-                new("Warnings", DeviceShield is null ? "0" : DeviceShield.OsPostureChecks.Count(c => !c.IsPass).ToString("N0", CultureInfo.InvariantCulture), DeviceShield?.OsPostureChecks.Any(c => !c.IsPass) == true ? "warn" : "ok"),
+                new("Clipboard", DeviceModeShort, IsDeviceShieldOn ? "ok" : "warn", "device"),
+                new("Intercepts", (DeviceShield?.ClipboardBlockedCount ?? 0).ToString("N0", CultureInfo.InvariantCulture), (DeviceShield?.ClipboardBlockedCount ?? 0) > 0 ? "critical" : "default", "device"),
+                new("OS posture", DeviceShield?.OsPostureScoreBadge ?? "—", "ok", "device"),
+                new("Vault", DeviceShield?.VaultSummaryBadge ?? "—", "accent", "device"),
+                new("Checks pass", DeviceShield is null ? "0" : $"{DeviceShield.OsPostureChecks.Count(c => c.IsPass)}/{DeviceShield.OsPostureChecks.Count}", "default", "device"),
+                new("Warnings", DeviceShield is null ? "0" : DeviceShield.OsPostureChecks.Count(c => !c.IsPass).ToString("N0", CultureInfo.InvariantCulture), DeviceShield?.OsPostureChecks.Any(c => !c.IsPass) == true ? "warn" : "ok", "device"),
             ],
             _ =>
             [
-                new("Blocked", TotalBlockedCount.ToString("N0", CultureInfo.InvariantCulture), TotalBlockedCount > 0 ? "critical" : "ok"),
-                new("Agent calls", Agents.ToolCallCount.ToString("N0", CultureInfo.InvariantCulture)),
-                new("Neural p50", Neural?.LatencyP50Text ?? "—", "ok"),
-                new("DNS blocked", PrivacyShield.BlockedCountText, ParseMetricCount(PrivacyShield.BlockedCountText) > 0 ? "warn" : "default"),
-                new("Active sockets", Overview.ConnectionsText),
-                new("OS posture", DeviceShield?.OsPostureScoreBadge ?? "—", "ok"),
+                new("Blocked", TotalBlockedCount.ToString("N0", CultureInfo.InvariantCulture), TotalBlockedCount > 0 ? "critical" : "ok", "agent", "blocked"),
+                new("Agent calls", Agents.ToolCallCount.ToString("N0", CultureInfo.InvariantCulture), "default", "agent", "all"),
+                new("Neural p50", Neural?.LatencyP50Text ?? "—", "ok", "neural"),
+                new("DNS blocked", PrivacyShield.BlockedCountText, ParseMetricCount(PrivacyShield.BlockedCountText) > 0 ? "warn" : "default", "privacy"),
+                new("Active sockets", Overview.ConnectionsText, "default", "firewall"),
+                new("OS posture", DeviceShield?.OsPostureScoreBadge ?? "—", "ok", "device"),
             ],
         };
 
