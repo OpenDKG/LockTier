@@ -714,7 +714,7 @@
                    PlaceholderText="Jump to domain, sub-tab, or tool…"
                    Text="{Binding QuickJumpQuery, Mode=TwoWay}"
                    KeyDown="OnQuickJumpSearchKeyDown" />
-          <ListBox Grid.Row="1" Classes="flat-list" MaxHeight="320"
+          <ListBox x:Name="QuickJumpList" Grid.Row="1" Classes="flat-list" MaxHeight="320"
                    ItemsSource="{Binding FilteredQuickJumpItems}"
                    Background="Transparent" BorderThickness="0"
                    ScrollViewer.HorizontalScrollBarVisibility="Disabled">
@@ -753,13 +753,18 @@
           <ListBox.ItemTemplate>
             <DataTemplate>
               <StackPanel>
-                <Button IsVisible="{Binding HasGroupLabel}"
-                        Command="{Binding #RootLayout.DataContext.ToggleNavGroupCommand}"
+                <Button Command="{Binding #RootLayout.DataContext.ToggleNavGroupCommand}"
                         CommandParameter="{Binding GroupLabel}"
                         Background="Transparent" BorderThickness="0" MinHeight="0" Padding="10,4,8,2"
                         HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Cursor="Hand"
                         ToolTip.Tip="Click to expand or collapse section">
-                  <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding #RootLayout.DataContext.IsSidebarExpanded}">
+                  <Button.IsVisible>
+                    <MultiBinding Converter="{x:Static BoolConverters.And}">
+                      <Binding Path="HasGroupLabel" />
+                      <Binding Path="#RootLayout.DataContext.IsSidebarExpanded" />
+                    </MultiBinding>
+                  </Button.IsVisible>
+                  <Grid ColumnDefinitions="*,Auto">
                     <TextBlock Grid.Column="0" Classes="nav-group" Text="{Binding GroupLabel}"
                                FontSize="9.5" FontWeight="SemiBold" LetterSpacing="0.9"
                                TextTrimming="CharacterEllipsis"
@@ -769,6 +774,7 @@
                   </Grid>
                 </Button>
                 <Border Classes="nav-item" IsVisible="{Binding IsNavItemVisible}"
+                        PointerPressed="OnNavItemPointerPressed"
                         ToolTip.Tip="{Binding NavDisplayTitle}">
                   <Grid ColumnDefinitions="20,Auto,*">
                     <PathIcon Grid.Column="0" Classes="nav-icon" Width="15" Height="15"

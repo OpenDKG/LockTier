@@ -305,7 +305,6 @@ public sealed partial class ShellViewModel
         else if (ReferenceEquals(root, ThreatShield))
         {
             ActiveDomainSubTabs.Add(new DomainSubTabItem("Dashboard", ThreatShield));
-            ActiveDomainSubTabs.Add(new DomainSubTabItem("Threat Graph", ThreatShield, () => ThreatShield.OpenThreatGraphCommand.Execute(null)));
         }
         else if (ReferenceEquals(root, LockTierNeural))
         {
@@ -357,16 +356,47 @@ public sealed partial class ShellViewModel
         if (!matched)
         {
             _explicitActiveSubTab = null;
-            foreach (var item in ActiveDomainSubTabs)
+            if (ReferenceEquals(root, LockTierNeural))
             {
-                if (ReferenceEquals(item.TargetPage, page))
+                SyncNeuralSubTabSelection();
+            }
+            else
+            {
+                foreach (var item in ActiveDomainSubTabs)
                 {
-                    item.IsActive = true;
-                    break;
+                    if (ReferenceEquals(item.TargetPage, page))
+                    {
+                        item.IsActive = true;
+                        break;
+                    }
                 }
             }
         }
 
         OnPropertyChanged(nameof(HasActiveDomainSubTabs));
+    }
+
+    private void OnNeuralPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is null or nameof(LockTierNeuralDashboardPageViewModel.ActiveActivityTab) &&
+            ReferenceEquals(SelectedPage, LockTierNeural))
+        {
+            SyncNeuralSubTabSelection();
+        }
+    }
+
+    private void SyncNeuralSubTabSelection()
+    {
+        var activeLabel = LockTierNeural.ActiveActivityTab switch
+        {
+            "ScoredEvents" => "Scored Events",
+            "TrackedEntities" => "Tracked Entities",
+            _ => "Detections",
+        };
+
+        foreach (var item in ActiveDomainSubTabs)
+        {
+            item.IsActive = string.Equals(item.Label, activeLabel, StringComparison.Ordinal);
+        }
     }
 }

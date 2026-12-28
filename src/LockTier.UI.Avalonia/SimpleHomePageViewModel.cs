@@ -15,6 +15,7 @@ namespace LockTier.UI.Avalonia;
 public sealed partial class SimpleHomePageViewModel : PageViewModel, IActivatablePage, IDisposable
 {
     private const int MaxRecentAgentEntries = 15;
+    private bool _isActive = true;
 
     private readonly Action _openFirewall;
     private readonly Action _openPrivacyOverview;
@@ -219,13 +220,17 @@ public sealed partial class SimpleHomePageViewModel : PageViewModel, IActivatabl
 
     public void Activate()
     {
+        _isActive = true;
         Overview.ActivateSummary();
         (PrivacyShield as IActivatablePage).Activate();
         (Agents as IActivatablePage).Activate();
+        SyncRecentAgentActivity();
+        BroadcastAllChildProperties();
     }
 
     public void Deactivate()
     {
+        _isActive = false;
         (Overview as IActivatablePage).Deactivate();
         (PrivacyShield as IActivatablePage).Deactivate();
         (Agents as IActivatablePage).Deactivate();
@@ -329,12 +334,14 @@ public sealed partial class SimpleHomePageViewModel : PageViewModel, IActivatabl
 
     private void OnTopAppsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
+        if (!_isActive) return;
         OnPropertyChanged(nameof(HasOnlineApps));
         OnPropertyChanged(nameof(OnlineAppsSummaryText));
     }
 
     private void OnAgentActivityCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
+        if (!_isActive) return;
         SyncRecentAgentActivity();
         OnPropertyChanged(nameof(AgentActivityCountText));
         OnPropertyChanged(nameof(AgentActivitySummaryText));
@@ -342,8 +349,10 @@ public sealed partial class SimpleHomePageViewModel : PageViewModel, IActivatabl
 
     private void OnProtectedAgentsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
+        if (!_isActive) return;
         OnPropertyChanged(nameof(AgentGuardBadgeText));
         OnPropertyChanged(nameof(AgentGuardStatusText));
+        OnPropertyChanged(nameof(AgentPrimaryMetric));
     }
 
     private void SyncRecentAgentActivity()
@@ -358,7 +367,7 @@ public sealed partial class SimpleHomePageViewModel : PageViewModel, IActivatabl
         OnPropertyChanged(nameof(HasAgentActivity));
     }
 
-    private void OnChildPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    private void BroadcastAllChildProperties()
     {
         OnPropertyChanged(nameof(IsShieldActive));
         OnPropertyChanged(nameof(IsFullyProtected));
@@ -378,5 +387,141 @@ public sealed partial class SimpleHomePageViewModel : PageViewModel, IActivatabl
         OnPropertyChanged(nameof(AgentActivityCountText));
         OnPropertyChanged(nameof(AgentActivitySummaryText));
         NotifyUxRedesignStateChanged();
+    }
+
+    private void OnChildPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (!_isActive)
+        {
+            return;
+        }
+
+        var name = e.PropertyName;
+        if (ReferenceEquals(sender, Overview))
+        {
+            if (name is null or nameof(OverviewPageViewModel.ConnectionsText)
+                or nameof(OverviewPageViewModel.DownloadText)
+                or nameof(OverviewPageViewModel.UploadText))
+            {
+                OnPropertyChanged(nameof(OnlineAppsSummaryText));
+            }
+
+            return;
+        }
+
+        if (ReferenceEquals(sender, Firewall))
+        {
+            if (name is not null and not (nameof(FirewallPageViewModel.ShieldEnabled)
+                or nameof(FirewallPageViewModel.ProtectionKnown)
+                or nameof(FirewallPageViewModel.ShieldLevel)
+                or nameof(FirewallPageViewModel.VerifiedByOs)
+                or nameof(FirewallPageViewModel.PendingCount)
+                or nameof(FirewallPageViewModel.HasPending)
+                or nameof(FirewallPageViewModel.ShieldStatusText)
+                or nameof(FirewallPageViewModel.ShieldBadgeText)))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(IsShieldActive));
+            OnPropertyChanged(nameof(IsFullyProtected));
+            OnPropertyChanged(nameof(IsShieldUnverified));
+            OnPropertyChanged(nameof(HeroBadgeText));
+            OnPropertyChanged(nameof(HeroHeadlineText));
+            OnPropertyChanged(nameof(HeroSummaryText));
+            OnPropertyChanged(nameof(ShieldButtonText));
+            OnPropertyChanged(nameof(FirewallStatusText));
+            OnPropertyChanged(nameof(FirewallToggleText));
+            OnPropertyChanged(nameof(FirewallPrimaryMetric));
+            OnPropertyChanged(nameof(HasNoPendingDecisions));
+            InvalidateRingCache();
+            return;
+        }
+
+        if (ReferenceEquals(sender, PrivacyShield))
+        {
+            if (name is not null and not (nameof(PrivacyShieldPageViewModel.Enabled)
+                or nameof(PrivacyShieldPageViewModel.IsSupported)
+                or nameof(PrivacyShieldPageViewModel.IsBusy)
+                or nameof(PrivacyShieldPageViewModel.BlockedCountText)
+                or nameof(PrivacyShieldPageViewModel.QueriesCountText)))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(IsFullyProtected));
+            OnPropertyChanged(nameof(HeroBadgeText));
+            OnPropertyChanged(nameof(HeroHeadlineText));
+            OnPropertyChanged(nameof(HeroSummaryText));
+            OnPropertyChanged(nameof(PrivacyStatusText));
+            OnPropertyChanged(nameof(PrivacyActionText));
+            OnPropertyChanged(nameof(CanTogglePrivacy));
+            OnPropertyChanged(nameof(PrivacyToggleText));
+            OnPropertyChanged(nameof(PrivacyPrimaryMetric));
+            InvalidateRingCache();
+            return;
+        }
+
+        if (ReferenceEquals(sender, Agents) || ReferenceEquals(sender, Agents.Security))
+        {
+            if (name is not null and not (nameof(SecurityPageViewModel.BlackboxModeIsBlock)
+                or nameof(SecurityPageViewModel.BlackboxModeIsAudit)
+                or nameof(SecurityPageViewModel.BlackboxModeIsOff)
+                or nameof(SecurityPageViewModel.BlackboxConnected)
+                or nameof(AgentsPageViewModel.BlockedFindingCount)
+                or nameof(AgentsPageViewModel.ToolCallCount)
+                or nameof(AgentsPageViewModel.FileAccessCount)
+                or nameof(AgentsPageViewModel.Enforcement)))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(AiGuardSummaryText));
+            OnPropertyChanged(nameof(AgentGuardBadgeText));
+            OnPropertyChanged(nameof(AgentGuardStatusText));
+            OnPropertyChanged(nameof(AgentActivityCountText));
+            OnPropertyChanged(nameof(AgentActivitySummaryText));
+            OnPropertyChanged(nameof(IsAgentGuardOn));
+            OnPropertyChanged(nameof(IsAgentGuardAudit));
+            OnPropertyChanged(nameof(AgentToggleText));
+            OnPropertyChanged(nameof(AgentPrimaryMetric));
+            InvalidateRingCache();
+            return;
+        }
+
+        if (ReferenceEquals(sender, ThreatShield))
+        {
+            if (name is not null and not (nameof(ThreatShieldPageViewModel.IsBlockMode)
+                or nameof(ThreatShieldPageViewModel.IsAuditMode)
+                or nameof(ThreatShieldPageViewModel.BlockedHitCount)
+                or nameof(ThreatShieldPageViewModel.ModeBadge)))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(IsThreatGuardBlock));
+            OnPropertyChanged(nameof(ThreatToggleText));
+            OnPropertyChanged(nameof(ThreatPrimaryMetric));
+            InvalidateRingCache();
+            return;
+        }
+
+        if (ReferenceEquals(sender, DeviceShield))
+        {
+            if (name is not null and not (nameof(DeviceShieldPageViewModel.ClipboardShieldEnabled)
+                or nameof(DeviceShieldPageViewModel.OsPostureScoreBadge)
+                or nameof(DeviceShieldPageViewModel.VaultSummaryBadge)))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(IsDeviceShieldOn));
+            OnPropertyChanged(nameof(DeviceToggleText));
+            OnPropertyChanged(nameof(DevicePrimaryMetric));
+            InvalidateRingCache();
+            return;
+        }
+
+        BroadcastAllChildProperties();
     }
 }

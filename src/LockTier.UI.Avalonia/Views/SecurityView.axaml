@@ -125,7 +125,7 @@
                   Padding="12">
             <controls:LockTierSelectableTextBlock Text="{Binding CommunityMatchesText}"
                        FontSize="11" FontWeight="SemiBold"
-                       Foreground="{DynamicResource LockTier.TextPrimary}" TextWrapping="Wrap" />
+                       Foreground="#FFFFFF" TextWrapping="Wrap" />
           </Border>
           <Border IsVisible="{Binding HasScanCommunityNotice}"
                   Background="{DynamicResource LockTier.SurfaceAlt}"

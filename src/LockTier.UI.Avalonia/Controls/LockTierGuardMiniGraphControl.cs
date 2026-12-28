@@ -172,12 +172,13 @@ public sealed class LockTierGuardMiniGraphControl : Control
         var stateFt = new FormattedText(stateLabel, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, sansMedium, 9.5, textBrush);
         var badgeRight = w - padX;
         var badgeX = Math.Max(padX + 180, badgeRight - stateFt.Width - 16);
-        context.DrawEllipse(emerald, null, new Point(badgeX + 4, padTop + 6), 3.5, 3.5);
+        var statusDotBrush = ResolveStatusDotBrush(stateLabel, emerald);
+        context.DrawEllipse(statusDotBrush, null, new Point(badgeX + 4, padTop + 6), 3.5, 3.5);
         context.DrawText(stateFt, new Point(badgeX + 13, padTop));
 
         // Segmented proportional composition strip (4px architectural bar)
         var stripY = padTop + 47;
-        var trackBrush = new SolidColorBrush(Color.FromArgb(26, 0xEC, 0xEA, 0xE4));
+        var trackBrush = border;
         context.DrawRectangle(trackBrush, null, new Rect(padX, stripY, innerW, 4), 1, 1);
 
         if (sumCounts > 0)
@@ -242,6 +243,28 @@ public sealed class LockTierGuardMiniGraphControl : Control
             var valFt = new FormattedText(valText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, sansMedium, 11, count > 0 ? textBrush : mutedBrush);
             context.DrawText(valFt, new Point(w - padX - valFt.Width, y + 1));
         }
+    }
+
+    private static IBrush ResolveStatusDotBrush(string stateLabel, IBrush successFallback)
+    {
+        if (stateLabel.Contains("OFFLINE", StringComparison.Ordinal) ||
+            stateLabel.Contains("ERROR", StringComparison.Ordinal) ||
+            stateLabel.Contains("FAIL", StringComparison.Ordinal) ||
+            stateLabel.Contains("DISCONNECT", StringComparison.Ordinal))
+        {
+            return ResolveBrush("LockTier.Critical", "#C8414B");
+        }
+
+        if (stateLabel.Contains("DEGRADED", StringComparison.Ordinal) ||
+            stateLabel.Contains("STALE", StringComparison.Ordinal) ||
+            stateLabel.Contains("AUDIT", StringComparison.Ordinal) ||
+            stateLabel.Contains("PAUSED", StringComparison.Ordinal) ||
+            stateLabel.Contains("OFF", StringComparison.Ordinal))
+        {
+            return ResolveBrush("LockTier.Warning", "#C9A25B");
+        }
+
+        return successFallback;
     }
 
     private IBrush ResolveThemeBrush(StyledProperty<IBrush> property, string key, IBrush fallback) =>

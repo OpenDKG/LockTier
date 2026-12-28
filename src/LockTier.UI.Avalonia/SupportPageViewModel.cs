@@ -57,7 +57,7 @@ public sealed partial class SupportPageViewModel : PageViewModel
             $"Privacy Shield runs a local encrypted DNS-over-HTTPS resolver ({PlatformText.DnsResolverName}). Complete and Light installs turn it on and point adapter DNS at it automatically. Add custom allowed or blocked domains anytime in Privacy Shield."),
         new(
             "5. Guard your AI coding agents & secrets (Agents + Device Shield)",
-            "LockTier protects 11 AI coding harnesses (Claude Code, Cursor, Codex, OpenCode/OpenChamber, Antigravity, Windsurf, Copilot CLI, Gemini CLI, Cline, ZCode, DeepSeek) and local MCP configs. A Complete install, the default in Windows Setup, includes them alongside Layer 13 Native Neural Pre-Execution and lightweight Blackbox & OriginTrail DKG thin-relays (zero heavy local servers required). Store real API keys inside Device Shield → Secret Vault so agents only ever see lt_vault_ placeholders."),
+            "LockTier protects 12 AI coding harnesses (Claude Code, Cursor, Codex, OpenCode/OpenChamber, Antigravity, Windsurf, Copilot CLI, Gemini CLI, Cline, ZCode, DeepSeek) and local MCP configs. A Complete install, the default in Windows Setup, includes them alongside Layer 13 Native Neural Pre-Execution and lightweight Blackbox & OriginTrail DKG thin-relays (zero heavy local servers required). Store real API keys inside Device Shield → Secret Vault so agents only ever see lt_vault_ placeholders."),
         new(
             "6. Safe Quarantine & 1-Click OS Hardening",
             "Suspicious downloads are safely isolated as .quar (never deleted) in LockTier Guard — click Restore & Trust if you want to keep a tool. Use Device Shield → OS Posture to audit and fix Windows/macOS/Linux hardening checks with 1 click."),
@@ -75,7 +75,7 @@ public sealed partial class SupportPageViewModel : PageViewModel
             "A downloaded file was quarantined",
             "Open LockTier Guard Dashboard → Safe Quarantine Vault. Nothing is ever permanently deleted — inspect the reason, then click Restore & Trust (to permanently allow its SHA-256) or Delete."),
         new(
-            "Protecting 11 AI coding agents (Claude, Cursor, Codex, OpenCode & more)",
+            "Protecting 12 AI coding agents (Claude, Cursor, Codex, OpenCode & more)",
             "Full Install activates Layer 13 Native Neural Pre-Execution and lightweight Blackbox/DKG thin-relays automatically (zero heavy local servers required). Open Agent Dashboard → Test guard to verify blocking immediately, and save API keys in Device Shield → Secret Vault."),
         new(
             "Running 100% air-gapped or Strict Offline",

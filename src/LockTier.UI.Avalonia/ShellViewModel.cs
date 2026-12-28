@@ -181,12 +181,13 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             {
                 if (DeviceDashboard is not null)
                 {
-                    SelectedPage = DeviceDashboard;
+                    NavigateToTarget(DeviceDashboard);
                 }
             });
         DeviceDashboard = new DeviceDashboardPageViewModel(
             DeviceShield,
-            openDeviceShield: () => SelectedPage = DeviceShield);
+            openDeviceShield: () => NavigateToTarget(DeviceShield),
+            openQuarantine: () => NavigateToTarget(ThreatShield));
         ThreatShield.OnClipboardAlertSelected = ruleId => DeviceDashboard.SelectLatestMatchingClipboardEvent(ruleId);
         LockTierNeural = new LockTierNeuralDashboardPageViewModel(interaction);
         Agents = new AgentsPageViewModel(
@@ -238,11 +239,6 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
                     _uiMode.Apply(UiMode.Advanced);
                 }
 
-                if (Enterprise is not null && !Enterprise.IsGroupExpanded)
-                {
-                    ToggleNavGroup("ENTERPRISE");
-                }
-
                 if (NavigationPages.Contains(EnterpriseGuide))
                 {
                     SelectedPage = EnterpriseGuide;
@@ -266,15 +262,15 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             Firewall,
             PrivacyShield,
             Agents,
-            openFirewall: () => SelectedPage = Firewall,
-            openPrivacyOverview: () => SelectedPage = PrivacyOverview,
+            openFirewall: () => NavigateToTarget(Firewall),
+            openPrivacyOverview: () => NavigateToTarget(PrivacyOverview),
             openNetworkAdvanced: () => NavigateContextual(Overview),
             switchToAdvanced: () => _uiMode.Apply(UiMode.Advanced),
             openAgentsAdvanced: () => NavigateContextual(AgentDashboard),
             threatShield: ThreatShield,
             openThreatShield: () => NavigateContextual(ThreatShield),
             deviceShield: DeviceShield,
-            openDeviceShield: () => SelectedPage = DeviceDashboard);
+            openDeviceShield: () => NavigateToTarget(DeviceDashboard));
         MiniHome = new MiniHomePageViewModel(
             Overview,
             Firewall,
@@ -292,7 +288,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             threatShield: ThreatShield,
             openThreatShield: () => NavigateContextual(ThreatShield),
             deviceShield: DeviceShield,
-            openDeviceShield: () => NavigateContextual(DeviceDashboard));
+            openDeviceShield: () => NavigateContextual(DeviceDashboard),
+            openFirewall: () => NavigateContextual(Firewall));
         var allPages = new List<PageViewModel>
         {
             AgentDashboard,
@@ -317,7 +314,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             EnterpriseHowTo,
         };
         MiniHome.AttachNeural(LockTierNeural, () => NavigateContextual(LockTierNeural));
-        SimpleHome.AttachNeural(LockTierNeural, () => SelectedPage = LockTierNeural);
+        SimpleHome.AttachNeural(LockTierNeural, () => NavigateToTarget(LockTierNeural));
+        LockTierNeural.PropertyChanged += OnNeuralPropertyChanged;
         ThreatShield.NeuralProcessSpawnObserver = (procName, pid, exePath, cmdLine) =>
             LockTierNeural.ObserveProcessSpawn(procName, pid, exePath, cmdLine);
         RegisterOverviewExtensionPages(allPages, interaction);
@@ -477,11 +475,6 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
         if (NavigationPages.Contains(Enterprise))
         {
-            if (!Enterprise.IsGroupExpanded)
-            {
-                ToggleNavGroup("ENTERPRISE");
-            }
-
             SelectedPage = Enterprise;
         }
         else
@@ -497,14 +490,6 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsHeaderLicensePaid));
         OnPropertyChanged(nameof(IsHeaderLicenseWarning));
         LockTierNeural.NotifyLicenseStateChanged();
-
-        if (e.PropertyName is null or nameof(EnterprisePageViewModel.IsEnterpriseUnlocked))
-        {
-            if (Enterprise.IsEnterpriseUnlocked && !Enterprise.IsGroupExpanded)
-            {
-                ToggleNavGroup("ENTERPRISE");
-            }
-        }
     }
 
     private void OnNotificationSettingsChanged(object? sender, EventArgs e)
@@ -1268,6 +1253,34 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
     }
 
+    private void NavigateToTarget(PageViewModel page)
+    {
+        if (!IsAdvancedMode)
+        {
+            NavigateContextual(page);
+        }
+        else
+        {
+            SelectedPage = page;
+        }
+    }
+
+    internal void ReturnToDomainRoot(PageViewModel page)
+    {
+        if (page is null)
+        {
+            return;
+        }
+
+        if (ReferenceEquals(SelectedNavigationPage, page) && !ReferenceEquals(SelectedPage, page))
+        {
+            _explicitActiveSubTab = null;
+            _contextualReturnPage = null;
+            SelectedPage = page;
+            RaiseNavigationStateChanged();
+        }
+    }
+
     /// <summary>
     /// Opens a page without persisting a different UI mode. When the page is not in the current
     /// sidebar the previous page is offered as a direct return path.
@@ -1406,6 +1419,12 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         {
             (SimpleHome as IActivatablePage).Deactivate();
         }
+
+        if (!ReferenceEquals(MiniHome, SelectedPage))
+        {
+            (MiniHome as IActivatablePage).Deactivate();
+        }
+
         foreach (var page in Pages)
         {
             if (!ReferenceEquals(page, SelectedPage))
@@ -1447,6 +1466,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
         _updateChecker.Changed -= OnUpdateCheckerChanged;
         _monitor.Updated -= OnMonitorUpdated;
+        LockTierNeural.PropertyChanged -= OnNeuralPropertyChanged;
         LockTierNeural.Dispose();
         DisposeExtensionPages();
         if (_reachability is not null)
@@ -1809,6 +1829,11 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             return;
         }
 
+        if (pageViewModelType == typeof(AgentStatsPageViewModel))
+        {
+            pageViewModelType = typeof(AgentDashboardPageViewModel);
+        }
+
         foreach (var page in Pages)
         {
             if (!pageViewModelType.IsInstanceOfType(page))
@@ -1875,6 +1900,11 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(HasAlerts));
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, IBrush> CachedStatusBadgeBrushes = new(StringComparer.OrdinalIgnoreCase);
+
+    private static IBrush GetCachedStatusBadgeBrush(string hex) =>
+        CachedStatusBadgeBrushes.GetOrAdd(hex, static key => new global::Avalonia.Media.Immutable.ImmutableSolidColorBrush(Color.Parse(key)));
+
     private void RefreshStatus()
     {
         StatusMonitoringText = _monitor.LastError is null
@@ -1896,7 +1926,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             // A disconnected or unread service cannot confirm whether protection is active.
             StatusFirewallText = "Protection: unknown · service did not answer";
             StatusFirewallBadgeText = "UNKNOWN";
-            StatusFirewallBadgeBrush = new SolidColorBrush(Color.Parse(ShieldProtection.LampColor(null)));
+            StatusFirewallBadgeBrush = GetCachedStatusBadgeBrush(ShieldProtection.LampColor(null));
         }
         else if (_protection is { Enabled: true } protection)
         {
@@ -1920,19 +1950,19 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
                 StatusFirewallText += " · blocks not verified";
             }
 
-            StatusFirewallBadgeBrush = new SolidColorBrush(Color.Parse(ShieldProtection.LampColor(level)));
+            StatusFirewallBadgeBrush = GetCachedStatusBadgeBrush(ShieldProtection.LampColor(level));
         }
         else if (ServiceStatus?.Capabilities?.FirewallWrites == true)
         {
             StatusFirewallText = "Firewall writes: enabled";
             StatusFirewallBadgeText = "WRITES ON";
-            StatusFirewallBadgeBrush = new SolidColorBrush(Color.Parse("#FBBF24"));
+            StatusFirewallBadgeBrush = GetCachedStatusBadgeBrush("#FBBF24");
         }
         else
         {
             StatusFirewallText = "Protection: off";
             StatusFirewallBadgeText = "READ-ONLY";
-            StatusFirewallBadgeBrush = new SolidColorBrush(Color.Parse("#FB7185"));
+            StatusFirewallBadgeBrush = GetCachedStatusBadgeBrush("#FB7185");
         }
         StatusModeText = IsServiceMode ? "Service" : "In-process";
 
@@ -1951,7 +1981,6 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         FooterText = IsServiceMode
             ? "Local service · no driver · no telemetry · no remote access."
             : "In-process monitor · no service · no driver · no telemetry.";
-        OnPropertyChanged(nameof(FooterText));
         RefreshHeaderStatus();
     }
 

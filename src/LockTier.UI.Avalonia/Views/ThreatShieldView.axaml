@@ -70,13 +70,6 @@
         </StackPanel>
       </Border>
 
-      <Border IsVisible="{Binding HasLookupResult}"
-              Background="{DynamicResource LockTier.SurfaceAlt}"
-              BorderBrush="{DynamicResource LockTier.BorderStrong}"
-              BorderThickness="1" CornerRadius="6" Padding="12,8">
-        <controls:LockTierSelectableTextBlock Text="{Binding LookupResult}" FontSize="11" Foreground="{DynamicResource LockTier.TextPrimary}" TextWrapping="Wrap" />
-      </Border>
-
       <!-- Collective LockTierGuard Community Sharing Card -->
       <Border Classes="card" Padding="16,12">
         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
@@ -116,7 +109,8 @@
 
       <!-- 4 KPI Cards (matches AgentDashboardView) -->
       <Grid ColumnDefinitions="*,14,*,14,*,14,*">
-        <Border Grid.Column="0" Classes="card" Padding="16,12">
+        <Button Grid.Column="0" Classes="kpi-card" Padding="16,12" Tag="All" Click="OnKpiFilterClicked"
+                ToolTip.Tip="Click to show all evaluated activity">
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel Spacing="3">
               <controls:LockTierSelectableTextBlock Text="CHECKED" Classes="kpi-label" />
@@ -127,9 +121,10 @@
               <PathIcon Width="15" Height="15" Foreground="{DynamicResource LockTier.Accent}" Data="{DynamicResource LockTier.Icon.Connections}" />
             </Border>
           </Grid>
-        </Border>
+        </Button>
 
-        <Border Grid.Column="2" Classes="card" Padding="16,12">
+        <Button Grid.Column="2" Classes="kpi-card" Padding="16,12" Tag="Blocked" Click="OnKpiFilterClicked"
+                ToolTip.Tip="Click to filter activity to Blocked threats">
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel Spacing="3">
               <controls:LockTierSelectableTextBlock Text="BLOCKED" Classes="kpi-label" />
@@ -140,9 +135,10 @@
               <PathIcon Width="15" Height="15" Foreground="{DynamicResource LockTier.Critical}" Data="{DynamicResource LockTier.Icon.ShieldCheck}" />
             </Border>
           </Grid>
-        </Border>
+        </Button>
 
-        <Border Grid.Column="4" Classes="card" Padding="16,12">
+        <Button Grid.Column="4" Classes="kpi-card" Padding="16,12" Tag="Flagged" Click="OnKpiFilterClicked"
+                ToolTip.Tip="Click to filter activity to Audited / Flagged alerts">
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel Spacing="3">
               <controls:LockTierSelectableTextBlock Text="AUDITED / FLAGGED" Classes="kpi-label" />
@@ -153,9 +149,10 @@
               <PathIcon Width="15" Height="15" Foreground="{DynamicResource LockTier.Warning}" Data="{DynamicResource LockTier.Icon.Bell}" />
             </Border>
           </Grid>
-        </Border>
+        </Button>
 
-        <Border Grid.Column="6" Classes="card" Padding="16,12">
+        <Button Grid.Column="6" Classes="kpi-card" Padding="16,12" Command="{Binding RefreshStatusCommand}"
+                ToolTip.Tip="Click to refresh verified LockTierGuard feed">
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel Spacing="3">
               <controls:LockTierSelectableTextBlock Text="SYNCED INDICATORS" Classes="kpi-label" />
@@ -166,7 +163,7 @@
               <PathIcon Width="15" Height="15" Foreground="{DynamicResource LockTier.Success}" Data="{DynamicResource LockTier.Icon.Firewall}" />
             </Border>
           </Grid>
-        </Border>
+        </Button>
       </Grid>
 
       <!-- Mini Live Threat Graph + Category Breakdown -->
@@ -291,7 +288,8 @@
             </ListBox>
 
             <!-- Right: Threat Inspector panel -->
-            <Border Grid.Column="2" Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="10" Padding="14" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" VerticalAlignment="Stretch">
+            <Border Grid.Column="2" Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="10" Padding="14" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" VerticalAlignment="Stretch" MaxHeight="360">
+              <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
               <StackPanel Spacing="8">
                 <Grid ColumnDefinitions="*,Auto">
                   <controls:LockTierSelectableTextBlock Grid.Column="0" Text="THREAT INSPECTOR" Classes="kpi-label" VerticalAlignment="Center" />
@@ -362,6 +360,7 @@
                   <controls:LockTierSelectableTextBlock IsVisible="{Binding HasCopyStatus}" Text="{Binding CopyStatusText}" FontSize="10" Foreground="{DynamicResource LockTier.Success}" TextWrapping="Wrap" />
                 </StackPanel>
               </StackPanel>
+              </ScrollViewer>
             </Border>
           </Grid>
         </StackPanel>

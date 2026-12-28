@@ -194,7 +194,8 @@ public sealed class ThreatGraphControl : Control
         var stateText = string.IsNullOrWhiteSpace(StateText) ? "LOCAL GUARD ACTIVE" : StateText.Trim().ToUpperInvariant();
         var stateFt = new FormattedText(stateText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, sansMedium, 9.5, textBrush);
         var stateX = Math.Max(padX + 180, w - padX - stateFt.Width - 14);
-        context.DrawEllipse(emerald, null, new Point(stateX + 4, padTop + 6), 3.5, 3.5);
+        var statusDotBrush = ResolveStatusDotBrush(stateText, emerald);
+        context.DrawEllipse(statusDotBrush, null, new Point(stateX + 4, padTop + 6), 3.5, 3.5);
         context.DrawText(stateFt, new Point(stateX + 13, padTop));
 
         var dividerY = padTop + 50;
@@ -225,7 +226,7 @@ public sealed class ThreatGraphControl : Control
         }
 
         // Segmented composition bar
-        var trackBrush = new SolidColorBrush(Color.FromArgb(26, 0xEC, 0xEA, 0xE4));
+        var trackBrush = border;
         var stripY = dividerY + 12;
         context.DrawRectangle(trackBrush, null, new Rect(padX, stripY, innerW, 4), 1, 1);
 
@@ -281,6 +282,28 @@ public sealed class ThreatGraphControl : Control
                 textBrush);
             context.DrawText(valFt, new Point(w - padX - valFt.Width, y + 1));
         }
+    }
+
+    private static IBrush ResolveStatusDotBrush(string stateText, IBrush successFallback)
+    {
+        if (stateText.Contains("OFFLINE", StringComparison.Ordinal) ||
+            stateText.Contains("ERROR", StringComparison.Ordinal) ||
+            stateText.Contains("FAIL", StringComparison.Ordinal) ||
+            stateText.Contains("STOPPED", StringComparison.Ordinal) ||
+            stateText.Contains("DISCONNECT", StringComparison.Ordinal))
+        {
+            return ResolveBrush("LockTier.Critical", "#C8414B");
+        }
+
+        if (stateText.Contains("DEGRADED", StringComparison.Ordinal) ||
+            stateText.Contains("AUDIT", StringComparison.Ordinal) ||
+            stateText.Contains("PAUSED", StringComparison.Ordinal) ||
+            stateText.Contains("OFF", StringComparison.Ordinal))
+        {
+            return ResolveBrush("LockTier.Warning", "#C9A25B");
+        }
+
+        return successFallback;
     }
 
     private List<CategorySlice> BuildSlices(IReadOnlyList<BlackboxGraphThreat> threats)

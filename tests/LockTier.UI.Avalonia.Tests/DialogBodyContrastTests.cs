@@ -79,6 +79,38 @@ public sealed class DialogBodyContrastTests
         });
     }
 
+    [Fact]
+    public void Gradient_popup_surface_in_light_theme_resolves_to_opaque_light_background()
+    {
+        TestAppBuilder.RunOnUiThread(() =>
+        {
+            var gradient = new LinearGradientBrush
+            {
+                GradientStops =
+                {
+                    new GradientStop(Color.Parse("#E6FAF7F1"), 0),
+                    new GradientStop(Color.Parse("#E6EFEAE0"), 1),
+                },
+            };
+            var palette = new ResourceDictionary
+            {
+                ["LockTier.PopupSurface"] = gradient,
+                ["LockTier.TextPrimary"] = new SolidColorBrush(Color.Parse("#1C1A17")),
+            };
+            var resources = new ResourceDictionary();
+            resources.ThemeDictionaries[ThemeVariant.Light] = palette;
+
+            var background = LockTierDialogTheme.ResolveWindowBackground(resources, ThemeVariant.Light);
+            var foreground = LockTierDialogTheme.ResolveTextPrimary(resources, ThemeVariant.Light);
+
+            var solid = Assert.IsAssignableFrom<ISolidColorBrush>(background);
+            Assert.Equal(byte.MaxValue, solid.Color.A);
+            Assert.True(
+                Contrast(background, foreground) >= 4.5,
+                $"Light gradient surface: text {Describe(foreground)} on {Describe(background)} is not readable");
+        });
+    }
+
     private static string Describe(IBrush brush) =>
         brush is ISolidColorBrush solid ? solid.Color.ToString() : brush.GetType().Name;
 

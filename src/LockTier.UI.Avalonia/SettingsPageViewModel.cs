@@ -781,7 +781,7 @@ public sealed partial class SettingsPageViewModel : PageViewModel, IDisposable
         var confirmed = await _ui.ConfirmAsync(
             "Update to LockTier Full Version",
             "Unlock every LockTier protection layer immediately — zero reinstall and 100% of your rules, history, and quarantine are preserved:\n\n" +
-            "  • AI Agent Guard (real-time Block protection + hooks for 11 coding agents)\n" +
+            "  • AI Agent Guard (real-time Block protection + hooks for 12 coding agents)\n" +
             "  • OWASP MCP & AI Supply-Chain Firewall (14 signed Runtime Shields)\n" +
             "  • Layer 11 Secret Vault Proxy & Anti-Exfiltration Gateway\n" +
             "  • Full Advanced diagnostics, AI Analyst & Enterprise license readiness\n\n" +

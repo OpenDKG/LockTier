@@ -182,7 +182,7 @@
                         </Border>
                       </WrapPanel>
                       <controls:LockTierSelectableTextBlock Text="Optional localhost HTTP proxy for 2-Way DLP, Vault key rehydration &amp; x402 guardrails (hover for details)."
-                                                              ToolTip.Tip="Routes AI SDK / agent API calls through http://127.0.0.1:8787/ to inspect outbound prompts, inject lt_vault_ secrets strictly at HTTPS egress, scrub responses, and enforce Payment Guard. Even while stopped, LockTier's 11 AI agent hooks enforce local Secret DLP &amp; Payment Guard directly."
+                                                              ToolTip.Tip="Routes AI SDK / agent API calls through http://127.0.0.1:8787/ to inspect outbound prompts, inject lt_vault_ secrets strictly at HTTPS egress, scrub responses, and enforce Payment Guard. Even while stopped, LockTier's 12 AI agent hooks enforce local Secret DLP &amp; Payment Guard directly."
                                                               FontSize="11" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
                     </StackPanel>
                     <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">

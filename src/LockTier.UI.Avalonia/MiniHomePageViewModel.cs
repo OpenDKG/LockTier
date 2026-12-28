@@ -152,11 +152,16 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
     public const int MaxRecentAgentEntries = 20;
 
+    private bool _isActive = true;
+    private bool _firewallSyncQueued;
+    private bool _privacySyncQueued;
+
     private string? _selectedShieldId;
     private string _agentActivityFilter = "all";
     private IReadOnlyList<MiniRingSegment> _defenseRingSegments = [];
 
     private readonly Action _openNetworkOverview;
+    private readonly Action _openFirewall;
     private readonly Action _openPrivacy;
     private readonly Action _openAgents;
     private readonly Action _openSettings;
@@ -184,7 +189,8 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         ThreatShieldPageViewModel? threatShield = null,
         Action? openThreatShield = null,
         DeviceShieldPageViewModel? deviceShield = null,
-        Action? openDeviceShield = null)
+        Action? openDeviceShield = null,
+        Action? openFirewall = null)
         : base("Mini", "Compact blocked activity monitor", "M")
     {
         Overview = overview ?? throw new ArgumentNullException(nameof(overview));
@@ -195,6 +201,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         DeviceShield = deviceShield;
         VersionText = versionText ?? string.Empty;
         _openNetworkOverview = openNetworkOverview ?? throw new ArgumentNullException(nameof(openNetworkOverview));
+        _openFirewall = openFirewall ?? _openNetworkOverview;
         _openPrivacy = openPrivacy ?? throw new ArgumentNullException(nameof(openPrivacy));
         _openAgents = openAgents ?? throw new ArgumentNullException(nameof(openAgents));
         _openSettings = openSettings ?? throw new ArgumentNullException(nameof(openSettings));
@@ -453,7 +460,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
                 OpenNeural();
                 break;
             case "firewall":
-                OpenNetworkOverview();
+                OpenFirewall();
                 break;
             case "privacy":
                 OpenPrivacy();
@@ -521,11 +528,24 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         }
     }
 
-    public string AgentGuardModeShort => IsAgentGuardBlock ? "BLK" : "AUD";
+    [RelayCommand]
+    private void InspectAgentActivityRow(MiniAgentActivityRow? row)
+    {
+        if (row is not null)
+        {
+            Agents.SelectedActivity = row.Entry;
+        }
+
+        OpenAgents();
+    }
+
+    public string AgentGuardModeShort => Agents.Security.BlackboxModeIsOff
+        ? "OFF"
+        : IsAgentGuardBlock ? "BLK" : "AUD";
 
     public bool IsAgentGuardToneOk => IsAgentGuardBlock && !Agents.Enforcement.IsUnprotected;
 
-    public bool IsAgentGuardToneWarn => !IsAgentGuardToneOk && !Agents.Enforcement.IsUnprotected;
+    public bool IsAgentGuardToneWarn => !IsAgentGuardToneOk && !Agents.Enforcement.IsUnprotected && !Agents.Security.BlackboxModeIsOff;
 
     public bool IsAgentGuardToneFail => Agents.Enforcement.IsUnprotected;
 
@@ -609,7 +629,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         switch (item.TargetRoute)
         {
             case "firewall":
-                OpenNetworkOverview();
+                OpenFirewall();
                 break;
             case "neural":
                 OpenNeural();
@@ -664,9 +684,11 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
     public bool IsThreatShieldBlock => ThreatShield?.IsBlockMode == true;
 
-    public string AgentGuardButtonText => Agents.Security.BlackboxModeIsBlock
-        ? "Agent Guard: BLOCK"
-        : "Agent Guard: AUDIT";
+    public string AgentGuardButtonText => Agents.Security.BlackboxModeIsOff
+        ? "Agent Guard: OFF"
+        : Agents.Security.BlackboxModeIsBlock
+            ? "Agent Guard: BLOCK"
+            : "Agent Guard: AUDIT";
 
     public bool IsAgentGuardBlock => Agents.Security.BlackboxModeIsBlock;
 
@@ -688,13 +710,22 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
     public void Activate()
     {
+        _isActive = true;
         Overview.ActivateSummary();
         (PrivacyShield as IActivatablePage).Activate();
         (Agents as IActivatablePage).Activate();
+        SyncBlockedNetwork();
+        SyncBlockedAgents();
+        SyncBlockedPrivacy();
+        SyncRecentAgentActivity();
+        SyncAttentionItems();
+        SyncRadialCockpitState();
+        BroadcastAllChildProperties();
     }
 
     public void Deactivate()
     {
+        _isActive = false;
         (Overview as IActivatablePage).Deactivate();
         (PrivacyShield as IActivatablePage).Deactivate();
         (Agents as IActivatablePage).Deactivate();
@@ -788,6 +819,9 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
     private void OpenNetworkOverview() => _openNetworkOverview();
 
     [RelayCommand]
+    private void OpenFirewall() => _openFirewall();
+
+    [RelayCommand]
     private void OpenPrivacy() => _openPrivacy();
 
     [RelayCommand]
@@ -833,6 +867,35 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
     private void OnFirewallCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
+        if (!_isActive)
+        {
+            return;
+        }
+
+        if (global::Avalonia.Application.Current is null)
+        {
+            FlushFirewallCollectionChanged();
+            return;
+        }
+
+        if (_firewallSyncQueued)
+        {
+            return;
+        }
+
+        _firewallSyncQueued = true;
+        global::Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            _firewallSyncQueued = false;
+            if (_isActive)
+            {
+                FlushFirewallCollectionChanged();
+            }
+        }, global::Avalonia.Threading.DispatcherPriority.Background);
+    }
+
+    private void FlushFirewallCollectionChanged()
+    {
         SyncBlockedNetwork();
         SyncAttentionItems();
         SyncRadialCockpitState();
@@ -841,6 +904,11 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
     private void OnAgentsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
+        if (!_isActive)
+        {
+            return;
+        }
+
         SyncBlockedAgents();
         SyncRecentAgentActivity();
         SyncAttentionItems();
@@ -914,12 +982,41 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
     private void OnPrivacyCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
+        if (!_isActive)
+        {
+            return;
+        }
+
+        if (global::Avalonia.Application.Current is null)
+        {
+            FlushPrivacyCollectionChanged();
+            return;
+        }
+
+        if (_privacySyncQueued)
+        {
+            return;
+        }
+
+        _privacySyncQueued = true;
+        global::Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            _privacySyncQueued = false;
+            if (_isActive)
+            {
+                FlushPrivacyCollectionChanged();
+            }
+        }, global::Avalonia.Threading.DispatcherPriority.Background);
+    }
+
+    private void FlushPrivacyCollectionChanged()
+    {
         SyncBlockedPrivacy();
         SyncRadialCockpitState();
         OnPropertyChanged(nameof(PrivacyBlockedCountText));
     }
 
-    private void OnChildPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    private void BroadcastAllChildProperties()
     {
         OnPropertyChanged(nameof(ShieldButtonText));
         OnPropertyChanged(nameof(ShieldLevelText));
@@ -950,13 +1047,156 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         OnPropertyChanged(nameof(NetworkBlockedCountText));
         OnPropertyChanged(nameof(AgentsBlockedCountText));
         OnPropertyChanged(nameof(PrivacyBlockedCountText));
+    }
+
+    private void OnChildPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (!_isActive)
+        {
+            return;
+        }
+
+        var name = e.PropertyName;
+        if (ReferenceEquals(sender, Overview))
+        {
+            if (name is null or nameof(OverviewPageViewModel.ConnectionsText)
+                or nameof(OverviewPageViewModel.ProcessesText)
+                or nameof(OverviewPageViewModel.DownloadText)
+                or nameof(OverviewPageViewModel.UploadText))
+            {
+                if (_selectedShieldId is null or "firewall")
+                {
+                    OnPropertyChanged(nameof(RightPanelFooterSummary));
+                    SyncSelectedShieldMetrics();
+                }
+            }
+
+            return;
+        }
+
+        if (ReferenceEquals(sender, Firewall))
+        {
+            if (name is not null and not (nameof(FirewallPageViewModel.ShieldEnabled)
+                or nameof(FirewallPageViewModel.ProtectionKnown)
+                or nameof(FirewallPageViewModel.ShieldLevel)
+                or nameof(FirewallPageViewModel.VerifiedByOs)
+                or nameof(FirewallPageViewModel.PendingCount)
+                or nameof(FirewallPageViewModel.ShieldStatusText)
+                or nameof(FirewallPageViewModel.ShieldBadgeText)))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(ShieldButtonText));
+            OnPropertyChanged(nameof(ShieldLevelText));
+            OnPropertyChanged(nameof(IsShieldToneOk));
+            OnPropertyChanged(nameof(IsShieldToneWarn));
+            OnPropertyChanged(nameof(IsShieldToneFail));
+            OnPropertyChanged(nameof(IsShieldToneIdle));
+            OnPropertyChanged(nameof(FirewallModeShort));
+            OnPropertyChanged(nameof(NetworkBlockedCountText));
+            SyncAttentionItems();
+            SyncRadialCockpitState();
+            return;
+        }
+
+        if (ReferenceEquals(sender, PrivacyShield))
+        {
+            if (name is not null and not (nameof(PrivacyShieldPageViewModel.Enabled)
+                or nameof(PrivacyShieldPageViewModel.IsSupported)
+                or nameof(PrivacyShieldPageViewModel.IsBusy)
+                or nameof(PrivacyShieldPageViewModel.BlockedCountText)
+                or nameof(PrivacyShieldPageViewModel.QueriesCountText)
+                or nameof(PrivacyShieldPageViewModel.RuleCountText)))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(PrivacyButtonText));
+            OnPropertyChanged(nameof(CanTogglePrivacy));
+            OnPropertyChanged(nameof(PrivacyModeShort));
+            OnPropertyChanged(nameof(PrivacyBlockedCountText));
+            SyncRadialCockpitState();
+            return;
+        }
+
+        if (ReferenceEquals(sender, Agents) || ReferenceEquals(sender, Agents.Security))
+        {
+            if (name is not null and not (nameof(SecurityPageViewModel.BlackboxModeIsBlock)
+                or nameof(SecurityPageViewModel.BlackboxModeIsAudit)
+                or nameof(SecurityPageViewModel.BlackboxModeIsOff)
+                or nameof(SecurityPageViewModel.BlackboxConnected)
+                or nameof(AgentsPageViewModel.BlockSummary)
+                or nameof(AgentsPageViewModel.ToolCallCount)
+                or nameof(AgentsPageViewModel.FlaggedFindingCount)
+                or nameof(AgentsPageViewModel.ActiveRulesCountText)
+                or nameof(AgentsPageViewModel.Enforcement)))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(AgentGuardButtonText));
+            OnPropertyChanged(nameof(IsAgentGuardBlock));
+            OnPropertyChanged(nameof(AgentGuardModeShort));
+            OnPropertyChanged(nameof(IsAgentGuardToneOk));
+            OnPropertyChanged(nameof(IsAgentGuardToneWarn));
+            OnPropertyChanged(nameof(IsAgentGuardToneFail));
+            OnPropertyChanged(nameof(AgentsBlockedCountText));
+            SyncAttentionItems();
+            SyncRadialCockpitState();
+            return;
+        }
+
+        if (ReferenceEquals(sender, ThreatShield))
+        {
+            if (name is not null and not (nameof(ThreatShieldPageViewModel.IsBlockMode)
+                or nameof(ThreatShieldPageViewModel.IsAuditMode)
+                or nameof(ThreatShieldPageViewModel.BlockedHitCount)
+                or nameof(ThreatShieldPageViewModel.AuditedFlaggedCount)
+                or nameof(ThreatShieldPageViewModel.TotalCheckedCount)
+                or nameof(ThreatShieldPageViewModel.SyncedIndicatorsText)
+                or nameof(ThreatShieldPageViewModel.IsConnected)))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(ThreatShieldButtonText));
+            OnPropertyChanged(nameof(IsThreatShieldBlock));
+            OnPropertyChanged(nameof(ThreatShieldModeShort));
+            OnPropertyChanged(nameof(IsThreatShieldToneOk));
+            OnPropertyChanged(nameof(IsThreatShieldToneWarn));
+            OnPropertyChanged(nameof(IsThreatShieldToneIdle));
+            SyncAttentionItems();
+            SyncRadialCockpitState();
+            return;
+        }
+
+        if (ReferenceEquals(sender, DeviceShield))
+        {
+            if (name is not null and not (nameof(DeviceShieldPageViewModel.ClipboardShieldEnabled)
+                or nameof(DeviceShieldPageViewModel.ClipboardBlockedCount)
+                or nameof(DeviceShieldPageViewModel.OsPostureScoreBadge)
+                or nameof(DeviceShieldPageViewModel.VaultSummaryBadge)))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(IsDeviceShieldOn));
+            OnPropertyChanged(nameof(DeviceShieldButtonText));
+            OnPropertyChanged(nameof(DeviceModeShort));
+            SyncAttentionItems();
+            SyncRadialCockpitState();
+            return;
+        }
+
+        BroadcastAllChildProperties();
         SyncAttentionItems();
         SyncRadialCockpitState();
     }
 
     internal void SyncRadialCockpitState()
     {
-        var agentTone = IsAgentGuardToneFail ? "fail" : IsAgentGuardToneOk ? "ok" : "warn";
+        var agentTone = IsAgentGuardToneFail ? "fail" : IsAgentGuardToneOk ? "ok" : Agents.Security.BlackboxModeIsOff ? "idle" : "warn";
         var guardTone = ThreatShield is null ? "idle" : ThreatShield.IsBlockMode ? "ok" : "warn";
         var neuralTone = IsNeuralOn ? "ok" : "idle";
         var firewallTone = IsShieldToneOk ? "ok" : IsShieldToneWarn ? "warn" : IsShieldToneFail ? "fail" : "idle";
@@ -965,7 +1205,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
         var segments = new MiniRingSegment[]
         {
-            new("agent", "Agent", IsAgentGuardBlock ? "BLOCK" : "AUDIT", agentTone, IsAgentGuardBlock),
+            new("agent", "Agent", Agents.Security.BlackboxModeIsOff ? "OFF" : IsAgentGuardBlock ? "BLOCK" : "AUDIT", agentTone, IsAgentGuardBlock),
             new("guard", "Guard", ThreatShield is null ? "OFF" : (ThreatShield.IsBlockMode ? "BLOCK" : "AUDIT"), guardTone, ThreatShield?.IsBlockMode == true),
             new("neural", "Neural", IsNeuralOn ? "ON" : "OFF", neuralTone, IsNeuralOn),
             new("firewall", "Firewall", FirewallModeShort, firewallTone, Firewall.ShieldEnabled),

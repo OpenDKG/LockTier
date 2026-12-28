@@ -490,15 +490,25 @@
                             </Border>
                           </Grid>
 
-                          <!-- Click-to-expand 1-line detail -->
+                          <!-- Click-to-expand 1-line detail + Inspect -->
                           <Border IsVisible="{Binding IsExpanded}"
                                   BorderBrush="{DynamicResource LockTier.Border}"
                                   BorderThickness="0,1,0,0"
                                   Padding="0,4,0,0">
-                            <controls:LockTierSelectableTextBlock Text="{Binding DetailLine}"
-                                                                  FontSize="10"
-                                                                  Foreground="{DynamicResource LockTier.TextMuted}"
-                                                                  TextTrimming="CharacterEllipsis" />
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                              <controls:LockTierSelectableTextBlock Grid.Column="0"
+                                                                    Text="{Binding DetailLine}"
+                                                                    FontSize="10"
+                                                                    Foreground="{DynamicResource LockTier.TextMuted}"
+                                                                    TextTrimming="CharacterEllipsis"
+                                                                    VerticalAlignment="Center" />
+                              <Button Grid.Column="1"
+                                      Content="Inspect"
+                                      Command="{Binding $parent[ItemsControl].DataContext.InspectAgentActivityRowCommand}"
+                                      CommandParameter="{Binding}"
+                                      Padding="8,2" MinHeight="20" FontSize="9.5"
+                                      VerticalAlignment="Center" />
+                            </Grid>
                           </Border>
                         </StackPanel>
                       </Button>

@@ -6,35 +6,101 @@ namespace LockTier.UI.Avalonia;
 
 public sealed partial class SimpleHomePageViewModel
 {
-    public IReadOnlyList<MiniRingSegment> RingSegments
-    {
-        get
-        {
-            var agentBlock = Agents.Security.BlackboxModeIsBlock;
-            var agentAudit = Agents.Security.BlackboxModeIsAudit;
-            var guardBlock = ThreatShield?.IsBlockMode == true;
-            var guardAudit = ThreatShield?.IsAuditMode == true;
-            var neuralOn = Neural?.IsNeuralOn == true;
-            var fwOn = Firewall.ProtectionKnown && Firewall.ShieldEnabled;
-            var dnsOn = PrivacyShield.Enabled;
-            var deviceOn = DeviceShield?.ClipboardShieldEnabled == true;
+    private IReadOnlyList<MiniRingSegment>? _cachedRingSegments;
+    private string? _selectedShieldId;
 
-            return
-            [
-                new("agent", "Agent", agentBlock ? "BLK" : agentAudit ? "AUD" : "OFF",
-                    agentBlock ? "ok" : agentAudit ? "warn" : "idle", agentBlock),
-                new("guard", "Guard", guardBlock ? "BLK" : guardAudit ? "AUD" : "OFF",
-                    guardBlock ? "ok" : guardAudit ? "warn" : "idle", guardBlock),
-                new("neural", "Neural", neuralOn ? "ON" : "OFF",
-                    neuralOn ? "ok" : "idle", neuralOn),
-                new("firewall", "Firewall", fwOn ? "ON" : "OFF",
-                    fwOn ? "ok" : "idle", fwOn),
-                new("privacy", "Privacy", dnsOn ? "ON" : "OFF",
-                    dnsOn ? "ok" : "idle", dnsOn),
-                new("device", "Device", deviceOn ? "ON" : "OFF",
-                    deviceOn ? "ok" : "idle", deviceOn),
-            ];
+    public string? SelectedShieldId
+    {
+        get => _selectedShieldId;
+        set
+        {
+            var normalized = string.IsNullOrWhiteSpace(value) ? null : value.Trim().ToLowerInvariant();
+            if (string.Equals(_selectedShieldId, normalized, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _selectedShieldId = normalized;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IsAgentShieldSelected));
+            OnPropertyChanged(nameof(IsGuardShieldSelected));
+            OnPropertyChanged(nameof(IsNeuralShieldSelected));
+            OnPropertyChanged(nameof(IsFirewallShieldSelected));
+            OnPropertyChanged(nameof(IsPrivacyShieldSelected));
+            OnPropertyChanged(nameof(IsDeviceShieldSelected));
         }
+    }
+
+    public bool IsAgentShieldSelected => string.Equals(_selectedShieldId, "agent", StringComparison.Ordinal);
+    public bool IsGuardShieldSelected => string.Equals(_selectedShieldId, "guard", StringComparison.Ordinal);
+    public bool IsNeuralShieldSelected => string.Equals(_selectedShieldId, "neural", StringComparison.Ordinal);
+    public bool IsFirewallShieldSelected => string.Equals(_selectedShieldId, "firewall", StringComparison.Ordinal);
+    public bool IsPrivacyShieldSelected => string.Equals(_selectedShieldId, "privacy", StringComparison.Ordinal);
+    public bool IsDeviceShieldSelected => string.Equals(_selectedShieldId, "device", StringComparison.Ordinal);
+
+    [RelayCommand]
+    private void OpenShieldById(string? shieldId)
+    {
+        switch (shieldId?.Trim().ToLowerInvariant())
+        {
+            case "agent":
+                OpenAgents();
+                break;
+            case "guard":
+                OpenThreatShield();
+                break;
+            case "neural":
+                OpenNeural();
+                break;
+            case "firewall":
+                OpenFirewall();
+                break;
+            case "privacy":
+                OpenPrivacy();
+                break;
+            case "device":
+                OpenDeviceShield();
+                break;
+        }
+    }
+
+    public IReadOnlyList<MiniRingSegment> RingSegments => _cachedRingSegments ??= BuildRingSegments();
+
+    private MiniRingSegment[] BuildRingSegments()
+    {
+        var agentBlock = Agents.Security.BlackboxModeIsBlock;
+        var agentAudit = Agents.Security.BlackboxModeIsAudit;
+        var guardBlock = ThreatShield?.IsBlockMode == true;
+        var guardAudit = ThreatShield?.IsAuditMode == true;
+        var neuralOn = Neural?.IsNeuralOn == true;
+        var fwOn = Firewall.ProtectionKnown && Firewall.ShieldEnabled;
+        var dnsOn = PrivacyShield.Enabled;
+        var deviceOn = DeviceShield?.ClipboardShieldEnabled == true;
+
+        return
+        [
+            new("agent", "Agent", agentBlock ? "BLK" : agentAudit ? "AUD" : "OFF",
+                agentBlock ? "ok" : agentAudit ? "warn" : "idle", agentBlock),
+            new("guard", "Guard", guardBlock ? "BLK" : guardAudit ? "AUD" : "OFF",
+                guardBlock ? "ok" : guardAudit ? "warn" : "idle", guardBlock),
+            new("neural", "Neural", neuralOn ? "ON" : "OFF",
+                neuralOn ? "ok" : "idle", neuralOn),
+            new("firewall", "Firewall", fwOn ? "ON" : "OFF",
+                fwOn ? "ok" : "idle", fwOn),
+            new("privacy", "Privacy", dnsOn ? "ON" : "OFF",
+                dnsOn ? "ok" : "idle", dnsOn),
+            new("device", "Device", deviceOn ? "ON" : "OFF",
+                deviceOn ? "ok" : "idle", deviceOn),
+        ];
+    }
+
+    private void InvalidateRingCache()
+    {
+        _cachedRingSegments = null;
+        OnPropertyChanged(nameof(RingSegments));
+        OnPropertyChanged(nameof(RingActiveCount));
+        OnPropertyChanged(nameof(RingActivityPulseRatio));
+        OnPropertyChanged(nameof(RingTotalBlocked));
     }
 
     public int RingActiveCount => RingSegments.Count(s => s.IsActive);
@@ -145,6 +211,7 @@ public sealed partial class SimpleHomePageViewModel
 
     private void NotifyUxRedesignStateChanged()
     {
+        _cachedRingSegments = null;
         OnPropertyChanged(nameof(RingSegments));
         OnPropertyChanged(nameof(RingActiveCount));
         OnPropertyChanged(nameof(RingActivityPulseRatio));

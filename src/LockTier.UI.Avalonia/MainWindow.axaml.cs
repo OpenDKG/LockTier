@@ -723,10 +723,33 @@ public partial class MainWindow : Window
     private void OnMinimizeClicked(object? sender, RoutedEventArgs e) =>
         WindowState = WindowState.Minimized;
 
+    private bool CloseAllPopups()
+    {
+        var closed = false;
+        if (TotalScanPopup is { IsOpen: true }) { TotalScanPopup.IsOpen = false; closed = true; }
+        if (UpdatePopup is { IsOpen: true }) { UpdatePopup.IsOpen = false; closed = true; }
+        if (AlertsPopup is { IsOpen: true }) { AlertsPopup.IsOpen = false; closed = true; }
+        if (AppearancePopup is { IsOpen: true }) { AppearancePopup.IsOpen = false; closed = true; }
+        if (QuickJumpPopup is { IsOpen: true }) { QuickJumpPopup.IsOpen = false; closed = true; }
+        return closed;
+    }
+
+    private void OnNavItemPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            return;
+        }
+
+        if (sender is Border { DataContext: PageViewModel page } && _shell is not null)
+        {
+            _shell.ReturnToDomainRoot(page);
+        }
+    }
+
     private void OnTotalScanClicked(object? sender, RoutedEventArgs e)
     {
-        AlertsPopup.IsOpen = false;
-        UpdatePopup.IsOpen = false;
+        CloseAllPopups();
         TotalScanPopup.IsOpen = true;
         if (DataContext is ShellViewModel shell && !shell.IsTotalScanRunning)
         {
@@ -748,9 +771,9 @@ public partial class MainWindow : Window
 
     private void OnUpdateClicked(object? sender, RoutedEventArgs e)
     {
-        AlertsPopup.IsOpen = false;
-        TotalScanPopup.IsOpen = false;
-        UpdatePopup.IsOpen = !UpdatePopup.IsOpen;
+        var wasOpen = UpdatePopup.IsOpen;
+        CloseAllPopups();
+        UpdatePopup.IsOpen = !wasOpen;
     }
 
     private void OnUpdateDismissClicked(object? sender, RoutedEventArgs e) =>
@@ -758,9 +781,9 @@ public partial class MainWindow : Window
 
     private void OnAlertsClicked(object? sender, RoutedEventArgs e)
     {
-        UpdatePopup.IsOpen = false;
-        TotalScanPopup.IsOpen = false;
-        AlertsPopup.IsOpen = !AlertsPopup.IsOpen;
+        var wasOpen = AlertsPopup.IsOpen;
+        CloseAllPopups();
+        AlertsPopup.IsOpen = !wasOpen;
     }
 
     private void OnAlertItemClicked(object? sender, RoutedEventArgs e)
@@ -904,9 +927,7 @@ public partial class MainWindow : Window
     {
         if (TotalScanPopup is not null)
         {
-            if (AppearancePopup is not null) AppearancePopup.IsOpen = false;
-            if (QuickJumpPopup is not null) QuickJumpPopup.IsOpen = false;
-            if (AlertsPopup is not null) AlertsPopup.IsOpen = false;
+            CloseAllPopups();
             TotalScanPopup.IsOpen = true;
         }
 
@@ -923,10 +944,9 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (QuickJumpPopup is not null) QuickJumpPopup.IsOpen = false;
-        if (AlertsPopup is not null) AlertsPopup.IsOpen = false;
-        if (TotalScanPopup is not null) TotalScanPopup.IsOpen = false;
-        AppearancePopup.IsOpen = !AppearancePopup.IsOpen;
+        var wasOpen = AppearancePopup.IsOpen;
+        CloseAllPopups();
+        AppearancePopup.IsOpen = !wasOpen;
     }
 
     private void OnQuickJumpClicked(object? sender, RoutedEventArgs e)
@@ -941,10 +961,13 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (AppearancePopup is not null) AppearancePopup.IsOpen = false;
-        if (AlertsPopup is not null) AlertsPopup.IsOpen = false;
-        if (TotalScanPopup is not null) TotalScanPopup.IsOpen = false;
+        CloseAllPopups();
         _shell.QuickJumpQuery = string.Empty;
+        if (QuickJumpList is not null)
+        {
+            QuickJumpList.SelectedIndex = _shell.FilteredQuickJumpItems.Count > 0 ? 0 : -1;
+        }
+
         QuickJumpPopup.IsOpen = true;
         Dispatcher.UIThread.Post(() => QuickJumpSearchBox?.Focus(), DispatcherPriority.Input);
     }
@@ -958,14 +981,8 @@ public partial class MainWindow : Window
         }
         else if (e.Key == Key.Escape)
         {
-            if (QuickJumpPopup is { IsOpen: true })
+            if (CloseAllPopups())
             {
-                QuickJumpPopup.IsOpen = false;
-                e.Handled = true;
-            }
-            else if (AppearancePopup is { IsOpen: true })
-            {
-                AppearancePopup.IsOpen = false;
                 e.Handled = true;
             }
         }
@@ -973,9 +990,28 @@ public partial class MainWindow : Window
 
     private void OnQuickJumpSearchKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter && _shell is not null)
+        if (e.Key == Key.Down && QuickJumpList is not null && _shell is { FilteredQuickJumpItems.Count: > 0 })
         {
-            _shell.ExecuteQuickJumpCommand.Execute(null);
+            var next = QuickJumpList.SelectedIndex < _shell.FilteredQuickJumpItems.Count - 1
+                ? QuickJumpList.SelectedIndex + 1
+                : 0;
+            QuickJumpList.SelectedIndex = next;
+            QuickJumpList.ScrollIntoView(_shell.FilteredQuickJumpItems[next]);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Up && QuickJumpList is not null && _shell is { FilteredQuickJumpItems.Count: > 0 })
+        {
+            var prev = QuickJumpList.SelectedIndex > 0
+                ? QuickJumpList.SelectedIndex - 1
+                : _shell.FilteredQuickJumpItems.Count - 1;
+            QuickJumpList.SelectedIndex = prev;
+            QuickJumpList.ScrollIntoView(_shell.FilteredQuickJumpItems[prev]);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Enter && _shell is not null)
+        {
+            var selected = QuickJumpList?.SelectedItem as ShellViewModel.QuickJumpItem;
+            _shell.ExecuteQuickJumpCommand.Execute(selected);
             if (QuickJumpPopup is not null)
             {
                 QuickJumpPopup.IsOpen = false;

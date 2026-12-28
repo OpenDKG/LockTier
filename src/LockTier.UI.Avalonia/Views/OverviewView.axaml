@@ -74,38 +74,42 @@
         </StackPanel>
       </Border>
       <Grid ColumnDefinitions="*,14,*,14,*,14,*">
-        <Border Grid.Column="0" Classes="card" Padding="14,8">
+        <Button Grid.Column="0" Classes="kpi-card" Padding="14,8" Tag="0" Click="OnKpiTabClicked"
+                ToolTip.Tip="Click to view live Connections">
           <StackPanel Spacing="3">
             <Border Width="24" Height="2" CornerRadius="1.5" Background="{DynamicResource LockTier.Accent}" HorizontalAlignment="Left" />
             <controls:LockTierSelectableTextBlock Text="ACTIVE SOCKETS" Classes="kpi-label" />
             <controls:LockTierSelectableTextBlock Text="{Binding ConnectionsText}" Classes="kpi-value" FontSize="24" />
             <controls:LockTierSelectableTextBlock Text="{Binding SourceBadgeText}" Foreground="{DynamicResource LockTier.Accent}" FontSize="11" />
           </StackPanel>
-        </Border>
-        <Border Grid.Column="2" Classes="card" Padding="14,8">
+        </Button>
+        <Button Grid.Column="2" Classes="kpi-card" Padding="14,8" Tag="1" Click="OnKpiTabClicked"
+                ToolTip.Tip="Click to view observed Applications">
           <StackPanel Spacing="3">
             <Border Width="24" Height="2" CornerRadius="1.5" Background="{DynamicResource LockTier.Download}" HorizontalAlignment="Left" />
             <controls:LockTierSelectableTextBlock Text="PROCESSES" Classes="kpi-label" />
             <controls:LockTierSelectableTextBlock Text="{Binding ProcessesText}" Classes="kpi-value" FontSize="24" />
             <controls:LockTierSelectableTextBlock Text="with at least one socket" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" />
           </StackPanel>
-        </Border>
-        <Border Grid.Column="4" Classes="card" Padding="14,8">
+        </Button>
+        <Button Grid.Column="4" Classes="kpi-card" Padding="14,8" Tag="0" Click="OnKpiTabClicked"
+                ToolTip.Tip="Click to inspect loopback sockets in Connections">
           <StackPanel Spacing="3">
             <Border Width="24" Height="2" CornerRadius="1.5" Background="{DynamicResource LockTier.AccentStrong}" HorizontalAlignment="Left" />
             <controls:LockTierSelectableTextBlock Text="LOOPBACK" Classes="kpi-label" />
             <controls:LockTierSelectableTextBlock Text="{Binding LoopbackText}" Classes="kpi-value" FontSize="24" />
             <controls:LockTierSelectableTextBlock Text="local-only endpoints" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" />
           </StackPanel>
-        </Border>
-        <Border Grid.Column="6" Classes="card" Padding="14,8">
+        </Button>
+        <Button Grid.Column="6" Classes="kpi-card" Padding="14,8" Tag="2" Click="OnKpiTabClicked"
+                ToolTip.Tip="Click to view Network Events">
           <StackPanel Spacing="3">
             <Border Width="24" Height="2" CornerRadius="1.5" Background="{DynamicResource LockTier.Success}" HorizontalAlignment="Left" />
             <controls:LockTierSelectableTextBlock Text="THROUGHPUT" Classes="kpi-label" />
             <controls:LockTierSelectableTextBlock Text="{Binding DownloadText}" Classes="kpi-value" FontSize="23" />
             <controls:LockTierSelectableTextBlock Text="{Binding UploadText, StringFormat=Upload: {0}}" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" />
           </StackPanel>
-        </Border>
+        </Button>
       </Grid>
 
       <Border Classes="card">

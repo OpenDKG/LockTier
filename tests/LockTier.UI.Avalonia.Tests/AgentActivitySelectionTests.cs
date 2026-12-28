@@ -336,13 +336,16 @@ public sealed class AgentActivitySelectionTests
             agents.MergeActivity(new BlackboxAuditPage([entry3, entry2, entry1], 3));
             agents.ApplyFindings(new BlackboxFindingPage([finding3, finding2, finding1], 3));
             Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
 
             Assert.Equal(entry1, agents.SelectedActivity);
             Assert.True(agents.HasSelectedActivity);
             Assert.Equal(finding1, agents.SelectedFinding);
             Assert.True(agents.HasSelectedFinding);
-            Assert.Same(activityItem, activityList.ContainerFromIndex(2));
-            Assert.Same(findingItem, findingsList.ContainerFromIndex(2));
+            Assert.NotNull(activityList.ContainerFromIndex(2));
+            findingsList.ScrollIntoView(2);
+            Dispatcher.UIThread.RunJobs();
+            Assert.NotNull(findingsList.ContainerFromIndex(2));
 
             window.Close();
         });

@@ -457,7 +457,7 @@ public sealed partial class ShellViewModel
                 inspect: () =>
                 {
                     LockTierNeural.SelectedFinding = nf;
-                    SelectedPage = LockTierNeural;
+                    NavigateToTarget(LockTierNeural);
                 },
                 isDestructiveAction: hasSafeFile,
                 category: TotalScanCategory.Threat,
@@ -546,7 +546,7 @@ public sealed partial class ShellViewModel
                     inspect: () =>
                     {
                         ThreatShield.SelectedHit = hit;
-                        SelectedPage = ThreatShield;
+                        NavigateToTarget(ThreatShield);
                     },
                     isDestructiveAction: hasQuarantinableFile,
                     category: TotalScanCategory.Threat,
@@ -599,7 +599,7 @@ public sealed partial class ShellViewModel
                     inspect: () =>
                     {
                         ThreatShield.SelectedHit = hit;
-                        SelectedPage = ThreatShield;
+                        NavigateToTarget(ThreatShield);
                     },
                     isDestructiveAction: hasQuarantinableFile,
                     category: TotalScanCategory.Review,
@@ -630,7 +630,7 @@ public sealed partial class ShellViewModel
                         RefreshTotalScanHeader();
                     }
                 },
-                inspect: () => SelectedPage = Firewall,
+                inspect: () => NavigateToTarget(Firewall),
                 category: TotalScanCategory.Protection,
                 inspectLabel: "Firewall ▸");
             items.Add(item);
@@ -656,7 +656,7 @@ public sealed partial class ShellViewModel
                         RefreshTotalScanHeader();
                     }
                 },
-                inspect: () => SelectedPage = PrivacyOverview,
+                inspect: () => NavigateToTarget(PrivacyOverview),
                 category: TotalScanCategory.Protection,
                 inspectLabel: "Privacy ▸");
             items.Add(item);
@@ -684,7 +684,7 @@ public sealed partial class ShellViewModel
 
                     return Task.CompletedTask;
                 },
-                inspect: () => SelectedPage = ThreatShield,
+                inspect: () => NavigateToTarget(ThreatShield),
                 category: TotalScanCategory.Protection,
                 inspectLabel: "Guard ▸");
             items.Add(item);
@@ -712,7 +712,7 @@ public sealed partial class ShellViewModel
 
                     return Task.CompletedTask;
                 },
-                inspect: () => SelectedPage = DeviceDashboard,
+                inspect: () => NavigateToTarget(DeviceDashboard),
                 category: TotalScanCategory.Protection,
                 inspectLabel: "Device ▸");
             items.Add(item);
@@ -738,7 +738,7 @@ public sealed partial class ShellViewModel
                         RefreshTotalScanHeader();
                     }
                 },
-                inspect: () => SelectedPage = AgentDashboard,
+                inspect: () => NavigateToTarget(AgentDashboard),
                 category: TotalScanCategory.Protection,
                 inspectLabel: "Agents ▸");
             items.Add(item);
@@ -766,7 +766,7 @@ public sealed partial class ShellViewModel
 
                     return Task.CompletedTask;
                 },
-                inspect: () => SelectedPage = LockTierNeural,
+                inspect: () => NavigateToTarget(LockTierNeural),
                 category: TotalScanCategory.Protection,
                 inspectLabel: "Neural ▸");
             items.Add(item);
@@ -801,7 +801,7 @@ public sealed partial class ShellViewModel
                         }
                     }
                     : null,
-                inspect: () => SelectedPage = DeviceShield,
+                inspect: () => NavigateToTarget(DeviceShield),
                 category: TotalScanCategory.Hardening,
                 inspectLabel: "Hardening ▸");
             items.Add(item);

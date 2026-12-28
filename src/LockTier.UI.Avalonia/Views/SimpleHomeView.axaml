@@ -2,6 +2,18 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="using:LockTier.UI.Avalonia.Controls"
              x:Class="LockTier.UI.Avalonia.Views.SimpleHomeView">
+  <UserControl.Styles>
+    <Style Selector="Border.simple-shield-card">
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Border.simple-shield-card:pointerover">
+      <Setter Property="BorderBrush" Value="{DynamicResource LockTier.Accent}" />
+    </Style>
+    <Style Selector="Border.simple-shield-card.selected">
+      <Setter Property="BorderBrush" Value="{DynamicResource LockTier.Accent}" />
+      <Setter Property="BorderThickness" Value="2" />
+    </Style>
+  </UserControl.Styles>
   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
     <StackPanel Margin="22,16,22,22" Spacing="14">
 
@@ -12,6 +24,7 @@
                                            Width="220" Height="176"
                                            VerticalAlignment="Center"
                                            Segments="{Binding RingSegments}"
+                                           SelectedShieldId="{Binding SelectedShieldId, Mode=TwoWay}"
                                            ActiveCount="{Binding RingActiveCount}"
                                            TotalCount="{Binding RingTotalCount}"
                                            TotalBlocked="{Binding RingTotalBlocked}"
@@ -24,7 +37,8 @@
                                            BorderStrongBrush="{DynamicResource LockTier.BorderStrong}"
                                            SurfaceAltBrush="{DynamicResource LockTier.SurfaceAlt}"
                                            TextPrimaryBrush="{DynamicResource LockTier.TextPrimary}"
-                                           TextMutedBrush="{DynamicResource LockTier.TextMuted}" />
+                                           TextMutedBrush="{DynamicResource LockTier.TextMuted}"
+                                           ToolTip.Tip="Click any shield arc to highlight its card below" />
           <StackPanel Grid.Column="1" Spacing="6" VerticalAlignment="Center">
             <WrapPanel Orientation="Horizontal">
               <Border Background="{DynamicResource LockTier.AccentSoft}" CornerRadius="3" Padding="8,2" Margin="0,0,8,0" VerticalAlignment="Center">
@@ -66,7 +80,9 @@
       <Grid ColumnDefinitions="*,12,*,12,*" RowDefinitions="Auto,12,Auto">
 
         <!-- 1. AI Agents -->
-        <Border Grid.Row="0" Grid.Column="0" Classes="simple-shield-card">
+        <Border Grid.Row="0" Grid.Column="0" Classes="simple-shield-card"
+                Classes.selected="{Binding IsAgentShieldSelected}"
+                Tag="agent" PointerPressed="OnShieldCardPointerPressed">
           <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="6">
             <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
               <Ellipse Grid.Column="0" Width="8" Height="8" VerticalAlignment="Center"
@@ -90,7 +106,9 @@
         </Border>
 
         <!-- 2. Threat Guard -->
-        <Border Grid.Row="0" Grid.Column="2" Classes="simple-shield-card">
+        <Border Grid.Row="0" Grid.Column="2" Classes="simple-shield-card"
+                Classes.selected="{Binding IsGuardShieldSelected}"
+                Tag="guard" PointerPressed="OnShieldCardPointerPressed">
           <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="6">
             <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
               <Ellipse Grid.Column="0" Width="8" Height="8" VerticalAlignment="Center"
@@ -114,7 +132,9 @@
         </Border>
 
         <!-- 3. Neural AI -->
-        <Border Grid.Row="0" Grid.Column="4" Classes="simple-shield-card">
+        <Border Grid.Row="0" Grid.Column="4" Classes="simple-shield-card"
+                Classes.selected="{Binding IsNeuralShieldSelected}"
+                Tag="neural" PointerPressed="OnShieldCardPointerPressed">
           <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="6">
             <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
               <Ellipse Grid.Column="0" Width="8" Height="8" VerticalAlignment="Center"
@@ -138,7 +158,9 @@
         </Border>
 
         <!-- 4. Firewall -->
-        <Border Grid.Row="2" Grid.Column="0" Classes="simple-shield-card">
+        <Border Grid.Row="2" Grid.Column="0" Classes="simple-shield-card"
+                Classes.selected="{Binding IsFirewallShieldSelected}"
+                Tag="firewall" PointerPressed="OnShieldCardPointerPressed">
           <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="6">
             <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
               <Ellipse Grid.Column="0" Width="8" Height="8" VerticalAlignment="Center"
@@ -162,7 +184,9 @@
         </Border>
 
         <!-- 5. Privacy DNS -->
-        <Border Grid.Row="2" Grid.Column="2" Classes="simple-shield-card">
+        <Border Grid.Row="2" Grid.Column="2" Classes="simple-shield-card"
+                Classes.selected="{Binding IsPrivacyShieldSelected}"
+                Tag="privacy" PointerPressed="OnShieldCardPointerPressed">
           <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="6">
             <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
               <Ellipse Grid.Column="0" Width="8" Height="8" VerticalAlignment="Center"
@@ -187,7 +211,9 @@
         </Border>
 
         <!-- 6. Device Shield -->
-        <Border Grid.Row="2" Grid.Column="4" Classes="simple-shield-card">
+        <Border Grid.Row="2" Grid.Column="4" Classes="simple-shield-card"
+                Classes.selected="{Binding IsDeviceShieldSelected}"
+                Tag="device" PointerPressed="OnShieldCardPointerPressed">
           <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="6">
             <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
               <Ellipse Grid.Column="0" Width="8" Height="8" VerticalAlignment="Center"

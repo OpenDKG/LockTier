@@ -34,9 +34,9 @@ internal static class LockTierDialogTheme
     {
         foreach (var key in new[] { "LockTier.PopupSurface", "LockTier.Surface" })
         {
-            if (TryFindBrush(resources, variant, key, out var brush) && brush is ISolidColorBrush solid)
+            if (TryFindBrush(resources, variant, key, out var brush) && TryMakeOpaque(brush, out var opaque))
             {
-                return Opaque(solid);
+                return opaque;
             }
         }
 
@@ -69,15 +69,31 @@ internal static class LockTierDialogTheme
 
     private static IBrush ResolveOpaqueBrush(string key, string fallbackHex)
     {
-        if (TryFindBrush(key, out var brush) && brush is ISolidColorBrush solid)
+        if (TryFindBrush(key, out var brush) && TryMakeOpaque(brush, out var opaque))
         {
-            var color = solid.Color;
-            return color.A == byte.MaxValue
-                ? solid
-                : new SolidColorBrush(Color.FromRgb(color.R, color.G, color.B));
+            return opaque;
         }
 
         return new SolidColorBrush(Color.Parse(fallbackHex));
+    }
+
+    private static bool TryMakeOpaque(IBrush brush, out ISolidColorBrush opaque)
+    {
+        if (brush is ISolidColorBrush solid)
+        {
+            opaque = Opaque(solid);
+            return true;
+        }
+
+        if (brush is IGradientBrush gradient && gradient.GradientStops.Count > 0)
+        {
+            var color = gradient.GradientStops[0].Color;
+            opaque = new SolidColorBrush(Color.FromRgb(color.R, color.G, color.B));
+            return true;
+        }
+
+        opaque = null!;
+        return false;
     }
 
     private static ISolidColorBrush Opaque(ISolidColorBrush solid) =>

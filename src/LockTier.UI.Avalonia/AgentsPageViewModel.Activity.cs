@@ -436,7 +436,7 @@ public sealed partial class AgentsPageViewModel
             LockTierAlertService.Show(
                 "Agent action blocked",
                 alert.Message,
-                page: typeof(AgentStatsPageViewModel));
+                page: typeof(AgentDashboardPageViewModel));
         }
     }
 

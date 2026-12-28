@@ -14,20 +14,37 @@ namespace LockTier.UI.Avalonia;
 public sealed partial class DeviceDashboardPageViewModel : PageViewModel, IDisposable
 {
     private readonly Action _openDeviceShield;
+    private readonly Action? _openQuarantine;
     private ClipboardEventRow? _pinnedClipboardEvent;
     private bool _syncingClipboardEvents;
 
     public DeviceDashboardPageViewModel(
         DeviceShieldPageViewModel deviceShield,
-        Action openDeviceShield)
+        Action openDeviceShield,
+        Action? openQuarantine = null)
         : base("Device Dashboard", "Clipboard detections, secret vault and OS posture overview", "\uE83D")
     {
         DeviceShield = deviceShield ?? throw new ArgumentNullException(nameof(deviceShield));
         _openDeviceShield = openDeviceShield ?? throw new ArgumentNullException(nameof(openDeviceShield));
+        _openQuarantine = openQuarantine;
 
         DeviceShield.PropertyChanged += OnDeviceShieldPropertyChanged;
         DeviceShield.ClipboardEventsRefreshed += OnClipboardEventsRefreshed;
         RebuildFilteredClipboardEvents();
+    }
+
+    public bool HasOpenQuarantine => _openQuarantine is not null;
+
+    [RelayCommand]
+    private void OpenQuarantine() => _openQuarantine?.Invoke();
+
+    [RelayCommand]
+    private void FilterClipboard(string? filter)
+    {
+        if (!string.IsNullOrWhiteSpace(filter))
+        {
+            SelectedClipboardFilter = filter;
+        }
     }
 
     public DeviceShieldPageViewModel DeviceShield { get; }

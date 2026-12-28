@@ -147,7 +147,9 @@
       </Border>
       </Grid>
       <Grid ColumnDefinitions="*,14,*,14,*,14,*">
-        <Border Grid.Column="0" Classes="card" Padding="16,12">
+        <Button Grid.Column="0" Classes="kpi-card" Padding="16,12"
+                Command="{Binding AgentActivity.SetActivityFilterCommand}" CommandParameter="Tool calls"
+                ToolTip.Tip="Click to filter activity to Tool calls">
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel Spacing="3">
               <controls:LockTierSelectableTextBlock Text="TOOL CALLS" Classes="kpi-label" />
@@ -158,8 +160,10 @@
               <PathIcon Width="15" Height="15" Foreground="{DynamicResource LockTier.Accent}" Data="{DynamicResource LockTier.Icon.AgentStats}" />
             </Border>
           </Grid>
-        </Border>
-        <Border Grid.Column="2" Classes="card" Padding="16,12">
+        </Button>
+        <Button Grid.Column="2" Classes="kpi-card" Padding="16,12"
+                Command="{Binding AgentActivity.SetActivityFilterCommand}" CommandParameter="Threats"
+                ToolTip.Tip="Click to filter activity to Blocked &amp; Threat findings">
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel Spacing="3">
               <controls:LockTierSelectableTextBlock Text="BLOCKED FINDINGS" Classes="kpi-label" />
@@ -170,8 +174,10 @@
               <PathIcon Width="15" Height="15" Foreground="{DynamicResource LockTier.Critical}" Data="{DynamicResource LockTier.Icon.ShieldCheck}" />
             </Border>
           </Grid>
-        </Border>
-        <Border Grid.Column="4" Classes="card" Padding="16,12">
+        </Button>
+        <Button Grid.Column="4" Classes="kpi-card" Padding="16,12"
+                Command="{Binding AgentActivity.SetActivityFilterCommand}" CommandParameter="Threats"
+                ToolTip.Tip="Click to filter activity to Flagged &amp; Threat findings">
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel Spacing="3">
               <controls:LockTierSelectableTextBlock Text="FLAGGED" Classes="kpi-label" />
@@ -182,8 +188,10 @@
               <PathIcon Width="15" Height="15" Foreground="{DynamicResource LockTier.Warning}" Data="{DynamicResource LockTier.Icon.Bell}" />
             </Border>
           </Grid>
-        </Border>
-        <Border Grid.Column="6" Classes="card" Padding="16,12">
+        </Button>
+        <Button Grid.Column="6" Classes="kpi-card" Padding="16,12"
+                Command="{Binding AgentActivity.SetActivityFilterCommand}" CommandParameter="All Activity"
+                ToolTip.Tip="Click to show all activity">
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel Spacing="3">
               <controls:LockTierSelectableTextBlock Text="ACTIVE RULES" Classes="kpi-label" />
@@ -194,7 +202,7 @@
               <PathIcon Width="15" Height="15" Foreground="{DynamicResource LockTier.Success}" Data="{DynamicResource LockTier.Icon.Agents}" />
             </Border>
           </Grid>
-        </Border>
+        </Button>
       </Grid>
       <!-- Compact 1-line bar when 0 blocked; full chart when blocks > 0 -->
       <Border Classes="card" Padding="14,8" IsVisible="{Binding !HasBlockedActions}">
@@ -419,11 +427,6 @@
                          Background="Transparent" BorderThickness="0"
                          controls:DataListSelection.SelectOnPointerPress="True"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-                  <ListBox.ItemsPanel>
-                    <ItemsPanelTemplate>
-                      <StackPanel />
-                    </ItemsPanelTemplate>
-                  </ListBox.ItemsPanel>
                   <ListBox.ContextMenu>
                     <ContextMenu>
                       <MenuItem Header="Copy finding"

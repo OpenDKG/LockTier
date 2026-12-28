@@ -3,6 +3,15 @@
              xmlns:controls="using:LockTier.UI.Avalonia.Controls"
              x:Class="LockTier.UI.Avalonia.Views.AgentHealthView">
   <UserControl.Styles>
+    <Style Selector="Border.sq-on">
+      <Setter Property="ToolTip.Tip" Value="Connected" />
+    </Style>
+    <Style Selector="Border.sq-off">
+      <Setter Property="ToolTip.Tip" Value="Not connected" />
+    </Style>
+    <Style Selector="Border.sq-empty">
+      <Setter Property="ToolTip.Tip" Value="Waiting for sample" />
+    </Style>
     <Style Selector="Ellipse.tone-ok">
       <Setter Property="Fill" Value="{DynamicResource LockTier.Success}" />
     </Style>
@@ -185,8 +194,7 @@
                     <Border Width="7" Height="12" CornerRadius="1" Margin="1,0"
                             Classes.sq-on="{Binding DkgOn}"
                             Classes.sq-off="{Binding DkgOff}"
-                            Classes.sq-empty="{Binding IsPlaceholder}"
-                            ToolTip.Tip="{Binding IsPlaceholder, StringFormat=Waiting for sample}" />
+                            Classes.sq-empty="{Binding IsPlaceholder}" />
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
@@ -205,8 +213,7 @@
                     <Border Width="7" Height="12" CornerRadius="1" Margin="1,0"
                             Classes.sq-on="{Binding BlackboxOn}"
                             Classes.sq-off="{Binding BlackboxOff}"
-                            Classes.sq-empty="{Binding IsPlaceholder}"
-                            ToolTip.Tip="{Binding IsPlaceholder, StringFormat=Waiting for sample}" />
+                            Classes.sq-empty="{Binding IsPlaceholder}" />
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
               </ItemsControl>

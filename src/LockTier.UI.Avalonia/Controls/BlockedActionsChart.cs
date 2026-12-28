@@ -94,8 +94,9 @@ public sealed class BlockedActionsChart : Control
         var textBrush = ResolveThemeBrush(TextBrushProperty, "LockTier.TextPrimary", TextBrush);
         var mutedBrush = ResolveThemeBrush(MutedBrushProperty, "LockTier.TextMuted", MutedBrush);
         var barBrush = IsSet(BarBrushProperty) ? BarBrush : ResolveBrush("LockTier.Critical", BarBrush);
-        var trackBrush = new SolidColorBrush(Color.FromArgb(26, 0xEC, 0xEA, 0xE4));
-        var hairlinePen = new Pen(new SolidColorBrush(Color.FromArgb(20, 0xEC, 0xEA, 0xE4)), 1);
+        var borderBrush = ResolveBrush("LockTier.Border", new SolidColorBrush(Color.FromArgb(40, 0x8A, 0x87, 0x80)));
+        var trackBrush = borderBrush;
+        var hairlinePen = new Pen(borderBrush, 1);
 
         var all = Bars;
         if (all is null || all.Count == 0)
@@ -129,7 +130,12 @@ public sealed class BlockedActionsChart : Control
                 FlowDirection.LeftToRight,
                 sansFace,
                 11.5,
-                textBrush);
+                textBrush)
+            {
+                MaxTextWidth = LabelWidth - 8,
+                MaxLineCount = 1,
+                Trimming = TextTrimming.CharacterEllipsis,
+            };
             context.DrawText(label, new Point(0, y + 6));
 
             // Full-width subtle hairline track + 4px architectural ruby bar
