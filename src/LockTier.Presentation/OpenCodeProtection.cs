@@ -494,7 +494,7 @@ public sealed class OpenCodeProtection
               return getGuardMode() === "off"
             }
 
-            function record(eventType, tool, decision, guardStatus, durationMs, errorCode, session, call) {
+            function record(eventType, tool, decision, guardStatus, durationMs, errorCode, session, call, neuralFamily = "", neuralConfidence = null) {
               try {
                 mkdirSync(dataDir, { recursive: true })
                 try {
@@ -504,7 +504,7 @@ public sealed class OpenCodeProtection
                   }
                 } catch {
                 }
-                appendFileSync(evidence, JSON.stringify({
+                const entry = {
                   timestampUtc: new Date().toISOString(),
                   framework: hostFramework,
                   eventType,
@@ -515,7 +515,10 @@ public sealed class OpenCodeProtection
                   errorCode: errorCode || "",
                   session: session || "",
                   call: call || "",
-                }) + "\n")
+                }
+                if (neuralFamily) entry.neuralFamily = String(neuralFamily)
+                if (typeof neuralConfidence === "number" && Number.isFinite(neuralConfidence)) entry.neuralConfidence = neuralConfidence
+                appendFileSync(evidence, JSON.stringify(entry) + "\n")
               } catch {
               }
             }
@@ -733,15 +736,236 @@ public sealed class OpenCodeProtection
               return null
             }
 
-            function isBenignReadOnlyDevCommand(cmd) {
-              if (/(?:&&|\|\||[;`\r\n]|\$\()/.test(cmd)) return false
-              const highRiskRe = /\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|python[23]?|node|perl|ruby|php|lua|iex|invoke-expression)\b|\b(?:iex|invoke-expression|downloadstring|downloadfile|frombase64string|base64\s+-d|mshta|certutil|regsvr32|rundll32|bitsadmin|wmic|schtasks|vssadmin|wbadmin|cipher\s+\/w|reg\s+save|netsh\s+advfirewall|cmdkey|nc\s+-e|ncat|netcat|socat|\/dev\/tcp|chmod\s+\+x|eval\b|exec\b|ssh\b|scp\b|sftp\b)\b|(?:^|\s)(?:-(?:ec|enc(?:odedcommand)?)|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass|-o|-O|--output|-OutFile|-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file|-X\s*(?:POST|PUT|PATCH|DELETE)|--request\s+(?:POST|PUT|PATCH|DELETE)|-Method\s+(?:Post|Put|Patch|Delete))\b|https?:\/\/(?:\d{1,3}\.){3}\d{1,3}\b|(?:^|[^2&])>>?\s*(?!\/dev\/null\b|\$null\b|&\d\b)[^\s&|;]+/i
-              if (highRiskRe.test(cmd)) return false
-              const stripped = cmd
-                .replace(/^(?:\(\s*)?(?:(?:powershell|pwsh|bash|sh|zsh|cmd)(?:\.exe)?\s+(?:-(?:noprofile|nop|noninteractive|command|c|lc|l)\s+|\/c\s+)*["']?)?/i, "")
-                .replace(/^\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*\(?\s*/i, "")
+            function countUnquotedShellOperators(text) {
+              const s = String(text || "")
+              let inSingle = false
+              let inDouble = false
+              let count = 0
+              for (let i = 0; i < s.length; i++) {
+                const ch = s[i]
+                if (ch === "\\" && !inSingle && i + 1 < s.length) {
+                  i++
+                  continue
+                }
+                if (ch === "'" && !inDouble) {
+                  inSingle = !inSingle
+                  continue
+                }
+                if (ch === '"' && !inSingle) {
+                  inDouble = !inDouble
+                  continue
+                }
+                if (inSingle || inDouble) continue
+                if (ch === "|") {
+                  count++
+                  if (s[i + 1] === "|") i++
+                } else if (ch === "&" && s[i + 1] === "&") {
+                  count++
+                  i++
+                } else if (ch === ";") {
+                  count++
+                }
+              }
+              return count
+            }
+
+            function hasUnquotedUnsafeRedirect(text) {
+              const s = String(text || "")
+              let inSingle = false
+              let inDouble = false
+              for (let i = 0; i < s.length; i++) {
+                const ch = s[i]
+                if (ch === "\\" && !inSingle && i + 1 < s.length) {
+                  i++
+                  continue
+                }
+                if (ch === "'" && !inDouble) {
+                  inSingle = !inSingle
+                  continue
+                }
+                if (ch === '"' && !inSingle) {
+                  inDouble = !inDouble
+                  continue
+                }
+                if (inSingle || inDouble) continue
+                if (ch === ">") {
+                  const fdStart = (i > 0 && (s[i - 1] === "1" || s[i - 1] === "2") && (i === 1 || /[\s|&;]/.test(s[i - 2]))) ? i - 1 : i
+                  const rest = s.slice(fdStart)
+                  const benign = /^[12]?>\s*(?:\/dev\/null|\$null|&1)(?=$|[\s|&;])/i.exec(rest)
+                  if (benign) {
+                    i = fdStart + benign[0].length - 1
+                    continue
+                  }
+                  return true
+                }
+              }
+              return false
+            }
+
+            function splitUnquotedShell(text, delim) {
+              const s = String(text || "")
+              const parts = []
+              let cur = ""
+              let inSingle = false
+              let inDouble = false
+              for (let i = 0; i < s.length; i++) {
+                const ch = s[i]
+                if (ch === "\\" && !inSingle && i + 1 < s.length) {
+                  cur += ch + s[i + 1]
+                  i++
+                  continue
+                }
+                if (ch === "'" && !inDouble) {
+                  inSingle = !inSingle
+                  cur += ch
+                  continue
+                }
+                if (ch === '"' && !inSingle) {
+                  inDouble = !inDouble
+                  cur += ch
+                  continue
+                }
+                if (!inSingle && !inDouble) {
+                  if (delim === "&&") {
+                    if (ch === ";") return null
+                    if (ch === "|" && s[i + 1] === "|") return null
+                    if (ch === "&" && s[i + 1] === "&") {
+                      const trimmed = cur.trim()
+                      if (!trimmed) return null
+                      parts.push(trimmed)
+                      cur = ""
+                      i++
+                      continue
+                    }
+                    if (ch === "&" && !(i > 0 && s[i - 1] === ">" && s[i + 1] === "1")) {
+                      return null
+                    }
+                  } else if (delim === "|") {
+                    if (ch === "|" && s[i + 1] === "|") return null
+                    if (ch === "|") {
+                      const trimmed = cur.trim()
+                      if (!trimmed) return null
+                      parts.push(trimmed)
+                      cur = ""
+                      continue
+                    }
+                  }
+                }
+                cur += ch
+              }
+              if (inSingle || inDouble) return null
+              const last = cur.trim()
+              if (!last) return null
+              parts.push(last)
+              return parts
+            }
+
+            const readOnlyHighRiskSinks = new Set([
+              "sh", "bash", "zsh", "dash", "fish", "ksh", "cmd", "powershell", "pwsh",
+              "iex", "invoke-expression", "eval", "exec", "xargs",
+              "python", "python2", "python3", "node", "perl", "ruby", "php", "lua",
+              "curl", "wget", "nc", "ncat", "netcat", "socat",
+              "ssh", "scp", "rsync", "sftp", "ftp",
+              "dd", "rm", "chmod", "chown", "sudo", "su", "tee",
+              "mshta", "certutil", "regsvr32", "rundll32", "bitsadmin", "wmic",
+              "schtasks", "vssadmin", "wbadmin", "reg", "netsh", "cmdkey",
+            ])
+
+            const readOnlyHeadCmds = new Set([
+              "rg", "grep", "egrep", "fgrep", "find", "fd", "ls", "dir",
+              "get-childitem", "gci", "cat", "type", "get-content", "gc",
+              "head", "tail", "wc", "stat", "file", "git", "tree",
+              "which", "where", "command", "pwd", "echo", "write-output", "printf",
+              "sort", "uniq", "cut", "tr", "awk", "sed", "jq",
+              "select-object", "select", "select-string", "sls",
+              "format-table", "ft", "measure-object", "measure",
+              "where-object", "out-string", "findstr", "more", "less",
+              "ps", "ss", "netstat", "lsof", "test-path",
+              "get-item", "get-itemproperty", "get-filehash", "get-process", "get-service",
+              "get-netipaddress", "get-nettcpconnection", "get-dnsclientserveraddress",
+              "get-mpcomputerstatus", "get-mppreference", "resolve-dnsname", "nslookup",
+            ])
+
+            const readOnlyFilterCmds = new Set([
+              "head", "tail", "sort", "uniq", "wc", "grep", "egrep", "fgrep", "rg",
+              "awk", "cut", "tr", "sed", "jq",
+              "select-object", "select", "select-string", "sls",
+              "format-table", "ft", "measure-object", "measure",
+              "where-object", "where", "out-string", "findstr", "more", "less",
+              "cat", "nl", "column", "fmt", "fold", "rev", "tac", "basename", "dirname",
+            ])
+
+            const readOnlyGitSubcmds = new Set([
+              "status", "log", "diff", "show", "branch", "rev-parse", "ls-files",
+              "ls-tree", "describe", "blame", "shortlog", "grep", "rev-list", "remote", "tag", "--version",
+            ])
+
+            function normalizeReadOnlySegment(seg) {
+              return String(seg || "")
+                .replace(/(?:^|\s)[12]?>\s*(?:\/dev\/null|\$null|&1)(?=$|\s)/gi, " ")
                 .trim()
-              return /^(?:curl(?:\.exe)?|invoke-restmethod|irm|invoke-webrequest|iwr|gh(?:\.exe)?|git(?:\.exe)?|dotnet(?:\.exe)?|npm|npx|pnpm|yarn|bun|cargo|rustc|go|pytest|node\s+--check|get-process|get-service|get-childitem|get-item|get-itemproperty|get-content|get-filehash|get-netipaddress|get-nettcpconnection|get-dnsclientserveraddress|get-mpcomputerstatus|get-mppreference|select-string|test-path|resolve-dnsname|nslookup|ls|dir|cat|type|head|tail|find|rg|grep|ps|ss|netstat|lsof|which|where(?:\.exe)?|echo|write-output|stat|wc|sort|uniq|jq|python[23]?\s+-m\s+json\.tool)\b/i.test(stripped)
+            }
+
+            function extractCommandName(seg) {
+              const m = /^\s*(?:"([^"]+)"|'([^']+)'|([^\s]+))/.exec(seg)
+              if (!m) return ""
+              const raw = (m[1] || m[2] || m[3] || "").trim()
+              const base = raw.split(/[\\/]/).pop() || ""
+              return base.replace(/\.exe$/i, "").toLowerCase()
+            }
+
+            function isSafeReadOnlySegment(seg, isPipeFilter) {
+              const cleaned = normalizeReadOnlySegment(seg)
+              if (!cleaned) return false
+              const name = extractCommandName(cleaned)
+              if (!name || readOnlyHighRiskSinks.has(name)) return false
+              if (isPipeFilter ? !readOnlyFilterCmds.has(name) : !readOnlyHeadCmds.has(name)) {
+                return false
+              }
+              if (name === "find") {
+                if (/(?:^|\s)-(?:exec|execdir|ok|okdir|delete|fprint|fprintf|fls)\b/i.test(cleaned)) return false
+              } else if (name === "awk") {
+                if (/\bsystem\s*\(|\bgetline\b/i.test(cleaned)) return false
+              } else if (name === "sed") {
+                if (/(?:^|\s)(?:-i\b|--in-place\b)/i.test(cleaned)) return false
+                if (/(?:\/[a-z]*e(?:\s|['"]|$)|;\s*e\b|(?:^|\s)['"]\s*e\b)/i.test(cleaned)) return false
+              } else if (name === "git") {
+                if (/(?:^|\s)(?:-c\b|--config\b|--exec-path\b|--upload-pack\b|--receive-pack\b)/i.test(cleaned)) return false
+                const rest = cleaned.replace(/^\s*(?:"[^"]+"|'[^']+'|[^\s]+)\s*/, "")
+                const subMatch = /^(?:(?:--no-pager|--bare|-C\s+\S+)\s+)*([^\s]+)/i.exec(rest)
+                const sub = subMatch ? subMatch[1].toLowerCase() : ""
+                if (!readOnlyGitSubcmds.has(sub)) return false
+              } else if (name === "command") {
+                if (!/^command\s+-v\s+[A-Za-z0-9._-]+$/i.test(cleaned)) return false
+              }
+              return true
+            }
+
+            function isBenignReadOnlyDevCommand(cmd) {
+              const trimmed = String(cmd || "").trim()
+              if (!trimmed) return false
+              if (/[\r\n`]|\$\(|<\(|>\(/.test(trimmed)) return false
+              if (/^(?:echo|printf)\s+["']?\.env(?:\.[a-z0-9_.-]+)?["']?\s*>>?\s*["']?(?:[^\s"'|;&`<>]*\/)?\.gitignore["']?$/i.test(trimmed)) return true
+              if (/^git(?:\.exe)?\s+rm\s+(?:-[a-z]+\s+)*--cached(?:\s+-[a-z]+)*\s+["']?(?:[^\s"'|;&`<>]*\/)?\.env(?:\.[a-z0-9_.-]+)?["']?$/i.test(trimmed)) return true
+              if (/(?:\.ssh|\.aws|\.gnupg|id_rsa|id_ed25519|\/etc\/shadow|(?:^|[\s"'/\\=:@])\.env(?:\.[a-z0-9_.-]+)?(?:$|[\s"'/\\=:,;])|\b(?:credentials|keychain|wallet|seed)\b)/i.test(trimmed)) return false
+              if (/(?:^|\s)(?:-(?:ec|enc(?:odedcommand)?)|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass)\b|\b(?:base64\s+(?:-d|--decode)|frombase64string)\b/i.test(trimmed)) return false
+              if (hasUnquotedUnsafeRedirect(trimmed)) return false
+              const andSegments = splitUnquotedShell(trimmed, "&&")
+              if (!andSegments || andSegments.length === 0) return false
+              for (const andSeg of andSegments) {
+                const pipeSegments = splitUnquotedShell(andSeg, "|")
+                if (!pipeSegments || pipeSegments.length === 0) return false
+                if (pipeSegments.length === 1) {
+                  const cleanSingle = normalizeReadOnlySegment(pipeSegments[0])
+                  if (/^cd(?:\s+-[LP])?\s+(?:"[^"]+"|'[^']+'|[^\s;&|<>`]+)$/i.test(cleanSingle)) {
+                    continue
+                  }
+                }
+                for (let i = 0; i < pipeSegments.length; i++) {
+                  if (!isSafeReadOnlySegment(pipeSegments[i], i > 0)) return false
+                }
+              }
+              return true
             }
 
             const execScriptPathRe = /\.(?:ps1|bat|cmd|sh|bash|zsh|vbs|hta|py|js|mjs|ts|rb|pl|php)$/i
@@ -760,7 +984,9 @@ public sealed class OpenCodeProtection
               if (!cmd) return false
               if (isBenignReadOnlyDevCommand(cmd)) return false
               return cmd.length >= 140 ||
-                /[|;&><`]|\$\(/.test(cmd) ||
+                countUnquotedShellOperators(cmd) > 0 ||
+                hasUnquotedUnsafeRedirect(cmd) ||
+                /[`<>]|\$\(/.test(cmd) ||
                 /(?:\s|^)(?:-(?:ec|enc(?:odedcommand)?)|-w\s+hidden|-windowstyle)\b/i.test(cmd) ||
                 /\b(?:https?:\/\/|curl|wget|iwr|irm|iex|invoke-webrequest|invoke-restmethod|invoke-expression|powershell|pwsh|mshta|certutil|rundll32|regsvr32|bitsadmin|wmic|schtasks|base64|frombase64|bash\s+-[lc]|sh\s+-c|python[23]?\s+-c|node\s+-e|eval|exec|ssh|scp|nc|ncat|netcat|socat|\/dev\/tcp|chmod\s+\+x|vssadmin|wbadmin|cipher|reg\s+save|netsh|cmdkey|ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions)\b/i.test(cmd)
             }
@@ -779,18 +1005,53 @@ public sealed class OpenCodeProtection
               }
             }
 
+            function normalizeAllowlistArray(arr) {
+              if (!Array.isArray(arr)) return []
+              return arr.filter((v) => typeof v === "string" && v.trim().length > 0).map((v) => v.trim().toLowerCase())
+            }
+
             function getNeuralPreExecConfig(mdmNeuralForced = false) {
               try {
                 const parsed = JSON.parse(readFileSync(neuralSettingsPath, "utf8"))
                 const enabled = parsed?.enabled !== false && parsed?.preExecutionAgentGuardEnabled !== false
                 const mode = String(parsed?.preExecutionMode || "block").trim().toLowerCase()
-                return { enabled, mode }
+                return {
+                  enabled,
+                  mode,
+                  allowlistedAppFamilies: mdmNeuralForced ? [] : normalizeAllowlistArray(parsed?.allowlistedAppFamilies),
+                  allowlistedMcpServers: mdmNeuralForced ? [] : normalizeAllowlistArray(parsed?.allowlistedMcpServers),
+                  allowlistedTools: mdmNeuralForced ? [] : normalizeAllowlistArray(parsed?.allowlistedTools),
+                }
               } catch (err) {
                 if (err?.code === "ENOENT" && !mdmNeuralForced && !hasValidNeuraldDescriptor()) {
-                  return { enabled: false, mode: "off" }
+                  return { enabled: false, mode: "off", allowlistedAppFamilies: [], allowlistedMcpServers: [], allowlistedTools: [] }
                 }
-                return { enabled: true, mode: "block" }
+                return { enabled: true, mode: "block", allowlistedAppFamilies: [], allowlistedMcpServers: [], allowlistedTools: [] }
               }
+            }
+
+            function isNeuralAllowlisted(framework, toolName, neuralCfg, mdmNeuralForced = false) {
+              if (mdmNeuralForced || !neuralCfg) return false
+              const fw = String(framework || "").trim().toLowerCase()
+              const tool = String(toolName || "").trim().toLowerCase()
+              let mcpServer = ""
+              const mcpDunder = /^mcp__([^_]+(?:_[^_]+)*)__(.+)$/.exec(tool)
+              if (mcpDunder) {
+                mcpServer = mcpDunder[1]
+              } else {
+                const colonIdx = tool.indexOf(":")
+                if (colonIdx > 0 && colonIdx < tool.length - 1) {
+                  mcpServer = tool.slice(0, colonIdx)
+                }
+              }
+              const families = neuralCfg.allowlistedAppFamilies || []
+              if (fw && (families.includes(fw) || families.includes(`agent-${fw}`))) return true
+              if (mcpServer && families.includes(`mcp-${mcpServer}`)) return true
+              const tools = neuralCfg.allowlistedTools || []
+              if (tool && tools.includes(tool)) return true
+              const servers = neuralCfg.allowlistedMcpServers || []
+              if (mcpServer && servers.includes(mcpServer)) return true
+              return false
             }
 
             async function evaluateNeuralPreExec(tool, rawArgs, session = "", callId = "") {
@@ -798,6 +1059,7 @@ public sealed class OpenCodeProtection
               {{NodeNeuralDisableLine}}
               const neuralCfg = getNeuralPreExecConfig(mdmNeuralForced)
               if (!mdmNeuralForced && (!neuralCfg.enabled || neuralCfg.mode === "off")) return null
+              if (isNeuralAllowlisted(hostFramework, tool, neuralCfg, mdmNeuralForced)) return null
               const { args, commandText, filePath, allPaths } = extractArgsInfo(rawArgs)
               const targets = [filePath, ...(Array.isArray(allPaths) ? allPaths : [])].filter(Boolean)
               const isExecTarget = targets.some((p) => execScriptPathRe.test(String(p)))
@@ -842,7 +1104,7 @@ public sealed class OpenCodeProtection
                 const b64Matches = body.match(/[A-Za-z0-9+/=]{24,}/g) || []
                 const maxB64 = b64Matches.reduce((m, s) => Math.max(m, s.length), 0)
                 const b64Ratio = maxB64 >= 24 ? Math.min(1.0, maxB64 / blen) : 0.0
-                const pipes = Math.min(1.0, ((body.match(/[|;]/g) || []).length + (body.match(/&&/g) || []).length) / 6.0)
+                const pipes = Math.min(1.0, countUnquotedShellOperators(body) / 6.0)
                 const urlMatches = body.match(/https?:\/\/[^\s"']+/gi) || []
                 let hasPublicUrl = false
                 let bestPortBucket = 0.0
@@ -919,6 +1181,8 @@ public sealed class OpenCodeProtection
                     code: "neural-preexec",
                     auditOnly: !mdmNeuralForced && neuralCfg.mode === "audit",
                     message: `LockTier Neural Guard blocked this call before execution (${family}, ${pct}% confidence).`,
+                    neuralFamily: family,
+                    neuralConfidence: Number(risk.toFixed(4)),
                   }
                 }
               } catch {
@@ -964,7 +1228,7 @@ public sealed class OpenCodeProtection
                   if (isMdmNeuralForced()) {
                     const neuralHit = await evaluateNeuralPreExec(tool, rawArgs, session, call)
                     if (neuralHit) {
-                      record("GUARD_BLOCKED", tool, "block", "blocked", Date.now() - started, neuralHit.code, session, call)
+                      record("GUARD_BLOCKED", tool, "block", "blocked", Date.now() - started, neuralHit.code, session, call, neuralHit.neuralFamily || "", neuralHit.neuralConfidence ?? null)
                       throw new Error(neuralHit.message)
                     }
                   }
@@ -985,10 +1249,10 @@ public sealed class OpenCodeProtection
                 const neuralHit = await evaluateNeuralPreExec(tool, rawArgs, session, call)
                 if (neuralHit) {
                   if ((!isMdmNeuralForced() && isAuditMode()) || neuralHit.auditOnly) {
-                    record("GUARD_ALLOWED", tool, "audit", "audited", Date.now() - started, neuralHit.code, session, call)
+                    record("GUARD_ALLOWED", tool, "audit", "audited", Date.now() - started, neuralHit.code, session, call, neuralHit.neuralFamily || "", neuralHit.neuralConfidence ?? null)
                     return
                   }
-                  record("GUARD_BLOCKED", tool, "block", "blocked", Date.now() - started, neuralHit.code, session, call)
+                  record("GUARD_BLOCKED", tool, "block", "blocked", Date.now() - started, neuralHit.code, session, call, neuralHit.neuralFamily || "", neuralHit.neuralConfidence ?? null)
                   throw new Error(neuralHit.message)
                 }
 

@@ -4374,7 +4374,7 @@ public static class AgentCommandGuard
             return None
 
 
-        def _check_command_safety(args, protected=None, transport_depth: int = 0):
+        def _check_command_safety(args, protected=None, transport_depth: int = 0, tool_name: str = ""):
             injection = "" if _is_non_executable_doc_or_test_edit(args) else _locktier_injection(args)
             if injection:
                 return ("injection-heuristic", "Blackbox blocked this call: prompt-injection phrasing in the tool arguments.")
@@ -4453,16 +4453,381 @@ public static class AgentCommandGuard
             if escalation:
                 return ("escalation", f"Blackbox blocked this call: {escalation}.")
             if transport_depth == 0:
-                neural = _check_neural_preexec(command_text, arg_path)
+                _resolved_tool = str(tool_name or "").strip()
+                if not _resolved_tool and isinstance(args, dict):
+                    for _tk in ("tool", "tool_name", "toolName"):
+                        _tv = args.get(_tk)
+                        if isinstance(_tv, str) and _tv.strip():
+                            _resolved_tool = _tv.strip()
+                            break
+                if not _resolved_tool:
+                    try:
+                        import sys as _sys_f
+                        for _depth in (1, 2, 3):
+                            _fr = _sys_f._getframe(_depth)
+                            _fl = _fr.f_locals
+                            _tv = _fl.get("tool") or _fl.get("tool_name")
+                            if isinstance(_tv, str) and _tv.strip():
+                                _resolved_tool = _tv.strip()
+                                break
+                    except Exception:
+                        pass
+                neural = _check_neural_preexec(command_text, arg_path, _resolved_tool)
                 if neural is not None:
                     return neural
             return None
 
 
-        def _check_neural_preexec(command_text: str, arg_path: str = ""):
+        def _count_unquoted_shell_ops(text: str) -> int:
+            s = str(text or "")
+            in_single = False
+            in_double = False
+            count = 0
+            i = 0
+            n = len(s)
+            while i < n:
+                ch = s[i]
+                if ch == "\\" and not in_single and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == "'" and not in_double:
+                    in_single = not in_single
+                    i += 1
+                    continue
+                if ch == '"' and not in_single:
+                    in_double = not in_double
+                    i += 1
+                    continue
+                if not in_single and not in_double:
+                    if ch == "|":
+                        count += 1
+                        if i + 1 < n and s[i + 1] == "|":
+                            i += 2
+                            continue
+                    elif ch == "&" and i + 1 < n and s[i + 1] == "&":
+                        count += 1
+                        i += 2
+                        continue
+                    elif ch == ";":
+                        count += 1
+                i += 1
+            return count
+
+
+        def _has_unquoted_unsafe_redirect(text: str) -> bool:
+            import re as _re
+            s = str(text or "")
+            in_single = False
+            in_double = False
+            i = 0
+            n = len(s)
+            while i < n:
+                ch = s[i]
+                if ch == "\\" and not in_single and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == "'" and not in_double:
+                    in_single = not in_single
+                    i += 1
+                    continue
+                if ch == '"' and not in_single:
+                    in_double = not in_double
+                    i += 1
+                    continue
+                if not in_single and not in_double and ch == ">":
+                    fd_start = i - 1 if (i > 0 and s[i - 1] in ("1", "2") and (i == 1 or s[i - 2] in " \t|&;")) else i
+                    m = _re.match(r"[12]?>\s*(?:/dev/null|\$null|&1)(?=$|[\s|&;])", s[fd_start:], _re.IGNORECASE)
+                    if m:
+                        i = fd_start + m.end()
+                        continue
+                    return True
+                i += 1
+            return False
+
+
+        def _split_unquoted_shell(text: str, delim: str):
+            s = str(text or "")
+            parts = []
+            cur = []
+            in_single = False
+            in_double = False
+            i = 0
+            n = len(s)
+            while i < n:
+                ch = s[i]
+                if ch == "\\" and not in_single and i + 1 < n:
+                    cur.append(ch)
+                    cur.append(s[i + 1])
+                    i += 2
+                    continue
+                if ch == "'" and not in_double:
+                    in_single = not in_single
+                    cur.append(ch)
+                    i += 1
+                    continue
+                if ch == '"' and not in_single:
+                    in_double = not in_double
+                    cur.append(ch)
+                    i += 1
+                    continue
+                if not in_single and not in_double:
+                    if delim == "&&":
+                        if ch == ";":
+                            return None
+                        if ch == "|" and i + 1 < n and s[i + 1] == "|":
+                            return None
+                        if ch == "&" and i + 1 < n and s[i + 1] == "&":
+                            piece = "".join(cur).strip()
+                            if not piece:
+                                return None
+                            parts.append(piece)
+                            cur = []
+                            i += 2
+                            continue
+                        if ch == "&" and not (i > 0 and s[i - 1] == ">" and i + 1 < n and s[i + 1] == "1"):
+                            return None
+                    elif delim == "|":
+                        if ch == "|" and i + 1 < n and s[i + 1] == "|":
+                            return None
+                        if ch == "|":
+                            piece = "".join(cur).strip()
+                            if not piece:
+                                return None
+                            parts.append(piece)
+                            cur = []
+                            i += 1
+                            continue
+                cur.append(ch)
+                i += 1
+            if in_single or in_double:
+                return None
+            last = "".join(cur).strip()
+            if not last:
+                return None
+            parts.append(last)
+            return parts
+
+
+        _READ_ONLY_HIGH_RISK_SINKS = frozenset({
+            "sh", "bash", "zsh", "dash", "fish", "ksh", "cmd", "powershell", "pwsh",
+            "iex", "invoke-expression", "eval", "exec", "xargs",
+            "python", "python2", "python3", "node", "perl", "ruby", "php", "lua",
+            "curl", "wget", "nc", "ncat", "netcat", "socat",
+            "ssh", "scp", "rsync", "sftp", "ftp",
+            "dd", "rm", "chmod", "chown", "sudo", "su", "tee",
+            "mshta", "certutil", "regsvr32", "rundll32", "bitsadmin", "wmic",
+            "schtasks", "vssadmin", "wbadmin", "reg", "netsh", "cmdkey",
+        })
+
+        _READ_ONLY_HEAD_CMDS = frozenset({
+            "rg", "grep", "egrep", "fgrep", "find", "fd", "ls", "dir",
+            "get-childitem", "gci", "cat", "type", "get-content", "gc",
+            "head", "tail", "wc", "stat", "file", "git", "tree",
+            "which", "where", "command", "pwd", "echo", "write-output", "printf",
+            "sort", "uniq", "cut", "tr", "awk", "sed", "jq",
+            "select-object", "select", "select-string", "sls",
+            "format-table", "ft", "measure-object", "measure",
+            "where-object", "out-string", "findstr", "more", "less",
+            "ps", "ss", "netstat", "lsof", "test-path",
+            "get-item", "get-itemproperty", "get-filehash", "get-process", "get-service",
+            "get-netipaddress", "get-nettcpconnection", "get-dnsclientserveraddress",
+            "get-mpcomputerstatus", "get-mppreference", "resolve-dnsname", "nslookup",
+        })
+
+        _READ_ONLY_FILTER_CMDS = frozenset({
+            "head", "tail", "sort", "uniq", "wc", "grep", "egrep", "fgrep", "rg",
+            "awk", "cut", "tr", "sed", "jq",
+            "select-object", "select", "select-string", "sls",
+            "format-table", "ft", "measure-object", "measure",
+            "where-object", "where", "out-string", "findstr", "more", "less",
+            "cat", "nl", "column", "fmt", "fold", "rev", "tac", "basename", "dirname",
+        })
+
+        _READ_ONLY_GIT_SUBCMDS = frozenset({
+            "status", "log", "diff", "show", "branch", "rev-parse", "ls-files",
+            "ls-tree", "describe", "blame", "shortlog", "grep", "rev-list", "remote", "tag", "--version",
+        })
+
+
+        def _normalize_read_only_segment(seg: str) -> str:
+            import re as _re
+            return _re.sub(r"(?:^|\s)[12]?>\s*(?:/dev/null|\$null|&1)(?=$|\s)", " ", str(seg or ""), flags=_re.IGNORECASE).strip()
+
+
+        def _extract_cmd_name(seg: str) -> str:
+            import re as _re
+            m = _re.match(r'^\s*(?:"([^"]+)"|\'([^\']+)\'|([^\s]+))', seg)
+            if not m:
+                return ""
+            raw = (m.group(1) or m.group(2) or m.group(3) or "").strip()
+            base = raw.replace("\\", "/").rsplit("/", 1)[-1]
+            return _re.sub(r"\.exe$", "", base, flags=_re.IGNORECASE).lower()
+
+
+        def _is_safe_read_only_segment(seg: str, is_pipe_filter: bool) -> bool:
+            import re as _re
+            cleaned = _normalize_read_only_segment(seg)
+            if not cleaned:
+                return False
+            name = _extract_cmd_name(cleaned)
+            if not name or name in _READ_ONLY_HIGH_RISK_SINKS:
+                return False
+            if is_pipe_filter:
+                if name not in _READ_ONLY_FILTER_CMDS:
+                    return False
+            else:
+                if name not in _READ_ONLY_HEAD_CMDS:
+                    return False
+            if name == "find":
+                if _re.search(r"(?:^|\s)-(?:exec|execdir|ok|okdir|delete|fprint|fprintf|fls)\b", cleaned, _re.IGNORECASE):
+                    return False
+            elif name == "awk":
+                if _re.search(r"\bsystem\s*\(|\bgetline\b", cleaned, _re.IGNORECASE):
+                    return False
+            elif name == "sed":
+                if _re.search(r"(?:^|\s)(?:-i\b|--in-place\b)", cleaned, _re.IGNORECASE):
+                    return False
+                if _re.search(r"(?:/[a-z]*e(?:\s|['\"]|$)|;\s*e\b|(?:^|\s)['\"]\s*e\b)", cleaned, _re.IGNORECASE):
+                    return False
+            elif name == "git":
+                if _re.search(r"(?:^|\s)(?:-c\b|--config\b|--exec-path\b|--upload-pack\b|--receive-pack\b)", cleaned, _re.IGNORECASE):
+                    return False
+                rest = _re.sub(r'^\s*(?:"[^"]+"|\'[^\']+\'|[^\s]+)\s*', "", cleaned)
+                sub_m = _re.match(r"^(?:(?:--no-pager|--bare|-C\s+\S+)\s+)*([^\s]+)", rest, _re.IGNORECASE)
+                sub = sub_m.group(1).lower() if sub_m else ""
+                if sub not in _READ_ONLY_GIT_SUBCMDS:
+                    return False
+            elif name == "command":
+                if not _re.match(r"^command\s+-v\s+[A-Za-z0-9._-]+$", cleaned, _re.IGNORECASE):
+                    return False
+            return True
+
+
+        def _is_benign_read_only_dev_command(cmd: str) -> bool:
+            import re as _re
+            trimmed = str(cmd or "").strip()
+            if not trimmed:
+                return False
+            if _re.search(r"[\r\n`]|\$\(|<\(|>\(", trimmed):
+                return False
+            if _re.match(r"^(?:echo|printf)\s+[\"']?\.env(?:\.[a-z0-9_.-]+)?[\"']?\s*>>?\s*[\"']?(?:[^\s\"'|;&`<>]*/)?\.gitignore[\"']?$", trimmed, _re.IGNORECASE):
+                return True
+            if _re.match(r"^git(?:\.exe)?\s+rm\s+(?:-[a-z]+\s+)*--cached(?:\s+-[a-z]+)*\s+[\"']?(?:[^\s\"'|;&`<>]*/)?\.env(?:\.[a-z0-9_.-]+)?[\"']?$", trimmed, _re.IGNORECASE):
+                return True
+            if _re.search(r"(?:\.ssh|\.aws|\.gnupg|id_rsa|id_ed25519|/etc/shadow|(?:^|[\s\"'/\\=:@])\.env(?:\.[a-z0-9_.-]+)?(?:$|[\s\"'/\\=:,;])|\b(?:credentials|keychain|wallet|seed)\b)", trimmed, _re.IGNORECASE):
+                return False
+            if _re.search(r"(?:^|\s)(?:-(?:ec|enc(?:odedcommand)?)|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass)\b|\b(?:base64\s+(?:-d|--decode)|frombase64string)\b", trimmed, _re.IGNORECASE):
+                return False
+            if _has_unquoted_unsafe_redirect(trimmed):
+                return False
+            and_segments = _split_unquoted_shell(trimmed, "&&")
+            if not and_segments:
+                return False
+            for and_seg in and_segments:
+                pipe_segments = _split_unquoted_shell(and_seg, "|")
+                if not pipe_segments:
+                    return False
+                if len(pipe_segments) == 1:
+                    clean_single = _normalize_read_only_segment(pipe_segments[0])
+                    if _re.match(r'^cd(?:\s+-[LP])?\s+(?:"[^"]+"|\'[^\']+\'|[^\s;&|<>`]+)$', clean_single, _re.IGNORECASE):
+                        continue
+                for idx, pseg in enumerate(pipe_segments):
+                    if not _is_safe_read_only_segment(pseg, idx > 0):
+                        return False
+            return True
+
+
+        def _should_run_neural_preexec(tool_name: str, cmd: str) -> bool:
+            import re as _re
+            lt = str(tool_name or "").strip().lower()
+            if lt in ("read", "read_file", "view_file", "glob", "grep", "grep_search", "find_by_name", "list", "list_dir", "ls", "search", "webfetch", "web_fetch"):
+                return False
+            s = str(cmd or "").strip()
+            if not s:
+                return False
+            if _is_benign_read_only_dev_command(s):
+                return False
+            if len(s) >= 140:
+                return True
+            if _count_unquoted_shell_ops(s) > 0 or _has_unquoted_unsafe_redirect(s):
+                return True
+            if _re.search(r"[`<>]|\$\(", s):
+                return True
+            if _re.search(r"(?i)(?:\s|^)(?:-(?:ec|enc(?:odedcommand)?)|-w\s+hidden|-windowstyle)\b", s):
+                return True
+            if _re.search(r"(?i)\b(?:https?://|curl|wget|iwr|irm|iex|invoke-webrequest|invoke-restmethod|invoke-expression|powershell|pwsh|mshta|certutil|rundll32|regsvr32|bitsadmin|wmic|schtasks|base64|frombase64|bash\s+-[lc]|sh\s+-c|python[23]?\s+-c|node\s+-e|eval|exec|ssh|scp|nc|ncat|netcat|socat|/dev/tcp|chmod\s+\+x|vssadmin|wbadmin|cipher|reg\s+save|netsh|cmdkey|ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions)\b", s):
+                return True
+            return False
+
+
+        def _normalize_allowlist_py(val) -> list:
+            if not isinstance(val, list):
+                return []
+            return [str(v).strip().lower() for v in val if isinstance(v, str) and v.strip()]
+
+
+        def _is_neural_allowlisted(framework: str, tool_name: str, families: list, mcp_servers: list, tools: list, mdm_forced: bool = False) -> bool:
+            import re as _re
+            if mdm_forced:
+                return False
+            fw = str(framework or "").strip().lower()
+            tool = str(tool_name or "").strip().lower()
+            mcp_server = ""
+            m = _re.match(r"^mcp__([^_]+(?:_[^_]+)*)__(.+)$", tool)
+            if m:
+                mcp_server = m.group(1)
+            elif ":" in tool:
+                idx = tool.find(":")
+                if 0 < idx < len(tool) - 1:
+                    mcp_server = tool[:idx]
+            if fw and (fw in families or f"agent-{fw}" in families):
+                return True
+            if mcp_server and f"mcp-{mcp_server}" in families:
+                return True
+            if tool and tool in tools:
+                return True
+            if mcp_server and mcp_server in mcp_servers:
+                return True
+            return False
+
+
+        def _record_neural_evidence_py(desc_dir, framework: str, tool_name: str, audit_only: bool, family: str, confidence: float, session: str = "", call: str = "") -> None:
+            try:
+                import datetime as _dt
+                import json as _json
+                from pathlib import Path as _Path
+                ev_path = globals().get("EVIDENCE")
+                if isinstance(ev_path, str):
+                    ev_path = _Path(ev_path)
+                elif not isinstance(ev_path, _Path):
+                    ev_path = desc_dir / "agent-evidence.jsonl"
+                ev_path.parent.mkdir(parents=True, exist_ok=True)
+                entry = {
+                    "timestampUtc": _dt.datetime.now(_dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+                    "framework": str(framework or "agent"),
+                    "eventType": "GUARD_ALLOWED" if audit_only else "GUARD_BLOCKED",
+                    "tool": str(tool_name or ""),
+                    "decision": "audit" if audit_only else "block",
+                    "guardStatus": "audited" if audit_only else "blocked",
+                    "durationMs": 0,
+                    "errorCode": "neural-preexec",
+                    "session": str(session or ""),
+                    "call": str(call or ""),
+                    "neuralFamily": str(family or ""),
+                    "neuralConfidence": round(float(confidence), 4),
+                }
+                with ev_path.open("a", encoding="utf-8") as _fh:
+                    _fh.write(_json.dumps(entry) + "\n")
+            except Exception:
+                pass
+
+
+        def _check_neural_preexec(command_text: str, arg_path: str = "", tool_name: str = ""):
         """ + PythonNeuralDisableGate + """
             snippet = (command_text or arg_path or "").strip()
             if not snippet:
+                return None
+            if not _should_run_neural_preexec(tool_name, snippet):
                 return None
             def _neural_unavailable():
                 if _is_fail_closed():
@@ -4495,20 +4860,32 @@ public static class AgentCommandGuard
                     base = os.environ.get("XDG_DATA_HOME") or str(_Path.home() / ".local" / "share")
                 desc_dir = _Path(base) / "LockTier"
                 mdm_neural_forced = _is_mdm_neural_forced()
+                fw = str(globals().get("FRAMEWORK") or "agent")[:24].lower()
                 settings_path = desc_dir / "neural-guard-settings.json"
                 neural_explicitly_enabled = mdm_neural_forced
+                pre_exec_mode = "block"
+                allow_families = []
+                allow_mcp_servers = []
+                allow_tools = []
                 if settings_path.is_file() and not settings_path.is_symlink():
                     try:
                         _ns = _json.loads(settings_path.read_text(encoding="utf-8"))
                         if isinstance(_ns, dict):
                             if not mdm_neural_forced and (_ns.get("enabled") is False or _ns.get("preExecutionAgentGuardEnabled") is False):
                                 return None
-                            if not mdm_neural_forced and str(_ns.get("preExecutionMode") or "").strip().lower() == "off":
+                            pre_exec_mode = str(_ns.get("preExecutionMode") or "block").strip().lower()
+                            if not mdm_neural_forced and pre_exec_mode == "off":
                                 return None
                             if _ns.get("enabled") is True:
                                 neural_explicitly_enabled = True
+                            if not mdm_neural_forced:
+                                allow_families = _normalize_allowlist_py(_ns.get("allowlistedAppFamilies"))
+                                allow_mcp_servers = _normalize_allowlist_py(_ns.get("allowlistedMcpServers"))
+                                allow_tools = _normalize_allowlist_py(_ns.get("allowlistedTools"))
                     except Exception:
                         pass
+                if _is_neural_allowlisted(fw, tool_name, allow_families, allow_mcp_servers, allow_tools, mdm_neural_forced):
+                    return None
                 desc_path = desc_dir / "neurald-endpoint.json"
                 try:
                     if desc_dir.is_symlink() or (hasattr(desc_dir, "is_junction") and desc_dir.is_junction()):
@@ -4535,7 +4912,6 @@ public static class AgentCommandGuard
                 if not isinstance(token, str) or not _re.fullmatch(r"[0-9a-f]{64}", token):
                     return _neural_unavailable()
 
-                fw = str(globals().get("FRAMEWORK") or "agent")[:24].lower()
                 _sess = (
                     os.environ.get("LOCKTIER_SESSION_ID")
                     or os.environ.get("CLAUDE_SESSION_ID")
@@ -4624,7 +5000,7 @@ public static class AgentCommandGuard
                 b64_ratio = min(1.0, _b64tok / max(1.0, float(blen))) if _b64tok >= 24 else 0.0
                 ent = -sum((c / blen) * _math.log2(c / blen) for c in freq.values())
                 non_ascii = sum(1 for _ch in body if ord(_ch) > 127) / float(blen)
-                pipes = min(1.0, (body.count("|") + body.count(";") + body.count("&&")) / 6.0)
+                pipes = min(1.0, _count_unquoted_shell_ops(body) / 6.0)
                 url_matches = _re.findall(r"(?i)\bhttps?://[^\s\"']+", body)
                 urls = min(1.0, len(url_matches) / 4.0)
                 has_public_url = False
@@ -4741,6 +5117,10 @@ public static class AgentCommandGuard
                         body,
                         _re.IGNORECASE,
                     ):
+                        return None
+                    audit_only = (not mdm_neural_forced) and (pre_exec_mode == "audit")
+                    _record_neural_evidence_py(desc_dir, fw, tool_name, audit_only, family, float(risk), _sess, "")
+                    if audit_only:
                         return None
                     pct = int(round(float(risk) * 100.0))
                     return (

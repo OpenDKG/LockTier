@@ -22,6 +22,10 @@ public sealed record AgentEvidenceEvent(
 
     public string Channel { get; init; } = string.Empty;
 
+    public string NeuralFamily { get; init; } = string.Empty;
+
+    public double? NeuralConfidence { get; init; }
+
     public string EffectiveChannel
     {
         get
@@ -236,6 +240,12 @@ public sealed class AgentEvidenceStore
                 Session = ReadString(root, "session"),
                 Call = ReadString(root, "call"),
                 Channel = ReadString(root, "channel"),
+                NeuralFamily = ReadString(root, "neuralFamily"),
+                NeuralConfidence = root.TryGetProperty("neuralConfidence", out var nc) &&
+                                   nc.ValueKind == JsonValueKind.Number &&
+                                   nc.TryGetDouble(out var conf)
+                    ? conf
+                    : null,
             };
         }
         catch (JsonException)
