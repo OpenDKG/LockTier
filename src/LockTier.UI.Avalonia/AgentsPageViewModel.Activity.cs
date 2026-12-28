@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Avalonia.Data.Converters;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using LockTier.Contracts;
@@ -121,7 +122,7 @@ public sealed partial class AgentsPageViewModel
     [RelayCommand]
     private void CopyActivityDetails(BlackboxAuditEntry? entry = null)
     {
-        if (ResolveCopyTarget(entry, SelectedActivity, value => SelectedActivity = value) is null)
+        if (ResolveCopyTarget(entry, SelectedActivity, value => SelectedActivity = value) is not { } target)
         {
             return;
         }
@@ -129,11 +130,12 @@ public sealed partial class AgentsPageViewModel
         var lines = SelectedActivityDetails
             .Select(row => $"{row.Label}: {row.Value}")
             .ToList();
-        if (!string.IsNullOrWhiteSpace(SelectedActivityRawText))
+        var rawJson = BuildRedactedActivityJson(target);
+        if (!string.IsNullOrWhiteSpace(rawJson))
         {
             lines.Add(string.Empty);
             lines.Add("Raw event:");
-            lines.Add(SelectedActivityRawText);
+            lines.Add(rawJson);
         }
 
         CopyToClipboard(string.Join(Environment.NewLine, lines));
@@ -147,11 +149,44 @@ public sealed partial class AgentsPageViewModel
             return;
         }
 
-        var json = string.IsNullOrWhiteSpace(SelectedActivityRawText)
-            ? RedactAndClamp(JsonSerializer.Serialize(target, IndentedJsonOptions), 20_000)
-            : SelectedActivityRawText;
+        var json = BuildRedactedActivityJson(target);
         CopyToClipboard(json, "Copied JSON to clipboard.");
     }
+
+    internal static string BuildRedactedActivityJson(BlackboxAuditEntry target) =>
+        !string.IsNullOrWhiteSpace(target.RawJson)
+            ? RedactAndClamp(target.RawJson, 20_000)
+            : RedactAndClamp(JsonSerializer.Serialize(target, IndentedJsonOptions), 20_000);
+
+    internal const string SelfTestSessionId = "locktier-self-test";
+
+    public static IValueConverter IsSelfTestSessionConverter { get; } =
+        new FuncValueConverter<string?, bool>(IsSelfTestSession);
+
+    internal static bool IsSelfTestSession(string? session) =>
+        !string.IsNullOrWhiteSpace(session) &&
+        string.Equals(session.Trim(), SelfTestSessionId, StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsSelfTestEntry(BlackboxAuditEntry entry) =>
+        IsSelfTestSession(entry.SessionFull) || IsSelfTestSession(entry.Session);
+
+    internal static bool IsSelfTestFinding(BlackboxFinding finding) =>
+        IsSelfTestSession(finding.Session);
+
+    public bool IsSelectedActivitySelfTest =>
+        SelectedActivity is not null && IsSelfTestEntry(SelectedActivity);
+
+    private static readonly HashSet<string> StandardNonMcpTools = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "bash", "sh", "zsh", "cmd", "powershell", "pwsh", "shell", "terminal",
+        "run_command", "execute_command", "exec", "read_file", "write_file",
+        "edit_file", "delete_file", "list_dir", "find_by_name", "grep_search",
+        "glob", "grep", "apply_patch", "web_fetch", "web_search", "tool",
+    };
+
+    private static readonly Regex SafeIssueTokenPattern = new(
+        @"[^A-Za-z0-9._:\-]",
+        RegexOptions.Compiled);
 
     public bool CanAllowSelectedActivityToolInNeural =>
         SelectedActivity is { } entry &&
@@ -160,6 +195,29 @@ public sealed partial class AgentsPageViewModel
         !NeuralGuardSettingsStore.IsMdmForceOnActive();
 
     public string AllowSelectedActivityToolLabel => "Allow tool in Neural";
+
+    public bool CanAllowSelectedActivityMcpTool =>
+        SelectedActivity is { } entry &&
+        IsMcpToolEvent(entry) &&
+        !NeuralGuardSettingsStore.IsMdmForceOnActive();
+
+    public string AllowSelectedActivityMcpToolLabel =>
+        SelectedActivity is { } entry && TryExtractMcpServerName(entry.Tool) is { Length: > 0 } server
+            ? $"Allow MCP tool / {server}"
+            : "Allow MCP tool / server";
+
+    public bool CanSwitchAgentGuardToAuditMode =>
+        SelectedActivity is { } entry &&
+        entry.IsBlocked &&
+        !IsSelfTestEntry(entry) &&
+        !Security.BlackboxModeIsAudit &&
+        !NeuralGuardSettingsStore.IsMdmForceOnActive() &&
+        !LiteModuleRuntime.IsProtectionLockedByManagedPolicy();
+
+    public bool CanReportSelectedActivityFalsePositive =>
+        SelectedActivity is { } entry &&
+        (entry.IsBlocked || entry.IsFlagged) &&
+        !IsSelfTestEntry(entry);
 
     [RelayCommand]
     private void AllowSelectedActivityToolInNeural(BlackboxAuditEntry? entry = null)
@@ -201,6 +259,216 @@ public sealed partial class AgentsPageViewModel
         ActivityStatusText = $"Allowlisted '{tool}' in Neural Pre-Execution Guard.";
         OnPropertyChanged(nameof(CanAllowSelectedActivityToolInNeural));
         OnPropertyChanged(nameof(AllowSelectedActivityToolLabel));
+    }
+
+    [RelayCommand]
+    private void AllowSelectedActivityMcpTool(BlackboxAuditEntry? entry = null)
+    {
+        if (ResolveCopyTarget(entry, SelectedActivity, value => SelectedActivity = value) is not { } target)
+        {
+            return;
+        }
+
+        if (NeuralGuardSettingsStore.IsMdmForceOnActive())
+        {
+            ActivityStatusText = "Managed by Enterprise MDM policy — MCP tool allowlist cannot be modified.";
+            OnPropertyChanged(nameof(CanAllowSelectedActivityMcpTool));
+            return;
+        }
+
+        var tool = target.Tool?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(tool) || !IsMcpToolEvent(target))
+        {
+            return;
+        }
+
+        var server = TryExtractMcpServerName(tool);
+        var current = NeuralGuardStore.Load();
+        var tools = current.AllowlistedTools is { Count: > 0 }
+            ? new List<string>(current.AllowlistedTools)
+            : new List<string>();
+        var servers = current.AllowlistedMcpServers is { Count: > 0 }
+            ? new List<string>(current.AllowlistedMcpServers)
+            : new List<string>();
+
+        var changed = false;
+        if (!tools.Any(item => string.Equals(item?.Trim(), tool, StringComparison.OrdinalIgnoreCase)))
+        {
+            tools.Add(tool);
+            changed = true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(server) &&
+            !servers.Any(item => string.Equals(item?.Trim(), server, StringComparison.OrdinalIgnoreCase)))
+        {
+            servers.Add(server);
+            changed = true;
+        }
+
+        if (changed)
+        {
+            var updated = current with
+            {
+                AllowlistedTools = tools,
+                AllowlistedMcpServers = servers,
+            };
+            if (!NeuralGuardStore.Save(updated))
+            {
+                ActivityStatusText = $"Could not save MCP allowlist for '{tool}'.";
+                return;
+            }
+        }
+
+        ActivityStatusText = !string.IsNullOrWhiteSpace(server)
+            ? $"Allowlisted MCP tool '{tool}' and server '{server}' in Guard settings."
+            : $"Allowlisted MCP tool '{tool}' in Guard settings.";
+        OnPropertyChanged(nameof(CanAllowSelectedActivityMcpTool));
+        OnPropertyChanged(nameof(AllowSelectedActivityMcpToolLabel));
+    }
+
+    [RelayCommand]
+    private async Task SwitchAgentGuardToAuditModeAsync()
+    {
+        if (NeuralGuardSettingsStore.IsMdmForceOnActive() || LiteModuleRuntime.IsProtectionLockedByManagedPolicy())
+        {
+            ActivityStatusText = "Managed by Enterprise MDM policy — Agent Guard cannot be switched to Audit mode.";
+            OnPropertyChanged(nameof(CanSwitchAgentGuardToAuditMode));
+            return;
+        }
+
+        await Security.SetBlackboxModeCommand.ExecuteAsync("audit").ConfigureAwait(true);
+        ActivityStatusText = "Switched Agent Guard to Audit mode — events will be logged without blocking.";
+        OnPropertyChanged(nameof(CanSwitchAgentGuardToAuditMode));
+    }
+
+    [RelayCommand]
+    private async Task ReportSelectedActivityFalsePositiveAsync(BlackboxAuditEntry? entry = null)
+    {
+        if (ResolveCopyTarget(entry, SelectedActivity, value => SelectedActivity = value) is not { } target)
+        {
+            return;
+        }
+
+        var redactedJson = BuildRedactedActivityJson(target);
+        await CopyToClipboardAsync(redactedJson).ConfigureAwait(true);
+
+        var url = BuildFalsePositiveIssueUrl(target);
+        LastFalsePositiveIssueUrl = url;
+        try
+        {
+            await _ui.OpenExternalAsync(url, CancellationToken.None).ConfigureAwait(true);
+            ActivityStatusText = "Copied redacted diagnostic JSON to clipboard and opened false-positive report form.";
+        }
+        catch (Exception exception) when (exception is
+                     InvalidOperationException or NotSupportedException or System.Runtime.InteropServices.ExternalException)
+        {
+            ActivityStatusText = $"Copied redacted diagnostic JSON to clipboard. Open {url} to report.";
+        }
+    }
+
+    internal static string BuildFalsePositiveIssueUrl(BlackboxAuditEntry entry)
+    {
+        var ruleId = SanitizeIssueTitleToken(entry.Identifier, "guard-block");
+        var agent = SanitizeIssueTitleToken(entry.Agent, "agent");
+        var stage = SanitizeIssueTitleToken(ExtractDiagnosticString(entry.RawJson, "checkStage", "check_stage"), string.Empty);
+        var title = string.IsNullOrEmpty(stage)
+            ? $"[False Positive] {ruleId} on {agent}"
+            : $"[False Positive] {ruleId} ({stage}) on {agent}";
+        return $"https://github.com/OpenDKG/LockTier/issues/new?template=false_positive.md&title={Uri.EscapeDataString(title)}";
+    }
+
+    private static string SanitizeIssueTitleToken(string? raw, string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return fallback;
+        }
+
+        var cleaned = SafeIssueTokenPattern.Replace(raw.Trim(), string.Empty);
+        if (string.IsNullOrWhiteSpace(cleaned))
+        {
+            return fallback;
+        }
+
+        return cleaned.Length <= 48 ? cleaned : cleaned[..48];
+    }
+
+    internal static bool IsMcpToolEvent(BlackboxAuditEntry entry)
+    {
+        if ((!entry.IsBlocked && !entry.IsFlagged) || IsSelfTestEntry(entry))
+        {
+            return false;
+        }
+
+        var tool = entry.Tool?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(tool))
+        {
+            return false;
+        }
+
+        if (tool.StartsWith("mcp__", StringComparison.OrdinalIgnoreCase) ||
+            tool.Contains(':', StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (ContainsMcpMarker(entry.Identifier) ||
+            ContainsMcpMarker(entry.Details) ||
+            ContainsMcpMarker(entry.Action) ||
+            ContainsMcpMarker(entry.Detail?.FindingEvidence))
+        {
+            return true;
+        }
+
+        return !StandardNonMcpTools.Contains(tool) &&
+               (tool.Contains('_', StringComparison.Ordinal) ||
+                tool.Contains('.', StringComparison.Ordinal) ||
+                tool.Contains('/', StringComparison.Ordinal));
+    }
+
+    internal static string? TryExtractMcpServerName(string? tool)
+    {
+        if (string.IsNullOrWhiteSpace(tool))
+        {
+            return null;
+        }
+
+        var trimmed = tool.Trim();
+        if (trimmed.StartsWith("mcp__", StringComparison.OrdinalIgnoreCase))
+        {
+            var rest = trimmed[5..];
+            var sep = rest.IndexOf("__", StringComparison.Ordinal);
+            var server = sep > 0 ? rest[..sep].Trim() : string.Empty;
+            return string.IsNullOrWhiteSpace(server) ? null : server;
+        }
+
+        var colon = trimmed.IndexOf(':');
+        if (colon > 0)
+        {
+            var server = trimmed[..colon].Trim();
+            return string.IsNullOrWhiteSpace(server) ? null : server;
+        }
+
+        var slash = trimmed.IndexOf('/');
+        if (slash > 0)
+        {
+            var server = trimmed[..slash].Trim();
+            return string.IsNullOrWhiteSpace(server) ? null : server;
+        }
+
+        return null;
+    }
+
+    private static bool ContainsMcpMarker(string? text) =>
+        !string.IsNullOrWhiteSpace(text) &&
+        text.Contains("mcp", StringComparison.OrdinalIgnoreCase);
+
+    private void OnSecurityPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(SecurityPageViewModel.BlackboxModeIsAudit) or nameof(SecurityPageViewModel.BlackboxModeText))
+        {
+            OnPropertyChanged(nameof(CanSwitchAgentGuardToAuditMode));
+        }
     }
 
     private static bool IsNeuralPreExecEvent(BlackboxAuditEntry entry)
@@ -337,6 +605,13 @@ public sealed partial class AgentsPageViewModel
 
     partial void OnSelectedSeverityFilterChanged(string value) => ApplyFilters();
 
+    partial void OnShowSelfTestsChanged(bool value)
+    {
+        UpdateActivitySummary();
+        ApplyFilters();
+        ApplyFindingsProjection();
+    }
+
     internal void ApplyActivity(BlackboxAuditPage page)
     {
         _blockAlerts.MarkInitialized();
@@ -439,18 +714,22 @@ public sealed partial class AgentsPageViewModel
 
     private void UpdateActivitySummary()
     {
+        var visibleSource = ShowSelfTests
+            ? _allActivity
+            : _allActivity.Where(entry => !IsSelfTestEntry(entry)).ToList();
+
         // Distinct session ids, not session-category rows: many hosts emit no session_start,
         // so counting those rows showed 0 while hundreds of sessions were recorded.
-        var sessions = AgentActivityMetrics.CountSessions(_allActivity);
+        var sessions = AgentActivityMetrics.CountSessions(visibleSource);
         if (sessions == 0)
         {
-            sessions = _allActivity.Count(entry => entry.Category == "sessions");
+            sessions = visibleSource.Count(entry => entry.Category == "sessions");
         }
-        var apiCalls = _allActivity.Count(entry => entry.Category == "api");
-        var toolCalls = _allActivity.Count(entry => entry.Category == "tools");
-        var installs = _allActivity.Count(entry => entry.Category == "installs");
-        var files = _allActivity.Count(entry => entry.Category == "file");
-        var threats = _allActivity.Count(entry => entry.IsThreat);
+        var apiCalls = visibleSource.Count(entry => entry.Category == "api");
+        var toolCalls = visibleSource.Count(entry => entry.Category == "tools");
+        var installs = visibleSource.Count(entry => entry.Category == "installs");
+        var files = visibleSource.Count(entry => entry.Category == "file");
+        var threats = visibleSource.Count(entry => entry.IsThreat);
 
         SessionCount = sessions;
         ApiCallCount = apiCalls;
@@ -458,17 +737,21 @@ public sealed partial class AgentsPageViewModel
         InstallCount = installs;
         FileAccessCount = files;
         ThreatCount = threats;
-        BlockSummary = AgentBlockSummaryBuilder.Build(_agentEvidence.ReadRecent(4000));
+        var recentEvidence = _agentEvidence.ReadRecent(4000);
+        var visibleEvidence = ShowSelfTests
+            ? recentEvidence
+            : recentEvidence.Where(ev => !IsSelfTestSession(ev.Session)).ToList();
+        BlockSummary = AgentBlockSummaryBuilder.Build(visibleEvidence);
 
         ActivityBreakdownText =
             $"{sessions} sessions · {apiCalls} API calls · {toolCalls} tool calls · " +
             $"{installs} installs · {files} file accesses · {threats} threats";
         CanLoadMoreActivity = _allActivity.Count < _activityTotal && _allActivity.Count < ActivityMax;
-        ActivityStatusText = _allActivity.Count == 0
+        ActivityStatusText = visibleSource.Count == 0
             ? "No recorded agent activity yet."
             : _allActivity.Count >= _activityTotal
-                ? $"Showing all {_allActivity.Count} recorded event(s)."
-                : $"Showing {_allActivity.Count} of {_activityTotal} recorded event(s).";
+                ? $"Showing all {visibleSource.Count} recorded event(s)."
+                : $"Showing {visibleSource.Count} of {_activityTotal} recorded event(s).";
 
         UpdateActivityFreshness();
     }
@@ -499,7 +782,7 @@ public sealed partial class AgentsPageViewModel
     /// </summary>
     private void NotifyBlockedActivity(IReadOnlyList<BlackboxAuditEntry> added)
     {
-        var blocked = added.Where(entry => entry.IsBlocked).ToList();
+        var blocked = added.Where(entry => entry.IsBlocked && !IsSelfTestEntry(entry)).ToList();
         if (blocked.Count == 0)
         {
             return;
@@ -520,17 +803,29 @@ public sealed partial class AgentsPageViewModel
 
     internal void ApplyFindings(BlackboxFindingPage page)
     {
-        var selected = SelectedFinding;
         _allFindings.Clear();
         _allFindings.AddRange(page.Findings.OrderByDescending(finding => finding.Timestamp));
+        ApplyFindingsProjection();
+        if (SelectedHookEvidence is not null)
+        {
+            UpdateSelectedHookEvidenceDetails(SelectedHookEvidence);
+        }
+    }
+
+    private void ApplyFindingsProjection()
+    {
+        var selected = SelectedFinding;
+        var visibleFindings = ShowSelfTests
+            ? _allFindings
+            : _allFindings.Where(finding => !IsSelfTestFinding(finding)).ToList();
 
         // The audit refreshes every 15 seconds. Sync in place instead of calling Clear(), so row
         // containers stay attached across refreshes while preserving the active selection.
-        if (!Findings.SequenceEqual(_allFindings))
+        if (!Findings.SequenceEqual(visibleFindings))
         {
             var selectedKey = selected is null ? null : FindingIdentity(selected);
             _preservingFindingSelection = true;
-            CollectionSync.SyncInPlace(Findings, _allFindings);
+            CollectionSync.SyncInPlace(Findings, visibleFindings);
 
             _preservingFindingSelection = false;
             SelectedFinding = selectedKey is null
@@ -539,31 +834,27 @@ public sealed partial class AgentsPageViewModel
             HasSelectedFinding = SelectedFinding is not null;
         }
 
-        var blocked = _allFindings.Count(finding => finding.IsBlocked);
-        var flagged = _allFindings.Count(finding => finding.IsFlagged);
-        var fileAccess = _allFindings.Count(finding =>
+        var blocked = visibleFindings.Count(finding => finding.IsBlocked);
+        var flagged = visibleFindings.Count(finding => finding.IsFlagged);
+        var fileAccess = visibleFindings.Count(finding =>
             string.Equals(finding.Category, "fileaccess", StringComparison.OrdinalIgnoreCase));
-        var unresolved = _allFindings.Count(finding => !finding.IsBlocked);
+        var unresolved = visibleFindings.Count(finding => !finding.IsBlocked);
 
-        FindingCount = _allFindings.Count;
+        FindingCount = visibleFindings.Count;
         BlockedFindingCount = blocked;
         FlaggedFindingCount = flagged;
 
         ProtectedPathViolationsText = $"{fileAccess} protected-path finding(s)";
         UnresolvedText = $"{unresolved} unresolved or unverified finding(s)";
-        SummaryText = $"{_allFindings.Count} finding(s): {blocked} blocked, {flagged} flagged.";
+        SummaryText = $"{visibleFindings.Count} finding(s): {blocked} blocked, {flagged} flagged.";
 
-        var lastBlocked = _allFindings
+        var lastBlocked = visibleFindings
             .Where(finding => finding.IsBlocked)
             .OrderByDescending(finding => finding.Timestamp)
             .FirstOrDefault();
         LastBlockedText = lastBlocked is null
             ? "No blocked action observed."
             : $"{lastBlocked.DateTimeText} · {lastBlocked.Agent} · {lastBlocked.Tool} · {lastBlocked.Identifier}";
-        if (SelectedHookEvidence is not null)
-        {
-            UpdateSelectedHookEvidenceDetails(SelectedHookEvidence);
-        }
     }
 
     private static string FindingIdentity(BlackboxFinding finding) =>
@@ -676,6 +967,11 @@ public sealed partial class AgentsPageViewModel
         var filtered = new List<BlackboxAuditEntry>();
         foreach (var entry in _allActivity)
         {
+            if (!ShowSelfTests && IsSelfTestEntry(entry))
+            {
+                continue;
+            }
+
             if (!MatchesActivityFilter(entry, SelectedActivityFilter))
             {
                 continue;
@@ -722,7 +1018,12 @@ public sealed partial class AgentsPageViewModel
             HasSelectedActivity = false;
             SelectedActivityTitle = "Select an activity row to see details.";
             SelectedActivityRawText = string.Empty;
+            OnPropertyChanged(nameof(IsSelectedActivitySelfTest));
             OnPropertyChanged(nameof(CanAllowSelectedActivityToolInNeural));
+            OnPropertyChanged(nameof(CanAllowSelectedActivityMcpTool));
+            OnPropertyChanged(nameof(AllowSelectedActivityMcpToolLabel));
+            OnPropertyChanged(nameof(CanSwitchAgentGuardToAuditMode));
+            OnPropertyChanged(nameof(CanReportSelectedActivityFalsePositive));
             return;
         }
 
@@ -766,8 +1067,13 @@ public sealed partial class AgentsPageViewModel
         OnPropertyChanged(nameof(IsSelectedActivityPassed));
         OnPropertyChanged(nameof(SelectedActivityExplanationText));
         OnPropertyChanged(nameof(SelectedActivityEventDetailText));
+        OnPropertyChanged(nameof(IsSelectedActivitySelfTest));
         OnPropertyChanged(nameof(CanAllowSelectedActivityToolInNeural));
         OnPropertyChanged(nameof(AllowSelectedActivityToolLabel));
+        OnPropertyChanged(nameof(CanAllowSelectedActivityMcpTool));
+        OnPropertyChanged(nameof(AllowSelectedActivityMcpToolLabel));
+        OnPropertyChanged(nameof(CanSwitchAgentGuardToAuditMode));
+        OnPropertyChanged(nameof(CanReportSelectedActivityFalsePositive));
     }
 
     private void AddActivityDetail(string label, string? value)
@@ -1046,19 +1352,17 @@ public sealed partial class AgentsPageViewModel
             }
 
             var root = doc.RootElement;
-            if (root.TryGetProperty("wrapperKind", out var wrapper) &&
-                wrapper.ValueKind == JsonValueKind.String)
+            if (TryGetJsonString(root, "wrapperKind", "wrapper_kind") is { Length: > 0 } wrapper)
             {
-                AddActivityDetail("Wrapper", wrapper.GetString());
+                AddActivityDetail("Wrapper", wrapper);
             }
 
-            if (root.TryGetProperty("checkStage", out var stage) &&
-                stage.ValueKind == JsonValueKind.String)
+            if (TryGetJsonString(root, "checkStage", "check_stage") is { Length: > 0 } stage)
             {
-                AddActivityDetail("Check stage", stage.GetString());
+                AddActivityDetail("Check stage", stage);
             }
 
-            if (root.TryGetProperty("triggerFlags", out var flags) &&
+            if (TryGetJsonProperty(root, "triggerFlags", "trigger_flags", out var flags) &&
                 flags.ValueKind == JsonValueKind.Array)
             {
                 var items = new List<string>();
@@ -1079,11 +1383,57 @@ public sealed partial class AgentsPageViewModel
                     AddActivityDetail("Trigger flags", string.Join(", ", items));
                 }
             }
+
+            if (TryGetJsonString(root, "neuralFamily", "neural_family") is { Length: > 0 } neuralFamily)
+            {
+                AddActivityDetail("Neural family", neuralFamily);
+            }
+
+            if (TryGetJsonProperty(root, "neuralConfidence", "neural_confidence", out var confElement))
+            {
+                if (confElement.ValueKind == JsonValueKind.Number && confElement.TryGetDouble(out var confVal))
+                {
+                    var pct = Math.Round(confVal <= 1.0 ? confVal * 100.0 : confVal);
+                    AddActivityDetail("Neural confidence", $"{pct:0}% ({confVal.ToString("0.00", CultureInfo.InvariantCulture)})");
+                }
+                else if (confElement.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(confElement.GetString()))
+                {
+                    AddActivityDetail("Neural confidence", confElement.GetString());
+                }
+            }
         }
         catch (JsonException)
         {
         }
     }
+
+    private static string? ExtractDiagnosticString(string? rawJson, string camelName, string snakeName)
+    {
+        if (string.IsNullOrWhiteSpace(rawJson))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                ? TryGetJsonString(doc.RootElement, camelName, snakeName)
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static bool TryGetJsonProperty(JsonElement root, string primaryName, string alternateName, out JsonElement value) =>
+        root.TryGetProperty(primaryName, out value) || root.TryGetProperty(alternateName, out value);
+
+    private static string? TryGetJsonString(JsonElement root, string primaryName, string alternateName) =>
+        TryGetJsonProperty(root, primaryName, alternateName, out var prop) && prop.ValueKind == JsonValueKind.String
+            ? prop.GetString()?.Trim()
+            : null;
 
     internal static string RedactAndClamp(string value, int limit)
     {

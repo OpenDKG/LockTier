@@ -222,6 +222,7 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
         _cli = threatShareCli ?? new ThreatShareCli();
         Security = security ?? throw new ArgumentNullException(nameof(security));
         Security.GuardModeChanged += OnSecurityGuardModeChanged;
+        Security.PropertyChanged += OnSecurityPropertyChanged;
         ArgumentNullException.ThrowIfNull(ui);
         ArgumentNullException.ThrowIfNull(dialogs);
         ArgumentNullException.ThrowIfNull(timers);
@@ -426,6 +427,11 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
 
     [ObservableProperty]
     private string _selectedSeverityFilter = "All severities";
+
+    [ObservableProperty]
+    private bool _showSelfTests;
+
+    public string LastFalsePositiveIssueUrl { get; private set; } = string.Empty;
 
     [ObservableProperty]
     private string _activityStatusText = "Select the Agents page to load local Blackbox activity.";
@@ -673,6 +679,7 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
 
         _disposed = true;
         Security.GuardModeChanged -= OnSecurityGuardModeChanged;
+        Security.PropertyChanged -= OnSecurityPropertyChanged;
         _pageActive = false;
         _trayMonitoring = false;
         _timer.StopTimer();

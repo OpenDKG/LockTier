@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="using:LockTier.UI.Avalonia.Controls"
+             xmlns:vm="using:LockTier.UI.Avalonia"
              x:Class="LockTier.UI.Avalonia.Views.AgentDashboardView">
   <UserControl.Styles>
     <Style Selector=":is(TextBlock).tone-ok">
@@ -262,8 +263,12 @@
                       SelectedItem="{Binding AgentActivity.SelectedAgentFilter, Mode=TwoWay}" Width="136" Margin="0,2,8,2"
                       ToolTip.Tip="Filter by agent." />
             <ComboBox ItemsSource="{Binding AgentActivity.SeverityFilters}"
-                      SelectedItem="{Binding AgentActivity.SelectedSeverityFilter, Mode=TwoWay}" Width="144" Margin="0,2,0,2"
+                      SelectedItem="{Binding AgentActivity.SelectedSeverityFilter, Mode=TwoWay}" Width="144" Margin="0,2,8,2"
                       ToolTip.Tip="Filter by severity." />
+            <CheckBox Content="Show self-tests" IsChecked="{Binding AgentActivity.ShowSelfTests}"
+                      Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11"
+                      VerticalAlignment="Center" Margin="0,2,0,2"
+                      ToolTip.Tip="Include LockTier health probe (locktier-self-test) events in activity and counts." />
           </WrapPanel>
 
           <Grid ColumnDefinitions="*,Auto">
@@ -318,15 +323,22 @@
                           BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1">
                     <StackPanel Spacing="3">
                       <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
-                        <Border Grid.Column="0" Background="{DynamicResource LockTier.Surface}" CornerRadius="5" Padding="6,2" HorizontalAlignment="Left" VerticalAlignment="Center">
-                          <controls:LockTierSelectableTextBlock Text="{Binding SecurityOutcome}" FontSize="9.5" FontWeight="Bold"
-                                     ToolTip.Tip="{Binding SecurityOutcomeDetail}"
-                                     Classes="security outcome-passed"
-                                     Classes.outcome-blocked="{Binding IsBlocked}"
-                                     Classes.outcome-flagged="{Binding IsFlagged}"
-                                     Classes.threat="{Binding IsBlocked}"
-                                     Classes.flagged="{Binding IsFlagged}" />
-                        </Border>
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                          <Border Background="{DynamicResource LockTier.Surface}" CornerRadius="5" Padding="6,2" HorizontalAlignment="Left" VerticalAlignment="Center">
+                            <controls:LockTierSelectableTextBlock Text="{Binding SecurityOutcome}" FontSize="9.5" FontWeight="Bold"
+                                       ToolTip.Tip="{Binding SecurityOutcomeDetail}"
+                                       Classes="security outcome-passed"
+                                       Classes.outcome-blocked="{Binding IsBlocked}"
+                                       Classes.outcome-flagged="{Binding IsFlagged}"
+                                       Classes.threat="{Binding IsBlocked}"
+                                       Classes.flagged="{Binding IsFlagged}" />
+                          </Border>
+                          <Border Background="{DynamicResource LockTier.Surface}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="5" Padding="5,2" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                  IsVisible="{Binding SessionFull, Converter={x:Static vm:AgentsPageViewModel.IsSelfTestSessionConverter}}">
+                            <controls:LockTierSelectableTextBlock Text="SELF-TEST" FontSize="9" FontWeight="Bold"
+                                       Foreground="{DynamicResource LockTier.TextMuted}" />
+                          </Border>
+                        </StackPanel>
                         <controls:LockTierSelectableTextBlock Grid.Column="1" Text="{Binding ActionSummary}" FontSize="11.5"
                                    Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                         <controls:LockTierSelectableTextBlock Grid.Column="2" Text="{Binding Agent}" FontSize="10.5" FontWeight="SemiBold"
@@ -357,14 +369,21 @@
                 <StackPanel Spacing="7">
                   <Grid ColumnDefinitions="*,Auto">
                     <controls:LockTierSelectableTextBlock Grid.Column="0" Text="ACTIVITY INSPECTOR" Classes="kpi-label" VerticalAlignment="Center" />
-                    <Border Grid.Column="1" IsVisible="{Binding AgentActivity.HasSelectedActivity}" Background="{DynamicResource LockTier.Surface}" CornerRadius="5" Padding="7,2">
-                      <controls:LockTierSelectableTextBlock Text="{Binding AgentActivity.SelectedActivity.SecurityOutcome}" FontSize="9.5" FontWeight="Bold"
-                                 Classes="security outcome-passed"
-                                 Classes.outcome-blocked="{Binding AgentActivity.IsSelectedActivityBlocked}"
-                                 Classes.outcome-flagged="{Binding AgentActivity.IsSelectedActivityFlagged}"
-                                 Classes.threat="{Binding AgentActivity.IsSelectedActivityBlocked}"
-                                 Classes.flagged="{Binding AgentActivity.IsSelectedActivityFlagged}" />
-                    </Border>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" IsVisible="{Binding AgentActivity.HasSelectedActivity}">
+                      <Border Background="{DynamicResource LockTier.Surface}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="5" Padding="6,2"
+                              IsVisible="{Binding AgentActivity.IsSelectedActivitySelfTest}">
+                        <controls:LockTierSelectableTextBlock Text="SELF-TEST" FontSize="9" FontWeight="Bold"
+                                   Foreground="{DynamicResource LockTier.TextMuted}" />
+                      </Border>
+                      <Border Background="{DynamicResource LockTier.Surface}" CornerRadius="5" Padding="7,2">
+                        <controls:LockTierSelectableTextBlock Text="{Binding AgentActivity.SelectedActivity.SecurityOutcome}" FontSize="9.5" FontWeight="Bold"
+                                   Classes="security outcome-passed"
+                                   Classes.outcome-blocked="{Binding AgentActivity.IsSelectedActivityBlocked}"
+                                   Classes.outcome-flagged="{Binding AgentActivity.IsSelectedActivityFlagged}"
+                                   Classes.threat="{Binding AgentActivity.IsSelectedActivityBlocked}"
+                                   Classes.flagged="{Binding AgentActivity.IsSelectedActivityFlagged}" />
+                      </Border>
+                    </StackPanel>
                   </Grid>
 
                   <StackPanel Spacing="6" IsVisible="{Binding AgentActivity.HasSelectedActivity}">
@@ -417,10 +436,22 @@
                               Command="{Binding AgentActivity.CopyActivityDetailsCommand}" />
                       <Button Content="Copy JSON" Padding="9,4" FontSize="10.5" Margin="0,0,6,6"
                               Command="{Binding AgentActivity.CopyActivityJsonCommand}" />
-                      <Button Content="{Binding AgentActivity.AllowSelectedActivityToolLabel}" Padding="9,4" FontSize="10.5" Margin="0,0,0,6"
+                      <Button Content="{Binding AgentActivity.AllowSelectedActivityToolLabel}" Padding="9,4" FontSize="10.5" Margin="0,0,6,6"
                               IsVisible="{Binding AgentActivity.CanAllowSelectedActivityToolInNeural}"
                               Command="{Binding AgentActivity.AllowSelectedActivityToolInNeuralCommand}"
                               ToolTip.Tip="Add this tool to the Neural Pre-Execution Guard allowlist so future calls are not blocked." />
+                      <Button Content="{Binding AgentActivity.AllowSelectedActivityMcpToolLabel}" Padding="9,4" FontSize="10.5" Margin="0,0,6,6"
+                              IsVisible="{Binding AgentActivity.CanAllowSelectedActivityMcpTool}"
+                              Command="{Binding AgentActivity.AllowSelectedActivityMcpToolCommand}"
+                              ToolTip.Tip="Add this MCP tool and server to the Guard allowlist so future calls are not blocked." />
+                      <Button Content="Switch Agent Guard to Audit Mode" Padding="9,4" FontSize="10.5" Margin="0,0,6,6"
+                              IsVisible="{Binding AgentActivity.CanSwitchAgentGuardToAuditMode}"
+                              Command="{Binding AgentActivity.SwitchAgentGuardToAuditModeCommand}"
+                              ToolTip.Tip="Switch AI Agent Guard to Audit mode so events are logged without blocking." />
+                      <Button Content="Explain / Report False Positive" Padding="9,4" FontSize="10.5" Margin="0,0,0,6"
+                              IsVisible="{Binding AgentActivity.CanReportSelectedActivityFalsePositive}"
+                              Command="{Binding AgentActivity.ReportSelectedActivityFalsePositiveCommand}"
+                              ToolTip.Tip="Copy redacted diagnostic JSON to clipboard and open a pre-filled false-positive issue." />
                     </WrapPanel>
                   </StackPanel>
                   <controls:LockTierSelectableTextBlock Text="Click any recorded event on the left to inspect its full details."
@@ -462,11 +493,18 @@
                               BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1">
                         <StackPanel Spacing="3">
                           <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
-                            <Border Grid.Column="0" Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="5" Padding="6,2" HorizontalAlignment="Left" VerticalAlignment="Center">
-                              <controls:LockTierSelectableTextBlock Text="{Binding SecurityOutcome}" FontSize="9.5" FontWeight="Bold"
-                                         Classes="security"
-                                         Classes.threat="{Binding IsBlocked}" Classes.flagged="{Binding IsFlagged}" />
-                            </Border>
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                              <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="5" Padding="6,2" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                <controls:LockTierSelectableTextBlock Text="{Binding SecurityOutcome}" FontSize="9.5" FontWeight="Bold"
+                                           Classes="security"
+                                           Classes.threat="{Binding IsBlocked}" Classes.flagged="{Binding IsFlagged}" />
+                              </Border>
+                              <Border Background="{DynamicResource LockTier.SurfaceAlt}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="5" Padding="5,2" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                      IsVisible="{Binding Session, Converter={x:Static vm:AgentsPageViewModel.IsSelfTestSessionConverter}}">
+                                <controls:LockTierSelectableTextBlock Text="SELF-TEST" FontSize="9" FontWeight="Bold"
+                                           Foreground="{DynamicResource LockTier.TextMuted}" />
+                              </Border>
+                            </StackPanel>
                             <controls:LockTierSelectableTextBlock Grid.Column="1" Text="{Binding Identifier}" Classes="mono" FontSize="11.5"
                                        Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                             <controls:LockTierSelectableTextBlock Grid.Column="2" Text="{Binding Category}" FontSize="10.5" FontWeight="SemiBold"
