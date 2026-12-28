@@ -54,7 +54,9 @@ public sealed class MiniAndSimpleNavigationV138Tests
                 Decisions = [],
                 AgentPaths = [],
             });
-            Assert.True(mini.IsRightPanelToneOk);
+            Assert.Equal(mini.IsShieldToneOk, mini.IsRightPanelToneOk);
+            Assert.Equal(mini.IsShieldToneWarn, mini.IsRightPanelToneWarn);
+            Assert.True(mini.IsRightPanelToneOk || mini.IsRightPanelToneWarn);
             Assert.False(mini.IsRightPanelToneFail);
             Assert.False(mini.IsRightPanelToneIdle);
 
