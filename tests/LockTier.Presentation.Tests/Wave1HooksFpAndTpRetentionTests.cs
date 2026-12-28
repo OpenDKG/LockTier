@@ -619,11 +619,57 @@ console.log("WAVE1_OC_OK")
                     using (client)
                     using (var stream = client.GetStream())
                     {
-                        var buffer = new byte[16384];
-                        var read = await stream.ReadAsync(buffer, ct);
-                        var raw = Encoding.UTF8.GetString(buffer, 0, read);
-                        var bodyIdx = raw.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-                        var body = bodyIdx >= 0 ? raw[(bodyIdx + 4)..] : "";
+                        var ms = new MemoryStream();
+                        var buffer = new byte[4096];
+                        int headerEnd = -1;
+                        int contentLength = 0;
+                        while (!ct.IsCancellationRequested)
+                        {
+                            var read = await stream.ReadAsync(buffer, ct);
+                            if (read <= 0)
+                            {
+                                break;
+                            }
+
+                            ms.Write(buffer, 0, read);
+                            if (headerEnd < 0)
+                            {
+                                var current = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+                                headerEnd = current.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                                if (headerEnd >= 0)
+                                {
+                                    var expectContinue = false;
+                                    foreach (var line in current[..headerEnd].Split("\r\n"))
+                                    {
+                                        if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase) &&
+                                            int.TryParse(line["Content-Length:".Length..].Trim(), out var parsed))
+                                        {
+                                            contentLength = parsed;
+                                        }
+                                        else if (line.StartsWith("Expect:", StringComparison.OrdinalIgnoreCase) &&
+                                                 line.Contains("100-continue", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            expectContinue = true;
+                                        }
+                                    }
+
+                                    if (expectContinue && ms.Length < headerEnd + 4 + contentLength)
+                                    {
+                                        var cont = "HTTP/1.1 100 Continue\r\n\r\n"u8.ToArray();
+                                        await stream.WriteAsync(cont, ct);
+                                        await stream.FlushAsync(ct);
+                                    }
+                                }
+                            }
+
+                            if (headerEnd >= 0 && ms.Length >= headerEnd + 4 + contentLength)
+                            {
+                                break;
+                            }
+                        }
+
+                        var raw = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+                        var body = headerEnd >= 0 ? raw[(headerEnd + 4)..] : "";
                         try
                         {
                             using var doc = JsonDocument.Parse(body);
@@ -649,6 +695,8 @@ console.log("WAVE1_OC_OK")
                             respBody;
                         var bytes = Encoding.UTF8.GetBytes(resp);
                         await stream.WriteAsync(bytes, ct);
+                        await stream.FlushAsync(ct);
+                        try { client.Client.Shutdown(SocketShutdown.Send); } catch { }
                     }
                 }, ct);
             }

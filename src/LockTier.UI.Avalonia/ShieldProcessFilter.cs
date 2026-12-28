@@ -168,7 +168,10 @@ internal static class ShieldProcessFilter
         if (isMacOs)
         {
             return ProtectedProcesses.IsMacSystemPath(path) ||
-                   ProtectedProcesses.IsMacOwnPath(path, macBundleRoot);
+                   ProtectedProcesses.IsMacOwnPath(path, macBundleRoot) ||
+                   (!string.IsNullOrWhiteSpace(LocalAppData) &&
+                    (IsUnder(path, Path.Combine(LocalAppData, "Programs", "LockTier")) ||
+                     IsUnder(path, Path.Combine(LocalAppData, "LockTier", "modules"))));
         }
 
         if (isLinux)
