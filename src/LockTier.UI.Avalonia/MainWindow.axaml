@@ -712,10 +712,10 @@
         <Grid RowDefinitions="Auto,*,Auto" RowSpacing="8">
           <TextBox x:Name="QuickJumpSearchBox" Grid.Row="0"
                    PlaceholderText="Jump to domain, sub-tab, or tool…"
-                   Text="{Binding QuickJumpQuery, Mode=TwoWay}"
-                   KeyDown="OnQuickJumpSearchKeyDown" />
+                   Text="{Binding QuickJumpQuery, Mode=TwoWay}" />
           <ListBox x:Name="QuickJumpList" Grid.Row="1" Classes="flat-list" MaxHeight="320"
                    ItemsSource="{Binding FilteredQuickJumpItems}"
+                   SelectedItem="{Binding SelectedQuickJumpItem, Mode=TwoWay}"
                    Background="Transparent" BorderThickness="0"
                    ScrollViewer.HorizontalScrollBarVisibility="Disabled">
             <ListBox.ItemTemplate>

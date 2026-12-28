@@ -16,6 +16,7 @@ public sealed partial class SimpleHomePageViewModel : PageViewModel, IActivatabl
 {
     private const int MaxRecentAgentEntries = 15;
     private bool _isActive = true;
+    private bool _agentActivitySyncQueued;
 
     private readonly Action _openFirewall;
     private readonly Action _openPrivacyOverview;
@@ -310,6 +311,7 @@ public sealed partial class SimpleHomePageViewModel : PageViewModel, IActivatabl
 
     public void Dispose()
     {
+        _isActive = false;
         Firewall.PropertyChanged -= OnChildPropertyChanged;
         PrivacyShield.PropertyChanged -= OnChildPropertyChanged;
         Overview.PropertyChanged -= OnChildPropertyChanged;
@@ -341,8 +343,72 @@ public sealed partial class SimpleHomePageViewModel : PageViewModel, IActivatabl
 
     private void OnAgentActivityCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        if (!_isActive) return;
-        SyncRecentAgentActivity();
+        if (!_isActive)
+        {
+            return;
+        }
+
+        if (e.Action == NotifyCollectionChangedAction.Reset)
+        {
+            RecentAgentActivity.Clear();
+            OnPropertyChanged(nameof(HasAgentActivity));
+        }
+        else if (e.Action == NotifyCollectionChangedAction.Add && e.NewItems is not null)
+        {
+            if (e.NewStartingIndex >= 0 && e.NewStartingIndex < MaxRecentAgentEntries)
+            {
+                if (e.NewStartingIndex == RecentAgentActivity.Count)
+                {
+                    foreach (var item in e.NewItems)
+                    {
+                        if (RecentAgentActivity.Count >= MaxRecentAgentEntries)
+                        {
+                            break;
+                        }
+
+                        if (item is BlackboxAuditEntry entry)
+                        {
+                            RecentAgentActivity.Add(entry);
+                        }
+                    }
+
+                    OnPropertyChanged(nameof(HasAgentActivity));
+                }
+                else
+                {
+                    SyncRecentAgentActivity();
+                }
+            }
+        }
+        else
+        {
+            SyncRecentAgentActivity();
+        }
+
+        if (global::Avalonia.Application.Current is null)
+        {
+            FlushAgentActivityCollectionChanged();
+            return;
+        }
+
+        if (_agentActivitySyncQueued)
+        {
+            return;
+        }
+
+        _agentActivitySyncQueued = true;
+        global::Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            _agentActivitySyncQueued = false;
+            if (_isActive)
+            {
+                FlushAgentActivityCollectionChanged();
+            }
+        }, global::Avalonia.Threading.DispatcherPriority.Background);
+    }
+
+    private void FlushAgentActivityCollectionChanged()
+    {
         OnPropertyChanged(nameof(AgentActivityCountText));
         OnPropertyChanged(nameof(AgentActivitySummaryText));
     }
@@ -380,6 +446,7 @@ public sealed partial class SimpleHomePageViewModel : PageViewModel, IActivatabl
         OnPropertyChanged(nameof(PrivacyStatusText));
         OnPropertyChanged(nameof(PrivacyActionText));
         OnPropertyChanged(nameof(CanTogglePrivacy));
+        OnPropertyChanged(nameof(HasOnlineApps));
         OnPropertyChanged(nameof(OnlineAppsSummaryText));
         OnPropertyChanged(nameof(AiGuardSummaryText));
         OnPropertyChanged(nameof(AgentGuardBadgeText));

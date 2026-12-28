@@ -154,6 +154,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
     private bool _isActive = true;
     private bool _firewallSyncQueued;
+    private bool _agentsSyncQueued;
     private bool _privacySyncQueued;
 
     private string? _selectedShieldId;
@@ -549,6 +550,8 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
     public bool IsAgentGuardToneFail => Agents.Enforcement.IsUnprotected;
 
+    public bool IsAgentGuardToneIdle => !IsAgentGuardToneOk && !IsAgentGuardToneWarn && !IsAgentGuardToneFail;
+
     public string ThreatShieldModeShort => ThreatShield is null
         ? "OFF"
         : ThreatShield.IsBlockMode ? "BLK" : "AUD";
@@ -841,6 +844,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
     public void Dispose()
     {
+        _isActive = false;
         Overview.PropertyChanged -= OnChildPropertyChanged;
         Firewall.PropertyChanged -= OnChildPropertyChanged;
         PrivacyShield.PropertyChanged -= OnChildPropertyChanged;
@@ -909,8 +913,79 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
             return;
         }
 
+        if (e.Action == NotifyCollectionChangedAction.Reset)
+        {
+            RecentAgentActivity.Clear();
+            FilteredAgentActivity.Clear();
+            OnPropertyChanged(nameof(HasAgentActivity));
+            OnPropertyChanged(nameof(HasFilteredAgentActivity));
+            OnPropertyChanged(nameof(FilteredAgentActivityCountText));
+            OnPropertyChanged(nameof(RightPanelFooterSummary));
+        }
+        else if (e.Action == NotifyCollectionChangedAction.Add && e.NewItems is not null)
+        {
+            if (e.NewStartingIndex >= 0 && e.NewStartingIndex < MaxRecentAgentEntries)
+            {
+                if (e.NewStartingIndex == RecentAgentActivity.Count)
+                {
+                    foreach (var item in e.NewItems)
+                    {
+                        if (RecentAgentActivity.Count >= MaxRecentAgentEntries)
+                        {
+                            break;
+                        }
+
+                        if (item is BlackboxAuditEntry entry)
+                        {
+                            RecentAgentActivity.Add(entry);
+                            if (MatchesAgentFilter(entry))
+                            {
+                                FilteredAgentActivity.Add(new MiniAgentActivityRow(entry));
+                            }
+                        }
+                    }
+
+                    OnPropertyChanged(nameof(HasAgentActivity));
+                    OnPropertyChanged(nameof(HasFilteredAgentActivity));
+                    OnPropertyChanged(nameof(FilteredAgentActivityCountText));
+                    OnPropertyChanged(nameof(RightPanelFooterSummary));
+                }
+                else
+                {
+                    SyncRecentAgentActivity();
+                }
+            }
+        }
+        else
+        {
+            SyncRecentAgentActivity();
+        }
+
+        if (global::Avalonia.Application.Current is null)
+        {
+            FlushAgentsCollectionChanged();
+            return;
+        }
+
+        if (_agentsSyncQueued)
+        {
+            return;
+        }
+
+        _agentsSyncQueued = true;
+        global::Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            _agentsSyncQueued = false;
+            if (_isActive)
+            {
+                FlushAgentsCollectionChanged();
+            }
+        }, global::Avalonia.Threading.DispatcherPriority.Background);
+    }
+
+    private void FlushAgentsCollectionChanged()
+    {
         SyncBlockedAgents();
-        SyncRecentAgentActivity();
         SyncAttentionItems();
         SyncRadialCockpitState();
         OnPropertyChanged(nameof(AgentsBlockedCountText));
@@ -946,14 +1021,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         FilteredAgentActivity.Clear();
         foreach (var entry in RecentAgentActivity)
         {
-            var include = _agentActivityFilter switch
-            {
-                "blocked" => entry.IsBlocked || string.Equals(entry.SecurityOutcome, "BLOCKED", StringComparison.OrdinalIgnoreCase),
-                "flagged" => entry.IsFlagged || string.Equals(entry.SecurityOutcome, "FLAGGED", StringComparison.OrdinalIgnoreCase),
-                _ => true,
-            };
-
-            if (include)
+            if (MatchesAgentFilter(entry))
             {
                 var row = new MiniAgentActivityRow(entry);
                 if (expandedKeys.Contains(AgentRowKey(row)))
@@ -967,7 +1035,16 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
         OnPropertyChanged(nameof(HasFilteredAgentActivity));
         OnPropertyChanged(nameof(FilteredAgentActivityCountText));
+        OnPropertyChanged(nameof(RightPanelFooterSummary));
     }
+
+    private bool MatchesAgentFilter(BlackboxAuditEntry entry) =>
+        _agentActivityFilter switch
+        {
+            "blocked" => entry.IsBlocked || string.Equals(entry.SecurityOutcome, "BLOCKED", StringComparison.OrdinalIgnoreCase),
+            "flagged" => entry.IsFlagged || string.Equals(entry.SecurityOutcome, "FLAGGED", StringComparison.OrdinalIgnoreCase),
+            _ => true,
+        };
 
     private static string AgentRowKey(MiniAgentActivityRow row) =>
         $"{row.DateTimeText}|{row.Agent}|{row.ToolOrAction}|{row.DetailLine}|{row.SecurityOutcome}";
@@ -1036,10 +1113,13 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         OnPropertyChanged(nameof(IsAgentGuardToneOk));
         OnPropertyChanged(nameof(IsAgentGuardToneWarn));
         OnPropertyChanged(nameof(IsAgentGuardToneFail));
+        OnPropertyChanged(nameof(IsAgentGuardToneIdle));
         OnPropertyChanged(nameof(ThreatShieldModeShort));
         OnPropertyChanged(nameof(IsThreatShieldToneOk));
         OnPropertyChanged(nameof(IsThreatShieldToneWarn));
         OnPropertyChanged(nameof(IsThreatShieldToneIdle));
+        OnPropertyChanged(nameof(IsNeuralOn));
+        OnPropertyChanged(nameof(NeuralButtonText));
         OnPropertyChanged(nameof(NeuralModeShort));
         OnPropertyChanged(nameof(FirewallModeShort));
         OnPropertyChanged(nameof(PrivacyModeShort));
@@ -1141,6 +1221,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
             OnPropertyChanged(nameof(IsAgentGuardToneOk));
             OnPropertyChanged(nameof(IsAgentGuardToneWarn));
             OnPropertyChanged(nameof(IsAgentGuardToneFail));
+            OnPropertyChanged(nameof(IsAgentGuardToneIdle));
             OnPropertyChanged(nameof(AgentsBlockedCountText));
             SyncAttentionItems();
             SyncRadialCockpitState();
@@ -1251,7 +1332,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         {
             "agent" =>
             [
-                new("Mode", IsAgentGuardBlock ? "BLOCK" : "AUDIT", IsAgentGuardBlock ? "ok" : "warn", "agent", "all"),
+                new("Mode", Agents.Security.BlackboxModeIsOff ? "OFF" : (IsAgentGuardBlock ? "BLOCK" : "AUDIT"), IsAgentGuardBlock ? "ok" : (Agents.Security.BlackboxModeIsOff ? "default" : "warn"), "agent", "all"),
                 new("Active rules", Agents.ActiveRulesCountText, "default", "agent", "all"),
                 new("Tool calls", Agents.ToolCallCount.ToString("N0", CultureInfo.InvariantCulture), "default", "agent", "all"),
                 new("Blocked", Agents.BlockSummary.Blocked.ToString("N0", CultureInfo.InvariantCulture), Agents.BlockSummary.Blocked > 0 ? "critical" : "default", "agent", "blocked"),

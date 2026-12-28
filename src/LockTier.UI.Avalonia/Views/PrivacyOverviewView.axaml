@@ -84,48 +84,48 @@
                 ToolTip.Tip="Click to configure Privacy Shield blocklists and profiles">
           <StackPanel Spacing="3">
             <Border Width="24" Height="2" CornerRadius="1.5" Background="{DynamicResource LockTier.Accent}" HorizontalAlignment="Left" />
-            <controls:LockTierSelectableTextBlock Text="ACTIVE RULES" Classes="kpi-label" />
-            <controls:LockTierSelectableTextBlock Text="{Binding PrivacyShield.RuleCountText}" Classes="kpi-value" FontSize="23" />
+            <controls:LockTierSelectableTextBlock Text="ACTIVE RULES" Classes="kpi-label" IsHitTestVisible="False" />
+            <controls:LockTierSelectableTextBlock Text="{Binding PrivacyShield.RuleCountText}" Classes="kpi-value" FontSize="23" IsHitTestVisible="False" />
             <controls:LockTierSelectableTextBlock Text="{Binding PrivacyShield.ProfileSummaryText}"
-                                               Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" TextTrimming="CharacterEllipsis" />
+                                               Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" TextTrimming="CharacterEllipsis" IsHitTestVisible="False" />
           </StackPanel>
         </Button>
         <Button Grid.Column="2" Classes="kpi-card" Padding="14,10" Command="{Binding PrivacyShield.RefreshCommand}"
                 ToolTip.Tip="Click to refresh live DNS query stats">
           <StackPanel Spacing="3">
             <Border Width="24" Height="2" CornerRadius="1.5" Background="{DynamicResource LockTier.Download}" HorizontalAlignment="Left" />
-            <controls:LockTierSelectableTextBlock Text="QUERIES" Classes="kpi-label" />
-            <controls:LockTierSelectableTextBlock Text="{Binding PrivacyShield.QueriesCountText}" Classes="kpi-value" FontSize="23" />
+            <controls:LockTierSelectableTextBlock Text="QUERIES" Classes="kpi-label" IsHitTestVisible="False" />
+            <controls:LockTierSelectableTextBlock Text="{Binding PrivacyShield.QueriesCountText}" Classes="kpi-value" FontSize="23" IsHitTestVisible="False" />
             <controls:LockTierSelectableTextBlock Text="{Binding PrivacyShield.EndpointSummaryText}"
-                                               Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" TextTrimming="CharacterEllipsis" />
+                                               Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" TextTrimming="CharacterEllipsis" IsHitTestVisible="False" />
           </StackPanel>
         </Button>
         <Button Grid.Column="4" Classes="kpi-card" Padding="14,10" Command="{Binding OpenSettingsCommand}"
                 ToolTip.Tip="Click to manage allowlist and DNS settings">
           <StackPanel Spacing="3">
             <Border Width="24" Height="2" CornerRadius="1.5" Background="{DynamicResource LockTier.Success}" HorizontalAlignment="Left" />
-            <controls:LockTierSelectableTextBlock Text="ALLOWED" Classes="kpi-label" />
-            <controls:LockTierSelectableTextBlock Text="{Binding PrivacyShield.AllowedCountText}" Classes="kpi-value" FontSize="23" />
-            <controls:LockTierSelectableTextBlock Text="forwarded upstream" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" />
+            <controls:LockTierSelectableTextBlock Text="ALLOWED" Classes="kpi-label" IsHitTestVisible="False" />
+            <controls:LockTierSelectableTextBlock Text="{Binding PrivacyShield.AllowedCountText}" Classes="kpi-value" FontSize="23" IsHitTestVisible="False" />
+            <controls:LockTierSelectableTextBlock Text="forwarded upstream" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" IsHitTestVisible="False" />
           </StackPanel>
         </Button>
         <Button Grid.Column="6" Classes="kpi-card" Padding="14,10" Command="{Binding PrivacyShield.ToggleRecentBlockedCommand}"
                 ToolTip.Tip="Click to toggle expanded recently blocked domains">
           <StackPanel Spacing="3">
             <Border Width="24" Height="2" CornerRadius="1.5" Background="{DynamicResource LockTier.Critical}" HorizontalAlignment="Left" />
-            <controls:LockTierSelectableTextBlock Text="BLOCKED" Classes="kpi-label" />
-            <controls:LockTierSelectableTextBlock Text="{Binding PrivacyShield.BlockedCountText}" Classes="kpi-value" FontSize="23" />
+            <controls:LockTierSelectableTextBlock Text="BLOCKED" Classes="kpi-label" IsHitTestVisible="False" />
+            <controls:LockTierSelectableTextBlock Text="{Binding PrivacyShield.BlockedCountText}" Classes="kpi-value" FontSize="23" IsHitTestVisible="False" />
             <controls:LockTierSelectableTextBlock Text="{Binding PrivacyShield.BlockRateText}"
-                                               Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" />
+                                               Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" IsHitTestVisible="False" />
           </StackPanel>
         </Button>
         <Button Grid.Column="8" Classes="kpi-card" Padding="14,10" Command="{Binding PrivacyShield.RefreshCommand}"
                 ToolTip.Tip="Click to refresh resolver health">
           <StackPanel Spacing="3">
             <Border Width="24" Height="2" CornerRadius="1.5" Background="{DynamicResource LockTier.Warning}" HorizontalAlignment="Left" />
-            <controls:LockTierSelectableTextBlock Text="ERRORS" Classes="kpi-label" />
-            <controls:LockTierSelectableTextBlock Text="{Binding PrivacyShield.ErrorsCountText}" Classes="kpi-value" FontSize="23" />
-            <controls:LockTierSelectableTextBlock Text="upstream / parse failures" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" />
+            <controls:LockTierSelectableTextBlock Text="ERRORS" Classes="kpi-label" IsHitTestVisible="False" />
+            <controls:LockTierSelectableTextBlock Text="{Binding PrivacyShield.ErrorsCountText}" Classes="kpi-value" FontSize="23" IsHitTestVisible="False" />
+            <controls:LockTierSelectableTextBlock Text="upstream / parse failures" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" IsHitTestVisible="False" />
           </StackPanel>
         </Button>
       </Grid>

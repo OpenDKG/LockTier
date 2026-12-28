@@ -64,6 +64,27 @@ public partial class MainWindow : Window
         SizeChanged += OnWindowSizeChanged;
         AddHandler(PointerPressedEvent, OnWindowPointerPressed, RoutingStrategies.Tunnel, handledEventsToo: true);
         AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel, handledEventsToo: false);
+        AttachPopupEscapeHandler(TotalScanPopup);
+        AttachPopupEscapeHandler(UpdatePopup);
+        AttachPopupEscapeHandler(AlertsPopup);
+        AttachPopupEscapeHandler(AppearancePopup);
+        AttachPopupEscapeHandler(QuickJumpPopup);
+        QuickJumpSearchBox?.AddHandler(KeyDownEvent, OnQuickJumpSearchKeyDown, RoutingStrategies.Tunnel, handledEventsToo: false);
+    }
+
+    private static void AttachPopupEscapeHandler(global::Avalonia.Controls.Primitives.Popup? popup)
+    {
+        if (popup?.Child is Control root)
+        {
+            root.AddHandler(KeyDownEvent, (_, e) =>
+            {
+                if (e.Key == Key.Escape && popup.IsOpen)
+                {
+                    popup.IsOpen = false;
+                    e.Handled = true;
+                }
+            }, RoutingStrategies.Tunnel, handledEventsToo: false);
+        }
     }
 
     /// <summary>
@@ -228,6 +249,11 @@ public partial class MainWindow : Window
         if (e.PropertyName == nameof(ShellViewModel.SelectedPage))
         {
             RunPageEnterAnimation();
+        }
+
+        if (e.PropertyName == nameof(ShellViewModel.QuickJumpQuery) && QuickJumpList is not null)
+        {
+            QuickJumpList.SelectedIndex = _shell.FilteredQuickJumpItems.Count > 0 ? 0 : -1;
         }
     }
 

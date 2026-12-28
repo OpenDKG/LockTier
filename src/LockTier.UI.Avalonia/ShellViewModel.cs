@@ -906,7 +906,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         MiniHome.GroupLabel = null;
         MiniHome.NavDisplayTitle = string.Empty;
 
-        _contextualReturnPage = null;
+        _contextualReturnStack.Clear();
         _explicitActiveSubTab = null;
         NavigationPages.Clear();
         if (mode == UiMode.Mini)
@@ -983,7 +983,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             }
         }
 
-        if (!initialSetup && (previous is null || (ResolveDomainRootPage(previous) is null &&
+        if (!initialSetup && (mode is UiMode.Mini or UiMode.Simple || previous is null || (ResolveDomainRootPage(previous) is null &&
             !ReferenceEquals(previous, Settings) && !ReferenceEquals(previous, Support) && !ReferenceEquals(previous, AboutLockTier))))
         {
             SelectedPage = NavigationPages[0];
@@ -1198,7 +1198,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         if (NavigationPages.Contains(value))
         {
             _lastNavigationPage = value;
-            _contextualReturnPage = null;
+            _contextualReturnStack.Clear();
         }
 
         SyncActiveDomainSubTabs(value);
@@ -1222,16 +1222,16 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     private readonly ILoopbackListenerInspector? _listenerInspector;
     private PageViewModel? _activePage;
-    private PageViewModel? _contextualReturnPage;
+    private readonly Stack<PageViewModel> _contextualReturnStack = new();
     private PageViewModel? _lastNavigationPage;
     private bool _presentationVisible = true;
 
     /// <summary>True while a Simple/Mini surface shows a page outside its sidebar.</summary>
-    public bool HasContextualReturn => _contextualReturnPage is not null;
+    public bool HasContextualReturn => _contextualReturnStack.Count > 0;
 
     /// <summary>Label for the contextual back control.</summary>
     public string ContextualReturnText =>
-        _contextualReturnPage is null ? string.Empty : $"Back to {_contextualReturnPage.Title}";
+        _contextualReturnStack.Count == 0 ? string.Empty : $"Back to {_contextualReturnStack.Peek().Title}";
 
     /// <summary>
     /// Sidebar selection. A contextual sub-page keeps its parent section highlighted instead of
@@ -1275,7 +1275,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         if (ReferenceEquals(SelectedNavigationPage, page) && !ReferenceEquals(SelectedPage, page))
         {
             _explicitActiveSubTab = null;
-            _contextualReturnPage = null;
+            _contextualReturnStack.Clear();
             SelectedPage = page;
             RaiseNavigationStateChanged();
         }
@@ -1293,22 +1293,33 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             _lastNavigationPage = SelectedPage;
         }
 
-        var fromHome = ReferenceEquals(SelectedPage, SimpleHome) || ReferenceEquals(SelectedPage, MiniHome);
-        var returnTarget = (!NavigationPages.Contains(page) || (fromHome && !ReferenceEquals(page, SelectedPage)))
-            ? SelectedPage
-            : null;
+        if (_contextualReturnStack.Count > 0 && ReferenceEquals(_contextualReturnStack.Peek(), page))
+        {
+            _contextualReturnStack.Pop();
+            SelectedPage = page;
+            RaiseNavigationStateChanged();
+            return;
+        }
+
+        var previous = SelectedPage;
+        var fromHome = ReferenceEquals(previous, SimpleHome) || ReferenceEquals(previous, MiniHome);
+        var shouldPushReturn = !ReferenceEquals(page, previous) &&
+            (!NavigationPages.Contains(page) || fromHome);
         SelectedPage = page;
-        _contextualReturnPage = returnTarget;
+        if (shouldPushReturn && (_contextualReturnStack.Count == 0 || !ReferenceEquals(_contextualReturnStack.Peek(), previous)))
+        {
+            _contextualReturnStack.Push(previous);
+        }
+
         RaiseNavigationStateChanged();
     }
 
     [RelayCommand]
     private void GoBack()
     {
-        var target = _contextualReturnPage;
-        _contextualReturnPage = null;
-        if (target is not null)
+        if (_contextualReturnStack.Count > 0)
         {
+            var target = _contextualReturnStack.Pop();
             SelectedPage = target;
         }
 
@@ -1437,6 +1448,10 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         if (_presentationVisible)
         {
             (SelectedPage as IActivatablePage)?.Activate();
+        }
+        else
+        {
+            (_activePage as IActivatablePage)?.Deactivate();
         }
         RefreshStatus();
         _updateTimer.Start();

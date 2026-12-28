@@ -113,9 +113,9 @@
                 ToolTip.Tip="Click to show all evaluated activity">
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel Spacing="3">
-              <controls:LockTierSelectableTextBlock Text="CHECKED" Classes="kpi-label" />
-              <controls:LockTierSelectableTextBlock Text="{Binding TotalCheckedCount}" Classes="kpi-value" FontSize="26" />
-              <controls:LockTierSelectableTextBlock Text="indicators evaluated" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" />
+              <controls:LockTierSelectableTextBlock Text="CHECKED" Classes="kpi-label" IsHitTestVisible="False" />
+              <controls:LockTierSelectableTextBlock Text="{Binding TotalCheckedCount}" Classes="kpi-value" FontSize="26" IsHitTestVisible="False" />
+              <controls:LockTierSelectableTextBlock Text="indicators evaluated" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" IsHitTestVisible="False" />
             </StackPanel>
             <Border Grid.Column="1" Width="30" Height="30" CornerRadius="8" Background="{DynamicResource LockTier.AccentSoft}" VerticalAlignment="Top">
               <PathIcon Width="15" Height="15" Foreground="{DynamicResource LockTier.Accent}" Data="{DynamicResource LockTier.Icon.Connections}" />
@@ -127,9 +127,9 @@
                 ToolTip.Tip="Click to filter activity to Blocked threats">
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel Spacing="3">
-              <controls:LockTierSelectableTextBlock Text="BLOCKED" Classes="kpi-label" />
-              <controls:LockTierSelectableTextBlock Text="{Binding BlockedHitCount}" Classes="kpi-value" FontSize="26" Foreground="{DynamicResource LockTier.Critical}" />
-              <controls:LockTierSelectableTextBlock Text="enforced threat blocks" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" />
+              <controls:LockTierSelectableTextBlock Text="BLOCKED" Classes="kpi-label" IsHitTestVisible="False" />
+              <controls:LockTierSelectableTextBlock Text="{Binding BlockedHitCount}" Classes="kpi-value" FontSize="26" Foreground="{DynamicResource LockTier.Critical}" IsHitTestVisible="False" />
+              <controls:LockTierSelectableTextBlock Text="enforced threat blocks" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" IsHitTestVisible="False" />
             </StackPanel>
             <Border Grid.Column="1" Width="30" Height="30" CornerRadius="8" Background="{DynamicResource LockTier.SurfaceAlt}" VerticalAlignment="Top">
               <PathIcon Width="15" Height="15" Foreground="{DynamicResource LockTier.Critical}" Data="{DynamicResource LockTier.Icon.ShieldCheck}" />
@@ -141,9 +141,9 @@
                 ToolTip.Tip="Click to filter activity to Audited / Flagged alerts">
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel Spacing="3">
-              <controls:LockTierSelectableTextBlock Text="AUDITED / FLAGGED" Classes="kpi-label" />
-              <controls:LockTierSelectableTextBlock Text="{Binding AuditedFlaggedCount}" Classes="kpi-value" FontSize="26" Foreground="{DynamicResource LockTier.Warning}" />
-              <controls:LockTierSelectableTextBlock Text="audit &amp; local heuristic alerts" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" />
+              <controls:LockTierSelectableTextBlock Text="AUDITED / FLAGGED" Classes="kpi-label" IsHitTestVisible="False" />
+              <controls:LockTierSelectableTextBlock Text="{Binding AuditedFlaggedCount}" Classes="kpi-value" FontSize="26" Foreground="{DynamicResource LockTier.Warning}" IsHitTestVisible="False" />
+              <controls:LockTierSelectableTextBlock Text="audit &amp; local heuristic alerts" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" IsHitTestVisible="False" />
             </StackPanel>
             <Border Grid.Column="1" Width="30" Height="30" CornerRadius="8" Background="{DynamicResource LockTier.SurfaceAlt}" VerticalAlignment="Top">
               <PathIcon Width="15" Height="15" Foreground="{DynamicResource LockTier.Warning}" Data="{DynamicResource LockTier.Icon.Bell}" />
@@ -155,9 +155,9 @@
                 ToolTip.Tip="Click to refresh verified LockTierGuard feed">
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel Spacing="3">
-              <controls:LockTierSelectableTextBlock Text="SYNCED INDICATORS" Classes="kpi-label" />
-              <controls:LockTierSelectableTextBlock Text="{Binding SyncedIndicatorsText}" Classes="kpi-value" FontSize="26" />
-              <controls:LockTierSelectableTextBlock Text="{Binding BloomFingerprintText}" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="10.5" TextTrimming="CharacterEllipsis" />
+              <controls:LockTierSelectableTextBlock Text="SYNCED INDICATORS" Classes="kpi-label" IsHitTestVisible="False" />
+              <controls:LockTierSelectableTextBlock Text="{Binding SyncedIndicatorsText}" Classes="kpi-value" FontSize="26" IsHitTestVisible="False" />
+              <controls:LockTierSelectableTextBlock Text="{Binding BloomFingerprintText}" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="10.5" TextTrimming="CharacterEllipsis" IsHitTestVisible="False" />
             </StackPanel>
             <Border Grid.Column="1" Width="30" Height="30" CornerRadius="8" Background="{DynamicResource LockTier.SurfaceAlt}" VerticalAlignment="Top">
               <PathIcon Width="15" Height="15" Foreground="{DynamicResource LockTier.Success}" Data="{DynamicResource LockTier.Icon.Firewall}" />

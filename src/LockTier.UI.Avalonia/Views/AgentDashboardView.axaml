@@ -153,9 +153,9 @@
                 ToolTip.Tip="Click to filter activity to Tool calls">
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel Spacing="3">
-              <controls:LockTierSelectableTextBlock Text="TOOL CALLS" Classes="kpi-label" />
-              <controls:LockTierSelectableTextBlock Text="{Binding AgentActivity.ToolCallCount}" Classes="kpi-value" FontSize="26" />
-              <controls:LockTierSelectableTextBlock Text="{Binding AgentActivity.SessionCount, StringFormat={}{0} sessions · observed by guard}" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" TextTrimming="CharacterEllipsis" />
+              <controls:LockTierSelectableTextBlock Text="TOOL CALLS" Classes="kpi-label" IsHitTestVisible="False" />
+              <controls:LockTierSelectableTextBlock Text="{Binding AgentActivity.ToolCallCount}" Classes="kpi-value" FontSize="26" IsHitTestVisible="False" />
+              <controls:LockTierSelectableTextBlock Text="{Binding AgentActivity.SessionCount, StringFormat={}{0} sessions · observed by guard}" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" TextTrimming="CharacterEllipsis" IsHitTestVisible="False" />
             </StackPanel>
             <Border Grid.Column="1" Width="30" Height="30" CornerRadius="8" Background="{DynamicResource LockTier.AccentSoft}" VerticalAlignment="Top">
               <PathIcon Width="15" Height="15" Foreground="{DynamicResource LockTier.Accent}" Data="{DynamicResource LockTier.Icon.AgentStats}" />
@@ -167,9 +167,9 @@
                 ToolTip.Tip="Click to filter activity to Blocked &amp; Threat findings">
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel Spacing="3">
-              <controls:LockTierSelectableTextBlock Text="BLOCKED FINDINGS" Classes="kpi-label" />
-              <controls:LockTierSelectableTextBlock Text="{Binding AgentActivity.BlockedFindingCount}" Classes="kpi-value" FontSize="26" Foreground="{DynamicResource LockTier.Critical}" />
-              <controls:LockTierSelectableTextBlock Text="explicit block decisions in the audit" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" />
+              <controls:LockTierSelectableTextBlock Text="BLOCKED FINDINGS" Classes="kpi-label" IsHitTestVisible="False" />
+              <controls:LockTierSelectableTextBlock Text="{Binding AgentActivity.BlockedFindingCount}" Classes="kpi-value" FontSize="26" Foreground="{DynamicResource LockTier.Critical}" IsHitTestVisible="False" />
+              <controls:LockTierSelectableTextBlock Text="explicit block decisions in the audit" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" IsHitTestVisible="False" />
             </StackPanel>
             <Border Grid.Column="1" Width="30" Height="30" CornerRadius="8" Background="{DynamicResource LockTier.SurfaceAlt}" VerticalAlignment="Top">
               <PathIcon Width="15" Height="15" Foreground="{DynamicResource LockTier.Critical}" Data="{DynamicResource LockTier.Icon.ShieldCheck}" />
@@ -181,9 +181,9 @@
                 ToolTip.Tip="Click to filter activity to Flagged &amp; Threat findings">
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel Spacing="3">
-              <controls:LockTierSelectableTextBlock Text="FLAGGED" Classes="kpi-label" />
-              <controls:LockTierSelectableTextBlock Text="{Binding AgentActivity.FlaggedFindingCount}" Classes="kpi-value" FontSize="26" Foreground="{DynamicResource LockTier.Warning}" />
-              <controls:LockTierSelectableTextBlock Text="signals without a block" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" />
+              <controls:LockTierSelectableTextBlock Text="FLAGGED" Classes="kpi-label" IsHitTestVisible="False" />
+              <controls:LockTierSelectableTextBlock Text="{Binding AgentActivity.FlaggedFindingCount}" Classes="kpi-value" FontSize="26" Foreground="{DynamicResource LockTier.Warning}" IsHitTestVisible="False" />
+              <controls:LockTierSelectableTextBlock Text="signals without a block" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11" IsHitTestVisible="False" />
             </StackPanel>
             <Border Grid.Column="1" Width="30" Height="30" CornerRadius="8" Background="{DynamicResource LockTier.SurfaceAlt}" VerticalAlignment="Top">
               <PathIcon Width="15" Height="15" Foreground="{DynamicResource LockTier.Warning}" Data="{DynamicResource LockTier.Icon.Bell}" />
@@ -195,9 +195,9 @@
                 ToolTip.Tip="Click to show all activity">
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel Spacing="3">
-              <controls:LockTierSelectableTextBlock Text="ACTIVE RULES" Classes="kpi-label" />
-              <controls:LockTierSelectableTextBlock Text="{Binding AgentActivity.ActiveRulesCountText}" Classes="kpi-value" FontSize="26" />
-              <controls:LockTierSelectableTextBlock Text="{Binding AgentActivity.SyncedIndicatorsSubtext, StringFormat={}{0} · + Neural Pre-Exec}" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="10.5" TextWrapping="Wrap" />
+              <controls:LockTierSelectableTextBlock Text="ACTIVE RULES" Classes="kpi-label" IsHitTestVisible="False" />
+              <controls:LockTierSelectableTextBlock Text="{Binding AgentActivity.ActiveRulesCountText}" Classes="kpi-value" FontSize="26" IsHitTestVisible="False" />
+              <controls:LockTierSelectableTextBlock Text="{Binding AgentActivity.SyncedIndicatorsSubtext, StringFormat={}{0} · + Neural Pre-Exec}" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="10.5" TextWrapping="Wrap" IsHitTestVisible="False" />
             </StackPanel>
             <Border Grid.Column="1" Width="30" Height="30" CornerRadius="8" Background="{DynamicResource LockTier.SurfaceAlt}" VerticalAlignment="Top">
               <PathIcon Width="15" Height="15" Foreground="{DynamicResource LockTier.Success}" Data="{DynamicResource LockTier.Icon.Agents}" />

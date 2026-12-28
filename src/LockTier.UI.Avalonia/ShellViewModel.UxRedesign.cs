@@ -139,6 +139,9 @@ public sealed partial class ShellViewModel
     public ObservableCollection<QuickJumpItem> FilteredQuickJumpItems { get; } = [];
 
     [ObservableProperty]
+    private QuickJumpItem? _selectedQuickJumpItem;
+
+    [ObservableProperty]
     private string _quickJumpQuery = string.Empty;
 
     partial void OnQuickJumpQueryChanged(string value) => FilterQuickJumpItems();
@@ -227,6 +230,8 @@ public sealed partial class ShellViewModel
                 FilteredQuickJumpItems.Add(item);
             }
         }
+
+        SelectedQuickJumpItem = FilteredQuickJumpItems.Count > 0 ? FilteredQuickJumpItems[0] : null;
     }
 
     internal PageViewModel? ResolveDomainRootPage(PageViewModel? page)

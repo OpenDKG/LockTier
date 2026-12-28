@@ -731,7 +731,7 @@
     <Setter Property="TextElement.FontFamily" Value="{DynamicResource LockTier.Font.Sans}" />
     <Setter Property="BoxShadow" Value="0 20 48 0 #90000000" />
   </Style>
-  <Style Selector="Border.floating-card.sovereign Button">
+  <Style Selector="Border.floating-card.sovereign Button:not(.danger)">
     <Setter Property="CornerRadius" Value="2" />
     <Setter Property="Background" Value="#14ECEAE4" />
     <Setter Property="BorderBrush" Value="#26ECEAE4" />
@@ -750,7 +750,7 @@
     <Setter Property="TextElement.FontFamily" Value="{DynamicResource LockTier.Font.Sans}" />
     <Setter Property="BoxShadow" Value="0 16 36 0 #261C1A17" />
   </Style>
-  <Style Selector="Border.floating-card.sovereignlight Button">
+  <Style Selector="Border.floating-card.sovereignlight Button:not(.danger)">
     <Setter Property="CornerRadius" Value="2" />
     <Setter Property="Background" Value="#FFEDE7DC" />
     <Setter Property="BorderBrush" Value="#301C1A17" />
@@ -820,20 +820,22 @@
     <Setter Property="Padding" Value="2" />
   </Style>
   <Style Selector="Button.segment">
-    <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
     <Setter Property="CornerRadius" Value="6" />
     <Setter Property="MinHeight" Value="24" />
     <Setter Property="Padding" Value="9,3" />
     <Setter Property="FontSize" Value="11" />
-    <Setter Property="FontWeight" Value="Medium" />
     <Setter Property="ClipToBounds" Value="True" />
+  </Style>
+  <Style Selector="Button.segment:not(.primary)">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="FontWeight" Value="Medium" />
     <Setter Property="Foreground" Value="{DynamicResource LockTier.TextSecondary}" />
   </Style>
   <Style Selector="Button.segment /template/ ContentPresenter">
     <Setter Property="CornerRadius" Value="6" />
   </Style>
-  <Style Selector="Button.segment:pointerover /template/ ContentPresenter">
+  <Style Selector="Button.segment:not(.primary):pointerover /template/ ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource LockTier.NavHover}" />
     <Setter Property="BorderBrush" Value="Transparent" />
     <Setter Property="Foreground" Value="{DynamicResource LockTier.TextPrimary}" />

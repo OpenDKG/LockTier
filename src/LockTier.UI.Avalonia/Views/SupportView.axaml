@@ -251,7 +251,7 @@
           <StackPanel Grid.Column="0" Spacing="9" VerticalAlignment="Center">
             <controls:LockTierSelectableTextBlock Text="CATEGORY 05 · LAYERS 6–9 AI AGENT &amp; MCP SHIELD" Classes="kpi-label" />
             <controls:LockTierSelectableTextBlock Text="AI Agent Hooks, MCP Guard &amp; Payment Guard" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
-            <controls:LockTierSelectableTextBlock Text="• Pre-Tool Hooks (12 Harnesses) + Native Neural Pre-Exec: Guards Claude Code, Cursor, Codex, OpenCode/OpenChamber, Antigravity, Windsurf, Copilot CLI, Gemini CLI, Cline, ZCode, and DeepSeek Harness — evaluating multi-step risk in ~2–3 ms before execution alongside lightweight Blackbox &amp; DKG thin-relays." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+            <controls:LockTierSelectableTextBlock Text="• Pre-Tool Hooks (12 Harnesses) + Native Neural Pre-Exec: Guards Claude Code, Cursor, Codex, OpenCode/OpenChamber, Antigravity, Windsurf, Copilot CLI, Gemini CLI, Cline, ZCode, DeepSeek Harness, and T3 Code — evaluating multi-step risk in ~2–3 ms before execution alongside lightweight Blackbox &amp; DKG thin-relays." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
             <controls:LockTierSelectableTextBlock Text="• Live Activity &amp; Test Guard: Blocked actions highlight in red, flagged warnings in amber. Click Test guard on Agent Dashboard to verify protection live." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
             <controls:LockTierSelectableTextBlock Text="• MCP &amp; Multi-Rail Payment Guard: Detects hidden Unicode prompt injection, MCP rug-pull drift, unpinned npx @latest packages, and unauthorized x402, ERC-8183, or Stripe MPP spending." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
           </StackPanel>
@@ -264,7 +264,7 @@
               <Border Background="{DynamicResource LockTier.Surface}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="6" Padding="10,8">
                 <StackPanel Spacing="3">
                   <TextBlock Text="Protected AI Coding Agents (12 Harnesses)" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
-                  <TextBlock Text="Claude Code · Cursor · Codex · OpenCode · Antigravity · Windsurf · Copilot CLI · Gemini CLI · Cline · ZCode · DeepSeek" FontSize="9.5" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+                  <TextBlock Text="Claude Code · Cursor · Codex · OpenCode · Antigravity · Windsurf · Copilot CLI · Gemini CLI · Cline · ZCode · DeepSeek · T3 Code" FontSize="9.5" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
                 </StackPanel>
               </Border>
               <Grid ColumnDefinitions="*,10,*">

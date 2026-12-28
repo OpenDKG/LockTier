@@ -56,7 +56,7 @@
               </StackPanel>
             </Border>
             <Button Content="Test Clipboard" Command="{Binding TestClipboardShieldCommand}" Padding="10,5" Margin="0,2,8,2" Cursor="Hand" />
-            <Button Content="Secret Vault &amp; Config" Classes="primary" Command="{Binding OpenDeviceShieldCommand}" Padding="11,5" Margin="0,2,8,2" Cursor="Hand" />
+            <Button Content="Secret Vault &amp; Config" Classes="primary" Command="{Binding OpenDeviceShieldTabCommand}" CommandParameter="1" Padding="11,5" Margin="0,2,8,2" Cursor="Hand" />
             <Button Content="Quarantine Vault →" IsVisible="{Binding HasOpenQuarantine}" Command="{Binding OpenQuarantineCommand}" Padding="10,5" Margin="0,2,0,2" Cursor="Hand"
                     ToolTip.Tip="Open Guard Safe Quarantine Vault (.quar) to inspect, restore, or delete quarantined files" />
           </WrapPanel>
@@ -78,11 +78,11 @@
                 ToolTip.Tip="Click to filter clipboard detections to Blocked">
           <StackPanel Spacing="3">
             <Border Width="24" Height="2" CornerRadius="1.5" Background="{DynamicResource LockTier.Critical}" HorizontalAlignment="Left" />
-            <controls:LockTierSelectableTextBlock Text="CLIPBOARD BLOCKED" Classes="kpi-label" />
+            <controls:LockTierSelectableTextBlock Text="CLIPBOARD BLOCKED" Classes="kpi-label" IsHitTestVisible="False" />
             <controls:LockTierSelectableTextBlock Text="{Binding ClipboardBlockedCount}" Classes="kpi-value" FontSize="23"
-                                                    Foreground="{DynamicResource LockTier.Critical}" />
+                                                    Foreground="{DynamicResource LockTier.Critical}" IsHitTestVisible="False" />
             <controls:LockTierSelectableTextBlock Text="Hybrid ClickFix (+ Neural) &amp; clipper stops" FontSize="11"
-                                                    Foreground="{DynamicResource LockTier.TextSecondary}" TextTrimming="CharacterEllipsis" />
+                                                    Foreground="{DynamicResource LockTier.TextSecondary}" TextTrimming="CharacterEllipsis" IsHitTestVisible="False" />
           </StackPanel>
         </Button>
         <Button Grid.Column="2" Classes="kpi-card" Padding="14,10"
@@ -90,11 +90,11 @@
                 ToolTip.Tip="Click to filter clipboard detections to Flagged">
           <StackPanel Spacing="3">
             <Border Width="24" Height="2" CornerRadius="1.5" Background="{DynamicResource LockTier.Warning}" HorizontalAlignment="Left" />
-            <controls:LockTierSelectableTextBlock Text="CLIPBOARD FLAGGED" Classes="kpi-label" />
+            <controls:LockTierSelectableTextBlock Text="CLIPBOARD FLAGGED" Classes="kpi-label" IsHitTestVisible="False" />
             <controls:LockTierSelectableTextBlock Text="{Binding ClipboardFlaggedCount}" Classes="kpi-value" FontSize="23"
-                                                    Foreground="{DynamicResource LockTier.Warning}" />
+                                                    Foreground="{DynamicResource LockTier.Warning}" IsHitTestVisible="False" />
             <controls:LockTierSelectableTextBlock Text="copied secrets &amp; audits" FontSize="11"
-                                                    Foreground="{DynamicResource LockTier.TextSecondary}" TextTrimming="CharacterEllipsis" />
+                                                    Foreground="{DynamicResource LockTier.TextSecondary}" TextTrimming="CharacterEllipsis" IsHitTestVisible="False" />
           </StackPanel>
         </Button>
         <Button Grid.Column="4" Classes="kpi-card" Padding="14,10"
@@ -102,11 +102,11 @@
                 ToolTip.Tip="Click to open Secret Vault in Device Shield">
           <StackPanel Spacing="3">
             <Border Width="24" Height="2" CornerRadius="1.5" Background="{DynamicResource LockTier.Accent}" HorizontalAlignment="Left" />
-            <controls:LockTierSelectableTextBlock Text="VAULT SECRETS" Classes="kpi-label" />
+            <controls:LockTierSelectableTextBlock Text="VAULT SECRETS" Classes="kpi-label" IsHitTestVisible="False" />
             <controls:LockTierSelectableTextBlock Text="{Binding VaultSecretsCount}" Classes="kpi-value" FontSize="23"
-                                                    Foreground="{DynamicResource LockTier.Accent}" />
+                                                    Foreground="{DynamicResource LockTier.Accent}" IsHitTestVisible="False" />
             <controls:LockTierSelectableTextBlock Text="encrypted lt_vault_ keys" FontSize="11"
-                                                    Foreground="{DynamicResource LockTier.TextSecondary}" TextTrimming="CharacterEllipsis" />
+                                                    Foreground="{DynamicResource LockTier.TextSecondary}" TextTrimming="CharacterEllipsis" IsHitTestVisible="False" />
           </StackPanel>
         </Button>
         <Button Grid.Column="6" Classes="kpi-card" Padding="14,10"
@@ -114,10 +114,10 @@
                 ToolTip.Tip="Click to open OS Hardening in Device Shield">
           <StackPanel Spacing="3">
             <Border Width="24" Height="2" CornerRadius="1.5" Background="{DynamicResource LockTier.Download}" HorizontalAlignment="Left" />
-            <controls:LockTierSelectableTextBlock Text="OS POSTURE SCORE" Classes="kpi-label" />
-            <controls:LockTierSelectableTextBlock Text="{Binding OsPostureScoreBadge}" Classes="kpi-value" FontSize="23" />
+            <controls:LockTierSelectableTextBlock Text="OS POSTURE SCORE" Classes="kpi-label" IsHitTestVisible="False" />
+            <controls:LockTierSelectableTextBlock Text="{Binding OsPostureScoreBadge}" Classes="kpi-value" FontSize="23" IsHitTestVisible="False" />
             <controls:LockTierSelectableTextBlock Text="local system hardening" FontSize="11"
-                                                    Foreground="{DynamicResource LockTier.TextSecondary}" TextTrimming="CharacterEllipsis" />
+                                                    Foreground="{DynamicResource LockTier.TextSecondary}" TextTrimming="CharacterEllipsis" IsHitTestVisible="False" />
           </StackPanel>
         </Button>
         <Button Grid.Column="8" Classes="kpi-card" Padding="14,10"
@@ -125,11 +125,11 @@
                 ToolTip.Tip="Click to inspect Layer 12 OS Hardening checks">
           <StackPanel Spacing="3">
             <Border Width="24" Height="2" CornerRadius="1.5" Background="{DynamicResource LockTier.Success}" HorizontalAlignment="Left" />
-            <controls:LockTierSelectableTextBlock Text="CHECKS PROTECTED" Classes="kpi-label" />
+            <controls:LockTierSelectableTextBlock Text="CHECKS PROTECTED" Classes="kpi-label" IsHitTestVisible="False" />
             <controls:LockTierSelectableTextBlock Text="{Binding OsChecksPassedSummary}" Classes="kpi-value" FontSize="23"
-                                                    Foreground="{DynamicResource LockTier.Success}" />
+                                                    Foreground="{DynamicResource LockTier.Success}" IsHitTestVisible="False" />
             <controls:LockTierSelectableTextBlock Text="Layer 12 posture audit" FontSize="11"
-                                                    Foreground="{DynamicResource LockTier.TextSecondary}" TextTrimming="CharacterEllipsis" />
+                                                    Foreground="{DynamicResource LockTier.TextSecondary}" TextTrimming="CharacterEllipsis" IsHitTestVisible="False" />
           </StackPanel>
         </Button>
       </Grid>

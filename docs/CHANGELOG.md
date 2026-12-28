@@ -9,6 +9,15 @@
   - Made Mini Mode ring segments and all 6 metric tiles clickable to switch the right-hand panel directly to the chosen category (`Firewall` with 1-click `Block`/`Allow` pending approvals, `Privacy DNS`, `Neural AI`, `Threat Guard`, `Device Shield`), returning to primary `LIVE AGENT ACTIVITY` when clicking the ring center (`6/6 ENFORCING`) or `← Agent Activity`.
   - Fixed singular attention banner grammar (`"1 item needs your attention"`) and bottom-left logo right padding in `MiniHomeView`.
   - Bound full 360° `ActivityPulseRatio` on the Simple Mode Hero ring, aligned `RingActiveCount` parity between Simple and Mini Mode, added `Neural AI` to the Simple Mode sidebar, and initialized Advanced Mode domain sub-tabs on direct startup.
+- **Security, Native Hooks, Unix, Quarantine, Enterprise & CI Hardening (`5d35bad`):**
+  - Hardened T3 Code, Antigravity, and native agent hooks, Unix Strict Offline/IPC checks, Safe Quarantine handling, Enterprise SIEM/Gateway paths, and CI installer scripts.
+- **Concurrency, Thread-Safety & Performance Fixes (`2d8891d`):**
+  - Eliminated cross-thread races, blocking signature checks, UI thread waits, and timer/resource leaks across Avalonia ViewModels and background monitors.
+- **10-Theme Contrast, Clickable KPIs/Charts, Neural Top Bar & UX Symmetry (`bb0a13a`, `ce24c3d`, `7fbc52f`, `c001c69`, `0369e71`, `b8e3227`):**
+  - Improved contrast across all 10 themes, made dashboard KPI cards and charts interactive with contextual navigation, and refined Mini/Simple/Shell responsiveness.
+  - Moved the Hybrid Edge Neural Judge toggle and Sync/Update Model controls into the Neural Dashboard top bar.
+  - Clarified opt-in anonymous threat sharing copy across all sharing controls and styled Privacy and Agent opt-in sharing badges green (`tone-ok`) when enabled to match Guard and Neural.
+  - Moved Free/Pro/Team/Enterprise plan comparisons into a dedicated `Plans & Pricing` sub-tab in Enterprise, and balanced Settings column symmetry by placing Updates and Local Data & Privacy below About LockTier.
 
 ## What's in 1.3.6
 
