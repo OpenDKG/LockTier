@@ -2166,50 +2166,57 @@ public sealed class LockTierGatewayEngine : IDisposable
             listenPrefix += "/";
         }
 
-        using var listener = new HttpListener();
-        listener.Prefixes.Add(listenPrefix);
-        // H25: Enforce bounded header/body/idle timeouts on Windows http.sys to mitigate Slowloris & connection exhaustion.
-        if (OperatingSystem.IsWindows())
+        var listener = new HttpListener();
+        try
         {
-            try
+            listener.Prefixes.Add(listenPrefix);
+            // H25: Enforce bounded header/body/idle timeouts on Windows http.sys to mitigate Slowloris & connection exhaustion.
+            if (OperatingSystem.IsWindows())
             {
-                listener.TimeoutManager.HeaderWait = TimeSpan.FromSeconds(10);
-                listener.TimeoutManager.EntityBody = TimeSpan.FromSeconds(10);
-                listener.TimeoutManager.DrainEntityBody = TimeSpan.FromSeconds(10);
-                listener.TimeoutManager.IdleConnection = TimeSpan.FromSeconds(20);
+                try
+                {
+                    listener.TimeoutManager.HeaderWait = TimeSpan.FromSeconds(10);
+                    listener.TimeoutManager.EntityBody = TimeSpan.FromSeconds(10);
+                    listener.TimeoutManager.DrainEntityBody = TimeSpan.FromSeconds(10);
+                    listener.TimeoutManager.IdleConnection = TimeSpan.FromSeconds(20);
+                }
+                catch (PlatformNotSupportedException)
+                {
+                }
             }
-            catch (PlatformNotSupportedException)
+            listener.Start();
+
+            await logOutput.WriteLineAsync(
+                $"[LockTier Gateway] Listening on {listenPrefix} -> {_upstreamBaseUri} (mode={_mode}, redact={_redactSecrets}, tier={_license.Tier}, pii_dlp_out={_enableOutboundPiiDlp}, pii_dlp_in={_enableInboundPiiDlp}, semantic={_enableSemanticShield}, custom_rules={_customDlpRules.Count}, siem={_siemWebhookUri is not null}, shields={_runtimeShields.ActiveCount}, bloom={_bloom?.Count ?? 0UL})")
+                .ConfigureAwait(false);
+
+            using var reg = ct.Register(() =>
             {
+                try { listener.Stop(); } catch { }
+            });
+
+            while (!ct.IsCancellationRequested)
+            {
+                HttpListenerContext ctx;
+                try
+                {
+                    ctx = await listener.GetContextAsync().ConfigureAwait(false);
+                }
+                catch (HttpListenerException) when (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (ObjectDisposedException)
+                {
+                    break;
+                }
+
+                _ = Task.Run(() => HandleContextAsync(ctx, logOutput, ct), ct);
             }
         }
-        listener.Start();
-
-        await logOutput.WriteLineAsync(
-            $"[LockTier Gateway] Listening on {listenPrefix} -> {_upstreamBaseUri} (mode={_mode}, redact={_redactSecrets}, tier={_license.Tier}, pii_dlp_out={_enableOutboundPiiDlp}, pii_dlp_in={_enableInboundPiiDlp}, semantic={_enableSemanticShield}, custom_rules={_customDlpRules.Count}, siem={_siemWebhookUri is not null}, shields={_runtimeShields.ActiveCount}, bloom={_bloom?.Count ?? 0UL})")
-            .ConfigureAwait(false);
-
-        using var reg = ct.Register(() =>
+        finally
         {
-            try { listener.Stop(); } catch { }
-        });
-
-        while (!ct.IsCancellationRequested)
-        {
-            HttpListenerContext ctx;
-            try
-            {
-                ctx = await listener.GetContextAsync().ConfigureAwait(false);
-            }
-            catch (HttpListenerException) when (ct.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (ObjectDisposedException)
-            {
-                break;
-            }
-
-            _ = Task.Run(() => HandleContextAsync(ctx, logOutput, ct), ct);
+            try { listener.Close(); } catch (HttpListenerException) { } catch (ObjectDisposedException) { }
         }
     }
 

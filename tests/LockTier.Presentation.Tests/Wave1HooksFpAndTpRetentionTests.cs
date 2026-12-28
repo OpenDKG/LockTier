@@ -583,7 +583,7 @@ console.log("WAVE1_OC_OK")
     {
         private readonly TcpListener _listener;
         private readonly CancellationTokenSource _cts = new();
-        private readonly Task _loop;
+        private readonly Thread _acceptThread;
         private readonly string _family;
         private readonly double _riskScore;
         private int _requestCount;
@@ -604,102 +604,113 @@ console.log("WAVE1_OC_OK")
             _listener = new TcpListener(IPAddress.Loopback, 0);
             _listener.Start();
             Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-            _loop = Task.Run(() => ServeAsync(_cts.Token));
+            _acceptThread = new Thread(ServeLoop) { IsBackground = true, Name = "MockNeuraldServer" };
+            _acceptThread.Start();
         }
 
-        private async Task ServeAsync(CancellationToken ct)
+        private void ServeLoop()
         {
-            while (!ct.IsCancellationRequested)
+            while (!_cts.IsCancellationRequested)
             {
                 TcpClient client;
-                try { client = await _listener.AcceptTcpClientAsync(ct); }
+                try { client = _listener.AcceptTcpClient(); }
                 catch { break; }
 
-                _ = Task.Run(async () =>
+                try
                 {
-                    using (client)
-                    using (var stream = client.GetStream())
+                    HandleClient(client);
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        private void HandleClient(TcpClient client)
+        {
+            using (client)
+            using (var stream = client.GetStream())
+            {
+                stream.ReadTimeout = 5000;
+                stream.WriteTimeout = 5000;
+                var ms = new MemoryStream();
+                var buffer = new byte[4096];
+                int headerEnd = -1;
+                int contentLength = 0;
+                while (!_cts.IsCancellationRequested)
+                {
+                    var read = stream.Read(buffer, 0, buffer.Length);
+                    if (read <= 0)
                     {
-                        var ms = new MemoryStream();
-                        var buffer = new byte[4096];
-                        int headerEnd = -1;
-                        int contentLength = 0;
-                        while (!ct.IsCancellationRequested)
+                        break;
+                    }
+
+                    ms.Write(buffer, 0, read);
+                    if (headerEnd < 0)
+                    {
+                        var current = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+                        headerEnd = current.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                        if (headerEnd >= 0)
                         {
-                            var read = await stream.ReadAsync(buffer, ct);
-                            if (read <= 0)
+                            var expectContinue = false;
+                            foreach (var line in current[..headerEnd].Split("\r\n"))
                             {
-                                break;
-                            }
-
-                            ms.Write(buffer, 0, read);
-                            if (headerEnd < 0)
-                            {
-                                var current = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
-                                headerEnd = current.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-                                if (headerEnd >= 0)
+                                if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase) &&
+                                    int.TryParse(line["Content-Length:".Length..].Trim(), out var parsed))
                                 {
-                                    var expectContinue = false;
-                                    foreach (var line in current[..headerEnd].Split("\r\n"))
-                                    {
-                                        if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase) &&
-                                            int.TryParse(line["Content-Length:".Length..].Trim(), out var parsed))
-                                        {
-                                            contentLength = parsed;
-                                        }
-                                        else if (line.StartsWith("Expect:", StringComparison.OrdinalIgnoreCase) &&
-                                                 line.Contains("100-continue", StringComparison.OrdinalIgnoreCase))
-                                        {
-                                            expectContinue = true;
-                                        }
-                                    }
-
-                                    if (expectContinue && ms.Length < headerEnd + 4 + contentLength)
-                                    {
-                                        var cont = "HTTP/1.1 100 Continue\r\n\r\n"u8.ToArray();
-                                        await stream.WriteAsync(cont, ct);
-                                        await stream.FlushAsync(ct);
-                                    }
+                                    contentLength = parsed;
+                                }
+                                else if (line.StartsWith("Expect:", StringComparison.OrdinalIgnoreCase) &&
+                                         line.Contains("100-continue", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    expectContinue = true;
                                 }
                             }
 
-                            if (headerEnd >= 0 && ms.Length >= headerEnd + 4 + contentLength)
+                            if (expectContinue && ms.Length < headerEnd + 4 + contentLength)
                             {
-                                break;
+                                var cont = "HTTP/1.1 100 Continue\r\n\r\n"u8.ToArray();
+                                stream.Write(cont, 0, cont.Length);
+                                stream.Flush();
                             }
                         }
-
-                        var raw = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
-                        var body = headerEnd >= 0 ? raw[(headerEnd + 4)..] : "";
-                        try
-                        {
-                            using var doc = JsonDocument.Parse(body);
-                            var cText = doc.RootElement.GetProperty("canonicalText").GetString() ?? "";
-                            var feats = doc.RootElement.GetProperty("features").EnumerateArray().Select(e => e.GetDouble()).ToArray();
-                            lock (_captured) { _captured.Add(new CapturedNeuralRequest(cText, feats)); }
-                        }
-                        catch
-                        {
-                        }
-                        Interlocked.Increment(ref _requestCount);
-                        var respBody = JsonSerializer.Serialize(new
-                        {
-                            highConfidence = true,
-                            riskScore = _riskScore,
-                            family = _family,
-                        });
-                        var resp =
-                            "HTTP/1.1 200 OK\r\n" +
-                            "Content-Type: application/json\r\n" +
-                            $"Content-Length: {Encoding.UTF8.GetByteCount(respBody)}\r\n" +
-                            "Connection: close\r\n\r\n" +
-                            respBody;
-                        var bytes = Encoding.UTF8.GetBytes(resp);
-                        await stream.WriteAsync(bytes, ct);
-                        await stream.FlushAsync(ct);
-                        try { client.Client.Shutdown(SocketShutdown.Send); } catch { }
                     }
-                }, ct);
+
+                    if (headerEnd >= 0 && ms.Length >= headerEnd + 4 + contentLength)
+                    {
+                        break;
+                    }
+                }
+
+                var raw = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+                var body = headerEnd >= 0 ? raw[(headerEnd + 4)..] : "";
+                try
+                {
+                    using var doc = JsonDocument.Parse(body);
+                    var cText = doc.RootElement.GetProperty("canonicalText").GetString() ?? "";
+                    var feats = doc.RootElement.GetProperty("features").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+                    lock (_captured) { _captured.Add(new CapturedNeuralRequest(cText, feats)); }
+                }
+                catch
+                {
+                }
+                Interlocked.Increment(ref _requestCount);
+                var respBody = JsonSerializer.Serialize(new
+                {
+                    highConfidence = true,
+                    riskScore = _riskScore,
+                    family = _family,
+                });
+                var resp =
+                    "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: application/json\r\n" +
+                    $"Content-Length: {Encoding.UTF8.GetByteCount(respBody)}\r\n" +
+                    "Connection: close\r\n\r\n" +
+                    respBody;
+                var bytes = Encoding.UTF8.GetBytes(resp);
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush();
+                try { client.Client.Shutdown(SocketShutdown.Send); } catch { }
             }
         }
 
@@ -707,7 +718,7 @@ console.log("WAVE1_OC_OK")
         {
             _cts.Cancel();
             try { _listener.Stop(); } catch { }
-            try { _loop.Wait(1000); } catch { }
+            try { _acceptThread.Join(1000); } catch { }
             _cts.Dispose();
         }
     }
