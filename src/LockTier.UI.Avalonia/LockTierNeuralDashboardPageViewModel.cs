@@ -203,17 +203,50 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
 
     private static readonly HashSet<string> AiAgentProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "openchamber", "opencode", "claude", "codex", "copilot", "gemini", "cline", "zcode",
-        "hermes", "openclaw", "ollama", "lmstudio", "antigravity", "language_server_windows_x64",
+        "openchamber", "opencode", "claude", "claude-code", "codex", "codex-cli", "copilot",
+        "gemini", "cline", "zcode", "hermes", "openclaw", "ollama", "lmstudio", "antigravity",
+        "language_server", "language_server_windows_x64", "language_server_linux_x64",
+        "language_server_macos_arm64", "language_server_macos_x64",
+        "t3-code", "devin", "devin-desktop",
     };
 
     private static readonly HashSet<string> IdeAndDevProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "code", "cursor", "windsurf", "rider", "devenv", "idea64", "pycharm64", "webstorm64",
         "goland64", "clion64", "dotnet", "node", "python", "python3", "py", "git", "git-remote-https",
-        "cargo", "rustc", "go", "java", "javaw", "docker", "com.docker.backend", "podman", "wsl",
-        "ssh", "gh", "npm", "pnpm", "bun", "uv", "pip", "conda", "clang", "msbuild", "warp",
+        "cargo", "rustc", "go", "gopls", "rust-analyzer", "pyright-langserver",
+        "typescript-language-server", "omnisharp", "java", "javaw", "docker", "com.docker.backend",
+        "podman", "wsl", "ssh", "gh", "npm", "pnpm", "bun", "uv", "pip", "conda", "clang",
+        "msbuild", "warp",
     };
+
+    private static readonly string[] InstalledUserSpaceAiRoots =
+    [
+        @"\AppData\Local\Programs\antigravity\",
+        "/AppData/Local/Programs/antigravity/",
+        @"\AppData\Local\Programs\Devin\",
+        "/AppData/Local/Programs/Devin/",
+        @"\AppData\Local\Programs\T3 Code\",
+        "/AppData/Local/Programs/T3 Code/",
+    ];
+
+    private static readonly string[] InstalledUserSpaceIdeRoots =
+    [
+        @"\AppData\Local\Programs\cursor\",
+        "/AppData/Local/Programs/cursor/",
+        @"\AppData\Local\Programs\Microsoft VS Code\",
+        "/AppData/Local/Programs/Microsoft VS Code/",
+        @"\AppData\Local\Programs\Windsurf\",
+        "/AppData/Local/Programs/Windsurf/",
+    ];
+
+    private static bool IsInstalledUserSpaceAiRoot(string? appPath) =>
+        !string.IsNullOrWhiteSpace(appPath) &&
+        InstalledUserSpaceAiRoots.Any(root => appPath.Contains(root, StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsInstalledUserSpaceIdeRoot(string? appPath) =>
+        !string.IsNullOrWhiteSpace(appPath) &&
+        InstalledUserSpaceIdeRoots.Any(root => appPath.Contains(root, StringComparison.OrdinalIgnoreCase));
 
     private static readonly HashSet<string> LolbinProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -309,6 +342,11 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             }
 
             var appPath = row.Source?.AppPath ?? string.Empty;
+            if (row.ProcessId == Environment.ProcessId || ShieldProcessFilter.IsOwnLockTierPath(appPath))
+            {
+                continue;
+            }
+
             var key = $"{appName}|{host}:{port}";
             if (_observedFlows.TryGetValue(key, out var until) && until > now)
             {
@@ -487,7 +525,9 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         if (BrowserProcessNames.Contains(normalizedApp) ||
             TrustedP2pAndMediaProcessNames.Contains(normalizedApp) ||
             AiAgentProcessNames.Contains(normalizedApp) ||
-            IdeAndDevProcessNames.Contains(normalizedApp))
+            IdeAndDevProcessNames.Contains(normalizedApp) ||
+            IsInstalledUserSpaceAiRoot(appPath) ||
+            IsInstalledUserSpaceIdeRoot(appPath))
         {
             return false;
         }
@@ -570,14 +610,16 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             userTrusted = true;
             destIsNew = false;
         }
-        else if (AiAgentProcessNames.Contains(normalizedApp))
+        else if (AiAgentProcessNames.Contains(normalizedApp) ||
+                 (!isTempOrDownloads && IsInstalledUserSpaceAiRoot(appPath) && port == 443 && !isHighRiskC2Port))
         {
             parentClass = "ai_agent";
             isSigned = true;
             userTrusted = true;
             destIsNew = isHighRiskC2Port;
         }
-        else if (IdeAndDevProcessNames.Contains(normalizedApp))
+        else if (IdeAndDevProcessNames.Contains(normalizedApp) ||
+                 (!isTempOrDownloads && IsInstalledUserSpaceIdeRoot(appPath) && port == 443 && !isHighRiskC2Port))
         {
             parentClass = "ide";
             isSigned = true;
@@ -635,6 +677,11 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     public void ObserveProcessSpawn(string processName, int processId, string? appPath, string commandLine)
     {
         if (_disposed || !NeuralEnabled || !_client.IsRunning || string.IsNullOrWhiteSpace(commandLine))
+        {
+            return;
+        }
+
+        if (processId == Environment.ProcessId || ShieldProcessFilter.IsOwnLockTierPath(appPath))
         {
             return;
         }

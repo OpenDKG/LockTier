@@ -5381,7 +5381,18 @@ public static class AgentCommandGuard
                     base = os.environ.get("XDG_DATA_HOME") or str(_Path.home() / ".local" / "share")
                 desc_dir = _Path(base) / "LockTier"
                 mdm_neural_forced = _is_mdm_neural_forced()
-                fw = str(globals().get("FRAMEWORK") or "agent")[:24].lower()
+                fw = str(globals().get("FRAMEWORK") or "").strip().lower()
+                if not fw or fw == "agent":
+                    try:
+                        _argv0_stem = _Path(_sys.argv[0]).stem.lower() if _sys.argv else ""
+                        _fw_match = _re.match(r"^(?:locktier[-_])?([a-z0-9_-]+?)[-_]hook$", _argv0_stem)
+                        if _fw_match and _fw_match.group(1) not in ("agent", "native", "generic"):
+                            fw = _fw_match.group(1)
+                    except Exception:
+                        pass
+                fw = (fw or "agent")[:24]
+                if not tool_name or str(tool_name).strip().lower() == "tool":
+                    tool_name = "shell" if command_text else (tool_name or "tool")
                 settings_path = desc_dir / "neural-guard-settings.json"
                 neural_explicitly_enabled = mdm_neural_forced
                 pre_exec_mode = "block"
@@ -5434,13 +5445,14 @@ public static class AgentCommandGuard
                     return _neural_unavailable()
 
                 _sess = (
-                    os.environ.get("LOCKTIER_SESSION_ID")
+                    ("locktier-self-test" if os.environ.get("LOCKTIER_SELF_TEST") == "1" else "")
+                    or os.environ.get("LOCKTIER_SESSION_ID")
                     or os.environ.get("CLAUDE_SESSION_ID")
                     or os.environ.get("CODEX_THREAD_ID")
                     or os.environ.get("CURSOR_CONVERSATION_ID")
                     or os.environ.get("GEMINI_SESSION_ID")
                     or os.environ.get("SESSION_ID")
-                    or str(os.getppid() if hasattr(os, "getppid") else os.getpid())
+                    or f"pid-{os.getppid() if hasattr(os, 'getppid') else os.getpid()}"
                 ).strip()
                 ent_seed = f"hook:{fw}:{_sess}".encode("utf-8", errors="ignore")
                 entity_id = "e:" + _hl.sha256(ent_seed).hexdigest()[:32]

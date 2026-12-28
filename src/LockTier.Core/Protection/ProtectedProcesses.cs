@@ -402,6 +402,70 @@ public static class ProtectedProcesses
         return VerifyWindowsAuthenticode(normalizedPath);
     }
 
+    private static readonly HashSet<string> KnownLockTierOwnBinaries = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "LockTier.Desktop.exe",
+        "LockTier.Service.exe",
+        "locktier-neurald.exe",
+        "locktier.exe",
+        "LockTier.McpGuard.exe",
+        "LockTier.McpServer.exe",
+        "membridged.exe",
+        "membridge-mcp.exe",
+        "locktierd",
+        "locktier-neurald",
+        "locktier",
+    };
+
+    /// <summary>
+    /// True when <paramref name="appPath"/> points to LockTier itself: either under a canonical
+    /// LockTier install root (<see cref="IsOwnPath"/>) or one of LockTier's known executable
+    /// filenames located directly inside <see cref="AppContext.BaseDirectory"/> (covering Scoop
+    /// and portable installs without exempting user-writable <c>%LOCALAPPDATA%\LockTier</c> data dirs).
+    /// </summary>
+    public static bool IsOwnLockTierPath(string? appPath)
+    {
+        if (string.IsNullOrWhiteSpace(appPath))
+        {
+            return false;
+        }
+
+        string normalized;
+        try
+        {
+            normalized = Path.GetFullPath(appPath.Trim());
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+
+        if (IsOwnPath(normalized))
+        {
+            return true;
+        }
+
+        var baseDir = AppContext.BaseDirectory;
+        if (!string.IsNullOrWhiteSpace(baseDir))
+        {
+            var fileName = Path.GetFileName(normalized);
+            if (KnownLockTierOwnBinaries.Contains(fileName))
+            {
+                var parentDir = Path.GetDirectoryName(normalized);
+                if (!string.IsNullOrWhiteSpace(parentDir) &&
+                    string.Equals(
+                        parentDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                        baseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     private static bool IsOwnPath(string normalizedPath) =>
         (OperatingSystem.IsMacOS() && IsMacOwnPath(normalizedPath, OwnBundleRoot)) ||
         (OperatingSystem.IsLinux() && IsLinuxOwnPath(normalizedPath)) ||

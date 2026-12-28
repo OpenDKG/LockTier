@@ -107,16 +107,25 @@ public sealed partial class AgentsPageViewModel
             return;
         }
 
-        CopyToClipboard(RedactAndClamp(string.Join(
-            Environment.NewLine,
+        var lines = new List<string>
+        {
             $"Time: {target.DateTimeText}",
             $"Agent: {target.Agent}",
             $"Event: {target.EventLabel} ({target.Event})",
+            $"Tool: {target.Tool}",
             $"Details: {target.ActionSummary}",
             $"Session: {target.SessionFull}",
             $"Severity: {target.Severity}",
             $"Decision: {target.Decision}",
-            $"Security: {target.SecurityOutcomeDetail}"), 20_000));
+            $"Security: {target.SecurityOutcomeDetail}",
+        };
+        if (!string.IsNullOrWhiteSpace(target.Detail?.Command))
+        {
+            lines.Add($"Command: {target.Detail.Command}");
+        }
+
+        AppendDiagnosticTagsFromRawJson(target.RawJson, (label, val) => lines.Add($"{label}: {val}"));
+        CopyToClipboard(RedactAndClamp(string.Join(Environment.NewLine, lines), 20_000));
     }
 
     [RelayCommand]
@@ -165,7 +174,8 @@ public sealed partial class AgentsPageViewModel
 
     internal static bool IsSelfTestSession(string? session) =>
         !string.IsNullOrWhiteSpace(session) &&
-        string.Equals(session.Trim(), SelfTestSessionId, StringComparison.OrdinalIgnoreCase);
+        (string.Equals(session.Trim(), SelfTestSessionId, StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(session.Trim(), "locktier-hook-test", StringComparison.OrdinalIgnoreCase));
 
     internal static bool IsSelfTestEntry(BlackboxAuditEntry entry) =>
         IsSelfTestSession(entry.SessionFull) || IsSelfTestSession(entry.Session);
@@ -1336,7 +1346,10 @@ public sealed partial class AgentsPageViewModel
                 entry.Identifier,
                 entry.Action);
 
-    private void AddDiagnosticTagsFromRawJson(string? rawJson)
+    private void AddDiagnosticTagsFromRawJson(string? rawJson) =>
+        AppendDiagnosticTagsFromRawJson(rawJson, AddActivityDetail);
+
+    private static void AppendDiagnosticTagsFromRawJson(string? rawJson, Action<string, string> addRow)
     {
         if (string.IsNullOrWhiteSpace(rawJson))
         {
@@ -1354,12 +1367,12 @@ public sealed partial class AgentsPageViewModel
             var root = doc.RootElement;
             if (TryGetJsonString(root, "wrapperKind", "wrapper_kind") is { Length: > 0 } wrapper)
             {
-                AddActivityDetail("Wrapper", wrapper);
+                addRow("Wrapper", wrapper);
             }
 
             if (TryGetJsonString(root, "checkStage", "check_stage") is { Length: > 0 } stage)
             {
-                AddActivityDetail("Check stage", stage);
+                addRow("Check stage", stage);
             }
 
             if (TryGetJsonProperty(root, "triggerFlags", "trigger_flags", out var flags) &&
@@ -1380,13 +1393,13 @@ public sealed partial class AgentsPageViewModel
 
                 if (items.Count > 0)
                 {
-                    AddActivityDetail("Trigger flags", string.Join(", ", items));
+                    addRow("Trigger flags", string.Join(", ", items));
                 }
             }
 
             if (TryGetJsonString(root, "neuralFamily", "neural_family") is { Length: > 0 } neuralFamily)
             {
-                AddActivityDetail("Neural family", neuralFamily);
+                addRow("Neural family", neuralFamily);
             }
 
             if (TryGetJsonProperty(root, "neuralConfidence", "neural_confidence", out var confElement))
@@ -1394,11 +1407,11 @@ public sealed partial class AgentsPageViewModel
                 if (confElement.ValueKind == JsonValueKind.Number && confElement.TryGetDouble(out var confVal))
                 {
                     var pct = Math.Round(confVal <= 1.0 ? confVal * 100.0 : confVal);
-                    AddActivityDetail("Neural confidence", $"{pct:0}% ({confVal.ToString("0.00", CultureInfo.InvariantCulture)})");
+                    addRow("Neural confidence", $"{pct:0}% ({confVal.ToString("0.00", CultureInfo.InvariantCulture)})");
                 }
                 else if (confElement.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(confElement.GetString()))
                 {
-                    AddActivityDetail("Neural confidence", confElement.GetString());
+                    addRow("Neural confidence", confElement.GetString()!);
                 }
             }
         }

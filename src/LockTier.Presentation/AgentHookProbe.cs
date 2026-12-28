@@ -236,7 +236,7 @@ public sealed class AgentHookProbe
                 hook_event_name = "PreToolUse",
                 tool_name = "read",
                 tool_input = new { path = Path.Combine(Path.GetTempPath(), "locktier-hook-test.txt") },
-                session_id = "locktier-hook-test",
+                session_id = "locktier-self-test",
                 tool_use_id = Guid.NewGuid().ToString("N"),
             }),
             cancellationToken).ConfigureAwait(false);
@@ -333,7 +333,7 @@ public sealed class AgentHookProbe
                 hook_event_name = "PreToolUse",
                 tool_name = "Read",
                 tool_input = new { path = Path.Combine(Path.GetTempPath(), "locktier-hook-test.txt") },
-                session_id = "locktier-hook-test",
+                session_id = "locktier-self-test",
                 tool_use_id = Guid.NewGuid().ToString("N"),
             }),
             cancellationToken).ConfigureAwait(false);
@@ -389,7 +389,7 @@ public sealed class AgentHookProbe
             {
                 tool_name = "Read",
                 tool_input = new { path = Path.Combine(Path.GetTempPath(), "locktier-hook-test.txt") },
-                conversation_id = "locktier-hook-test",
+                conversation_id = "locktier-self-test",
                 tool_use_id = Guid.NewGuid().ToString("N"),
             }),
             cancellationToken).ConfigureAwait(false);
@@ -459,7 +459,7 @@ public sealed class AgentHookProbe
             {
                 toolName = "read",
                 toolArgs = JsonSerializer.Serialize(new { path = Path.Combine(Path.GetTempPath(), "locktier-hook-test.txt") }),
-                sessionId = "locktier-hook-test",
+                sessionId = "locktier-self-test",
                 toolCallId = Guid.NewGuid().ToString("N"),
             }),
             cancellationToken).ConfigureAwait(false);
@@ -529,7 +529,7 @@ public sealed class AgentHookProbe
             {
                 tool_name = "read_file",
                 tool_input = new { path = Path.Combine(Path.GetTempPath(), "locktier-hook-test.txt") },
-                session_id = "locktier-hook-test",
+                session_id = "locktier-self-test",
             }),
             cancellationToken).ConfigureAwait(false);
 
@@ -591,7 +591,7 @@ public sealed class AgentHookProbe
                         TargetFile = Path.Combine(Path.GetTempPath(), "locktier-hook-test.txt"),
                     },
                 },
-                conversationId = "locktier-hook-test",
+                conversationId = "locktier-self-test",
                 stepIdx = 1,
             }),
             cancellationToken).ConfigureAwait(false);
@@ -660,7 +660,7 @@ public sealed class AgentHookProbe
             JsonSerializer.Serialize(new
             {
                 agent_action_name = "pre_run_command",
-                trajectory_id = "locktier-hook-test",
+                trajectory_id = "locktier-self-test",
                 execution_id = Guid.NewGuid().ToString("N"),
                 tool_info = new
                 {
@@ -751,7 +751,7 @@ public sealed class AgentHookProbe
             "Could not start the Cline hook.",
             JsonSerializer.Serialize(new
             {
-                taskId = "locktier-hook-test",
+                taskId = "locktier-self-test",
                 preToolUse = new
                 {
                     toolName = "read_file",
@@ -833,7 +833,7 @@ public sealed class AgentHookProbe
                 hook_event_name = "PreToolUse",
                 tool_name = "Read",
                 tool_input = new { path = Path.Combine(Path.GetTempPath(), "locktier-hook-test.txt") },
-                session_id = "locktier-hook-test",
+                session_id = "locktier-self-test",
                 tool_use_id = Guid.NewGuid().ToString("N"),
             }),
             cancellationToken).ConfigureAwait(false);
@@ -891,7 +891,7 @@ public sealed class AgentHookProbe
                 hook_event_name = "PreToolUse",
                 tool_name = "Read",
                 tool_input = new { path = Path.Combine(Path.GetTempPath(), "locktier-hook-test.txt") },
-                session_id = "locktier-hook-test",
+                session_id = "locktier-self-test",
                 tool_use_id = Guid.NewGuid().ToString("N"),
             }),
             cancellationToken).ConfigureAwait(false);
@@ -972,7 +972,7 @@ public sealed class AgentHookProbe
                     await handler({
                       tool: "read",
                       input: { path: canary },
-                      sessionID: "locktier-hook-test",
+                      sessionID: "locktier-self-test",
                       id: "test",
                     })
                     console.log("ALLOWED")
