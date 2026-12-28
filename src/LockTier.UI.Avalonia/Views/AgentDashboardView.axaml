@@ -23,8 +23,10 @@
     </Style>
   </UserControl.Styles>
   <ScrollViewer x:Name="PageScroll" BringIntoViewOnFocusChange="False" VerticalScrollBarVisibility="Auto">
-    <StackPanel Margin="26,18,26,26" Spacing="14">
-      <Border Classes="card" Padding="16,12">
+    <StackPanel Margin="26,16,26,24" Spacing="12">
+      <!-- 2-column side-by-side layout on wide windows (>= 1100px), stacks vertically on narrow windows -->
+      <Grid x:Name="TopControlsGrid" ColumnDefinitions="1.15*,14,1*" RowDefinitions="Auto,Auto">
+      <Border x:Name="GuardControlCard" Grid.Row="0" Grid.Column="0" Classes="card" Padding="14,11">
         <StackPanel Spacing="10">
           <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
             <Border Grid.Column="0" Width="30" Height="30" CornerRadius="8" Background="{DynamicResource LockTier.AccentSoft}" VerticalAlignment="Top">
@@ -46,32 +48,42 @@
               <controls:LockTierSelectableTextBlock Text="{Binding AgentActivity.Enforcement.Summary}" FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
             </StackPanel>
           </Grid>
-          <WrapPanel Orientation="Horizontal">
-            <Border Classes="segmented-control" Margin="0,2,8,2" VerticalAlignment="Center" ToolTip.Tip="Switch AI Agent Guard between active Block enforcement, monitor-only Audit mode, or Off (paused)">
+          <!-- Row 1: Primary Enforcement Mode + Test Guard -->
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+            <Border Grid.Column="0" Classes="segmented-control" HorizontalAlignment="Left" VerticalAlignment="Center"
+                    ToolTip.Tip="Switch AI Agent Guard between active Block enforcement, monitor-only Audit mode, or Off (paused)">
               <StackPanel Orientation="Horizontal" Spacing="2">
                 <Button Content="Block (On)" Classes="segment" Classes.primary="{Binding AgentActivity.Security.BlackboxModeIsBlock}"
                         Command="{Binding AgentActivity.Security.SetBlackboxModeCommand}" CommandParameter="block" Padding="11,4" />
-                <Button Content="Audit (Monitor)" Classes="segment" Classes.primary="{Binding AgentActivity.Security.BlackboxModeIsAudit}"
+                <Button Content="Audit" Classes="segment" Classes.primary="{Binding AgentActivity.Security.BlackboxModeIsAudit}"
                         Command="{Binding AgentActivity.Security.SetBlackboxModeCommand}" CommandParameter="audit" Padding="11,4" />
                 <Button Content="Off" Classes="segment" Classes.primary="{Binding AgentActivity.Security.BlackboxModeIsOff}"
                         Command="{Binding AgentActivity.Security.SetBlackboxModeCommand}" CommandParameter="off" Padding="10,4" />
               </StackPanel>
             </Border>
-            <Border Classes="segmented-control" Margin="0,2,8,2" VerticalAlignment="Center" ToolTip.Tip="Turn LockTier desktop &amp; tray notifications On or Off">
-              <StackPanel Orientation="Horizontal" Spacing="2">
-                <Button Content="Notify On" Classes="segment" Classes.primary="{Binding IsNotificationsEnabled}"
-                        Command="{Binding SetNotificationsOnCommand}" Padding="9,4" FontSize="10.5" />
-                <Button Content="Off" Classes="segment" Classes.primary="{Binding IsNotificationsDisabled}"
-                        Command="{Binding SetNotificationsOffCommand}" Padding="8,4" FontSize="10.5" />
-              </StackPanel>
-            </Border>
-            <Button Content="Test guard" Command="{Binding AgentActivity.TestProtectionCommand}" Padding="11,5" FontSize="11" Margin="0,2,8,2" />
-            <Button Content="{Binding AgentActivity.GuardFailurePolicyButtonText}"
+            <Button Grid.Column="1" Content="Test guard" Command="{Binding AgentActivity.TestProtectionCommand}"
+                    Padding="12,5" FontSize="11" VerticalAlignment="Center" />
+          </Grid>
+          <!-- Row 2: Notifications + Failure Policy cleanly aligned -->
+          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+              <TextBlock Text="ALERTS" FontSize="9" FontWeight="SemiBold" LetterSpacing="0.8"
+                         Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
+              <Border Classes="segmented-control" VerticalAlignment="Center" ToolTip.Tip="Turn LockTier desktop &amp; tray notifications On or Off">
+                <StackPanel Orientation="Horizontal" Spacing="2">
+                  <Button Content="On" Classes="segment" Classes.primary="{Binding IsNotificationsEnabled}"
+                          Command="{Binding SetNotificationsOnCommand}" Padding="9,3" FontSize="10.5" />
+                  <Button Content="Off" Classes="segment" Classes.primary="{Binding IsNotificationsDisabled}"
+                          Command="{Binding SetNotificationsOffCommand}" Padding="9,3" FontSize="10.5" />
+                </StackPanel>
+              </Border>
+            </StackPanel>
+            <Button Grid.Column="2" Content="{Binding AgentActivity.GuardFailurePolicyButtonText}"
                     Classes.primary="{Binding AgentActivity.IsFailClosedMode}"
                     Command="{Binding AgentActivity.ToggleGuardFailurePolicyCommand}"
                     ToolTip.Tip="{Binding AgentActivity.GuardFailurePolicyDetailText}"
-                    Padding="10,5" FontSize="10.5" Margin="0,2,0,2" />
-          </WrapPanel>
+                    Padding="10,4" FontSize="10.5" VerticalAlignment="Center" />
+          </Grid>
           <Border IsVisible="{Binding AgentActivity.HasProtectionTestResult}"
                   Background="{DynamicResource LockTier.SurfaceAlt}"
                   BorderBrush="{DynamicResource LockTier.BorderStrong}"
@@ -82,7 +94,7 @@
           </Border>
         </StackPanel>
       </Border>
-      <Border Classes="card" Padding="14,10">
+      <Border x:Name="RelayControlCard" Grid.Row="0" Grid.Column="2" Classes="card" Padding="14,11">
         <StackPanel Spacing="10">
           <StackPanel Spacing="2">
             <WrapPanel Orientation="Horizontal">
@@ -96,43 +108,44 @@
             <controls:LockTierSelectableTextBlock Text="{Binding AgentActivity.CommunitySharingDetailText}" FontSize="10.5"
                                                     Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
           </StackPanel>
-          <WrapPanel Orientation="Horizontal">
-            <StackPanel Spacing="2" Margin="0,2,14,2" VerticalAlignment="Center">
-              <controls:LockTierSelectableTextBlock Text="BLACKBOX RELAY" FontSize="8.5" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextMuted}" HorizontalAlignment="Center" />
-              <Border Classes="segmented-control" ToolTip.Tip="Connect or disconnect the lightweight Blackbox relay (no heavy local node)">
+          <UniformGrid Columns="3">
+            <StackPanel Spacing="4" Margin="0,2,8,0" HorizontalAlignment="Left">
+              <controls:LockTierSelectableTextBlock Text="BLACKBOX RELAY" FontSize="8.5" FontWeight="SemiBold" LetterSpacing="0.6" Foreground="{DynamicResource LockTier.TextMuted}" />
+              <Border Classes="segmented-control" HorizontalAlignment="Left" ToolTip.Tip="Connect or disconnect the lightweight Blackbox relay (no heavy local node)">
                 <StackPanel Orientation="Horizontal" Spacing="2">
                   <Button Content="On" Classes="segment" Classes.primary="{Binding AgentActivity.Security.BlackboxConnected}"
-                          Command="{Binding AgentActivity.Security.SetBlackboxRelayCommand}" CommandParameter="on" Padding="9,3" FontSize="10.5" />
+                          Command="{Binding AgentActivity.Security.SetBlackboxRelayCommand}" CommandParameter="on" Padding="10,3" FontSize="10.5" />
                   <Button Content="Off" Classes="segment" Classes.primary="{Binding !AgentActivity.Security.BlackboxConnected}"
-                          Command="{Binding AgentActivity.Security.SetBlackboxRelayCommand}" CommandParameter="off" Padding="9,3" FontSize="10.5" />
+                          Command="{Binding AgentActivity.Security.SetBlackboxRelayCommand}" CommandParameter="off" Padding="10,3" FontSize="10.5" />
                 </StackPanel>
               </Border>
             </StackPanel>
-            <StackPanel Spacing="2" Margin="0,2,14,2" VerticalAlignment="Center">
-              <controls:LockTierSelectableTextBlock Text="ORIGINTRAIL DKG" FontSize="8.5" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextMuted}" HorizontalAlignment="Center" />
-              <Border Classes="segmented-control" ToolTip.Tip="Connect or disconnect the lightweight OriginTrail DKG relay (no heavy local node)">
+            <StackPanel Spacing="4" Margin="4,2,4,0" HorizontalAlignment="Center">
+              <controls:LockTierSelectableTextBlock Text="ORIGINTRAIL DKG" FontSize="8.5" FontWeight="SemiBold" LetterSpacing="0.6" Foreground="{DynamicResource LockTier.TextMuted}" />
+              <Border Classes="segmented-control" HorizontalAlignment="Left" ToolTip.Tip="Connect or disconnect the lightweight OriginTrail DKG relay (no heavy local node)">
                 <StackPanel Orientation="Horizontal" Spacing="2">
                   <Button Content="On" Classes="segment" Classes.primary="{Binding AgentActivity.Security.DkgConnected}"
-                          Command="{Binding AgentActivity.Security.SetDkgRelayCommand}" CommandParameter="on" Padding="9,3" FontSize="10.5" />
+                          Command="{Binding AgentActivity.Security.SetDkgRelayCommand}" CommandParameter="on" Padding="10,3" FontSize="10.5" />
                   <Button Content="Off" Classes="segment" Classes.primary="{Binding !AgentActivity.Security.DkgConnected}"
-                          Command="{Binding AgentActivity.Security.SetDkgRelayCommand}" CommandParameter="off" Padding="9,3" FontSize="10.5" />
+                          Command="{Binding AgentActivity.Security.SetDkgRelayCommand}" CommandParameter="off" Padding="10,3" FontSize="10.5" />
                 </StackPanel>
               </Border>
             </StackPanel>
-            <StackPanel Spacing="2" Margin="0,2,0,2" VerticalAlignment="Center">
-              <controls:LockTierSelectableTextBlock Text="COMMUNITY SHARING" FontSize="8.5" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextMuted}" HorizontalAlignment="Center" />
-              <Border Classes="segmented-control" ToolTip.Tip="Optional (OFF by default — strict opt-in across Community and Enterprise). Share anonymized non-PII AI agent &amp; MCP threat indicators.">
+            <StackPanel Spacing="4" Margin="8,2,0,0" HorizontalAlignment="Right">
+              <controls:LockTierSelectableTextBlock Text="COMMUNITY SHARING" FontSize="8.5" FontWeight="SemiBold" LetterSpacing="0.6" Foreground="{DynamicResource LockTier.TextMuted}" />
+              <Border Classes="segmented-control" HorizontalAlignment="Left" ToolTip.Tip="Optional (OFF by default — strict opt-in across Community and Enterprise). Share anonymized non-PII AI agent &amp; MCP threat indicators.">
                 <StackPanel Orientation="Horizontal" Spacing="2">
                   <Button Content="On" Classes="segment" Classes.primary="{Binding AgentActivity.IsCommunitySharingEnabled}"
-                          Command="{Binding AgentActivity.SetCommunitySharingOnCommand}" Padding="9,3" FontSize="10.5" />
+                          Command="{Binding AgentActivity.SetCommunitySharingOnCommand}" Padding="10,3" FontSize="10.5" />
                   <Button Content="Off" Classes="segment" Classes.primary="{Binding AgentActivity.IsCommunitySharingDisabled}"
-                          Command="{Binding AgentActivity.SetCommunitySharingOffCommand}" Padding="9,3" FontSize="10.5" />
+                          Command="{Binding AgentActivity.SetCommunitySharingOffCommand}" Padding="10,3" FontSize="10.5" />
                 </StackPanel>
               </Border>
             </StackPanel>
-          </WrapPanel>
+          </UniformGrid>
         </StackPanel>
       </Border>
+      </Grid>
       <Grid ColumnDefinitions="*,14,*,14,*,14,*">
         <Border Grid.Column="0" Classes="card" Padding="16,12">
           <Grid ColumnDefinitions="*,Auto">
@@ -175,7 +188,7 @@
             <StackPanel Spacing="3">
               <controls:LockTierSelectableTextBlock Text="ACTIVE RULES" Classes="kpi-label" />
               <controls:LockTierSelectableTextBlock Text="{Binding AgentActivity.ActiveRulesCountText}" Classes="kpi-value" FontSize="26" />
-              <controls:LockTierSelectableTextBlock Text="{Binding AgentActivity.SyncedIndicatorsSubtext, StringFormat={}{0} · + Neural Pre-Exec}" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="10.5" TextTrimming="CharacterEllipsis" />
+              <controls:LockTierSelectableTextBlock Text="{Binding AgentActivity.SyncedIndicatorsSubtext, StringFormat={}{0} · + Neural Pre-Exec}" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="10.5" TextWrapping="Wrap" />
             </StackPanel>
             <Border Grid.Column="1" Width="30" Height="30" CornerRadius="8" Background="{DynamicResource LockTier.SurfaceAlt}" VerticalAlignment="Top">
               <PathIcon Width="15" Height="15" Foreground="{DynamicResource LockTier.Success}" Data="{DynamicResource LockTier.Icon.Agents}" />
@@ -183,7 +196,17 @@
           </Grid>
         </Border>
       </Grid>
-      <Border Classes="card">
+      <!-- Compact 1-line bar when 0 blocked; full chart when blocks > 0 -->
+      <Border Classes="card" Padding="14,8" IsVisible="{Binding !HasBlockedActions}">
+        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+          <controls:LockTierSelectableTextBlock Grid.Column="0" Text="Blocked actions by agent" FontSize="12.5" FontWeight="SemiBold"
+                                                Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
+          <controls:LockTierSelectableTextBlock Grid.Column="1" Text="{Binding AgentActivity.BlockSummaryText}"
+                                                FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}"
+                                                TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+        </Grid>
+      </Border>
+      <Border Classes="card" IsVisible="{Binding HasBlockedActions}">
         <StackPanel Spacing="10">
           <StackPanel Spacing="2">
             <controls:LockTierSelectableTextBlock Text="Blocked actions by agent" Classes="section-title" />

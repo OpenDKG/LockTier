@@ -18,6 +18,38 @@ public partial class AgentDashboardView : UserControl
     public AgentDashboardView()
     {
         InitializeComponent();
+        SizeChanged += OnViewSizeChanged;
+    }
+
+    private void OnViewSizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        if (GuardControlCard is null || RelayControlCard is null)
+        {
+            return;
+        }
+
+        // Stack cards vertically below ~960px content width (window ~1100px with sidebar).
+        var stack = e.NewSize.Width > 0 && e.NewSize.Width < 960;
+        if (stack)
+        {
+            Grid.SetRow(GuardControlCard, 0);
+            Grid.SetColumn(GuardControlCard, 0);
+            Grid.SetColumnSpan(GuardControlCard, 3);
+            Grid.SetRow(RelayControlCard, 1);
+            Grid.SetColumn(RelayControlCard, 0);
+            Grid.SetColumnSpan(RelayControlCard, 3);
+            RelayControlCard.Margin = new Thickness(0, 12, 0, 0);
+        }
+        else
+        {
+            Grid.SetRow(GuardControlCard, 0);
+            Grid.SetColumn(GuardControlCard, 0);
+            Grid.SetColumnSpan(GuardControlCard, 1);
+            Grid.SetRow(RelayControlCard, 0);
+            Grid.SetColumn(RelayControlCard, 2);
+            Grid.SetColumnSpan(RelayControlCard, 1);
+            RelayControlCard.Margin = new Thickness(0);
+        }
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)

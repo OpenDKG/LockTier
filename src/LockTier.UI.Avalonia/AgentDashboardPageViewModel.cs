@@ -26,9 +26,12 @@ public sealed class AgentDashboardPageViewModel : PageViewModel, IActivatablePag
         }
 
         AgentActivity.Security.PropertyChanged += OnDependencyPropertyChanged;
+        AgentActivity.PropertyChanged += OnAgentActivityPropertyChanged;
     }
 
     public AgentsPageViewModel AgentActivity { get; }
+
+    public bool HasBlockedActions => AgentActivity.BlockedFindingCount > 0 || AgentActivity.BlockSummary.ByHarness.Count > 0;
 
     public bool IsNativeNeuralAgentGuardActive =>
         _neural?.IsNeuralOn == true && !AgentActivity.Security.BlackboxModeIsOff;
@@ -68,6 +71,15 @@ public sealed class AgentDashboardPageViewModel : PageViewModel, IActivatablePag
         }
 
         AgentActivity.Security.PropertyChanged -= OnDependencyPropertyChanged;
+        AgentActivity.PropertyChanged -= OnAgentActivityPropertyChanged;
+    }
+
+    private void OnAgentActivityPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is null or nameof(AgentsPageViewModel.BlockedFindingCount) or nameof(AgentsPageViewModel.BlockSummary))
+        {
+            OnPropertyChanged(nameof(HasBlockedActions));
+        }
     }
 
     private void OnDependencyPropertyChanged(object? sender, PropertyChangedEventArgs e)
