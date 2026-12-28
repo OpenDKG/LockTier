@@ -1,0 +1,68 @@
+name: Anti-ClickFix Comment Moderation
+
+on:
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  issues: write
+
+jobs:
+  moderate-clickfix:
+    name: Block ClickFix / infostealer comments
+    runs-on: ubuntu-latest
+    if: >-
+      github.event.comment.author_association != 'OWNER' &&
+      github.event.comment.author_association != 'MEMBER' &&
+      github.event.comment.author_association != 'COLLABORATOR'
+    steps:
+      - name: Inspect comment for ClickFix infostealer payloads
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+          COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          REPO_FULL_NAME: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, sys
+
+          body = os.environ.get("COMMENT_BODY", "")
+          comment_id = os.environ.get("COMMENT_ID", "")
+          author = os.environ.get("COMMENT_AUTHOR", "")
+          repo = os.environ.get("REPO_FULL_NAME", "")
+
+          # Strip fenced markdown/inline text only? No — ClickFix bots put payloads inside ```powershell blocks!
+          patterns = [
+              # PowerShell download-and-execute (including string-format obfuscation like ("l{0}s.s{1}s" -f ...))
+              r"(?is)\b(?:iex|invoke-expression)\b[^\n]{0,160}\b(?:irm|iwr|invoke-restmethod|invoke-webrequest|downloadstring|net\.webclient)\b",
+              r"(?is)\b(?:irm|iwr|invoke-restmethod|invoke-webrequest|downloadstring)\b[^\n]{0,160}\|\s*(?:iex|invoke-expression)\b",
+              r"(?is)\b(?:iex|irm|iwr)\b[^\n]{0,160}\(\s*['\"][^'\"]*\{0\}[^'\"]*['\"]\s*-f\s*",
+              # PowerShell encoded command + hidden window
+              r"(?is)\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]{0,120}(?:-(?:ec|enc|encodedcommand)\b[^\n]{0,40}[A-Za-z0-9+/=]{24,})",
+              # LOLBin remote execution lures
+              r"(?is)\bmshta(?:\.exe)?\s+https?://",
+              r"(?is)\bcertutil(?:\.exe)?\b[^\n]{0,80}-urlcache\b[^\n]{0,80}-f\b",
+              # Obfuscated curl/wget pipe to shell (excluding official install-from-github.sh / install-cli.sh on github.com/OpenDKG)
+              r"(?is)\b(?:curl|wget)\b(?![^\n]*raw\.githubusercontent\.com/OpenDKG/LockTier)[^\n]{0,160}https?://[^\n]{0,120}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b",
+              # Base64 decode piped directly into shell
+              r"(?is)\bbase64\s+(?:-d|--decode)\b[^\n]{0,80}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b",
+          ]
+
+          matched = None
+          for idx, pat in enumerate(patterns):
+              if re.search(pat, body):
+                  matched = idx
+                  break
+
+          if matched is None:
+              print(f"Comment {comment_id} by {author} passed moderation.")
+              sys.exit(0)
+
+          print(f"Detected ClickFix/infostealer pattern #{matched} in comment {comment_id} by {author}; deleting comment.")
+          subprocess.run(
+              ["gh", "api", "-X", "DELETE", f"repos/{repo}/issues/comments/{comment_id}"],
+              check=True,
+          )
+          print(f"Deleted malicious comment {comment_id}.")
+          PY
