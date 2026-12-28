@@ -1,3 +1,21 @@
+## What's in 1.3.8
+
+- **Nano Mode (`UiMode.Nano`) & System Tray Quick-Status Popover:**
+  - Added compact `Nano` mode (`320 × 384 px`) with a dedicated minimal Nano TitleBar (`Pin Topmost`, `Expand`, unread bell) and a left-click System Tray Nano Popover (`268 × 316 px`, `300 ms` debounce, cross-OS tray menu sync).
+  - Upgraded `MiniDefenseRingControl` with `ISSUE` priority when any shield fails or has a critical alert, non-overlapping compact label radius, and 10-theme semantic color parity.
+- **Mini & Simple Mode UX, Safety & Actionable Unblock Workflows:**
+  - Made `Mini` mode the default landing view, aligned verdict colors across all 6 sectors, made only actionable finding tiles clickable, and unified 6-sector segmented filters (`All | Blocked | Flagged`).
+  - Reorganized Simple Mode sidebar into 1:1 honest destinations (`Home`, `Firewall & Network`, `Privacy & DNS`, `Threats & Quarantine`, `Device & Vault`, `AI Agents`, `Neural AI`), preserved mode context on Alert/Toast/License clicks, and added explicit confirmation prompts for Quarantine, Permanent Delete, and Clear History.
+  - Added **Privacy Shield `Strict` & `All` Auto-Select + Auto-Sync**: selecting `Strict` profile or clicking `All` now automatically enables all catalogued blocklist sources, persists configuration, and triggers an immediate background blocklist update.
+  - Improved **Agents Activity Inspector & Unblock UX**: hid `locktier-self-test` health probes by default behind a `Show self-tests` toggle + `SELF-TEST` badge, added 1-click **Allow MCP tool / server**, **Switch Agent Guard to Audit Mode**, and **Report False Positive** (redacted JSON + pre-filled GitHub issue), and fixed the `Copy JSON` selection race.
+- **Major False-Positive Reduction & Diagnostics (`#37`):**
+  - Eliminated unexplained OpenCode legacy Python/Blackbox bridge blocks by making legacy blocking opt-in when Native Agent Guard is active, raising the OpenCode Neural pre-exec timeout to `1000 ms`, and fixing `disableAllHooks: false` detection.
+  - Reduced false positives across all 4 native agent hook runtimes (Node, PowerShell, Python, OpenCode) for routine piped developer commands (`docker compose logs | grep`, `Get-Content | ConvertFrom-Json`, local scripts), read-only file inspection (`tamper` split between secret files vs mutating config edits), multi-line script/test writes (`escalation` evaluated per-line with comment/test awareness), and doc/placeholder secret examples.
+  - Hardened Rust `locktier-neurald` GRU session state management (stateless single-shot verification, clean entity demotion, and outbound `network_flow` benign decay) and updated `NeuralGuardClient` to support both legacy and updated `latest.json` catalog schemas.
+  - Added strictly redacted enum-only diagnostic fields (`wrapperKind`, `checkStage`, `triggerFlags`), OS username redaction, and the `locktier diagnostics --redact [--last N]` CLI command (reading signed `payload.modelVersion`).
+- **13-Layer Security & Cross-Platform Hardening:**
+  - Hardened AI Gateway (streaming SSE token accounting, binary media magic-byte verification, URL query DLP), Agent Secret Vault, MCP OIDC/URI/tool-name inspection, Payment Guard (ABI bounds, Safe transaction support, HTTP 402 validation, read-only wallet query exemptions), Enterprise DLP packs, AI Config & Extension Auditors, Persistence/LOLBin/LNK/macOS `codesign` checks, Anti-Ransomware & ClickFix heuristics, DNS private suffix scoping (`fritz.box`), and Linux Snap/cgroups + macOS Network Extension parity.
+
 ## What's in 1.3.7
 
 - **Live Neural Dashboard KPI Counters & Consistent Alert Accounting:**
