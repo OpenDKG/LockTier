@@ -920,7 +920,7 @@ public static class AgentNativeHookScript
                     "X-LockTier-Neural-Token": token,
                   },
                   body: JSON.stringify({ entityId, canonicalText, features, deltaT: 0.43 }),
-                  signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(150) : undefined,
+                  signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(350) : undefined,
                 })
                 if (!response.ok) return neuralUnavailableVerdict()
                 const verdict = await response.json()

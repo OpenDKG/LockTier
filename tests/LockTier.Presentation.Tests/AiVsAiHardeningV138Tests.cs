@@ -376,15 +376,31 @@ public sealed class AiVsAiHardeningV138Tests
             Assert.True(neuralStore.Save(original));
             var beforeBytes = File.ReadAllText(neuralStore.SettingsPath);
 
-            using (new FileStream(neuralStore.SettingsPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            var settingsDir = Path.GetDirectoryName(neuralStore.SettingsPath)!;
+            if (OperatingSystem.IsWindows())
             {
-                var saved = neuralStore.Save(original with { Enabled = false });
-                Assert.False(saved);
+                using (new FileStream(neuralStore.SettingsPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    var saved = neuralStore.Save(original with { Enabled = false });
+                    Assert.False(saved);
+                }
+            }
+            else
+            {
+                File.SetUnixFileMode(settingsDir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+                try
+                {
+                    var saved = neuralStore.Save(original with { Enabled = false });
+                    Assert.False(saved);
+                }
+                finally
+                {
+                    File.SetUnixFileMode(settingsDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                }
             }
 
             var afterBytes = File.ReadAllText(neuralStore.SettingsPath);
             Assert.Equal(beforeBytes, afterBytes);
-            var settingsDir = Path.GetDirectoryName(neuralStore.SettingsPath)!;
             Assert.Empty(Directory.GetFiles(settingsDir, "*.tmp"));
 
             // 2. LocalQuarantineStore: write failure on allowlist.json must not throw or corrupt existing data.
@@ -393,14 +409,33 @@ public sealed class AiVsAiHardeningV138Tests
             var hash2 = new string('b', 64);
             quarantineStore.AllowHash(hash1, "first.bin");
             var allowBefore = File.ReadAllText(quarantineStore.AllowlistPath);
+            var quarantineDir = Path.GetDirectoryName(quarantineStore.AllowlistPath)!;
 
-            using (new FileStream(quarantineStore.AllowlistPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            if (OperatingSystem.IsWindows())
             {
-                var ex = Record.Exception(() => quarantineStore.AllowHash(hash2, "second.bin"));
-                Assert.Null(ex);
-            }
+                using (new FileStream(quarantineStore.AllowlistPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    var ex = Record.Exception(() => quarantineStore.AllowHash(hash2, "second.bin"));
+                    Assert.Null(ex);
+                }
 
-            Assert.Equal(allowBefore, File.ReadAllText(quarantineStore.AllowlistPath));
+                Assert.Equal(allowBefore, File.ReadAllText(quarantineStore.AllowlistPath));
+            }
+            else
+            {
+                File.SetUnixFileMode(quarantineDir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+                try
+                {
+                    var ex = Record.Exception(() => quarantineStore.AllowHash(hash2, "second.bin"));
+                    Assert.Null(ex);
+                }
+                finally
+                {
+                    File.SetUnixFileMode(quarantineDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                }
+
+                Assert.Equal(allowBefore, File.ReadAllText(quarantineStore.AllowlistPath));
+            }
 
             // 3. AgentEvidenceStore: truncated trailing JSONL record (mid-write ENOSPC) must not crash
             //    and must still recover all complete prior records.

@@ -605,9 +605,9 @@ console.log("ISSUE37_OC_OK")
     private sealed class MockNeuraldServer : IDisposable
     {
         private readonly TcpListener _listener;
-        private readonly CancellationTokenSource _cts = new();
-        private readonly Task _loop;
+        private readonly Thread _acceptThread;
         private readonly string _responseBody;
+        private volatile bool _stopped;
         private int _requestCount;
 
         public MockNeuraldServer(string family, double riskScore)
@@ -622,7 +622,12 @@ console.log("ISSUE37_OC_OK")
             _listener = new TcpListener(IPAddress.Loopback, 0);
             _listener.Start();
             Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-            _loop = Task.Run(AcceptLoopAsync);
+            _acceptThread = new Thread(AcceptLoop)
+            {
+                IsBackground = true,
+                Name = "MockNeuraldServer",
+            };
+            _acceptThread.Start();
         }
 
         public int Port { get; }
@@ -631,33 +636,35 @@ console.log("ISSUE37_OC_OK")
 
         public int RequestCount => Volatile.Read(ref _requestCount);
 
-        private async Task AcceptLoopAsync()
+        private void AcceptLoop()
         {
-            while (!_cts.IsCancellationRequested)
+            while (!_stopped)
             {
                 TcpClient? client = null;
                 try
                 {
-                    client = await _listener.AcceptTcpClientAsync(_cts.Token);
-                    _ = Task.Run(() => HandleClientAsync(client));
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
+                    client = _listener.AcceptTcpClient();
+                    HandleClient(client);
                 }
                 catch
                 {
                     client?.Dispose();
+                    if (_stopped)
+                    {
+                        break;
+                    }
                 }
             }
         }
 
-        private async Task HandleClientAsync(TcpClient client)
+        private void HandleClient(TcpClient client)
         {
             using (client)
             {
                 try
                 {
+                    client.ReceiveTimeout = 2000;
+                    client.SendTimeout = 2000;
                     using var stream = client.GetStream();
                     using var ms = new MemoryStream();
                     var buf = new byte[4096];
@@ -665,7 +672,7 @@ console.log("ISSUE37_OC_OK")
                     var contentLength = 0;
                     while (true)
                     {
-                        var read = await stream.ReadAsync(buf.AsMemory(0, buf.Length), _cts.Token);
+                        var read = stream.Read(buf, 0, buf.Length);
                         if (read <= 0)
                         {
                             break;
@@ -700,9 +707,9 @@ console.log("ISSUE37_OC_OK")
                     var bodyBytes = Encoding.UTF8.GetBytes(_responseBody);
                     var header = $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {bodyBytes.Length}\r\nConnection: close\r\n\r\n";
                     var headerBytes = Encoding.ASCII.GetBytes(header);
-                    await stream.WriteAsync(headerBytes, _cts.Token);
-                    await stream.WriteAsync(bodyBytes, _cts.Token);
-                    await stream.FlushAsync(_cts.Token);
+                    stream.Write(headerBytes, 0, headerBytes.Length);
+                    stream.Write(bodyBytes, 0, bodyBytes.Length);
+                    stream.Flush();
                 }
                 catch
                 {
@@ -712,7 +719,7 @@ console.log("ISSUE37_OC_OK")
 
         public void Dispose()
         {
-            _cts.Cancel();
+            _stopped = true;
             try
             {
                 _listener.Stop();
@@ -723,13 +730,11 @@ console.log("ISSUE37_OC_OK")
 
             try
             {
-                _loop.Wait(1000);
+                _acceptThread.Join(1000);
             }
             catch
             {
             }
-
-            _cts.Dispose();
         }
     }
 }
