@@ -1608,4 +1608,16 @@
     <Setter Property="BorderBrush" Value="{DynamicResource LockTier.BorderStrong}" />
     <Setter Property="BoxShadow" Value="0 0 0 0 #00000000" />
   </Style>
+  <Style Selector=":is(TextBlock).tone-ok">
+    <Setter Property="Foreground" Value="{DynamicResource LockTier.Success}" />
+  </Style>
+  <Style Selector=":is(TextBlock).tone-warn">
+    <Setter Property="Foreground" Value="{DynamicResource LockTier.Warning}" />
+  </Style>
+  <Style Selector=":is(TextBlock).tone-fail">
+    <Setter Property="Foreground" Value="{DynamicResource LockTier.Critical}" />
+  </Style>
+  <Style Selector=":is(TextBlock).tone-idle">
+    <Setter Property="Foreground" Value="{DynamicResource LockTier.TextMuted}" />
+  </Style>
 </Styles>

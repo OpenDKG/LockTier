@@ -37,7 +37,8 @@
                                                     Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
             <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="10" Padding="8,2" VerticalAlignment="Center">
               <controls:LockTierSelectableTextBlock Text="{Binding CommunitySharingBadgeText}" FontSize="9" FontWeight="Bold"
-                                                      Foreground="{DynamicResource LockTier.Accent}" />
+                                                      Classes.tone-ok="{Binding IsCommunitySharingEnabled}"
+                                                      Classes.tone-idle="{Binding IsCommunitySharingDisabled}" />
             </Border>
           </StackPanel>
           <controls:LockTierSelectableTextBlock Text="{Binding CommunitySharingDetailText}" FontSize="10.5"
