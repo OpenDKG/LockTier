@@ -22,9 +22,9 @@ public sealed partial class SimpleHomePageViewModel
             return
             [
                 new("agent", "Agent", agentBlock ? "BLK" : agentAudit ? "AUD" : "OFF",
-                    agentBlock ? "ok" : agentAudit ? "warn" : "idle", agentBlock || agentAudit),
+                    agentBlock ? "ok" : agentAudit ? "warn" : "idle", agentBlock),
                 new("guard", "Guard", guardBlock ? "BLK" : guardAudit ? "AUD" : "OFF",
-                    guardBlock ? "ok" : guardAudit ? "warn" : "idle", guardBlock || guardAudit),
+                    guardBlock ? "ok" : guardAudit ? "warn" : "idle", guardBlock),
                 new("neural", "Neural", neuralOn ? "ON" : "OFF",
                     neuralOn ? "ok" : "idle", neuralOn),
                 new("firewall", "Firewall", fwOn ? "ON" : "OFF",
@@ -38,6 +38,8 @@ public sealed partial class SimpleHomePageViewModel
     }
 
     public int RingActiveCount => RingSegments.Count(s => s.IsActive);
+
+    public double RingActivityPulseRatio => Math.Clamp(RingActiveCount / 6.0, 0.08, 1.0);
 
     public int RingTotalCount => 6;
 
@@ -145,6 +147,7 @@ public sealed partial class SimpleHomePageViewModel
     {
         OnPropertyChanged(nameof(RingSegments));
         OnPropertyChanged(nameof(RingActiveCount));
+        OnPropertyChanged(nameof(RingActivityPulseRatio));
         OnPropertyChanged(nameof(RingTotalBlocked));
         OnPropertyChanged(nameof(IsAgentGuardOn));
         OnPropertyChanged(nameof(IsAgentGuardAudit));

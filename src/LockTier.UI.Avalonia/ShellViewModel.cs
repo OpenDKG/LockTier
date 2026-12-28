@@ -326,6 +326,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         ApplyNavigationMode(_uiMode.Current, initialSetup: true);
         _selectedPage = NavigationPages[0];
         _activePage = NavigationPages[0];
+        SyncActiveDomainSubTabs(_selectedPage);
         _selectedTheme = ThemeLabel(_theme.Current);
         _selectedFontPreset = FontPresetStore.Load();
         _selectedUiScale = Settings.CurrentUiScaleLabel;
@@ -929,7 +930,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
         else if (mode == UiMode.Simple)
         {
-            // Clean 4-item Simple sidebar under HOME (Settings / Community Guide / About are pinned in the footer).
+            // Clean 5-item Simple sidebar under HOME (Settings / Community Guide / About are pinned in the footer).
             SimpleHome.GroupLabel = "HOME";
             SimpleHome.NavDisplayTitle = "Home";
             NavigationPages.Add(SimpleHome);
@@ -937,18 +938,22 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             {
                 Overview.NavDisplayTitle = "Activity";
                 ThreatShield.NavDisplayTitle = "Protections";
+                LockTierNeural.NavDisplayTitle = "Neural AI";
                 DeviceDashboard.NavDisplayTitle = "Vault & Quarantine";
                 NavigationPages.Add(Overview);
                 NavigationPages.Add(ThreatShield);
+                NavigationPages.Add(LockTierNeural);
                 NavigationPages.Add(DeviceDashboard);
             }
             else
             {
                 AgentDashboard.NavDisplayTitle = "Activity";
                 ThreatShield.NavDisplayTitle = "Protections";
+                LockTierNeural.NavDisplayTitle = "Neural AI";
                 DeviceDashboard.NavDisplayTitle = "Vault & Quarantine";
                 NavigationPages.Add(AgentDashboard);
                 NavigationPages.Add(ThreatShield);
+                NavigationPages.Add(LockTierNeural);
                 NavigationPages.Add(DeviceDashboard);
             }
         }

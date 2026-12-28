@@ -15,6 +15,7 @@
                                            ActiveCount="{Binding RingActiveCount}"
                                            TotalCount="{Binding RingTotalCount}"
                                            TotalBlocked="{Binding RingTotalBlocked}"
+                                           ActivityPulseRatio="{Binding RingActivityPulseRatio}"
                                            SuccessBrush="{DynamicResource LockTier.Success}"
                                            WarningBrush="{DynamicResource LockTier.Warning}"
                                            CriticalBrush="{DynamicResource LockTier.Critical}"
