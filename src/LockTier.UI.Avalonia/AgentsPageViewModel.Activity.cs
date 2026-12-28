@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -141,13 +142,85 @@ public sealed partial class AgentsPageViewModel
     [RelayCommand]
     private void CopyActivityJson(BlackboxAuditEntry? entry = null)
     {
-        if (ResolveCopyTarget(entry, SelectedActivity, value => SelectedActivity = value) is null)
+        if (ResolveCopyTarget(entry, SelectedActivity, value => SelectedActivity = value) is not { } target)
         {
             return;
         }
 
-        CopyToClipboard(SelectedActivityRawText);
+        var json = string.IsNullOrWhiteSpace(SelectedActivityRawText)
+            ? RedactAndClamp(JsonSerializer.Serialize(target, IndentedJsonOptions), 20_000)
+            : SelectedActivityRawText;
+        CopyToClipboard(json, "Copied JSON to clipboard.");
     }
+
+    public bool CanAllowSelectedActivityToolInNeural =>
+        SelectedActivity is { } entry &&
+        IsNeuralPreExecEvent(entry) &&
+        !string.IsNullOrWhiteSpace(entry.Tool) &&
+        !NeuralGuardSettingsStore.IsMdmForceOnActive();
+
+    public string AllowSelectedActivityToolLabel => "Allow tool in Neural";
+
+    [RelayCommand]
+    private void AllowSelectedActivityToolInNeural(BlackboxAuditEntry? entry = null)
+    {
+        if (ResolveCopyTarget(entry, SelectedActivity, value => SelectedActivity = value) is not { } target)
+        {
+            return;
+        }
+
+        if (NeuralGuardSettingsStore.IsMdmForceOnActive())
+        {
+            ActivityStatusText = "Managed by Enterprise MDM policy — Neural tool allowlist cannot be modified.";
+            OnPropertyChanged(nameof(CanAllowSelectedActivityToolInNeural));
+            return;
+        }
+
+        var tool = target.Tool?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(tool) || !IsNeuralPreExecEvent(target))
+        {
+            return;
+        }
+
+        var current = NeuralGuardStore.Load();
+        var existing = current.AllowlistedTools is { Count: > 0 }
+            ? new List<string>(current.AllowlistedTools)
+            : new List<string>();
+        var alreadyPresent = existing.Any(item => string.Equals(item?.Trim(), tool, StringComparison.OrdinalIgnoreCase));
+        if (!alreadyPresent)
+        {
+            existing.Add(tool);
+            var updated = current with { AllowlistedTools = existing };
+            if (!NeuralGuardStore.Save(updated))
+            {
+                ActivityStatusText = $"Could not save Neural allowlist for '{tool}'.";
+                return;
+            }
+        }
+
+        ActivityStatusText = $"Allowlisted '{tool}' in Neural Pre-Execution Guard.";
+        OnPropertyChanged(nameof(CanAllowSelectedActivityToolInNeural));
+        OnPropertyChanged(nameof(AllowSelectedActivityToolLabel));
+    }
+
+    private static bool IsNeuralPreExecEvent(BlackboxAuditEntry entry)
+    {
+        if (!entry.IsBlocked && !entry.IsFlagged)
+        {
+            return false;
+        }
+
+        return ContainsNeuralPreExecMarker(entry.Identifier) ||
+               ContainsNeuralPreExecMarker(entry.Action) ||
+               ContainsNeuralPreExecMarker(entry.Details) ||
+               ContainsNeuralPreExecMarker(entry.Detail?.FindingIdentifier) ||
+               ContainsNeuralPreExecMarker(entry.Detail?.FindingEvidence);
+    }
+
+    private static bool ContainsNeuralPreExecMarker(string? text) =>
+        !string.IsNullOrWhiteSpace(text) &&
+        (text.Contains("neural-preexec", StringComparison.OrdinalIgnoreCase) ||
+         text.Contains("LT-NEURAL-PREEXEC", StringComparison.OrdinalIgnoreCase));
 
     [RelayCommand]
     private void CopyFinding(BlackboxFinding? finding = null)
@@ -212,9 +285,10 @@ public sealed partial class AgentsPageViewModel
     [RelayCommand]
     private void CopyText(string? value) => CopyToClipboard(value ?? string.Empty);
 
-    private void CopyToClipboard(string text) => _ = CopyToClipboardAsync(text);
+    private void CopyToClipboard(string text, string? successStatus = null) =>
+        _ = CopyToClipboardAsync(text, successStatus);
 
-    private async Task CopyToClipboardAsync(string text)
+    private async Task CopyToClipboardAsync(string text, string? successStatus = null)
     {
         if (string.IsNullOrEmpty(text))
         {
@@ -224,6 +298,10 @@ public sealed partial class AgentsPageViewModel
         try
         {
             await _ui.CopyTextAsync(text, CancellationToken.None).ConfigureAwait(true);
+            if (!string.IsNullOrWhiteSpace(successStatus))
+            {
+                ActivityStatusText = successStatus;
+            }
         }
         catch (Exception exception) when (exception is
                      InvalidOperationException or NotSupportedException or System.Runtime.InteropServices.ExternalException)
@@ -644,6 +722,7 @@ public sealed partial class AgentsPageViewModel
             HasSelectedActivity = false;
             SelectedActivityTitle = "Select an activity row to see details.";
             SelectedActivityRawText = string.Empty;
+            OnPropertyChanged(nameof(CanAllowSelectedActivityToolInNeural));
             return;
         }
 
@@ -686,6 +765,8 @@ public sealed partial class AgentsPageViewModel
         OnPropertyChanged(nameof(IsSelectedActivityPassed));
         OnPropertyChanged(nameof(SelectedActivityExplanationText));
         OnPropertyChanged(nameof(SelectedActivityEventDetailText));
+        OnPropertyChanged(nameof(CanAllowSelectedActivityToolInNeural));
+        OnPropertyChanged(nameof(AllowSelectedActivityToolLabel));
     }
 
     private void AddActivityDetail(string label, string? value)

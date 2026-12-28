@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -37,6 +38,12 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
     private static readonly TimeSpan ActivityRefreshInterval = TimeSpan.FromSeconds(15);
 
     private static readonly TimeSpan VerifiedGraphRefreshInterval = TimeSpan.FromSeconds(60);
+
+    private static readonly JsonSerializerOptions IndentedJsonOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+    };
 
     private static readonly Regex SecretPattern = new(
         @"(?i)\b(token|secret|password|passwd|api[_-]?key|authorization)\b\s*[:=]\s*(""[^""]*""|'[^']*'|[^\s,}\]]+)",
@@ -190,10 +197,12 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
         BlackboxDashboardClient? blackboxClient = null,
         ILoopbackListenerInspector? listenerInspector = null,
         ThreatShareCli? threatShareCli = null,
-        BlackboxAutoSyncStore? autoSyncStore = null)
+        BlackboxAutoSyncStore? autoSyncStore = null,
+        NeuralGuardSettingsStore? neuralGuardSettingsStore = null)
         : base("Agent Protection", "Hooks, DKG and Blackbox protection for local AI agents", "\uE99A")
     {
         _autoSyncStore = autoSyncStore ?? new BlackboxAutoSyncStore();
+        NeuralGuardStore = neuralGuardSettingsStore ?? new NeuralGuardSettingsStore();
         _cli = threatShareCli ?? new ThreatShareCli();
         Security = security ?? throw new ArgumentNullException(nameof(security));
         Security.GuardModeChanged += OnSecurityGuardModeChanged;
@@ -250,6 +259,8 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
     }
 
     public SecurityPageViewModel Security { get; }
+
+    internal NeuralGuardSettingsStore NeuralGuardStore { get; set; }
 
     public bool IsAvailable => !DistributionContext.IsStorePackage;
 
@@ -1081,10 +1092,34 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
                 : timestamp is { } ts
                     ? $"{agent}-{ts.ToLocalTime():yyyyMMdd-HH}"
                     : agent;
-            var action = !string.IsNullOrWhiteSpace(ev.ErrorCode)
-                ? $"{tool} · {ev.ErrorCode}"
-                : $"{tool} ({(string.IsNullOrWhiteSpace(ev.GuardStatus) ? decision : ev.GuardStatus)})";
-            var details = $"Native Agent Guard · {channel} · {ev.DurationMs} ms";
+            var neuralTag = string.Empty;
+            if (!string.IsNullOrWhiteSpace(ev.NeuralFamily))
+            {
+                var confText = ev.NeuralConfidence is { } c
+                    ? $" ({Math.Round(c <= 1.0 ? c * 100.0 : c):0}%)"
+                    : string.Empty;
+                var errorPrefix = string.IsNullOrWhiteSpace(ev.ErrorCode) ? "neural-preexec" : ev.ErrorCode.Trim();
+                neuralTag = $"{errorPrefix} · {ev.NeuralFamily.Trim()}{confText}";
+            }
+
+            var action = !string.IsNullOrWhiteSpace(neuralTag)
+                ? $"{tool} · {neuralTag}"
+                : !string.IsNullOrWhiteSpace(ev.ErrorCode)
+                    ? $"{tool} · {ev.ErrorCode}"
+                    : $"{tool} ({(string.IsNullOrWhiteSpace(ev.GuardStatus) ? decision : ev.GuardStatus)})";
+            var details = !string.IsNullOrWhiteSpace(neuralTag)
+                ? $"Native Agent Guard · {neuralTag} · {channel} · {ev.DurationMs} ms"
+                : $"Native Agent Guard · {channel} · {ev.DurationMs} ms";
+            var findingTitle = isBlocked
+                ? !string.IsNullOrWhiteSpace(neuralTag)
+                    ? $"Blocked {tool} ({neuralTag})"
+                    : $"Blocked {tool} ({channel})"
+                : isFlagged
+                    ? !string.IsNullOrWhiteSpace(neuralTag)
+                        ? $"Flagged {tool} ({neuralTag})"
+                        : $"Flagged {tool} ({channel})"
+                    : string.Empty;
+            var rawJson = JsonSerializer.Serialize(ev, IndentedJsonOptions);
 
             entries.Add(new BlackboxAuditEntry(
                 Timestamp: timestamp,
@@ -1098,6 +1133,7 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
                 Identifier: identifier,
                 Details: details)
             {
+                RawJson = rawJson,
                 Detail = new BlackboxActivityDetail(
                     SessionId: session,
                     ToolCallId: ev.Call,
@@ -1116,7 +1152,7 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
                     ResultStatus: string.IsNullOrWhiteSpace(ev.GuardStatus) ? decision : ev.GuardStatus,
                     ResultText: string.Empty,
                     DurationMs: ev.DurationMs > 0 ? ev.DurationMs : null,
-                    FindingTitle: isBlocked ? $"Blocked {tool} ({channel})" : isFlagged ? $"Flagged {tool} ({channel})" : string.Empty,
+                    FindingTitle: findingTitle,
                     FindingIdentifier: isBlocked || isFlagged ? identifier : string.Empty,
                     FindingCategory: isBlocked || isFlagged
                         ? (ev.ErrorCode.Contains("path", StringComparison.OrdinalIgnoreCase) ? "fileaccess" : ev.IsFailure ? "guard-failure" : "command")
@@ -1134,10 +1170,14 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
                         ? "guard-failure"
                         : "command";
                 var title = isBlocked
-                    ? $"Blocked {tool} ({channel})"
+                    ? !string.IsNullOrWhiteSpace(neuralTag)
+                        ? $"Blocked {tool} ({neuralTag})"
+                        : $"Blocked {tool} ({channel})"
                     : ev.IsFailure
                         ? $"Guard error on {tool} ({identifier})"
-                        : $"Flagged {tool} ({ev.GuardStatus})";
+                        : !string.IsNullOrWhiteSpace(neuralTag)
+                            ? $"Flagged {tool} ({neuralTag})"
+                            : $"Flagged {tool} ({ev.GuardStatus})";
                 findings.Add(new BlackboxFinding(
                     Timestamp: timestamp,
                     Identifier: identifier,

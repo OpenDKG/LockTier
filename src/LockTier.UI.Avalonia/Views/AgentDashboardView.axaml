@@ -397,8 +397,12 @@
                               Command="{Binding AgentActivity.CopyActivityEventCommand}" />
                       <Button Content="Copy details" Padding="9,4" FontSize="10.5" Margin="0,0,6,6"
                               Command="{Binding AgentActivity.CopyActivityDetailsCommand}" />
-                      <Button Content="Copy JSON" Padding="9,4" FontSize="10.5" Margin="0,0,0,6"
+                      <Button Content="Copy JSON" Padding="9,4" FontSize="10.5" Margin="0,0,6,6"
                               Command="{Binding AgentActivity.CopyActivityJsonCommand}" />
+                      <Button Content="{Binding AgentActivity.AllowSelectedActivityToolLabel}" Padding="9,4" FontSize="10.5" Margin="0,0,0,6"
+                              IsVisible="{Binding AgentActivity.CanAllowSelectedActivityToolInNeural}"
+                              Command="{Binding AgentActivity.AllowSelectedActivityToolInNeuralCommand}"
+                              ToolTip.Tip="Add this tool to the Neural Pre-Execution Guard allowlist so future calls are not blocked." />
                     </WrapPanel>
                   </StackPanel>
                   <controls:LockTierSelectableTextBlock Text="Click any recorded event on the left to inspect its full details."

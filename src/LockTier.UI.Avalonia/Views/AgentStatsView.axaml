@@ -169,7 +169,12 @@
                         <WrapPanel Orientation="Horizontal" Margin="0,2,0,0">
                           <Button Content="Copy event" Command="{Binding CopyActivityEventCommand}" Padding="9,4" Margin="0,0,6,6" FontSize="10.5" />
                           <Button Content="Copy details" Command="{Binding CopyActivityDetailsCommand}" Padding="9,4" Margin="0,0,6,6" FontSize="10.5" />
-                          <Button Content="Copy JSON" Command="{Binding CopyActivityJsonCommand}" Padding="9,4" Margin="0,0,0,6" FontSize="10.5" />
+                          <Button Content="Copy JSON" Command="{Binding CopyActivityJsonCommand}" Padding="9,4" Margin="0,0,6,6" FontSize="10.5" />
+                          <Button Content="{Binding AllowSelectedActivityToolLabel}"
+                                  Command="{Binding AllowSelectedActivityToolInNeuralCommand}"
+                                  IsVisible="{Binding CanAllowSelectedActivityToolInNeural}"
+                                  Padding="9,4" Margin="0,0,0,6" FontSize="10.5"
+                                  ToolTip.Tip="Add this tool to the Neural Pre-Execution Guard allowlist so future calls are not blocked." />
                         </WrapPanel>
                       </StackPanel>
                       <controls:LockTierSelectableTextBlock IsVisible="{Binding !HasSelectedActivity}"
