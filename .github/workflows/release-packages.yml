@@ -523,7 +523,7 @@ jobs:
           sudo sntp -sS time.apple.com || true
           version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props)
           test -n "$version"
-          build=29
+          build=30
           LOCKTIER_BUILD="$build" bash scripts/macos/package-app.sh ${{ matrix.rid }} --build-filter
           app=build/macos/${{ matrix.rid }}/LockTier.app
           codesign --verify --deep --strict "$app"
@@ -556,7 +556,7 @@ jobs:
           set -euo pipefail
           version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props)
           test -n "$version"
-          build=29
+          build=30
           app=build/macos/${{ matrix.rid }}/LockTier.app
           if [ "${LOCKTIER_MACOS_SIGNED:-0}" = "1" ]; then
             package="LockTier-$version-$build-${{ matrix.rid }}.zip"

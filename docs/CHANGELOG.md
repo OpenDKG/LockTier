@@ -1,3 +1,12 @@
+## What's in 1.3.6
+
+- **Simple Mode & Advanced Mode UX Redesign (All 10 Themes):**
+  - **Streamlined Shell Chrome & Default Collapsed Sidebar:** Removed duplicate top/bottom sidebar branding, pinned `Settings`, `Community Guide`, `About LockTier`, and compact `GitHub · Support · Contact` links in the footer, and made the collapsible icon sidebar (`56 px` ↔ `224 px`) collapsed by default in both Simple and Advanced modes for maximum content width.
+  - **Unified `Appearance` Popup, `Ctrl+K` Quick Jump & Clean Status Bar:** Replaced the 3 truncated header dropdowns and duplicate `Protected` pill with a single `Appearance` popup (full 10-theme selector, 7 font presets, and `Compact | Comfortable | Large` UI Scale), added `Ctrl+K` (`Quick jump`) in Advanced mode to jump to any domain, sub-tab, or tool, and removed repetitive `"local service"` phrasing from the bottom technical status bar.
+  - **Simple Mode 6-Shield 3×2 Grid:** Replaced the mixed card/banner layout with a clean 4-item `HOME` sidebar (`Home`, `Activity`, `Protections`, `Vault & Quarantine`), an enlarged `220×176` `MiniDefenseRingControl` Hero with `Total Scan` popup launch and `Switch to Advanced`, a uniform 3×2 grid for all 6 shields (`AI Agents`, `Threat Guard`, `Neural AI`, `Firewall`, `Privacy DNS`, `Device Shield`) with 1-click toggles, and a 2-column bottom row (`Needs Your Decision` + `Live Pulse`).
+  - **Advanced Mode 8 Clean Domains & Horizontal Sub-Tabs:** Consolidated the 20 Advanced pages into 8 domains (`AI Agents`, `Threat Guard`, `Neural AI`, `Device Shield`, `Privacy DNS`, `Network`, `Integrations`, `Enterprise`) with a horizontal sub-tab bar while preserving 100% of developer controls and explanations; refined `AgentDashboardView` into a responsive 2-column top control bar with aligned mode/relay buttons, a compact 1-line bar when `0 blocked`, and wrapped `ACTIVE RULES` text.
+  - **Stability & Packaging:** Added thread-safety locking around `MiniHomePageViewModel.SyncSelectedShieldMetrics`, and normalized CRLF/BOM/base64 handling for `APT_GPG_PRIVATE_KEY` in `publish-release.yml`.
+
 ## What's in 1.3.5
 
 - **Mini Mode 2-Column "Radial Cockpit" Redesign (All 10 Themes):**
