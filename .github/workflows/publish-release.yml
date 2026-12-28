@@ -174,7 +174,13 @@ jobs:
           export GNUPGHOME="$(mktemp -d)"
           trap 'rm -rf "$GNUPGHOME"' EXIT
           chmod 700 "$GNUPGHOME"
-          printf '%s\n' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
+          printf '%s\n' "$APT_GPG_PRIVATE_KEY" | tr -d '\r' | sed '1s/^\xef\xbb\xbf//' > "$GNUPGHOME/key.raw"
+          if grep -q 'BEGIN PGP PRIVATE KEY BLOCK' "$GNUPGHOME/key.raw"; then
+            gpg --batch --import "$GNUPGHOME/key.raw"
+          else
+            base64 --decode "$GNUPGHOME/key.raw" | gpg --batch --import
+          fi
+          rm -f "$GNUPGHOME/key.raw"
           KEY_FP=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/{print $10; exit}')
           test -n "$KEY_FP"
 
