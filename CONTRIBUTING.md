@@ -32,6 +32,15 @@ Keep the DCO sign-off on each commit.
 
 ## Build and test
 
+Install the repository pre-push guardrail hook once per clone (see [`AGENTS.md`](AGENTS.md)):
+
+```powershell
+git config core.hooksPath .githooks
+.\scripts\ci\pre-push.ps1
+```
+
+Or run the solution build/test directly:
+
 ```powershell
 dotnet restore LockTier.sln --locked-mode
 dotnet build LockTier.sln -c Release --no-restore
