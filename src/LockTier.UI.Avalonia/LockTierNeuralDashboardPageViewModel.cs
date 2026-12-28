@@ -556,14 +556,14 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             userTrusted = false;
             destIsNew = true;
         }
-        else if (BrowserProcessNames.Contains(normalizedApp))
+        else if (BrowserProcessNames.Contains(normalizedApp) && (!isUserWritablePath || hasValidSignature))
         {
             parentClass = "browser";
             isSigned = true;
             userTrusted = true;
             destIsNew = isHighRiskC2Port;
         }
-        else if (TrustedP2pAndMediaProcessNames.Contains(normalizedApp))
+        else if (TrustedP2pAndMediaProcessNames.Contains(normalizedApp) && (!isUserWritablePath || hasValidSignature))
         {
             parentClass = "system";
             isSigned = true;
@@ -891,10 +891,6 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         var isSigned = isSystemDir || (!isTempOrDownloads && !isUserWritablePath) || hasValidSignature;
         var isProtectedInfraDomain = HasOnlyProtectedHttpsUrls(commandLine);
         var snippet = commandLine.Trim();
-        if (snippet.Length > 384)
-        {
-            snippet = snippet[..384];
-        }
 
         return new NormalizedBehaviorEvent(
             EntityId: processId > 0 ? $"proc:{normalizedApp}:{processId}" : $"proc:{normalizedApp}",
@@ -1015,6 +1011,11 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             return cached;
         }
 
+        if (!AuthenticodeInFlight.TryAdd(cacheKey, 0))
+        {
+            return false;
+        }
+
         return await Task.Run(() =>
         {
             try
@@ -1037,6 +1038,10 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             {
                 AuthenticodeCache[cacheKey] = false;
                 return false;
+            }
+            finally
+            {
+                AuthenticodeInFlight.TryRemove(cacheKey, out _);
             }
         }).ConfigureAwait(false);
     }

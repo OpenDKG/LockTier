@@ -137,8 +137,8 @@ public static class CommandDeobfuscator
         RegexTimeout);
 
     private static readonly Regex NodeExecSinkRegex = new(
-        @"(?<![.\w])(?:eval|function)\s*\(",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        @"(?<![.\w])(?:(?i:eval)|Function)\s*\(",
+        RegexOptions.Compiled,
         RegexTimeout);
 
     private static readonly Regex NodeDecodeSourceRegex = new(
@@ -1136,7 +1136,6 @@ public static class CommandDeobfuscator
         "get-help",
         "get-alias",
         "get-history",
-        "get-variable",
         "get-psdrive",
         "get-executionpolicy",
         "get-computerinfo",
@@ -1184,6 +1183,7 @@ public static class CommandDeobfuscator
         [
             "http://", "https://", "ftp://", "\\\\",
             "hklm", "hkcu", "lsass", "credential", "password", "secret",
+            "env:", "cert:", ".kube", ".gnupg", ".docker",
             ".ssh", ".aws", ".env", "login data", "wallet", "disable" + "allhooks",
         ];
 

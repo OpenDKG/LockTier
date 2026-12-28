@@ -143,7 +143,7 @@ public static class EnterpriseDlpPacks
     private static readonly HashSet<string> NonBip39ProseStopWords = new(StringComparer.Ordinal)
     {
         // Strictly verified non-BIP-39 English prose words (none of these appear in the 2048-word BIP-39 English list).
-        "the", "and", "for", "are", "but", "not", "you", "your", "with", "from",
+        "the", "and", "for", "are", "but", "not", "your", "with", "from",
         "this", "that", "will", "into", "anyone",
         "recovery", "words", "backup", "paste",
         "store", "these", "password",

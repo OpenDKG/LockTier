@@ -107,6 +107,16 @@ public sealed partial class ThreatShieldPageViewModel
             return false;
         }
 
+        var text = behaviorEvent.Text ?? string.Empty;
+        if (text.Contains(';') ||
+            text.Contains("&&", StringComparison.Ordinal) ||
+            text.Contains("||", StringComparison.Ordinal) ||
+            text.Contains('\n') ||
+            text.Contains('\r'))
+        {
+            return false;
+        }
+
         return deterministicResult.Verdict == ClipboardVerdict.Warn &&
                string.Equals(deterministicResult.Category, "security:clickfix-pipe", StringComparison.OrdinalIgnoreCase);
     }

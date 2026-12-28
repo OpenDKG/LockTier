@@ -40,6 +40,9 @@ public sealed partial class PipeServerWorker(
     [LoggerMessage(EventId = 2003, Level = LogLevel.Warning, Message = "[CIRCUIT BREAKER] Agent '{BucketKey}' hit {Count}/{Threshold} blocked actions in window — engaging OS Agent Lockdown.")]
     private static partial void LogCircuitBreaker(ILogger logger, string bucketKey, int count, int threshold);
 
+    [LoggerMessage(EventId = 2004, Level = LogLevel.Warning, Message = "[CIRCUIT BREAKER] Agent '{AgentId}' entered scoped cooldown until {CooldownUntilUtc:O}; skipping permanent global OS lockdown.")]
+    private static partial void LogCircuitBreakerCooldown(ILogger logger, string agentId, DateTimeOffset cooldownUntilUtc);
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var allowedCallers = transport.Prepare();
@@ -134,8 +137,15 @@ public sealed partial class PipeServerWorker(
 
         enforcement?.RegisterDenialBudgetHandler(async (budget, ct) =>
         {
-            LogCircuitBreaker(logger, budget.BucketKey, budget.CountInWindow, budget.Threshold);
-            await protection.SetAgentLockdownAsync(true, "LockTier Circuit Breaker", ct).ConfigureAwait(false);
+            var agentLabel = string.IsNullOrWhiteSpace(budget.AgentId) ? budget.BucketKey : budget.AgentId;
+            LogCircuitBreaker(logger, agentLabel, budget.CountInWindow, budget.Threshold);
+            if (budget.CooldownUntilUtc is { } cooldownUntil && cooldownUntil > DateTimeOffset.UtcNow)
+            {
+                LogCircuitBreakerCooldown(logger, agentLabel, cooldownUntil);
+                return;
+            }
+
+            await protection.SetAgentLockdownAsync(true, $"LockTier Circuit Breaker ({agentLabel})", ct).ConfigureAwait(false);
         });
 
         var dispatcher = new IpcRequestDispatcher(

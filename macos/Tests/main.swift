@@ -449,6 +449,22 @@ do {
     // The same app's TCP flow to the resolved address stays blocked.
     check(blockCurl.decide(flow("/Users/dev/curlblk", .outbound, .tcp, "93.184.215.14", 443), attributedPid: 2551, owner: selfOwner).action == .block,
           "blocked app's own TCP flow stays blocked")
+
+    // --- deferred inspection & unresolved fail-closed (v1.3.8) --------------
+    let lockdownTable = table(rule("""
+    {"id":"lockdown","appPath":"/Users/dev/agent","direction":"outbound","action":"block","remoteAddresses":["0.0.0.0/0","::/0"]},
+    {"id":"specific-ip","appPath":"/Users/dev/specific","direction":"outbound","action":"block","remoteAddresses":["93.184.215.14"]}
+    """))
+    let unresolvedAgent = flow("/Users/dev/agent", .outbound, .tcp, nil, 443)
+    let unresolvedSpecific = flow("/Users/dev/specific", .outbound, .tcp, nil, 443)
+    check(lockdownTable.deferredInspectionBlockRuleId(unresolvedAgent, attributedPid: 3001, owner: nil) == "lockdown",
+          "broad lockdown rule requests deferred inspection when remoteAddress is nil")
+    check(lockdownTable.unresolvedFailClosedBlockRuleId(unresolvedAgent, attributedPid: 3001, owner: nil) == "lockdown",
+          "broad lockdown rule fails closed when remoteAddress stays unresolved")
+    check(lockdownTable.deferredInspectionBlockRuleId(unresolvedSpecific, attributedPid: 3002, owner: nil) == "specific-ip",
+          "specific IP block rule requests deferred inspection when remoteAddress is nil")
+    check(lockdownTable.unresolvedFailClosedBlockRuleId(unresolvedSpecific, attributedPid: 3002, owner: nil) == nil,
+          "narrow specific-IP rule does not fail-closed drop unresolved flow")
 }
 
 // --- shared fixtures (Tests/fixtures/rules-cases.json) ----------------------
