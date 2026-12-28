@@ -4472,9 +4472,10 @@ public static class AgentCommandGuard
                                 break
                     except Exception:
                         pass
-                neural = _check_neural_preexec(command_text, arg_path, _resolved_tool)
-                if neural is not None:
-                    return neural
+                if _should_run_neural_preexec(_resolved_tool, command_text or arg_path):
+                    neural = _check_neural_preexec(command_text, arg_path, _resolved_tool)
+                    if neural is not None:
+                        return neural
             return None
 
 
@@ -4827,8 +4828,6 @@ public static class AgentCommandGuard
             snippet = (command_text or arg_path or "").strip()
             if not snippet:
                 return None
-            if not _should_run_neural_preexec(tool_name, snippet):
-                return None
             def _neural_unavailable():
                 if _is_fail_closed():
                     return (
@@ -5092,7 +5091,7 @@ public static class AgentCommandGuard
                     method="POST",
                 )
                 opener = _ur.build_opener(_ur.ProxyHandler({}))
-                with opener.open(req, timeout=0.06) as resp:
+                with opener.open(req, timeout=0.25) as resp:
                     if getattr(resp, "status", 0) != 200:
                         return _neural_unavailable()
                     raw = resp.read(4096)
