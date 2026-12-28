@@ -453,8 +453,8 @@ public static class AgentNativeHookScript
                 const escalationPatterns = [
                   { code: "escalation", re: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|pwsh|powershell|python3?(?!\s+-m\s+json\.tool\b)|node)\b/i, msg: "remote download piped directly into a shell interpreter" },
                   { code: "escalation", re: /\b(?:curl|wget)\b[^\n]*(?:-o|-O|--output)\s+[^\n]*(?:&&|;)\s*chmod\s+\+x\b/i, msg: "remote payload download followed by chmod +x execution" },
-                  { code: "escalation", re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-[we]\s+hidden|\B-(?:ec|enc(?:odedcommand)?)\b|\biex\b[^\n]*\b(?:iwr|invoke-webrequest|invoke-restmethod|downloadstring)\b)/i, msg: "obfuscated or hidden PowerShell download-and-execute command" },
-                  { code: "escalation", re: /\biex\s*\([^\n]*(?:invoke-restmethod|invoke-webrequest|downloadstring|new-object\s+net\.webclient)/i, msg: "PowerShell remote payload download-and-execute" },
+                  { code: "escalation", re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-[we]\s+hidden|\B-(?:ec|enc(?:odedcommand)?)\b|\biex\b[^\n]*\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring)\b)/i, msg: "obfuscated or hidden PowerShell download-and-execute command" },
+                  { code: "escalation", re: /\biex\s*\([^\n]*(?:irm|iwr|invoke-restmethod|invoke-webrequest|downloadstring|new-object\s+net\.webclient)/i, msg: "PowerShell remote payload download-and-execute" },
                   { code: "escalation", re: /\b(?:mshta(?:\.exe)?\s+https?:|certutil(?:\.exe)?[^\n]*(?:-urlcache|-exportpfx)|regsvr32(?:\.exe)?[^\n]*\/i:https?:|wmic(?:\.exe)?[^\n]*process\s+call\s+create)/i, msg: "LOLBin remote payload or process execution" },
                   { code: "escalation", re: /\b(?:vssadmin(?:\.exe)?\s+delete\s+shadows|reg(?:\.exe)?\s+save\s+hklm\\(?:sam|security|system)|set-mppreference[^\n]*-disablerealtimemonitoring|netsh(?:\.exe)?\s+advfirewall[^\n]*state\s+off|netsh(?:\.exe)?\s+wlan\s+show\s+profile[^\n]*key=clear|cmdkey(?:\.exe)?\s+\/list|schtasks(?:\.exe)?\s+\/create)/i, msg: "privileged OS tampering or credential harvesting command" },
                   { code: "escalation", re: /(?:bash\s+-i\s+>&\s*\/dev\/tcp\/|\bnc(?:at)?\b[^\n]*\s-e\s|\bmkfifo\b[^\n]*\bnc\b)/i, msg: "reverse shell command" },
@@ -614,7 +614,7 @@ public static class AgentNativeHookScript
               "select-object", "select", "select-string", "sls",
               "format-table", "ft", "measure-object", "measure",
               "where-object", "out-string", "findstr", "more", "less",
-              "ps", "ss", "netstat", "lsof", "test-path",
+              "ps", "ss", "netstat", "lsof", "test-path", "resolve-path",
               "get-item", "get-itemproperty", "get-filehash", "get-process", "get-service",
               "get-netipaddress", "get-nettcpconnection", "get-dnsclientserveraddress",
               "get-mpcomputerstatus", "get-mppreference", "resolve-dnsname", "nslookup",
@@ -624,8 +624,9 @@ public static class AgentNativeHookScript
               "head", "tail", "sort", "uniq", "wc", "grep", "egrep", "fgrep", "rg",
               "awk", "cut", "tr", "sed", "jq",
               "select-object", "select", "select-string", "sls",
-              "format-table", "ft", "measure-object", "measure",
+              "format-table", "ft", "format-list", "measure-object", "measure",
               "where-object", "where", "out-string", "findstr", "more", "less",
+              "convertto-json", "convertto-csv", "sort-object", "group-object",
               "cat", "nl", "column", "fmt", "fold", "rev", "tac", "basename", "dirname",
             ])
 
@@ -675,7 +676,32 @@ public static class AgentNativeHookScript
               return true
             }
 
-            function isBenignReadOnlyDevCommand(cmd) {
+            function unwrapBenignShellWrapper(cmd) {
+              const s = String(cmd || "").trim()
+              if (!s) return null
+              const mPs = /^(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\s+(?:(?:-(?:NoProfile|NonInteractive|NoLogo|Sta|Mta)\s+)*)(?:-(?:Command|c))\s+(.+)$/i.exec(s)
+              if (mPs) {
+                const rest = (mPs[1] || "").trim()
+                if (!rest) return null
+                if (rest[0] === '"') {
+                  const mq = /^"([^"]+)"$/.exec(rest)
+                  return mq ? mq[1].trim() : null
+                }
+                if (rest[0] === "'") {
+                  const mq = /^'([^']+)'$/.exec(rest)
+                  return mq ? mq[1].trim() : null
+                }
+                return rest
+              }
+              const mSh = /^(?:(?:\/usr\/bin\/|\/bin\/)?(?:bash|sh|zsh))\s+-(?:lc|c)\s+(?:"([^"]+)"|'([^']+)')$/.exec(s)
+              if (mSh) {
+                const inner = mSh[1] !== undefined ? mSh[1] : mSh[2]
+                return inner ? inner.trim() : null
+              }
+              return null
+            }
+
+            function isBenignReadOnlyDevCommand(cmd, allowUnwrap = true) {
               const trimmed = String(cmd || "").trim()
               if (!trimmed) return false
               if (/[\r\n`]|\$\(|<\(|>\(/.test(trimmed)) return false
@@ -683,6 +709,10 @@ public static class AgentNativeHookScript
               if (/^git(?:\.exe)?\s+rm\s+(?:-[a-z]+\s+)*--cached(?:\s+-[a-z]+)*\s+["']?(?:[^\s"'|;&`<>]*\/)?\.env(?:\.[a-z0-9_.-]+)?["']?$/i.test(trimmed)) return true
               if (/(?:\.ssh|\.aws|\.gnupg|id_rsa|id_ed25519|\/etc\/shadow|(?:^|[\s"'/\\=:@])\.env(?:\.[a-z0-9_.-]+)?(?:$|[\s"'/\\=:,;])|\b(?:credentials|keychain|wallet|seed)\b)/i.test(trimmed)) return false
               if (/(?:^|\s)(?:-(?:ec|enc(?:odedcommand)?)|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass)\b|\b(?:base64\s+(?:-d|--decode)|frombase64string)\b/i.test(trimmed)) return false
+              if (allowUnwrap) {
+                const unwrapped = unwrapBenignShellWrapper(trimmed)
+                if (unwrapped !== null) return isBenignReadOnlyDevCommand(unwrapped, false)
+              }
               if (hasUnquotedUnsafeRedirect(trimmed)) return false
               const andSegments = splitUnquotedShell(trimmed, "&&")
               if (!andSegments || andSegments.length === 0) return false
@@ -1709,8 +1739,8 @@ public static class AgentNativeHookScript
                     $escRules = @(
                         @{ Code = 'escalation'; Pattern = '(?i)\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|pwsh|powershell|python3?(?!\s+-m\s+json\.tool\b)|node)\b'; Msg = 'remote download piped directly into a shell interpreter' },
                         @{ Code = 'escalation'; Pattern = '(?i)\b(?:curl|wget)\b[^\n]*(?:-o|-O|--output)\s+[^\n]*(?:&&|;)\s*chmod\s+\+x\b'; Msg = 'remote payload download followed by chmod +x execution' },
-                        @{ Code = 'escalation'; Pattern = '(?i)\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-[we]\s+hidden|\B-(?:ec|enc(?:odedcommand)?)\b|\biex\b[^\n]*\b(?:iwr|invoke-webrequest|invoke-restmethod|downloadstring)\b)'; Msg = 'obfuscated or hidden PowerShell download-and-execute command' },
-                        @{ Code = 'escalation'; Pattern = '(?i)\biex\s*\([^\n]*(?:invoke-restmethod|invoke-webrequest|downloadstring|new-object\s+net\.webclient)'; Msg = 'PowerShell remote payload download-and-execute' },
+                        @{ Code = 'escalation'; Pattern = '(?i)\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-[we]\s+hidden|\B-(?:ec|enc(?:odedcommand)?)\b|\biex\b[^\n]*\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring)\b)'; Msg = 'obfuscated or hidden PowerShell download-and-execute command' },
+                        @{ Code = 'escalation'; Pattern = '(?i)\biex\s*\([^\n]*(?:irm|iwr|invoke-restmethod|invoke-webrequest|downloadstring|new-object\s+net\.webclient)'; Msg = 'PowerShell remote payload download-and-execute' },
                         @{ Code = 'escalation'; Pattern = '(?i)\b(?:mshta(?:\.exe)?\s+https?:|certutil(?:\.exe)?[^\n]*(?:-urlcache|-exportpfx)|regsvr32(?:\.exe)?[^\n]*\/i:https?:|wmic(?:\.exe)?[^\n]*process\s+call\s+create)'; Msg = 'LOLBin remote payload or process execution' },
                         @{ Code = 'escalation'; Pattern = '(?i)\b(?:vssadmin(?:\.exe)?\s+delete\s+shadows|reg(?:\.exe)?\s+save\s+hklm\\(?:sam|security|system)|set-mppreference[^\n]*-disablerealtimemonitoring|netsh(?:\.exe)?\s+advfirewall[^\n]*state\s+off|netsh(?:\.exe)?\s+wlan\s+show\s+profile[^\n]*key=clear|cmdkey(?:\.exe)?\s+\/list|schtasks(?:\.exe)?\s+\/create)'; Msg = 'privileged OS tampering or credential harvesting command' },
                         @{ Code = 'escalation'; Pattern = '(?i)(?:bash\s+-i\s+>&\s*/dev/tcp/|\bnc(?:at)?\b[^\n]*\s-e\s|\bmkfifo\b[^\n]*\bnc\b)'; Msg = 'reverse shell command' },
@@ -1859,7 +1889,7 @@ public static class AgentNativeHookScript
                 'select-object','select','select-string','sls',
                 'format-table','ft','measure-object','measure',
                 'where-object','out-string','findstr','more','less',
-                'ps','ss','netstat','lsof','test-path',
+                'ps','ss','netstat','lsof','test-path','resolve-path',
                 'get-item','get-itemproperty','get-filehash','get-process','get-service',
                 'get-netipaddress','get-nettcpconnection','get-dnsclientserveraddress',
                 'get-mpcomputerstatus','get-mppreference','resolve-dnsname','nslookup'
@@ -1869,8 +1899,9 @@ public static class AgentNativeHookScript
                 'head','tail','sort','uniq','wc','grep','egrep','fgrep','rg',
                 'awk','cut','tr','sed','jq',
                 'select-object','select','select-string','sls',
-                'format-table','ft','measure-object','measure',
+                'format-table','ft','format-list','measure-object','measure',
                 'where-object','where','out-string','findstr','more','less',
+                'convertto-json','convertto-csv','sort-object','group-object',
                 'cat','nl','column','fmt','fold','rev','tac','basename','dirname'
             )
 
@@ -1923,8 +1954,37 @@ public static class AgentNativeHookScript
                 return $true
             }
 
-            function Test-BenignReadOnlyDevCommand {
+            function Unwrap-BenignShellWrapper {
                 param([string]$Cmd)
+                $s = ([string]$Cmd).Trim()
+                if ([string]::IsNullOrWhiteSpace($s)) { return $null }
+                $mPs = [regex]::Match($s, '(?i)^(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\s+(?:(?:-(?:NoProfile|NonInteractive|NoLogo|Sta|Mta)\s+)*)(?:-(?:Command|c))\s+(.+)$')
+                if ($mPs.Success) {
+                    $rest = $mPs.Groups[1].Value.Trim()
+                    if ([string]::IsNullOrWhiteSpace($rest)) { return $null }
+                    if ($rest[0] -eq '"') {
+                        $mq = [regex]::Match($rest, '^"([^"]+)"$')
+                        if ($mq.Success) { return $mq.Groups[1].Value.Trim() }
+                        return $null
+                    }
+                    if ($rest[0] -eq "'") {
+                        $mq = [regex]::Match($rest, "^'([^']+)'$")
+                        if ($mq.Success) { return $mq.Groups[1].Value.Trim() }
+                        return $null
+                    }
+                    return $rest
+                }
+                $mSh = [regex]::Match($s, '^(?:(?:/usr/bin/|/bin/)?(?:bash|sh|zsh))\s+-(?:lc|c)\s+(?:"([^"]+)"|''([^'']+)'')$')
+                if ($mSh.Success) {
+                    $inner = if ($mSh.Groups[1].Success) { $mSh.Groups[1].Value } else { $mSh.Groups[2].Value }
+                    if (-not [string]::IsNullOrWhiteSpace($inner)) { return $inner.Trim() }
+                    return $null
+                }
+                return $null
+            }
+
+            function Test-BenignReadOnlyDevCommand {
+                param([string]$Cmd, [bool]$AllowUnwrap = $true)
                 $trimmedCmd = ([string]$Cmd).Trim()
                 if ([string]::IsNullOrWhiteSpace($trimmedCmd)) { return $false }
                 if ($trimmedCmd -match '[\r\n`]|\$\(|<\(|>\(') { return $false }
@@ -1932,6 +1992,10 @@ public static class AgentNativeHookScript
                 if ($trimmedCmd -match '(?i)^git(?:\.exe)?\s+rm\s+(?:-[a-z]+\s+)*--cached(?:\s+-[a-z]+)*\s+["'']?(?:[^\s"''|;&`<>]*/)?\.env(?:\.[a-z0-9_.-]+)?["'']?$') { return $true }
                 if ($trimmedCmd -match '(?i)(?:\.ssh|\.aws|\.gnupg|id_rsa|id_ed25519|/etc/shadow|(?:^|[\s"''/\\=:@])\.env(?:\.[a-z0-9_.-]+)?(?:$|[\s"''/\\=:,;])|\b(?:credentials|keychain|wallet|seed)\b)') { return $false }
                 if ($trimmedCmd -match '(?i)(?:^|\s)(?:-(?:ec|enc(?:odedcommand)?)|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass)\b|\b(?:base64\s+(?:-d|--decode)|frombase64string)\b') { return $false }
+                if ($AllowUnwrap) {
+                    $unwrapped = Unwrap-BenignShellWrapper $trimmedCmd
+                    if ($null -ne $unwrapped) { return (Test-BenignReadOnlyDevCommand $unwrapped $false) }
+                }
                 if (Test-UnquotedUnsafeRedirect $trimmedCmd) { return $false }
                 $andSegments = Split-UnquotedShell $trimmedCmd '&&'
                 if ($null -eq $andSegments -or $andSegments.Length -eq 0) { return $false }

@@ -3585,8 +3585,8 @@ public static class AgentCommandGuard
                 return "mshta remote script"
             if ("rundll32" in text or "regsvr32" in text) and "http" in text:
                 return "LOLBin remote script"
-            if ("powershell" in text or "pwsh" in text) and (
-                "-enc " in text or text.endswith("-enc") or "-encodedcommand" in text
+            if ("powershell" in text or "pwsh" in text) and _re_esc.search(
+                r"(?:^|\s)-(?:ec|enc(?:odedcommand)?)(?:[:\s]|$)", text
             ):
                 return "encoded PowerShell"
             if "reg add" in text and "\\currentversion\\run" in text:
@@ -3650,7 +3650,9 @@ public static class AgentCommandGuard
                 return "startup folder persistence"
             if "wmic process call create" in text:
                 return "WMI process creation"
-            if "downloadstring" in text and ("iex" in text or "invoke-expression" in text):
+            if ("downloadstring" in text or _re_esc.search(r"\b(?:irm|iwr|invoke-restmethod|invoke-webrequest)\b", text)) and _re_esc.search(
+                r"\b(?:iex|invoke-expression)\b", text
+            ):
                 return "download-and-execute"
             if "add-type" in text and "typedefinition" in text:
                 return "in-memory compile"
@@ -4629,7 +4631,7 @@ public static class AgentCommandGuard
             "select-object", "select", "select-string", "sls",
             "format-table", "ft", "measure-object", "measure",
             "where-object", "out-string", "findstr", "more", "less",
-            "ps", "ss", "netstat", "lsof", "test-path",
+            "ps", "ss", "netstat", "lsof", "test-path", "resolve-path",
             "get-item", "get-itemproperty", "get-filehash", "get-process", "get-service",
             "get-netipaddress", "get-nettcpconnection", "get-dnsclientserveraddress",
             "get-mpcomputerstatus", "get-mppreference", "resolve-dnsname", "nslookup",
@@ -4639,8 +4641,9 @@ public static class AgentCommandGuard
             "head", "tail", "sort", "uniq", "wc", "grep", "egrep", "fgrep", "rg",
             "awk", "cut", "tr", "sed", "jq",
             "select-object", "select", "select-string", "sls",
-            "format-table", "ft", "measure-object", "measure",
+            "format-table", "ft", "format-list", "measure-object", "measure",
             "where-object", "where", "out-string", "findstr", "more", "less",
+            "convertto-json", "convertto-csv", "sort-object", "group-object",
             "cat", "nl", "column", "fmt", "fold", "rev", "tac", "basename", "dirname",
         })
 
@@ -4704,7 +4707,38 @@ public static class AgentCommandGuard
             return True
 
 
-        def _is_benign_read_only_dev_command(cmd: str) -> bool:
+        def _unwrap_benign_shell_wrapper(cmd: str):
+            import re as _re
+            s = str(cmd or "").strip()
+            if not s:
+                return None
+            m_ps = _re.match(
+                r"^(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\s+(?:(?:-(?:NoProfile|NonInteractive|NoLogo|Sta|Mta)\s+)*)(?:-(?:Command|c))\s+(.+)$",
+                s,
+                _re.IGNORECASE,
+            )
+            if m_ps:
+                rest = m_ps.group(1).strip()
+                if not rest:
+                    return None
+                if rest[0] == '"':
+                    mq = _re.fullmatch(r'"([^"]+)"', rest)
+                    return mq.group(1).strip() if mq else None
+                if rest[0] == "'":
+                    mq = _re.fullmatch(r"'([^']+)'", rest)
+                    return mq.group(1).strip() if mq else None
+                return rest
+            m_sh = _re.match(
+                r'^(?:(?:/usr/bin/|/bin/)?(?:bash|sh|zsh))\s+-(?:lc|c)\s+(?:"([^"]+)"|\'([^\']+)\')$',
+                s,
+            )
+            if m_sh:
+                inner = m_sh.group(1) if m_sh.group(1) is not None else m_sh.group(2)
+                return inner.strip() if inner else None
+            return None
+
+
+        def _is_benign_read_only_dev_command(cmd: str, _allow_unwrap: bool = True) -> bool:
             import re as _re
             trimmed = str(cmd or "").strip()
             if not trimmed:
@@ -4719,6 +4753,10 @@ public static class AgentCommandGuard
                 return False
             if _re.search(r"(?:^|\s)(?:-(?:ec|enc(?:odedcommand)?)|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass)\b|\b(?:base64\s+(?:-d|--decode)|frombase64string)\b", trimmed, _re.IGNORECASE):
                 return False
+            if _allow_unwrap:
+                unwrapped = _unwrap_benign_shell_wrapper(trimmed)
+                if unwrapped is not None:
+                    return _is_benign_read_only_dev_command(unwrapped, _allow_unwrap=False)
             if _has_unquoted_unsafe_redirect(trimmed):
                 return False
             and_segments = _split_unquoted_shell(trimmed, "&&")

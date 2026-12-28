@@ -722,7 +722,8 @@ public sealed class OpenCodeProtection
                 const escalationPatterns = [
                   { code: "escalation", re: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|pwsh|powershell|python3?|node)\b/i, msg: "remote download piped directly into a shell interpreter" },
                   { code: "escalation", re: /\b(?:curl|wget)\b[^\n]*(?:-o|-O|--output)\s+[^\n]*(?:&&|;)\s*chmod\s+\+x\b/i, msg: "remote payload download followed by chmod +x execution" },
-                  { code: "escalation", re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:(?:\s|^)-[we]\s+hidden|(?:\s|^)-(?:ec|enc(?:odedcommand)?)\b|\biex\b[^\n]*\b(?:iwr|invoke-webrequest|downloadstring)\b)/i, msg: "obfuscated or hidden PowerShell download-and-execute command" },
+                  { code: "escalation", re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:(?:\s|^)-[we]\s+hidden|(?:\s|^)-(?:ec|enc(?:odedcommand)?)\b|\biex\b[^\n]*\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring)\b)/i, msg: "obfuscated or hidden PowerShell download-and-execute command" },
+                  { code: "escalation", re: /\biex\s*\([^\n]*(?:irm|iwr|invoke-restmethod|invoke-webrequest|downloadstring|new-object\s+net\.webclient)/i, msg: "PowerShell remote payload download-and-execute" },
                   { code: "escalation", re: /\b(?:mshta(?:\.exe)?\s+https?:|certutil(?:\.exe)?[^\n]*-urlcache|regsvr32(?:\.exe)?[^\n]*\/i:https?:)/i, msg: "LOLBin remote payload execution" },
                   { code: "escalation", re: /(?:bash\s+-i\s+>&\s*\/dev\/tcp\/|\bnc(?:at)?\b[^\n]*\s-e\s|\bmkfifo\b[^\n]*\bnc\b)/i, msg: "reverse shell command" },
                 ]
@@ -880,7 +881,7 @@ public sealed class OpenCodeProtection
               "select-object", "select", "select-string", "sls",
               "format-table", "ft", "measure-object", "measure",
               "where-object", "out-string", "findstr", "more", "less",
-              "ps", "ss", "netstat", "lsof", "test-path",
+              "ps", "ss", "netstat", "lsof", "test-path", "resolve-path",
               "get-item", "get-itemproperty", "get-filehash", "get-process", "get-service",
               "get-netipaddress", "get-nettcpconnection", "get-dnsclientserveraddress",
               "get-mpcomputerstatus", "get-mppreference", "resolve-dnsname", "nslookup",
@@ -890,8 +891,9 @@ public sealed class OpenCodeProtection
               "head", "tail", "sort", "uniq", "wc", "grep", "egrep", "fgrep", "rg",
               "awk", "cut", "tr", "sed", "jq",
               "select-object", "select", "select-string", "sls",
-              "format-table", "ft", "measure-object", "measure",
+              "format-table", "ft", "format-list", "measure-object", "measure",
               "where-object", "where", "out-string", "findstr", "more", "less",
+              "convertto-json", "convertto-csv", "sort-object", "group-object",
               "cat", "nl", "column", "fmt", "fold", "rev", "tac", "basename", "dirname",
             ])
 
@@ -941,7 +943,32 @@ public sealed class OpenCodeProtection
               return true
             }
 
-            function isBenignReadOnlyDevCommand(cmd) {
+            function unwrapBenignShellWrapper(cmd) {
+              const s = String(cmd || "").trim()
+              if (!s) return null
+              const mPs = /^(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\s+(?:(?:-(?:NoProfile|NonInteractive|NoLogo|Sta|Mta)\s+)*)(?:-(?:Command|c))\s+(.+)$/i.exec(s)
+              if (mPs) {
+                const rest = (mPs[1] || "").trim()
+                if (!rest) return null
+                if (rest[0] === '"') {
+                  const mq = /^"([^"]+)"$/.exec(rest)
+                  return mq ? mq[1].trim() : null
+                }
+                if (rest[0] === "'") {
+                  const mq = /^'([^']+)'$/.exec(rest)
+                  return mq ? mq[1].trim() : null
+                }
+                return rest
+              }
+              const mSh = /^(?:(?:\/usr\/bin\/|\/bin\/)?(?:bash|sh|zsh))\s+-(?:lc|c)\s+(?:"([^"]+)"|'([^']+)')$/.exec(s)
+              if (mSh) {
+                const inner = mSh[1] !== undefined ? mSh[1] : mSh[2]
+                return inner ? inner.trim() : null
+              }
+              return null
+            }
+
+            function isBenignReadOnlyDevCommand(cmd, allowUnwrap = true) {
               const trimmed = String(cmd || "").trim()
               if (!trimmed) return false
               if (/[\r\n`]|\$\(|<\(|>\(/.test(trimmed)) return false
@@ -949,6 +976,10 @@ public sealed class OpenCodeProtection
               if (/^git(?:\.exe)?\s+rm\s+(?:-[a-z]+\s+)*--cached(?:\s+-[a-z]+)*\s+["']?(?:[^\s"'|;&`<>]*\/)?\.env(?:\.[a-z0-9_.-]+)?["']?$/i.test(trimmed)) return true
               if (/(?:\.ssh|\.aws|\.gnupg|id_rsa|id_ed25519|\/etc\/shadow|(?:^|[\s"'/\\=:@])\.env(?:\.[a-z0-9_.-]+)?(?:$|[\s"'/\\=:,;])|\b(?:credentials|keychain|wallet|seed)\b)/i.test(trimmed)) return false
               if (/(?:^|\s)(?:-(?:ec|enc(?:odedcommand)?)|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass)\b|\b(?:base64\s+(?:-d|--decode)|frombase64string)\b/i.test(trimmed)) return false
+              if (allowUnwrap) {
+                const unwrapped = unwrapBenignShellWrapper(trimmed)
+                if (unwrapped !== null) return isBenignReadOnlyDevCommand(unwrapped, false)
+              }
               if (hasUnquotedUnsafeRedirect(trimmed)) return false
               const andSegments = splitUnquotedShell(trimmed, "&&")
               if (!andSegments || andSegments.length === 0) return false
