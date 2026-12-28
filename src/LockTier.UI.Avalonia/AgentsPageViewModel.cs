@@ -135,8 +135,8 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
         : "SHARING OFF (DEFAULT)";
 
     public string CommunitySharingDetailText => IsCommunitySharingEnabled
-        ? "Opt-in active — sharing anonymized non-PII AI agent & MCP threat sightings with LockTierGuard/OpenDKG Relay (zero prompts, code, or private files ever leave your device). OFF by default across all editions."
-        : "OFF by default (strict opt-in across Community & Enterprise). Local agent hooks and MCP Guard remain 100% active.";
+        ? "Opt-in active — sharing anonymized non-PII AI agent & MCP threat indicators with LockTierGuard helps protect every LockTier user faster against new agent attacks (zero prompts, code, or private files ever leave your device)."
+        : "OFF by default (strict opt-in). Turn on to contribute anonymized non-PII AI agent & MCP threat indicators that improve protection for all LockTier users — local hooks and MCP Guard stay 100% active either way.";
 
     public void RefreshCommunitySharingState()
     {

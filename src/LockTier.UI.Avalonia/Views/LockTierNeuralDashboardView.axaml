@@ -112,7 +112,7 @@
                                                     Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
           </StackPanel>
           <Border Grid.Column="1" Classes="segmented-control" VerticalAlignment="Center"
-                  ToolTip.Tip="Optional (OFF by default). Shares only fixed attack-family counts (0 file paths, 0 commands, 0 domains, 0 IPs, 0 user data) to the LockTier Neural AI node on guard.opendkg.org.">
+                  ToolTip.Tip="Optional (OFF by default). Shares only fixed attack-family counts (0 file paths, 0 commands, 0 domains, 0 IPs, 0 user data) to help track emerging threats and improve Neural AI protection for all LockTier users.">
             <StackPanel Orientation="Horizontal" Spacing="2">
               <Button Content="Sharing On" Classes="segment" Classes.primary="{Binding IsSharingOn}"
                       Command="{Binding SetSharingOnCommand}" Padding="11,4" />

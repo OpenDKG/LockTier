@@ -1418,8 +1418,8 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     public string SharingBadgeText => SharingEnabled ? "SHARING ON (OPT-IN)" : "SHARING OFF (DEFAULT)";
 
     public string SharingDetailText => SharingEnabled
-        ? "Opt-in active: high-confidence behavioral detections send only anonymous attack-family counts (7 fixed enums) to the LockTier Neural AI cluster on guard.opendkg.org — 0 paths, 0 commands, 0 domains, 0 IPs, 0 user data."
-        : "100% local by default (zero outbound data). Enable opt-in sharing to contribute strictly anonymous attack-family counts (0 user data) to the LockTier Neural AI cluster in the Guard Observatory.";
+        ? "Opt-in active — sharing anonymous attack-family counts (7 fixed enums, 0 paths, 0 commands, 0 domains, 0 IPs, 0 user data) helps track emerging threats and improve Neural AI protection for everyone."
+        : "100% local by default (strict opt-in, zero outbound data). Enable to share strictly anonymous attack-family counts (0 user data) that help track new threats and improve Neural AI protection for all LockTier users.";
 
     public bool IsRunning => _client.IsRunning;
 

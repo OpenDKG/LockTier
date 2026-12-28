@@ -453,8 +453,8 @@ public sealed partial class ThreatShieldPageViewModel
         : "SHARING OFF (DEFAULT)";
 
     public string CommunitySharingDetailText => IsCommunitySharingEnabled
-        ? "Opt-in active — sharing anonymized non-PII indicators (hashes, domains, package IDs) with LockTierGuard to protect all users against emerging threats (zero personal files, IPs, or prompts leave your device). OFF by default across all editions."
-        : "OFF by default (strict opt-in across Community & Enterprise). Local Bloom protection and LockTierGuard feed updates remain 100% active without sending local detections.";
+        ? "Opt-in active — sharing anonymized non-PII threat indicators (hashes, domains, package IDs) with LockTierGuard helps protect every LockTier user faster against emerging threats (zero personal files, IPs, or prompts leave your device)."
+        : "OFF by default (strict opt-in). Enable to share anonymized non-PII threat indicators that strengthen protection for all LockTier users — local Bloom protection and feed updates stay 100% active either way.";
 
     public void RefreshCommunitySharingState()
     {

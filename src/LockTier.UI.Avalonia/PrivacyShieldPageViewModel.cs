@@ -286,8 +286,8 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
         : "SHARING OFF (DEFAULT)";
 
     public string CommunitySharingDetailText => IsCommunitySharingEnabled
-        ? "Opt-in active — sharing anonymized non-PII blocked threat indicators with LockTierGuard (zero browsing history, IPs, or personal data). OFF by default across all editions."
-        : "OFF by default (strict opt-in across Community & Enterprise). Local DNS filtering and blocklist updates remain 100% active.";
+        ? "Opt-in active — sharing anonymized non-PII threat indicators with LockTierGuard helps improve protection for all LockTier users (zero browsing history, IPs, or personal data ever leave your device)."
+        : "OFF by default (strict opt-in). Enable to share anonymized non-PII threat indicators that improve protection for all LockTier users — local DNS filtering and blocklist updates stay 100% active either way.";
 
     public void RefreshCommunitySharingState()
     {
