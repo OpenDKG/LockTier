@@ -1,3 +1,24 @@
+## What's in 1.4.0
+
+- **Single-Process Dual-Specialist Layer 13 Neural Behavioral AI (`schemaVersion: "2"` + `"1"` Fallback):**
+  - Upgraded `locktier-neurald`, `NeuralModelVerifier`, and `NeuralGuardClient` to support **`schemaVersion: "2"`** dual-specialist ONNX bundles inside a single loopback OS process (`~65–75 MB` RAM): **`text_agent`** (`mcp_agent_tool`, `clipboard_event`, `gateway_dlp`) and **`endpoint_net`** (`process_spawn`, `network_flow`, `dns_query`), each with isolated entity state, per-surface calibration (`temperature`, `advisoryThreshold`, `highConfidenceThreshold`, `singleShotRescueThreshold`), bounded cross-surface taint correlation (`cross_surface_correlation`), manifest-first downloads from `guard.opendkg.org/v1/neural/v2/`, and 100% automatic fallback to legacy `schemaVersion: "1"` bundles.
+  - Added a 60+ case cross-language feature-parity golden fixture (`tests/fixtures/neural-feature-parity.json`) preventing train/serve skew across C#, native hooks, and private specialist training pipelines.
+  - Exempted LockTier's own executables (`LockTier.Desktop.exe`, `LockTier.Service.exe`, `locktier-neurald`, `locktier`) from self-scoring in live `ObserveConnections` / `ObserveProcessSpawn`.
+- **AI Harness Privacy & Zero-Breakage Telemetry Shield:**
+  - Added `PrivacyCategory.AiTelemetry` in Layer 02 Privacy Shield DNS blocking curated third-party AI coding telemetry hosts while protecting inference/auth endpoints (including **Devin Desktop** / Windsurf rename) and never globally blocking `storage.googleapis.com`, `play.googleapis.com`, or `UDP 443`.
+  - Added `BlockEncryptedDnsBypass` (`Strict` ON, `Balanced` opt-in) blocking outbound non-system TCP/UDP port `853` (DoT/DoQ) while exempting `locktierd`, OS resolvers, and active VPN processes.
+  - Added reversible 1-click vendor opt-out hygiene (`Apply Privacy Flags…` / `Restore` with reparse-safe timestamped backups), Layer 05 Gateway local `HTTP 204` telemetry sinkhole & `HTTP 403` `/device_check_token` guard (`--no-telemetry-sinkhole`, `--no-device-check-block`, `--pseudonymize-ids`, 15s SSE keep-alive), passive Layer 09 AI Harness Binary Watch, and the on-demand **`locktier inspect <harness>`** Canary CLI.
+- **2026–2027 Threat Hardening (`ConsentFix`, `FileFix 2.0`, `LT-AI-009..011`):**
+  - Added `ConsentFix` OAuth phishing paste detection, `FileFix 2.0` / `CrashFix` (`finger.exe`, whitespace-padded `.hta`), and opt-in Windows `.hta` / `mshta` hardening + `TypedPaths` passive audit.
+  - Extended offline `locktier scan-org` with `LT-AI-009` (`.vscode/tasks.json` `runOn: folderOpen` + asset polyglots), `LT-AI-010` (Base32 `toJSON(secrets)` & `ci-sync-*` workflows), and `LT-AI-011` (Rules File Backdoors in `.cursorrules` / `CLAUDE.md` / `AGENTS.md` / `.github/copilot-instructions.md` with security-doc/test exemptions).
+- **EU CRA 2027 Readiness, `--profile ai-only` & Permanent CI Guardrails:**
+  - Added first-class **`--profile ai-only`** (CLI, installers, and Enterprise MDM `"deploymentProfile": "ai-only"`) running AI Security Suite layers without OS Firewall / system DNS edits for Zero-EDR deployments and clean EU CRA commercial scoping.
+  - Updated `SECURITY.md` with EU CRA Article 24 Open-Source Software Steward policy & supported-version lifecycle (`1.4.x`), added Rust `Cargo.lock` CycloneDX SBOM + VEX generation in release packaging, and locked permanent cross-OS CI guardrails (`AGENTS.md`, `CLAUDE.md`, `scripts/ci/pre-push.ps1`, `.githooks/pre-push`, `TestLoopbackHelpers`).
+- **Desktop UX Polish, Balanced Zero-FP Privacy Defaults & Reliability:**
+  - Aligned Privacy Shield defaults to **Balanced** with **7 safe auto-updating blocklist sources** (`hagezi-native-winoffice` opt-in under `Strict`), automatic initial blocklist fetch respecting `AutoUpdateSources` and Strict Offline Mode, and expanded essential-domain protections (Windows Store/Update, Office activation, OAuth/SSO, Stripe/3DS, Google Search, AI APIs, dev registries).
+  - Upgraded **Nano & Tray UX** with per-shield status dot colors (green/amber/red), distinct 10-theme active Pin button styling, single-click tray popover toggle vs. fast double-click (`<= 450 ms`) main-window restore, 1:1 Simple ↔ Advanced sidebar alignment preserving the active module across mode switches, Agent Activity defaulting to `"All Activity"`, and moved all tier comparisons exclusively to the standalone **Plans & Pricing** page below *About LockTier*.
+  - Added `@Klarame` (`#37`) to *Special Thanks* (`About`, `README.md`, `AUTHORS.md`), accelerated Python guard tokenization on long pipe/brace chains (`238 ms` → `58.9 ms`), and fixed `ProbeProtectionAsync(force: true)` concurrency and Windows CRLF parsing in `LT-AI-007`.
+
 ## What's in 1.3.8
 
 - **Nano Mode (`UiMode.Nano`) & System Tray Quick-Status Popover:**

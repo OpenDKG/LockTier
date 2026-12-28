@@ -10,9 +10,10 @@ The recommended Windows release asset is **`LockTier-Setup.exe`**: a single self
 
 | Profile | Best for | What is enabled out of the box | UI default |
 |---|---|---|---|
-| **`Full`** *(recommended)* | Developers, power users & AI coding workstations | All **13 protection layers** enabled immediately: OS Firewall Shield, Privacy Shield DNS/DoH, LockTier Guard Bloom + 17 Runtime Shields, Device Shield (Layers 10–12), **LockTier Neural AI (Layer 13)**, and 100% Python-free managed AI-agent hooks across all 11 harnesses (**hooks default to fail-open on guard error for IDE availability**; opt-in Strict Fail-Closed via UI or `LOCKTIER_GUARD_FAIL_CLOSED=1`; stdio `locktier mcp-wrap` is fail-closed). *(Windows `Full` installs also bundle `locktier.exe`, `LockTier.McpGuard.exe`, and local `membridged.exe`; Linux/macOS packages ship desktop + service + `locktier-neurald`.)* | Advanced / Simple switchable |
-| **`Partial`** | Users who want full OS/network/device protection without touching IDE/agent hook files | Core Firewall Shield, Privacy Shield DNS/DoH, LockTier Guard, Device Shield, and **LockTier Neural AI**, without modifying local AI coding-agent configs (Claude Code, Cursor, Codex, OpenCode, Windsurf, DeepSeek). | Simple / Advanced |
-| **`Slim`** | Everyday PC users who want lightweight, zero-clutter personal protection | Firewall Shield, Privacy DNS, LockTier Guard Block, Device Shield, and zero-config **LockTier Neural AI** — hides AI Agent/MCP/Enterprise views. Includes a **1-click free `Update to Full Version…`** button in *Settings → Install Profile* that preserves 100% of history and rules. | Simple |
+| **`Full`** *(recommended)* | Developers, power users & AI coding workstations | All **13 protection layers** enabled immediately: OS Firewall Shield, Privacy Shield DNS/DoH + `AiTelemetry`, LockTier Guard Bloom + 17 Runtime Shields, Device Shield (Layers 10–12), **Dual-Specialist LockTier Neural AI (Layer 13)**, and 100% Python-free managed AI-agent hooks across all **12 harnesses** (incl. **T3 Code** & **Devin Desktop**; **hooks default to fail-open on guard error for IDE availability**; opt-in Strict Fail-Closed via UI or `LOCKTIER_GUARD_FAIL_CLOSED=1`; stdio `locktier mcp-wrap` is fail-closed). *(Windows `Full` installs also bundle `locktier.exe`, `LockTier.McpGuard.exe`, and local `membridged.exe`; Linux/macOS packages ship desktop + service + `locktier-neurald`.)* | Mini / Simple / Advanced |
+| **`Partial`** | Users who want full OS/network/device protection without touching IDE/agent hook files | Core Firewall Shield, Privacy Shield DNS/DoH, LockTier Guard, Device Shield, and **LockTier Neural AI**, without modifying local AI coding-agent configs (Claude Code, Cursor, Codex, OpenCode, Windsurf/Devin Desktop, DeepSeek, T3 Code). | Mini / Simple |
+| **`Slim`** | Everyday PC users who want lightweight, zero-clutter personal protection | Firewall Shield, Privacy DNS, LockTier Guard Block, Device Shield, and zero-config **LockTier Neural AI** — hides AI Agent/MCP/Enterprise views. Includes a **1-click free `Update to Full Version…`** button in *Settings → Install Profile* that preserves 100% of history and rules. | Mini / Simple |
+| **`ai-only`** *(Zero-EDR AI Security Suite)* | Developers, CI/CD & EU Enterprise fleets running alongside existing EDR/firewalls | AI Security Gateway (`HTTP 204`/`403` telemetry sinkhole), 2-Way Secret & PII DLP, Native Agent Guard (12 harnesses), `locktier mcp-wrap`, Agent Secret Vault, Dual-Specialist Neural AI, `scan-org`, and `inspect` — with **Layer 01 OS Firewall & Layer 02 system DNS edits disabled** (zero EDR conflict & clean separation from OS firewall scope). | CLI / Policy-locked |
 | **`Custom`** | Operators choosing exact components | Pick individual components (Firewall Shield, Privacy Shield, LockTier Guard, Neural AI, AI Agent Hooks, Autostart) before installing. | User choice |
 | **`Enterprise` tab** | IT / Security teams & managed fleets | Dedicated top switcher (`Personal & Dev` \| `Enterprise`) with live **offline ECDSA P-256** verification for `.lic`/`.key` files, `managed-policy.json` picker, and 1-click **Hardened** / **Air-Gap** presets written atomically to `%ProgramData%\LockTier\` (Windows) or `/etc/locktier/` (Linux/macOS). | Policy-locked |
 
@@ -33,11 +34,33 @@ Where a Microsoft Store edition is available, it contains the core features but 
 
 ## Install (Windows, Linux & macOS)
 
-### Graphical Installer (Recommended on Windows)
-Download `LockTier-Setup.exe` from [GitHub Releases](https://github.com/OpenDKG/LockTier/releases/latest), verify its SHA-256 against `SHA256SUMS.txt`, choose your profile (`Full`, `Partial`, `Slim`, `Custom`, or switch to the `Enterprise` tab), optionally pick a custom install folder via **`Change…`**, and click **Install LockTier** (or **Update LockTier**).
+### Official Developer Package Managers (APT, Homebrew & Scoop)
 
-### Scripted Bootstrap Installers (SHA-256 Verified)
-Review remote scripts before running; all verify `SHA256SUMS.txt` against GitHub Releases:
+All three official OpenDKG package channels are updated automatically on GitHub Releases and verify cryptographic integrity (RSA-4096 GPG on APT; pinned SHA-256 on Homebrew & Scoop):
+
+- **Debian / Ubuntu (`amd64` · [`OpenDKG/locktier-apt`](https://github.com/OpenDKG/locktier-apt)):**
+  ```bash
+  curl -fsSL https://opendkg.github.io/locktier-apt/locktier-apt.gpg | sudo gpg --dearmor -o /usr/share/keyrings/locktier-apt.gpg
+  echo "deb [arch=amd64 signed-by=/usr/share/keyrings/locktier-apt.gpg] https://opendkg.github.io/locktier-apt stable main" | sudo tee /etc/apt/sources.list.d/locktier.list
+  sudo apt-get update && sudo apt-get install -y locktier-firewall
+  ```
+- **macOS (`arm64` & `x64`) & Linux (`x86_64`) · [`OpenDKG/homebrew-tap`](https://github.com/OpenDKG/homebrew-tap):**
+  ```bash
+  brew install opendkg/tap/locktier-cli       # Headless Zero-EDR CLI (supports --profile ai-only)
+  brew install --cask opendkg/tap/locktier    # macOS Desktop App (ad-hoc signed .zip)
+  ```
+- **Windows 10/11 (`x64` · [`OpenDKG/scoop-bucket`](https://github.com/OpenDKG/scoop-bucket)):**
+  ```powershell
+  scoop bucket add opendkg https://github.com/OpenDKG/scoop-bucket
+  scoop install opendkg/locktier-cli          # Headless Zero-EDR CLI (no admin)
+  scoop install opendkg/locktier-portable     # Per-user Portable Desktop (no admin/service)
+  ```
+
+### Graphical Installer (Recommended on Windows for Full WFP Service)
+Download `LockTier-Setup.exe` from [GitHub Releases](https://github.com/OpenDKG/LockTier/releases/latest), verify its SHA-256 against ECDSA P-256 signed `SHA256SUMS.txt` + `SHA256SUMS.txt.sig` (and `gh attestation verify`), choose your profile (`Full`, `Partial`, `Slim`, `Custom`, `ai-only`, or switch to the `Enterprise` tab), optionally pick a custom install folder via **`Change…`**, and click **Install LockTier** (or **Update LockTier**).
+
+### Scripted Bootstrap Installers (ECDSA P-256 + SHA-256 Tag-Bound Verified)
+Review remote scripts before running; all verify `SHA256SUMS.txt` + `SHA256SUMS.txt.sig` bound to `# locktier-release: vX.Y.Z`:
 
 **Windows x64 — Portable ZIP Bootstrap (PowerShell, per-user, no admin/service; use `LockTier-Setup.exe` above for the full 5-profile installer + WFP service):**
 ```powershell

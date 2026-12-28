@@ -9,9 +9,10 @@ does not change the hosts file, firewall rules, agent configuration or certifica
 ## What is implemented
 
 - A deterministic local DNS policy engine with:
-  - Basic, Balanced and Strict profiles;
-  - telemetry, ads, tracking, analytics, malware and custom categories;
-  - exact and parent-suffix matching;
+  - Basic, Balanced and Strict profiles (selecting `Strict` or `All` auto-selects and syncs all catalogued sources);
+  - telemetry, **`AiTelemetry` (curated third-party AI coding harness tracker hosts — preserving inference & auth endpoints including Devin Desktop)**, ads, tracking, analytics, malware, phishing, and custom categories;
+  - opt-in/Strict **`BlockEncryptedDnsBypass`** blocking non-system outbound TCP/UDP port `853` (DoT/DoQ) while exempting `locktierd`, OS resolvers, and active VPN processes (never globally blocking `UDP 443`);
+  - exact and parent-suffix matching (with exact-apex protection for multi-tenant hosting domains and scoped private suffixes such as `fritz.box`);
   - allowlist precedence over profile and custom block rules;
   - plain-domain, hosts-file, DNSMasq and wildcard list parsing;
   - IDN normalization and invalid-domain rejection.

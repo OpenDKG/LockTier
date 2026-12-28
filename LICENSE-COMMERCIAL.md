@@ -6,15 +6,17 @@ Full online terms: <https://opendkg.org/locktier/terms.html>
 Privacy policy: <https://opendkg.org/locktier/privacy.html>  
 Commercial & legal contact: `corporate@m3vc.org`
 
-## 1. Scope (Dual-Licensing Boundary)
+## 1. Scope (Dual-Licensing & EU CRA Stewardship Boundary)
 
-This repository and distribution contain both:
+This repository and distribution maintain a strict separation between free open-source stewardship and commercial software licensing:
 
-1. **Community Components:** Open-source components marked with `SPDX-License-Identifier: GPL-3.0-or-later`, governed by the GNU General Public License v3.0 (`LICENSE`), including Sections 15 and 16 (Disclaimer of Warranty and Limitation of Liability).
-2. **Commercial Enterprise Modules:** Proprietary modules marked with `SPDX-License-Identifier: LicenseRef-Commercial` (distributed via the private Enterprise build overlay rather than the public Community stubs), including:
+1. **Community Components (OpenDKG Open-Source Software Steward — EU CRA Article 24):** Open-source components marked with `SPDX-License-Identifier: GPL-3.0-or-later` are published free of charge and paywall-free under the GNU General Public License v3.0 (`LICENSE`), including Sections 15 and 16 (Disclaimer of Warranty and Limitation of Liability). Security handling follows [`SECURITY.md`](SECURITY.md).
+2. **Commercial Enterprise Modules (M3VC FZE — Strictly Separate Commercial Entity):** Proprietary modules marked `SPDX-License-Identifier: LicenseRef-Commercial` (distributed via the private Enterprise build overlay rather than the public Community stubs), including:
    - Offline ECDSA P-256 commercial license verification & revocation (`LockTierLicenseVerifier`)
-   - Commercial PII/compliance DLP, custom organization regex policies, and OCSF/CEF SIEM export (`EnterpriseDlpEngine`)
+   - Commercial 2-Way PII/compliance DLP, custom organization regex policies, and OCSF/CEF SIEM export (`EnterpriseDlpEngine`)
+   - Commercial **`--profile ai-only` AI Security Suite** managed profiles (isolating AI Gateway, DLP, MCP/Agent Guard, Vault, and Dual-Specialist Neural AI from OS Firewall/IDS scope)
    - Self-hosted Enterprise Fleet Dashboard, SSO/Azure/Sentinel connectors, and any additional modules marked `LicenseRef-Commercial`.
+   - Separate B2B consulting and 48-hour hardening audits are professional services contracted by M3VC FZE and do not alter the free `GPL-3.0-or-later` status of Community builds.
 
 ## 2. License Grant
 

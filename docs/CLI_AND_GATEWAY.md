@@ -1,14 +1,33 @@
-# LockTier CLI & AI Security Gateway (`v1.3.3+`)
+# LockTier CLI & AI Security Gateway (`v1.4.0`)
 
-> For a transparent breakdown of what LockTier deterministically blocks vs. warns on vs. requires an OS/kernel sandbox, see [CAPABILITY_MATRIX.md](CAPABILITY_MATRIX.md).
+> For a transparent breakdown of what LockTier deterministically blocks vs. warns on vs. requires an OS/kernel sandbox, see [CAPABILITY_MATRIX.md](CAPABILITY_MATRIX.md). For AI harness telemetry privacy controls (`locktier inspect`, `HTTP 204`/`403` sinkholing), see [AI_HARNESS_PRIVACY.md](AI_HARNESS_PRIVACY.md).
 
 **Cross-platform headless security CLI and server-to-cloud AI Security Gateway reverse proxy for Windows, Linux, and macOS.**
 
-LockTier CLI ships all **13 Core Protection Layers** in a single self-contained native binary with zero GUI or Python dependencies — including **Local & Enterprise 2-Way DLP**, **17 ECDSA P-256 Runtime Shields**, the **328,900+ indicator local LockTier Guard Bloom filter** (`~394 KB`), **Multi-Rail Non-Custodial Agent Payment Guard** (`x402`, `ERC-8183` escrow evaluator/hook/expiry checks & `Stripe MPP` session caps via `--payment-policy`, `--no-payment-guard`), **Layer 10 Clipboard & Hybrid ClickFix Shield**, **Layer 11 Agent Secret Vault (Zero-Knowledge Proxy)**, **Layer 12 OS Security Posture & 1-Click Hardening**, and **Layer 13 LockTier Neural Behavioral AI (`locktier neural` + Hybrid Edge Judge)** plus unified **`locktier total-scan`**.
+LockTier CLI ships all **13 Core Protection Layers** (plus **`--profile ai-only`** for Zero-EDR AI Security Suite deployments without OS firewall/DNS changes) in a single self-contained native binary with zero GUI or Python dependencies — including **Local & Enterprise 2-Way DLP**, **17 ECDSA P-256 Runtime Shields**, the **328,900+ indicator local LockTier Guard Bloom filter** (`~394 KB`), **AI Harness Privacy Telemetry Sinkhole (`HTTP 204`) & `/device_check_token` Guard (`HTTP 403`)**, **Canary Inspector (`locktier inspect`)**, **Redacted Diagnostics (`locktier diagnostics --redact`)**, **Multi-Rail Non-Custodial Agent Payment Guard** (`x402`, `ERC-8183` escrow evaluator/hook/expiry checks & `Stripe MPP` session caps), **Layer 10 Clipboard & Hybrid ClickFix/FileFix 2.0/ConsentFix Shield**, **Layer 11 Agent Secret Vault**, **Layer 12 OS Posture & Hardening**, and **Layer 13 Single-Process Dual-Specialist Neural Behavioral AI (`locktier neural`)** plus **`locktier total-scan`**.
 
 ---
 
-## One-Shot Install
+## Install via Package Managers or One-Shot Scripts
+
+### Official Package Managers (Homebrew, Scoop & APT)
+
+```bash
+# macOS (Apple Silicon & Intel) & Linux (x86_64) — OpenDKG/homebrew-tap
+brew install opendkg/tap/locktier-cli
+
+# Debian / Ubuntu amd64 (Desktop + Service + CLI) — OpenDKG/locktier-apt
+curl -fsSL https://opendkg.github.io/locktier-apt/locktier-apt.gpg | sudo gpg --dearmor -o /usr/share/keyrings/locktier-apt.gpg
+echo "deb [arch=amd64 signed-by=/usr/share/keyrings/locktier-apt.gpg] https://opendkg.github.io/locktier-apt stable main" | sudo tee /etc/apt/sources.list.d/locktier.list
+sudo apt-get update && sudo apt-get install -y locktier-firewall
+```
+```powershell
+# Windows 10/11 x64 — OpenDKG/scoop-bucket (Zero-EDR, no admin required)
+scoop bucket add opendkg https://github.com/OpenDKG/scoop-bucket
+scoop install opendkg/locktier-cli
+```
+
+### One-Shot ECDSA-Verified Install Scripts (Linux, macOS & Windows)
 
 ### Linux (x64) & macOS (Apple Silicon + Intel)
 
@@ -52,14 +71,29 @@ When your backend application server talks directly to cloud AI endpoints (**Mic
         ▼
 [LockTier AI Security Gateway (`locktier gateway`)]
    ├─ Outbound Request: DLP & Secret Guard (blocks or auto-redacts leaked API keys, PEM keys, tokens)
-   ├─ Outbound Request: 17 Signed Runtime Shields (prompt injection, hidden Unicode, tool poisoning, Git RCE, DevContainer, GhostAction)
+   ├─ Outbound Request: AI Harness Privacy Sinkhole (local HTTP 204 on telemetry batch endpoints, HTTP 403 on /device_check_token; flags: --no-telemetry-sinkhole, --no-device-check-block, --pseudonymize-ids)
+   ├─ Outbound Request: 17 Signed Runtime Shields (prompt injection, hidden Unicode, tool poisoning, Git RCE, DevContainer, GhostAction/LT-AI-001..011)
    ├─ Outbound Boundary: Layer 11 Agent Secret Vault (`lt_vault_<alias>` host-bound injection with Rehydration Boundary — never injects into `tool_use`/URL/Markdown contexts)
-   ├─ Loopback Listener: Strict Anti-DNS-Rebinding (`Host` loopback enforcement + browser `Origin` blocking)
-   ├─ Inbound Response: Bounded 4 MiB multi-layer decompression, semantic SSE delta reconstruction & 2-way PII/secret redaction
+   ├─ Loopback Listener: Strict Anti-DNS-Rebinding (`Host` loopback enforcement + browser `Origin` blocking; non-loopback bind requires high-entropy auth token)
+   ├─ Inbound Response: Bounded 4 MiB multi-layer decompression, semantic SSE delta reconstruction, 15s SSE keep-alive & 2-way PII/secret redaction
    └─ Zero Data Exposure: prompts NEVER leave your network/VNet
         │  HTTPS (preserves api-key, Authorization, Azure paths, query params & SSE streaming)
         ▼
 [Microsoft Azure OpenAI / Foundry / OpenAI / Anthropic]
+```
+
+### Quick Commands Added in `v1.4.0`
+
+```bash
+# AI Harness Privacy Canary Audit (temp repo with 3 decoys, exit code 2 on leak, zero global Root CA)
+locktier inspect claude --idle 30
+locktier inspect opencode --via-gateway --json
+
+# Zero-PII Redacted Diagnostics (enum-only fields + verified signed model version)
+locktier diagnostics --redact --last 25
+
+# AI-Only Profile Gateway (no OS firewall/DNS modifications; telemetry sinkhole + device-check block enabled)
+locktier gateway --profile ai-only --upstream https://api.anthropic.com --listen http://127.0.0.1:8787/ --mode block --redact
 ```
 
 ### 1. Start the Gateway
