@@ -57,7 +57,7 @@ public sealed class AgentSecretVault
         return null;
     }
 
-    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(1000);
     private static readonly Regex AliasRegex = new(
         @"^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$",
         RegexOptions.Compiled,
@@ -342,23 +342,25 @@ public sealed class AgentSecretVault
         var trimmed = input.TrimStart().TrimStart('\uFEFF');
         if (trimmed.StartsWith('{') || trimmed.StartsWith('['))
         {
+            System.Text.Json.Nodes.JsonNode? rootNode = null;
             try
             {
-                var rootNode = System.Text.Json.Nodes.JsonNode.Parse(input);
-                if (rootNode is not null)
-                {
-                    var localSub = 0;
-                    var localBlocked = 0;
-                    WalkJsonNodeForSafeSubstitution(rootNode, upstreamHost, injectedSecrets, inBlockedContext: false, ref localSub, ref localBlocked);
-                    substitutedCount = localSub;
-                    blockedContextCount = localBlocked;
-                    return localSub > 0 ? rootNode.ToJsonString() : input;
-                }
+                rootNode = System.Text.Json.Nodes.JsonNode.Parse(input);
             }
-            catch
+            catch (Exception ex) when (ex is JsonException or ArgumentException)
             {
                 // Fail closed below: ambiguous/malformed JSON (duplicate keys, trailing commas,
                 // comments, BOM prefixes) cannot be classified safely.
+            }
+
+            if (rootNode is not null)
+            {
+                var localSub = 0;
+                var localBlocked = 0;
+                WalkJsonNodeForSafeSubstitution(rootNode, upstreamHost, injectedSecrets, inBlockedContext: false, ref localSub, ref localBlocked);
+                substitutedCount = localSub;
+                blockedContextCount = localBlocked;
+                return localSub > 0 ? rootNode.ToJsonString() : input;
             }
 
             // K150 fail-closed: never fall back to raw substitution for JSON-looking bodies,
@@ -1027,55 +1029,68 @@ public sealed class AgentSecretVault
 
     private static byte[]? TryReadMacOsKeychain(string account)
     {
-        try
+        for (var attempt = 0; attempt < 2; attempt++)
         {
-            using var proc = new Process();
-            proc.StartInfo = new ProcessStartInfo("/usr/bin/security")
+            if (attempt > 0)
             {
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
-            };
-            proc.StartInfo.ArgumentList.Add("find-generic-password");
-            proc.StartInfo.ArgumentList.Add("-s");
-            proc.StartInfo.ArgumentList.Add(OsKeystoreService);
-            proc.StartInfo.ArgumentList.Add("-a");
-            proc.StartInfo.ArgumentList.Add(account);
-            proc.StartInfo.ArgumentList.Add("-w");
-            proc.Start();
-            var stdout = proc.StandardOutput.ReadToEndAsync();
-            var stderr = proc.StandardError.ReadToEndAsync();
-            if (!proc.WaitForExit(3000))
+                Thread.Sleep(100);
+            }
+
+            try
             {
-                try
+                using var proc = new Process();
+                proc.StartInfo = new ProcessStartInfo("/usr/bin/security")
                 {
-                    if (!proc.HasExited)
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true,
+                };
+                proc.StartInfo.ArgumentList.Add("find-generic-password");
+                proc.StartInfo.ArgumentList.Add("-s");
+                proc.StartInfo.ArgumentList.Add(OsKeystoreService);
+                proc.StartInfo.ArgumentList.Add("-a");
+                proc.StartInfo.ArgumentList.Add(account);
+                proc.StartInfo.ArgumentList.Add("-w");
+                proc.Start();
+                var stdout = proc.StandardOutput.ReadToEndAsync();
+                var stderr = proc.StandardError.ReadToEndAsync();
+                if (!proc.WaitForExit(5000))
+                {
+                    try
                     {
-                        proc.Kill(entireProcessTree: true);
+                        if (!proc.HasExited)
+                        {
+                            proc.Kill(entireProcessTree: true);
+                        }
                     }
+                    catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
+                    {
+                    }
+
+                    continue;
                 }
-                catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
+
+                var output = stdout.GetAwaiter().GetResult().Trim();
+                _ = stderr.GetAwaiter().GetResult();
+                if (proc.ExitCode != 0 || string.IsNullOrEmpty(output))
                 {
+                    continue;
                 }
 
-                return null;
+                var bytes = Convert.FromBase64String(output);
+                if (bytes.Length == KeySize)
+                {
+                    return bytes;
+                }
             }
-
-            var output = stdout.GetAwaiter().GetResult().Trim();
-            _ = stderr.GetAwaiter().GetResult();
-            if (proc.ExitCode != 0 || string.IsNullOrEmpty(output))
+            catch
             {
-                return null;
+                // Retry once on transient macOS securityd contention.
             }
+        }
 
-            var bytes = Convert.FromBase64String(output);
-            return bytes.Length == KeySize ? bytes : null;
-        }
-        catch
-        {
-            return null;
-        }
+        return null;
     }
 
     private static bool TryStoreLinuxLibsecret(string account, byte[] key)
