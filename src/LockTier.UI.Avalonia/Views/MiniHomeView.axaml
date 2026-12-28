@@ -64,12 +64,12 @@
     <!-- Top Row: 6 compact shield toggle pills + Expand -->
     <StackPanel Grid.Row="0" Spacing="4">
       <Grid ColumnDefinitions="*,8,Auto">
-        <UniformGrid Grid.Column="0" Columns="6" Rows="1">
+        <WrapPanel Grid.Column="0" Orientation="Horizontal">
           <Button Command="{Binding ToggleAgentGuardModeCommand}"
                   Classes="mini-toggle"
                   Classes.primary="{Binding IsAgentGuardBlock}"
-                  Margin="0,0,4,0" Padding="6,4" MinHeight="28"
-                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                  Margin="0,0,4,4" Padding="6,4" MinHeight="28"
+                  HorizontalContentAlignment="Center"
                   ToolTip.Tip="Switch AI Agent &amp; MCP Guard between BLOCK and AUDIT">
             <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
               <Ellipse Width="6" Height="6" VerticalAlignment="Center"
@@ -86,8 +86,8 @@
                   IsEnabled="{Binding HasThreatShield}"
                   Classes="mini-toggle"
                   Classes.primary="{Binding IsThreatShieldBlock}"
-                  Margin="0,0,4,0" Padding="6,4" MinHeight="28"
-                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                  Margin="0,0,4,4" Padding="6,4" MinHeight="28"
+                  HorizontalContentAlignment="Center"
                   ToolTip.Tip="Switch LockTier Guard (307k+ Bloom, DLP, Anti-Ransomware) between BLOCK and AUDIT">
             <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
               <Ellipse Width="6" Height="6" VerticalAlignment="Center"
@@ -103,8 +103,8 @@
                   IsEnabled="{Binding HasNeural}"
                   Classes="mini-toggle"
                   Classes.primary="{Binding IsNeuralOn}"
-                  Margin="0,0,4,0" Padding="6,4" MinHeight="28"
-                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                  Margin="0,0,4,4" Padding="6,4" MinHeight="28"
+                  HorizontalContentAlignment="Center"
                   ToolTip.Tip="Toggle LockTier Neural local behavioral AI engine">
             <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
               <Ellipse Width="6" Height="6" VerticalAlignment="Center"
@@ -118,8 +118,8 @@
           <Button Command="{Binding ToggleShieldCommand}"
                   Classes="mini-toggle"
                   Classes.primary="{Binding Firewall.ShieldEnabled}"
-                  Margin="0,0,4,0" Padding="6,4" MinHeight="28"
-                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                  Margin="0,0,4,4" Padding="6,4" MinHeight="28"
+                  HorizontalContentAlignment="Center"
                   ToolTip.Tip="Toggle LockTier OS Firewall Shield (Ask / Enforce)">
             <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
               <Ellipse Width="6" Height="6" VerticalAlignment="Center"
@@ -136,8 +136,8 @@
                   IsEnabled="{Binding CanTogglePrivacy}"
                   Classes="mini-toggle"
                   Classes.primary="{Binding PrivacyShield.Enabled}"
-                  Margin="0,0,4,0" Padding="6,4" MinHeight="28"
-                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                  Margin="0,0,4,4" Padding="6,4" MinHeight="28"
+                  HorizontalContentAlignment="Center"
                   ToolTip.Tip="Toggle local Privacy DNS &amp; DoH Blocker">
             <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
               <Ellipse Width="6" Height="6" VerticalAlignment="Center"
@@ -152,8 +152,8 @@
                   IsEnabled="{Binding HasDeviceShield}"
                   Classes="mini-toggle"
                   Classes.primary="{Binding IsDeviceShieldOn}"
-                  Margin="0" Padding="6,4" MinHeight="28"
-                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                  Margin="0,0,0,4" Padding="6,4" MinHeight="28"
+                  HorizontalContentAlignment="Center"
                   ToolTip.Tip="Toggle Layer 10 Clipboard ClickFix &amp; Crypto-Clipper Shield">
             <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
               <Ellipse Width="6" Height="6" VerticalAlignment="Center"
@@ -163,11 +163,11 @@
               <TextBlock Text="{Binding DeviceModeShort}" FontSize="9.5" Opacity="0.82" VerticalAlignment="Center" />
             </StackPanel>
           </Button>
-        </UniformGrid>
+        </WrapPanel>
 
         <Button Grid.Column="2" Content="Expand" Command="{Binding ExpandCommand}"
-                Padding="10,4" MinHeight="28" FontSize="10.5"
-                VerticalAlignment="Stretch" VerticalContentAlignment="Center"
+                Padding="10,4" MinHeight="28" FontSize="10.5" Margin="0,0,0,4"
+                VerticalAlignment="Top" VerticalContentAlignment="Center"
                 ToolTip.Tip="Open full dashboard" />
       </Grid>
 
@@ -178,7 +178,7 @@
     </StackPanel>
 
     <!-- Main 2-Column Radial Cockpit -->
-    <Grid Grid.Row="1" ColumnDefinitions="292,10,*">
+    <Grid Grid.Row="1" ColumnDefinitions="272,10,*">
 
       <!-- Left Column: Radial Defense Ring + 2x3 Dynamic Parameter Tiles + Compact Throughput + Needs Attention -->
       <Border Grid.Column="0" Classes="card" Padding="10">
@@ -396,18 +396,20 @@
         <Grid RowDefinitions="Auto,*,Auto" RowSpacing="8">
 
           <!-- Dynamic Header -->
-          <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="8">
-            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <WrapPanel Grid.Row="0" Orientation="Horizontal">
+            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="0,0,8,4">
               <Ellipse Width="7" Height="7" VerticalAlignment="Center"
-                       Classes.tone-ok="{Binding Agents.Security.BlackboxConnected}"
-                       Classes.tone-warn="{Binding !Agents.Security.BlackboxConnected}" />
+                       Classes.tone-ok="{Binding IsRightPanelToneOk}"
+                       Classes.tone-warn="{Binding IsRightPanelToneWarn}"
+                       Classes.tone-fail="{Binding IsRightPanelToneFail}"
+                       Classes.tone-idle="{Binding IsRightPanelToneIdle}" />
               <controls:LockTierSelectableTextBlock Text="{Binding RightPanelHeaderTitle}"
                                                     Classes="kpi-label"
                                                     TextTrimming="CharacterEllipsis"
                                                     VerticalAlignment="Center" />
             </StackPanel>
 
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="0,0,0,4">
               <!-- Agent filter -->
               <Border Classes="segmented-control" VerticalAlignment="Center"
                       IsVisible="{Binding IsRightPanelAgent}">
@@ -564,7 +566,7 @@
                 </StackPanel>
               </Border>
             </StackPanel>
-          </Grid>
+          </WrapPanel>
 
           <!-- Dynamic Category Body -->
           <Grid Grid.Row="1">
@@ -755,6 +757,8 @@
                             <TextBlock Grid.Column="1" Text="{Binding SocketsText}" FontSize="10"
                                        Foreground="{DynamicResource LockTier.TextSecondary}" VerticalAlignment="Center" />
                             <Button Grid.Column="2" Content="Block" Classes="danger" Padding="8,2" MinHeight="22" FontSize="10"
+                                    IsEnabled="{Binding HasPath}"
+                                    ToolTip.Tip="Block outbound connections for this app (requires readable executable path)"
                                     Command="{Binding $parent[ItemsControl].DataContext.Overview.BlockTopAppOutboundCommand}"
                                     CommandParameter="{Binding}" />
                           </Grid>

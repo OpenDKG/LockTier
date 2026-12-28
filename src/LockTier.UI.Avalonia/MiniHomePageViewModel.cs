@@ -405,6 +405,37 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
     public bool IsRightPanelGuard => string.Equals(_selectedShieldId, "guard", StringComparison.Ordinal);
     public bool IsRightPanelDevice => string.Equals(_selectedShieldId, "device", StringComparison.Ordinal);
 
+    private string RightPanelTone => _selectedShieldId switch
+    {
+        "firewall" => IsShieldToneOk
+            ? "ok"
+            : IsShieldToneFail
+                ? "fail"
+                : IsShieldToneWarn
+                    ? "warn"
+                    : Firewall.ShieldEnabled ? "ok" : "idle",
+        "privacy" => PrivacyShield.Enabled ? "ok" : "idle",
+        "neural" => IsNeuralOn ? "ok" : "idle",
+        "guard" => ThreatShield is null
+            ? "idle"
+            : ThreatShield.IsBlockMode
+                ? "ok"
+                : "warn",
+        "device" => IsDeviceShieldOn ? "ok" : "idle",
+        _ => IsAgentGuardToneFail
+            ? "fail"
+            : IsAgentGuardToneOk || Agents.Security.BlackboxConnected
+                ? "ok"
+                : IsAgentGuardToneWarn
+                    ? "warn"
+                    : "idle",
+    };
+
+    public bool IsRightPanelToneOk => string.Equals(RightPanelTone, "ok", StringComparison.Ordinal);
+    public bool IsRightPanelToneWarn => string.Equals(RightPanelTone, "warn", StringComparison.Ordinal);
+    public bool IsRightPanelToneFail => string.Equals(RightPanelTone, "fail", StringComparison.Ordinal);
+    public bool IsRightPanelToneIdle => string.Equals(RightPanelTone, "idle", StringComparison.Ordinal);
+
     public string RightPanelHeaderTitle => _selectedShieldId switch
     {
         "firewall" => _firewallSubView switch
@@ -765,6 +796,10 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         OnPropertyChanged(nameof(IsRightPanelNeural));
         OnPropertyChanged(nameof(IsRightPanelGuard));
         OnPropertyChanged(nameof(IsRightPanelDevice));
+        OnPropertyChanged(nameof(IsRightPanelToneOk));
+        OnPropertyChanged(nameof(IsRightPanelToneWarn));
+        OnPropertyChanged(nameof(IsRightPanelToneFail));
+        OnPropertyChanged(nameof(IsRightPanelToneIdle));
         OnPropertyChanged(nameof(RightPanelHeaderTitle));
         OnPropertyChanged(nameof(RightPanelFooterSummary));
         OnPropertyChanged(nameof(RightPanelOpenButtonText));
@@ -1685,6 +1720,10 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         OnPropertyChanged(nameof(NetworkBlockedCountText));
         OnPropertyChanged(nameof(AgentsBlockedCountText));
         OnPropertyChanged(nameof(PrivacyBlockedCountText));
+        OnPropertyChanged(nameof(IsRightPanelToneOk));
+        OnPropertyChanged(nameof(IsRightPanelToneWarn));
+        OnPropertyChanged(nameof(IsRightPanelToneFail));
+        OnPropertyChanged(nameof(IsRightPanelToneIdle));
     }
 
     private void OnChildPropertyChanged(object? sender, PropertyChangedEventArgs e)

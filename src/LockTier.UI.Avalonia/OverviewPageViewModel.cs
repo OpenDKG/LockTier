@@ -758,22 +758,62 @@ public sealed partial class OverviewPageViewModel : PageViewModel, IActivatableP
     [RelayCommand]
     private async Task BlockTopAppOutboundAsync(AppRow? app)
     {
-        if (app is not null)
+        if (app is null)
         {
-            ActionStatusText = await _actions
-                .BlockAsync(app.Name, app.PathText, FirewallDirection.Outbound)
-                .ConfigureAwait(true);
+            return;
         }
+
+        if (!IsReadableExecutablePath(app.PathText))
+        {
+            ActionStatusText = $"Cannot block {app.Name}: executable path is not readable.";
+            return;
+        }
+
+        ActionStatusText = await _actions
+            .BlockAsync(app.Name, app.PathText, FirewallDirection.Outbound)
+            .ConfigureAwait(true);
     }
 
     [RelayCommand]
     private async Task BlockTopAppInboundAsync(AppRow? app)
     {
-        if (app is not null)
+        if (app is null)
         {
-            ActionStatusText = await _actions
-                .BlockAsync(app.Name, app.PathText, FirewallDirection.Inbound)
-                .ConfigureAwait(true);
+            return;
+        }
+
+        if (!IsReadableExecutablePath(app.PathText))
+        {
+            ActionStatusText = $"Cannot block {app.Name}: executable path is not readable.";
+            return;
+        }
+
+        ActionStatusText = await _actions
+            .BlockAsync(app.Name, app.PathText, FirewallDirection.Inbound)
+            .ConfigureAwait(true);
+    }
+
+    private static bool IsReadableExecutablePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        var trimmed = path.Trim();
+        if (string.Equals(trimmed, "Executable path not readable", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(trimmed, "—", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        try
+        {
+            return System.IO.Path.IsPathRooted(trimmed);
+        }
+        catch (ArgumentException)
+        {
+            return false;
         }
     }
 

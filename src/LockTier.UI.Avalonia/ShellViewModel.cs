@@ -232,22 +232,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             ui: interaction,
             apiKeyProtector: apiKeyProtector ?? new UnsupportedApiKeyProtector(),
             timers: timers,
-            openDeploymentKit: () =>
-            {
-                if (IsNanoMode || IsMiniMode || IsSimpleMode)
-                {
-                    _uiMode.Apply(UiMode.Advanced);
-                }
-
-                if (NavigationPages.Contains(EnterpriseGuide))
-                {
-                    SelectedPage = EnterpriseGuide;
-                }
-                else
-                {
-                    NavigateContextual(EnterpriseGuide);
-                }
-            });
+            openDeploymentKit: () => NavigatePreservingUiMode(EnterpriseGuide));
         EnterpriseCompliance = new EnterpriseCompliancePageViewModel(
             interaction,
             Enterprise,
@@ -489,22 +474,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     public bool IsHeaderLicenseWarning => Enterprise.IsEnterpriseUnlocked && Enterprise.IsExpiringSoon;
 
     [RelayCommand]
-    private void OpenLicenseTab()
-    {
-        if (IsNanoMode || IsMiniMode || IsSimpleMode)
-        {
-            _uiMode.Apply(UiMode.Advanced);
-        }
-
-        if (NavigationPages.Contains(Enterprise))
-        {
-            SelectedPage = Enterprise;
-        }
-        else
-        {
-            NavigateContextual(Enterprise);
-        }
-    }
+    private void OpenLicenseTab() => NavigatePreservingUiMode(Enterprise);
 
     private void OnEnterpriseStateChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
@@ -918,16 +888,55 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    private void SwitchToNanoMode() => _uiMode.Apply(UiMode.Nano);
+    private void SwitchToNanoMode()
+    {
+        if (_uiMode.Current != UiMode.Nano)
+        {
+            _uiMode.Apply(UiMode.Nano);
+            return;
+        }
+
+        ReturnToModeHome(NanoHome);
+    }
 
     [RelayCommand]
-    private void SwitchToMiniMode() => _uiMode.Apply(UiMode.Mini);
+    private void SwitchToMiniMode()
+    {
+        if (_uiMode.Current != UiMode.Mini)
+        {
+            _uiMode.Apply(UiMode.Mini);
+            return;
+        }
+
+        ReturnToModeHome(MiniHome);
+    }
 
     [RelayCommand]
-    private void SwitchToSimpleMode() => _uiMode.Apply(UiMode.Simple);
+    private void SwitchToSimpleMode()
+    {
+        if (_uiMode.Current != UiMode.Simple)
+        {
+            _uiMode.Apply(UiMode.Simple);
+            return;
+        }
+
+        ReturnToModeHome(SimpleHome);
+    }
 
     [RelayCommand]
     private void SwitchToAdvancedMode() => _uiMode.Apply(UiMode.Advanced);
+
+    private void ReturnToModeHome(PageViewModel homePage)
+    {
+        _contextualReturnStack.Clear();
+        _explicitActiveSubTab = null;
+        if (!ReferenceEquals(SelectedPage, homePage))
+        {
+            SelectedPage = homePage;
+        }
+
+        RaiseNavigationStateChanged();
+    }
 
     private void OnUiModeChanged(object? sender, EventArgs e)
     {
@@ -976,32 +985,27 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
         else if (mode == UiMode.Simple)
         {
-            // Clean 5-item Simple sidebar under HOME (Settings / Community Guide / About are pinned in the footer).
+            // Clean 1:1 Simple sidebar under HOME (7 items in Full, 6 in Slim; Settings / Guide / About pinned in footer).
             SimpleHome.GroupLabel = "HOME";
             SimpleHome.NavDisplayTitle = "Home";
+            Firewall.NavDisplayTitle = "Firewall & Network";
+            PrivacyOverview.NavDisplayTitle = "Privacy & DNS";
+            ThreatShield.NavDisplayTitle = "Threats & Quarantine";
+            DeviceDashboard.NavDisplayTitle = "Device & Vault";
+            LockTierNeural.NavDisplayTitle = "Neural AI";
+
             NavigationPages.Add(SimpleHome);
-            if (IsSlimInstallProfile)
+            NavigationPages.Add(Firewall);
+            NavigationPages.Add(PrivacyOverview);
+            NavigationPages.Add(ThreatShield);
+            NavigationPages.Add(DeviceDashboard);
+            if (!IsSlimInstallProfile)
             {
-                Overview.NavDisplayTitle = "Activity";
-                ThreatShield.NavDisplayTitle = "Protections";
-                LockTierNeural.NavDisplayTitle = "Neural AI";
-                DeviceDashboard.NavDisplayTitle = "Vault & Quarantine";
-                NavigationPages.Add(Overview);
-                NavigationPages.Add(ThreatShield);
-                NavigationPages.Add(LockTierNeural);
-                NavigationPages.Add(DeviceDashboard);
-            }
-            else
-            {
-                AgentDashboard.NavDisplayTitle = "Activity";
-                ThreatShield.NavDisplayTitle = "Protections";
-                LockTierNeural.NavDisplayTitle = "Neural AI";
-                DeviceDashboard.NavDisplayTitle = "Vault & Quarantine";
+                AgentDashboard.NavDisplayTitle = "AI Agents";
                 NavigationPages.Add(AgentDashboard);
-                NavigationPages.Add(ThreatShield);
-                NavigationPages.Add(LockTierNeural);
-                NavigationPages.Add(DeviceDashboard);
             }
+
+            NavigationPages.Add(LockTierNeural);
         }
         else
         {
@@ -1909,6 +1913,33 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             ? "an unreported remote endpoint"
             : string.Join(", ", app.RemoteEndpoints);
 
+    private void NavigatePreservingUiMode(PageViewModel page)
+    {
+        ArgumentNullException.ThrowIfNull(page);
+
+        if (IsNanoMode)
+        {
+            _uiMode.Apply(UiMode.Mini);
+            NavigateContextual(page);
+            return;
+        }
+
+        if (IsMiniMode || IsSimpleMode)
+        {
+            NavigateContextual(page);
+            return;
+        }
+
+        if (NavigationPages.Contains(page))
+        {
+            SelectedPage = page;
+        }
+        else
+        {
+            NavigateContextual(page);
+        }
+    }
+
     /// <summary>
     /// Selects the page a tray alert points at and highlights the applications it was about.
     /// Called from the alert's Open action or the notification history on the UI thread.
@@ -1936,25 +1967,22 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
         if (pageViewModelType == typeof(ConnectionsPageViewModel))
         {
-            _uiMode.Apply(UiMode.Advanced);
             Overview.SelectedMonitoringTabIndex = 0;
-            SelectedPage = Overview;
+            NavigatePreservingUiMode(Overview);
             return;
         }
 
         if (pageViewModelType == typeof(AppsPageViewModel))
         {
-            _uiMode.Apply(UiMode.Advanced);
             Overview.SelectedMonitoringTabIndex = 1;
-            SelectedPage = Overview;
+            NavigatePreservingUiMode(Overview);
             return;
         }
 
         if (pageViewModelType == typeof(EventsPageViewModel))
         {
-            _uiMode.Apply(UiMode.Advanced);
             Overview.SelectedMonitoringTabIndex = 2;
-            SelectedPage = Overview;
+            NavigatePreservingUiMode(Overview);
             return;
         }
 
@@ -1970,12 +1998,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
                 continue;
             }
 
-            if (!NavigationPages.Contains(page))
-            {
-                _uiMode.Apply(UiMode.Advanced);
-            }
-
-            SelectedPage = page;
+            NavigatePreservingUiMode(page);
             if (focusApps is { Count: > 0 } && page == Firewall)
             {
                 Firewall.FocusPendingApps(focusApps);
