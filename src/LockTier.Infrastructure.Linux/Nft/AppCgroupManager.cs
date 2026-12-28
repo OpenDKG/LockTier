@@ -184,15 +184,27 @@ public sealed class AppCgroupManager : IAppCgroupResolver
             return null;
         }
 
-        if (trimmed.StartsWith("/snap/bin/", StringComparison.Ordinal) &&
-            IsSnapLauncherPath(canonical))
+        string? snapBinPrefix = null;
+        string? snapBaseDir = null;
+        if (trimmed.StartsWith("/snap/bin/", StringComparison.Ordinal))
         {
-            var binaryName = trimmed["/snap/bin/".Length..].Trim('/');
+            snapBinPrefix = "/snap/bin/";
+            snapBaseDir = "/snap/";
+        }
+        else if (trimmed.StartsWith("/var/lib/snapd/snap/bin/", StringComparison.Ordinal))
+        {
+            snapBinPrefix = "/var/lib/snapd/snap/bin/";
+            snapBaseDir = "/var/lib/snapd/snap/";
+        }
+
+        if (snapBinPrefix is not null && snapBaseDir is not null && IsSnapLauncherPath(canonical))
+        {
+            var binaryName = trimmed[snapBinPrefix.Length..].Trim('/');
             if (binaryName.Length > 0 && !binaryName.Contains('/'))
             {
                 var dot = binaryName.IndexOf('.');
                 var snapName = dot > 0 ? binaryName[..dot] : binaryName;
-                var snapRoot = "/snap/" + snapName;
+                var snapRoot = snapBaseDir + snapName;
                 return _fs.ResolveAppPath(snapRoot) ?? snapRoot;
             }
         }
@@ -244,14 +256,22 @@ public sealed class AppCgroupManager : IAppCgroupResolver
                 }
 
                 var kind = Classify(source);
-                if (IsContainerCgroup(source) ||
+                var isExplicitSnapRule = IsSnapAppPath(app);
+                var inDifferentNetNs = IsInDifferentNetNamespace(pid, selfNetNs);
+                var isGenuineSandboxSkip =
+                    IsContainerCgroup(source) ||
                     (IsInDifferentMountNamespace(pid, selfMountNs) &&
-                     (HasContainerOrSandboxCgroupMarker(source) || IsInDifferentNetNamespace(pid, selfNetNs))))
+                     (inDifferentNetNs ||
+                      (!isExplicitSnapRule && IsGenuineSandboxCgroupForExe(source, exe))));
+                if (isGenuineSandboxSkip)
                 {
                     // Never pull genuine containerized/sandboxed processes (Docker/containerd/Podman/
                     // Flatpak/Snap/Distrobox/Kubernetes/LXC) out of their container hierarchy into host
-                    // locktier.slice, while closing the `unshare -U -m -r` bypass where an unprivileged
-                    // host process enters a private mount namespace without a container cgroup or netns.
+                    // locktier.slice, while:
+                    // 1. Closing `unshare -U -m -r` bypasses (including fake `snap.*` user scopes
+                    //    wrapping host binaries like `/usr/bin/curl`).
+                    // 2. Allowing explicit Snap app rules (`/snap/<pkg>`) to herd Snap processes that
+                    //    share the host network namespace.
                     continue;
                 }
 
@@ -460,6 +480,47 @@ public sealed class AppCgroupManager : IAppCgroupResolver
     /// including under <c>user.slice/</c> for rootless sandboxes. Only honored alongside a
     /// different mount namespace so host processes cannot spoof it without isolation.
     /// </summary>
+    private static bool IsSnapAppPath(string path) =>
+        path.StartsWith("/snap/", StringComparison.Ordinal) ||
+        path.StartsWith("/var/lib/snapd/snap/", StringComparison.Ordinal);
+
+    private static bool IsGenuineSandboxCgroupForExe(string? cgroupPath, string exePath)
+    {
+        if (string.IsNullOrWhiteSpace(cgroupPath))
+        {
+            return false;
+        }
+
+        var hasSnapOnly = false;
+        var hasOtherSandbox = false;
+        foreach (var segment in cgroupPath.Trim().TrimStart('/').Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (segment.StartsWith("snap.", StringComparison.OrdinalIgnoreCase))
+            {
+                hasSnapOnly = true;
+            }
+            else if (segment.StartsWith("app-flatpak-", StringComparison.OrdinalIgnoreCase) ||
+                     segment.StartsWith("libpod-", StringComparison.OrdinalIgnoreCase) ||
+                     segment.StartsWith("docker-", StringComparison.OrdinalIgnoreCase) ||
+                     segment.StartsWith("lxc.", StringComparison.OrdinalIgnoreCase) ||
+                     segment.StartsWith("cri-containerd-", StringComparison.OrdinalIgnoreCase) ||
+                     segment.StartsWith("crio-", StringComparison.OrdinalIgnoreCase))
+            {
+                hasOtherSandbox = true;
+            }
+        }
+
+        if (hasOtherSandbox)
+        {
+            return true;
+        }
+
+        // A `snap.*` user-slice scope with a private mount namespace is only a genuine Snap
+        // sandbox when the executable itself resides under `/snap/` or `/var/lib/snapd/snap/`.
+        // Otherwise an unprivileged user could run `systemd-run --user --scope --unit=snap.bypass unshare -U -m -r /usr/bin/curl`.
+        return hasSnapOnly && IsSnapAppPath(exePath);
+    }
+
     public static bool HasContainerOrSandboxCgroupMarker(string? cgroupPath)
     {
         if (string.IsNullOrWhiteSpace(cgroupPath))
@@ -569,7 +630,8 @@ public sealed class AppCgroupManager : IAppCgroupResolver
             ((leaf.EndsWith(".scope", StringComparison.Ordinal) &&
               (leaf.StartsWith("app-", StringComparison.Ordinal) ||
                leaf.StartsWith("vte-spawn-", StringComparison.Ordinal) ||
-               leaf.StartsWith("run-", StringComparison.Ordinal))) ||
+               leaf.StartsWith("run-", StringComparison.Ordinal) ||
+               leaf.StartsWith("snap.", StringComparison.Ordinal))) ||
              cgroupPath.Contains("/app.slice/", StringComparison.Ordinal)))
         {
             return SourceCgroupKind.AppScope;

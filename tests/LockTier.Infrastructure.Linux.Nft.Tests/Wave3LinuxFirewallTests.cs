@@ -72,6 +72,38 @@ public sealed class Wave3LinuxFirewallTests
     }
 
     [Fact]
+    public void Unshare_with_spoofed_snap_user_scope_still_herds_host_binary_and_explicit_snap_rule_herds_snap()
+    {
+        var fs = new FakeCgroupFs();
+        fs.AddBinary("/usr/bin/curl");
+        fs.AddSymlink("/var/lib/snapd/snap/bin/firefox", "/usr/bin/snap");
+        fs.AddBinary("/var/lib/snapd/snap/firefox");
+
+        // 1. Attacker runs `systemd-run --user --scope --unit=snap.bypass unshare -U -m -r /usr/bin/curl`
+        fs.AddProcess(301, "/usr/bin/curl", "user.slice/user-1000.slice/user@1000.service/app.slice/snap.bypass.scope");
+        // 2. Genuine Snap process under /var/lib/snapd/snap/firefox sharing host netns
+        fs.AddProcess(302, "/var/lib/snapd/snap/firefox/4173/usr/lib/firefox/firefox", "user.slice/user-1000.slice/user@1000.service/app.slice/snap.firefox.firefox-1.scope");
+
+        var manager = new AppCgroupManager(
+            fs,
+            readMountNamespace: _ => "mnt:[4026532999]",
+            readSelfMountNamespace: () => "mnt:[4026531840]",
+            readNetNamespace: _ => "net:[4026531992]",
+            readSelfNetNamespace: () => "net:[4026531992]");
+
+        Assert.True(manager.TryResolve("/usr/bin/curl", out var curlCg, out _));
+        Assert.True(manager.TryResolve("/var/lib/snapd/snap/bin/firefox", out var snapCg, out _));
+
+        var report = manager.Attribute();
+
+        Assert.Contains(report.Placements, p => p.Pid == 301 && p.Moved && p.TargetCgroup == curlCg);
+        Assert.Contains(report.Placements, p => p.Pid == 302 && p.Moved && p.TargetCgroup == snapCg);
+        Assert.Equal(
+            SourceCgroupKind.AppScope,
+            manager.Classify("user.slice/user-1000.slice/user@1000.service/snap.firefox.firefox-1.scope"));
+    }
+
+    [Fact]
     public void NftRuleCompiler_coalesces_overlapping_cidrs_and_ranges_while_preserving_disjoint_entries()
     {
         Assert.True(NftRuleCompiler.NftAddressSet.TryParse(

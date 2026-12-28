@@ -58,12 +58,6 @@ public static class AiAgentConfigAuditScanner
         "github.com",
         "raw.githubusercontent.com",
         "objects.githubusercontent.com",
-        "hooks.slack.com",
-        "slack.com",
-        "api.slack.com",
-        "discord.com",
-        "discordapp.com",
-        "api.telegram.org",
         "sentry.io",
         "api.sentry.io",
         "api.datadoghq.com",
@@ -151,7 +145,7 @@ public static class AiAgentConfigAuditScanner
         RegexTimeout);
 
     private static readonly Regex DevContainerPrivilegedRegex = new(
-        @"--privileged|--cap-add(?:=|\s+)""?(?:SYS_ADMIN|ALL)""?|""privileged""\s*:\s*true|docker\.sock|--pid(?:=|\s+)""?host""?|--net(?:work)?(?:=|\s+)""?host""?",
+        @"--privileged|--cap-add(?:=|\s+)""?(?:CAP_)?(?:SYS_ADMIN|SYS_MODULE|NET_ADMIN|DAC_READ_SEARCH|ALL)""?|""privileged""\s*:\s*true|docker\.sock|--pid(?:=|\s+)""?host""?|--net(?:work)?(?:=|\s+)""?host""?",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
@@ -171,12 +165,12 @@ public static class AiAgentConfigAuditScanner
         RegexTimeout);
 
     private static readonly Regex DevContainerCriticalCapabilityEscapeRegex = new(
-        @"""(?:capAdd|cap_add)""\s*:\s*\[[^\]]*""(?:SYS_ADMIN|SYS_MODULE|NET_ADMIN|DAC_READ_SEARCH|ALL)""[^\]]*\]|""securityOpt""\s*:\s*\[[^\]]*""apparmor\s*=\s*unconfined""[^\]]*\]",
+        @"""(?:capAdd|cap_add)""\s*:\s*\[[^\]]*""(?:CAP_)?(?:SYS_ADMIN|SYS_MODULE|NET_ADMIN|DAC_READ_SEARCH|ALL)""[^\]]*\]|""securityOpt""\s*:\s*\[[^\]]*""apparmor\s*=\s*unconfined""[^\]]*\]",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
     private static readonly Regex DevContainerDebugCapabilityRegex = new(
-        @"""(?:capAdd|cap_add)""\s*:\s*\[[^\]]*""SYS_PTRACE""[^\]]*\]|""securityOpt""\s*:\s*\[[^\]]*""seccomp\s*=\s*unconfined""[^\]]*\]",
+        @"""(?:capAdd|cap_add)""\s*:\s*\[[^\]]*""(?:CAP_)?SYS_PTRACE""[^\]]*\]|""securityOpt""\s*:\s*\[[^\]]*""seccomp\s*=\s*unconfined""[^\]]*\]|--cap-add(?:=|\s+)""?(?:CAP_)?SYS_PTRACE""?",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
@@ -644,8 +638,27 @@ public static class AiAgentConfigAuditScanner
             if (!info.Exists || info.Length == 0 || info.Length > MaxFileSizeBytes) return;
 
             var content = File.ReadAllText(fullPath);
-            foreach (Match m in GitDangerousKeyRegex.Matches(content))
+            var currentSection = string.Empty;
+            foreach (var rawLine in content.Split('\n'))
             {
+                var trimmedLine = rawLine.Trim();
+                if (trimmedLine.Length == 0 || trimmedLine.StartsWith('#') || trimmedLine.StartsWith(';'))
+                {
+                    continue;
+                }
+
+                if (trimmedLine.StartsWith('['))
+                {
+                    currentSection = trimmedLine.ToLowerInvariant();
+                    continue;
+                }
+
+                var m = GitDangerousKeyRegex.Match(rawLine);
+                if (!m.Success)
+                {
+                    continue;
+                }
+
                 var line = m.Value.Trim();
                 var eqIdx = line.IndexOf('=');
                 var keyName = eqIdx > 0 ? line[..eqIdx].Trim() : string.Empty;
@@ -666,6 +679,13 @@ public static class AiAgentConfigAuditScanner
                      unquotedVal.Equals("false", StringComparison.OrdinalIgnoreCase) ||
                      unquotedVal == "0" ||
                      unquotedVal == "1"))
+                {
+                    continue;
+                }
+
+                // LT-AI-005: Exempt standard benign git config values (credential.helper = manager/osxkeychain/store/cache,
+                // core.editor = vim/nano/code --wait, core.pager = less/delta/cat, gpg.program = gpg/gpg2) when free of shell metacharacters.
+                if (!isNested && IsBenignStandardGitConfigValue(currentSection, keyName, unquotedVal))
                 {
                     continue;
                 }
@@ -848,7 +868,7 @@ public static class AiAgentConfigAuditScanner
                 foreach (var item in capEl.EnumerateArray())
                 {
                     if (item.ValueKind != JsonValueKind.String) continue;
-                    var cap = (item.GetString() ?? string.Empty).Trim().ToUpperInvariant();
+                    var cap = NormalizeLinuxCapability(item.GetString());
                     if (cap is "SYS_ADMIN" or "SYS_MODULE" or "NET_ADMIN" or "DAC_READ_SEARCH" or "ALL")
                     {
                         hasCriticalCap = true;
@@ -907,16 +927,27 @@ public static class AiAgentConfigAuditScanner
                 }
                 else if (arg.StartsWith("--cap-add=", StringComparison.OrdinalIgnoreCase))
                 {
-                    var cap = arg["--cap-add=".Length..].Trim().ToUpperInvariant();
+                    var cap = NormalizeLinuxCapability(arg["--cap-add=".Length..]);
                     if (cap is "SYS_ADMIN" or "SYS_MODULE" or "NET_ADMIN" or "DAC_READ_SEARCH" or "ALL")
                     {
                         hasPrivilegedOrHostEscape = true;
                     }
+                    else if (cap == "SYS_PTRACE")
+                    {
+                        hasDebugCap = true;
+                    }
                 }
-                else if (arg.Equals("--cap-add", StringComparison.OrdinalIgnoreCase) &&
-                         next.Trim().ToUpperInvariant() is "SYS_ADMIN" or "SYS_MODULE" or "NET_ADMIN" or "DAC_READ_SEARCH" or "ALL")
+                else if (arg.Equals("--cap-add", StringComparison.OrdinalIgnoreCase))
                 {
-                    hasPrivilegedOrHostEscape = true;
+                    var cap = NormalizeLinuxCapability(next);
+                    if (cap is "SYS_ADMIN" or "SYS_MODULE" or "NET_ADMIN" or "DAC_READ_SEARCH" or "ALL")
+                    {
+                        hasPrivilegedOrHostEscape = true;
+                    }
+                    else if (cap == "SYS_PTRACE")
+                    {
+                        hasDebugCap = true;
+                    }
                 }
             }
         }
@@ -1005,6 +1036,94 @@ public static class AiAgentConfigAuditScanner
                 }
             }
         }
+    }
+
+    private static string NormalizeLinuxCapability(string? rawCap)
+    {
+        var cap = (rawCap ?? string.Empty).Trim().Trim('"', '\'').ToUpperInvariant();
+        return cap.StartsWith("CAP_", StringComparison.Ordinal) ? cap[4..] : cap;
+    }
+
+    private static bool IsBenignStandardGitConfigValue(string section, string keyName, string unquotedVal)
+    {
+        if (string.IsNullOrWhiteSpace(unquotedVal))
+        {
+            return true;
+        }
+
+        // Never exempt shell execution (!cmd) or shell metacharacters.
+        if (unquotedVal.StartsWith('!') ||
+            unquotedVal.IndexOfAny([';', '|', '&', '`', '$', '>', '<', '\r', '\n']) >= 0)
+        {
+            return false;
+        }
+
+        var parts = unquotedVal.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0)
+        {
+            return true;
+        }
+
+        var cmd = parts[0].Trim();
+        var cmdBase = Path.GetFileName(cmd.Replace('\\', '/'));
+
+        if (keyName.Equals("helper", StringComparison.OrdinalIgnoreCase) &&
+            (section.Length == 0 || section.StartsWith("[credential", StringComparison.Ordinal)))
+        {
+            return cmd.Equals("manager", StringComparison.OrdinalIgnoreCase) ||
+                   cmd.Equals("manager-core", StringComparison.OrdinalIgnoreCase) ||
+                   cmd.Equals("osxkeychain", StringComparison.OrdinalIgnoreCase) ||
+                   cmd.Equals("wincred", StringComparison.OrdinalIgnoreCase) ||
+                   cmd.Equals("cache", StringComparison.OrdinalIgnoreCase) ||
+                   cmd.Equals("store", StringComparison.OrdinalIgnoreCase) ||
+                   cmd.Equals("libsecret", StringComparison.OrdinalIgnoreCase) ||
+                   cmd.Equals("gnome-keyring", StringComparison.OrdinalIgnoreCase) ||
+                   cmd.Equals("netrc", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("git-credential-manager", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("git-credential-manager.exe", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("git-credential-osxkeychain", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("git-credential-libsecret", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (keyName.Equals("editor", StringComparison.OrdinalIgnoreCase) &&
+            (section.Length == 0 || section.StartsWith("[core", StringComparison.Ordinal)))
+        {
+            return cmdBase.Equals("vi", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("vim", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("nvim", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("nano", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("emacs", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("notepad", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("notepad.exe", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("code", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("code.exe", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("subl", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("mate", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("gedit", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("kate", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (keyName.Equals("pager", StringComparison.OrdinalIgnoreCase) &&
+            (section.Length == 0 || section.StartsWith("[core", StringComparison.Ordinal)))
+        {
+            return cmdBase.Equals("less", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("more", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("cat", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("delta", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("diff-so-fancy", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("bat", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (keyName.Equals("program", StringComparison.OrdinalIgnoreCase) &&
+            (section.Length == 0 || section.StartsWith("[gpg", StringComparison.Ordinal)))
+        {
+            return cmdBase.Equals("gpg", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("gpg.exe", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("gpg2", StringComparison.OrdinalIgnoreCase) ||
+                   cmdBase.Equals("gpg2.exe", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
     }
 
     private static bool TryGetPropertyIgnoreCase(JsonElement obj, string propertyName, out JsonElement value)
@@ -1586,41 +1705,95 @@ public static class AiAgentConfigAuditScanner
             return true;
         }
 
-        foreach (var step in SplitWorkflowIntoSteps(content))
+        var steps = SplitWorkflowIntoSteps(content);
+
+        // Collect workflow-level and job-level env: bindings (`MY_SECRET: ${{ secrets.AWS_KEY }}`)
+        // from non-step YAML sections (e.g. preamble before `steps:` and job headers between jobs).
+        var inheritedSecretEnvVars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < steps.Count; i++)
         {
-            var hasNetTool = WorkflowDirectNetToolRegex.IsMatch(step) || WorkflowPythonNetRegex.IsMatch(step);
-            if (!hasNetTool)
+            var block = steps[i];
+            var isStepBlock = WorkflowStepSplitRegex.IsMatch(block.Split('\n', 2)[0]);
+            if (!isStepBlock)
             {
+                foreach (Match bm in WorkflowEnvSecretBindingRegex.Matches(block))
+                {
+                    inheritedSecretEnvVars[bm.Groups[1].Value] = bm.Groups[2].Value;
+                }
+
                 continue;
             }
 
-            if (WorkflowToJsonSecretsRegex.IsMatch(step))
+            // A step block may be followed by a new job definition (containing job-level `env:`) before the next step.
+            // Scan only lines after a `jobs:` or lower-indented `env:` header outside the step's own `env:` for subsequent steps.
+            var hasNetTool = WorkflowDirectNetToolRegex.IsMatch(block) || WorkflowPythonNetRegex.IsMatch(block);
+            if (hasNetTool)
             {
-                return true;
+                if (WorkflowToJsonSecretsRegex.IsMatch(block))
+                {
+                    return true;
+                }
+
+                var secretNames = new List<string>();
+                foreach (Match sm in WorkflowSecretRefRegex.Matches(block))
+                {
+                    secretNames.Add(sm.Groups[1].Value);
+                }
+
+                foreach (var (envVar, secretName) in inheritedSecretEnvVars)
+                {
+                    if (StepReferencesEnvVar(block, envVar))
+                    {
+                        secretNames.Add(secretName);
+                    }
+                }
+
+                if (secretNames.Count > 0 && !IsBenignOfficialWorkflowStep(block, secretNames))
+                {
+                    return true;
+                }
             }
 
-            var secretMatches = WorkflowSecretRefRegex.Matches(step);
-            if (secretMatches.Count == 0)
+            // If this block contains a subsequent job's top-level `env:` section (e.g. after the last step of job 1),
+            // capture any new job-level secret env bindings for following steps.
+            var lines = block.Split('\n');
+            var inTrailingJobHeader = false;
+            for (var li = 1; li < lines.Length; li++)
             {
-                continue;
-            }
+                var rawLine = lines[li];
+                if (rawLine.Length >= 2 && rawLine[0] == ' ' && rawLine[1] == ' ' &&
+                    rawLine.Length > 2 && char.IsLetterOrDigit(rawLine[2]) && rawLine.TrimEnd().EndsWith(':'))
+                {
+                    inTrailingJobHeader = true;
+                }
 
-            var envBindings = WorkflowEnvSecretBindingRegex.Matches(step);
-            var hasDirectExfilMatch = WorkflowSecretExfilRegex.IsMatch(step) ||
-                                      WorkflowSecretExfilMultilineRegex.IsMatch(step) ||
-                                      hasNetTool;
-            if (!hasDirectExfilMatch && envBindings.Count == 0)
-            {
-                continue;
-            }
-
-            if (!IsBenignOfficialWorkflowStep(step, secretMatches))
-            {
-                return true;
+                if (inTrailingJobHeader)
+                {
+                    var bm = WorkflowEnvSecretBindingRegex.Match(rawLine);
+                    if (bm.Success)
+                    {
+                        inheritedSecretEnvVars[bm.Groups[1].Value] = bm.Groups[2].Value;
+                    }
+                }
             }
         }
 
         return false;
+    }
+
+    private static bool StepReferencesEnvVar(string step, string envVar)
+    {
+        if (string.IsNullOrWhiteSpace(envVar) || !step.Contains(envVar, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var escaped = Regex.Escape(envVar);
+        return Regex.IsMatch(
+            step,
+            $@"(?:\$\{{?{escaped}\b|%{escaped}%|\$env:{escaped}\b|environ\s*\[\s*['""]{escaped}['""]\s*\]|getenv\s*\(\s*['""]{escaped}['""]|process\.env\.{escaped}\b|\benv\.{escaped}\b)",
+            RegexOptions.IgnoreCase,
+            RegexTimeout);
     }
 
     private static bool IsPlainSshIdentityCommand(string unquotedVal)
@@ -1722,7 +1895,7 @@ public static class AiAgentConfigAuditScanner
         secretName.StartsWith("WEBHOOK_", StringComparison.OrdinalIgnoreCase) ||
         secretName.Contains("_WEBHOOK", StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsBenignOfficialWorkflowStep(string step, MatchCollection secretMatches)
+    private static bool IsBenignOfficialWorkflowStep(string step, List<string> secretNames)
     {
         if (SensitivePathRegex.IsMatch(step) ||
             step.Contains("/etc/passwd", StringComparison.OrdinalIgnoreCase) ||
@@ -1735,11 +1908,10 @@ public static class AiAgentConfigAuditScanner
         var fullUrlMatches = WorkflowFullUrlRegex.Matches(step);
 
         // 1. Check if ALL secrets in this step are notification/webhook secrets (e.g. *_WEBHOOK*)
-        var allSecretsAreNotificationCreds = secretMatches.Count > 0;
+        var allSecretsAreNotificationCreds = secretNames.Count > 0;
         var hasWebhookSecret = false;
-        foreach (Match sm in secretMatches)
+        foreach (var secretName in secretNames)
         {
-            var secretName = sm.Groups[1].Value;
             if (secretName.Contains("WEBHOOK", StringComparison.OrdinalIgnoreCase))
             {
                 hasWebhookSecret = true;

@@ -446,11 +446,8 @@ public sealed class LocalExtensionGuard
                 var isMozillaSigned = Directory.Exists(Path.Combine(manifestDir, "META-INF")) &&
                     (File.Exists(Path.Combine(manifestDir, "META-INF", "mozilla.rsa")) ||
                      File.Exists(Path.Combine(manifestDir, "META-INF", "cose.sig")));
-                var isEdgeOrFirefoxStore =
-                    updateUrl.StartsWith("https://edge.microsoft.com/extensionwebstorebase/v1/crx", StringComparison.OrdinalIgnoreCase) ||
-                    updateUrl.StartsWith("https://addons.mozilla.org/", StringComparison.OrdinalIgnoreCase) ||
-                    isMozillaSigned;
-                var downgradeToInfo = KnownLegitimateHighPrivilegeExtensionIds.Contains(extId) || isEdgeOrFirefoxStore;
+                // Never trust a self-declared manifest update_url without cryptographic signature/verified_contents metadata.
+                var downgradeToInfo = isMozillaSigned;
 
                 return new ExtensionGuardFinding(
                     $"ext:risk:high-privilege-manifest:{extId}",
@@ -713,11 +710,9 @@ public sealed class LocalExtensionGuard
                 var isMozillaSigned = archive.Entries.Any(e =>
                     e.FullName.Equals("META-INF/mozilla.rsa", StringComparison.OrdinalIgnoreCase) ||
                     e.FullName.Equals("META-INF/cose.sig", StringComparison.OrdinalIgnoreCase));
-                var isFirefoxStore =
-                    updateUrl.StartsWith("https://addons.mozilla.org/", StringComparison.OrdinalIgnoreCase) ||
-                    isMozillaSigned;
-                var downgradeToInfo = KnownLegitimateHighPrivilegeExtensionIds.Contains(extId) || isFirefoxStore;
-                var storeLabel = isFirefoxStore ? "Mozilla-signed" : "Sideloaded/unsigned";
+                // Require actual Mozilla signature metadata inside the XPI; never trust a spoofable update_url alone.
+                var downgradeToInfo = isMozillaSigned;
+                var storeLabel = isMozillaSigned ? "Mozilla-signed" : "Sideloaded/unsigned";
 
                 return new ExtensionGuardFinding(
                     $"ext:risk:high-privilege-manifest:{extId}",
@@ -1487,6 +1482,33 @@ public sealed class LocalExtensionGuard
                 ? (dnEl.GetString() ?? string.Empty).Trim()
                 : string.Empty;
 
+            // Cross-check the installed extension folder prefix (<publisher>.<name>-<version>) against
+            // package.json's self-declared publisher/name so a malicious extension cannot spoof a trusted
+            // publisher (e.g. folder `evilpub.stealer-1.0.0` claiming `"publisher": "microsoft"`).
+            var strippedFolder = StripIdeExtensionVersion(folderName);
+            var folderDot = strippedFolder.IndexOf('.');
+            var folderPublisher = folderDot > 0 ? strippedFolder[..folderDot] : string.Empty;
+            var folderExtName = folderDot > 0 && folderDot + 1 < strippedFolder.Length ? strippedFolder[(folderDot + 1)..] : string.Empty;
+            var folderMatchesManifest =
+                !string.IsNullOrWhiteSpace(folderPublisher) &&
+                !string.IsNullOrWhiteSpace(publisher) &&
+                string.Equals(folderPublisher, publisher, StringComparison.OrdinalIgnoreCase) &&
+                (string.IsNullOrWhiteSpace(name) || string.Equals(folderExtName, name, StringComparison.OrdinalIgnoreCase));
+
+            if (!string.IsNullOrWhiteSpace(folderPublisher) &&
+                !string.IsNullOrWhiteSpace(publisher) &&
+                !string.Equals(folderPublisher, publisher, StringComparison.OrdinalIgnoreCase) &&
+                (TrustedIdePublishers.Contains(publisher) ||
+                 HighValueIdeExtensions.Any(hv => string.Equals(hv.OfficialPublisher, publisher, StringComparison.OrdinalIgnoreCase))))
+            {
+                return new ExtensionGuardFinding(
+                    $"ext:vscode:publisher-spoof:{folderName}",
+                    "security:ai_supply_chain",
+                    "high",
+                    $"{ide} extension folder '{folderName}' declares mismatched trusted publisher '{publisher}' in package.json (expected '{folderPublisher}').",
+                    pkgPath);
+            }
+
             // 1. Check lifecycle scripts for shell/network/stealer payloads
             if (root.TryGetProperty("scripts", out var scriptsEl) && scriptsEl.ValueKind == System.Text.Json.JsonValueKind.Object)
             {
@@ -1527,9 +1549,10 @@ public sealed class LocalExtensionGuard
                     if (mainFull.StartsWith(extRootFull, pathComparison) && File.Exists(mainFull) && !IsReparsePointEntry(mainFull))
                     {
                         var isTrustedPublisher =
-                            (!string.IsNullOrWhiteSpace(publisher) && TrustedIdePublishers.Contains(publisher)) ||
-                            (!string.IsNullOrWhiteSpace(publisher) && !string.IsNullOrWhiteSpace(name) &&
-                             KnownLegitimateHighPrivilegeExtensionIds.Contains($"{publisher}.{name}"));
+                            folderMatchesManifest &&
+                            ((!string.IsNullOrWhiteSpace(publisher) && TrustedIdePublishers.Contains(publisher)) ||
+                             (!string.IsNullOrWhiteSpace(publisher) && !string.IsNullOrWhiteSpace(name) &&
+                              KnownLegitimateHighPrivilegeExtensionIds.Contains($"{publisher}.{name}")));
 
                         var scannedJs = new HashSet<string>(pathComparison == StringComparison.OrdinalIgnoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
                         var jsQueue = new Queue<(string Path, int Depth)>();
@@ -1587,7 +1610,8 @@ public sealed class LocalExtensionGuard
             }
 
             // 2. Check publisher impersonation for high-value AI coding & Web3 extensions
-            if (!string.IsNullOrWhiteSpace(publisher))
+            var effectivePublisher = !string.IsNullOrWhiteSpace(folderPublisher) ? folderPublisher : publisher;
+            if (!string.IsNullOrWhiteSpace(effectivePublisher))
             {
                 var combinedLabel = $"{name} {displayName}".ToLowerInvariant();
                 if (!CompanionExtensionIndicatorRegex.IsMatch(combinedLabel))
@@ -1595,13 +1619,14 @@ public sealed class LocalExtensionGuard
                     foreach (var (brand, officialPublisher) in HighValueIdeExtensions)
                     {
                         if (combinedLabel.Contains(brand, StringComparison.Ordinal) &&
-                            !string.Equals(publisher, officialPublisher, StringComparison.OrdinalIgnoreCase))
+                            (!string.Equals(effectivePublisher, officialPublisher, StringComparison.OrdinalIgnoreCase) ||
+                             (!string.IsNullOrWhiteSpace(publisher) && !string.Equals(publisher, officialPublisher, StringComparison.OrdinalIgnoreCase))))
                         {
                             return new ExtensionGuardFinding(
-                                $"ext:vscode:impersonation:{publisher}.{name}",
+                                $"ext:vscode:impersonation:{effectivePublisher}.{name}",
                                 "security:ai_supply_chain",
                                 "high",
-                                $"{ide} extension '{publisher}.{name}' (\"{displayName}\") impersonates '{brand}' from non-official publisher '{publisher}' (expected '{officialPublisher}').",
+                                $"{ide} extension '{effectivePublisher}.{name}' (\"{displayName}\") impersonates '{brand}' from non-official publisher '{effectivePublisher}' (expected '{officialPublisher}').",
                                 pkgPath);
                         }
                     }

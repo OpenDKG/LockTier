@@ -491,7 +491,7 @@ public static class ClipboardClickFixGuard
                     return false;
                 }
 
-                return SafeIsMatch(GreyCommandStartRegex, normalized) ||
+                return HasCommandStartInAnyChainedSegment(normalized) ||
                        (hasLureCue && SafeIsMatch(GreyRemoteChainRegex, normalized));
             }
 
@@ -521,7 +521,7 @@ public static class ClipboardClickFixGuard
                 return false;
             }
 
-            if (!SafeIsMatch(GreyCommandStartRegex, normalized) && !SafeIsMatch(GreyLureCueRegex, normalized))
+            if (!HasCommandStartInAnyChainedSegment(normalized) && !SafeIsMatch(GreyLureCueRegex, normalized))
             {
                 return false;
             }
@@ -818,6 +818,35 @@ public static class ClipboardClickFixGuard
         RegexOptions.Compiled,
         RegexTimeout);
 
+    private static readonly Regex ShellChainSplitRegex = new(
+        @"(?:&&|\|\||;)",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static bool HasCommandStartInAnyChainedSegment(string singleLine)
+    {
+        if (SafeIsMatch(GreyCommandStartRegex, singleLine))
+        {
+            return true;
+        }
+
+        if (!ShellChainSplitRegex.IsMatch(singleLine))
+        {
+            return false;
+        }
+
+        foreach (var rawSegment in ShellChainSplitRegex.Split(singleLine))
+        {
+            var seg = rawSegment.Trim().TrimStart('(', ' ');
+            if (seg.Length > 0 && SafeIsMatch(GreyCommandStartRegex, seg))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static bool IsShortProseDiscussingInlineCommand(string trimmed)
     {
         if (string.IsNullOrWhiteSpace(trimmed) || trimmed.Length >= 600 || !trimmed.Contains('`', StringComparison.Ordinal))
@@ -874,7 +903,8 @@ public static class ClipboardClickFixGuard
         }
 
         // Remove inline backticked spans and verify the surrounding text is natural-language prose
-        // and does not itself contain a suspicious shell command outside backticks.
+        // and does not itself contain a suspicious shell command outside backticks or shell chaining
+        // that turns the clipboard into an executable payload (e.g. `echo ok` && irm ... | iex).
         var withoutBackticks = InlineBacktickSpanRegex.Replace(normalized, " ");
         var proseWords = withoutBackticks.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries).Length;
         if (proseWords < 4)
@@ -882,7 +912,26 @@ public static class ClipboardClickFixGuard
             return false;
         }
 
-        return !HasSuspiciousShellCandidate(withoutBackticks);
+        if (HasSuspiciousShellCandidate(withoutBackticks))
+        {
+            return false;
+        }
+
+        // Reject if any backticked span itself contains a hard ClickFix lure (hidden PowerShell,
+        // encoded command, mshta, certutil -urlcache) combined with imperative/chaining text, or if
+        // outside-backtick text has shell chaining operators (&&, ||, ;) adjacent to commands.
+        if (ShellChainSplitRegex.IsMatch(withoutBackticks))
+        {
+            var loweredOutside = CommandDeobfuscator.NormalizeAndDecode(withoutBackticks);
+            if (IsHardClickFixLureCommand(withoutBackticks, loweredOutside) ||
+                IsRemoteInstallPipeCommand(loweredOutside, out _) ||
+                HasCommandStartInAnyChainedSegment(withoutBackticks))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool IsMultiParagraphProseDocument(string trimmed)
@@ -1238,12 +1287,14 @@ public static class ClipboardClickFixGuard
         }
 
         // Remote script piped into a shell: curl/wget ... | sh/bash, curl ... | /bin/bash,
-        // sudo/env/zsh variants, or shell command substitution: bash -c "$(curl ...)".
+        // sudo/env/zsh variants, shell command substitution: bash -c "$(curl ...)",
+        // or download-then-execute chains: curl ... -o f && sh f / wget ... && bash f.
         var isPosixDownload =
             ContainsCommandToken(spaced, "curl") ||
             ContainsCommandToken(spaced, "wget");
         var pipesToShell = HasShellPipelineTarget(spaced) ||
-                           HasShellCommandSubstitution(spaced);
+                           HasShellCommandSubstitution(spaced) ||
+                           HasDownloadThenExecuteChain(spaced);
         if (isPosixDownload && pipesToShell)
         {
             usesInsecureHttp = hasPlainHttp;
@@ -1252,6 +1303,14 @@ public static class ClipboardClickFixGuard
 
         return false;
     }
+
+    private static readonly Regex DownloadThenExecuteChainRegex = new(
+        @"(?i)(?:&&|;)\s*(?:(?:sudo|env)\s+)*(?:/[^\s;&|]*/)?(?:sh|bash|zsh|dash|ksh|fish|python[23]?|node|perl|ruby|php|chmod\s+\+x)\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static bool HasDownloadThenExecuteChain(string spaced) =>
+        SafeIsMatch(DownloadThenExecuteChainRegex, spaced);
 
     private static readonly string[] PipeTargetExecutableNames =
     [

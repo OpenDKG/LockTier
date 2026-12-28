@@ -1461,6 +1461,16 @@ public static class LocalThreatHeuristics
         }
     }
 
+    internal static IReadOnlyList<string> BuildMacOsCodesignArguments(string targetPath) =>
+    [
+        "--verify",
+        "--strict",
+        "-R",
+        "anchor apple generic",
+        "--",
+        targetPath,
+    ];
+
     private static bool VerifyMacOsCodeSignature(string targetPath)
     {
         if (string.IsNullOrWhiteSpace(targetPath) || targetPath.StartsWith('-'))
@@ -1477,10 +1487,10 @@ public static class LocalThreatHeuristics
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             };
-            startInfo.ArgumentList.Add("--verify");
-            startInfo.ArgumentList.Add("--strict");
-            startInfo.ArgumentList.Add("--");
-            startInfo.ArgumentList.Add(targetPath);
+            foreach (var arg in BuildMacOsCodesignArguments(targetPath))
+            {
+                startInfo.ArgumentList.Add(arg);
+            }
 
             using var process = System.Diagnostics.Process.Start(startInfo);
             if (process is null)

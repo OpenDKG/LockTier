@@ -138,4 +138,78 @@ public sealed class ShieldProcessFilterTests
 
         Assert.Empty(LockTier.Presentation.ProcessTerminationTarget.Capture([0]));
     }
+
+    [Fact]
+    public void Platform_fast_path_guards_linux_and_macos_own_paths_and_rejects_writable_windows_subpaths()
+    {
+        // Linux own paths
+        Assert.True(ShieldProcessFilter.IsFastPathIgnoredForPlatform(
+            "/usr/lib/locktier-firewall/locktierd/locktierd",
+            isWindows: false,
+            isMacOs: false,
+            isLinux: true,
+            macBundleRoot: null));
+        Assert.True(ShieldProcessFilter.IsFastPathIgnoredForPlatform(
+            "/usr/libexec/locktier/locktierd",
+            isWindows: false,
+            isMacOs: false,
+            isLinux: true,
+            macBundleRoot: null));
+        Assert.False(ShieldProcessFilter.IsFastPathIgnoredForPlatform(
+            "/usr/bin/curl",
+            isWindows: false,
+            isMacOs: false,
+            isLinux: true,
+            macBundleRoot: null));
+
+        // macOS own paths
+        Assert.True(ShieldProcessFilter.IsFastPathIgnoredForPlatform(
+            "/Applications/LockTier.app/Contents/MacOS/LockTier",
+            isWindows: false,
+            isMacOs: true,
+            isLinux: false,
+            macBundleRoot: null));
+        Assert.False(ShieldProcessFilter.IsFastPathIgnoredForPlatform(
+            "/usr/local/bin/curl",
+            isWindows: false,
+            isMacOs: true,
+            isLinux: false,
+            macBundleRoot: null));
+
+        // Windows writable subpaths (Windows\Temp, Windows\Tasks) must NOT be blindly fast-path ignored
+        if (OperatingSystem.IsWindows())
+        {
+            var winRoot = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            Assert.False(ShieldProcessFilter.IsFastPathIgnoredForPlatform(
+                Path.Combine(winRoot, "Temp", "dropper.exe"),
+                isWindows: true,
+                isMacOs: false,
+                isLinux: false,
+                macBundleRoot: null));
+            Assert.False(ShieldProcessFilter.IsFastPathIgnoredForPlatform(
+                Path.Combine(winRoot, "System32", "Tasks", "evil.exe"),
+                isWindows: true,
+                isMacOs: false,
+                isLinux: false,
+                macBundleRoot: null));
+        }
+    }
+
+    [Fact]
+    public async Task UiSignatureCache_concurrent_updates_and_eviction_are_thread_safe()
+    {
+        ShieldProcessFilter.ClearUiSignatureCacheForTests();
+        var tasks = Enumerable.Range(0, 8).Select(worker => Task.Run(() =>
+        {
+            for (var i = 0; i < 400; i++)
+            {
+                var p = $@"C:\UnrelatedVendor\w{worker}\app_{i}.exe";
+                ShieldProcessFilter.UpdateUiSignatureCache(p, ignored: (i % 2) == 0);
+                _ = ShieldProcessFilter.IsIgnored(p);
+            }
+        })).ToArray();
+
+        await Task.WhenAll(tasks);
+        ShieldProcessFilter.ClearUiSignatureCacheForTests();
+    }
 }

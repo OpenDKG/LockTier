@@ -40,6 +40,8 @@ internal static class ShieldProcessFilter
     private static readonly ConcurrentDictionary<string, byte> UiSignatureInFlight =
         new(StringComparer.OrdinalIgnoreCase);
 
+    private static readonly object UiSignatureCacheEvictionSync = new();
+
     internal const string MacHelperDirectory = ProtectedProcesses.MacHelperDirectory;
 
     internal const string MacInstalledBundle = ProtectedProcesses.MacInstalledBundle;
@@ -92,16 +94,11 @@ internal static class ShieldProcessFilter
                 try
                 {
                     var ignored = ProtectedProcesses.IsIgnored(path);
-                    if (UiSignatureCache.Count >= MaxUiSignatureCacheEntries)
-                    {
-                        UiSignatureCache.Clear();
-                    }
-
-                    UiSignatureCache[path] = (ignored, DateTimeOffset.UtcNow.Add(UiSignatureCacheTtl).Ticks);
+                    UpdateUiSignatureCache(path, ignored);
                 }
                 catch
                 {
-                    UiSignatureCache[path] = (false, DateTimeOffset.UtcNow.Add(UiSignatureCacheTtl).Ticks);
+                    UpdateUiSignatureCache(path, ignored: false);
                 }
                 finally
                 {
@@ -110,21 +107,99 @@ internal static class ShieldProcessFilter
             });
         }
 
-        return cached.IsIgnored;
+        return false;
+    }
+
+    internal static void UpdateUiSignatureCache(string path, bool ignored)
+    {
+        var nowUtc = DateTimeOffset.UtcNow;
+        var expiresTicks = nowUtc.Add(UiSignatureCacheTtl).Ticks;
+
+        if (UiSignatureCache.Count >= MaxUiSignatureCacheEntries)
+        {
+            lock (UiSignatureCacheEvictionSync)
+            {
+                if (UiSignatureCache.Count >= MaxUiSignatureCacheEntries)
+                {
+                    var cutoff = nowUtc.Ticks;
+                    foreach (var kvp in UiSignatureCache)
+                    {
+                        if (kvp.Value.ExpiresUtcTicks <= cutoff)
+                        {
+                            UiSignatureCache.TryRemove(kvp.Key, out _);
+                        }
+                    }
+
+                    if (UiSignatureCache.Count >= MaxUiSignatureCacheEntries)
+                    {
+                        UiSignatureCache.Clear();
+                    }
+                }
+            }
+        }
+
+        UiSignatureCache[path] = (ignored, expiresTicks);
+    }
+
+    internal static void ClearUiSignatureCacheForTests()
+    {
+        lock (UiSignatureCacheEvictionSync)
+        {
+            UiSignatureCache.Clear();
+            UiSignatureInFlight.Clear();
+        }
     }
 
     private static bool IsFastPathIgnored(string path) =>
-        IsUnder(path, WindowsRoot) ||
-        IsUnder(path, Path.Combine(ProgramFiles, "Microsoft")) ||
-        IsUnder(path, Path.Combine(ProgramFilesX86, "Microsoft")) ||
-        IsUnder(path, Path.Combine(ProgramFiles, "WindowsApps")) ||
-        IsUnder(path, Path.Combine(ProgramData, "Microsoft")) ||
-        (OperatingSystem.IsMacOS() && (ProtectedProcesses.IsMacSystemPath(path) || ProtectedProcesses.IsMacOwnPath(path, OwnBundleRoot))) ||
-        (OperatingSystem.IsLinux() && ProtectedProcesses.IsLinuxOwnPath(path)) ||
-        IsUnder(path, Path.Combine(LocalAppData, "Programs", "LockTier")) ||
-        IsUnder(path, Path.Combine(LocalAppData, "LockTier", "modules")) ||
-        IsUnder(path, Path.Combine(ProgramFiles, "LockTier")) ||
-        IsUnder(path, Path.Combine(ProgramFilesX86, "LockTier"));
+        IsFastPathIgnoredForPlatform(
+            path,
+            isWindows: OperatingSystem.IsWindows(),
+            isMacOs: OperatingSystem.IsMacOS(),
+            isLinux: OperatingSystem.IsLinux(),
+            macBundleRoot: OwnBundleRoot);
+
+    internal static bool IsFastPathIgnoredForPlatform(
+        string path,
+        bool isWindows,
+        bool isMacOs,
+        bool isLinux,
+        string? macBundleRoot)
+    {
+        if (isMacOs)
+        {
+            return ProtectedProcesses.IsMacSystemPath(path) ||
+                   ProtectedProcesses.IsMacOwnPath(path, macBundleRoot);
+        }
+
+        if (isLinux)
+        {
+            return ProtectedProcesses.IsLinuxOwnPath(path) ||
+                   (!string.IsNullOrWhiteSpace(LocalAppData) &&
+                    (IsUnder(path, Path.Combine(LocalAppData, "Programs", "LockTier")) ||
+                     IsUnder(path, Path.Combine(LocalAppData, "LockTier", "modules"))));
+        }
+
+        if (!isWindows)
+        {
+            return false;
+        }
+
+        return (IsUnder(path, WindowsRoot) && !IsWritableWindowsSubpath(path)) ||
+               (!string.IsNullOrWhiteSpace(ProgramFiles) && IsUnder(path, Path.Combine(ProgramFiles, "Microsoft"))) ||
+               (!string.IsNullOrWhiteSpace(ProgramFilesX86) && IsUnder(path, Path.Combine(ProgramFilesX86, "Microsoft"))) ||
+               (!string.IsNullOrWhiteSpace(LocalAppData) && IsUnder(path, Path.Combine(LocalAppData, "Programs", "LockTier"))) ||
+               (!string.IsNullOrWhiteSpace(LocalAppData) && IsUnder(path, Path.Combine(LocalAppData, "LockTier", "modules"))) ||
+               (!string.IsNullOrWhiteSpace(ProgramFiles) && IsUnder(path, Path.Combine(ProgramFiles, "LockTier"))) ||
+               (!string.IsNullOrWhiteSpace(ProgramFilesX86) && IsUnder(path, Path.Combine(ProgramFilesX86, "LockTier")));
+    }
+
+    private static bool IsWritableWindowsSubpath(string path) =>
+        !string.IsNullOrWhiteSpace(WindowsRoot) &&
+        (IsUnder(path, Path.Combine(WindowsRoot, "Temp")) ||
+         IsUnder(path, Path.Combine(WindowsRoot, "Tasks")) ||
+         IsUnder(path, Path.Combine(WindowsRoot, "Tracing")) ||
+         IsUnder(path, Path.Combine(WindowsRoot, "System32", "Tasks")) ||
+         IsUnder(path, Path.Combine(WindowsRoot, "SysWOW64", "Tasks")));
 
     private static bool IsUnder(string path, string root)
     {

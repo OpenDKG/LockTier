@@ -228,17 +228,18 @@ public sealed class PersistenceAndHostsGuard
         @"|(\bbash\s+-i\b[^\r\n]*>&\s*/dev/tcp/|/dev/tcp/)" +
         @"|(\bcertutil(?:\.exe)?\b[^\r\n]*-urlcache\b)" +
         @"|(\bbitsadmin(?:\.exe)?\b[^\r\n]*/transfer\b)" +
-        @"|(\bregsvr32(?:\.exe)?\b[^\r\n]*/i\s*:\s*https?://)",
+        @"|(\bregsvr32(?:\.exe)?\b[^\r\n]*/i\s*:\s*https?://)" +
+        @"|(\brundll32(?:\.exe)?\b[^\r\n]*(?:javascript:|vbscript:|https?://|advpack\.dll|shell32\.dll|url\.dll))",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
         TimeSpan.FromMilliseconds(250));
 
     private static readonly Regex CmdOrScriptHostPrefixRegex = new(
-        @"(?i)(?:^|[\s""'])(?:(?:cmd(?:\.exe)?\s+/[ck]\b)|(?:(?:wscript|cscript)(?:\.exe)?\b))",
+        @"(?i)(?:^|[\s""'/\\])(?:(?:cmd(?:\.exe)?\s+/[ck]\b)|(?:(?:wscript|cscript)(?:\.exe)?\b))",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
         TimeSpan.FromMilliseconds(250));
 
     private static readonly Regex StagingUrlOrObfuscationCueRegex = new(
-        @"(?i)(?:https?://|ftp://|\\\\[^\s\\]+\\|\^|\b(?:base64|frombase64|downloadstring|invoke-expression|iex|powershell|pwsh|mshta|certutil|bitsadmin|regsvr32|rundll32|activexobject|wscript\.shell|chr\(|eval\()\b|\\appdata\\|\\programdata\\|/appdata/|/programdata/|%(?:temp|tmp|appdata|localappdata|public|userprofile)%)",
+        @"(?i)(?:https?://|ftp://|\\\\[^\s\\]+\\|\^|\b(?:javascript:|vbscript:|base64|frombase64|downloadstring|invoke-expression|iex|powershell|pwsh|mshta|certutil|bitsadmin|regsvr32|rundll32|activexobject|wscript\.shell|shell32\.dll|url\.dll|advpack\.dll|chr\(|eval\()\b|\\appdata\\|\\programdata\\|/appdata/|/programdata/|%(?:temp|tmp|appdata|localappdata|public|userprofile)%)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
         TimeSpan.FromMilliseconds(250));
 
@@ -505,7 +506,9 @@ public sealed class PersistenceAndHostsGuard
                 }
 
                 var isHighRisk = extractedCommands is not null
-                    ? classification.RiskLevel >= PersistenceRiskLevel.High
+                    ? (classification.RiskLevel >= PersistenceRiskLevel.High ||
+                       (fileName.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) &&
+                        extractedCommands.Any(IsHighRiskLnkTargetCommand)))
                     : (classification.RiskLevel >= PersistenceRiskLevel.High || IsHighRiskTarget(filePath));
                 var severity = classification.RiskLevel >= PersistenceRiskLevel.High
                     ? classification.Severity
@@ -610,18 +613,20 @@ public sealed class PersistenceAndHostsGuard
         var isLegitimateUpdater = MatchesLegitimateUpdater(safeName, safeTarget);
         var isStandardTrustedPath = IsStandardTrustedPath(safeTarget);
         var isUntrustedTempOrDownloads = IsUntrustedTempOrDownloadsPath(safeTarget);
-        // Never allow high-risk LOLBins (powershell, cmd, rundll32, regsvr32, certutil, bitsadmin, etc.)
-        // to satisfy isSignedTrustedBinary just because the OS binary itself is Microsoft-signed.
-        var effectiveSignedTrustedBinary = isSignedTrustedBinary && !IsHighRiskLolBinCommand(safeTarget);
-
-        // 2. Unsigned binary (or LOLBin) targeting Temp / Downloads / AppData\Local\Temp / /tmp / /dev/shm / Users\Public
-        if (!effectiveSignedTrustedBinary && isUntrustedTempOrDownloads)
+        // 2. Unsigned binary (or LOLBin) targeting Temp / Downloads / AppData\Local\Temp / /tmp / /dev/shm / Users\Public,
+        //    OR high-risk LOLBin executing a script/payload from ProgramData / AppData / URL / UNC.
+        var isHighRiskLolBin = IsHighRiskLolBinCommand(safeTarget);
+        var effectiveSignedTrustedBinary = isSignedTrustedBinary && !isHighRiskLolBin;
+        if (!effectiveSignedTrustedBinary &&
+            (isUntrustedTempOrDownloads || (isHighRiskLolBin && StagingUrlOrObfuscationCueRegex.IsMatch(safeTarget))))
         {
             return new PersistenceClassification(
                 PersistenceRiskLevel.High,
                 "high",
                 "security:malware",
-                "Unsigned persistence target resides in a Temp or Downloads staging directory.",
+                isHighRiskLolBin
+                    ? "Signed LOLBin persistence entry invokes a script or payload from an untrusted staging location."
+                    : "Unsigned persistence target resides in a Temp or Downloads staging directory.",
                 IsLegitimateUpdater: false);
         }
 
@@ -809,6 +814,39 @@ public sealed class PersistenceAndHostsGuard
 
         var fileName = Path.GetFileName(lower);
         return HighRiskLolBinNames.Contains(fileName);
+    }
+
+    internal static bool IsHighRiskLnkTargetCommand(string? command)
+    {
+        if (string.IsNullOrWhiteSpace(command))
+        {
+            return false;
+        }
+
+        var trimmed = command.Trim();
+        if (trimmed.StartsWith(@"\\", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var exe = TryExtractExecutablePath(trimmed);
+        if (string.IsNullOrWhiteSpace(exe))
+        {
+            return false;
+        }
+
+        if (exe.StartsWith(@"\\", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var ext = Path.GetExtension(exe).ToLowerInvariant();
+        if (ext is ".bat" or ".cmd" or ".ps1" or ".vbs" or ".vbe" or ".js" or ".jse" or ".wsf" or ".wsh" or ".hta" or ".scr" or ".pif")
+        {
+            return !IsStandardTrustedPath(exe);
+        }
+
+        return false;
     }
 
     public static List<string> ExtractHostsDomains(string content) =>
@@ -1444,6 +1482,32 @@ public sealed class PersistenceAndHostsGuard
                             if (!string.IsNullOrEmpty(suffix))
                             {
                                 localBasePath = (localBasePath ?? string.Empty) + suffix;
+                            }
+                        }
+                    }
+                }
+                else if ((liFlags & 0x02) != 0)
+                {
+                    // CommonNetworkRelativeLinkAndPathSuffix (UNC target like \\attacker\share\payload.exe)
+                    var netLinkOff = (int)BitConverter.ToUInt32(bytes, liStart + 20);
+                    var commonPathOff = (int)BitConverter.ToUInt32(bytes, liStart + 24);
+                    if (netLinkOff > 0 && liStart + netLinkOff + 20 <= liStart + liSize)
+                    {
+                        var netStart = liStart + netLinkOff;
+                        var netSize = (int)BitConverter.ToUInt32(bytes, netStart);
+                        var netNameOff = (int)BitConverter.ToUInt32(bytes, netStart + 8);
+                        if (netSize >= 20 && netStart + netSize <= liStart + liSize &&
+                            netNameOff >= 20 && netStart + netNameOff < netStart + netSize)
+                        {
+                            var shareName = ReadNullTerminatedAscii(bytes, netStart + netNameOff, netStart + netSize);
+                            var suffix = commonPathOff > 0 && liStart + commonPathOff < liStart + liSize
+                                ? ReadNullTerminatedAscii(bytes, liStart + commonPathOff, liStart + liSize)
+                                : string.Empty;
+                            if (!string.IsNullOrWhiteSpace(shareName))
+                            {
+                                localBasePath = string.IsNullOrWhiteSpace(suffix)
+                                    ? shareName
+                                    : $"{shareName.TrimEnd('\\')}\\{suffix.TrimStart('\\')}";
                             }
                         }
                     }
