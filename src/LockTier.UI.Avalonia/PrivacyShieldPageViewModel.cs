@@ -529,6 +529,9 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
     [ObservableProperty]
     private bool _aiTelemetry = true;
 
+    [ObservableProperty]
+    private bool _blockEncryptedDnsBypass;
+
     public AiHarnessPrivacySectionViewModel AiHarnessPrivacy { get; } = new();
 
     public bool IsAiTelemetryOff => !AiTelemetry;
@@ -1625,6 +1628,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
                 .ToArray(),
             PreferredAdapterAlias = _preferredAdapterAlias,
             AutoPointAdapterDns = AutoPointAdapterDns,
+            BlockEncryptedDnsBypass = BlockEncryptedDnsBypass,
             AutoUpdateSources = AutoUpdateSources,
             AutoUpdateIntervalHours = _autoUpdateIntervalHours,
         };
@@ -1672,6 +1676,9 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             Malware = (effectiveCategories & PrivacyCategory.Malware) != 0;
             Phishing = (effectiveCategories & PrivacyCategory.Phishing) != 0;
             AiTelemetry = (effectiveCategories & PrivacyCategory.AiTelemetry) != 0;
+            BlockEncryptedDnsBypass = isUnconfigured
+                ? PrivacyShieldCategories.DefaultBlockEncryptedDnsBypass(PrivacyShieldProfile.Strict)
+                : settings.BlockEncryptedDnsBypass;
             PortText = settings.Port.ToString(CultureInfo.InvariantCulture);
             UpstreamText = settings.UpstreamDns;
             EncryptDnsViaDoh = settings.EncryptDnsViaDoh;
@@ -2219,6 +2226,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             Malware = (categories & PrivacyCategory.Malware) != 0;
             Phishing = (categories & PrivacyCategory.Phishing) != 0;
             AiTelemetry = (categories & PrivacyCategory.AiTelemetry) != 0;
+            BlockEncryptedDnsBypass = PrivacyShieldCategories.DefaultBlockEncryptedDnsBypass(profile);
         }
         finally
         {

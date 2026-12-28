@@ -308,11 +308,13 @@ public sealed class AiHarnessBinaryWatcher
     private static List<(string Name, string RootDir)> DiscoverDefaultRoots(string localAppData)
     {
         var roots = new List<(string Name, string RootDir)>();
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (OperatingSystem.IsWindows())
         {
             roots.Add(("Cursor", Path.Combine(localAppData, "Programs", "cursor", "resources")));
             roots.Add(("VS Code", Path.Combine(localAppData, "Programs", "Microsoft VS Code", "resources")));
             roots.Add(("Windsurf", Path.Combine(localAppData, "Programs", "Windsurf", "resources")));
+            roots.Add(("Devin Desktop", Path.Combine(localAppData, "Programs", "Devin", "resources")));
             roots.Add(("Claude Desktop", Path.Combine(localAppData, "AnthropicClaude")));
             roots.Add(("Antigravity", Path.Combine(localAppData, "Programs", "Antigravity", "resources")));
         }
@@ -321,6 +323,7 @@ public sealed class AiHarnessBinaryWatcher
             roots.Add(("Cursor", "/Applications/Cursor.app/Contents/Resources"));
             roots.Add(("VS Code", "/Applications/Visual Studio Code.app/Contents/Resources"));
             roots.Add(("Windsurf", "/Applications/Windsurf.app/Contents/Resources"));
+            roots.Add(("Devin Desktop", "/Applications/Devin.app/Contents/Resources"));
             roots.Add(("Claude Desktop", "/Applications/Claude.app/Contents/Resources"));
         }
         else
@@ -328,6 +331,14 @@ public sealed class AiHarnessBinaryWatcher
             roots.Add(("VS Code", "/usr/share/code/resources"));
             roots.Add(("Cursor", "/opt/Cursor/resources"));
             roots.Add(("Windsurf", "/usr/share/windsurf/resources"));
+            roots.Add(("Devin Desktop", "/opt/Devin/resources"));
+        }
+
+        if (!string.IsNullOrWhiteSpace(home))
+        {
+            roots.Add(("Claude Code", Path.Combine(home, ".claude")));
+            roots.Add(("Codex CLI", Path.Combine(home, ".codex")));
+            roots.Add(("OpenCode", Path.Combine(home, ".opencode")));
         }
 
         return roots;

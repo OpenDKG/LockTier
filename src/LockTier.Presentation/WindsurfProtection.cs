@@ -39,7 +39,14 @@ public sealed class WindsurfProtection
 
     public string ConfigDirectory => Path.Combine(_userProfile, ".codeium", "windsurf");
 
+    public string DevinConfigDirectory => Path.Combine(_userProfile, ".devin");
+
     public string HooksPath => Path.Combine(ConfigDirectory, "hooks.json");
+
+    public bool IsDevinDesktopDetected =>
+        Directory.Exists(DevinConfigDirectory) ||
+        Directory.Exists(Path.Combine(_localAppData, "Programs", "Devin")) ||
+        Directory.Exists(Path.Combine(_localAppData, "Devin"));
 
     private string BlackboxAgentRoot => Path.Combine(
         _localAppData,
@@ -75,7 +82,7 @@ public sealed class WindsurfProtection
             ? $"& \"{AgentPlatform.ResolveHookPython(BlackboxAgentRoot, _allowSystemPython)}\" \"{HookScriptPath}\"; exit $LASTEXITCODE"
             : $"\"{AgentPlatform.ResolveHookPython(BlackboxAgentRoot, _allowSystemPython)}\" \"{HookScriptPath}\"");
 
-    public bool IsWindsurfDetected => Directory.Exists(ConfigDirectory) || File.Exists(HooksPath) || AgentBinaryLocator.IsWindsurfAvailable();
+    public bool IsWindsurfDetected => Directory.Exists(ConfigDirectory) || File.Exists(HooksPath) || IsDevinDesktopDetected || AgentBinaryLocator.IsWindsurfAvailable();
 
     public bool IsInstalled => HookRuntime is { } rt && File.Exists(rt.ExecutablePath) && File.Exists(HookScriptPath) && HasHookEntry();
 

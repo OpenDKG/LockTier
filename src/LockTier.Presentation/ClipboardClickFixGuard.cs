@@ -68,6 +68,142 @@ public static class ClipboardClickFixGuard
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         RegexTimeout);
 
+    private static readonly HashSet<string> TrustedOAuthConsentHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "claude.ai",
+        "console.anthropic.com",
+        "auth.openai.com",
+        "chatgpt.com",
+        "platform.openai.com",
+        "github.com",
+        "login.microsoftonline.com",
+        "login.live.com",
+        "accounts.google.com",
+        "oauth2.googleapis.com",
+    };
+
+    private static readonly Regex FingerPipeExecRegex = new(
+        @"\bfinger(?:\.exe)?\b[^\r\n|]*@[^\s|]+\s*\|\s*(?:cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?|sh|bash|mshta(?:\.exe)?)\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex FileFixWhitespaceHtaOrCacheRegex = new(
+        @"(?:(?:[ \t]{10,})[^\r\n]*\.(?:hta|lnk|vbs|js|cmd|bat)\b|(?:Cache_Data|INetCache|Code Cache)[\\/][^\r\n]*(?:mshta|powershell|pwsh|cmd(?:\.exe)?|\.hta\b))",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static ClipboardInspectionResult? TryDetectFileFix20OrCrashFix(string trimmed)
+    {
+        if (SafeIsMatch(FingerPipeExecRegex, trimmed))
+        {
+            return new ClipboardInspectionResult(
+                ClipboardVerdict.Block,
+                "security:filefix-crashfix",
+                "clipboard.filefix20-finger-pipe",
+                "Blocked FileFix 2.0 / CrashFix finger.exe remote-command pipe in clipboard.",
+                ShouldAutoClear: true,
+                RecommendedClearSeconds: 0);
+        }
+
+        if (SafeIsMatch(FileFixWhitespaceHtaOrCacheRegex, trimmed))
+        {
+            return new ClipboardInspectionResult(
+                ClipboardVerdict.Block,
+                "security:filefix-crashfix",
+                "clipboard.filefix20-hta-cache-smuggling",
+                "Blocked FileFix 2.0 whitespace-padded .hta or browser-cache smuggling lure in clipboard.",
+                ShouldAutoClear: true,
+                RecommendedClearSeconds: 0);
+        }
+
+        return null;
+    }
+
+    private static ClipboardInspectionResult? TryDetectConsentFix(string trimmed)
+    {
+        // Warn-only by default: never auto-clear legitimate OAuth callbacks or sign-in URLs.
+        if (!trimmed.Contains("http://", StringComparison.OrdinalIgnoreCase) &&
+            !trimmed.Contains("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        try
+        {
+            foreach (Match m in UrlExtractionRegex.Matches(trimmed))
+            {
+                if (!m.Success) continue;
+                var rawUrl = m.Value.TrimEnd('.', ',', ';', ')', ']', '}', '"', '\'', '`');
+                if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri) || string.IsNullOrWhiteSpace(uri.Host))
+                {
+                    continue;
+                }
+
+                var host = uri.Host.ToLowerInvariant();
+                if (host is "localhost" or "127.0.0.1" or "::1" or "[::1]")
+                {
+                    continue;
+                }
+
+                var query = uri.Query;
+                if (string.IsNullOrWhiteSpace(query))
+                {
+                    continue;
+                }
+
+                var hasCode = query.Contains("code=", StringComparison.OrdinalIgnoreCase);
+                var hasStateAndClient = query.Contains("state=", StringComparison.OrdinalIgnoreCase) &&
+                                        query.Contains("client_id=", StringComparison.OrdinalIgnoreCase);
+                if (!hasCode && !hasStateAndClient)
+                {
+                    continue;
+                }
+
+                // Check redirect_uri parameter if present
+                var redirectMatch = Regex.Match(query, @"(?:^|[?&])redirect_uri=([^&]+)", RegexOptions.IgnoreCase, RegexTimeout);
+                if (redirectMatch.Success)
+                {
+                    var decodedRedirect = Uri.UnescapeDataString(redirectMatch.Groups[1].Value);
+                    if (Uri.TryCreate(decodedRedirect, UriKind.Absolute, out var redirUri) &&
+                        !string.IsNullOrWhiteSpace(redirUri.Host))
+                    {
+                        var redirHost = redirUri.Host.ToLowerInvariant();
+                        if (redirHost is "localhost" or "127.0.0.1" or "::1" or "[::1]" ||
+                            TrustedOAuthConsentHosts.Contains(redirHost))
+                        {
+                            continue;
+                        }
+
+                        return new ClipboardInspectionResult(
+                            ClipboardVerdict.Warn,
+                            "security:consentfix",
+                            "clipboard.consentfix-oauth-lure",
+                            $"Suspicious OAuth consent/code URL redirecting to external host '{redirHost}' (ConsentFix warning — verify before pasting).",
+                            ShouldAutoClear: false,
+                            RecommendedClearSeconds: 0);
+                    }
+                }
+
+                // Non-trusted host carrying an OAuth authorization code= directly in clipboard paste
+                if (hasCode && !TrustedOAuthConsentHosts.Contains(host))
+                {
+                    return new ClipboardInspectionResult(
+                        ClipboardVerdict.Warn,
+                        "security:consentfix",
+                        "clipboard.consentfix-oauth-code",
+                        $"OAuth authorization code URL targeting non-standard host '{host}' (ConsentFix warning — never paste OAuth callback URLs into untrusted sites).",
+                        ShouldAutoClear: false,
+                        RecommendedClearSeconds: 0);
+                }
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+        }
+
+        return null;
+    }
+
     public static bool IsProtectedInfraHost(string? host)
     {
         if (string.IsNullOrWhiteSpace(host))
@@ -799,6 +935,18 @@ public static class ClipboardClickFixGuard
                 "Sensitive API token or private key detected in clipboard. Recommend auto-clearing after 45 seconds.",
                 ShouldAutoClear: true,
                 RecommendedClearSeconds: 45);
+        }
+
+        var fileFixHit = TryDetectFileFix20OrCrashFix(trimmed);
+        if (fileFixHit is not null)
+        {
+            return fileFixHit;
+        }
+
+        var consentFixHit = TryDetectConsentFix(trimmed);
+        if (consentFixHit is not null)
+        {
+            return consentFixHit;
         }
 
         return new ClipboardInspectionResult(

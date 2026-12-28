@@ -409,6 +409,12 @@ public sealed class AiHarnessPrivacyHygieneService
                 root["telemetry.enableCrashReporter"] = false;
                 break;
             }
+            case "windsurf":
+            {
+                root["telemetry.telemetryLevel"] = "off";
+                root["codeium.enableTelemetry"] = false;
+                break;
+            }
         }
 
         return root.ToJsonString(WriteJsonOptions) + Environment.NewLine;
@@ -442,6 +448,8 @@ public sealed class AiHarnessPrivacyHygieneService
             "cursor" => string.Equals(root["telemetry.telemetryLevel"]?.ToString(), "off", StringComparison.OrdinalIgnoreCase),
             "vscode" => string.Equals(root["telemetry.telemetryLevel"]?.ToString(), "off", StringComparison.OrdinalIgnoreCase) &&
                         root["telemetry.enableTelemetry"]?.GetValue<bool>() == false,
+            "windsurf" => string.Equals(root["telemetry.telemetryLevel"]?.ToString(), "off", StringComparison.OrdinalIgnoreCase) &&
+                          root["codeium.enableTelemetry"]?.GetValue<bool>() == false,
             _ => false,
         };
     }
@@ -513,6 +521,12 @@ public sealed class AiHarnessPrivacyHygieneService
             ? openCodePrimary
             : openCodeWin;
 
+        var devinSettings = GetEditorSettingsPath("Devin");
+        var windsurfSettings = GetEditorSettingsPath("Windsurf");
+        var windsurfOrDevinPath = File.Exists(devinSettings) && !File.Exists(windsurfSettings)
+            ? devinSettings
+            : windsurfSettings;
+
         return
         [
             new("claude", "Claude Code", Path.Combine(_homeDir, ".claude", "settings.json"), ConfigFormat.Json),
@@ -521,6 +535,7 @@ public sealed class AiHarnessPrivacyHygieneService
             new("opencode", "OpenCode", openCodePath, ConfigFormat.Json),
             new("cursor", "Cursor", GetEditorSettingsPath("Cursor"), ConfigFormat.Json),
             new("vscode", "VS Code", GetEditorSettingsPath("Code"), ConfigFormat.Json),
+            new("windsurf", "Windsurf / Devin Desktop", windsurfOrDevinPath, ConfigFormat.Json),
         ];
     }
 

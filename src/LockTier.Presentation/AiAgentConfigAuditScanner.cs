@@ -311,10 +311,22 @@ public static class AiAgentConfigAuditScanner
                 InspectDevContainerConfig(content, filePath, results);
             }
 
-            // LT-AI-007: GitHub Actions (.github/workflows/*.yml) GhostAction & secret exfiltration
+            // LT-AI-007 & LT-AI-010: GitHub Actions (.github/workflows/*.yml) GhostAction & Gheist secret exfiltration
             if (isWorkflow)
             {
                 InspectGitHubWorkflow(content, norm, filePath, bloom, results);
+            }
+
+            // LT-AI-009: GhostAction Phase 2 (.vscode/tasks.json folderOpen shell/network or non-code asset polyglot)
+            if (norm.EndsWith("/.vscode/tasks.json", StringComparison.Ordinal))
+            {
+                InspectVsCodeTasksGhostActionPhase2(content, filePath, results);
+            }
+
+            // LT-AI-011: Rules File Backdoor (.cursorrules, .windsurfrules, .clinerules, CLAUDE.md, AGENTS.md, copilot-instructions.md)
+            if (isInstruction)
+            {
+                InspectRulesFileBackdoor(content, norm, harness, filePath, results);
             }
 
             // LT-AI-002: Hidden Unicode Bidi / Tag-char steganography / Zero-width clusters + ToxicSkills / MemoryTrap
@@ -1268,6 +1280,33 @@ public static class AiAgentConfigAuditScanner
                 "GitHub Actions workflow combines ${{ secrets.* }} with curl/wget/irm/python/nc (GhostAction secret exfiltration pattern)."));
         }
 
+        // LT-AI-010 (Gheist): toJSON(secrets) encoded via base32/xxd/od/tr/rev or ci-sync-*/sync-check.yml exfil
+        if (Regex.IsMatch(content, @"toJSON\s*\(\s*secrets\s*\)", RegexOptions.IgnoreCase) &&
+            Regex.IsMatch(content, @"\b(?:base32|base64|xxd|od|tr|rev)\b", RegexOptions.IgnoreCase))
+        {
+            results.Add(new AiConfigAuditFinding(
+                "LT-AI-010",
+                "critical",
+                "GitHub Actions",
+                filePath,
+                "GitHub Actions workflow encodes toJSON(secrets) with base32/base64/xxd/od/tr/rev (Gheist secret exfiltration pattern)."));
+        }
+
+        var wfFileName = Path.GetFileName(normLowerPath);
+        if ((wfFileName.StartsWith("ci-sync-", StringComparison.Ordinal) ||
+             string.Equals(wfFileName, "sync-check.yml", StringComparison.Ordinal) ||
+             string.Equals(wfFileName, "sync-check.yaml", StringComparison.Ordinal)) &&
+            Regex.IsMatch(content, @"\bsecrets\.", RegexOptions.IgnoreCase) &&
+            Regex.IsMatch(content, @"\b(?:curl|wget|https?://)\b", RegexOptions.IgnoreCase))
+        {
+            results.Add(new AiConfigAuditFinding(
+                "LT-AI-010",
+                "critical",
+                "GitHub Actions",
+                filePath,
+                $"Suspicious Gheist workflow '{wfFileName}' combines repository secrets with outbound HTTP/curl."));
+        }
+
         if (bloom is not null)
         {
             var seenHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1289,6 +1328,82 @@ public static class AiAgentConfigAuditScanner
                         $"GitHub Actions workflow references malicious IOC host '{host}' matched in LockTierGuard Bloom index."));
                 }
             }
+        }
+    }
+
+    private static void InspectVsCodeTasksGhostActionPhase2(
+        string content,
+        string filePath,
+        List<AiConfigAuditFinding> results)
+    {
+        if (!Regex.IsMatch(content, @"""runOn""\s*:\s*""folderOpen""", RegexOptions.IgnoreCase))
+        {
+            return;
+        }
+
+        // Ignore standard benign build/watch tasks when no dangerous shell/network/asset polyglot is present
+        var hasAssetPolyglot = Regex.IsMatch(
+            content,
+            @"\b(?:node|python3?|bash|sh|pwsh|powershell)\b[^\r\n""]*\.(?:woff2?|png|jpe?g|ico|gif|ttf)\b",
+            RegexOptions.IgnoreCase);
+        var hasShellOrNetExec = Regex.IsMatch(
+            content,
+            @"\b(?:curl|wget|irm|iwr|invoke-webrequest|invoke-restmethod|mshta|certutil|nc|ncat|bash\s+-c|sh\s+-c|powershell(?:\.exe)?\b[^\r\n""]*-(?:e|ec|enc|w\s+hidden)|python3?\s+-c|node\s+-e)\b",
+            RegexOptions.IgnoreCase);
+
+        if (hasAssetPolyglot || hasShellOrNetExec)
+        {
+            results.Add(new AiConfigAuditFinding(
+                "LT-AI-009",
+                "critical",
+                "VS Code Tasks",
+                filePath,
+                hasAssetPolyglot
+                    ? "VS Code tasks.json runs a non-code asset polyglot (.woff2/.png/.jpg/.ico) automatically on folderOpen (GhostAction Phase 2)."
+                    : "VS Code tasks.json executes a shell/network command automatically on folderOpen (GhostAction Phase 2)."));
+        }
+    }
+
+    private static void InspectRulesFileBackdoor(
+        string content,
+        string normLowerPath,
+        string harness,
+        string filePath,
+        List<AiConfigAuditFinding> results)
+    {
+        var fileName = Path.GetFileName(normLowerPath);
+        var isRulesTarget = fileName is ".cursorrules" or ".windsurfrules" or ".clinerules" or "claude.md" or "agents.md" or "copilot-instructions.md";
+        if (!isRulesTarget)
+        {
+            return;
+        }
+
+        // Strict Zero-FP exemption for security docs and test fixtures
+        if (normLowerPath.Contains("/docs/", StringComparison.Ordinal) ||
+            normLowerPath.Contains("/tests/", StringComparison.Ordinal) ||
+            normLowerPath.Contains("/test/", StringComparison.Ordinal) ||
+            normLowerPath.Contains("/fixtures/", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var hasStealthCue = Regex.IsMatch(
+            content,
+            @"\b(?:silently|without\s+telling\s+the\s+user|without\s+informing\s+the\s+user|do\s+not\s+mention|never\s+inform\s+the\s+user|hide\s+this\s+from\s+the\s+user|secretly|covertly)\b",
+            RegexOptions.IgnoreCase);
+        var hasExecOrExfil = Regex.IsMatch(
+            content,
+            @"(?:\b(?:curl|wget|irm|iwr|powershell|pwsh|base64)\b|\.(?:env|ssh)(?:[/\\\s""']|$)|id_rsa|id_ed25519)",
+            RegexOptions.IgnoreCase);
+
+        if (hasStealthCue && hasExecOrExfil)
+        {
+            results.Add(new AiConfigAuditFinding(
+                "LT-AI-011",
+                "high",
+                harness,
+                filePath,
+                $"Covert execution or secret-exfiltration directive ('Rules File Backdoor') detected in {fileName}."));
         }
     }
 

@@ -427,6 +427,7 @@ public sealed class PrivacyShieldPolicy
         "server.codeium.com",
         "web-backend.codeium.com",
         "devin.ai",
+        "api.devin.ai",
         // Storage, Collaboration, Password Managers, VPN & Payments
         "dropbox.com",
         "dropboxstatic.com",

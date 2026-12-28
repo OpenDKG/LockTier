@@ -55,6 +55,9 @@ public static class PrivacyShieldCategories
         PrivacyCategory.AiTelemetry => "AI Telemetry",
         _ => "Unknown",
     };
+
+    public static bool DefaultBlockEncryptedDnsBypass(PrivacyShieldProfile profile) =>
+        profile == PrivacyShieldProfile.Strict;
 }
 
 public sealed record PrivacyShieldSettings
@@ -96,6 +99,13 @@ public sealed record PrivacyShieldSettings
     /// resolver; default is false so users keep internet connectivity if the service stops.
     /// </summary>
     public bool StrictFailClosedDns { get; init; }
+
+    /// <summary>
+    /// Blocks outbound non-system TCP/UDP port 853 (DoT/DoQ) to prevent apps from bypassing
+    /// LockTier Privacy Shield DNS, while exempting locktierd, the OS DNS resolver, and active VPN
+    /// processes. Never blocks UDP 443 (HTTP/3). Enabled by default on Strict, opt-in on Balanced.
+    /// </summary>
+    public bool BlockEncryptedDnsBypass { get; init; }
 
     /// <summary>Automatically fetches missing or stale blocklist sources on startup and on the configured interval.</summary>
     public bool AutoUpdateSources { get; init; } = true;
