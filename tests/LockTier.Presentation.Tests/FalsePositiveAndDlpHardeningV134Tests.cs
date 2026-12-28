@@ -142,16 +142,25 @@ public sealed class FalsePositiveAndDlpHardeningV134Tests : IDisposable
     }
 
     [Theory]
-    [InlineData("bucket.r2.cloudflarestorage.com")]
-    [InlineData("assets.nyc3.digitaloceanspaces.com")]
-    [InlineData("f001.backblazeb2.com")]
-    [InlineData("storage.googleapis.com")]
-    [InlineData("myacct.blob.core.windows.net")]
     [InlineData("global.fastlylb.net")]
     [InlineData("e1234.a.edgekey.net")]
     public void Fix23_Cloud_storage_and_cdn_domains_are_protected_infrastructure(string domain)
     {
         Assert.True(LocalThreatHeuristics.IsProtectedInfrastructureIndicator(domain));
+    }
+
+    [Theory]
+    [InlineData("bucket.r2.cloudflarestorage.com")]
+    [InlineData("assets.nyc3.digitaloceanspaces.com")]
+    [InlineData("f001.backblazeb2.com")]
+    [InlineData("storage.googleapis.com")]
+    [InlineData("myacct.blob.core.windows.net")]
+    public void Fix23_Multi_tenant_cloud_object_stores_are_shared_hosting_heuristic_only(string domain)
+    {
+        // Multi-tenant cloud storage roots must NEVER bypass Bloom/Community flags,
+        // while staying zero-FP on benign heuristic evaluation.
+        Assert.False(LocalThreatHeuristics.IsProtectedInfrastructureIndicator(domain));
+        Assert.Null(LocalThreatHeuristics.EvaluateIndicator($"ioc:domain:{domain}"));
     }
 
     [Theory]

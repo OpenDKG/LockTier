@@ -118,10 +118,13 @@ public sealed class DailyUseZeroFalsePositiveTests
     [Fact]
     public void Infrastructure_allowlist_works_for_both_prefixed_and_bare_domains()
     {
-        Assert.True(LocalThreatHeuristics.IsProtectedInfrastructureIndicator("d3k81chcqsifht.cloudfront.net"));
-        Assert.True(LocalThreatHeuristics.IsProtectedInfrastructureIndicator("ioc:domain:d3k81chcqsifht.cloudfront.net"));
+        Assert.True(LocalThreatHeuristics.IsProtectedInfrastructureIndicator("global.fastlylb.net"));
+        Assert.True(LocalThreatHeuristics.IsProtectedInfrastructureIndicator("ioc:domain:global.fastlylb.net"));
         Assert.True(LocalThreatHeuristics.IsProtectedInfrastructureIndicator("app.vercel.app"));
         Assert.True(LocalThreatHeuristics.IsProtectedInfrastructureIndicator("api.huggingface.co"));
+        // Multi-tenant CDN/object-store roots stay out of ProtectedDomains (no Bloom bypass) but zero-FP on heuristics.
+        Assert.False(LocalThreatHeuristics.IsProtectedInfrastructureIndicator("d3k81chcqsifht.cloudfront.net"));
+        Assert.Null(LocalThreatHeuristics.EvaluateIndicator("ioc:domain:d3k81chcqsifht.cloudfront.net"));
         Assert.False(LocalThreatHeuristics.IsProtectedInfrastructureIndicator("evil-dropper.example"));
     }
 

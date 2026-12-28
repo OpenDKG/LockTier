@@ -81,16 +81,19 @@ public sealed class PersistenceAndHostsGuard
         domain.EndsWith(".invalid", StringComparison.OrdinalIgnoreCase) ||
         domain.EndsWith(".lan", StringComparison.OrdinalIgnoreCase) ||
         domain.EndsWith(".home.arpa", StringComparison.OrdinalIgnoreCase) ||
-        domain.EndsWith(".dev.localhost", StringComparison.OrdinalIgnoreCase);
+        domain.EndsWith(".dev.localhost", StringComparison.OrdinalIgnoreCase) ||
+        domain.EndsWith(".ts.net", StringComparison.OrdinalIgnoreCase) ||
+        domain.EndsWith(".ddev.site", StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsLoopbackMapping(string mapping)
+    private static bool IsLoopbackOrSinkholeMapping(string mapping)
     {
         if (string.IsNullOrWhiteSpace(mapping)) return false;
         var parts = mapping.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (parts.Length == 0) return false;
         foreach (var part in parts)
         {
-            if (!IPAddress.TryParse(part, out var ip) || !IPAddress.IsLoopback(ip))
+            if (!IPAddress.TryParse(part, out var ip) ||
+                (!IPAddress.IsLoopback(ip) && !ip.Equals(IPAddress.Any) && !ip.Equals(IPAddress.IPv6Any)))
             {
                 return false;
             }
@@ -102,19 +105,57 @@ public sealed class PersistenceAndHostsGuard
     private static readonly string[] HighValueDomainTokens =
     [
         "bank", "paypal", "stripe", "coinbase", "binance", "metamask",
-        "windowsupdate", "microsoft", "defender", "virustotal", "malwarebytes",
+        "windowsupdate", "microsoft", "microsoftonline", "microsoft365", "office365",
+        "defender", "virustotal", "malwarebytes",
         "crowdstrike", "cloudflare", "github", "gitlab", "google", "apple",
         "openai", "anthropic", "claude", "chatgpt", "opendkg", "locktier",
         "security", "login.", "auth.", "ocsp.", "npmjs.org", "pypi.org",
     ];
 
-    private static bool IsHighValueProtectedDomain(string domain)
+    internal static bool IsHighValueProtectedDomain(string domain)
     {
+        if (string.IsNullOrWhiteSpace(domain))
+        {
+            return false;
+        }
+
+        var lower = domain.Trim().TrimEnd('.').ToLowerInvariant();
         foreach (var token in HighValueDomainTokens)
         {
-            if (domain.Contains(token, StringComparison.OrdinalIgnoreCase))
+            if (token.EndsWith('.'))
             {
-                return true;
+                // Label-prefix tokens like "login.", "auth.", "ocsp." must start a label.
+                if (lower.StartsWith(token, StringComparison.Ordinal) ||
+                    lower.Contains("." + token, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+            else if (token.Contains('.', StringComparison.Ordinal))
+            {
+                // Exact/suffix domain tokens like "npmjs.org", "pypi.org".
+                if (string.Equals(lower, token, StringComparison.Ordinal) ||
+                    lower.EndsWith("." + token, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+            else
+            {
+                // Word-boundary match so "apple" doesn't match "pineapple.dev" and "bank" doesn't match "riverbank.dev".
+                var idx = 0;
+                while ((idx = lower.IndexOf(token, idx, StringComparison.Ordinal)) >= 0)
+                {
+                    var end = idx + token.Length;
+                    var beforeOk = idx == 0 || !char.IsAsciiLetter(lower[idx - 1]);
+                    var afterOk = end >= lower.Length || !char.IsAsciiLetter(lower[end]);
+                    if (beforeOk && afterOk)
+                    {
+                        return true;
+                    }
+
+                    idx = end;
+                }
             }
         }
 
@@ -123,7 +164,7 @@ public sealed class PersistenceAndHostsGuard
 
     private static bool IsInformationalDevHostsEntry(string domain, string mapping) =>
         IsLocalDevHostsSuffix(domain) ||
-        (IsLoopbackMapping(mapping) && !IsHighValueProtectedDomain(domain));
+        (IsLoopbackOrSinkholeMapping(mapping) && !IsHighValueProtectedDomain(domain));
 
     private static readonly string[] HighRiskPathMarkers =
     [
@@ -183,13 +224,21 @@ public sealed class PersistenceAndHostsGuard
         @"(?i)" +
         @"(\b(?:powershell|pwsh)(?:\.exe)?\b[^\r\n]*(?:\s-(?:enc|encodedcommand|e|w|windowstyle|nop|noprofile)\b|downloadstring|invoke-expression|\biex\b|frombase64string))" +
         @"|(\bmshta(?:\.exe)?\b)" +
-        @"|(\b(?:wscript|cscript)(?:\.exe)?\b)" +
-        @"|(\bcmd(?:\.exe)?\s+/[ck]\b)" +
         @"|(\b(?:curl|wget)\b[^\r\n|]*\|\s*(?:/(?:usr/)?bin/)?(?:ba|da|z)?sh\b)" +
         @"|(\bbash\s+-i\b[^\r\n]*>&\s*/dev/tcp/|/dev/tcp/)" +
         @"|(\bcertutil(?:\.exe)?\b[^\r\n]*-urlcache\b)" +
         @"|(\bbitsadmin(?:\.exe)?\b[^\r\n]*/transfer\b)" +
         @"|(\bregsvr32(?:\.exe)?\b[^\r\n]*/i\s*:\s*https?://)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(250));
+
+    private static readonly Regex CmdOrScriptHostPrefixRegex = new(
+        @"(?i)(?:^|[\s""'])(?:(?:cmd(?:\.exe)?\s+/[ck]\b)|(?:(?:wscript|cscript)(?:\.exe)?\b))",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(250));
+
+    private static readonly Regex StagingUrlOrObfuscationCueRegex = new(
+        @"(?i)(?:https?://|ftp://|\\\\[^\s\\]+\\|\^|\b(?:base64|frombase64|downloadstring|invoke-expression|iex|powershell|pwsh|mshta|certutil|bitsadmin|regsvr32|rundll32|activexobject|wscript\.shell|chr\(|eval\()\b|\\appdata\\|\\programdata\\|/appdata/|/programdata/|%(?:temp|tmp|appdata|localappdata|public|userprofile)%)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
         TimeSpan.FromMilliseconds(250));
 
@@ -290,11 +339,12 @@ public sealed class PersistenceAndHostsGuard
                     var knownSet = new HashSet<string>(state.KnownHostsDomains, StringComparer.OrdinalIgnoreCase);
                     var knownMappings = state.KnownHostsEntries ??
                         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    var reported = 0;
+                    var securityReported = 0;
+                    var devInfoReported = 0;
 
                     foreach (var (domain, mapping) in currentMappings)
                     {
-                        if (reported >= 5 || IsBenignHostsDomain(domain))
+                        if (IsBenignHostsDomain(domain))
                         {
                             continue;
                         }
@@ -302,6 +352,17 @@ public sealed class PersistenceAndHostsGuard
                         if (!knownSet.Contains(domain))
                         {
                             var isDevInfo = IsInformationalDevHostsEntry(domain, mapping);
+                            if (isDevInfo)
+                            {
+                                if (devInfoReported >= 5) continue;
+                                devInfoReported++;
+                            }
+                            else
+                            {
+                                if (securityReported >= 5) continue;
+                                securityReported++;
+                            }
+
                             findings.Add(new PersistenceOrHostsFinding(
                                 $"ioc:domain:{domain}",
                                 isDevInfo ? "info:hosts_dev" : "security:phishing",
@@ -311,12 +372,22 @@ public sealed class PersistenceAndHostsGuard
                                     : $"System hosts file modified — unexpected redirect added for '{domain}'",
                                 _hostsPath,
                                 Severity: isDevInfo ? "info" : "high"));
-                            reported++;
                         }
                         else if (knownMappings.TryGetValue(domain, out var previousMapping) &&
                                  !string.Equals(previousMapping, mapping, StringComparison.OrdinalIgnoreCase))
                         {
                             var isDevInfo = IsInformationalDevHostsEntry(domain, mapping);
+                            if (isDevInfo)
+                            {
+                                if (devInfoReported >= 5) continue;
+                                devInfoReported++;
+                            }
+                            else
+                            {
+                                if (securityReported >= 5) continue;
+                                securityReported++;
+                            }
+
                             findings.Add(new PersistenceOrHostsFinding(
                                 "ioc:behavior:hosts-file-tampered",
                                 isDevInfo ? "info:hosts_dev" : "security:spyware",
@@ -324,24 +395,38 @@ public sealed class PersistenceAndHostsGuard
                                 $"System hosts file mapping changed unexpectedly for '{domain}' (was {previousMapping}, now {mapping})",
                                 _hostsPath,
                                 Severity: isDevInfo ? "info" : "high"));
-                            reported++;
                         }
                     }
 
                     foreach (var domain in state.KnownHostsDomains)
                     {
-                        if (reported >= 5 || IsBenignHostsDomain(domain) || currentMappings.ContainsKey(domain))
+                        if (IsBenignHostsDomain(domain) || currentMappings.ContainsKey(domain))
                         {
                             continue;
                         }
 
+                        knownMappings.TryGetValue(domain, out var previousMapping);
+                        var isDevInfo = IsInformationalDevHostsEntry(domain, previousMapping ?? string.Empty);
+                        if (isDevInfo)
+                        {
+                            if (devInfoReported >= 5) continue;
+                            devInfoReported++;
+                        }
+                        else
+                        {
+                            if (securityReported >= 5) continue;
+                            securityReported++;
+                        }
+
                         findings.Add(new PersistenceOrHostsFinding(
                             "ioc:behavior:hosts-file-tampered",
-                            "security:spyware",
+                            isDevInfo ? "info:hosts_dev" : "security:spyware",
                             "Hosts Tamper Guard",
-                            $"System hosts file mapping removed unexpectedly for '{domain}'",
-                            _hostsPath));
-                        reported++;
+                            isDevInfo
+                                ? $"Local dev/sinkhole hosts entry removed for '{domain}'"
+                                : $"System hosts file mapping removed unexpectedly for '{domain}'",
+                            _hostsPath,
+                            Severity: isDevInfo ? "info" : "high"));
                     }
 
                     state.HostsSha256 = hash;
@@ -400,14 +485,26 @@ public sealed class PersistenceAndHostsGuard
                 var indicator = fileHash.Length == 64
                     ? $"ioc:hash:{fileHash}"
                     : $"ioc:behavior:startup-persistence:{fileName.ToLowerInvariant()}";
-                var extractedCommand = TryExtractPersistenceCommand(filePath);
-                var targetCommand = extractedCommand ?? filePath;
-                var isSigned = IsTargetBinarySigned(targetCommand);
-                var classification = ClassifyPersistenceEntry(
-                    fileName,
-                    targetCommand,
-                    isSignedTrustedBinary: isSigned);
-                var isHighRisk = extractedCommand is not null
+                var extractedCommands = TryExtractPersistenceCommands(filePath);
+                PersistenceClassification classification;
+                if (extractedCommands is { Count: > 0 })
+                {
+                    classification = extractedCommands
+                        .Select(cmd => ClassifyPersistenceEntry(fileName, cmd, isSignedTrustedBinary: IsTargetBinarySigned(cmd)))
+                        .OrderByDescending(c => c.RiskLevel)
+                        .First();
+                }
+                else
+                {
+                    var targetCommand = extractedCommands is not null ? string.Empty : filePath;
+                    var isSigned = IsTargetBinarySigned(targetCommand);
+                    classification = ClassifyPersistenceEntry(
+                        fileName,
+                        targetCommand,
+                        isSignedTrustedBinary: isSigned);
+                }
+
+                var isHighRisk = extractedCommands is not null
                     ? classification.RiskLevel >= PersistenceRiskLevel.High
                     : (classification.RiskLevel >= PersistenceRiskLevel.High || IsHighRiskTarget(filePath));
                 var severity = classification.RiskLevel >= PersistenceRiskLevel.High
@@ -513,9 +610,12 @@ public sealed class PersistenceAndHostsGuard
         var isLegitimateUpdater = MatchesLegitimateUpdater(safeName, safeTarget);
         var isStandardTrustedPath = IsStandardTrustedPath(safeTarget);
         var isUntrustedTempOrDownloads = IsUntrustedTempOrDownloadsPath(safeTarget);
+        // Never allow high-risk LOLBins (powershell, cmd, rundll32, regsvr32, certutil, bitsadmin, etc.)
+        // to satisfy isSignedTrustedBinary just because the OS binary itself is Microsoft-signed.
+        var effectiveSignedTrustedBinary = isSignedTrustedBinary && !IsHighRiskLolBinCommand(safeTarget);
 
-        // 2. Unsigned binary in Temp / Downloads / AppData\Local\Temp / /tmp
-        if (!isSignedTrustedBinary && isUntrustedTempOrDownloads)
+        // 2. Unsigned binary (or LOLBin) targeting Temp / Downloads / AppData\Local\Temp / /tmp / /dev/shm / Users\Public
+        if (!effectiveSignedTrustedBinary && isUntrustedTempOrDownloads)
         {
             return new PersistenceClassification(
                 PersistenceRiskLevel.High,
@@ -526,7 +626,7 @@ public sealed class PersistenceAndHostsGuard
         }
 
         // 3. Signed trusted binary (legitimate updater or standard-path binary)
-        if (isSignedTrustedBinary)
+        if (effectiveSignedTrustedBinary)
         {
             return new PersistenceClassification(
                 PersistenceRiskLevel.Info,
@@ -551,6 +651,24 @@ public sealed class PersistenceAndHostsGuard
             IsLegitimateUpdater: isLegitimateUpdater);
     }
 
+    private static bool IsHighRiskLolBinCommand(string? commandOrTarget)
+    {
+        var exe = TryExtractExecutablePath(commandOrTarget);
+        if (string.IsNullOrWhiteSpace(exe))
+        {
+            return false;
+        }
+
+        var fileName = Path.GetFileName(exe.Replace('\\', '/')).Trim().ToLowerInvariant();
+        if (fileName.Length == 0)
+        {
+            return false;
+        }
+
+        return HighRiskLolBinNames.Contains(fileName) ||
+               HighRiskLolBinNames.Contains(fileName + ".exe");
+    }
+
     public static bool IsScriptLolBinOrStager(string? commandOrTarget)
     {
         if (string.IsNullOrWhiteSpace(commandOrTarget))
@@ -560,7 +678,21 @@ public sealed class PersistenceAndHostsGuard
 
         try
         {
-            return ScriptLolBinStagerRegex.IsMatch(commandOrTarget);
+            if (ScriptLolBinStagerRegex.IsMatch(commandOrTarget))
+            {
+                return true;
+            }
+
+            // Require staging, URL, UNC, or obfuscation cues for Critical cmd /c, wscript, or cscript Run keys
+            // so benign vendor scripts under Program Files do not false-positive as Critical.
+            if (CmdOrScriptHostPrefixRegex.IsMatch(commandOrTarget) &&
+                (IsUntrustedTempOrDownloadsPath(commandOrTarget) ||
+                 StagingUrlOrObfuscationCueRegex.IsMatch(commandOrTarget)))
+            {
+                return true;
+            }
+
+            return false;
         }
         catch (RegexMatchTimeoutException)
         {
@@ -575,7 +707,31 @@ public sealed class PersistenceAndHostsGuard
             return false;
         }
 
-        var lower = pathOrCommand.ToLowerInvariant();
+        if (ContainsHighRiskPathMarker(pathOrCommand))
+        {
+            return true;
+        }
+
+        var normalizedEnv = ExpandKnownWindowsStagingEnvVars(pathOrCommand);
+        if (!string.Equals(normalizedEnv, pathOrCommand, StringComparison.Ordinal) &&
+            ContainsHighRiskPathMarker(normalizedEnv))
+        {
+            return true;
+        }
+
+        var osExpanded = Environment.ExpandEnvironmentVariables(pathOrCommand);
+        if (!string.Equals(osExpanded, pathOrCommand, StringComparison.Ordinal) &&
+            ContainsHighRiskPathMarker(osExpanded))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool ContainsHighRiskPathMarker(string text)
+    {
+        var lower = text.ToLowerInvariant();
         foreach (var marker in HighRiskPathMarkers)
         {
             if (lower.Contains(marker, StringComparison.Ordinal))
@@ -585,6 +741,22 @@ public sealed class PersistenceAndHostsGuard
         }
 
         return false;
+    }
+
+    private static string ExpandKnownWindowsStagingEnvVars(string input)
+    {
+        if (!input.Contains('%', StringComparison.Ordinal))
+        {
+            return input;
+        }
+
+        return input
+            .Replace("%TEMP%", @"\temp", StringComparison.OrdinalIgnoreCase)
+            .Replace("%TMP%", @"\temp", StringComparison.OrdinalIgnoreCase)
+            .Replace("%PUBLIC%", @"\users\public", StringComparison.OrdinalIgnoreCase)
+            .Replace("%LOCALAPPDATA%", @"\appdata\local", StringComparison.OrdinalIgnoreCase)
+            .Replace("%APPDATA%", @"\appdata\roaming", StringComparison.OrdinalIgnoreCase)
+            .Replace("%USERPROFILE%", @"\users\user", StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool IsStandardTrustedPath(string? pathOrCommand)
@@ -623,15 +795,12 @@ public sealed class PersistenceAndHostsGuard
     public static bool IsHighRiskTarget(string? path)
     {
         if (string.IsNullOrWhiteSpace(path)) return false;
-        var lower = path.ToLowerInvariant();
-        foreach (var marker in HighRiskPathMarkers)
+        if (IsUntrustedTempOrDownloadsPath(path))
         {
-            if (lower.Contains(marker, StringComparison.Ordinal))
-            {
-                return true;
-            }
+            return true;
         }
 
+        var lower = path.ToLowerInvariant();
         var ext = Path.GetExtension(lower);
         if (ext is ".bat" or ".cmd" or ".ps1" or ".vbs" or ".vbe" or ".js" or ".jse" or ".wsf" or ".wsh" or ".hta" or ".scr" or ".pif" or ".com")
         {
@@ -849,13 +1018,14 @@ public sealed class PersistenceAndHostsGuard
         return parts.Length > 0 ? parts[0].Trim().Trim('"', '\'') : null;
     }
 
-    private static string? TryExtractPersistenceCommand(string filePath)
+    private static List<string>? TryExtractPersistenceCommands(string filePath)
     {
         var ext = Path.GetExtension(filePath);
         if (!ext.Equals(".service", StringComparison.OrdinalIgnoreCase) &&
             !ext.Equals(".timer", StringComparison.OrdinalIgnoreCase) &&
             !ext.Equals(".plist", StringComparison.OrdinalIgnoreCase) &&
-            !ext.Equals(".desktop", StringComparison.OrdinalIgnoreCase))
+            !ext.Equals(".desktop", StringComparison.OrdinalIgnoreCase) &&
+            !ext.Equals(".lnk", StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }
@@ -868,12 +1038,31 @@ public sealed class PersistenceAndHostsGuard
                 return null;
             }
 
-            var text = File.ReadAllText(filePath, Encoding.UTF8);
-            if (ext.Equals(".plist", StringComparison.OrdinalIgnoreCase))
+            if (ext.Equals(".lnk", StringComparison.OrdinalIgnoreCase))
             {
-                return TryExtractPlistCommand(text);
+                var rawLnk = File.ReadAllBytes(filePath);
+                var lnkCmd = TryExtractLnkCommand(rawLnk);
+                return string.IsNullOrWhiteSpace(lnkCmd) ? [] : [lnkCmd];
             }
 
+            if (ext.Equals(".plist", StringComparison.OrdinalIgnoreCase))
+            {
+                var rawPlist = File.ReadAllBytes(filePath);
+                string plistCmd;
+                if (IsBinaryPlist(rawPlist))
+                {
+                    plistCmd = TryExtractBinaryPlistCommand(rawPlist, filePath);
+                }
+                else
+                {
+                    plistCmd = TryExtractPlistCommand(Encoding.UTF8.GetString(rawPlist));
+                }
+
+                return string.IsNullOrWhiteSpace(plistCmd) ? [] : [plistCmd];
+            }
+
+            var text = File.ReadAllText(filePath, Encoding.UTF8);
+            var commands = new List<string>();
             if (ext.Equals(".service", StringComparison.OrdinalIgnoreCase) ||
                 ext.Equals(".timer", StringComparison.OrdinalIgnoreCase) ||
                 ext.Equals(".desktop", StringComparison.OrdinalIgnoreCase))
@@ -881,24 +1070,476 @@ public sealed class PersistenceAndHostsGuard
                 foreach (var rawLine in text.Split('\n'))
                 {
                     var line = rawLine.Trim();
+                    string? extracted = null;
                     if (line.StartsWith("ExecStart=", StringComparison.OrdinalIgnoreCase))
                     {
-                        return line["ExecStart=".Length..].Trim();
+                        extracted = line["ExecStart=".Length..].Trim();
+                    }
+                    else if (line.StartsWith("ExecStartPre=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        extracted = line["ExecStartPre=".Length..].Trim();
+                    }
+                    else if (line.StartsWith("ExecStartPost=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        extracted = line["ExecStartPost=".Length..].Trim();
+                    }
+                    else if (line.StartsWith("Exec=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        extracted = line["Exec=".Length..].Trim();
                     }
 
-                    if (line.StartsWith("Exec=", StringComparison.OrdinalIgnoreCase))
+                    if (!string.IsNullOrWhiteSpace(extracted))
                     {
-                        return line["Exec=".Length..].Trim();
+                        // Strip systemd ExecStart prefix flags (-, @, +, !, !!, :) from the command.
+                        extracted = extracted.TrimStart('-', '@', '+', '!', ':').Trim();
+                        if (extracted.Length > 0)
+                        {
+                            commands.Add(extracted);
+                        }
                     }
                 }
             }
 
-            return string.Empty;
+            return commands;
         }
         catch
         {
             return null;
         }
+    }
+
+    internal static bool IsBinaryPlist(ReadOnlySpan<byte> bytes) =>
+        bytes.Length >= 8 &&
+        bytes[0] == (byte)'b' && bytes[1] == (byte)'p' && bytes[2] == (byte)'l' && bytes[3] == (byte)'i' &&
+        bytes[4] == (byte)'s' && bytes[5] == (byte)'t' && bytes[6] == (byte)'0' && bytes[7] == (byte)'0';
+
+    internal static string TryExtractBinaryPlistCommand(byte[] rawBytes, string? filePath = null)
+    {
+        if (!IsBinaryPlist(rawBytes))
+        {
+            return string.Empty;
+        }
+
+        // On macOS, prefer native plutil conversion when a file path is available.
+        if (OperatingSystem.IsMacOS() && !string.IsNullOrWhiteSpace(filePath) && !filePath.StartsWith('-'))
+        {
+            var xml = TryConvertBinaryPlistWithPlutil(filePath);
+            if (!string.IsNullOrWhiteSpace(xml))
+            {
+                var parsed = TryExtractPlistCommand(xml);
+                if (!string.IsNullOrWhiteSpace(parsed))
+                {
+                    return parsed;
+                }
+            }
+        }
+
+        // Cross-platform bounded bplist00 parser fallback (parses Program / ProgramArguments directly).
+        return TryParseBinaryPlistCommandFallback(rawBytes);
+    }
+
+    private static string? TryConvertBinaryPlistWithPlutil(string filePath)
+    {
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo("/usr/bin/plutil")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            psi.ArgumentList.Add("-convert");
+            psi.ArgumentList.Add("xml1");
+            psi.ArgumentList.Add("-o");
+            psi.ArgumentList.Add("-");
+            psi.ArgumentList.Add("--");
+            psi.ArgumentList.Add(filePath);
+
+            using var proc = System.Diagnostics.Process.Start(psi);
+            if (proc is null)
+            {
+                return null;
+            }
+
+            var output = proc.StandardOutput.ReadToEnd();
+            if (!proc.WaitForExit(1500))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return null;
+            }
+
+            return proc.ExitCode == 0 && output.Length <= 128 * 1024 ? output : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string TryParseBinaryPlistCommandFallback(byte[] bytes)
+    {
+        // bplist00 format: 8-byte magic + objects + offset table + 32-byte trailer.
+        if (bytes.Length < 40 || bytes.Length > 64 * 1024)
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            var trailerStart = bytes.Length - 32;
+            var offsetIntSize = bytes[trailerStart + 6];
+            var objectRefSize = bytes[trailerStart + 7];
+            var numObjects = ReadBigEndianUInt64(bytes, trailerStart + 8);
+            var topObject = ReadBigEndianUInt64(bytes, trailerStart + 16);
+            var offsetTableOffset = ReadBigEndianUInt64(bytes, trailerStart + 24);
+
+            if (offsetIntSize is < 1 or > 8 ||
+                objectRefSize is < 1 or > 4 ||
+                numObjects == 0 || numObjects > 4096 ||
+                topObject >= numObjects ||
+                offsetTableOffset < 8 ||
+                offsetTableOffset + (numObjects * offsetIntSize) > (ulong)trailerStart)
+            {
+                return string.Empty;
+            }
+
+            var offsets = new int[numObjects];
+            for (var i = 0; i < (int)numObjects; i++)
+            {
+                var off = ReadBigEndianSized(bytes, (int)offsetTableOffset + (i * offsetIntSize), offsetIntSize);
+                if (off < 8 || off >= (ulong)offsetTableOffset)
+                {
+                    return string.Empty;
+                }
+
+                offsets[i] = (int)off;
+            }
+
+            string? ReadStringObject(int objIdx)
+            {
+                if (objIdx < 0 || objIdx >= offsets.Length) return null;
+                var pos = offsets[objIdx];
+                if (pos >= bytes.Length) return null;
+                var marker = bytes[pos++];
+                var objType = marker & 0xF0;
+                if (objType != 0x50 && objType != 0x60) return null;
+                var count = ReadBplistLength(bytes, marker & 0x0F, ref pos);
+                if (count < 0 || count > 8192) return null;
+                if (objType == 0x50)
+                {
+                    if (pos + count > bytes.Length) return null;
+                    return Encoding.ASCII.GetString(bytes, pos, count).Trim();
+                }
+
+                var byteLen = count * 2;
+                if (pos + byteLen > bytes.Length) return null;
+                return Encoding.BigEndianUnicode.GetString(bytes, pos, byteLen).Trim();
+            }
+
+            List<string>? ReadStringArrayObject(int objIdx)
+            {
+                if (objIdx < 0 || objIdx >= offsets.Length) return null;
+                var pos = offsets[objIdx];
+                if (pos >= bytes.Length) return null;
+                var marker = bytes[pos++];
+                if ((marker & 0xF0) != 0xA0) return null;
+                var count = ReadBplistLength(bytes, marker & 0x0F, ref pos);
+                if (count <= 0 || count > 256 || pos + (count * objectRefSize) > bytes.Length) return null;
+                var list = new List<string>(count);
+                for (var i = 0; i < count; i++)
+                {
+                    var elemRef = (int)ReadBigEndianSized(bytes, pos + (i * objectRefSize), objectRefSize);
+                    var s = ReadStringObject(elemRef);
+                    if (!string.IsNullOrWhiteSpace(s))
+                    {
+                        list.Add(s);
+                    }
+                }
+
+                return list;
+            }
+
+            var rootPos = offsets[(int)topObject];
+            var rootMarker = bytes[rootPos++];
+            if ((rootMarker & 0xF0) != 0xD0)
+            {
+                return string.Empty;
+            }
+
+            var dictCount = ReadBplistLength(bytes, rootMarker & 0x0F, ref rootPos);
+            if (dictCount <= 0 || dictCount > 512 || rootPos + (dictCount * 2 * objectRefSize) > bytes.Length)
+            {
+                return string.Empty;
+            }
+
+            string? program = null;
+            List<string>? programArgs = null;
+            for (var i = 0; i < dictCount; i++)
+            {
+                var keyRef = (int)ReadBigEndianSized(bytes, rootPos + (i * objectRefSize), objectRefSize);
+                var valRef = (int)ReadBigEndianSized(bytes, rootPos + ((dictCount + i) * objectRefSize), objectRefSize);
+                var key = ReadStringObject(keyRef);
+                if (string.Equals(key, "Program", StringComparison.OrdinalIgnoreCase))
+                {
+                    program = ReadStringObject(valRef);
+                }
+                else if (string.Equals(key, "ProgramArguments", StringComparison.OrdinalIgnoreCase))
+                {
+                    programArgs = ReadStringArrayObject(valRef);
+                }
+            }
+
+            if (programArgs is { Count: > 0 })
+            {
+                if (!string.IsNullOrWhiteSpace(program) &&
+                    !string.Equals(programArgs[0], program, StringComparison.OrdinalIgnoreCase))
+                {
+                    return $"{program} {string.Join(' ', programArgs)}";
+                }
+
+                return string.Join(' ', programArgs);
+            }
+
+            return program ?? string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    private static int ReadBplistLength(byte[] bytes, int lowNibble, ref int pos)
+    {
+        if (lowNibble != 0x0F)
+        {
+            return lowNibble;
+        }
+
+        if (pos >= bytes.Length)
+        {
+            return -1;
+        }
+
+        var intMarker = bytes[pos++];
+        if ((intMarker & 0xF0) != 0x10)
+        {
+            return -1;
+        }
+
+        var size = 1 << (intMarker & 0x0F);
+        if (size is < 1 or > 8 || pos + size > bytes.Length)
+        {
+            return -1;
+        }
+
+        var val = ReadBigEndianSized(bytes, pos, size);
+        pos += size;
+        return val <= int.MaxValue ? (int)val : -1;
+    }
+
+    private static ulong ReadBigEndianUInt64(byte[] bytes, int offset) =>
+        ReadBigEndianSized(bytes, offset, 8);
+
+    private static ulong ReadBigEndianSized(byte[] bytes, int offset, int size)
+    {
+        ulong result = 0;
+        for (var i = 0; i < size; i++)
+        {
+            result = (result << 8) | bytes[offset + i];
+        }
+
+        return result;
+    }
+
+    private static readonly byte[] ShellLinkClsid =
+    [
+        0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
+    ];
+
+    /// <summary>
+    /// Bounded pure-C# MS-SHLLINK (.lnk) parser that extracts target path (LinkInfo /
+    /// EnvironmentVariableDataBlock / RelativePath) and command-line arguments without COM/Shell32.
+    /// </summary>
+    internal static string? TryExtractLnkCommand(byte[] bytes)
+    {
+        if (bytes is null || bytes.Length < 76 || bytes.Length > 64 * 1024)
+        {
+            return null;
+        }
+
+        try
+        {
+            var headerSize = BitConverter.ToUInt32(bytes, 0);
+            if (headerSize != 0x4C)
+            {
+                return null;
+            }
+
+            for (var i = 0; i < 16; i++)
+            {
+                if (bytes[4 + i] != ShellLinkClsid[i])
+                {
+                    return null;
+                }
+            }
+
+            var flags = BitConverter.ToUInt32(bytes, 20);
+            var hasTargetIdList = (flags & 0x01) != 0;
+            var hasLinkInfo = (flags & 0x02) != 0;
+            var hasName = (flags & 0x04) != 0;
+            var hasRelativePath = (flags & 0x08) != 0;
+            var hasWorkingDir = (flags & 0x10) != 0;
+            var hasArguments = (flags & 0x20) != 0;
+            var isUnicode = (flags & 0x80) != 0;
+
+            var offset = 76;
+            if (hasTargetIdList)
+            {
+                if (offset + 2 > bytes.Length) return null;
+                var idListSize = BitConverter.ToUInt16(bytes, offset);
+                offset += 2 + idListSize;
+                if (offset > bytes.Length) return null;
+            }
+
+            string? localBasePath = null;
+            if (hasLinkInfo)
+            {
+                if (offset + 4 > bytes.Length) return null;
+                var liStart = offset;
+                var liSize = (int)BitConverter.ToUInt32(bytes, liStart);
+                if (liSize < 28 || liStart + liSize > bytes.Length) return null;
+
+                var liHeaderSize = BitConverter.ToUInt32(bytes, liStart + 4);
+                var liFlags = BitConverter.ToUInt32(bytes, liStart + 8);
+                if ((liFlags & 0x01) != 0)
+                {
+                    var localBasePathOff = (int)BitConverter.ToUInt32(bytes, liStart + 16);
+                    var commonPathOff = (int)BitConverter.ToUInt32(bytes, liStart + 24);
+                    if (liHeaderSize >= 36 && liStart + 36 <= bytes.Length)
+                    {
+                        var localBasePathUniOff = (int)BitConverter.ToUInt32(bytes, liStart + 28);
+                        var commonPathUniOff = (int)BitConverter.ToUInt32(bytes, liStart + 32);
+                        if (localBasePathUniOff > 0 && liStart + localBasePathUniOff < liStart + liSize)
+                        {
+                            localBasePath = ReadNullTerminatedUnicode(bytes, liStart + localBasePathUniOff, liStart + liSize);
+                            if (commonPathUniOff > 0 && liStart + commonPathUniOff < liStart + liSize)
+                            {
+                                var suffix = ReadNullTerminatedUnicode(bytes, liStart + commonPathUniOff, liStart + liSize);
+                                if (!string.IsNullOrEmpty(suffix))
+                                {
+                                    localBasePath = (localBasePath ?? string.Empty) + suffix;
+                                }
+                            }
+                        }
+                    }
+
+                    if (string.IsNullOrEmpty(localBasePath) && localBasePathOff > 0 && liStart + localBasePathOff < liStart + liSize)
+                    {
+                        localBasePath = ReadNullTerminatedAscii(bytes, liStart + localBasePathOff, liStart + liSize);
+                        if (commonPathOff > 0 && liStart + commonPathOff < liStart + liSize)
+                        {
+                            var suffix = ReadNullTerminatedAscii(bytes, liStart + commonPathOff, liStart + liSize);
+                            if (!string.IsNullOrEmpty(suffix))
+                            {
+                                localBasePath = (localBasePath ?? string.Empty) + suffix;
+                            }
+                        }
+                    }
+                }
+
+                offset = liStart + liSize;
+            }
+
+            string? ReadCountedString()
+            {
+                if (offset + 2 > bytes.Length) return null;
+                var charCount = BitConverter.ToUInt16(bytes, offset);
+                offset += 2;
+                var byteLen = charCount * (isUnicode ? 2 : 1);
+                if (byteLen < 0 || offset + byteLen > bytes.Length)
+                {
+                    offset = bytes.Length;
+                    return null;
+                }
+
+                var s = isUnicode
+                    ? Encoding.Unicode.GetString(bytes, offset, byteLen)
+                    : Encoding.UTF8.GetString(bytes, offset, byteLen);
+                offset += byteLen;
+                return s.Trim('\0', ' ');
+            }
+
+            if (hasName) _ = ReadCountedString();
+            var relativePath = hasRelativePath ? ReadCountedString() : null;
+            if (hasWorkingDir) _ = ReadCountedString();
+            var arguments = hasArguments ? ReadCountedString() : null;
+            if ((flags & 0x40) != 0) _ = ReadCountedString(); // IconLocation
+
+            // Scan ExtraData blocks for EnvironmentVariableDataBlock (0xA0000001).
+            string? envTarget = null;
+            var blockIterations = 0;
+            while (offset + 8 <= bytes.Length && blockIterations++ < 32)
+            {
+                var blockSize = (int)BitConverter.ToUInt32(bytes, offset);
+                if (blockSize < 4 || offset + blockSize > bytes.Length)
+                {
+                    break;
+                }
+
+                var blockSig = BitConverter.ToUInt32(bytes, offset + 4);
+                if (blockSig == 0xA0000001 && blockSize >= 788)
+                {
+                    envTarget = ReadNullTerminatedUnicode(bytes, offset + 268, offset + 788);
+                    if (string.IsNullOrWhiteSpace(envTarget))
+                    {
+                        envTarget = ReadNullTerminatedAscii(bytes, offset + 8, offset + 268);
+                    }
+                }
+
+                offset += blockSize;
+            }
+
+            var target = !string.IsNullOrWhiteSpace(localBasePath)
+                ? localBasePath
+                : (!string.IsNullOrWhiteSpace(envTarget) ? envTarget : relativePath);
+
+            if (string.IsNullOrWhiteSpace(target) && string.IsNullOrWhiteSpace(arguments))
+            {
+                return null;
+            }
+
+            return string.IsNullOrWhiteSpace(arguments)
+                ? target!.Trim()
+                : $"{target?.Trim()} {arguments.Trim()}".Trim();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string ReadNullTerminatedAscii(byte[] bytes, int start, int limit)
+    {
+        var end = start;
+        while (end < limit && bytes[end] != 0)
+        {
+            end++;
+        }
+
+        return end > start ? Encoding.UTF8.GetString(bytes, start, end - start).Trim() : string.Empty;
+    }
+
+    private static string ReadNullTerminatedUnicode(byte[] bytes, int start, int limit)
+    {
+        var end = start;
+        while (end + 1 < limit && (bytes[end] != 0 || bytes[end + 1] != 0))
+        {
+            end += 2;
+        }
+
+        return end > start ? Encoding.Unicode.GetString(bytes, start, end - start).Trim() : string.Empty;
     }
 
     private static string TryExtractPlistCommand(string plistXml)

@@ -170,6 +170,12 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     private static readonly ConcurrentDictionary<string, bool> AuthenticodeCache = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, byte> AuthenticodeInFlight = new(StringComparer.OrdinalIgnoreCase);
     internal static Func<string, bool>? SignatureVerifierForTests { get; set; }
+    internal static Func<string, Task<bool>>? AsyncSignatureVerifierForTests { get; set; }
+    internal static void ClearAuthenticodeCacheForTests()
+    {
+        AuthenticodeCache.Clear();
+        AuthenticodeInFlight.Clear();
+    }
     private readonly ConcurrentQueue<(NormalizedBehaviorEvent Ev, NeuralScoreResult Score, DateTimeOffset NowUtc)> _pendingScoredEvents = new();
     private int _scoredFlushScheduled;
     private const int MaxRecentScoredEvents = 100;
@@ -188,8 +194,11 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
 
     private static readonly HashSet<string> TrustedP2pAndMediaProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "qbittorrent", "transmission", "transmission-qt", "transmission-gtk", "deluge", "deluged",
-        "obs64", "obs", "tor",
+        "qbittorrent", "transmission", "transmission-qt", "transmission-gtk", "transmission-daemon",
+        "deluge", "deluged", "deluge-gtk", "utorrent", "bittorrent", "aria2c", "rtorrent",
+        "vuze", "biglybt", "nicotine", "slskd", "syncthing", "resilio-sync", "rslsync",
+        "ipfs", "kubo", "obs64", "obs", "vlc", "mpv", "plex", "plexmediaserver",
+        "jellyfin", "embyserver", "kodi", "spotify", "discord", "zoom", "teams", "steam", "tor",
     };
 
     private static readonly HashSet<string> AiAgentProcessNames = new(StringComparer.OrdinalIgnoreCase)
@@ -312,26 +321,26 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
                 PruneObservedFlows(now);
             }
 
+            // Defer enqueue on Authenticode/catalog/codesign cache miss for staging or user-writable
+            // binaries so first-seen signed Downloads/Temp installers are not falsely flagged as unsigned.
+            if (NeedsSignatureVerification(normalizedApp, appPath) &&
+                !TryGetCachedAuthenticodeSignature(appPath, out _))
+            {
+                perAppEnqueued ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                perAppEnqueued[normalizedApp] = perAppEnqueued.TryGetValue(normalizedApp, out var pendingCount) ? pendingCount + 1 : 1;
+                enqueued++;
+                _ = VerifySignatureAndEnqueueNetworkFlowAsync(
+                    appName,
+                    appPath,
+                    row.ProcessId,
+                    host,
+                    port,
+                    isLocalOrPrivate);
+                continue;
+            }
+
             var ev = BuildObservedNetworkFlowEvent(appName, appPath, host, port, isLocalOrPrivate);
-            if (_entityAppPaths is not null && !string.IsNullOrWhiteSpace(appPath))
-            {
-                if (_entityAppPaths.Count >= 512)
-                {
-                    _entityAppPaths.Clear();
-                }
-
-                _entityAppPaths[ev.EntityId] = appPath.Trim();
-            }
-
-            if (_entityProcessIds is not null && row.ProcessId > 0)
-            {
-                if (_entityProcessIds.Count >= 512)
-                {
-                    _entityProcessIds.Clear();
-                }
-
-                _entityProcessIds[ev.EntityId] = row.ProcessId;
-            }
+            RecordObservedEntityMetadata(ev.EntityId, appPath, row.ProcessId);
 
             if (_client.TryEnqueue(ev))
             {
@@ -348,6 +357,144 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         }
     }
 
+    private void RecordObservedEntityMetadata(string entityId, string? appPath, int processId)
+    {
+        if (_entityAppPaths is not null && !string.IsNullOrWhiteSpace(appPath))
+        {
+            if (_entityAppPaths.Count >= 512)
+            {
+                _entityAppPaths.Clear();
+            }
+
+            _entityAppPaths[entityId] = appPath.Trim();
+        }
+
+        if (_entityProcessIds is not null && processId > 0)
+        {
+            if (_entityProcessIds.Count >= 512)
+            {
+                _entityProcessIds.Clear();
+            }
+
+            _entityProcessIds[entityId] = processId;
+        }
+    }
+
+    private async Task VerifySignatureAndEnqueueNetworkFlowAsync(
+        string appName,
+        string appPath,
+        int processId,
+        string host,
+        int port,
+        bool isLocalOrPrivate)
+    {
+        try
+        {
+            await VerifyAndCacheAuthenticodeSignatureAsync(appPath).ConfigureAwait(false);
+            if (_disposed || !NeuralEnabled || !_client.IsRunning)
+            {
+                return;
+            }
+
+            var ev = BuildObservedNetworkFlowEvent(appName, appPath, host, port, isLocalOrPrivate);
+            RecordObservedEntityMetadata(ev.EntityId, appPath, processId);
+            _ = _client.TryEnqueue(ev);
+        }
+        catch
+        {
+            // Non-fatal background verification.
+        }
+    }
+
+    internal static bool IsTempOrDownloadsStagingPath(string? appPath)
+    {
+        if (string.IsNullOrWhiteSpace(appPath))
+        {
+            return false;
+        }
+
+        var path = appPath.Trim();
+        if (path.Contains("/tmp/.mount_", StringComparison.Ordinal) ||
+            path.Contains(@"\tmp\.mount_", StringComparison.OrdinalIgnoreCase))
+        {
+            return !LocalThreatHeuristics.IsVerifiedLinuxAppImageMount(path);
+        }
+
+        return path.Contains(@"\Temp\", StringComparison.OrdinalIgnoreCase) ||
+               path.Contains(@"\Tmp\", StringComparison.OrdinalIgnoreCase) ||
+               path.Contains(@"\Downloads\", StringComparison.OrdinalIgnoreCase) ||
+               path.Contains(@"\Users\Public\", StringComparison.OrdinalIgnoreCase) ||
+               path.Contains("/tmp/", StringComparison.OrdinalIgnoreCase) ||
+               path.Contains("/var/tmp/", StringComparison.OrdinalIgnoreCase) ||
+               path.Contains("/dev/shm/", StringComparison.OrdinalIgnoreCase) ||
+               path.Contains("/Downloads/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool IsUserWritableAppPath(string? appPath)
+    {
+        if (string.IsNullOrWhiteSpace(appPath))
+        {
+            return false;
+        }
+
+        var path = appPath.Trim();
+        if (path.Contains(@"\Windows\", StringComparison.OrdinalIgnoreCase) ||
+            path.Contains(@"\Program Files\", StringComparison.OrdinalIgnoreCase) ||
+            path.Contains(@"\Program Files (x86)\", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("/Applications/", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("/System/", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("/usr/", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("/bin/", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("/sbin/", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (path.Contains(@"\AppData\", StringComparison.OrdinalIgnoreCase) ||
+            path.Contains(@"\ProgramData\", StringComparison.OrdinalIgnoreCase) ||
+            path.Contains("/AppData/", StringComparison.OrdinalIgnoreCase) ||
+            path.Contains("/ProgramData/", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("/home/", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("/Users/", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("~/", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrWhiteSpace(userProfile) &&
+            path.StartsWith(userProfile.TrimEnd('\\', '/') + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool NeedsSignatureVerification(string normalizedApp, string? appPath)
+    {
+        if (string.IsNullOrWhiteSpace(appPath) || LolbinProcessNames.Contains(normalizedApp))
+        {
+            return false;
+        }
+
+        var isTemp = IsTempOrDownloadsStagingPath(appPath);
+        if (isTemp)
+        {
+            return true;
+        }
+
+        if (BrowserProcessNames.Contains(normalizedApp) ||
+            TrustedP2pAndMediaProcessNames.Contains(normalizedApp) ||
+            AiAgentProcessNames.Contains(normalizedApp) ||
+            IdeAndDevProcessNames.Contains(normalizedApp))
+        {
+            return false;
+        }
+
+        return IsUserWritableAppPath(appPath);
+    }
+
     internal static NormalizedBehaviorEvent BuildObservedNetworkFlowEvent(
         string appName,
         string appPath,
@@ -357,14 +504,8 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     {
         var normalizedApp = NormalizeProcessFamily(appName);
         var isIpLiteral = IPAddress.TryParse(host, out _);
-        var isTempOrDownloads =
-            appPath.Contains(@"\Temp\", StringComparison.OrdinalIgnoreCase) ||
-            appPath.Contains(@"\Tmp\", StringComparison.OrdinalIgnoreCase) ||
-            appPath.Contains(@"\Downloads\", StringComparison.OrdinalIgnoreCase) ||
-            appPath.Contains(@"\Users\Public\", StringComparison.OrdinalIgnoreCase) ||
-            appPath.Contains("/tmp/", StringComparison.OrdinalIgnoreCase) ||
-            appPath.Contains("/var/tmp/", StringComparison.OrdinalIgnoreCase) ||
-            appPath.Contains("/Downloads/", StringComparison.OrdinalIgnoreCase);
+        var isTempOrDownloads = IsTempOrDownloadsStagingPath(appPath);
+        var isUserWritablePath = IsUserWritableAppPath(appPath);
 
         var isSystemDir =
             appPath.Contains(@"\Windows\", StringComparison.OrdinalIgnoreCase) ||
@@ -377,22 +518,36 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         var isLoopbackDest = (IPAddress.TryParse(host, out var parsedHostIp) &&
                               IPAddress.IsLoopback(parsedHostIp.IsIPv4MappedToIPv6 ? parsedHostIp.MapToIPv4() : parsedHostIp)) ||
                              string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase);
-        var isHighRiskC2Port = HighRiskC2Ports.Contains(port) && !isLoopbackDest;
-        var hasValidTempSignature = isTempOrDownloads && !isLolbin && HasTrustedAuthenticodeSignature(appPath);
+        var isLanExemptDevPort = (port == 9222 || port == 9001) && isLocalOrPrivate;
+        var isHighRiskC2Port = HighRiskC2Ports.Contains(port) && !isLoopbackDest && !isLanExemptDevPort;
+        var hasValidSignature = (isTempOrDownloads || isUserWritablePath) && !isLolbin && HasTrustedAuthenticodeSignature(appPath);
         var isProtectedInfraDomain = !string.IsNullOrWhiteSpace(host) &&
             LocalThreatHeuristics.IsProtectedInfrastructureIndicator(host);
+        var isCalmProtectedCliFetch =
+            (string.Equals(normalizedApp, "curl", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(normalizedApp, "wget", StringComparison.OrdinalIgnoreCase)) &&
+            isProtectedInfraDomain &&
+            (port == 80 || port == 443);
 
         string parentClass;
         bool isSigned;
         bool userTrusted;
         bool destIsNew;
+        var effectiveIsLolbin = isLolbin && !isCalmProtectedCliFetch;
 
-        if (isTempOrDownloads && !hasValidTempSignature)
+        if (isTempOrDownloads && !hasValidSignature)
         {
             parentClass = "unknown";
             isSigned = false;
             userTrusted = false;
             destIsNew = true;
+        }
+        else if (isCalmProtectedCliFetch)
+        {
+            parentClass = "system";
+            isSigned = true;
+            userTrusted = true;
+            destIsNew = false;
         }
         else if (isLolbin)
         {
@@ -429,10 +584,20 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             userTrusted = true;
             destIsNew = isHighRiskC2Port;
         }
-        else if (isHighRiskC2Port)
+        else if (isUserWritablePath && !hasValidSignature)
         {
+            // Never fabricate isSigned=true / parentClass="system" / userTrusted=true for
+            // unsigned binaries residing in %APPDATA%, %LOCALAPPDATA%, ProgramData, or $HOME.
             parentClass = "unknown";
             isSigned = false;
+            userTrusted = false;
+            destIsNew = true;
+        }
+        else if (isHighRiskC2Port)
+        {
+            // Never force isSigned=false solely by destination port.
+            parentClass = "system";
+            isSigned = true;
             userTrusted = false;
             destIsNew = true;
         }
@@ -453,8 +618,8 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             Text: $"outbound {normalizedApp} -> {host}:{port}",
             IsSignedBinary: isSigned,
             IsSystemDir: isSystemDir,
-            IsTempOrDownloads: isTempOrDownloads && !hasValidTempSignature,
-            IsLolbin: isLolbin,
+            IsTempOrDownloads: isTempOrDownloads && !hasValidSignature,
+            IsLolbin: effectiveIsLolbin,
             DestIsPublic: !isLocalOrPrivate,
             DestIsNewEndpoint: destIsNew,
             DestPort: port,
@@ -609,6 +774,28 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     /// calls to known protected infrastructure domains before forwarding to <c>locktier-neurald</c>.
     /// Any shell metacharacter or command chaining fails closed.
     /// </summary>
+    internal static string NormalizeUnicodeDashes(string input)
+    {
+        if (string.IsNullOrEmpty(input))
+        {
+            return input;
+        }
+
+        if (input.IndexOfAny(['\u2010', '\u2011', '\u2012', '\u2013', '\u2014', '\u2015', '\u2212']) < 0)
+        {
+            return input;
+        }
+
+        return input
+            .Replace('\u2010', '-')
+            .Replace('\u2011', '-')
+            .Replace('\u2012', '-')
+            .Replace('\u2013', '-')
+            .Replace('\u2014', '-')
+            .Replace('\u2015', '-')
+            .Replace('\u2212', '-');
+    }
+
     internal static bool IsBenignTelemetryProcessSpawn(string normalizedApp, string commandLine)
     {
         if (string.IsNullOrWhiteSpace(commandLine))
@@ -616,7 +803,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             return false;
         }
 
-        var trimmed = commandLine.Trim();
+        var trimmed = NormalizeUnicodeDashes(commandLine.Trim());
         if (trimmed.IndexOfAny([';', '&', '`', '$', '(', ')', '<', '>', '\r', '\n']) >= 0)
         {
             return false;
@@ -689,14 +876,8 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         }
 
         var path = (appPath ?? string.Empty).Trim();
-        var isTempOrDownloads =
-            path.Contains(@"\Temp\", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains(@"\Tmp\", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains(@"\Downloads\", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains(@"\Users\Public\", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains("/tmp/", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains("/var/tmp/", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains("/Downloads/", StringComparison.OrdinalIgnoreCase);
+        var isTempOrDownloads = IsTempOrDownloadsStagingPath(path);
+        var isUserWritablePath = IsUserWritableAppPath(path);
 
         var isSystemDir =
             path.Contains(@"\Windows\", StringComparison.OrdinalIgnoreCase) ||
@@ -706,8 +887,8 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             path.StartsWith("/sbin/", StringComparison.OrdinalIgnoreCase);
 
         var isLolbin = LolbinProcessNames.Contains(normalizedApp);
-        var hasValidTempSignature = isTempOrDownloads && !isLolbin && HasTrustedAuthenticodeSignature(path);
-        var isSigned = isSystemDir || !isTempOrDownloads || hasValidTempSignature;
+        var hasValidSignature = (isTempOrDownloads || isUserWritablePath) && !isLolbin && HasTrustedAuthenticodeSignature(path);
+        var isSigned = isSystemDir || (!isTempOrDownloads && !isUserWritablePath) || hasValidSignature;
         var isProtectedInfraDomain = HasOnlyProtectedHttpsUrls(commandLine);
         var snippet = commandLine.Trim();
         if (snippet.Length > 384)
@@ -719,14 +900,145 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             EntityId: processId > 0 ? $"proc:{normalizedApp}:{processId}" : $"proc:{normalizedApp}",
             Surface: "process_spawn",
             AppFamily: normalizedApp,
-            ParentClass: isLolbin ? "shell" : "system",
+            ParentClass: isLolbin ? "shell" : (isSigned ? "system" : "unknown"),
             Text: snippet,
             IsSignedBinary: isSigned,
             IsSystemDir: isSystemDir,
-            IsTempOrDownloads: isTempOrDownloads && !hasValidTempSignature,
+            IsTempOrDownloads: isTempOrDownloads && !hasValidSignature,
             IsLolbin: isLolbin,
             IsProtectedInfraDomain: isProtectedInfraDomain,
             UserTrustedApp: !isLolbin && isSigned && !isTempOrDownloads);
+    }
+
+    internal static bool TryGetCachedAuthenticodeSignature(string? filePath, out bool isSigned)
+    {
+        isSigned = false;
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            return true;
+        }
+
+        if (SignatureVerifierForTests is not null)
+        {
+            isSigned = SignatureVerifierForTests(filePath);
+            return true;
+        }
+
+        var trimmed = filePath.Trim();
+        if (AsyncSignatureVerifierForTests is not null)
+        {
+            var asyncKey = $"async-test|{trimmed}";
+            return AuthenticodeCache.TryGetValue(asyncKey, out isSigned);
+        }
+
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS())
+        {
+            return true;
+        }
+
+        if (!TryBuildAuthenticodeCacheKey(trimmed, out var cacheKey, out _))
+        {
+            return true;
+        }
+
+        return AuthenticodeCache.TryGetValue(cacheKey, out isSigned);
+    }
+
+    private static bool TryBuildAuthenticodeCacheKey(string trimmed, out string cacheKey, out bool isMacBundle)
+    {
+        cacheKey = string.Empty;
+        isMacBundle = false;
+        try
+        {
+            var fileInfo = new FileInfo(trimmed);
+            if (fileInfo.Exists)
+            {
+                cacheKey = $"{trimmed}|{fileInfo.Length}|{fileInfo.LastWriteTimeUtc.Ticks}";
+                return true;
+            }
+
+            if (OperatingSystem.IsMacOS() &&
+                trimmed.EndsWith(".app", StringComparison.OrdinalIgnoreCase) &&
+                Directory.Exists(trimmed))
+            {
+                isMacBundle = true;
+                var dirInfo = new DirectoryInfo(trimmed);
+                cacheKey = $"{trimmed}|dir|{dirInfo.LastWriteTimeUtc.Ticks}";
+                return true;
+            }
+        }
+        catch
+        {
+        }
+
+        return false;
+    }
+
+    private static async Task<bool> VerifyAndCacheAuthenticodeSignatureAsync(string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            return false;
+        }
+
+        var trimmed = filePath.Trim();
+        if (AsyncSignatureVerifierForTests is { } asyncVerifier)
+        {
+            var asyncKey = $"async-test|{trimmed}";
+            if (AuthenticodeCache.TryGetValue(asyncKey, out var cachedAsync))
+            {
+                return cachedAsync;
+            }
+
+            var verifiedAsync = await asyncVerifier(trimmed).ConfigureAwait(false);
+            if (AuthenticodeCache.Count >= 512)
+            {
+                AuthenticodeCache.Clear();
+            }
+
+            AuthenticodeCache[asyncKey] = verifiedAsync;
+            return verifiedAsync;
+        }
+
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS())
+        {
+            return false;
+        }
+
+        if (!TryBuildAuthenticodeCacheKey(trimmed, out var cacheKey, out var isMacBundle))
+        {
+            return false;
+        }
+
+        if (AuthenticodeCache.TryGetValue(cacheKey, out var cached))
+        {
+            return cached;
+        }
+
+        return await Task.Run(() =>
+        {
+            try
+            {
+                var verified = false;
+                if (File.Exists(trimmed) || (isMacBundle && Directory.Exists(trimmed)))
+                {
+                    verified = LocalThreatHeuristics.HasTrustedAuthenticodeSignature(trimmed);
+                }
+
+                if (AuthenticodeCache.Count >= 512)
+                {
+                    AuthenticodeCache.Clear();
+                }
+
+                AuthenticodeCache[cacheKey] = verified;
+                return verified;
+            }
+            catch
+            {
+                AuthenticodeCache[cacheKey] = false;
+                return false;
+            }
+        }).ConfigureAwait(false);
     }
 
     internal static bool HasTrustedAuthenticodeSignature(string? filePath)
@@ -741,6 +1053,12 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             return SignatureVerifierForTests(filePath);
         }
 
+        var trimmed = filePath.Trim();
+        if (AsyncSignatureVerifierForTests is not null)
+        {
+            return AuthenticodeCache.TryGetValue($"async-test|{trimmed}", out var cachedAsync) && cachedAsync;
+        }
+
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS())
         {
             return false;
@@ -748,23 +1066,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
 
         try
         {
-            var trimmed = filePath.Trim();
-            string cacheKey;
-            var isMacBundle = false;
-            var fileInfo = new FileInfo(trimmed);
-            if (fileInfo.Exists)
-            {
-                cacheKey = $"{trimmed}|{fileInfo.Length}|{fileInfo.LastWriteTimeUtc.Ticks}";
-            }
-            else if (OperatingSystem.IsMacOS() &&
-                     trimmed.EndsWith(".app", StringComparison.OrdinalIgnoreCase) &&
-                     Directory.Exists(trimmed))
-            {
-                isMacBundle = true;
-                var dirInfo = new DirectoryInfo(trimmed);
-                cacheKey = $"{trimmed}|dir|{dirInfo.LastWriteTimeUtc.Ticks}";
-            }
-            else
+            if (!TryBuildAuthenticodeCacheKey(trimmed, out var cacheKey, out var isMacBundle))
             {
                 return false;
             }
@@ -783,9 +1085,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
                         var verified = false;
                         if (File.Exists(trimmed) || (isMacBundle && Directory.Exists(trimmed)))
                         {
-                            verified = OperatingSystem.IsWindows()
-                                ? VerifyWindowsAuthenticode(trimmed)
-                                : VerifyMacOsCodeSignature(trimmed);
+                            verified = LocalThreatHeuristics.HasTrustedAuthenticodeSignature(trimmed);
                         }
 
                         if (AuthenticodeCache.Count >= 512)

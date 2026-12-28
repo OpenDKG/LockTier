@@ -32,23 +32,30 @@ public static class LocalThreatHeuristics
         ("ledger", ["ledger.com", "ledgerwallet.com", "ledger-cli.org", "ledgerlive.com"]),
         ("trezor", ["trezor.io"]),
         ("rabby", ["rabby.io"]),
-        ("binance", ["binance.com", "binance.us", "binance.vision"]),
+        ("binance", ["binance.com", "binance.us", "binance.vision", "binance.tr", "binance.jp", "binance.org"]),
         ("coinbase", ["coinbase.com", "coinbase.cloud"]),
         ("kraken", ["kraken.com", "kraken.io", "gitkraken.com"]),
         ("exodus", ["exodus.com", "exodusmovement.com"]),
         ("trustwallet", ["trustwallet.com"]),
         ("uniswap", ["uniswap.org", "uniswapfoundation.org"]),
         ("opensea", ["opensea.io", "openseauserdata.com"]),
-        ("paypal", ["paypal.com"]),
-        ("microsoft", ["microsoft.com", "microsoftonline.com", "microsoftonline.us", "partner.microsoftonline.cn", "microsoftonline.de", "live.com", "office.com", "azure.com", "sharepoint.com", "onedrive.com"]),
+        ("paypal", ["paypal.com", "paypal.me"]),
+        ("microsoft", ["microsoft.com", "microsoft365.com", "microsoftonline.com", "microsoftonline.us", "partner.microsoftonline.cn", "microsoftonline.de", "live.com", "office.com", "azure.com", "sharepoint.com", "onedrive.com"]),
     ];
 
-    // Generic English words that also name crypto brands: require a phishing keyword, suspicious
-    // TLD, or brand-token boundary (e.g. ledger-support.com / phantom-wallet.io) so unrelated
-    // technical domains like generalledger.io or gitkraken.com do not false-positive.
+    // Generic/localized English or Czech words that also name crypto brands: require a phishing
+    // keyword or suspicious TLD so unrelated legitimate domains (generalledger.io, gitkraken.com,
+    // trezor.cz) do not false-positive.
     private static readonly HashSet<string> AmbiguousWordCryptoBrands = new(StringComparer.OrdinalIgnoreCase)
     {
-        "phantom", "ledger", "kraken", "exodus",
+        "phantom", "ledger", "kraken", "exodus", "trezor",
+    };
+
+    // Short or easily-embedded brand tokens that must match on a token/word boundary (or adjacent
+    // to a phishing keyword) so unrelated words like crabby.com or openseamap.org do not FP.
+    private static readonly HashSet<string> BoundaryMatchedBrands = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "rabby", "opensea", "trezor", "phantom", "ledger", "kraken", "exodus",
     };
 
     private static readonly string[] PhishKeywords =
@@ -65,7 +72,15 @@ public static class LocalThreatHeuristics
     private static readonly string[] TempPathMarkers =
     [
         "\\temp\\", "\\tmp\\", "\\downloads\\", "\\appdata\\local\\temp\\",
+        "\\users\\public\\", "\\dev\\shm\\",
     ];
+
+    private static readonly ConcurrentDictionary<string, bool> SignatureCache = new(StringComparer.OrdinalIgnoreCase);
+
+    internal static Func<string?>? MountInfoReaderForTests { get; set; }
+    internal static Func<string, bool>? MacOsCodesignVerifierForTests { get; set; }
+
+    internal static void ClearSignatureCacheForTests() => SignatureCache.Clear();
 
     private static readonly ConcurrentDictionary<string, DateTimeOffset> Cooldown = new(StringComparer.OrdinalIgnoreCase);
 
@@ -355,7 +370,14 @@ public static class LocalThreatHeuristics
     {
         foreach (var (brand, officialRoots) in ProtectedBrands)
         {
-            if (!domain.Contains(brand, StringComparison.Ordinal))
+            if (BoundaryMatchedBrands.Contains(brand))
+            {
+                if (!ContainsBrandToken(domain, brand))
+                {
+                    continue;
+                }
+            }
+            else if (!domain.Contains(brand, StringComparison.Ordinal))
             {
                 continue;
             }
@@ -385,6 +407,53 @@ public static class LocalThreatHeuristics
         }
 
         return null;
+    }
+
+    private static bool ContainsBrandToken(string domain, string brand)
+    {
+        var index = 0;
+        while ((index = domain.IndexOf(brand, index, StringComparison.Ordinal)) >= 0)
+        {
+            var end = index + brand.Length;
+            var beforeOk = index == 0 || !char.IsAsciiLetter(domain[index - 1]) ||
+                           EndsWithPhishKeyword(domain.AsSpan(0, index));
+            var afterOk = end >= domain.Length || !char.IsAsciiLetter(domain[end]) ||
+                          StartsWithPhishKeyword(domain.AsSpan(end));
+            if (beforeOk && afterOk)
+            {
+                return true;
+            }
+
+            index = end;
+        }
+
+        return false;
+    }
+
+    private static bool EndsWithPhishKeyword(ReadOnlySpan<char> prefix)
+    {
+        foreach (var kw in PhishKeywords)
+        {
+            if (prefix.EndsWith(kw.AsSpan(), StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool StartsWithPhishKeyword(ReadOnlySpan<char> suffix)
+    {
+        foreach (var kw in PhishKeywords)
+        {
+            if (suffix.StartsWith(kw.AsSpan(), StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool ContainsPhishKeywordToken(string domain, string brand, string keyword)
@@ -485,7 +554,8 @@ public static class LocalThreatHeuristics
                 !firstLabel.Contains('-', StringComparison.Ordinal) &&
                 entropy >= 4.05 &&
                 !IsProtectedInfrastructureIndicator(canonical) &&
-                !IsHeuristicExemptSharedHostingHost(canonical))
+                !IsHeuristicExemptSharedHostingHost(canonical) &&
+                !IsHeuristicExemptCdnHost(canonical))
             {
                 return new LocalHeuristicMatch(
                     $"ioc:domain:{canonical}",
@@ -500,7 +570,8 @@ public static class LocalThreatHeuristics
         // base64 labels contain '-' which the DGA branch skips. Inspect every label left of the
         // TLD for long high-entropy hex or base64/base32-like tunnel chunks.
         if (!IsProtectedInfrastructureIndicator($"ioc:domain:{canonical}") &&
-            !IsHeuristicExemptSharedHostingHost(canonical))
+            !IsHeuristicExemptSharedHostingHost(canonical) &&
+            !IsHeuristicExemptCdnHost(canonical))
         {
             var labels = canonical.Split('.');
             for (var index = 0; index < labels.Length - 1; index++)
@@ -514,7 +585,7 @@ public static class LocalThreatHeuristics
                 var labelEntropy = ShannonEntropy(label);
                 var hexOnly = label.All(Uri.IsHexDigit);
                 if ((hexOnly && labelEntropy >= 3.0) ||
-                    (label.Length >= 32 && labelEntropy >= 4.0))
+                    (label.Length >= 32 && labelEntropy >= 4.0 && !IsMultiWordHyphenatedEnglishLabel(label)))
                 {
                     return new LocalHeuristicMatch(
                         $"ioc:domain:{canonical}",
@@ -526,6 +597,69 @@ public static class LocalThreatHeuristics
         }
 
         return null;
+    }
+
+    private static bool IsMultiWordHyphenatedEnglishLabel(string label)
+    {
+        if (!label.Contains('-', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var parts = label.Split('-');
+        if (parts.Length < 3)
+        {
+            return false;
+        }
+
+        var englishWordParts = 0;
+        foreach (var part in parts)
+        {
+            if (part.Length == 0 || part.Length >= 16)
+            {
+                return false;
+            }
+
+            var letters = 0;
+            var digits = 0;
+            var hasVowel = false;
+            foreach (var ch in part)
+            {
+                if (ch is >= 'a' and <= 'z')
+                {
+                    letters++;
+                    if (ch is 'a' or 'e' or 'i' or 'o' or 'u' or 'y')
+                    {
+                        hasVowel = true;
+                    }
+                }
+                else if (ch is >= '0' and <= '9')
+                {
+                    digits++;
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            if (digits >= 4 || (digits > 0 && part.Length > 6))
+            {
+                return false;
+            }
+
+            if (digits == 0)
+            {
+                if (part.Length >= 4 && !hasVowel)
+                {
+                    return false;
+                }
+
+                englishWordParts++;
+            }
+        }
+
+        return englishWordParts * 4 >= parts.Length * 3;
     }
 
     private static LocalHeuristicMatch? CheckSuspiciousTempOutbound(string rawIndicator, string processPath)
@@ -542,12 +676,10 @@ public static class LocalThreatHeuristics
             return null;
         }
 
-        // R36: A bare allowlisted filename (update.exe, setup.exe, svchost.exe, installer.exe,
-        // ...) must not exempt a binary running from a staging folder: malware can simply copy
-        // itself under a trusted updater name. Only the vendor setup service folder and Linux
-        // AppImage FUSE mounts (/tmp/.mount_*) are exempt by path.
-        if (normPath.Contains("microsoft.visualstudio.setup.service", StringComparison.Ordinal) ||
-            normPath.Contains("\\tmp\\.mount_", StringComparison.Ordinal))
+        // R36/Wave3A: Never exempt unanchored folder names (like microsoft.visualstudio.setup.service)
+        // or bare filenames. Only genuine Linux read-only FUSE AppImage mounts verified via
+        // /proc/self/mountinfo are exempt by path; signed vendor setup binaries pass via Authenticode.
+        if (IsVerifiedLinuxAppImageMount(processPath))
         {
             return null;
         }
@@ -561,22 +693,145 @@ public static class LocalThreatHeuristics
             ? rawIndicator["ioc:ip:".Length..]
             : rawIndicator;
 
-        // Only flag IPv4 raw-IP connections from Temp/Downloads; modern installers/CDNs routinely use IPv6.
-        if (IPAddress.TryParse(candidate, out var ip) &&
-            ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
-            !IPAddress.IsLoopback(ip) &&
-            !IsPrivateIp(ip) &&
-            !IsKnownLegitimateServiceIp(ip) &&
-            !IsBroadCloudIaasRange(ip))
+        // Only flag IPv4 (including unmapped IPv4-mapped IPv6 ::ffff:a.b.c.d) raw-IP connections
+        // from Temp/Downloads; modern installers/CDNs routinely use native IPv6.
+        if (IPAddress.TryParse(candidate, out var ip))
         {
-            return new LocalHeuristicMatch(
-                $"ioc:ip:{ip}",
-                "security:malware",
-                $"Executable in temporary/downloads folder contacted external raw IP {ip}",
-                0.70);
+            if (ip.IsIPv4MappedToIPv6)
+            {
+                ip = ip.MapToIPv4();
+            }
+
+            if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
+                !IPAddress.IsLoopback(ip) &&
+                !IsPrivateIp(ip) &&
+                !IsKnownLegitimateServiceIp(ip) &&
+                !IsBroadCloudIaasRange(ip))
+            {
+                return new LocalHeuristicMatch(
+                    $"ioc:ip:{ip}",
+                    "security:malware",
+                    $"Executable in temporary/downloads folder contacted external raw IP {ip}",
+                    0.70);
+            }
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Verifies that <paramref name="rawPath"/> resides under a Linux <c>/tmp/.mount_*</c>
+    /// mount point that <c>/proc/self/mountinfo</c> confirms is a read-only (<c>ro</c>) FUSE
+    /// AppImage mount. Fails closed on non-Linux hosts (unless a test reader is supplied) and
+    /// for writable or non-FUSE directories under <c>/tmp/.mount_*</c>.
+    /// </summary>
+    public static bool IsVerifiedLinuxAppImageMount(string? rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            return false;
+        }
+
+        var normalized = rawPath.Trim().Trim('"', '\'').Replace('\\', '/');
+        if (!normalized.StartsWith("/tmp/.mount_", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        // Reject path traversal out of the mount point.
+        if (normalized.Contains("/../", StringComparison.Ordinal) ||
+            normalized.EndsWith("/..", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var afterPrefix = normalized["/tmp/.mount_".Length..];
+        var nextSlash = afterPrefix.IndexOf('/');
+        var mountSegment = nextSlash >= 0 ? afterPrefix[..nextSlash] : afterPrefix;
+        if (string.IsNullOrWhiteSpace(mountSegment) ||
+            mountSegment.IndexOfAny([' ', '\t', '\r', '\n', '\0']) >= 0)
+        {
+            return false;
+        }
+
+        var mountDir = "/tmp/.mount_" + mountSegment;
+        string? mountInfoContent;
+        try
+        {
+            if (MountInfoReaderForTests is not null)
+            {
+                mountInfoContent = MountInfoReaderForTests();
+            }
+            else if (OperatingSystem.IsLinux() && File.Exists("/proc/self/mountinfo"))
+            {
+                mountInfoContent = File.ReadAllText("/proc/self/mountinfo");
+            }
+            else
+            {
+                return false;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(mountInfoContent))
+        {
+            return false;
+        }
+
+        foreach (var rawLine in mountInfoContent.Split('\n'))
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0)
+            {
+                continue;
+            }
+
+            var tokens = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length < 9)
+            {
+                continue;
+            }
+
+            var mountPoint = tokens[4].Replace(@"\040", " ", StringComparison.Ordinal);
+            if (!string.Equals(mountPoint, mountDir, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var mountOptions = tokens[5].Split(',', StringSplitOptions.RemoveEmptyEntries);
+            var isReadOnly = false;
+            foreach (var opt in mountOptions)
+            {
+                if (string.Equals(opt, "ro", StringComparison.Ordinal))
+                {
+                    isReadOnly = true;
+                    break;
+                }
+            }
+
+            if (!isReadOnly)
+            {
+                continue;
+            }
+
+            var sepIdx = Array.IndexOf(tokens, "-", 6);
+            if (sepIdx < 6 || sepIdx + 1 >= tokens.Length)
+            {
+                continue;
+            }
+
+            var fsType = tokens[sepIdx + 1];
+            if (string.Equals(fsType, "fuse", StringComparison.OrdinalIgnoreCase) ||
+                fsType.StartsWith("fuse.", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -701,7 +956,7 @@ public static class LocalThreatHeuristics
     private static readonly string[] ProtectedDomains =
     [
         "opendkg.org", "github.com", "githubusercontent.com", "ghcr.io",
-        "microsoft.com", "microsoftonline.com", "microsoftonline.us", "partner.microsoftonline.cn", "windowsupdate.com", "windows.com", "msftncsi.com", "msedge.net",
+        "microsoft.com", "microsoft365.com", "microsoftonline.com", "microsoftonline.us", "partner.microsoftonline.cn", "windowsupdate.com", "windows.com", "msftncsi.com", "msedge.net",
         "live.com", "office.com", "office365.com", "visualstudio.com", "nuget.org", "azure.com",
         "apple.com", "icloud.com", "mzstatic.com", "cdn-apple.com",
         "ubuntu.com", "canonical.com", "debian.org", "fedoraproject.org", "archlinux.org", "kernel.org",
@@ -716,10 +971,9 @@ public static class LocalThreatHeuristics
         "viber.com", "whatsapp.net", "whatsapp.com", "zoom.us",
         "npmjs.org", "pypi.org", "crates.io", "rust-lang.org", "golang.org", "python.org", "nodejs.org", "brew.sh",
         "docker.com", "docker.io", "jetbrains.com", "proton.me", "protonvpn.com", "mullvad.net", "tailscale.com",
-        "amazonaws.com", "cloudfront.net", "r2.cloudflarestorage.com", "digitaloceanspaces.com", "backblazeb2.com",
-        "storage.googleapis.com", "blob.core.windows.net", "fastlylb.net", "edgekey.net",
+        "fastlylb.net", "edgekey.net",
         "openai.com", "anthropic.com", "claude.ai",
-        "vercel.com", "netlify.com", "azureedge.net", "googleusercontent.com", "googlevideo.com", "ytimg.com",
+        "vercel.com", "netlify.com", "googlevideo.com", "ytimg.com",
         "fbcdn.net", "twimg.com", "gitlab.com", "bitbucket.org", "sentry.io", "datadoghq.com",
         "huggingface.co", "hf.co", "cursor.com", "cursor.sh", "windsurf.com", "deepseek.com",
         "x.ai", "mistral.ai", "groq.com", "openrouter.ai", "neon.tech",
@@ -749,21 +1003,41 @@ public static class LocalThreatHeuristics
         "terraform.io", "hashicorp.com", "pulumi.com", "postman.com", "mongodb.com", "mongodb.net", "redis.io", "supabase.com",
         // AV / threat-intel / cloud / gaming / dev DNS lookup roots (avoid DGA/tunnel FPs on hash labels)
         "e5.sk", "sophosxl.net", "kaspersky-labs.com", "nimbus.bitdefender.net", "spamhaus.org", "cymru.com",
-        "a.run.app", "svc.cluster.local", "plex.direct", "ts.net", "mwbsys.com",
+        "svc.cluster.local", "plex.direct", "ts.net", "mwbsys.com",
         "cfx.re", "eac-cdn.com", "rgpub.io",
     ];
 
     /// <summary>
     /// Shared-hosting/CDN wildcard roots where arbitrary subdomains are user-registrable.
     /// Subdomains under these roots are NEVER trusted/protected infrastructure (an attacker can
-    /// register malicious.workers.dev, evil.vercel.app, ...): only benign-looking deployment
-    /// names are exempted from DGA / DNS-tunnel heuristics so an attacker cannot hide random
-    /// exfil labels under them, while community flags, Bloom matches and auto-pruning still apply.
+    /// register malicious.workers.dev, evil.vercel.app, evil.s3.amazonaws.com, ...): only
+    /// benign-looking deployment names are exempted from DGA / DNS-tunnel heuristics so an
+    /// attacker cannot hide random exfil labels under them, while community flags, Bloom matches
+    /// and auto-pruning still apply.
     /// </summary>
     private static readonly HashSet<string> SharedHostingDomains = new(StringComparer.OrdinalIgnoreCase)
     {
         "workers.dev", "pages.dev", "vercel.app", "netlify.app", "r2.dev",
         "azurewebsites.net", "fly.dev", "supabase.co", "railway.app", "render.com",
+        "amazonaws.com", "cloudfront.net", "blob.core.windows.net", "a.run.app",
+        "r2.cloudflarestorage.com", "digitaloceanspaces.com", "backblazeb2.com",
+        "storage.googleapis.com", "azureedge.net", "googleusercontent.com",
+    };
+
+    /// <summary>
+    /// First-party / edge CDN roots exempted ONLY from DGA/DNS-tunnel heuristics (NEVER from
+    /// Bloom or Community flags) so hashed asset/edge subdomains do not false-positive.
+    /// </summary>
+    private static readonly HashSet<string> HeuristicExemptCdnDomains = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "azureedge.net",
+        "edgesuite.net", "edgecastcdn.net", "llnwd.net", "lldns.net", "hwcdn.net",
+        "stackpathdns.com", "kxcdn.com", "b-cdn.net", "bunnycdn.com",
+        "jsdelivr.net", "unpkg.com", "shopifycdn.com", "cdninstagram.com", "fbsbx.com",
+        "pinimg.com", "wp.com", "gravatar.com", "squarespace-cdn.com", "wixstatic.com",
+        "akamaized.net", "akamaihd.net", "a2z.com", "ssl-images-amazon.com", "media-amazon.com",
+        "ggpht.com", "gvt1.com", "gvt2.com", "nflxvideo.net", "nflxso.net",
+        "ttlivecdn.com", "tiktokcdn.com",
     };
 
     // Exact first-party/vendor-owned hosts on shared-hosting roots that are safe to treat as
@@ -793,6 +1067,11 @@ public static class LocalThreatHeuristics
 
         if (IPAddress.TryParse(candidate, out var ip))
         {
+            if (ip.IsIPv4MappedToIPv6)
+            {
+                ip = ip.MapToIPv4();
+            }
+
             return IPAddress.IsLoopback(ip) || IsPrivateIp(ip) || IsKnownLegitimateServiceIp(ip);
         }
 
@@ -802,6 +1081,17 @@ public static class LocalThreatHeuristics
             if (ProtectedSharedHostingHosts.Contains(host))
             {
                 return true;
+            }
+
+            // Multi-tenant shared-hosting roots (e.g. storage.googleapis.com under googleapis.com)
+            // must NEVER bypass Bloom/Community checks even if a broader parent root is protected.
+            foreach (var sharedRoot in SharedHostingDomains)
+            {
+                if (string.Equals(host, sharedRoot, StringComparison.Ordinal) ||
+                    host.EndsWith("." + sharedRoot, StringComparison.Ordinal))
+                {
+                    return false;
+                }
             }
 
             foreach (var dom in ProtectedDomains)
@@ -878,8 +1168,27 @@ public static class LocalThreatHeuristics
         return true;
     }
 
+    private static bool IsHeuristicExemptCdnHost(string host)
+    {
+        foreach (var root in HeuristicExemptCdnDomains)
+        {
+            if (string.Equals(host, root, StringComparison.Ordinal) ||
+                host.EndsWith("." + root, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static bool IsKnownLegitimateServiceIp(IPAddress ip)
     {
+        if (ip.IsIPv4MappedToIPv6)
+        {
+            ip = ip.MapToIPv4();
+        }
+
         var b = ip.GetAddressBytes();
         if (b.Length == 16)
         {
@@ -1067,7 +1376,7 @@ public static class LocalThreatHeuristics
 
     public static bool HasTrustedAuthenticodeSignature(string processPath)
     {
-        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(processPath))
+        if (string.IsNullOrWhiteSpace(processPath))
         {
             return false;
         }
@@ -1078,17 +1387,129 @@ public static class LocalThreatHeuristics
             path = path[4..];
         }
 
-        if (!File.Exists(path))
+        if (MacOsCodesignVerifierForTests is not null)
+        {
+            var testCacheKey = $"test-codesign|{path}";
+            if (SignatureCache.TryGetValue(testCacheKey, out var cachedTest))
+            {
+                return cachedTest;
+            }
+
+            var verifiedTest = MacOsCodesignVerifierForTests(path);
+            if (SignatureCache.Count >= 512)
+            {
+                SignatureCache.Clear();
+            }
+
+            SignatureCache[testCacheKey] = verifiedTest;
+            return verifiedTest;
+        }
+
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS())
         {
             return false;
         }
 
-        if (VerifyEmbeddedAuthenticode(path))
+        try
         {
-            return true;
+            string cacheKey;
+            var isMacBundle = false;
+            var fileInfo = new FileInfo(path);
+            if (fileInfo.Exists)
+            {
+                cacheKey = $"{path}|{fileInfo.Length}|{fileInfo.LastWriteTimeUtc.Ticks}";
+            }
+            else if (OperatingSystem.IsMacOS() &&
+                     path.EndsWith(".app", StringComparison.OrdinalIgnoreCase) &&
+                     Directory.Exists(path))
+            {
+                isMacBundle = true;
+                var dirInfo = new DirectoryInfo(path);
+                cacheKey = $"{path}|dir|{dirInfo.LastWriteTimeUtc.Ticks}";
+            }
+            else
+            {
+                return false;
+            }
+
+            if (SignatureCache.TryGetValue(cacheKey, out var cached))
+            {
+                return cached;
+            }
+
+            bool verified;
+            if (OperatingSystem.IsWindows())
+            {
+                verified = !isMacBundle && (VerifyEmbeddedAuthenticode(path) || VerifyCatalogAuthenticode(path));
+            }
+            else
+            {
+                verified = VerifyMacOsCodeSignature(path);
+            }
+
+            if (SignatureCache.Count >= 512)
+            {
+                SignatureCache.Clear();
+            }
+
+            SignatureCache[cacheKey] = verified;
+            return verified;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool VerifyMacOsCodeSignature(string targetPath)
+    {
+        if (string.IsNullOrWhiteSpace(targetPath) || targetPath.StartsWith('-'))
+        {
+            return false;
         }
 
-        return VerifyCatalogAuthenticode(path);
+        try
+        {
+            var startInfo = new System.Diagnostics.ProcessStartInfo("/usr/bin/codesign")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            startInfo.ArgumentList.Add("--verify");
+            startInfo.ArgumentList.Add("--strict");
+            startInfo.ArgumentList.Add("--");
+            startInfo.ArgumentList.Add(targetPath);
+
+            using var process = System.Diagnostics.Process.Start(startInfo);
+            if (process is null)
+            {
+                return false;
+            }
+
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+
+            if (!process.WaitForExit(1500))
+            {
+                try
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                }
+
+                return false;
+            }
+
+            return process.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static bool VerifyEmbeddedAuthenticode(string path)
@@ -1348,6 +1769,11 @@ public static class LocalThreatHeuristics
 
     private static bool IsPrivateIp(IPAddress ip)
     {
+        if (ip.IsIPv4MappedToIPv6)
+        {
+            ip = ip.MapToIPv4();
+        }
+
         var b = ip.GetAddressBytes();
         if (b.Length == 16)
         {

@@ -77,7 +77,7 @@ public sealed class FalsePositiveAuditPart22Tests
             var readme = Path.Combine(root, "README.md");
             File.WriteAllText(readme, "# Project README and database recovery notes");
             var ransomNote = Path.Combine(root, "how_to_recover.md");
-            File.WriteAllText(ransomNote, "# How to recover your files");
+            File.WriteAllText(ransomNote, "# How to recover your files\nAll your files are encrypted. Pay 0.5 BTC to our bitcoin wallet before the deadline to decrypt.");
 
             using var watcher = new AntiRansomwareWatcher(_ => { }, [root]);
             Assert.Empty(watcher.EvaluateFileEvents(inc, isRename: false));

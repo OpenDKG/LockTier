@@ -92,9 +92,8 @@ public sealed partial class ThreatShieldPageViewModel
             var isProtectedInfra = LocalThreatHeuristics.IsProtectedInfrastructureIndicator(host) ||
                                    LocalThreatHeuristics.IsProtectedInfrastructureIndicator(indicator);
 
-            // 1. Fast ~0.01 ms in-memory Bloom filter + live community flags check (with CDN/messenger/common-app filter & 60m dedup)
+            // 1. Fast ~0.01 ms in-memory Bloom filter + live community flags check (never blind community flags by process name)
             if (!isProtectedInfra &&
-                !IsTrustedCommonProcess(appName) &&
                 _liveCommunityFlags.TryGetValue(indicator, out var liveCat))
             {
                 if (!_communityFlagCooldown.TryGetValue(indicator, out var flagUntil) || flagUntil <= now)
@@ -134,7 +133,7 @@ public sealed partial class ThreatShieldPageViewModel
 
             if (!string.IsNullOrWhiteSpace(appPath) &&
                 IPAddress.TryParse(host, out var rawIp) &&
-                rawIp.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
+                (rawIp.IsIPv4MappedToIPv6 ? rawIp.MapToIPv4() : rawIp).AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
                 !IsSignedBinaryCached(appPath))
             {
                 var capturedHost = host;
@@ -587,6 +586,11 @@ public sealed partial class ThreatShieldPageViewModel
         if (!IPAddress.TryParse(host, out var ip))
         {
             return false;
+        }
+
+        if (ip.IsIPv4MappedToIPv6)
+        {
+            ip = ip.MapToIPv4();
         }
 
         if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any))
