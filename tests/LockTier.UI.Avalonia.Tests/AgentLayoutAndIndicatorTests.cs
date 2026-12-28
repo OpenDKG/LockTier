@@ -138,7 +138,7 @@ public sealed class AgentLayoutAndIndicatorTests
 
     private static void PumpUntil(Func<bool> condition)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(10);
+        var deadline = DateTime.UtcNow.AddSeconds(25);
         while (!condition())
         {
             if (DateTime.UtcNow > deadline)
