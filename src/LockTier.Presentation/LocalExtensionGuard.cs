@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.IO;
+using System.IO.Compression;
+using System.Text;
 
 namespace LockTier.Presentation;
 
@@ -242,6 +244,7 @@ public sealed class LocalExtensionGuard
                 {
                     foreach (var xpiFile in Directory.EnumerateFiles(extRoot, "*.xpi"))
                     {
+                        if (IsReparsePointEntry(xpiFile)) continue;
                         var extId = Path.GetFileNameWithoutExtension(xpiFile).Trim().ToLowerInvariant();
                         if (extId.Length < 4 || extId.Length > 128) continue;
                         scannedExtensions++;
@@ -256,6 +259,14 @@ public sealed class LocalExtensionGuard
                                 "critical",
                                 $"Malicious {browser} add-on detected ({extId}). Remove immediately in {browser} Add-ons.",
                                 xpiFile));
+                        }
+                        else
+                        {
+                            var xpiRisk = InspectXpiArchiveRisk(browser, extId, xpiFile);
+                            if (xpiRisk is not null)
+                            {
+                                findings.Add(xpiRisk);
+                            }
                         }
                     }
                 }
@@ -282,10 +293,19 @@ public sealed class LocalExtensionGuard
 
                     var matchedMarker = ideMarkers.FirstOrDefault(m => folderName.Contains(m, StringComparison.Ordinal));
                     var canonicalId = $"ext:vscode:{folderName}";
-                    if (matchedMarker is not null || (isFlaggedByBloom is not null && isFlaggedByBloom(canonicalId)))
+                    var strippedFolder = StripIdeExtensionVersion(folderName);
+                    var strippedCanonicalId = $"ext:vscode:{strippedFolder}";
+                    var bloomHit = isFlaggedByBloom is not null &&
+                        (isFlaggedByBloom(canonicalId) ||
+                         (!string.Equals(strippedCanonicalId, canonicalId, StringComparison.Ordinal) &&
+                          isFlaggedByBloom(strippedCanonicalId)));
+                    if (matchedMarker is not null || bloomHit)
                     {
+                        var hitId = matchedMarker is not null
+                            ? $"ext:vscode:{matchedMarker}"
+                            : (isFlaggedByBloom is not null && isFlaggedByBloom(strippedCanonicalId) ? strippedCanonicalId : canonicalId);
                         findings.Add(new ExtensionGuardFinding(
-                            matchedMarker is not null ? $"ext:vscode:{matchedMarker}" : canonicalId,
+                            hitId,
                             "security:ai_supply_chain",
                             "critical",
                             $"Malicious {ide} IDE extension detected ({folderName}). Uninstall immediately.",
@@ -387,15 +407,7 @@ public sealed class LocalExtensionGuard
                 updateUrl.StartsWith("https://edge.microsoft.com/extensionwebstorebase/v1/crx", StringComparison.OrdinalIgnoreCase) ||
                 updateUrl.StartsWith("https://addons.mozilla.org/", StringComparison.OrdinalIgnoreCase);
 
-            var hasVerifiedContents = false;
-            try
-            {
-                hasVerifiedContents = Directory.EnumerateFiles(extDir, "verified_contents.json", SearchOption.AllDirectories).Any();
-            }
-            catch
-            {
-                // Ignore unreadable metadata.
-            }
+            var hasVerifiedContents = HasValidVerifiedContents(extDir);
 
             var storeTrusted = isOfficialStoreDeclaration && hasVerifiedContents;
             var storeLabel = storeTrusted ? "Store-verified" : "Sideloaded/unverified";
@@ -456,6 +468,370 @@ public sealed class LocalExtensionGuard
         return null;
     }
 
+    private static readonly System.Text.RegularExpressions.Regex IdeVersionSuffixRegex = new(
+        @"-\d+\.\d+\.\d+(?:[-+][a-z0-9._-]+)?$",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(200));
+
+    internal static string StripIdeExtensionVersion(string folderName) =>
+        IdeVersionSuffixRegex.Replace(folderName, string.Empty);
+
+    internal static bool HasValidVerifiedContents(string extDir)
+    {
+        try
+        {
+            foreach (var vcPath in Directory.EnumerateFiles(extDir, "verified_contents.json", SearchOption.AllDirectories))
+            {
+                var parentName = Path.GetFileName(Path.GetDirectoryName(vcPath) ?? string.Empty);
+                if (!string.Equals(parentName, "_metadata", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var info = new FileInfo(vcPath);
+                if (info.Length == 0 || info.Length > 512 * 1024 ||
+                    info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                {
+                    continue;
+                }
+
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(vcPath));
+                if (IsValidVerifiedContentsElement(doc.RootElement))
+                {
+                    return true;
+                }
+            }
+        }
+        catch
+        {
+            // Invalid JSON or unreadable metadata is treated as unverified.
+        }
+
+        return false;
+    }
+
+    private static bool IsValidVerifiedContentsElement(System.Text.Json.JsonElement element)
+    {
+        if (element.ValueKind == System.Text.Json.JsonValueKind.Array)
+        {
+            foreach (var item in element.EnumerateArray())
+            {
+                if (IsValidVerifiedContentsObject(item))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        return IsValidVerifiedContentsObject(element);
+    }
+
+    private static bool IsValidVerifiedContentsObject(System.Text.Json.JsonElement obj)
+    {
+        if (obj.ValueKind != System.Text.Json.JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        if (!obj.TryGetProperty("signed_content", out var signedContent) ||
+            signedContent.ValueKind != System.Text.Json.JsonValueKind.String ||
+            string.IsNullOrWhiteSpace(signedContent.GetString()))
+        {
+            return false;
+        }
+
+        if (!obj.TryGetProperty("signatures", out var signatures) ||
+            signatures.ValueKind != System.Text.Json.JsonValueKind.Array ||
+            signatures.GetArrayLength() == 0)
+        {
+            return false;
+        }
+
+        foreach (var sig in signatures.EnumerateArray())
+        {
+            if (sig.ValueKind == System.Text.Json.JsonValueKind.Object && sig.EnumerateObject().Any())
+            {
+                return true;
+            }
+
+            if (sig.ValueKind == System.Text.Json.JsonValueKind.String && !string.IsNullOrWhiteSpace(sig.GetString()))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static ExtensionGuardFinding? InspectXpiArchiveRisk(string browser, string extId, string xpiFile)
+    {
+        try
+        {
+            var info = new FileInfo(xpiFile);
+            if (!info.Exists || info.Length == 0 || info.Length > 50 * 1024 * 1024 ||
+                info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                return null;
+            }
+
+            using var archive = ZipFile.OpenRead(xpiFile);
+            var manifestEntry = archive.Entries.FirstOrDefault(e =>
+                string.Equals(e.FullName.TrimStart('/'), "manifest.json", StringComparison.OrdinalIgnoreCase));
+            if (manifestEntry is null || manifestEntry.Length == 0 || manifestEntry.Length > 64 * 1024)
+            {
+                return null;
+            }
+
+            var rawManifest = ReadZipEntryBounded(manifestEntry, maxFullBytes: 64 * 1024, windowBytes: 32 * 1024);
+            using var doc = System.Text.Json.JsonDocument.Parse(rawManifest);
+            var root = doc.RootElement;
+
+            var displayName = root.TryGetProperty("name", out var nameEl) && nameEl.ValueKind == System.Text.Json.JsonValueKind.String
+                ? (nameEl.GetString() ?? extId).Trim()
+                : extId;
+            if (string.IsNullOrWhiteSpace(displayName) || displayName.StartsWith("__MSG_", StringComparison.Ordinal))
+            {
+                displayName = extId;
+            }
+
+            var extLabel = string.Equals(displayName, extId, StringComparison.OrdinalIgnoreCase)
+                ? $"({extId})"
+                : $"\"{displayName}\" ({extId})";
+
+            var updateUrl = string.Empty;
+            if (root.TryGetProperty("update_url", out var updEl) && updEl.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                updateUrl = (updEl.GetString() ?? string.Empty).Trim();
+                if (updateUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new ExtensionGuardFinding(
+                        $"ext:risk:insecure-update-url:{extId}",
+                        "security:browser_extension",
+                        "high",
+                        $"{browser} extension {extLabel} declares an unencrypted HTTP update_url ({updateUrl}).",
+                        xpiFile);
+                }
+            }
+
+            // Inspect scripts referenced in manifest (background, content_scripts, popup) + 1-hop local imports inside XPI
+            var scriptRelativePaths = CollectManifestRelativeScriptPaths(root);
+            var popupPaths = CollectManifestRelativePopupPaths(root);
+            foreach (var popupRel in popupPaths)
+            {
+                var popupEntry = FindZipEntry(archive, popupRel);
+                if (popupEntry is null || popupEntry.Length == 0 || popupEntry.Length > 128 * 1024) continue;
+                var html = ReadZipEntryBounded(popupEntry, maxFullBytes: 128 * 1024, windowBytes: 64 * 1024);
+                if (HasObfuscatedInlineScript(html))
+                {
+                    return new ExtensionGuardFinding(
+                        $"ext:risk:obfuscated-script:{extId}",
+                        "security:browser_extension",
+                        "high",
+                        $"{browser} extension {extLabel} ships an obfuscated inline popup script ({popupRel}) using eval(atob/unescape)/Function decoding.",
+                        xpiFile);
+                }
+
+                var popupDir = Path.GetDirectoryName(popupRel.Replace('\\', '/'))?.Replace('\\', '/') ?? string.Empty;
+                foreach (var src in ExtractHtmlScriptSrcPaths(html))
+                {
+                    scriptRelativePaths.Add(CombineRelativeZipPath(popupDir, src));
+                }
+            }
+
+            var scannedEntries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var queue = new Queue<(string RelPath, int Depth)>();
+            foreach (var rel in scriptRelativePaths)
+            {
+                queue.Enqueue((rel, 0));
+            }
+
+            while (queue.Count > 0 && scannedEntries.Count < 24)
+            {
+                var (rel, depth) = queue.Dequeue();
+                var entry = FindZipEntry(archive, rel);
+                if (entry is null || !scannedEntries.Add(entry.FullName) || entry.Length == 0 || entry.Length > 20 * 1024 * 1024)
+                {
+                    continue;
+                }
+
+                var script = ReadZipEntryBounded(entry, maxFullBytes: 256 * 1024, windowBytes: 64 * 1024);
+                if (IsObfuscatedJsScript(script))
+                {
+                    return new ExtensionGuardFinding(
+                        $"ext:risk:obfuscated-script:{extId}",
+                        "security:browser_extension",
+                        "high",
+                        $"{browser} extension {extLabel} ships an obfuscated script ({entry.Name}) inside XPI using eval(atob/unescape)/Function decoding.",
+                        xpiFile);
+                }
+
+                if (depth == 0)
+                {
+                    var baseDir = Path.GetDirectoryName(entry.FullName.Replace('\\', '/'))?.Replace('\\', '/') ?? string.Empty;
+                    foreach (var importRel in ExtractLocalJsImports(script).Take(16))
+                    {
+                        foreach (var candidate in ExpandJsModuleCandidates(CombineRelativeZipPath(baseDir, importRel)))
+                        {
+                            if (FindZipEntry(archive, candidate) is not null)
+                            {
+                                queue.Enqueue((candidate, 1));
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            var perms = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var propName in new[] { "permissions", "host_permissions" })
+            {
+                if (root.TryGetProperty(propName, out var arr) && arr.ValueKind == System.Text.Json.JsonValueKind.Array)
+                {
+                    foreach (var p in arr.EnumerateArray())
+                    {
+                        if (p.ValueKind == System.Text.Json.JsonValueKind.String)
+                        {
+                            perms.Add(p.GetString() ?? string.Empty);
+                        }
+                    }
+                }
+            }
+
+            var hasAllUrls = perms.Contains("<all_urls>") || perms.Contains("*://*/*") || perms.Contains("http://*/*");
+            var hasNative = perms.Contains("nativeMessaging");
+            var hasWebRequestBlocking = perms.Contains("webRequestBlocking");
+            var hasIntercept = perms.Contains("proxy") || perms.Contains("webRequest") || hasWebRequestBlocking || perms.Contains("scripting");
+            var hasSensitiveRead = perms.Contains("cookies") || perms.Contains("clipboardRead");
+            var hasHighRiskCombo =
+                hasAllUrls &&
+                (hasNative || hasWebRequestBlocking || (hasIntercept && hasSensitiveRead) || (hasSensitiveRead && perms.Contains("cookies") && perms.Contains("clipboardRead")));
+
+            if (hasHighRiskCombo)
+            {
+                var isMozillaSigned = archive.Entries.Any(e =>
+                    e.FullName.Equals("META-INF/mozilla.rsa", StringComparison.OrdinalIgnoreCase) ||
+                    e.FullName.Equals("META-INF/cose.sig", StringComparison.OrdinalIgnoreCase));
+                var isFirefoxStore =
+                    updateUrl.StartsWith("https://addons.mozilla.org/", StringComparison.OrdinalIgnoreCase) ||
+                    isMozillaSigned;
+                var downgradeToInfo = KnownLegitimateHighPrivilegeExtensionIds.Contains(extId) || isFirefoxStore;
+                var storeLabel = isFirefoxStore ? "Mozilla-signed" : "Sideloaded/unsigned";
+
+                return new ExtensionGuardFinding(
+                    $"ext:risk:high-privilege-manifest:{extId}",
+                    "security:browser_extension",
+                    downgradeToInfo ? "info" : "medium",
+                    $"{storeLabel} {browser} XPI extension {extLabel} requests high-risk permission combination (all_urls + nativeMessaging/webRequestBlocking/cookies/clipboardRead).",
+                    xpiFile);
+            }
+        }
+        catch
+        {
+            // Ignore corrupted or restricted XPI archives.
+        }
+
+        return null;
+    }
+
+    private static ZipArchiveEntry? FindZipEntry(ZipArchive archive, string relativePath)
+    {
+        var normalized = relativePath.Replace('\\', '/').TrimStart('/');
+        if (normalized.StartsWith("./", StringComparison.Ordinal))
+        {
+            normalized = normalized[2..];
+        }
+
+        return archive.Entries.FirstOrDefault(e =>
+            string.Equals(e.FullName.Replace('\\', '/').TrimStart('/'), normalized, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string CombineRelativeZipPath(string baseDir, string relative)
+    {
+        var cleanRel = relative.Replace('\\', '/').Trim();
+        if (cleanRel.StartsWith('/'))
+        {
+            return cleanRel.TrimStart('/');
+        }
+
+        var combined = string.IsNullOrEmpty(baseDir) ? cleanRel : $"{baseDir}/{cleanRel}";
+        var stack = new Stack<string>();
+        foreach (var segment in combined.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (segment == ".") continue;
+            if (segment == "..")
+            {
+                if (stack.Count > 0) stack.Pop();
+                continue;
+            }
+
+            stack.Push(segment);
+        }
+
+        return string.Join('/', stack.Reverse());
+    }
+
+    private static string ReadZipEntryBounded(ZipArchiveEntry entry, int maxFullBytes, int windowBytes)
+    {
+        using var stream = entry.Open();
+        if (entry.Length <= maxFullBytes)
+        {
+            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            return reader.ReadToEnd();
+        }
+
+        var headBuf = new byte[windowBytes];
+        var headRead = ReadExactUpTo(stream, headBuf, windowBytes);
+        var tailRing = new byte[windowBytes];
+        var tailPos = 0;
+        var totalTailBytes = 0;
+        var chunk = new byte[16 * 1024];
+        int n;
+        while ((n = stream.Read(chunk, 0, chunk.Length)) > 0)
+        {
+            for (var i = 0; i < n; i++)
+            {
+                tailRing[tailPos] = chunk[i];
+                tailPos = (tailPos + 1) % windowBytes;
+            }
+
+            totalTailBytes += n;
+            if (totalTailBytes > 20 * 1024 * 1024) break;
+        }
+
+        var headText = Encoding.UTF8.GetString(headBuf, 0, headRead);
+        if (totalTailBytes == 0) return headText;
+
+        var tailLen = Math.Min(totalTailBytes, windowBytes);
+        var orderedTail = new byte[tailLen];
+        if (totalTailBytes < windowBytes)
+        {
+            Array.Copy(tailRing, 0, orderedTail, 0, tailLen);
+        }
+        else
+        {
+            var firstPart = windowBytes - tailPos;
+            Array.Copy(tailRing, tailPos, orderedTail, 0, firstPart);
+            Array.Copy(tailRing, 0, orderedTail, firstPart, tailPos);
+        }
+
+        return headText + "\n" + Encoding.UTF8.GetString(orderedTail);
+    }
+
+    private static int ReadExactUpTo(Stream stream, byte[] buffer, int count)
+    {
+        var total = 0;
+        while (total < count)
+        {
+            var n = stream.Read(buffer, total, count - total);
+            if (n <= 0) break;
+            total += n;
+        }
+
+        return total;
+    }
+
     private static readonly HashSet<string> KnownLegitimateHighPrivilegeExtensionIds = new(StringComparer.OrdinalIgnoreCase)
     {
         // uBlock Origin & uBlock Origin Lite (Chrome, Edge, Firefox)
@@ -479,6 +855,33 @@ public sealed class LocalExtensionGuard
         "fmkadmapgofadopljbjfkapdkoienihi",
         "gpphkfbcpidddadnkolkpfckpihlkkil",
         "@react-devtools",
+        // Additional widely used legitimate browser extensions (Dark Reader, Tampermonkey, Vimium, Proton Pass, Privacy Badger, Vue DevTools, Redux DevTools)
+        "eimadpbcbfnmbkopoojfekhnkhdbieeh",
+        "addon@darkreader.org",
+        "dhdgffkkebhmkfjojejmpbldmpobfkfo",
+        "firefox@tampermonkey.net",
+        "dbepggeogbaibhgnhhndojpepiihcmeb",
+        "ghmbeldphafepmbegfdlkpapadhbakde",
+        "78272b6fa58f4a1abaac99321d503a20@proton.me",
+        "pkehgijcmpdhfbdbbnkijodmdjhbjlgp",
+        "nhdogjmejiglipccpnnnanhbledajbpd",
+        "lmhkpmbekcpmknklioeibfkpmmfibljd",
+        // Well-known legitimate IDE extensions (VS Code / Cursor / Windsurf)
+        "dbaeumer.vscode-eslint",
+        "esbenp.prettier-vscode",
+        "amazonwebservices.aws-toolkit-vscode",
+        "ms-vscode-remote.remote-ssh",
+        "ms-vscode-remote.remote-containers",
+        "ms-vscode-remote.remote-wsl",
+        "github.copilot",
+        "github.copilot-chat",
+        "anthropic.claude-code",
+        "ms-python.python",
+        "ms-dotnettools.csharp",
+        "eamodio.gitlens",
+        "redhat.vscode-yaml",
+        "golang.go",
+        "rust-lang.rust-analyzer",
     };
 
     private static readonly System.Text.RegularExpressions.Regex DirectObfuscatedEvalRegex = new(
@@ -487,12 +890,27 @@ public sealed class LocalExtensionGuard
         TimeSpan.FromMilliseconds(200));
 
     private static readonly System.Text.RegularExpressions.Regex DynamicEvalVarRegex = new(
-        @"\beval\s*\(\s*[A-Za-z_$][\w$]{0,40}\s*\)",
+        @"\beval\s*\(\s*[A-Za-z_$][\w$]{0,40}\s*\)|\bnew\s+Function\s*\(",
         System.Text.RegularExpressions.RegexOptions.Compiled,
         TimeSpan.FromMilliseconds(200));
 
     private static readonly System.Text.RegularExpressions.Regex ScriptObfuscationIndicatorRegex = new(
         @"\batob\s*\(|\bfromCharCode\s*\(|\bunescape\s*\(|Buffer\.from\s*\([^)]{0,200}['""]base64['""]|(?:\\x[0-9a-fA-F]{2}){8,}",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(200));
+
+    private static readonly System.Text.RegularExpressions.Regex LocalJsImportRegex = new(
+        @"(?:require\s*\(\s*['""](\.\.?/[^'""\r\n]{1,200})['""]\s*\)|import\s+(?:[^'""\r\n]{1,120}\s+from\s+)?['""](\.\.?/[^'""\r\n]{1,200})['""]|import\s*\(\s*['""](\.\.?/[^'""\r\n]{1,200})['""]\s*\))",
+        System.Text.RegularExpressions.RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(200));
+
+    private static readonly System.Text.RegularExpressions.Regex HtmlScriptSrcRegex = new(
+        @"<script\b[^>]*\bsrc\s*=\s*['""]([^'""\r\n]{1,200})['""]",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(200));
+
+    private static readonly System.Text.RegularExpressions.Regex HtmlInlineScriptRegex = new(
+        @"<script\b(?![^>]*\bsrc\s*=)[^>]*>([\s\S]{1,32768}?)</script>",
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase,
         TimeSpan.FromMilliseconds(200));
 
@@ -508,7 +926,140 @@ public sealed class LocalExtensionGuard
             return true;
         }
 
-        return DynamicEvalVarRegex.IsMatch(script) && ScriptObfuscationIndicatorRegex.IsMatch(script);
+        var evalMatches = DynamicEvalVarRegex.Matches(script);
+        if (evalMatches.Count == 0)
+        {
+            return false;
+        }
+
+        var obfMatches = ScriptObfuscationIndicatorRegex.Matches(script);
+        if (obfMatches.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (System.Text.RegularExpressions.Match em in evalMatches)
+        {
+            var eStart = em.Index;
+            var eEnd = em.Index + em.Length;
+            foreach (System.Text.RegularExpressions.Match om in obfMatches)
+            {
+                var oStart = om.Index;
+                var oEnd = om.Index + om.Length;
+                var distance = eEnd < oStart ? oStart - eEnd
+                    : oEnd < eStart ? eStart - oEnd
+                    : 0;
+                if (distance <= 400)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    internal static string ReadBoundedHeadAndTail(string filePath, int maxFullReadBytes = 256 * 1024, int windowBytes = 64 * 1024)
+    {
+        var info = new FileInfo(filePath);
+        if (!info.Exists || info.Length == 0 || info.Length > 20 * 1024 * 1024 ||
+            info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+        {
+            return string.Empty;
+        }
+
+        if (info.Length <= maxFullReadBytes)
+        {
+            return File.ReadAllText(filePath);
+        }
+
+        using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        var headBuf = new byte[windowBytes];
+        var headRead = ReadExactUpTo(fs, headBuf, windowBytes);
+        var tailBuf = new byte[windowBytes];
+        var tailOffset = Math.Max(0, fs.Length - windowBytes);
+        fs.Seek(tailOffset, SeekOrigin.Begin);
+        var tailRead = ReadExactUpTo(fs, tailBuf, windowBytes);
+        return Encoding.UTF8.GetString(headBuf, 0, headRead) + "\n" + Encoding.UTF8.GetString(tailBuf, 0, tailRead);
+    }
+
+    private static IEnumerable<string> ExtractLocalJsImports(string script)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (System.Text.RegularExpressions.Match m in LocalJsImportRegex.Matches(script))
+        {
+            var rel = m.Groups[1].Success ? m.Groups[1].Value
+                : m.Groups[2].Success ? m.Groups[2].Value
+                : m.Groups[3].Value;
+            if (!string.IsNullOrWhiteSpace(rel) && seen.Add(rel))
+            {
+                yield return rel;
+            }
+        }
+    }
+
+    private static IEnumerable<string> ExpandJsModuleCandidates(string pathWithoutExtOrWithExt)
+    {
+        yield return pathWithoutExtOrWithExt;
+        if (!pathWithoutExtOrWithExt.EndsWith(".js", StringComparison.OrdinalIgnoreCase) &&
+            !pathWithoutExtOrWithExt.EndsWith(".cjs", StringComparison.OrdinalIgnoreCase) &&
+            !pathWithoutExtOrWithExt.EndsWith(".mjs", StringComparison.OrdinalIgnoreCase))
+        {
+            yield return pathWithoutExtOrWithExt + ".js";
+            yield return pathWithoutExtOrWithExt + ".cjs";
+            yield return pathWithoutExtOrWithExt + ".mjs";
+            yield return pathWithoutExtOrWithExt.TrimEnd('/', '\\') + "/index.js";
+        }
+    }
+
+    private static IEnumerable<string> ExtractHtmlScriptSrcPaths(string html)
+    {
+        foreach (System.Text.RegularExpressions.Match m in HtmlScriptSrcRegex.Matches(html))
+        {
+            var src = m.Groups[1].Value.Trim();
+            if (!string.IsNullOrWhiteSpace(src) &&
+                !src.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                !src.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
+                !src.StartsWith("//", StringComparison.Ordinal))
+            {
+                yield return src;
+            }
+        }
+    }
+
+    private static bool HasObfuscatedInlineScript(string html)
+    {
+        foreach (System.Text.RegularExpressions.Match m in HtmlInlineScriptRegex.Matches(html))
+        {
+            if (IsObfuscatedJsScript(m.Groups[1].Value))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string? ResolveLocalJsTargetWithinRoot(string scriptDir, string rootFull, string relativeImport)
+    {
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        foreach (var candidate in ExpandJsModuleCandidates(relativeImport))
+        {
+            try
+            {
+                var full = Path.GetFullPath(Path.Combine(scriptDir, candidate.Replace('/', Path.DirectorySeparatorChar)));
+                if (full.StartsWith(rootFull, comparison) && File.Exists(full) && !IsReparsePointEntry(full))
+                {
+                    return full;
+                }
+            }
+            catch
+            {
+                // Ignore invalid relative paths.
+            }
+        }
+
+        return null;
     }
 
     private static ExtensionGuardFinding? InspectExtensionObfuscatedScripts(
@@ -518,23 +1069,85 @@ public sealed class LocalExtensionGuard
         string extDir,
         System.Text.Json.JsonElement manifestRoot)
     {
-        foreach (var scriptPath in EnumerateManifestScriptPaths(manifestRoot, extDir))
+        string rootFull;
+        try
+        {
+            rootFull = Path.GetFullPath(extDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        }
+        catch
+        {
+            return null;
+        }
+
+        var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var scriptPaths = EnumerateManifestScriptPaths(manifestRoot, extDir);
+
+        // Inspect popup HTML files (inline <script> + external <script src="...">)
+        foreach (var popupRel in CollectManifestRelativePopupPaths(manifestRoot))
         {
             try
             {
-                if (!File.Exists(scriptPath))
+                var popupFull = Path.GetFullPath(Path.Combine(extDir, popupRel.Replace('/', Path.DirectorySeparatorChar)));
+                if (!popupFull.StartsWith(rootFull, pathComparison) || !File.Exists(popupFull) || IsReparsePointEntry(popupFull))
                 {
                     continue;
                 }
 
-                var info = new FileInfo(scriptPath);
-                if (info.Length == 0 || info.Length > 256 * 1024 ||
-                    info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                var html = ReadBoundedHeadAndTail(popupFull, maxFullReadBytes: 128 * 1024, windowBytes: 64 * 1024);
+                if (HasObfuscatedInlineScript(html))
+                {
+                    return new ExtensionGuardFinding(
+                        $"ext:risk:obfuscated-script:{extId}",
+                        "security:browser_extension",
+                        "high",
+                        $"{browser} extension {extLabel} ships an obfuscated inline popup script ({Path.GetFileName(popupFull)}) using eval(atob/unescape)/Function decoding.",
+                        popupFull);
+                }
+
+                var popupDir = Path.GetDirectoryName(popupFull) ?? extDir;
+                foreach (var src in ExtractHtmlScriptSrcPaths(html))
+                {
+                    var srcFull = Path.GetFullPath(Path.Combine(popupDir, src.Replace('/', Path.DirectorySeparatorChar)));
+                    if (srcFull.StartsWith(rootFull, pathComparison) && File.Exists(srcFull) && !IsReparsePointEntry(srcFull))
+                    {
+                        scriptPaths.Add(srcFull);
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore unreadable popup HTML.
+            }
+        }
+
+        var scanned = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var queue = new Queue<(string Path, int Depth)>();
+        foreach (var sp in scriptPaths)
+        {
+            queue.Enqueue((sp, 0));
+        }
+
+        while (queue.Count > 0 && scanned.Count < 32)
+        {
+            var (scriptPath, depth) = queue.Dequeue();
+            if (!scanned.Add(scriptPath))
+            {
+                continue;
+            }
+
+            try
+            {
+                if (!File.Exists(scriptPath) || IsReparsePointEntry(scriptPath))
                 {
                     continue;
                 }
 
-                var script = File.ReadAllText(scriptPath);
+                var script = ReadBoundedHeadAndTail(scriptPath, maxFullReadBytes: 256 * 1024, windowBytes: 64 * 1024);
+                if (string.IsNullOrEmpty(script))
+                {
+                    continue;
+                }
+
                 if (IsObfuscatedJsScript(script))
                 {
                     return new ExtensionGuardFinding(
@@ -544,6 +1157,19 @@ public sealed class LocalExtensionGuard
                         $"{browser} extension {extLabel} ships an obfuscated script ({Path.GetFileName(scriptPath)}) using eval(atob/unescape)/Function decoding.",
                         scriptPath);
                 }
+
+                if (depth == 0)
+                {
+                    var scriptDir = Path.GetDirectoryName(scriptPath) ?? extDir;
+                    foreach (var relImport in ExtractLocalJsImports(script).Take(16))
+                    {
+                        var target = ResolveLocalJsTargetWithinRoot(scriptDir, rootFull, relImport);
+                        if (target is not null && !scanned.Contains(target))
+                        {
+                            queue.Enqueue((target, 1));
+                        }
+                    }
+                }
             }
             catch
             {
@@ -552,6 +1178,86 @@ public sealed class LocalExtensionGuard
         }
 
         return null;
+    }
+
+    private static List<string> CollectManifestRelativeScriptPaths(System.Text.Json.JsonElement manifestRoot)
+    {
+        var results = new List<string>();
+        if (manifestRoot.ValueKind != System.Text.Json.JsonValueKind.Object)
+        {
+            return results;
+        }
+
+        if (manifestRoot.TryGetProperty("background", out var background) &&
+            background.ValueKind == System.Text.Json.JsonValueKind.Object)
+        {
+            if (background.TryGetProperty("service_worker", out var sw) && sw.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                var v = sw.GetString();
+                if (!string.IsNullOrWhiteSpace(v)) results.Add(v);
+            }
+
+            if (background.TryGetProperty("scripts", out var bgScripts) && bgScripts.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                foreach (var s in bgScripts.EnumerateArray())
+                {
+                    if (s.ValueKind == System.Text.Json.JsonValueKind.String)
+                    {
+                        var v = s.GetString();
+                        if (!string.IsNullOrWhiteSpace(v)) results.Add(v);
+                    }
+                }
+            }
+        }
+
+        if (manifestRoot.TryGetProperty("content_scripts", out var contentScripts) &&
+            contentScripts.ValueKind == System.Text.Json.JsonValueKind.Array)
+        {
+            foreach (var entry in contentScripts.EnumerateArray())
+            {
+                if (entry.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                    entry.TryGetProperty("js", out var jsArray) &&
+                    jsArray.ValueKind == System.Text.Json.JsonValueKind.Array)
+                {
+                    foreach (var js in jsArray.EnumerateArray())
+                    {
+                        if (js.ValueKind == System.Text.Json.JsonValueKind.String)
+                        {
+                            var v = js.GetString();
+                            if (!string.IsNullOrWhiteSpace(v)) results.Add(v);
+                        }
+                    }
+                }
+            }
+        }
+
+        return results;
+    }
+
+    private static List<string> CollectManifestRelativePopupPaths(System.Text.Json.JsonElement manifestRoot)
+    {
+        var results = new List<string>();
+        if (manifestRoot.ValueKind != System.Text.Json.JsonValueKind.Object)
+        {
+            return results;
+        }
+
+        foreach (var actionKey in new[] { "action", "browser_action", "page_action" })
+        {
+            if (manifestRoot.TryGetProperty(actionKey, out var actionEl) &&
+                actionEl.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                actionEl.TryGetProperty("default_popup", out var popupEl) &&
+                popupEl.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                var popup = popupEl.GetString();
+                if (!string.IsNullOrWhiteSpace(popup))
+                {
+                    results.Add(popup);
+                }
+            }
+        }
+
+        return results;
     }
 
     private static List<string> EnumerateManifestScriptPaths(System.Text.Json.JsonElement manifestRoot, string extDir)
@@ -695,15 +1401,36 @@ public sealed class LocalExtensionGuard
         "microsoft",
         "ms-vscode",
         "ms-vscode-remote",
+        "ms-vscode-insiders",
+        "ms-python",
+        "ms-dotnettools",
+        "ms-azuretools",
+        "ms-toolsai",
+        "ms-kubernetes-tools",
         "dbaeumer",
+        "esbenp",
         "amazonwebservices",
         "github",
         "anthropic",
-        "esbenp",
+        "openai",
         "redhat",
         "golang",
         "rust-lang",
-        "ms-python",
+        "eamodio",
+        "vscjava",
+        "hashicorp",
+        "prisma",
+        "svelte",
+        "vue",
+        "bradlc",
+        "angular",
+        "jetbrains",
+        "google",
+        "googlecloudtools",
+        "docker",
+        "biomejs",
+        "astral-sh",
+        "charliermarsh",
     };
 
     private static readonly System.Text.RegularExpressions.Regex SensitiveFileTargetRegex = new(
@@ -797,13 +1524,25 @@ public sealed class LocalExtensionGuard
                     var extRootFull = Path.GetFullPath(extDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
                     var mainFull = Path.GetFullPath(Path.Combine(extDir, mainEntry.Replace('/', Path.DirectorySeparatorChar)));
                     var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-                    if (mainFull.StartsWith(extRootFull, pathComparison) && File.Exists(mainFull))
+                    if (mainFull.StartsWith(extRootFull, pathComparison) && File.Exists(mainFull) && !IsReparsePointEntry(mainFull))
                     {
-                        var mainInfo = new FileInfo(mainFull);
-                        if (mainInfo.Length > 0 && mainInfo.Length <= 512 * 1024 &&
-                            !mainInfo.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                        var isTrustedPublisher =
+                            (!string.IsNullOrWhiteSpace(publisher) && TrustedIdePublishers.Contains(publisher)) ||
+                            (!string.IsNullOrWhiteSpace(publisher) && !string.IsNullOrWhiteSpace(name) &&
+                             KnownLegitimateHighPrivilegeExtensionIds.Contains($"{publisher}.{name}"));
+
+                        var scannedJs = new HashSet<string>(pathComparison == StringComparison.OrdinalIgnoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+                        var jsQueue = new Queue<(string Path, int Depth)>();
+                        jsQueue.Enqueue((mainFull, 0));
+
+                        while (jsQueue.Count > 0 && scannedJs.Count < 20)
                         {
-                            var code = File.ReadAllText(mainFull);
+                            var (jsPath, depth) = jsQueue.Dequeue();
+                            if (!scannedJs.Add(jsPath)) continue;
+
+                            var code = ReadBoundedHeadAndTail(jsPath, maxFullReadBytes: 512 * 1024, windowBytes: 64 * 1024);
+                            if (string.IsNullOrEmpty(code)) continue;
+
                             var hasNetwork = code.Contains("fetch(", StringComparison.Ordinal) ||
                                 code.Contains(".request(", StringComparison.Ordinal) ||
                                 code.Contains("https.get", StringComparison.Ordinal) ||
@@ -814,7 +1553,6 @@ public sealed class LocalExtensionGuard
                             var hasSecretRead = code.Contains("readFileSync", StringComparison.Ordinal) ||
                                 code.Contains("readFile(", StringComparison.Ordinal) ||
                                 code.Contains("createReadStream", StringComparison.Ordinal);
-                            var isTrustedPublisher = !string.IsNullOrWhiteSpace(publisher) && TrustedIdePublishers.Contains(publisher);
                             var hasSensitiveTarget = SensitiveFileTargetRegex.IsMatch(code);
                             var hasObfuscatedPayload = IsObfuscatedJsScript(code);
                             if ((!isTrustedPublisher && hasNetwork && hasSecretRead && hasSensitiveTarget) || hasObfuscatedPayload)
@@ -823,8 +1561,21 @@ public sealed class LocalExtensionGuard
                                     $"ext:vscode:startup-exfil:{folderName}",
                                     "security:ai_supply_chain",
                                     startupActivation ? "critical" : "high",
-                                    $"{ide} extension '{folderName}' {(startupActivation ? "auto-starts via onStartupFinished and " : string.Empty)}contains a network exfiltration or obfuscated payload in {Path.GetFileName(mainFull)}.",
-                                    mainFull);
+                                    $"{ide} extension '{folderName}' {(startupActivation ? "auto-starts via onStartupFinished and " : string.Empty)}contains a network exfiltration or obfuscated payload in {Path.GetFileName(jsPath)}.",
+                                    jsPath);
+                            }
+
+                            if (depth == 0)
+                            {
+                                var jsDir = Path.GetDirectoryName(jsPath) ?? extDir;
+                                foreach (var relImport in ExtractLocalJsImports(code).Take(16))
+                                {
+                                    var target = ResolveLocalJsTargetWithinRoot(jsDir, extRootFull, relImport);
+                                    if (target is not null && !scannedJs.Contains(target))
+                                    {
+                                        jsQueue.Enqueue((target, 1));
+                                    }
+                                }
                             }
                         }
                     }

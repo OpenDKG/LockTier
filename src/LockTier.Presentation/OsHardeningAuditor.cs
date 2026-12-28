@@ -48,8 +48,8 @@ public sealed record HardeningRemediationResult(
 /// </summary>
 public static class OsHardeningAuditor
 {
-    private static readonly Regex SshdPermitRootLoginYesRegex = new(
-        @"^\s*PermitRootLogin\s+yes\b",
+    internal static readonly Regex SshdPermitRootLoginYesRegex = new(
+        @"^\s*PermitRootLogin(?:\s+|\s*=\s*)yes\b",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         TimeSpan.FromMilliseconds(200));
 
@@ -371,11 +371,44 @@ public static class OsHardeningAuditor
         (9229, "Node.js Inspector"),
     ];
 
+    internal static bool IsLoopbackListenAddress(IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+
+        return IPAddress.IsLoopback(address);
+    }
+
+    internal static IReadOnlySet<int> GetAllowedExposedPortsFromEnv() =>
+        ParseAllowedExposedPorts(Environment.GetEnvironmentVariable("LOCKTIER_ALLOWED_EXPOSED_PORTS"));
+
+    internal static IReadOnlySet<int> ParseAllowedExposedPorts(string? raw)
+    {
+        var ports = new HashSet<int>();
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return ports;
+        }
+
+        foreach (var token in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (int.TryParse(token, out var port) && port is >= 1 and <= 65535)
+            {
+                ports.Add(port);
+            }
+        }
+
+        return ports;
+    }
+
     /// <summary>
     /// Cross-platform check (<c>ai.exposed.ports</c>) for high-risk AI / browser CDP / debug
-    /// listeners bound to wildcard interfaces (<c>0.0.0.0</c> or <c>::</c>). Excludes loopback
-    /// listeners, macOS AirPlay (<c>:5000</c>), and general dev ports (<c>3000/5173/8080/8888</c>).
-    /// Optional <paramref name="allowedPorts"/> lets homelab LAN deployments allowlist specific ports.
+    /// listeners bound to non-loopback interfaces (<c>0.0.0.0</c>, <c>::</c>, or explicit LAN/WAN IPs).
+    /// Excludes loopback listeners, macOS AirPlay (<c>:5000</c>), and general dev ports (<c>3000/5173/8080/8888</c>).
+    /// Optional <paramref name="allowedPorts"/> (or <c>LOCKTIER_ALLOWED_EXPOSED_PORTS</c> env var)
+    /// lets homelab LAN deployments allowlist specific ports.
     /// </summary>
     public static HardeningCheckItem BuildExposedAiPortsCheck(
         IReadOnlyList<IPEndPoint> listeners,
@@ -383,6 +416,7 @@ public static class OsHardeningAuditor
     {
         ArgumentNullException.ThrowIfNull(listeners);
 
+        var effectiveAllowed = allowedPorts ?? GetAllowedExposedPortsFromEnv();
         var exposed = new List<string>();
         var seenPorts = new HashSet<int>();
         foreach (var ep in listeners)
@@ -392,12 +426,12 @@ public static class OsHardeningAuditor
                 continue;
             }
 
-            if (!IPAddress.Any.Equals(ep.Address) && !IPAddress.IPv6Any.Equals(ep.Address))
+            if (IsLoopbackListenAddress(ep.Address))
             {
                 continue;
             }
 
-            if (allowedPorts is not null && allowedPorts.Contains(ep.Port))
+            if (effectiveAllowed.Contains(ep.Port))
             {
                 continue;
             }
@@ -417,7 +451,7 @@ public static class OsHardeningAuditor
                 "ai.exposed.ports",
                 "Exposed AI / Dev Debug Ports (0.0.0.0)",
                 "PASS",
-                "No high-risk AI or debug ports (11434, 4000, 8787, 9222, 9229) are exposed on 0.0.0.0 or ::.",
+                "No high-risk AI or debug ports (11434, 4000, 8787, 9222, 9229) are exposed on non-loopback interfaces.",
                 "None required.",
                 PlainExplanation: "Ensures local AI runtimes (Ollama, LiteLLM, LockTier Gateway) and debug ports (Chrome CDP, Node inspector) are not reachable from your LAN.");
         }
@@ -426,9 +460,9 @@ public static class OsHardeningAuditor
             "ai.exposed.ports",
             "Exposed AI / Dev Debug Ports (0.0.0.0)",
             "WARN",
-            $"Exposed wildcard listener(s) detected: {string.Join(", ", exposed)}.",
-            "Bind to 127.0.0.1 instead of 0.0.0.0 (e.g. OLLAMA_HOST=127.0.0.1:11434, --remote-debugging-address=127.0.0.1).",
-            PlainExplanation: "Local AI servers and Chrome CDP bound to 0.0.0.0/:: allow any device on the network to hijack sessions or invoke models without authentication.");
+            $"Exposed non-loopback/wildcard listener(s) detected: {string.Join(", ", exposed)}.",
+            "Bind to 127.0.0.1 instead of 0.0.0.0 or a LAN IP (e.g. OLLAMA_HOST=127.0.0.1:11434, --remote-debugging-address=127.0.0.1), or allowlist via LOCKTIER_ALLOWED_EXPOSED_PORTS.",
+            PlainExplanation: "Local AI servers and Chrome CDP bound to 0.0.0.0/:: or LAN IPs allow any device on the network to hijack sessions or invoke models without authentication.");
     }
 
     private static HardeningCheckItem RunExposedAiPortsCheck()

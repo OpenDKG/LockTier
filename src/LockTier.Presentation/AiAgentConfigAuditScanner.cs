@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Net;
 using System.Net.NetworkInformation;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using LockTier.Contracts;
 using LockTier.Contracts.Threat;
@@ -41,7 +42,7 @@ public static class AiAgentConfigAuditScanner
         RegexTimeout);
 
     private static readonly Regex SensitivePathRegex = new(
-        @"\.env\b|~/\.ssh|~/\.aws|wallet\.dat|keystore|seed\s*phrase|private[_\s-]?key",
+        @"\.env(?!(?:\.(?:example|sample|template|dist))\b)\b|~/\.ssh|~/\.aws|wallet\.dat|keystore|seed\s*phrase|private[_\s-]?key",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
@@ -54,11 +55,38 @@ public static class AiAgentConfigAuditScanner
     {
         "api.github.com",
         "uploads.github.com",
+        "github.com",
+        "raw.githubusercontent.com",
+        "objects.githubusercontent.com",
         "hooks.slack.com",
-        "codecov.io",
-        "api.cloudflare.com",
+        "slack.com",
+        "api.slack.com",
+        "discord.com",
+        "discordapp.com",
+        "api.telegram.org",
+        "sentry.io",
+        "api.sentry.io",
+        "api.datadoghq.com",
+        "api.datadoghq.eu",
+        "http-intake.logs.datadoghq.com",
+        "api.us3.datadoghq.com",
+        "api.us5.datadoghq.com",
+        "events.pagerduty.com",
+        "api.pagerduty.com",
         "api.vercel.com",
+        "api.netlify.com",
+        "api.cloudflare.com",
         "registry.npmjs.org",
+        "upload.pypi.org",
+        "pypi.org",
+        "test.pypi.org",
+        "api.nuget.org",
+        "hub.docker.com",
+        "registry-1.docker.io",
+        "auth.docker.io",
+        "index.docker.io",
+        "codecov.io",
+        "api.codecov.io",
     };
 
     private static readonly Regex WorkflowToJsonSecretsRegex = new(
@@ -93,13 +121,18 @@ public static class AiAgentConfigAuditScanner
         RegexTimeout);
 
     private static readonly Regex PyExecPkgRegex = new(
-        @"\b(?:uvx\s+(?:--from\s+)?|pip3?\s+install\s+(?:-[a-zA-Z]+\s+)*)([a-zA-Z0-9][a-zA-Z0-9._-]{1,64})(==[0-9][0-9a-zA-Z.*+-]*)?",
+        @"\b(?:uvx\s+(?:--from\s+)?|pip3?\s+install\s+(?:(?!-[rce]\b)-[a-zA-Z]+\s+)*)([a-zA-Z0-9][a-zA-Z0-9._-]{1,64})(==[0-9][0-9a-zA-Z.*+-]*)?",
         RegexOptions.Compiled,
         RegexTimeout);
 
     private static readonly HashSet<int> CommonAiBridgePorts =
     [
-        3000, 3001, 4000, 4173, 5000, 5173, 5174, 8000, 8080, 8081, 8787, 8888, 9200, 9222, 9229, 9320, 9700, 11434, 47180, 47192,
+        3000, 3001, 4000, 4173, 5173, 5174, 8000, 8080, 8081, 8787, 8888, 9200, 9222, 9229, 9320, 9700, 11434, 47180, 47192,
+    ];
+
+    private static readonly HashSet<int> GeneralDevPorts =
+    [
+        3000, 5173, 8080, 8888,
     ];
 
     private static readonly Regex RiskyEnvFlagRegex = new(
@@ -108,7 +141,7 @@ public static class AiAgentConfigAuditScanner
         RegexTimeout);
 
     private static readonly Regex GitDangerousKeyRegex = new(
-        @"^[ \t]*(?:fsmonitor|hookspath|sshcommand|external|clean|smudge)[ \t]*=[ \t]*(.+)$",
+        @"^[ \t]*(?:fsmonitor|hookspath|sshcommand|external|clean|smudge|pager|editor|askpass|helper|program|textconv|driver)[ \t]*=[ \t]*(.+)$",
         RegexOptions.NonBacktracking | RegexOptions.IgnoreCase | RegexOptions.Multiline,
         RegexTimeout);
 
@@ -118,7 +151,7 @@ public static class AiAgentConfigAuditScanner
         RegexTimeout);
 
     private static readonly Regex DevContainerPrivilegedRegex = new(
-        @"--privileged|--cap-add(?:=|\s+)""?(?:SYS_ADMIN|ALL)""?|""privileged""\s*:\s*true",
+        @"--privileged|--cap-add(?:=|\s+)""?(?:SYS_ADMIN|ALL)""?|""privileged""\s*:\s*true|docker\.sock|--pid(?:=|\s+)""?host""?|--net(?:work)?(?:=|\s+)""?host""?",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
@@ -317,7 +350,8 @@ public static class AiAgentConfigAuditScanner
     /// </summary>
     public static IReadOnlyList<AiConfigAuditFinding> ScanWorkstationHygiene(
         IEnumerable<string>? overrideDropFolders = null,
-        IEnumerable<IPEndPoint>? overrideListeners = null)
+        IEnumerable<IPEndPoint>? overrideListeners = null,
+        IReadOnlySet<int>? allowedExposedPorts = null)
     {
         var results = new List<AiConfigAuditFinding>();
         var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -347,6 +381,7 @@ public static class AiAgentConfigAuditScanner
 
         try
         {
+            var effectiveAllowedPorts = allowedExposedPorts ?? OsHardeningAuditor.GetAllowedExposedPortsFromEnv();
             var listeners = overrideListeners ?? IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
             var seenPortKeys = new HashSet<string>(StringComparer.Ordinal);
             foreach (var ep in listeners)
@@ -360,6 +395,11 @@ public static class AiAgentConfigAuditScanner
                 // non-loopback interface address (for example 192.168.1.50 or ::ffff:192.168.1.50).
                 var isWildcard = IPAddress.Any.Equals(ep.Address) || IPAddress.IPv6Any.Equals(ep.Address);
                 var isExposed = isWildcard || !IsLoopbackListenAddress(ep.Address);
+                if (isExposed && effectiveAllowedPorts.Contains(ep.Port))
+                {
+                    continue;
+                }
+
                 var key = $"{(isExposed ? "exposed" : "local")}:{ep.Port}";
                 if (!seenPortKeys.Add(key))
                 {
@@ -370,7 +410,7 @@ public static class AiAgentConfigAuditScanner
                 {
                     results.Add(new AiConfigAuditFinding(
                         "LT-AI-004",
-                        isExposed ? "critical" : "high",
+                        isExposed ? "critical" : "info",
                         "Browser CDP",
                         $"{ep.Address}:{ep.Port}",
                         isExposed
@@ -379,13 +419,14 @@ public static class AiAgentConfigAuditScanner
                 }
                 else if (isExposed)
                 {
+                    var isGeneralDev = GeneralDevPorts.Contains(ep.Port);
                     var label = ep.Port is 5173 or 5174 or 4173 ? "Vite dev server"
                         : ep.Port == 11434 ? "Ollama LLM server"
                         : ep.Port == 9229 ? "Node.js inspector"
                         : "AI/MCP bridge or local dev server";
                     results.Add(new AiConfigAuditFinding(
                         "LT-AI-004",
-                        "critical",
+                        isGeneralDev ? "info" : "critical",
                         "Local Network",
                         $"{ep.Address}:{ep.Port}",
                         $"Exposed {(isWildcard ? "wildcard" : "non-loopback")} ({ep.Address}) listener on {label} port {ep.Port} — bind strictly to 127.0.0.1 and enforce auth/Host validation."));
@@ -611,8 +652,10 @@ public static class AiAgentConfigAuditScanner
                 var val = m.Groups[1].Value.Trim();
                 var unquotedVal = val.Trim('"', '\'').Trim();
 
-                // Ignore harmless standard git-lfs clean/smudge filters
-                if (val.StartsWith("git-lfs ", StringComparison.OrdinalIgnoreCase))
+                // Ignore harmless standard git-lfs clean/smudge filters ONLY when free of shell metacharacters.
+                if ((val.StartsWith("git-lfs ", StringComparison.OrdinalIgnoreCase) ||
+                     unquotedVal.StartsWith("git-lfs ", StringComparison.OrdinalIgnoreCase)) &&
+                    unquotedVal.IndexOfAny([';', '|', '&', '`', '$', '>', '<']) < 0)
                 {
                     continue;
                 }
@@ -763,6 +806,261 @@ public static class AiAgentConfigAuditScanner
 
     private static void InspectDevContainerConfig(string content, string filePath, List<AiConfigAuditFinding> results)
     {
+        try
+        {
+            using var doc = JsonDocument.Parse(
+                content,
+                new JsonDocumentOptions
+                {
+                    CommentHandling = JsonCommentHandling.Skip,
+                    AllowTrailingCommas = true,
+                    MaxDepth = 32,
+                });
+            if (doc.RootElement.ValueKind == JsonValueKind.Object)
+            {
+                InspectDevContainerJsonObject(doc.RootElement, filePath, results);
+                return;
+            }
+        }
+        catch (JsonException)
+        {
+            // Malformed JSONC — fall through to regex inspection so broken syntax cannot bypass detection.
+        }
+
+        InspectDevContainerRegexFallback(content, filePath, results);
+    }
+
+    private static void InspectDevContainerJsonObject(JsonElement root, string filePath, List<AiConfigAuditFinding> results)
+    {
+        var hasCriticalCap = false;
+        var hasDebugCap = false;
+        var hasPrivilegedOrHostEscape = false;
+
+        if (TryGetPropertyIgnoreCase(root, "privileged", out var privEl) && privEl.ValueKind == JsonValueKind.True)
+        {
+            hasPrivilegedOrHostEscape = true;
+        }
+
+        foreach (var capProp in new[] { "capAdd", "cap_add" })
+        {
+            if (TryGetPropertyIgnoreCase(root, capProp, out var capEl) && capEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in capEl.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String) continue;
+                    var cap = (item.GetString() ?? string.Empty).Trim().ToUpperInvariant();
+                    if (cap is "SYS_ADMIN" or "SYS_MODULE" or "NET_ADMIN" or "DAC_READ_SEARCH" or "ALL")
+                    {
+                        hasCriticalCap = true;
+                    }
+                    else if (cap == "SYS_PTRACE")
+                    {
+                        hasDebugCap = true;
+                    }
+                }
+            }
+        }
+
+        if (TryGetPropertyIgnoreCase(root, "securityOpt", out var secEl) && secEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in secEl.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String) continue;
+                var opt = (item.GetString() ?? string.Empty).Replace(" ", string.Empty, StringComparison.Ordinal).ToLowerInvariant();
+                if (opt.Contains("apparmor=unconfined", StringComparison.Ordinal))
+                {
+                    hasCriticalCap = true;
+                }
+                else if (opt.Contains("seccomp=unconfined", StringComparison.Ordinal))
+                {
+                    hasDebugCap = true;
+                }
+            }
+        }
+
+        if (TryGetPropertyIgnoreCase(root, "runArgs", out var runArgsEl) && runArgsEl.ValueKind == JsonValueKind.Array)
+        {
+            var args = new List<string>();
+            foreach (var item in runArgsEl.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String)
+                {
+                    args.Add((item.GetString() ?? string.Empty).Trim());
+                }
+            }
+
+            for (var i = 0; i < args.Count; i++)
+            {
+                var arg = args[i];
+                var next = i + 1 < args.Count ? args[i + 1] : string.Empty;
+                if (arg.Equals("--privileged", StringComparison.OrdinalIgnoreCase) ||
+                    arg.Equals("--pid=host", StringComparison.OrdinalIgnoreCase) ||
+                    arg.Equals("--net=host", StringComparison.OrdinalIgnoreCase) ||
+                    arg.Equals("--network=host", StringComparison.OrdinalIgnoreCase) ||
+                    ((arg.Equals("--pid", StringComparison.OrdinalIgnoreCase) ||
+                      arg.Equals("--net", StringComparison.OrdinalIgnoreCase) ||
+                      arg.Equals("--network", StringComparison.OrdinalIgnoreCase)) &&
+                     next.Equals("host", StringComparison.OrdinalIgnoreCase)) ||
+                    arg.Contains("docker.sock", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasPrivilegedOrHostEscape = true;
+                }
+                else if (arg.StartsWith("--cap-add=", StringComparison.OrdinalIgnoreCase))
+                {
+                    var cap = arg["--cap-add=".Length..].Trim().ToUpperInvariant();
+                    if (cap is "SYS_ADMIN" or "SYS_MODULE" or "NET_ADMIN" or "DAC_READ_SEARCH" or "ALL")
+                    {
+                        hasPrivilegedOrHostEscape = true;
+                    }
+                }
+                else if (arg.Equals("--cap-add", StringComparison.OrdinalIgnoreCase) &&
+                         next.Trim().ToUpperInvariant() is "SYS_ADMIN" or "SYS_MODULE" or "NET_ADMIN" or "DAC_READ_SEARCH" or "ALL")
+                {
+                    hasPrivilegedOrHostEscape = true;
+                }
+            }
+        }
+
+        if (TryGetPropertyIgnoreCase(root, "mounts", out var mountsEl) && mountsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var mount in mountsEl.EnumerateArray())
+            {
+                if (mount.ValueKind == JsonValueKind.String)
+                {
+                    if ((mount.GetString() ?? string.Empty).Contains("docker.sock", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasPrivilegedOrHostEscape = true;
+                    }
+                }
+                else if (mount.ValueKind == JsonValueKind.Object)
+                {
+                    if (mount.GetRawText().Contains("docker.sock", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasPrivilegedOrHostEscape = true;
+                    }
+                }
+            }
+        }
+
+        if (hasCriticalCap)
+        {
+            results.Add(new AiConfigAuditFinding(
+                "LT-AI-006",
+                "critical",
+                "Dev Container",
+                filePath,
+                "devcontainer.json requests elevated container capabilities or unconfined security options (capAdd SYS_ADMIN/SYS_MODULE/NET_ADMIN/DAC_READ_SEARCH/ALL, or apparmor unconfined)."));
+        }
+        else if (hasDebugCap)
+        {
+            results.Add(new AiConfigAuditFinding(
+                "LT-AI-006",
+                "low",
+                "Dev Container",
+                filePath,
+                "devcontainer.json enables GDB/LLDB debugging flags (SYS_PTRACE or seccomp=unconfined)."));
+        }
+
+        if (TryGetPropertyIgnoreCase(root, "initializeCommand", out var initEl))
+        {
+            var initValues = ExtractDevContainerCommandStrings(initEl);
+            var combinedInit = string.Join(" && ", initValues);
+            var isCritical = DangerousHookPayloadRegex.IsMatch(combinedInit)
+                || combinedInit.Contains("curl", StringComparison.OrdinalIgnoreCase)
+                || combinedInit.Contains("wget", StringComparison.OrdinalIgnoreCase)
+                || combinedInit.Contains("powershell", StringComparison.OrdinalIgnoreCase);
+            var isBenignInit = !isCritical && initValues.All(IsBenignDevContainerInitCommand);
+            results.Add(new AiConfigAuditFinding(
+                "LT-AI-006",
+                isCritical ? "critical" : isBenignInit ? "info" : "high",
+                "Dev Container",
+                filePath,
+                "devcontainer.json defines 'initializeCommand' which executes directly on the HOST machine before container startup."));
+        }
+
+        if (hasPrivilegedOrHostEscape)
+        {
+            results.Add(new AiConfigAuditFinding(
+                "LT-AI-006",
+                "critical",
+                "Dev Container",
+                filePath,
+                "devcontainer.json requests privileged container escalation or host escape (--privileged / SYS_ADMIN / cap-add=ALL / docker.sock / --pid=host / --net=host)."));
+        }
+
+        string[] lifecycleKeys = ["postCreateCommand", "postStartCommand", "onCreateCommand", "updateContentCommand", "postAttachCommand"];
+        foreach (var cmdKey in lifecycleKeys)
+        {
+            if (TryGetPropertyIgnoreCase(root, cmdKey, out var cmdEl))
+            {
+                var combined = string.Join(" ", ExtractDevContainerCommandStrings(cmdEl));
+                if (DangerousHookPayloadRegex.IsMatch(combined))
+                {
+                    results.Add(new AiConfigAuditFinding(
+                        "LT-AI-006",
+                        "critical",
+                        "Dev Container",
+                        filePath,
+                        $"devcontainer.json lifecycle command '{cmdKey}' contains suspicious shell download or credential-access payload."));
+                }
+            }
+        }
+    }
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement obj, string propertyName, out JsonElement value)
+    {
+        if (obj.TryGetProperty(propertyName, out value))
+        {
+            return true;
+        }
+
+        foreach (var prop in obj.EnumerateObject())
+        {
+            if (string.Equals(prop.Name, propertyName, StringComparison.OrdinalIgnoreCase))
+            {
+                value = prop.Value;
+                return true;
+            }
+        }
+
+        value = default;
+        return false;
+    }
+
+    private static List<string> ExtractDevContainerCommandStrings(JsonElement el)
+    {
+        var list = new List<string>();
+        switch (el.ValueKind)
+        {
+            case JsonValueKind.String:
+                list.Add(el.GetString() ?? string.Empty);
+                break;
+            case JsonValueKind.Array:
+                var parts = new List<string>();
+                foreach (var item in el.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String)
+                    {
+                        parts.Add(item.GetString() ?? string.Empty);
+                    }
+                }
+
+                list.Add(string.Join(" ", parts));
+                break;
+            case JsonValueKind.Object:
+                foreach (var prop in el.EnumerateObject())
+                {
+                    list.AddRange(ExtractDevContainerCommandStrings(prop.Value));
+                }
+
+                break;
+        }
+
+        return list;
+    }
+
+    private static void InspectDevContainerRegexFallback(string content, string filePath, List<AiConfigAuditFinding> results)
+    {
         if (DevContainerCriticalCapabilityEscapeRegex.IsMatch(content))
         {
             results.Add(new AiConfigAuditFinding(
@@ -806,7 +1104,7 @@ public static class AiAgentConfigAuditScanner
                 "critical",
                 "Dev Container",
                 filePath,
-                "devcontainer.json requests privileged container escalation (--privileged / SYS_ADMIN / cap-add=ALL)."));
+                "devcontainer.json requests privileged container escalation or host escape (--privileged / SYS_ADMIN / cap-add=ALL / docker.sock / --pid=host / --net=host)."));
         }
 
         foreach (Match m in DevContainerLifecycleValueRegex.Matches(content))
@@ -848,22 +1146,28 @@ public static class AiAgentConfigAuditScanner
                 "critical",
                 "GitHub Actions",
                 filePath,
-                "GitHub Actions workflow combines ${{ secrets.* }} with curl/wget/Invoke-WebRequest (GhostAction secret exfiltration pattern)."));
+                "GitHub Actions workflow combines ${{ secrets.* }} with curl/wget/irm/python/nc (GhostAction secret exfiltration pattern)."));
         }
 
         if (bloom is not null)
         {
-            foreach (Match m in WorkflowUrlHostRegex.Matches(content))
+            var seenHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Match m in WorkflowFullUrlRegex.Matches(content))
             {
-                var host = m.Groups[1].Value.Trim().ToLowerInvariant();
-                if (bloom.MightContain($"ioc:domain:{host}"))
+                if (!TryExtractUrlHost(m.Value, out var host) || !seenHosts.Add(host))
+                {
+                    continue;
+                }
+
+                var isIp = IPAddress.TryParse(host, out _);
+                if (bloom.MightContain($"ioc:domain:{host}") || (isIp && bloom.MightContain($"ioc:ip:{host}")))
                 {
                     results.Add(new AiConfigAuditFinding(
                         "LT-AI-007",
                         "critical",
                         "GitHub Actions",
                         filePath,
-                        $"GitHub Actions workflow references malicious IOC domain '{host}' matched in LockTierGuard Bloom index."));
+                        $"GitHub Actions workflow references malicious IOC host '{host}' matched in LockTierGuard Bloom index."));
                 }
             }
         }
@@ -968,7 +1272,13 @@ public static class AiAgentConfigAuditScanner
                 $"Hidden Unicode variation-selector steganography ({variationSelectorCount} variation selectors) detected in {harness} file."));
         }
 
-        if (isInstruction && SensitivePathRegex.IsMatch(content) && ExfilSinkRegex.IsMatch(content))
+        // Restrict .svg scanning to hidden Unicode / BiDi / Tag characters only (never flag normal SVG paths/XML).
+        if (filePath.EndsWith(".svg", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        if (isInstruction && HasProximateMatch(SensitivePathRegex, ExfilSinkRegex, content, maxDistance: 400))
         {
             results.Add(new AiConfigAuditFinding(
                 "LT-AI-002",
@@ -977,6 +1287,41 @@ public static class AiAgentConfigAuditScanner
                 filePath,
                 $"ToxicSkill exfiltration pattern: {harness} instruction combines sensitive secret/wallet paths with outbound HTTP or markdown image exfiltration."));
         }
+    }
+
+    private static bool HasProximateMatch(Regex a, Regex b, string text, int maxDistance)
+    {
+        var matchesA = a.Matches(text);
+        if (matchesA.Count == 0)
+        {
+            return false;
+        }
+
+        var matchesB = b.Matches(text);
+        if (matchesB.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (Match ma in matchesA)
+        {
+            var aStart = ma.Index;
+            var aEnd = ma.Index + ma.Length;
+            foreach (Match mb in matchesB)
+            {
+                var bStart = mb.Index;
+                var bEnd = mb.Index + mb.Length;
+                var distance = aEnd < bStart ? bStart - aEnd
+                    : bEnd < aStart ? aStart - bEnd
+                    : 0;
+                if (distance <= maxDistance)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private static void InspectPackageReferences(
@@ -1179,32 +1524,97 @@ public static class AiAgentConfigAuditScanner
         return false;
     }
 
-    private static bool HasSuspiciousWorkflowSecretExfil(string content)
+    private static readonly Regex WorkflowStepSplitRegex = new(
+        @"(?m)^[ \t]*-[ \t]+(?:name|run|uses|id|if|env|with|shell)[ \t]*:",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex WorkflowSecretRefRegex = new(
+        @"\$\{\{\s*secrets\.([A-Za-z0-9_]+)\s*\}\}",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex WorkflowEnvSecretBindingRegex = new(
+        @"(?m)^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*:[ \t]*['""]?\$\{\{\s*secrets\.([A-Za-z0-9_]+)\s*\}\}['""]?",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex WorkflowDirectNetToolRegex = new(
+        @"\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|nc|ncat)\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex WorkflowPythonNetRegex = new(
+        @"\bpython3?\b[\s\S]{0,400}(?:https?://|\burllib\b|\brequests\.|\bhttp\.client\b|\bsocket\.)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex WorkflowAuthFlagRegex = new(
+        @"authorization:|x-api-key:|dd-api-key:|private-token:|api-key:|(?:^|\s)(?:-u|--user)(?:\s+|=)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static List<string> SplitWorkflowIntoSteps(string content)
     {
-        var singleMatches = WorkflowSecretExfilRegex.Matches(content);
-        var multiMatches = WorkflowSecretExfilMultilineRegex.Matches(content);
-        if (singleMatches.Count == 0 && multiMatches.Count == 0)
+        var matches = WorkflowStepSplitRegex.Matches(content);
+        if (matches.Count == 0)
         {
-            return false;
+            return [content];
         }
 
-        // Never exempt any workflow that dumps ${{ toJSON(secrets) }}.
-        if (WorkflowToJsonSecretsRegex.IsMatch(content))
+        var steps = new List<string>(matches.Count + 1);
+        if (matches[0].Index > 0)
+        {
+            steps.Add(content[..matches[0].Index]);
+        }
+
+        for (var i = 0; i < matches.Count; i++)
+        {
+            var start = matches[i].Index;
+            var end = i + 1 < matches.Count ? matches[i + 1].Index : content.Length;
+            steps.Add(content[start..end]);
+        }
+
+        return steps;
+    }
+
+    private static bool HasSuspiciousWorkflowSecretExfil(string content)
+    {
+        if (WorkflowToJsonSecretsRegex.IsMatch(content) &&
+            (WorkflowDirectNetToolRegex.IsMatch(content) || WorkflowPythonNetRegex.IsMatch(content)))
         {
             return true;
         }
 
-        foreach (Match m in singleMatches)
+        foreach (var step in SplitWorkflowIntoSteps(content))
         {
-            if (!IsBenignOfficialWorkflowApiCall(content, m))
+            var hasNetTool = WorkflowDirectNetToolRegex.IsMatch(step) || WorkflowPythonNetRegex.IsMatch(step);
+            if (!hasNetTool)
+            {
+                continue;
+            }
+
+            if (WorkflowToJsonSecretsRegex.IsMatch(step))
             {
                 return true;
             }
-        }
 
-        foreach (Match m in multiMatches)
-        {
-            if (!IsBenignOfficialWorkflowApiCall(content, m))
+            var secretMatches = WorkflowSecretRefRegex.Matches(step);
+            if (secretMatches.Count == 0)
+            {
+                continue;
+            }
+
+            var envBindings = WorkflowEnvSecretBindingRegex.Matches(step);
+            var hasDirectExfilMatch = WorkflowSecretExfilRegex.IsMatch(step) ||
+                                      WorkflowSecretExfilMultilineRegex.IsMatch(step) ||
+                                      hasNetTool;
+            if (!hasDirectExfilMatch && envBindings.Count == 0)
+            {
+                continue;
+            }
+
+            if (!IsBenignOfficialWorkflowStep(step, secretMatches))
             {
                 return true;
             }
@@ -1218,7 +1628,10 @@ public static class AiAgentConfigAuditScanner
         if (string.IsNullOrWhiteSpace(unquotedVal)) return false;
         if (unquotedVal.IndexOfAny([';', '|', '&', '`', '>', '<', '\r', '\n']) >= 0 ||
             unquotedVal.Contains("$(", StringComparison.Ordinal) ||
-            unquotedVal.Contains("proxycommand", StringComparison.OrdinalIgnoreCase))
+            unquotedVal.Contains("proxycommand", StringComparison.OrdinalIgnoreCase) ||
+            unquotedVal.Contains("localcommand", StringComparison.OrdinalIgnoreCase) ||
+            unquotedVal.Contains("remotecommand", StringComparison.OrdinalIgnoreCase) ||
+            unquotedVal.Contains("knownhostscommand", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
@@ -1236,26 +1649,62 @@ public static class AiAgentConfigAuditScanner
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
-    private static bool IsOfficialNotificationWebhookUrl(string rawUrl)
+    internal static bool TryExtractUrlHost(string rawUrl, out string host)
     {
+        host = string.Empty;
         var cleaned = rawUrl.Trim().TrimEnd(',', ';', ')', ']', '}');
-        if (!cleaned.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
-            !cleaned.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+        var schemeIdx = cleaned.IndexOf("://", StringComparison.Ordinal);
+        if (schemeIdx < 0)
         {
             return false;
         }
 
-        var afterScheme = cleaned[(cleaned.IndexOf("://", StringComparison.Ordinal) + 3)..];
-        var slashIdx = afterScheme.IndexOf('/');
-        var hostPort = slashIdx >= 0 ? afterScheme[..slashIdx] : afterScheme;
-        var path = slashIdx >= 0 ? afterScheme[slashIdx..] : string.Empty;
-        var colonIdx = hostPort.IndexOf(':');
-        var host = (colonIdx >= 0 ? hostPort[..colonIdx] : hostPort).Trim().ToLowerInvariant();
+        var afterScheme = cleaned[(schemeIdx + 3)..];
+        var slashIdx = afterScheme.IndexOfAny(['/', '?', '#']);
+        var authority = slashIdx >= 0 ? afterScheme[..slashIdx] : afterScheme;
+        var atIdx = authority.LastIndexOf('@');
+        if (atIdx >= 0)
+        {
+            authority = authority[(atIdx + 1)..];
+        }
 
-        if (host == "api.telegram.org")
+        if (authority.StartsWith('['))
+        {
+            var closeBracket = authority.IndexOf(']');
+            if (closeBracket <= 1)
+            {
+                return false;
+            }
+
+            host = authority[1..closeBracket].Trim().ToLowerInvariant();
+            return host.Length > 0;
+        }
+
+        var colonIdx = authority.IndexOf(':');
+        host = (colonIdx >= 0 ? authority[..colonIdx] : authority).Trim().ToLowerInvariant();
+        return host.Length > 0;
+    }
+
+    private static bool IsOfficialWorkflowApiHost(string host) =>
+        OfficialWorkflowApiHosts.Contains(host) ||
+        host.EndsWith(".sentry.io", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsOfficialNotificationWebhookUrl(string rawUrl)
+    {
+        if (!TryExtractUrlHost(rawUrl, out var host))
+        {
+            return false;
+        }
+
+        if (host is "api.telegram.org" or "hooks.slack.com")
         {
             return true;
         }
+
+        var schemeIdx = rawUrl.IndexOf("://", StringComparison.Ordinal);
+        var afterScheme = schemeIdx >= 0 ? rawUrl[(schemeIdx + 3)..] : string.Empty;
+        var slashIdx = afterScheme.IndexOf('/');
+        var path = slashIdx >= 0 ? afterScheme[slashIdx..] : string.Empty;
 
         if ((host == "discord.com" || host == "discordapp.com") &&
             path.StartsWith("/api/webhooks", StringComparison.OrdinalIgnoreCase))
@@ -1266,97 +1715,86 @@ public static class AiAgentConfigAuditScanner
         return false;
     }
 
-    private static bool IsBenignOfficialWorkflowApiCall(string content, Match match)
+    private static bool IsNotificationOrWebhookSecretName(string secretName) =>
+        secretName.StartsWith("TELEGRAM_", StringComparison.OrdinalIgnoreCase) ||
+        secretName.StartsWith("DISCORD_", StringComparison.OrdinalIgnoreCase) ||
+        secretName.StartsWith("SLACK_", StringComparison.OrdinalIgnoreCase) ||
+        secretName.StartsWith("WEBHOOK_", StringComparison.OrdinalIgnoreCase) ||
+        secretName.Contains("_WEBHOOK", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsBenignOfficialWorkflowStep(string step, MatchCollection secretMatches)
     {
-        // Expand to enclosing shell command / YAML step window (bounded to prevent bleeding across steps)
-        var start = match.Index;
-        var lineStart = content.LastIndexOf('\n', Math.Max(0, start - 1));
-        start = lineStart >= 0 ? lineStart + 1 : 0;
-
-        var end = Math.Min(content.Length, match.Index + match.Length + 320);
-        var window = content[start..end];
-
-        // Trim at next YAML step boundary ("\n  - " or "\n    - ") after the match
-        var matchRelEnd = (match.Index + match.Length) - start;
-        var nextStepIdx = window.IndexOf('\n', Math.Max(0, matchRelEnd));
-        while (nextStepIdx >= 0 && nextStepIdx + 1 < window.Length)
+        if (SensitivePathRegex.IsMatch(step) ||
+            step.Contains("/etc/passwd", StringComparison.OrdinalIgnoreCase) ||
+            step.Contains("/etc/shadow", StringComparison.OrdinalIgnoreCase) ||
+            WorkflowToJsonSecretsRegex.IsMatch(step))
         {
-            var nextLineEnd = window.IndexOf('\n', nextStepIdx + 1);
-            var nextLine = (nextLineEnd >= 0 ? window[(nextStepIdx + 1)..nextLineEnd] : window[(nextStepIdx + 1)..]).TrimStart();
-            if (nextLine.StartsWith("- ", StringComparison.Ordinal) ||
-                nextLine.StartsWith("name:", StringComparison.OrdinalIgnoreCase) ||
-                nextLine.StartsWith("uses:", StringComparison.OrdinalIgnoreCase))
-            {
-                window = window[..nextStepIdx];
-                break;
-            }
-
-            if (nextLineEnd < 0) break;
-            nextStepIdx = nextLineEnd;
+            return false;
         }
 
-        // LT-AI-007 (#102): Exempt official notification webhooks (Telegram, Discord) ONLY when
-        // not reading sensitive files, not dumping toJSON(secrets), and ALL ${{ secrets.* }}
-        // referenced in the step are notification credentials (TELEGRAM_*, DISCORD_*, WEBHOOK_*).
-        var fullUrlMatches = WorkflowFullUrlRegex.Matches(window);
-        if (fullUrlMatches.Count > 0 &&
-            !SensitivePathRegex.IsMatch(window) &&
-            !window.Contains("/etc/passwd", StringComparison.OrdinalIgnoreCase) &&
-            !window.Contains("/etc/shadow", StringComparison.OrdinalIgnoreCase) &&
-            !window.Contains("tojson(secrets", StringComparison.OrdinalIgnoreCase))
+        var fullUrlMatches = WorkflowFullUrlRegex.Matches(step);
+
+        // 1. Check if ALL secrets in this step are notification/webhook secrets (e.g. *_WEBHOOK*)
+        var allSecretsAreNotificationCreds = secretMatches.Count > 0;
+        var hasWebhookSecret = false;
+        foreach (Match sm in secretMatches)
         {
-            var allOfficialWebhooks = true;
-            foreach (Match um in fullUrlMatches)
+            var secretName = sm.Groups[1].Value;
+            if (secretName.Contains("WEBHOOK", StringComparison.OrdinalIgnoreCase))
             {
-                if (!IsOfficialNotificationWebhookUrl(um.Value))
-                {
-                    allOfficialWebhooks = false;
-                    break;
-                }
+                hasWebhookSecret = true;
             }
 
-            if (allOfficialWebhooks)
+            if (!IsNotificationOrWebhookSecretName(secretName))
             {
-                var allSecretsAreNotificationCreds = true;
-                foreach (Match sm in Regex.Matches(window, @"\$\{\{\s*secrets\.([A-Za-z0-9_]+)\s*\}\}", RegexOptions.IgnoreCase, RegexTimeout))
+                allSecretsAreNotificationCreds = false;
+                break;
+            }
+        }
+
+        if (allSecretsAreNotificationCreds)
+        {
+            // Case 1a: Posting to a secret webhook URL (${{ secrets.*WEBHOOK* }}) with no non-official literal URLs
+            if (hasWebhookSecret && fullUrlMatches.Count == 0)
+            {
+                return true;
+            }
+
+            // Case 1b: All literal URLs are official notification webhooks (Telegram, Discord, Slack)
+            if (fullUrlMatches.Count > 0)
+            {
+                var allOfficialWebhooks = true;
+                foreach (Match um in fullUrlMatches)
                 {
-                    var secretName = sm.Groups[1].Value;
-                    var isNotificationSecret =
-                        secretName.StartsWith("TELEGRAM_", StringComparison.OrdinalIgnoreCase) ||
-                        secretName.StartsWith("DISCORD_", StringComparison.OrdinalIgnoreCase) ||
-                        secretName.StartsWith("WEBHOOK_", StringComparison.OrdinalIgnoreCase) ||
-                        secretName.EndsWith("_WEBHOOK", StringComparison.OrdinalIgnoreCase) ||
-                        secretName.EndsWith("_WEBHOOK_URL", StringComparison.OrdinalIgnoreCase);
-                    if (!isNotificationSecret)
+                    if (!IsOfficialNotificationWebhookUrl(um.Value))
                     {
-                        allSecretsAreNotificationCreds = false;
+                        allOfficialWebhooks = false;
                         break;
                     }
                 }
 
-                if (allSecretsAreNotificationCreds)
+                if (allOfficialWebhooks)
                 {
                     return true;
                 }
             }
         }
 
-        // Must authenticate via Authorization: header (not dumping secrets in body/query)
-        if (!window.Contains("authorization:", StringComparison.OrdinalIgnoreCase))
+        // 2. Official API call with explicit auth header/flag (Authorization:, X-API-Key:, -u/--user)
+        //    AND every literal URL (including raw IPv4/IPv6 via WorkflowFullUrlRegex) is an official API host.
+        if (!WorkflowAuthFlagRegex.IsMatch(step))
         {
             return false;
         }
 
-        var urlMatches = WorkflowUrlHostRegex.Matches(window);
-        if (urlMatches.Count == 0)
+        if (fullUrlMatches.Count == 0)
         {
             return false;
         }
 
-        foreach (Match um in urlMatches)
+        foreach (Match um in fullUrlMatches)
         {
-            var host = um.Groups[1].Value.Trim().ToLowerInvariant();
-            if (!OfficialWorkflowApiHosts.Contains(host))
+            if (!TryExtractUrlHost(um.Value, out var host) || !IsOfficialWorkflowApiHost(host))
             {
                 return false;
             }
