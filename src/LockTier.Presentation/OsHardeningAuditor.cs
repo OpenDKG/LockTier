@@ -270,9 +270,12 @@ public static class OsHardeningAuditor
                     rollbackCommand);
             }
 
+            // Parameterless WaitForExit after timed WaitForExit ensures redirected stdout/stderr
+            // pipes finish draining on Windows even under heavy thread-pool contention.
+            proc.WaitForExit();
             try
             {
-                Task.WaitAll([stdoutTask, stderrTask], 1500);
+                Task.WaitAll([stdoutTask, stderrTask], 5000);
             }
             catch (AggregateException)
             {
@@ -1065,9 +1068,12 @@ public static class OsHardeningAuditor
                 return null;
             }
 
+            // Parameterless WaitForExit after timed WaitForExit ensures redirected stdout/stderr
+            // pipes finish draining on Windows even under heavy thread-pool contention.
+            proc.WaitForExit();
             try
             {
-                Task.WaitAll([stdoutTask, stderrTask], 1500);
+                Task.WaitAll([stdoutTask, stderrTask], 5000);
             }
             catch (AggregateException)
             {
