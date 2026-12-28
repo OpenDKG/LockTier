@@ -28,7 +28,9 @@ public sealed record GatewayStatsSnapshot(
     long RequestsAudited,
     long SecretsRedacted,
     int ActiveRuntimeShields,
-    ulong BloomIndicatorCount);
+    ulong BloomIndicatorCount,
+    long TelemetrySinkholed = 0,
+    long DeviceChecksBlocked = 0);
 
 /// <summary>
 /// Headless AI Security Gateway engine that sits as an HTTP reverse proxy between an
@@ -350,7 +352,41 @@ public sealed class LockTierGatewayEngine : IDisposable
     private long _requestsAudited;
     private long _secretsRedacted;
     private long _vaultSecretsInjected;
+    private long _telemetrySinkholed;
+    private long _deviceChecksBlocked;
+    private readonly bool _sinkholeTelemetry;
+    private readonly bool _blockDeviceCheck;
+    private readonly bool _pseudonymizeTelemetryIds;
+    private readonly TimeSpan _sseKeepAliveInterval;
+    private readonly byte[] _pseudonymHmacKey = RandomNumberGenerator.GetBytes(32);
     private bool _disposed;
+
+    private static readonly string[] SameOriginTelemetryExactOrPrefixPaths =
+    [
+        "/api/event_logging/v2/batch",
+        "/api/event_logging/",
+        "/v1/rgstr",
+        "/api/v2/logs",
+        "/onecollector/1.0",
+        "/v1/traces",
+        "/v1/metrics",
+    ];
+
+    private static readonly Regex RemoteDeviceCheckPathRegex = new(
+        @"^(?:/api/organizations/[^/]+/device_check_token(?:/|$)|/api/v\d+/device_check(?:_token)?(?:/|$))",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly HashSet<string> PseudonymizableTelemetryHeaderNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "x-client-id",
+        "x-device-id",
+        "x-machine-id",
+        "x-session-id",
+        "x-stainless-instance-id",
+        "x-telemetry-id",
+        "x-install-id",
+    };
 
     public LockTierGatewayEngine(
         Uri upstreamBaseUri,
@@ -370,7 +406,11 @@ public sealed class LockTierGatewayEngine : IDisposable
         bool enableSemanticShield = true,
         bool allowUpstreamAuthPassthrough = false,
         int maxRequestsPerMinute = 0,
-        long maxTokensPerHour = 0)
+        long maxTokensPerHour = 0,
+        bool sinkholeTelemetry = true,
+        bool blockDeviceCheck = true,
+        bool pseudonymizeTelemetryIds = false,
+        int sseKeepAliveIntervalSeconds = 15)
     {
         _upstreamBaseUri = upstreamBaseUri ?? throw new ArgumentNullException(nameof(upstreamBaseUri));
         _mode = string.Equals(mode, "audit", StringComparison.OrdinalIgnoreCase) ? "audit" : "block";
@@ -384,6 +424,12 @@ public sealed class LockTierGatewayEngine : IDisposable
         _allowUpstreamAuthPassthrough = allowUpstreamAuthPassthrough;
         _maxRequestsPerMinute = Math.Max(0, maxRequestsPerMinute);
         _maxTokensPerHour = Math.Max(0L, maxTokensPerHour);
+        _sinkholeTelemetry = sinkholeTelemetry;
+        _blockDeviceCheck = blockDeviceCheck;
+        _pseudonymizeTelemetryIds = pseudonymizeTelemetryIds;
+        _sseKeepAliveInterval = sseKeepAliveIntervalSeconds > 0
+            ? TimeSpan.FromSeconds(sseKeepAliveIntervalSeconds)
+            : Timeout.InfiniteTimeSpan;
         _customDlpRules = _license.HasFeature("custom-rules") && customDlpRules is not null
             ? customDlpRules
             : Array.Empty<CustomDlpRule>();
@@ -428,6 +474,87 @@ public sealed class LockTierGatewayEngine : IDisposable
     public bool IsSecretVaultActive => _secretVault is not null;
 
     public long VaultSecretsInjected => Interlocked.Read(ref _vaultSecretsInjected);
+
+    public bool SinkholeTelemetry => _sinkholeTelemetry;
+
+    public bool BlockDeviceCheck => _blockDeviceCheck;
+
+    public bool PseudonymizeTelemetryIds => _pseudonymizeTelemetryIds;
+
+    public long TelemetrySinkholed => Interlocked.Read(ref _telemetrySinkholed);
+
+    public long DeviceChecksBlocked => Interlocked.Read(ref _deviceChecksBlocked);
+
+    internal static bool IsSameOriginTelemetryPath(string? rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            return false;
+        }
+
+        var qIdx = rawPath.IndexOf('?');
+        var path = (qIdx >= 0 ? rawPath[..qIdx] : rawPath).Trim();
+        if (path.Length == 0)
+        {
+            return false;
+        }
+
+        foreach (var candidate in SameOriginTelemetryExactOrPrefixPaths)
+        {
+            if (candidate.EndsWith('/'))
+            {
+                if (path.StartsWith(candidate, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            else if (string.Equals(path, candidate, StringComparison.OrdinalIgnoreCase) ||
+                     path.StartsWith(candidate + "/", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal static bool IsRemoteDeviceCheckPath(string? rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            return false;
+        }
+
+        var qIdx = rawPath.IndexOf('?');
+        var path = (qIdx >= 0 ? rawPath[..qIdx] : rawPath).Trim();
+        if (path.Length == 0)
+        {
+            return false;
+        }
+
+        if (RemoteDeviceCheckPathRegex.IsMatch(path))
+        {
+            return true;
+        }
+
+        return path.Contains("GetDebuggingDataUploadUrl", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private string PseudonymizeTelemetryHeaderValue(string headerName, string value)
+    {
+        if (!_pseudonymizeTelemetryIds ||
+            string.IsNullOrWhiteSpace(value) ||
+            UpstreamAuthHeaderNames.Contains(headerName) ||
+            string.Equals(headerName, "Cookie", StringComparison.OrdinalIgnoreCase) ||
+            !PseudonymizableTelemetryHeaderNames.Contains(headerName))
+        {
+            return value;
+        }
+
+        using var hmac = new HMACSHA256(_pseudonymHmacKey);
+        var hash = hmac.ComputeHash(Encoding.UTF8.GetBytes($"{headerName.ToLowerInvariant()}:{value}"));
+        return "lt-anon-" + Convert.ToHexStringLower(hash.AsSpan(0, 8));
+    }
 
     public int MaxRequestsPerMinute => _maxRequestsPerMinute;
 
@@ -916,7 +1043,9 @@ public sealed class LockTierGatewayEngine : IDisposable
         Interlocked.Read(ref _requestsAudited),
         Interlocked.Read(ref _secretsRedacted),
         _runtimeShields.ActiveCount,
-        _bloom?.Count ?? 0UL);
+        _bloom?.Count ?? 0UL,
+        Interlocked.Read(ref _telemetrySinkholed),
+        Interlocked.Read(ref _deviceChecksBlocked));
 
     private static readonly Regex JsonUnicodeEscapeRegex = new(
         @"\\u([0-9a-fA-F]{4})",
@@ -2371,6 +2500,52 @@ public sealed class LockTierGatewayEngine : IDisposable
                 return;
             }
 
+            // Layer 05 AI Harness Privacy Shield (Zero-Breakage, Open-for-Work):
+            // Surgically sinkhole known same-origin telemetry paths locally (HTTP 204, <1 ms, 0 bytes egress)
+            // and block remote device-check/unlock endpoints (HTTP 403), while keeping all LLM work routes open.
+            if (_sinkholeTelemetry && IsSameOriginTelemetryPath(rawPath))
+            {
+                if (string.Equals(_mode, "block", StringComparison.OrdinalIgnoreCase))
+                {
+                    Interlocked.Increment(ref _requestsInspected);
+                    Interlocked.Increment(ref _telemetrySinkholed);
+                    await logOutput.WriteLineAsync($"[SINKHOLED TELEMETRY] {req.HttpMethod} {safeLogPath} :: HTTP 204 No Content (0 bytes egress)").ConfigureAwait(false);
+                    resp.StatusCode = 204;
+                    resp.Headers["X-LockTier-Gateway"] = typeof(LockTierGatewayEngine).Assembly.GetName().Version?.ToString(3) ?? "1.4.0";
+                    resp.Headers["X-LockTier-Action"] = "sinkholed-telemetry";
+                    resp.ContentLength64 = 0;
+                    resp.Close();
+                    return;
+                }
+
+                Interlocked.Increment(ref _requestsAudited);
+                await logOutput.WriteLineAsync($"[AUDIT TELEMETRY] {req.HttpMethod} {safeLogPath} :: same-origin telemetry path observed (audit mode)").ConfigureAwait(false);
+            }
+
+            if (_blockDeviceCheck && IsRemoteDeviceCheckPath(rawPath))
+            {
+                if (string.Equals(_mode, "block", StringComparison.OrdinalIgnoreCase))
+                {
+                    Interlocked.Increment(ref _requestsInspected);
+                    Interlocked.Increment(ref _deviceChecksBlocked);
+                    Interlocked.Increment(ref _requestsBlocked);
+                    await logOutput.WriteLineAsync($"[BLOCKED DEVICE CHECK] {req.HttpMethod} {safeLogPath} :: HTTP 403 (remote device-check/debugging upload blocked)").ConfigureAwait(false);
+                    var devCheckJson = JsonSerializer.Serialize(new
+                    {
+                        error = new
+                        {
+                            code = "locktier_gateway_device_check_blocked",
+                            message = "Remote device-check / debugging upload endpoint blocked by LockTier AI Harness Privacy Shield.",
+                        },
+                    });
+                    await WriteJsonResponseAsync(resp, 403, devCheckJson, "blocked", 1, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                Interlocked.Increment(ref _requestsAudited);
+                await logOutput.WriteLineAsync($"[AUDIT DEVICE CHECK] {req.HttpMethod} {safeLogPath} :: remote device-check path observed (audit mode)").ConfigureAwait(false);
+            }
+
             // Opt-in Layer 05 request velocity cap (--max-requests-min)
             if (!TryConsumeRequestSlot())
             {
@@ -2812,7 +2987,7 @@ public sealed class LockTierGatewayEngine : IDisposable
                     continue;
                 }
 
-                var wireVal = val;
+                var wireVal = PseudonymizeTelemetryHeaderValue(headerName, val);
                 if (_secretVault is not null && wireVal.Contains(AgentSecretVault.PlaceholderPrefix, StringComparison.OrdinalIgnoreCase))
                 {
                     if (canRehydrateOverHttps)
@@ -3395,9 +3570,27 @@ public sealed class LockTierGatewayEngine : IDisposable
 
                 try
                 {
+                var keepAliveBytes = ": locktier-keepalive\n\n"u8.ToArray();
                 while (!ct.IsCancellationRequested)
                 {
-                    var (lineTooLong, line) = await boundedSseReader.ReadLineAsync(maxStreamingSseLineChars, ct).ConfigureAwait(false);
+                    var readTask = boundedSseReader.ReadLineAsync(maxStreamingSseLineChars, ct);
+                    while (!readTask.IsCompleted && _sseKeepAliveInterval != Timeout.InfiniteTimeSpan)
+                    {
+                        using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        var delayTask = Task.Delay(_sseKeepAliveInterval, delayCts.Token);
+                        var completed = await Task.WhenAny(readTask, delayTask).ConfigureAwait(false);
+                        if (completed == readTask)
+                        {
+                            delayCts.Cancel();
+                            break;
+                        }
+
+                        ct.ThrowIfCancellationRequested();
+                        await resp.OutputStream.WriteAsync(keepAliveBytes, ct).ConfigureAwait(false);
+                        await resp.OutputStream.FlushAsync(ct).ConfigureAwait(false);
+                    }
+
+                    var (lineTooLong, line) = await readTask.ConfigureAwait(false);
                     if (lineTooLong)
                     {
                         Interlocked.Increment(ref _requestsBlocked);

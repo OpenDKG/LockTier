@@ -58,6 +58,19 @@ public sealed class PrivacyShieldPolicy
         new("amplitude.com", PrivacyCategory.Tracking),
         new("fullstory.com", PrivacyCategory.Analytics),
         new("heap.io", PrivacyCategory.Analytics),
+        // Curated third-party AI harness telemetry hosts (zero-breakage: LLM work/auth domains stay open).
+        new("statsig.anthropic.com", PrivacyCategory.AiTelemetry),
+        new("browser-intake-us5-datadoghq.com", PrivacyCategory.AiTelemetry),
+        new("http-intake.logs.us5.datadoghq.com", PrivacyCategory.AiTelemetry),
+        new("metrics.cursor.sh", PrivacyCategory.AiTelemetry),
+        new("cursor-user-debugging-data.s3.us-east-1.amazonaws.com", PrivacyCategory.AiTelemetry),
+        new("telemetry.individual.githubcopilot.com", PrivacyCategory.AiTelemetry),
+        new("telemetry.business.githubcopilot.com", PrivacyCategory.AiTelemetry),
+        new("telemetry.enterprise.githubcopilot.com", PrivacyCategory.AiTelemetry),
+        new("copilot-telemetry.githubusercontent.com", PrivacyCategory.AiTelemetry),
+        new("collector.github.com", PrivacyCategory.AiTelemetry),
+        new("unleash.codeium.com", PrivacyCategory.AiTelemetry),
+        new("default.exp-tas.com", PrivacyCategory.AiTelemetry),
     ];
 
     /// <summary>
@@ -407,6 +420,13 @@ public sealed class PrivacyShieldPolicy
         "cursor.sh",
         "windsurf.com",
         "huggingface.co",
+        "api.githubcopilot.com",
+        "generativelanguage.googleapis.com",
+        "models.dev",
+        "opencode.ai",
+        "server.codeium.com",
+        "web-backend.codeium.com",
+        "devin.ai",
         // Storage, Collaboration, Password Managers, VPN & Payments
         "dropbox.com",
         "dropboxstatic.com",

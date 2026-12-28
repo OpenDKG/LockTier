@@ -12,6 +12,7 @@ public enum PrivacyCategory
     Malware = 16,
     Custom = 32,
     Phishing = 64,
+    AiTelemetry = 128,
 }
 
 public enum PrivacyShieldProfile
@@ -32,12 +33,14 @@ public static class PrivacyShieldCategories
                                        PrivacyCategory.Analytics |
                                        PrivacyCategory.Malware |
                                        PrivacyCategory.Phishing |
-                                       PrivacyCategory.Custom,
+                                       PrivacyCategory.Custom |
+                                       PrivacyCategory.AiTelemetry,
         _ => PrivacyCategory.Telemetry |
              PrivacyCategory.Ads |
              PrivacyCategory.Tracking |
              PrivacyCategory.Analytics |
-             PrivacyCategory.Custom,
+             PrivacyCategory.Custom |
+             PrivacyCategory.AiTelemetry,
     };
 
     public static string Label(PrivacyCategory category) => category switch
@@ -49,6 +52,7 @@ public static class PrivacyShieldCategories
         PrivacyCategory.Malware => "Malware",
         PrivacyCategory.Phishing => "Phishing",
         PrivacyCategory.Custom => "Custom",
+        PrivacyCategory.AiTelemetry => "AI Telemetry",
         _ => "Unknown",
     };
 }
