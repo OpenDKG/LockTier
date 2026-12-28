@@ -17,9 +17,9 @@ function Resolve-DotNet {
 
 $dotnet = Resolve-DotNet
 Write-Host "=== [1/7] Action Pin Verification ===" -ForegroundColor Cyan
-& "$repoRoot\scripts\test-verify-action-pins.ps1"
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$repoRoot\scripts\test-verify-action-pins.ps1"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-& "$repoRoot\scripts\verify-action-pins.ps1"
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$repoRoot\scripts\verify-action-pins.ps1" -WorkflowDirectory "$repoRoot\.github\workflows"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "=== [2/7] Locked-Mode Restore ===" -ForegroundColor Cyan
