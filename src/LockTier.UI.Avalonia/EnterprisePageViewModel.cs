@@ -103,6 +103,16 @@ public sealed partial class EnterprisePageViewModel : PageViewModel, IDisposable
     public LockTierLicenseInfo CurrentLicense => _license;
     public EnterpriseManagedPolicy CurrentManagedPolicy => _managedPolicy;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsLicenseOverviewView))]
+    private bool _isPlansPricingView;
+
+    public bool IsLicenseOverviewView => !IsPlansPricingView;
+
+    public void ShowLicenseOverview() => IsPlansPricingView = false;
+
+    public void ShowPlansPricing() => IsPlansPricingView = true;
+
     public bool IsEnterpriseUnlocked => _license.IsValid;
     public bool IsCommunityMode => !_license.IsValid;
     public bool HasFeedback => !string.IsNullOrWhiteSpace(FeedbackText);

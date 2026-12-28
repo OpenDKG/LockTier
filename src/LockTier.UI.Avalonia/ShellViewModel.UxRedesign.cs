@@ -198,10 +198,11 @@ public sealed partial class ShellViewModel
 
         if (!IsSlimInstallProfile)
         {
-            _allQuickJumpItems.Add(new QuickJumpItem("Enterprise", "Overview", "Offline ECDSA license activation & fleet status", Enterprise));
+            _allQuickJumpItems.Add(new QuickJumpItem("Enterprise", "Overview", "Offline ECDSA license activation & fleet status", Enterprise, () => Enterprise.ShowLicenseOverview()));
             _allQuickJumpItems.Add(new QuickJumpItem("Enterprise", "Compliance", "2-Way PII DLP, industry packs and evidence export", EnterpriseCompliance));
             _allQuickJumpItems.Add(new QuickJumpItem("Enterprise", "Deployment Kit", "MDM policy generator (Intune/Jamf/GPO)", EnterpriseGuide));
             _allQuickJumpItems.Add(new QuickJumpItem("Enterprise", "Enterprise Guide", "Team walkthrough: licensing, SIEM and rollout", EnterpriseHowTo));
+            _allQuickJumpItems.Add(new QuickJumpItem("Enterprise", "Plans & Pricing", "Compare Free, Pro, Team and Enterprise plans", Enterprise, () => Enterprise.ShowPlansPricing()));
         }
 
         _allQuickJumpItems.Add(new QuickJumpItem("General", "Settings", "Appearance, updates, install profile and license", Settings));
@@ -332,10 +333,11 @@ public sealed partial class ShellViewModel
         }
         else if (ReferenceEquals(root, Enterprise))
         {
-            ActiveDomainSubTabs.Add(new DomainSubTabItem("Overview", Enterprise));
+            ActiveDomainSubTabs.Add(new DomainSubTabItem("Overview", Enterprise, () => Enterprise.ShowLicenseOverview()));
             ActiveDomainSubTabs.Add(new DomainSubTabItem("Compliance", EnterpriseCompliance));
             ActiveDomainSubTabs.Add(new DomainSubTabItem("Deployment Kit", EnterpriseGuide));
             ActiveDomainSubTabs.Add(new DomainSubTabItem("Enterprise Guide", EnterpriseHowTo));
+            ActiveDomainSubTabs.Add(new DomainSubTabItem("Plans & Pricing", Enterprise, () => Enterprise.ShowPlansPricing()));
         }
 
         // Highlight the matching sub-tab (prefer explicit selection when multiple sub-tabs share a target page).
