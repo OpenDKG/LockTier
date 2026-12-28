@@ -1,3 +1,15 @@
+## What's in 1.3.7
+
+- **Live Neural Dashboard KPI Counters & Consistent Alert Accounting:**
+  - Updated `LockTierNeuralDashboardPageViewModel` so `EVENTS SCORED`, `TRACKED ENTITIES`, `CPU LATENCY (P50)`, and Simple/Mini Mode metrics update live as scored events arrive, sync periodically with `locktier-neurald /health`, and refresh immediately on page activation (`IActivatablePage`).
+  - Emitted `FindingRaised` directly from `NeuralGuardClient.ScoreAsync` so high-confidence and advisory verdicts from both queued and direct evaluations always update `HIGH-CONF ALERTS` / `ADVISORY SIGNALS` consistently, and styled KPI card buttons cleanly with `Classes="ghost"`.
+- **Standalone Trader Shield (No Blackbox/Hermes Install Required):**
+  - Updated `TraderShieldProvisioner` and `TraderShieldSectionViewModel` to persist Trader Shield settings natively in `%LocalAppData%\LockTier\trader-shield.yaml` for LockTier's built-in guard and lightweight relay (while still syncing with Hermes `config.yaml` automatically if present).
+- **Interactive Mini Mode Category Panel & Simple/Advanced Polish:**
+  - Made Mini Mode ring segments and all 6 metric tiles clickable to switch the right-hand panel directly to the chosen category (`Firewall` with 1-click `Block`/`Allow` pending approvals, `Privacy DNS`, `Neural AI`, `Threat Guard`, `Device Shield`), returning to primary `LIVE AGENT ACTIVITY` when clicking the ring center (`6/6 ENFORCING`) or `← Agent Activity`.
+  - Fixed singular attention banner grammar (`"1 item needs your attention"`) and bottom-left logo right padding in `MiniHomeView`.
+  - Bound full 360° `ActivityPulseRatio` on the Simple Mode Hero ring, aligned `RingActiveCount` parity between Simple and Mini Mode, added `Neural AI` to the Simple Mode sidebar, and initialized Advanced Mode domain sub-tabs on direct startup.
+
 ## What's in 1.3.6
 
 - **Simple Mode & Advanced Mode UX Redesign (All 10 Themes):**
