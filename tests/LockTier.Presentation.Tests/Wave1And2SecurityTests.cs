@@ -137,8 +137,8 @@ public sealed class Wave1And2SecurityTests : IDisposable
             overrideDropFolders: Array.Empty<string>(),
             overrideListeners: listeners);
 
-        Assert.Contains(findings, f => f.RuleId == "LT-AI-004" && f.Severity == "high" && f.FilePath.EndsWith(":9222", StringComparison.Ordinal));
-        Assert.Contains(findings, f => f.RuleId == "LT-AI-004" && f.Severity == "critical" && f.Summary.Contains("Vite", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(findings, f => f.RuleId == "LT-AI-004" && f.Severity == "info" && f.FilePath.EndsWith(":9222", StringComparison.Ordinal));
+        Assert.Contains(findings, f => f.RuleId == "LT-AI-004" && f.Severity == "info" && f.Summary.Contains("Vite", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(findings, f => f.RuleId == "LT-AI-004" && f.Severity == "critical" && f.Summary.Contains("Ollama", StringComparison.OrdinalIgnoreCase));
 
         var envFile = Path.Combine(_tempDir, ".env");

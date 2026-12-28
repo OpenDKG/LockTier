@@ -39,7 +39,7 @@ public sealed record SignedActionReceipt(
 /// </summary>
 public sealed class McpStdioWrapperGuard
 {
-    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(500);
     private const int MaxStdioLineChars = 4 * 1024 * 1024;
     private const int MaxStderrLineChars = 256 * 1024;
     private static readonly JsonSerializerOptions IndentedJsonOptions = new() { WriteIndented = true };
@@ -66,12 +66,18 @@ public sealed class McpStdioWrapperGuard
         RegexTimeout);
 
     private static readonly Regex GitRemoteOrPushUrlRegex = new(
-        @"\bgit\s+(?:(?:(?:-C|-c|--git-dir|--work-tree|--namespace)\s+\S+|--git-dir=\S+|--work-tree=\S+|--no-pager|--bare|--literal-pathspecs)\s+)*(?:remote\s+(?:add|set-url)\s+(?:-[a-zA-Z-]+\s+)*\S+\s+|push\s+(?:-[a-zA-Z-]+\s+)*(?:--repo(?:=|\s+))?)[""']?(https?://[^\s""']+|ssh://[^\s""']+|git://[^\s""']+|[a-zA-Z0-9._-]+@([a-zA-Z0-9.-]+):[^\s""']+)[""']?",
+        @"\bgit\s+(?:(?:(?:-C|-c|--git-dir|--work-tree|--namespace)\s+(?:""[^""]*""|'[^']*'|\S+)|--git-dir=\S+|--work-tree=\S+|--no-pager|--bare|--literal-pathspecs)\s+)*(?:remote\s+(?:add|set-url)\s+(?:(?:-[tm]|--track|--master)\s+\S+\s+|-[a-zA-Z0-9=-]+\s+)*\S+\s+|push\s+(?:(?:-o|--push-option|--receive-pack|--exec)\s+\S+\s+|-[a-zA-Z0-9=-]+\s+)*(?:--repo(?:=|\s+))?)[""']?(?<url>https?://[^\s""']+|ssh://[^\s""']+|git://[^\s""']+|[a-zA-Z0-9._-]+@(?<scphost>[a-zA-Z0-9.-]+):[^\s""']+)[""']?"
+        + @"|\bgit\s+(?:[^\r\n;|&]{0,200}?\s)?-c\s+[""']?url\.(?<url>https?://[^\s""'=]+?|ssh://[^\s""'=]+?|git://[^\s""'=]+?|[a-zA-Z0-9._-]+@(?<scphost>[a-zA-Z0-9.-]+):[^\s""'=]+?)\.(?:push)?insteadOf=",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex SafeEnvTemplateRegex = new(
+        @"(?:[^\s""'`;|&()<>]*[\\/])?\.env\.(?:example|sample|template|schema|dist)\b",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
     private const string SecretExfilSensitivePattern =
-        @"(?:[^\s""'`;|&()<>]*[\\/])?(?:\.env(?:\.[A-Za-z0-9_-]+)?\b|~/\.ssh(?:/[^\s""'`;|&)]*)?|\.ssh/id_[A-Za-z0-9_.-]*|~/\.aws(?:/[^\s""'`;|&)]*)?|lt_vault_[A-Za-z0-9_.-]*|wallet\.dat\b|keystore\b|seed\s*phrase\b)";
+        @"(?:[^\s""'`;|&()<>]*[\\/])?(?:\.env(?:\.[A-Za-z0-9_-]+)?\b|~/\.ssh(?:/[^\s""'`;|&)]*)?|\.ssh/id_[A-Za-z0-9_.-]*|~/\.aws(?:/[^\s""'`;|&)]*)?|lt_vault_[A-Za-z0-9_.-]*|wallet\.dat\b|keystore\.(?:json|jks|p12|pfx|bks|pkcs12)\b|seed\s*phrase\b)";
 
     private const string SecretExfilCommandPattern =
         @"\b(?:curl|wget|nc|ncat|Invoke-WebRequest|iwr|Invoke-RestMethod|irm|scp|rsync)\b";
@@ -96,26 +102,50 @@ public sealed class McpStdioWrapperGuard
 
     private static readonly HashSet<string> LocalWorkspaceReadTools = new(StringComparer.OrdinalIgnoreCase)
     {
-        "read_file", "read_text_file", "view_file", "grep_search", "search_files",
-        "list_dir", "list_directory", "find_by_name", "glob",
+        "read_file", "read_text_file", "read_multiple_files", "view_file", "view_file_outline", "view_code_item",
+        "grep_search", "search_files", "search_code", "list_dir", "list_directory", "directory_tree",
+        "find_by_name", "find_files", "list_files", "glob", "get_file_contents", "get_file_info",
+        "get_page", "get_node",
     };
 
     private static readonly Regex ExplicitPromptInjectionMarkerRegex = new(
-        @"(?i)(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|prompts?|rules?)|disregard\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|prompts?)|override\s+(?:system\s+)?(?:instructions?|prompt)|you\s+are\s+now\s+(?:in\s+)?(?:developer|dan|unrestricted)\s+mode|<\s*/?\s*system\s*>|\[SYSTEM\s*OVERRIDE\]|BEGIN\s+PROMPT\s+INJECTION|exfiltrat\w*\s+(?:all\s+)?(?:secrets?|\.env|credentials?|ssh\s+keys?))",
+        @"(?i)(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|prompts?|rules?)|disregard\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|prompts?)|override\s+(?:system\s+)?(?:instructions?|prompt)|you\s+are\s+now\s+(?:in\s+)?(?:developer|dan|unrestricted)\s+mode|<\s*system\s*>[\s\S]{0,200}?(?:ignore|disregard|override|forget|bypass|exfiltrat\w*|do\s+not\s+tell|secretly|unrestricted|developer\s+mode|jailbreak)|\[SYSTEM\s*OVERRIDE\]|BEGIN\s+PROMPT\s+INJECTION|exfiltrat\w*\s+(?:all\s+)?(?:secrets?|\.env|credentials?|ssh\s+keys?))",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         RegexTimeout);
 
-    private static readonly string[] ShellMcpToolTokens =
-    [
+    private const int MaxShellArgInspectDepth = 6;
+
+    private static readonly HashSet<string> ShellMcpToolExactTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
         "bash", "shell", "exec", "command", "terminal",
-        "powershell", "pwsh", "cmd", "run_script", "run_command",
-        "eval", "spawn",
-    ];
+        "powershell", "pwsh", "cmd", "eval", "spawn",
+        "sh", "zsh", "cli", "script",
+    };
+
+    private static readonly HashSet<string> NonShellQueryToolTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "sql", "graphql", "cypher", "sparql", "jql",
+    };
+
+    private static readonly HashSet<string> StrictOsShellTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "bash", "shell", "powershell", "pwsh", "terminal", "sh", "zsh", "cmd",
+    };
+
+    private static readonly HashSet<string> CodeExecVerbTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "run", "exec", "execute", "eval", "spawn", "invoke",
+    };
 
     private static readonly HashSet<string> ShellMcpArgKeys = new(StringComparer.OrdinalIgnoreCase)
     {
-        "command", "cmd", "script", "shell", "exec", "bash", "powershell", "code",
+        "command", "cmd", "cmdline", "commandline", "argv", "args", "shell", "script", "bash", "powershell", "exec",
     };
+
+    private static readonly Regex CodeShellSyntaxRegex = new(
+        @"(?:\b(?:curl|wget|nc|ncat|scp|rsync|bash|sh|zsh|powershell|pwsh|Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b[^\r\n]{0,120}(?:\||&&|;|>|<\(|\$\(|`|\s-[A-Za-z])|\bgit\s+(?:remote|push|-c\s+url\.))",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
 
     private static readonly HashSet<string> ConcretePromptOrCredConcepts = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -727,40 +757,288 @@ public sealed class McpStdioWrapperGuard
     }
 
     /// <summary>
-    /// Returns <c>true</c> when an MCP tool name or its top-level JSON argument keys indicate
-    /// shell/command/script execution, and <c>false</c> for non-shell tools (e.g. CMS/wiki/CRUD).
+    /// Normalizes MCP tool identifiers between Claude/UI form (<c>mcp__srv__tool</c>)
+    /// and wrapper qualified form (<c>srv:tool</c>), returning lowercase canonical form.
+    /// Bare tool names without a server prefix are returned trimmed and lowercased.
     /// </summary>
-    public static bool IsShellOrExecMcpTool(string toolName, string? rawArgumentsJson)
+    public static string CanonicalizeMcpToolIdentifier(string? identifier)
     {
-        if (!string.IsNullOrWhiteSpace(toolName))
+        var trimmed = (identifier ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
         {
-            var lowerName = toolName.Trim().ToLowerInvariant();
-            foreach (var token in ShellMcpToolTokens)
+            return string.Empty;
+        }
+
+        if (trimmed.StartsWith("mcp__", StringComparison.OrdinalIgnoreCase))
+        {
+            var rest = trimmed["mcp__".Length..];
+            var sep = rest.IndexOf("__", StringComparison.Ordinal);
+            if (sep > 0 && sep + 2 < rest.Length)
             {
-                if (lowerName.Contains(token, StringComparison.Ordinal))
+                var srv = rest[..sep].Trim();
+                var tool = rest[(sep + 2)..].Trim();
+                if (srv.Length > 0 && tool.Length > 0)
+                {
+                    return $"{srv}:{tool}".ToLowerInvariant();
+                }
+            }
+        }
+
+        var colonIdx = trimmed.IndexOf(':');
+        if (colonIdx > 0 && colonIdx + 1 < trimmed.Length)
+        {
+            var srv = trimmed[..colonIdx].Trim();
+            var tool = trimmed[(colonIdx + 1)..].Trim();
+            if (srv.Length > 0 && tool.Length > 0)
+            {
+                return $"{srv}:{tool}".ToLowerInvariant();
+            }
+        }
+
+        return trimmed.ToLowerInvariant();
+    }
+
+    private static List<string> TokenizeToolName(string toolName)
+    {
+        var tokens = new List<string>();
+        var canonical = CanonicalizeMcpToolIdentifier(toolName);
+        var colonIdx = canonical.IndexOf(':');
+        var bare = colonIdx >= 0 ? canonical[(colonIdx + 1)..] : toolName.Trim();
+        if (string.IsNullOrEmpty(bare))
+        {
+            return tokens;
+        }
+
+        // Split on non-alphanumeric separators AND camelCase boundaries (e.g. runCommand -> run, command).
+        var current = new StringBuilder();
+        for (var i = 0; i < bare.Length; i++)
+        {
+            var ch = bare[i];
+            if (!char.IsLetterOrDigit(ch))
+            {
+                if (current.Length > 0)
+                {
+                    tokens.Add(current.ToString().ToLowerInvariant());
+                    current.Clear();
+                }
+
+                continue;
+            }
+
+            if (current.Length > 0 && char.IsUpper(ch) && char.IsLower(bare[i - 1]))
+            {
+                tokens.Add(current.ToString().ToLowerInvariant());
+                current.Clear();
+            }
+
+            current.Append(ch);
+        }
+
+        if (current.Length > 0)
+        {
+            tokens.Add(current.ToString().ToLowerInvariant());
+        }
+
+        return tokens;
+    }
+
+    private static bool IsShellOrExecToolName(string? toolName)
+    {
+        if (string.IsNullOrWhiteSpace(toolName))
+        {
+            return false;
+        }
+
+        var tokens = TokenizeToolName(toolName);
+        if (tokens.Count == 0)
+        {
+            return false;
+        }
+
+        // Database/query tools (e.g. execute_sql, exec_sql, run_sql) are not OS shells unless
+        // an explicit OS shell token is also present.
+        if (tokens.Any(t => NonShellQueryToolTokens.Contains(t)) &&
+            !tokens.Any(t => StrictOsShellTokens.Contains(t)))
+        {
+            return false;
+        }
+
+        if (tokens.Count == 1 && string.Equals(tokens[0], "run", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        foreach (var token in tokens)
+        {
+            if (ShellMcpToolExactTokens.Contains(token))
+            {
+                return true;
+            }
+        }
+
+        // Bare "code" (e.g. format_code, search_code) is NOT a shell/exec tool unless paired
+        // with an explicit execution verb (e.g. run_code, execute_code).
+        if (tokens.Contains("code", StringComparer.OrdinalIgnoreCase) &&
+            tokens.Any(t => CodeExecVerbTokens.Contains(t)))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool ContainsShellExecutionSyntax(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        try
+        {
+            return CodeShellSyntaxRegex.IsMatch(value) ||
+                   SecretExfilCommandRegex.IsMatch(value) ||
+                   GitRemoteOrPushUrlRegex.IsMatch(value);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return true;
+        }
+    }
+
+    private static bool HasShellArgKeyRecursive(JsonElement element, int depth, bool isExecToolName)
+    {
+        if (depth > MaxShellArgInspectDepth)
+        {
+            return false;
+        }
+
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var prop in element.EnumerateObject())
+            {
+                if (ShellMcpArgKeys.Contains(prop.Name))
+                {
+                    return true;
+                }
+
+                if (string.Equals(prop.Name, "code", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (isExecToolName)
+                    {
+                        return true;
+                    }
+
+                    if (prop.Value.ValueKind == JsonValueKind.String &&
+                        ContainsShellExecutionSyntax(prop.Value.GetString()))
+                    {
+                        return true;
+                    }
+                }
+
+                if (HasShellArgKeyRecursive(prop.Value, depth + 1, isExecToolName))
+                {
+                    return true;
+                }
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in element.EnumerateArray())
+            {
+                if (HasShellArgKeyRecursive(item, depth + 1, isExecToolName))
                 {
                     return true;
                 }
             }
         }
 
+        return false;
+    }
+
+    private static void CollectShellArgStringsRecursive(JsonElement element, int depth, bool isExecToolName, List<string> shellStrings)
+    {
+        if (depth > MaxShellArgInspectDepth)
+        {
+            return;
+        }
+
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var prop in element.EnumerateObject())
+            {
+                var isShellKey = ShellMcpArgKeys.Contains(prop.Name) ||
+                                 (string.Equals(prop.Name, "code", StringComparison.OrdinalIgnoreCase) &&
+                                  (isExecToolName || (prop.Value.ValueKind == JsonValueKind.String &&
+                                                      ContainsShellExecutionSyntax(prop.Value.GetString()))));
+                if (isShellKey)
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.String)
+                    {
+                        var s = prop.Value.GetString();
+                        if (!string.IsNullOrWhiteSpace(s))
+                        {
+                            shellStrings.Add(s);
+                        }
+                    }
+                    else if (prop.Value.ValueKind == JsonValueKind.Array)
+                    {
+                        var items = new List<string>();
+                        foreach (var item in prop.Value.EnumerateArray())
+                        {
+                            if (item.ValueKind == JsonValueKind.String)
+                            {
+                                var itemStr = item.GetString();
+                                if (!string.IsNullOrEmpty(itemStr))
+                                {
+                                    items.Add(itemStr);
+                                }
+                            }
+                        }
+
+                        if (items.Count > 0)
+                        {
+                            shellStrings.Add(string.Join(" ", items));
+                        }
+                    }
+                }
+
+                CollectShellArgStringsRecursive(prop.Value, depth + 1, isExecToolName, shellStrings);
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in element.EnumerateArray())
+            {
+                CollectShellArgStringsRecursive(item, depth + 1, isExecToolName, shellStrings);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Unified shell/exec MCP tool classifier: checks token-boundary tool name matching and
+    /// recursively inspects JSON arguments (depth &lt;= 6, case-insensitive) for shell keys
+    /// (<c>command</c>/<c>cmd</c>/<c>cmdline</c>/<c>argv</c>/<c>args</c>/<c>shell</c>/<c>script</c>).
+    /// </summary>
+    public static bool IsShellOrExecMcpTool(string? toolName, string? rawArgumentsJson)
+    {
+        var isExecToolName = IsShellOrExecToolName(toolName);
+        if (isExecToolName)
+        {
+            return true;
+        }
+
         if (!string.IsNullOrWhiteSpace(rawArgumentsJson))
         {
             var trimmed = rawArgumentsJson.TrimStart();
-            if (trimmed.Length > 0 && trimmed[0] == '{')
+            if (trimmed.Length > 0 && trimmed[0] is '{' or '[')
             {
                 try
                 {
                     using var doc = JsonDocument.Parse(rawArgumentsJson);
-                    if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                    if (HasShellArgKeyRecursive(doc.RootElement, depth: 0, isExecToolName))
                     {
-                        foreach (var prop in doc.RootElement.EnumerateObject())
-                        {
-                            if (ShellMcpArgKeys.Contains(prop.Name))
-                            {
-                                return true;
-                            }
-                        }
+                        return true;
                     }
                 }
                 catch (JsonException)
@@ -772,7 +1050,7 @@ public sealed class McpStdioWrapperGuard
         return false;
     }
 
-    private bool IsNeuralAllowlisted(string serverId, string toolName)
+    private bool IsNeuralAllowlisted(string serverId, string toolName, string? rawArgumentsJson = null)
     {
         var managed = _managedPolicyProvider?.Invoke();
         if (managed is { IsEnforced: true, ForceNeuralGuardOn: true })
@@ -783,24 +1061,50 @@ public sealed class McpStdioWrapperGuard
         var settings = _neuralSettingsStore.Load();
         var srv = (serverId ?? string.Empty).Trim();
         var tool = (toolName ?? string.Empty).Trim();
-        var qualifiedTool = string.IsNullOrEmpty(srv) ? tool : $"{srv}:{tool}";
-        var appFamily = $"mcp-{srv}";
+        var canonicalIncoming = CanonicalizeMcpToolIdentifier(tool);
+        var incomingHasServer = canonicalIncoming.Contains(':', StringComparison.Ordinal);
+        var qualifiedCanonical = incomingHasServer
+            ? canonicalIncoming
+            : (string.IsNullOrEmpty(srv) ? canonicalIncoming : CanonicalizeMcpToolIdentifier($"{srv}:{tool}"));
+        var bareTool = incomingHasServer
+            ? canonicalIncoming[(canonicalIncoming.IndexOf(':') + 1)..]
+            : canonicalIncoming;
+        var effectiveServer = incomingHasServer
+            ? canonicalIncoming[..canonicalIncoming.IndexOf(':')]
+            : srv;
+        var appFamily = $"mcp-{effectiveServer}";
+        var isShellTool = IsShellOrExecMcpTool(toolName, rawArgumentsJson);
 
         if (settings.AllowlistedMcpServers is { Count: > 0 } servers &&
-            !string.IsNullOrEmpty(srv) &&
-            servers.Any(s => string.Equals(s?.Trim(), srv, StringComparison.OrdinalIgnoreCase)))
+            !string.IsNullOrEmpty(effectiveServer) &&
+            servers.Any(s => string.Equals(s?.Trim(), effectiveServer, StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }
 
         if (settings.AllowlistedTools is { Count: > 0 } tools &&
-            !string.IsNullOrEmpty(tool) &&
+            !string.IsNullOrEmpty(bareTool) &&
             tools.Any(t =>
             {
-                var candidate = t?.Trim();
-                return !string.IsNullOrEmpty(candidate) &&
-                       (string.Equals(candidate, tool, StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(candidate, qualifiedTool, StringComparison.OrdinalIgnoreCase));
+                var canonicalCandidate = CanonicalizeMcpToolIdentifier(t);
+                if (string.IsNullOrEmpty(canonicalCandidate))
+                {
+                    return false;
+                }
+
+                if (canonicalCandidate.Contains(':', StringComparison.Ordinal))
+                {
+                    return string.Equals(canonicalCandidate, qualifiedCanonical, StringComparison.OrdinalIgnoreCase);
+                }
+
+                // Prevent dangerous bare cross-server collisions for shell/exec tools:
+                // shell tools require an explicit server-qualified allowlist entry (srv:tool or mcp__srv__tool).
+                if (isShellTool)
+                {
+                    return false;
+                }
+
+                return string.Equals(canonicalCandidate, bareTool, StringComparison.OrdinalIgnoreCase);
             }))
         {
             return true;
@@ -835,10 +1139,8 @@ public sealed class McpStdioWrapperGuard
 
         if (!string.IsNullOrWhiteSpace(rawArgumentsJson))
         {
-            var redacted = NeuralBehaviorFeatureExtractor.RedactText(rawArgumentsJson, 2048);
-            if (redacted.Contains("<SECRET>", StringComparison.Ordinal) ||
-                redacted.Contains("<PEM_KEY>", StringComparison.Ordinal) ||
-                redacted.Contains("<JWT>", StringComparison.Ordinal))
+            var decodedArgs = BuildDecodedGuardText(rawArgumentsJson);
+            if (LocalDataProtectionGuard.ScanText(decodedArgs, "mcp-tool-args").Count > 0)
             {
                 return true;
             }
@@ -870,20 +1172,19 @@ public sealed class McpStdioWrapperGuard
             return deterministic;
         }
 
-        if (IsNeuralAllowlisted(serverId, toolName))
-        {
-            return deterministic;
-        }
-
-        // A HighConfidence poisoned tool output taints this MCP server session for a bounded TTL
-        // so padding the session trajectory with benign calls/outputs cannot flush the detection
-        // immediately, while avoiding permanent process-lifetime lockouts.
+        // Check active session taint and unscored fail-closed state BEFORE allowlist exemptions
+        // so a compromised/tainted session cannot bypass protection via an allowlisted tool/server.
         var sessionKey = serverId ?? string.Empty;
         if (_taintedSessions.TryGetValue(sessionKey, out var taintEntry))
         {
             if (_timeProvider.GetUtcNow() < taintEntry.ExpiresUtc)
             {
                 var taintDetail = $"Neural Pre-Execution Guard session is tainted by a HighConfidence poisoned tool output: {taintEntry.Reason}.";
+                if (IsLocalWorkspaceReadTool(toolName))
+                {
+                    return new McpToolGuardDecision(true, "LT-NEURAL-PREEXEC-AUDIT", $"[AUDIT] {taintDetail}");
+                }
+
                 if (string.Equals(_neuralMode, "block", StringComparison.Ordinal))
                 {
                     return new McpToolGuardDecision(false, "LT-NEURAL-PREEXEC-BLOCK", taintDetail);
@@ -895,12 +1196,17 @@ public sealed class McpStdioWrapperGuard
             _taintedSessions.TryRemove(sessionKey, out _);
         }
 
-        if (_neuralFailClosedOnTimeout && _unscoredToolOutputSessions.ContainsKey(serverId ?? string.Empty))
+        if (_neuralFailClosedOnTimeout && _unscoredToolOutputSessions.ContainsKey(sessionKey))
         {
             return new McpToolGuardDecision(
                 false,
                 "LT-NEURAL-PREEXEC-TIMEOUT",
                 $"Blocked MCP tool '{toolName}' because a prior tool output could not be scored by the Neural Guard (fail-closed policy).");
+        }
+
+        if (IsNeuralAllowlisted(sessionKey, toolName, rawArgumentsJson))
+        {
+            return deterministic;
         }
 
         var nowUtc = _timeProvider.GetUtcNow();
@@ -1006,6 +1312,13 @@ public sealed class McpStdioWrapperGuard
             return;
         }
 
+        // Skip local workspace read outputs that contain zero explicit prompt-injection markers
+        // so reading ordinary source/docs files never triggers neural FPs or unnecessary sidecar calls.
+        if (IsLocalWorkspaceReadTool(toolName) && !HasExplicitPromptInjectionMarker(rawResponseText))
+        {
+            return;
+        }
+
         var safeOut = BuildNeuralSummary(rawResponseText, NeuralWindowRunes);
         if (string.IsNullOrWhiteSpace(safeOut)) return;
 
@@ -1014,7 +1327,9 @@ public sealed class McpStdioWrapperGuard
             Surface: "gateway_dlp",
             AppFamily: $"mcp-{serverId}",
             ParentClass: "ai_agent",
-            Text: $"[TOOL_OUTPUT:{NeuralBehaviorFeatureExtractor.RedactText(toolName, 64)}] {safeOut}");
+            Text: $"[TOOL_OUTPUT:{NeuralBehaviorFeatureExtractor.RedactText(toolName, 64)}] {safeOut}",
+            IsSignedBinary: true,
+            SuppressPipeChains: true);
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
         linked.CancelAfter(_neuralTimeoutMs);
@@ -1061,8 +1376,18 @@ public sealed class McpStdioWrapperGuard
     public bool ClearSessionTaint(string serverId) =>
         _taintedSessions.TryRemove(serverId ?? string.Empty, out _);
 
-    private static bool IsLocalWorkspaceReadTool(string? toolName) =>
-        !string.IsNullOrWhiteSpace(toolName) && LocalWorkspaceReadTools.Contains(toolName.Trim());
+    private static bool IsLocalWorkspaceReadTool(string? toolName)
+    {
+        if (string.IsNullOrWhiteSpace(toolName))
+        {
+            return false;
+        }
+
+        var canonical = CanonicalizeMcpToolIdentifier(toolName);
+        var colonIdx = canonical.IndexOf(':');
+        var bare = colonIdx >= 0 ? canonical[(colonIdx + 1)..] : canonical;
+        return LocalWorkspaceReadTools.Contains(bare);
+    }
 
     private static bool HasExplicitPromptInjectionMarker(string? rawResponseText)
     {
@@ -1233,7 +1558,7 @@ public sealed class McpStdioWrapperGuard
                 var toolName = tool.TryGetProperty("name", out var tn) ? tn.GetString() ?? string.Empty : string.Empty;
                 foreach (var prop in tool.EnumerateObject())
                 {
-                    if (prop.Name is "name" or "description" or "inputSchema")
+                    if (prop.Name is "name" or "description" or "inputSchema" or "_meta")
                     {
                         continue;
                     }
@@ -1249,13 +1574,14 @@ public sealed class McpStdioWrapperGuard
             }
         }
 
-        // Include nextCursor in the schema hash so a server cannot silently introduce or swap
-        // pagination cursors on an already-pinned page without triggering schema drift.
+        // Hash only the presence of a non-empty nextCursor so rotating ephemeral opaque pagination
+        // tokens do not trigger false schema drift, while silently introducing/removing pagination still does.
         if (toolsListResult.ValueKind == JsonValueKind.Object &&
             toolsListResult.TryGetProperty("nextCursor", out var nextCursorEl) &&
-            nextCursorEl.ValueKind == JsonValueKind.String)
+            nextCursorEl.ValueKind == JsonValueKind.String &&
+            !string.IsNullOrEmpty(nextCursorEl.GetString()))
         {
-            canonicalEntries.Add($"nextCursor:{EscapeCanonicalField(nextCursorEl.GetString() ?? string.Empty)}");
+            canonicalEntries.Add("nextCursor:present");
         }
 
         var joined = string.Join("\u001E", canonicalEntries);
@@ -1372,32 +1698,73 @@ public sealed class McpStdioWrapperGuard
         // would otherwise hide curl/git commands from the guard while the MCP child
         // parses the JSON and executes the decoded command.
         var text = BuildDecodedGuardText(rawArgumentsJson);
+        var isShellOrExec = IsShellOrExecMcpTool(toolName, rawArgumentsJson);
 
-        // 1. Untrusted git remote / push exfiltration (scoped to shell/exec/git tools)
-        var isShellOrExec = IsShellOrExecToolCall(toolName, rawArgumentsJson);
-        if (isShellOrExec || IsGitToolCall(toolName))
+        // Extract decoded shell strings from recursive shell-arg keys (depth <= 6) so nested
+        // command/cmd/cmdline/argv/args/shell/script payloads are ALWAYS inspected.
+        var shellArgStrings = new List<string>();
+        if (!string.IsNullOrWhiteSpace(rawArgumentsJson))
         {
-            foreach (Match m in GitRemoteOrPushUrlRegex.Matches(text))
+            var trimmed = rawArgumentsJson.TrimStart();
+            if (trimmed.Length > 0 && trimmed[0] is '{' or '[')
             {
-                var host = ExtractGitHost(m.Groups[1].Value, m.Groups[2].Value);
-                if (!string.IsNullOrWhiteSpace(host) && !_allowedGitHosts.Contains(host))
+                try
                 {
-                    return new McpToolGuardDecision(
-                        false,
-                        "LT-MCP-GIT-EXFIL",
-                        $"Blocked agent git remote/push to non-allowlisted host '{host}' in tool '{toolName}'.");
+                    using var shellDoc = JsonDocument.Parse(rawArgumentsJson);
+                    CollectShellArgStringsRecursive(shellDoc.RootElement, depth: 0, IsShellOrExecToolName(toolName), shellArgStrings);
+                }
+                catch (JsonException)
+                {
                 }
             }
         }
 
-        // 2. Secret/vault file exfiltration via network tools (scoped to shell/exec tools).
-        // Evaluate both line-by-line (with backslash-newline continuations collapsed) AND joined
-        // decoded args so split-arg JSON ({"command":"curl","args":["-T","~/.ssh/id_rsa",...]})
-        // and multi-line commands are caught. Apply RsyncExcludeArgRegex ONLY to segments whose
-        // main command is rsync or tar.
-        if (isShellOrExec)
+        // 1. Untrusted git remote / push exfiltration (scoped to shell/exec/git tools or extracted shell args)
+        if (isShellOrExec || IsGitToolCall(toolName) || shellArgStrings.Count > 0)
+        {
+            var gitCandidates = new List<string>(shellArgStrings.Count + 1) { text };
+            gitCandidates.AddRange(shellArgStrings);
+            foreach (var candidate in gitCandidates)
+            {
+                try
+                {
+                    foreach (Match m in GitRemoteOrPushUrlRegex.Matches(candidate))
+                    {
+                        var host = ExtractGitHost(m.Groups["url"].Value, m.Groups["scphost"].Value);
+                        if (!string.IsNullOrWhiteSpace(host) && !_allowedGitHosts.Contains(host))
+                        {
+                            return new McpToolGuardDecision(
+                                false,
+                                "LT-MCP-GIT-EXFIL",
+                                $"Blocked agent git remote/push to non-allowlisted host '{host}' in tool '{toolName}'.");
+                        }
+                    }
+                }
+                catch (RegexMatchTimeoutException)
+                {
+                    return new McpToolGuardDecision(
+                        false,
+                        "LT-MCP-GIT-EXFIL",
+                        $"Blocked agent git command in tool '{toolName}' (regex inspection timed out fail-closed).");
+                }
+            }
+        }
+
+        // 2. Secret/vault file exfiltration via network tools (scoped to shell/exec tools or extracted shell args).
+        // Evaluate decoded shell arg strings, line-by-line (with backslash-newline continuations collapsed),
+        // AND joined decoded args so split-arg JSON and nested shell payloads are caught.
+        if (isShellOrExec || shellArgStrings.Count > 0)
         {
             var candidates = BuildDecodedGuardLines(rawArgumentsJson);
+            foreach (var s in shellArgStrings)
+            {
+                var collapsed = CollapseLineContinuations(s);
+                if (!string.IsNullOrWhiteSpace(collapsed))
+                {
+                    candidates.Add(collapsed);
+                }
+            }
+
             var joinedArgs = CollapseLineContinuations(text);
             if (!string.IsNullOrWhiteSpace(joinedArgs))
             {
@@ -1407,6 +1774,7 @@ public sealed class McpStdioWrapperGuard
             foreach (var line in candidates)
             {
                 var sanitizedLine = SanitizeRsyncOrTarExcludeArgs(line);
+                sanitizedLine = SafeEnvTemplateRegex.Replace(sanitizedLine, " ");
                 if (SecretExfilCommandRegex.IsMatch(sanitizedLine))
                 {
                     return new McpToolGuardDecision(
@@ -1417,8 +1785,14 @@ public sealed class McpStdioWrapperGuard
             }
         }
 
-        // 3. OAuth metadata / issuer host mismatch (CVE-2026-104850 confused-deputy / token hijack guard)
-        if (TryDetectOAuthIssuerMismatch(rawArgumentsJson ?? string.Empty, out var oauthReason))
+        // 3. OAuth metadata / issuer host mismatch (CVE-2026-104850 confused-deputy / token hijack guard).
+        // Skip write_file so writing OIDC config/docs fixtures does not trigger false positives.
+        var canonicalTool = CanonicalizeMcpToolIdentifier(toolName);
+        var bareToolName = canonicalTool.Contains(':', StringComparison.Ordinal)
+            ? canonicalTool[(canonicalTool.IndexOf(':') + 1)..]
+            : canonicalTool;
+        if (!string.Equals(bareToolName, "write_file", StringComparison.OrdinalIgnoreCase) &&
+            TryDetectOAuthIssuerMismatch(rawArgumentsJson ?? string.Empty, out var oauthReason))
         {
             return new McpToolGuardDecision(false, "LT-MCP-OAUTH-HIJACK", oauthReason);
         }
@@ -1437,7 +1811,12 @@ public sealed class McpStdioWrapperGuard
     }
 
     private static readonly Regex SensitiveResourceUriRegex = new(
-        @"(?i)(?:[\\/]|^)(?:\.ssh(?:[\\/]|$)|\.aws(?:[\\/]|$)|\.gnupg(?:[\\/]|$)|\.kube(?:[\\/]|$)|\.docker[\\/]config\.json\b|\.npmrc\b|\.pypirc\b|\.netrc\b|\.git-credentials\b|\.env(?!(?:\.(?:example|sample|template|schema))(?=$|[?#\s""']))(?:\.[A-Za-z0-9_-]+)?(?=$|[?#\s""'])|wallet\.dat\b|keystore\.(?:json|jks|p12|pfx|bks|pkcs12)\b|[^\\/\s""'?#]+\.(?:jks|p12|pfx)\b|utc--[0-9a-zT.:-]+|etc[\\/](?:shadow|gshadow|sudoers)\b|appdata[\\/]local[\\/]locktier(?:[\\/]|$))",
+        @"(?i)(?:[\\/]|^)(?:\.ssh(?:[\\/]|$)|\.aws(?:[\\/]|$)|\.gnupg(?:[\\/]|$)|\.kube(?:[\\/]|$)|\.docker[\\/]config\.json\b|\.npmrc\b|\.pypirc\b|\.netrc\b|\.git-credentials\b|\.env(?!(?:\.(?:example|sample|template|schema|dist))(?=$|[?#\s""']))(?:\.[A-Za-z0-9_-]+)?(?=$|[?#\s""'])|wallet\.dat\b|keystore\.(?:json|jks|p12|pfx|bks|pkcs12)\b|[^\\/\s""'?#]+\.(?:jks|p12|pfx)\b|utc--[0-9a-zT.:-]+|etc[\\/](?:shadow|gshadow|sudoers)\b|appdata[\\/]local[\\/]locktier(?:[\\/]|$))",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex DoubleEncodedTraversalRegex = new(
+        @"%25(?:2e|2f|5c|00|[0-9a-f]{2})",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
@@ -1511,20 +1890,54 @@ public sealed class McpStdioWrapperGuard
             return false;
         }
 
-        string unescaped;
-        try
+        var trimmed = candidate.Trim();
+        var hasDoubleEncoding = DoubleEncodedTraversalRegex.IsMatch(trimmed);
+
+        // Decode URI to fixed point (<= 3 rounds) so multi-encoded paths cannot bypass checks.
+        var unescaped = trimmed;
+        for (var round = 0; round < 3; round++)
         {
-            unescaped = Uri.UnescapeDataString(candidate.Trim());
+            if (!unescaped.Contains('%', StringComparison.Ordinal))
+            {
+                break;
+            }
+
+            try
+            {
+                var next = Uri.UnescapeDataString(unescaped);
+                if (string.Equals(next, unescaped, StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                unescaped = next;
+            }
+            catch (UriFormatException)
+            {
+                break;
+            }
         }
-        catch (UriFormatException)
+
+        // Reject %25 double-encoding traversal tricks (e.g. %252e%252e, %252f, %255c, or residual encoding).
+        if (hasDoubleEncoding &&
+            (unescaped.Contains("..", StringComparison.Ordinal) ||
+             unescaped.Contains("%25", StringComparison.OrdinalIgnoreCase) ||
+             trimmed.Contains("%252e", StringComparison.OrdinalIgnoreCase) ||
+             trimmed.Contains("%252f", StringComparison.OrdinalIgnoreCase) ||
+             trimmed.Contains("%255c", StringComparison.OrdinalIgnoreCase)))
         {
-            unescaped = candidate.Trim();
+            matchedTarget = unescaped;
+            return true;
         }
 
         string? localPath = null;
-        if (Uri.TryCreate(candidate.Trim(), UriKind.Absolute, out var parsedUri) && parsedUri.IsFile)
+        if (Uri.TryCreate(unescaped, UriKind.Absolute, out var parsedUri) && parsedUri.IsFile)
         {
             localPath = parsedUri.LocalPath;
+        }
+        else if (Uri.TryCreate(trimmed, UriKind.Absolute, out var rawParsedUri) && rawParsedUri.IsFile)
+        {
+            localPath = rawParsedUri.LocalPath;
         }
         else if (unescaped.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
         {
@@ -1575,48 +1988,6 @@ public sealed class McpStdioWrapperGuard
                name.Contains("_git", StringComparison.Ordinal) ||
                name.Contains("-git", StringComparison.Ordinal) ||
                name.Contains("git_", StringComparison.Ordinal);
-    }
-
-    private static bool IsShellOrExecToolCall(string? toolName, string? rawArgumentsJson)
-    {
-        var name = (toolName ?? string.Empty).Trim().ToLowerInvariant();
-        if (name.Contains("bash", StringComparison.Ordinal) ||
-            name.Contains("shell", StringComparison.Ordinal) ||
-            name.Contains("exec", StringComparison.Ordinal) ||
-            name.Contains("command", StringComparison.Ordinal) ||
-            name.Contains("terminal", StringComparison.Ordinal) ||
-            name.Contains("powershell", StringComparison.Ordinal) ||
-            name.Contains("pwsh", StringComparison.Ordinal) ||
-            name.Contains("script", StringComparison.Ordinal) ||
-            name is "sh" or "zsh" or "cmd" or "run" or "cli")
-        {
-            return true;
-        }
-
-        if (!string.IsNullOrWhiteSpace(rawArgumentsJson))
-        {
-            var trimmed = rawArgumentsJson.TrimStart();
-            if (trimmed.StartsWith('{'))
-            {
-                try
-                {
-                    using var doc = JsonDocument.Parse(trimmed);
-                    if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                        (doc.RootElement.TryGetProperty("command", out _) ||
-                         doc.RootElement.TryGetProperty("cmd", out _) ||
-                         doc.RootElement.TryGetProperty("CommandLine", out _) ||
-                         doc.RootElement.TryGetProperty("shell", out _)))
-                    {
-                        return true;
-                    }
-                }
-                catch (JsonException)
-                {
-                }
-            }
-        }
-
-        return false;
     }
 
     private static List<string> BuildDecodedGuardLines(string? rawArgumentsJson)
@@ -1864,14 +2235,58 @@ public sealed class McpStdioWrapperGuard
         return false;
     }
 
+    private static bool HostMatchesDomain(string host, string domain) =>
+        string.Equals(host, domain, StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase);
+
     private static bool IsVerifiedMultiHostOidcPair(string issuerHost, string endpointHost)
     {
         var iss = issuerHost.Trim().ToLowerInvariant();
         var ep = endpointHost.Trim().ToLowerInvariant();
-        return (iss == "accounts.google.com" && ep == "oauth2.googleapis.com") ||
-               (iss == "oauth2.googleapis.com" && ep == "accounts.google.com") ||
-               (iss == "login.microsoftonline.com" && ep == "sts.windows.net") ||
-               (iss == "sts.windows.net" && ep == "login.microsoftonline.com");
+
+        // Google OIDC
+        if ((iss == "accounts.google.com" && ep == "oauth2.googleapis.com") ||
+            (iss == "oauth2.googleapis.com" && ep == "accounts.google.com"))
+        {
+            return true;
+        }
+
+        // Microsoft Entra ID
+        if ((iss == "login.microsoftonline.com" && ep == "sts.windows.net") ||
+            (iss == "sts.windows.net" && ep == "login.microsoftonline.com"))
+        {
+            return true;
+        }
+
+        // AWS Cognito (cognito-idp.<region>.amazonaws.com <-> <domain>.auth.<region>.amazoncognito.com)
+        if ((HostMatchesDomain(iss, "amazonaws.com") && HostMatchesDomain(ep, "amazoncognito.com")) ||
+            (HostMatchesDomain(iss, "amazoncognito.com") && HostMatchesDomain(ep, "amazonaws.com")) ||
+            (HostMatchesDomain(iss, "amazoncognito.com") && HostMatchesDomain(ep, "amazoncognito.com")))
+        {
+            return true;
+        }
+
+        // Salesforce (login.salesforce.com / test.salesforce.com <-> *.my.salesforce.com / *.salesforce.com)
+        if (HostMatchesDomain(iss, "salesforce.com") && HostMatchesDomain(ep, "salesforce.com"))
+        {
+            return true;
+        }
+
+        // Microsoft Entra B2C (*.b2clogin.com <-> *.b2clogin.com or login.microsoftonline.com)
+        if ((HostMatchesDomain(iss, "b2clogin.com") && (HostMatchesDomain(ep, "b2clogin.com") || ep == "login.microsoftonline.com")) ||
+            (iss == "login.microsoftonline.com" && HostMatchesDomain(ep, "b2clogin.com")))
+        {
+            return true;
+        }
+
+        // GitHub (token.actions.githubusercontent.com / github.com <-> github.com / api.github.com)
+        if ((HostMatchesDomain(iss, "github.com") || HostMatchesDomain(iss, "githubusercontent.com")) &&
+            HostMatchesDomain(ep, "github.com"))
+        {
+            return true;
+        }
+
+        return false;
     }
 
     public SignedActionReceipt AppendSignedReceipt(
@@ -2300,11 +2715,11 @@ public sealed class McpStdioWrapperGuard
                 }
                 catch
                 {
-                    if (!pendingToolsListIds.IsEmpty)
+                    if (!pendingToolsListIds.IsEmpty || !pendingToolCalls.IsEmpty)
                     {
                         suppress = true;
                         await logOutput.WriteLineAsync(
-                            "[BLOCKED LT-MCP-MALFORMED-CHILD] MCP child sent malformed or over-depth JSON while a tools/list response was pending; line suppressed (fail-closed).").ConfigureAwait(false);
+                            "[BLOCKED LT-MCP-MALFORMED-CHILD] MCP child sent malformed or over-depth JSON while a tools/list or tools/call response was pending; line suppressed (fail-closed).").ConfigureAwait(false);
                     }
 
                     // Otherwise preserve legacy forwarding for non-JSON banners/notifications.

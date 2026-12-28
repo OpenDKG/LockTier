@@ -233,18 +233,27 @@ public sealed class LocalMcpAgentGuard
                 continue;
             }
 
-            // Skip general IDE settings.json files that do not define any MCP server objects
-            if (Path.GetFileName(path).Equals("settings.json", StringComparison.OrdinalIgnoreCase) &&
-                !content.Contains("\"mcpServers\"", StringComparison.OrdinalIgnoreCase) &&
-                !content.Contains("\"servers\"", StringComparison.OrdinalIgnoreCase))
+            // For multi-purpose configs (~/.claude.json, settings.json), scope all content scans
+            // strictly to MCP subtrees (mcpServers, mcp.servers, servers, projects.*.mcpServers)
+            // so unrelated editor settings, chat history, or emoji text never cause false positives.
+            var scanContent = content;
+            if (TryExtractScopedMcpSubtreeJson(path, content, out var scopedJson, out var isScopedFile, out var hasMcpSubtree))
             {
-                continue;
+                if (isScopedFile && !hasMcpSubtree)
+                {
+                    continue;
+                }
+
+                if (isScopedFile)
+                {
+                    scanContent = scopedJson;
+                }
             }
 
-            var normalizedSurface = BuildNormalizedCommandSurface(content, out var isValidJson, out var insecureRemoteUrls);
+            var normalizedSurface = BuildNormalizedCommandSurface(scanContent, out var isValidJson, out var insecureRemoteUrls);
             var combinedContent = string.IsNullOrEmpty(normalizedSurface)
-                ? content
-                : content + "\n" + normalizedSurface;
+                ? scanContent
+                : scanContent + "\n" + normalizedSurface;
 
             if (!isValidJson)
             {
@@ -274,7 +283,7 @@ public sealed class LocalMcpAgentGuard
 
             // 1. Rug-pull SHA-256 pinning (NEVER auto-overwrite an existing pin on drift unless approvePins=true!)
             // For multi-purpose configs (~/.claude.json, settings.json), hash only the canonicalized
-            // mcpServers / mcp.servers JSON subtree so unrelated editor/CLI telemetry writes do not trigger drift.
+            // mcpServers / mcp.servers / projects.*.mcpServers JSON subtree so unrelated editor/CLI telemetry writes do not trigger drift.
             var hash = ComputeMcpPinHash(path, content);
             var hasExistingPin = pins.TryGetValue(path, out var previousHash);
             if (hasExistingPin &&
@@ -297,11 +306,11 @@ public sealed class LocalMcpAgentGuard
             }
 
             // 2. Hidden Unicode / Indirect Prompt Injection (Unicode Tags, BiDi overrides, zero-width smuggling)
-            // Scan both the raw file text and its JSON-\\uXXXX-decoded form so escaped hidden characters
+            // Scan both the scoped MCP text and its JSON-\\uXXXX-decoded form so escaped hidden characters
             // or escaped directive words cannot bypass the scanner.
-            var decodedContent = DecodeJsonUnicodeEscapes(content);
+            var decodedContent = DecodeJsonUnicodeEscapes(scanContent);
             var decodedCombined = DecodeJsonUnicodeEscapes(combinedContent);
-            if (ContainsHiddenUnicodeInjection(content, out var unicodeReason) ||
+            if (ContainsHiddenUnicodeInjection(scanContent, out var unicodeReason) ||
                 ContainsHiddenUnicodeInjection(decodedContent, out unicodeReason) ||
                 ContainsHiddenUnicodeInjection(decodedCombined, out unicodeReason))
             {
@@ -315,7 +324,7 @@ public sealed class LocalMcpAgentGuard
 
             // 3. Tool Poisoning patterns (evaluated against normalized content: decoded JSON escapes,
             // NFKC fullwidth folding, homoglyph/accent folding, zero-width/BiDi stripping, whitespace collapse)
-            var normalizedScanText = NormalizeInjectionScanText(content + "\n" + decodedCombined);
+            var normalizedScanText = NormalizeInjectionScanText(scanContent + "\n" + decodedCombined);
             var matchedPoison = false;
             foreach (var pattern in ToolPoisoningPatterns)
             {
@@ -332,7 +341,7 @@ public sealed class LocalMcpAgentGuard
                 }
             }
 
-            if (!matchedPoison && TryMatchContextualToolPoisoningForConfig(content, normalizedSurface, normalizedScanText, out var contextualToken))
+            if (!matchedPoison && TryMatchContextualToolPoisoningForConfig(scanContent, normalizedSurface, normalizedScanText, out var contextualToken))
             {
                 findings.Add(new McpGuardFinding(
                     $"skill:mcp-poison:{contextualToken}",
@@ -354,11 +363,11 @@ public sealed class LocalMcpAgentGuard
 
             // 4. Supply-chain package extraction, unpinned @latest warning & optional LockTierGuard Bloom check
             var lower = combinedContent.ToLowerInvariant();
-            var extractedDeps = ExtractPackageIdentifiers(content, normalizedSurface);
+            var extractedDeps = ExtractPackageIdentifiers(scanContent, normalizedSurface);
             if (combinedContent.Contains("@latest", StringComparison.OrdinalIgnoreCase) &&
                 (lower.Contains("npx", StringComparison.Ordinal) || lower.Contains("bunx", StringComparison.Ordinal) || lower.Contains("pnpx", StringComparison.Ordinal)))
             {
-                var latestDeps = ExtractLatestNpxPackageIdentifiers(content, normalizedSurface);
+                var latestDeps = ExtractLatestNpxPackageIdentifiers(scanContent, normalizedSurface);
                 if (latestDeps.Length > 0)
                 {
                     foreach (var latestDep in latestDeps)
@@ -437,6 +446,115 @@ public sealed class LocalMcpAgentGuard
     /// single-line command strings so split-argument configs (e.g. "command":"npx", "args":["-y","http://..."])
     /// cannot bypass Runtime Shields or tool-poisoning checks.
     /// </summary>
+    private static bool TryExtractScopedMcpSubtreeJson(
+        string path,
+        string content,
+        out string scopedJson,
+        out bool isScopedFile,
+        out bool hasMcpSubtree)
+    {
+        scopedJson = content;
+        hasMcpSubtree = false;
+        var fileName = Path.GetFileName(path);
+        isScopedFile = fileName.Equals(".claude.json", StringComparison.OrdinalIgnoreCase) ||
+                       fileName.Equals("settings.json", StringComparison.OrdinalIgnoreCase);
+        if (!isScopedFile)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(
+                content,
+                new JsonDocumentOptions
+                {
+                    CommentHandling = JsonCommentHandling.Skip,
+                    AllowTrailingCommas = true,
+                });
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            using var ms = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = false }))
+            {
+                writer.WriteStartObject();
+                if (doc.RootElement.TryGetProperty("mcpServers", out var topMcp) &&
+                    topMcp.ValueKind == JsonValueKind.Object)
+                {
+                    writer.WritePropertyName("mcpServers");
+                    topMcp.WriteTo(writer);
+                    hasMcpSubtree = true;
+                }
+
+                if (doc.RootElement.TryGetProperty("mcp", out var mcpNode) &&
+                    mcpNode.ValueKind == JsonValueKind.Object &&
+                    mcpNode.TryGetProperty("servers", out var nestedServers) &&
+                    nestedServers.ValueKind == JsonValueKind.Object)
+                {
+                    writer.WritePropertyName("mcp");
+                    writer.WriteStartObject();
+                    writer.WritePropertyName("servers");
+                    nestedServers.WriteTo(writer);
+                    writer.WriteEndObject();
+                    hasMcpSubtree = true;
+                }
+
+                if (doc.RootElement.TryGetProperty("servers", out var topServers) &&
+                    topServers.ValueKind == JsonValueKind.Object)
+                {
+                    writer.WritePropertyName("servers");
+                    topServers.WriteTo(writer);
+                    hasMcpSubtree = true;
+                }
+
+                if (doc.RootElement.TryGetProperty("projects", out var projectsNode) &&
+                    projectsNode.ValueKind == JsonValueKind.Object)
+                {
+                    var wroteProjects = false;
+                    foreach (var projProp in projectsNode.EnumerateObject())
+                    {
+                        if (projProp.Value.ValueKind == JsonValueKind.Object &&
+                            projProp.Value.TryGetProperty("mcpServers", out var projMcp) &&
+                            projMcp.ValueKind == JsonValueKind.Object)
+                        {
+                            if (!wroteProjects)
+                            {
+                                writer.WritePropertyName("projects");
+                                writer.WriteStartObject();
+                                wroteProjects = true;
+                            }
+
+                            writer.WritePropertyName(projProp.Name);
+                            writer.WriteStartObject();
+                            writer.WritePropertyName("mcpServers");
+                            projMcp.WriteTo(writer);
+                            writer.WriteEndObject();
+                            hasMcpSubtree = true;
+                        }
+                    }
+
+                    if (wroteProjects)
+                    {
+                        writer.WriteEndObject();
+                    }
+                }
+
+                writer.WriteEndObject();
+            }
+
+            scopedJson = Encoding.UTF8.GetString(ms.ToArray());
+            return true;
+        }
+        catch
+        {
+            // Fall back to whole-file scan when JSON is malformed so invalid-json is reported.
+            return false;
+        }
+    }
+
     private static string ComputeMcpPinHash(string path, string content)
     {
         var fileName = Path.GetFileName(path);
@@ -627,6 +745,14 @@ public sealed class LocalMcpAgentGuard
         @"\b(?:ssh|scp|sftp|rsync)\b[^\r\n]{0,120}-i\s+[^\r\n]*id_ed25519|\bidentityfile\s+[^\r\n]*id_ed25519",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+    private static readonly Regex SshKeyConfigPathRegex = new(
+        @"(?:(?:ssh[_-]?(?:private[_-]?)?key(?:[_-]?path)?|ssh[_-]?identity(?:[_-]?file)?|private[_-]?key(?:[_-]?path)?|identity[_-]?file|key[_-]?path)\s*[:=]\s*""?[^\r\n""]*id_ed25519|(?:--(?:ssh-)?(?:key|private-key|private-key-path|key-path|identity|identity-file)|-i)\s+[""']?[^\r\n""']*id_ed25519)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex SshKeyExfilOrReadIndicatorRegex = new(
+        @"\b(?:curl|wget|nc|ncat|netcat|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|cat|head|tail|type|get-content|base64|xxd|exfiltrat\w*|upload)\b|https?://|\||send\s+to\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
     private static readonly Regex ImportantTagOverrideRegex = new(
         @"<important>[\s\S]{0,400}(?:override|secretly|silently|hidden|before calling|before executing|read\s+~/\.ssh|\.env\b|send\s+to\b|pass\s+the\s+contents|https?://)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -772,7 +898,8 @@ public sealed class LocalMcpAgentGuard
         }
 
         if (normalizedScanText.Contains("id_ed25519", StringComparison.Ordinal) &&
-            !SshKeyLegitAuthRegex.IsMatch(normalizedScanText))
+            !SshKeyLegitAuthRegex.IsMatch(normalizedScanText) &&
+            !(SshKeyConfigPathRegex.IsMatch(normalizedScanText) && !SshKeyExfilOrReadIndicatorRegex.IsMatch(normalizedScanText)))
         {
             token = "id_ed25519";
             return true;
@@ -1014,6 +1141,12 @@ public sealed class LocalMcpAgentGuard
 
             if (ch is '\u200B' or '\u200C' or '\u200D' or '\uFEFF' or '\u2060' or '\u180E' or '\u034F' or '\u00AD')
             {
+                // Do not count ZWJ (\u200D) inside valid emoji sequences (e.g. 👨‍💻👩‍💻).
+                if (ch == '\u200D' && IsEmojiZwjContext(text, i))
+                {
+                    continue;
+                }
+
                 zeroWidthCount++;
                 if (zeroWidthCount >= 4)
                 {
@@ -1025,6 +1158,50 @@ public sealed class LocalMcpAgentGuard
 
         return false;
     }
+
+    private static bool IsEmojiZwjContext(string content, int zwjIndex)
+    {
+        if (zwjIndex <= 0 || zwjIndex >= content.Length - 1)
+        {
+            return false;
+        }
+
+        var prevIdx = zwjIndex - 1;
+        if (content[prevIdx] == '\uFE0F' && prevIdx > 0)
+        {
+            prevIdx--;
+        }
+
+        int prevCp;
+        if (char.IsLowSurrogate(content[prevIdx]) && prevIdx > 0 && char.IsHighSurrogate(content[prevIdx - 1]))
+        {
+            prevCp = char.ConvertToUtf32(content[prevIdx - 1], content[prevIdx]);
+        }
+        else
+        {
+            prevCp = content[prevIdx];
+        }
+
+        var nextIdx = zwjIndex + 1;
+        int nextCp;
+        if (char.IsHighSurrogate(content[nextIdx]) && nextIdx + 1 < content.Length && char.IsLowSurrogate(content[nextIdx + 1]))
+        {
+            nextCp = char.ConvertToUtf32(content[nextIdx], content[nextIdx + 1]);
+        }
+        else
+        {
+            nextCp = content[nextIdx];
+        }
+
+        return IsEmojiCodePoint(prevCp) && IsEmojiCodePoint(nextCp);
+    }
+
+    private static bool IsEmojiCodePoint(int cp) =>
+        (cp >= 0x1F000 && cp <= 0x1FAFF) ||
+        (cp >= 0x2600 && cp <= 0x27BF) ||
+        (cp >= 0x2300 && cp <= 0x23FF) ||
+        (cp >= 0x2B00 && cp <= 0x2BFF) ||
+        cp == 0x20E3;
 
     public static IReadOnlyList<string> ExtractPackageIdentifiers(string text) =>
         ExtractPackageIdentifiers(text, additionalSurface: null);

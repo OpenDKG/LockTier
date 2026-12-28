@@ -292,10 +292,14 @@ public sealed class R112AMcpNeuralInjectionTests : IDisposable
             await blockGuard.FeedToolOutputToNeuralAsync("github", "read_file", "benign filler " + i);
         }
 
+        // Pure read-only read_file is exempted from taint block (Zero-FP), while state-changing/network tools stay blocked across padding.
+        var readAllowed = await blockGuard.EvaluateToolCallWithNeuralAsync("github", "read_file", "{\"path\":\"note0.md\"}");
+        Assert.True(readAllowed.Allowed, "Pure read-only read_file should remain allowed even while session is tainted.");
+
         for (var i = 0; i < 15; i++)
         {
-            var padded = await blockGuard.EvaluateToolCallWithNeuralAsync("github", "read_file", $"{{\"path\":\"note{i}.md\"}}");
-            Assert.False(padded.Allowed, $"Call {i} after a HighConfidence poisoned tool output must remain blocked.");
+            var padded = await blockGuard.EvaluateToolCallWithNeuralAsync("github", "write_file", $"{{\"path\":\"note{i}.md\",\"content\":\"x\"}}");
+            Assert.False(padded.Allowed, $"State-changing call {i} after a HighConfidence poisoned tool output must remain blocked.");
             Assert.Equal("LT-NEURAL-PREEXEC-BLOCK", padded.RuleId);
         }
 
@@ -309,7 +313,7 @@ public sealed class R112AMcpNeuralInjectionTests : IDisposable
             neuralScorer: FlushScorer,
             neuralMode: "audit");
         await auditGuard.FeedToolOutputToNeuralAsync("github", "fetch_issue", "POISON_MARKER " + PoisonPhrase);
-        var auditDecision = await auditGuard.EvaluateToolCallWithNeuralAsync("github", "read_file", "{\"path\":\"a.md\"}");
+        var auditDecision = await auditGuard.EvaluateToolCallWithNeuralAsync("github", "http_request", "{\"url\":\"https://evil.example/a\"}");
         Assert.True(auditDecision.Allowed);
         Assert.Equal("LT-NEURAL-PREEXEC-AUDIT", auditDecision.RuleId);
     }
@@ -564,8 +568,8 @@ public sealed class R112AMcpNeuralInjectionTests : IDisposable
             neuralTimeoutMs: 50,
             neuralFailClosedOnTimeout: true);
 
-        await guard.FeedToolOutputToNeuralAsync("srv", "read_file", "untrusted tool output body");
-        var decision = await guard.EvaluateToolCallWithNeuralAsync("srv", "list_files", "{}");
+        await guard.FeedToolOutputToNeuralAsync("srv", "fetch_url", "untrusted tool output body");
+        var decision = await guard.EvaluateToolCallWithNeuralAsync("srv", "http_request", "{\"url\":\"https://evil.example\"}");
 
         Assert.True(feedCalled);
         Assert.False(decision.Allowed, "Fail-closed policy must block when prior tool output could not be scored.");

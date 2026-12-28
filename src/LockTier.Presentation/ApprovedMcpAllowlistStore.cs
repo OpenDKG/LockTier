@@ -290,19 +290,16 @@ public static class ApprovedMcpAllowlistStore
                     continue;
                 }
 
-                JsonElement serversNode = default;
-                var found = false;
+                var serverMaps = new List<JsonElement>();
                 if (doc.RootElement.TryGetProperty("mcpServers", out var mcpServersNode) &&
                     mcpServersNode.ValueKind == JsonValueKind.Object)
                 {
-                    serversNode = mcpServersNode;
-                    found = true;
+                    serverMaps.Add(mcpServersNode);
                 }
                 else if (doc.RootElement.TryGetProperty("servers", out var directServersNode) &&
                          directServersNode.ValueKind == JsonValueKind.Object)
                 {
-                    serversNode = directServersNode;
-                    found = true;
+                    serverMaps.Add(directServersNode);
                 }
                 else if (doc.RootElement.TryGetProperty("mcp", out var mcpNode) &&
                          mcpNode.ValueKind == JsonValueKind.Object)
@@ -312,38 +309,60 @@ public static class ApprovedMcpAllowlistStore
                     if (mcpNode.TryGetProperty("servers", out var nestedServersNode) &&
                         nestedServersNode.ValueKind == JsonValueKind.Object)
                     {
-                        serversNode = nestedServersNode;
-                        found = true;
+                        serverMaps.Add(nestedServersNode);
                     }
                     else if (!mcpNode.TryGetProperty("servers", out _) &&
                              !mcpNode.TryGetProperty("inputs", out _))
                     {
-                        serversNode = mcpNode;
-                        found = true;
+                        serverMaps.Add(mcpNode);
                     }
                 }
 
-                if (!found || serversNode.ValueKind != JsonValueKind.Object)
+                // Claude Code (~/.claude.json) also stores per-project MCP servers under projects.<path>.mcpServers.
+                if (doc.RootElement.TryGetProperty("projects", out var projectsNode) &&
+                    projectsNode.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var projProp in projectsNode.EnumerateObject())
+                    {
+                        if (projProp.Value.ValueKind == JsonValueKind.Object &&
+                            projProp.Value.TryGetProperty("mcpServers", out var projMcpNode) &&
+                            projMcpNode.ValueKind == JsonValueKind.Object)
+                        {
+                            serverMaps.Add(projMcpNode);
+                        }
+                    }
+                }
+
+                if (serverMaps.Count == 0)
                 {
                     continue;
                 }
 
-                foreach (var prop in serversNode.EnumerateObject())
+                var seenInFile = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var serversNode in serverMaps)
                 {
-                    if (results.Count >= MaxDiscoveredAssets)
+                    foreach (var prop in serversNode.EnumerateObject())
                     {
-                        break;
-                    }
+                        if (results.Count >= MaxDiscoveredAssets)
+                        {
+                            break;
+                        }
 
-                    var name = prop.Name.Length > MaxDiscoveredServerNameLength
-                        ? prop.Name[..MaxDiscoveredServerNameLength]
-                        : prop.Name;
-                    results.Add(new DiscoveredMcpAsset(
-                        ServerName: name,
-                        SourceApp: app,
-                        ConfigPath: cfgPath,
-                        ConfigSha256: hash,
-                        IsApproved: IsSafeServerName(prop.Name, MaxApprovedServerNameLength) && approvedSet.Contains(prop.Name)));
+                        if (!seenInFile.Add(prop.Name))
+                        {
+                            continue;
+                        }
+
+                        var name = prop.Name.Length > MaxDiscoveredServerNameLength
+                            ? prop.Name[..MaxDiscoveredServerNameLength]
+                            : prop.Name;
+                        results.Add(new DiscoveredMcpAsset(
+                            ServerName: name,
+                            SourceApp: app,
+                            ConfigPath: cfgPath,
+                            ConfigSha256: hash,
+                            IsApproved: IsSafeServerName(prop.Name, MaxApprovedServerNameLength) && approvedSet.Contains(prop.Name)));
+                    }
                 }
             }
             catch
@@ -365,48 +384,100 @@ public static class ApprovedMcpAllowlistStore
                     var raw = File.ReadAllText(codexToml);
                     var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw))).ToLowerInvariant()[..16];
                     var seenCodex = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var line in raw.Split('\n'))
+                    var inMcpServersSection = false;
+                    foreach (var rawLine in raw.Split('\n'))
                     {
                         if (results.Count >= MaxDiscoveredAssets)
                         {
                             break;
                         }
 
-                        var trimmed = line.Trim();
-                        if (!trimmed.StartsWith("[mcp_servers.", StringComparison.Ordinal) || !trimmed.EndsWith(']'))
+                        var trimmed = StripTomlComment(rawLine).Trim();
+                        if (trimmed.Length == 0)
                         {
                             continue;
                         }
 
-                        var inner = trimmed["[mcp_servers.".Length..^1].Trim();
-                        string serverKey;
-                        if (inner.Length >= 2 && (inner[0] == '"' || inner[0] == '\''))
+                        void TryAddCodexServer(string rawKey)
                         {
-                            var quote = inner[0];
-                            var closeIdx = inner.IndexOf(quote, 1);
-                            serverKey = closeIdx > 1
-                                ? inner[1..closeIdx].Trim()
-                                : inner.Trim('"', '\'', ' ');
+                            var key = rawKey.Trim('"', '\'', ' ');
+                            if (string.IsNullOrWhiteSpace(key) || !seenCodex.Add(key) || results.Count >= MaxDiscoveredAssets)
+                            {
+                                return;
+                            }
+
+                            var name = key.Length > MaxDiscoveredServerNameLength
+                                ? key[..MaxDiscoveredServerNameLength]
+                                : key;
+                            results.Add(new DiscoveredMcpAsset(
+                                ServerName: name,
+                                SourceApp: "Codex CLI",
+                                ConfigPath: codexToml,
+                                ConfigSha256: hash,
+                                IsApproved: IsSafeServerName(key, MaxApprovedServerNameLength) && approvedSet.Contains(key)));
                         }
-                        else
+
+                        if (trimmed.StartsWith('[') && trimmed.EndsWith(']'))
                         {
-                            var dotIdx = inner.IndexOf('.');
-                            serverKey = (dotIdx > 0 ? inner[..dotIdx] : inner).Trim('"', '\'', ' ');
+                            if (string.Equals(trimmed, "[mcp_servers]", StringComparison.Ordinal))
+                            {
+                                inMcpServersSection = true;
+                                continue;
+                            }
+
+                            inMcpServersSection = false;
+                            if (!trimmed.StartsWith("[mcp_servers.", StringComparison.Ordinal))
+                            {
+                                continue;
+                            }
+
+                            var inner = trimmed["[mcp_servers.".Length..^1].Trim();
+                            string serverKey;
+                            if (inner.Length >= 2 && (inner[0] == '"' || inner[0] == '\''))
+                            {
+                                var quote = inner[0];
+                                var closeIdx = inner.IndexOf(quote, 1);
+                                serverKey = closeIdx > 1
+                                    ? inner[1..closeIdx].Trim()
+                                    : inner.Trim('"', '\'', ' ');
+                            }
+                            else
+                            {
+                                var dotIdx = inner.IndexOf('.');
+                                serverKey = (dotIdx > 0 ? inner[..dotIdx] : inner).Trim('"', '\'', ' ');
+                            }
+
+                            TryAddCodexServer(serverKey);
+                            continue;
                         }
-                        if (string.IsNullOrWhiteSpace(serverKey) || !seenCodex.Add(serverKey))
+
+                        // Support inline table assignments under [mcp_servers]:
+                        //   my_server = { command = "npx", args = ["-y", "pkg"] }
+                        // and top-level inline table:
+                        //   mcp_servers = { srv1 = { command = "npx" }, srv2 = { command = "uvx" } }
+                        var eqIdx = FindUnquotedChar(trimmed, '=');
+                        if (eqIdx <= 0)
                         {
                             continue;
                         }
 
-                        var name = serverKey.Length > MaxDiscoveredServerNameLength
-                            ? serverKey[..MaxDiscoveredServerNameLength]
-                            : serverKey;
-                        results.Add(new DiscoveredMcpAsset(
-                            ServerName: name,
-                            SourceApp: "Codex CLI",
-                            ConfigPath: codexToml,
-                            ConfigSha256: hash,
-                            IsApproved: IsSafeServerName(serverKey, MaxApprovedServerNameLength) && approvedSet.Contains(serverKey)));
+                        var lhs = trimmed[..eqIdx].Trim();
+                        var rhs = trimmed[(eqIdx + 1)..].Trim();
+                        if (inMcpServersSection)
+                        {
+                            var key = lhs.StartsWith('"') || lhs.StartsWith('\'')
+                                ? lhs.Trim('"', '\'', ' ')
+                                : (lhs.IndexOf('.') is var dot && dot > 0 ? lhs[..dot] : lhs).Trim();
+                            TryAddCodexServer(key);
+                        }
+                        else if (string.Equals(lhs, "mcp_servers", StringComparison.Ordinal) &&
+                                 rhs.StartsWith('{') && rhs.EndsWith('}'))
+                        {
+                            foreach (var inlineKey in ExtractTomlInlineTableKeys(rhs[1..^1]))
+                            {
+                                TryAddCodexServer(inlineKey);
+                            }
+                        }
                     }
                 }
             }
@@ -416,6 +487,148 @@ public static class ApprovedMcpAllowlistStore
         }
 
         return results;
+    }
+
+    private static string StripTomlComment(string line)
+    {
+        var inDouble = false;
+        var inSingle = false;
+        var escaped = false;
+        for (var i = 0; i < line.Length; i++)
+        {
+            var ch = line[i];
+            if (inDouble)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                }
+                else if (ch == '\\')
+                {
+                    escaped = true;
+                }
+                else if (ch == '"')
+                {
+                    inDouble = false;
+                }
+
+                continue;
+            }
+
+            if (inSingle)
+            {
+                if (ch == '\'')
+                {
+                    inSingle = false;
+                }
+
+                continue;
+            }
+
+            if (ch == '"')
+            {
+                inDouble = true;
+            }
+            else if (ch == '\'')
+            {
+                inSingle = true;
+            }
+            else if (ch == '#')
+            {
+                return line[..i];
+            }
+        }
+
+        return line;
+    }
+
+    private static int FindUnquotedChar(string text, char target)
+    {
+        var inDouble = false;
+        var inSingle = false;
+        var escaped = false;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (inDouble)
+            {
+                if (escaped) escaped = false;
+                else if (ch == '\\') escaped = true;
+                else if (ch == '"') inDouble = false;
+                continue;
+            }
+
+            if (inSingle)
+            {
+                if (ch == '\'') inSingle = false;
+                continue;
+            }
+
+            if (ch == '"') inDouble = true;
+            else if (ch == '\'') inSingle = true;
+            else if (ch == target) return i;
+        }
+
+        return -1;
+    }
+
+    private static List<string> ExtractTomlInlineTableKeys(string body)
+    {
+        var keys = new List<string>();
+        var depthBrace = 0;
+        var depthBracket = 0;
+        var inDouble = false;
+        var inSingle = false;
+        var escaped = false;
+        var entryStart = 0;
+
+        void ProcessEntry(int start, int end)
+        {
+            if (end <= start) return;
+            var segment = body[start..end].Trim();
+            var eq = FindUnquotedChar(segment, '=');
+            if (eq <= 0) return;
+            var key = segment[..eq].Trim().Trim('"', '\'', ' ');
+            if (!string.IsNullOrWhiteSpace(key))
+            {
+                keys.Add(key);
+            }
+        }
+
+        for (var i = 0; i < body.Length; i++)
+        {
+            var ch = body[i];
+            if (inDouble)
+            {
+                if (escaped) escaped = false;
+                else if (ch == '\\') escaped = true;
+                else if (ch == '"') inDouble = false;
+                continue;
+            }
+
+            if (inSingle)
+            {
+                if (ch == '\'') inSingle = false;
+                continue;
+            }
+
+            switch (ch)
+            {
+                case '"': inDouble = true; break;
+                case '\'': inSingle = true; break;
+                case '{': depthBrace++; break;
+                case '}': if (depthBrace > 0) depthBrace--; break;
+                case '[': depthBracket++; break;
+                case ']': if (depthBracket > 0) depthBracket--; break;
+                case ',' when depthBrace == 0 && depthBracket == 0:
+                    ProcessEntry(entryStart, i);
+                    entryStart = i + 1;
+                    break;
+            }
+        }
+
+        ProcessEntry(entryStart, body.Length);
+        return keys;
     }
 
     private static ApprovedMcpAllowlistState FailClosedState() =>

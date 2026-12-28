@@ -160,6 +160,35 @@ internal sealed class R112ALineWriter : TextWriter
 
 internal static class R112AChildScripts
 {
+    public static bool TryGetPythonExecutable(out string pythonExe)
+    {
+        var path = Environment.GetEnvironmentVariable("PATH");
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            foreach (var name in new[] { "python", "python3" })
+            {
+                foreach (var directory in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    foreach (var extension in new[] { string.Empty, ".exe" })
+                    {
+                        var candidate = Path.Combine(directory, name + extension);
+                        if (!File.Exists(candidate) ||
+                            candidate.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        pythonExe = candidate;
+                        return true;
+                    }
+                }
+            }
+        }
+
+        pythonExe = string.Empty;
+        return false;
+    }
+
     public static string WriteScript(string directory, string name, string content)
     {
         var path = Path.Combine(directory, name);
