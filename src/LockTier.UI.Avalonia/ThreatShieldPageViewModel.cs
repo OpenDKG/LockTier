@@ -365,7 +365,37 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
 
     public bool SelectedHitHasFilePath => !string.IsNullOrWhiteSpace(SelectedHit?.FilePath);
 
-    public bool SelectedHitCanVerifyRelay => SelectedHit is not null && IsRelayVerifiableIndicator(SelectedHit.Indicator);
+    public bool SelectedHitCanVerifyRelay => CanVerifyInCloudRelay(SelectedHit);
+
+    private static readonly string[] LocalOnlyIndicatorPrefixes =
+    [
+        "cmd.",
+        "command.",
+        "dlp:",
+        "persistence:",
+        "ext:",
+        "skill:",
+        "clipboard:",
+        "clipboard.",
+        "clipboard-test:",
+        "ransomware:",
+        "worm:",
+        "local:",
+        "neural:",
+        "ioc:ransomware:",
+        "ioc:local:",
+    ];
+
+    private static readonly HashSet<string> LocalFileExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".exe", ".dll", ".ps1", ".bat", ".cmd", ".vbs", ".js", ".msi", ".scr",
+        ".sh", ".py", ".txt", ".json", ".yml", ".yaml", ".env", ".log", ".quar",
+        ".lnk", ".sys", ".drv", ".cpl", ".hta", ".jar", ".zip", ".rar", ".7z",
+        ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".tmp",
+    };
+
+    public static bool CanVerifyInCloudRelay(ThreatShieldHitRecord? hit) =>
+        hit is not null && IsRelayVerifiableIndicator(hit.Indicator);
 
     internal static bool IsClipboardShieldHit(ThreatShieldHitRecord hit) =>
         hit.Indicator.StartsWith("clipboard.", StringComparison.OrdinalIgnoreCase) ||
@@ -387,27 +417,167 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
         }
 
         var trimmed = indicator.Trim();
-        if (trimmed.StartsWith("clipboard.", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("clipboard-test:", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("cmd.", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("command.", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("ext:risk:", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("skill:", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("persistence:", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("dlp:", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("local:", StringComparison.OrdinalIgnoreCase))
+        foreach (var prefix in LocalOnlyIndicatorPrefixes)
+        {
+            if (trimmed.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        // SHA-256 hex hash (bare or sha256:-prefixed)
+        var hashCandidate = trimmed.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)
+            ? trimmed["sha256:".Length..].Trim()
+            : trimmed;
+        if (hashCandidate.Length == 64 && hashCandidate.All(Uri.IsHexDigit))
+        {
+            return true;
+        }
+
+        // Reject local/UNC/POSIX file paths
+        if (trimmed.Contains('\\', StringComparison.Ordinal) ||
+            trimmed.StartsWith('/') ||
+            trimmed.StartsWith("~/", StringComparison.Ordinal) ||
+            (trimmed.Length >= 2 && char.IsLetter(trimmed[0]) && trimmed[1] == ':'))
         {
             return false;
         }
 
-        return trimmed.StartsWith("ioc:", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("dep:", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("ext:", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
-               (trimmed.Length == 64 && trimmed.All(Uri.IsHexDigit)) ||
-               System.Net.IPAddress.TryParse(trimmed, out _) ||
-               (trimmed.Contains('.', StringComparison.Ordinal) && !trimmed.Contains(' ', StringComparison.Ordinal));
+        // HTTP/HTTPS URLs: only if host is a public domain or public IP
+        if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            return Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) &&
+                   !string.IsNullOrWhiteSpace(uri.Host) &&
+                   IsPublicRelayHost(uri.Host);
+        }
+
+        // Reject other scheme/prefix notations (not URLs or hashes)
+        if (trimmed.Contains(':', StringComparison.Ordinal) && !IPAddress.TryParse(trimmed, out _))
+        {
+            return false;
+        }
+
+        if (trimmed.Contains(' ', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        // Public IP literal
+        if (IPAddress.TryParse(trimmed, out var ip))
+        {
+            return IsPublicIpAddress(ip);
+        }
+
+        // Domain name (exclude local file names like suspect.exe and local-only TLDs)
+        return IsPublicRelayDomain(trimmed);
+    }
+
+    private static bool IsPublicRelayHost(string host)
+    {
+        var clean = host.Trim().Trim('[', ']').TrimEnd('.');
+        if (string.IsNullOrWhiteSpace(clean))
+        {
+            return false;
+        }
+
+        if (IPAddress.TryParse(clean, out var ip))
+        {
+            return IsPublicIpAddress(ip);
+        }
+
+        return IsPublicRelayDomain(clean);
+    }
+
+    private static bool IsPublicIpAddress(IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6)
+        {
+            ip = ip.MapToIPv4();
+        }
+
+        if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any))
+        {
+            return false;
+        }
+
+        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            var b = ip.GetAddressBytes();
+            if (b[0] == 10 ||
+                b[0] == 127 ||
+                b[0] == 0 ||
+                (b[0] == 172 && b[1] is >= 16 and <= 31) ||
+                (b[0] == 192 && b[1] == 168) ||
+                (b[0] == 169 && b[1] == 254) ||
+                (b[0] == 100 && b[1] is >= 64 and <= 127) ||
+                b[0] >= 224)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+        {
+            var b = ip.GetAddressBytes();
+            if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast || (b[0] & 0xFE) == 0xFC)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsPublicRelayDomain(string candidate)
+    {
+        var host = candidate.Trim().TrimEnd('.');
+        if (host.Length < 4 || host.Length > 253 || !host.Contains('.', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+            host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase) ||
+            host.EndsWith(".local", StringComparison.OrdinalIgnoreCase) ||
+            host.EndsWith(".internal", StringComparison.OrdinalIgnoreCase) ||
+            host.EndsWith(".lan", StringComparison.OrdinalIgnoreCase) ||
+            host.EndsWith(".home.arpa", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var lastDot = host.LastIndexOf('.');
+        if (lastDot <= 0 || lastDot >= host.Length - 2)
+        {
+            return false;
+        }
+
+        var ext = host[lastDot..];
+        if (LocalFileExtensions.Contains(ext))
+        {
+            return false;
+        }
+
+        var tld = host[(lastDot + 1)..];
+        if (!tld.All(char.IsLetter))
+        {
+            return false;
+        }
+
+        foreach (var ch in host)
+        {
+            if (!char.IsLetterOrDigit(ch) && ch is not ('-' or '.'))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public string SelectedHitExplanationText => SelectedHit is null
@@ -438,6 +608,9 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
         OnPropertyChanged(nameof(SelectedHitHasFilePath));
         OnPropertyChanged(nameof(SelectedHitCanVerifyRelay));
         OnPropertyChanged(nameof(SelectedHitExplanationText));
+        OnPropertyChanged(nameof(IsSelectedHitQuarantineArmed));
+        OnPropertyChanged(nameof(SelectedHitQuarantineButtonText));
+        InspectSelectedHitInRelayCommand.NotifyCanExecuteChanged();
     }
 
     private static string HitIdentityKey(ThreatShieldHitRecord hit) =>
@@ -558,15 +731,46 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
 
     public bool IsDisconnected => !IsConnected && !IsChecking;
 
+    public bool IsVerificationToneFail =>
+        IsDisconnected ||
+        VerificationBadge.Contains("REJECTED", StringComparison.OrdinalIgnoreCase) ||
+        VerificationBadge.Contains("BLOCKED", StringComparison.OrdinalIgnoreCase) ||
+        VerificationBadge.Contains("FAILED", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsVerificationToneWarn =>
+        !IsVerificationToneFail &&
+        !IsVerifiedSync &&
+        !IsChecking &&
+        (string.Equals(VerificationBadge, "DEGRADED", StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(VerificationBadge, "OFFLINE", StringComparison.OrdinalIgnoreCase));
+
     partial void OnIsConnectedChanged(bool value)
     {
         OnPropertyChanged(nameof(IsDisconnected));
+        OnPropertyChanged(nameof(IsVerificationToneFail));
+        OnPropertyChanged(nameof(IsVerificationToneWarn));
         OnPropertyChanged(nameof(CompactSummaryText));
     }
 
-    partial void OnIsCheckingChanged(bool value) => OnPropertyChanged(nameof(IsDisconnected));
+    partial void OnIsCheckingChanged(bool value)
+    {
+        OnPropertyChanged(nameof(IsDisconnected));
+        OnPropertyChanged(nameof(IsVerificationToneFail));
+        OnPropertyChanged(nameof(IsVerificationToneWarn));
+    }
 
-    partial void OnVerificationBadgeChanged(string value) => OnPropertyChanged(nameof(CompactSummaryText));
+    partial void OnIsVerifiedSyncChanged(bool value)
+    {
+        OnPropertyChanged(nameof(IsVerificationToneFail));
+        OnPropertyChanged(nameof(IsVerificationToneWarn));
+    }
+
+    partial void OnVerificationBadgeChanged(string value)
+    {
+        OnPropertyChanged(nameof(IsVerificationToneFail));
+        OnPropertyChanged(nameof(IsVerificationToneWarn));
+        OnPropertyChanged(nameof(CompactSummaryText));
+    }
 
     partial void OnBlockedHitCountChanged(int value) => OnPropertyChanged(nameof(CompactSummaryText));
 

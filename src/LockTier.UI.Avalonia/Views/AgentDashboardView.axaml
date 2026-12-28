@@ -12,14 +12,26 @@
     <Style Selector=":is(TextBlock).tone-fail">
       <Setter Property="Foreground" Value="{DynamicResource LockTier.Critical}" />
     </Style>
+    <Style Selector=":is(TextBlock).outcome-passed">
+      <Setter Property="Foreground" Value="{DynamicResource LockTier.Success}" />
+    </Style>
+    <Style Selector=":is(TextBlock).outcome-blocked">
+      <Setter Property="Foreground" Value="{DynamicResource LockTier.Critical}" />
+    </Style>
+    <Style Selector=":is(TextBlock).outcome-flagged">
+      <Setter Property="Foreground" Value="{DynamicResource LockTier.Warning}" />
+    </Style>
     <Style Selector=":is(TextBlock).security">
       <Setter Property="Foreground" Value="{DynamicResource LockTier.Success}" />
     </Style>
-    <Style Selector=":is(TextBlock).security.threat">
+    <Style Selector=":is(TextBlock).security.threat, :is(TextBlock).security.outcome-blocked, :is(TextBlock).security[Text=BLOCKED]">
       <Setter Property="Foreground" Value="{DynamicResource LockTier.Critical}" />
     </Style>
-    <Style Selector=":is(TextBlock).security.flagged">
+    <Style Selector=":is(TextBlock).security.flagged, :is(TextBlock).security.outcome-flagged, :is(TextBlock).security[Text=FLAGGED]">
       <Setter Property="Foreground" Value="{DynamicResource LockTier.Warning}" />
+    </Style>
+    <Style Selector=":is(TextBlock).security[Text=OBSERVED]">
+      <Setter Property="Foreground" Value="{DynamicResource LockTier.TextMuted}" />
     </Style>
   </UserControl.Styles>
   <ScrollViewer x:Name="PageScroll" BringIntoViewOnFocusChange="False" VerticalScrollBarVisibility="Auto">
@@ -309,7 +321,11 @@
                         <Border Grid.Column="0" Background="{DynamicResource LockTier.Surface}" CornerRadius="5" Padding="6,2" HorizontalAlignment="Left" VerticalAlignment="Center">
                           <controls:LockTierSelectableTextBlock Text="{Binding SecurityOutcome}" FontSize="9.5" FontWeight="Bold"
                                      ToolTip.Tip="{Binding SecurityOutcomeDetail}"
-                                     Classes="security" Classes.threat="{Binding IsBlocked}" Classes.flagged="{Binding IsFlagged}" />
+                                     Classes="security outcome-passed"
+                                     Classes.outcome-blocked="{Binding IsBlocked}"
+                                     Classes.outcome-flagged="{Binding IsFlagged}"
+                                     Classes.threat="{Binding IsBlocked}"
+                                     Classes.flagged="{Binding IsFlagged}" />
                         </Border>
                         <controls:LockTierSelectableTextBlock Grid.Column="1" Text="{Binding ActionSummary}" FontSize="11.5"
                                    Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
@@ -342,10 +358,12 @@
                   <Grid ColumnDefinitions="*,Auto">
                     <controls:LockTierSelectableTextBlock Grid.Column="0" Text="ACTIVITY INSPECTOR" Classes="kpi-label" VerticalAlignment="Center" />
                     <Border Grid.Column="1" IsVisible="{Binding AgentActivity.HasSelectedActivity}" Background="{DynamicResource LockTier.Surface}" CornerRadius="5" Padding="7,2">
-                      <controls:LockTierSelectableTextBlock Text="{Binding AgentActivity.SelectedActivityVerdictBadge}" FontSize="9.5" FontWeight="Bold"
-                                 Classes.tone-fail="{Binding AgentActivity.IsSelectedActivityBlocked}"
-                                 Classes.tone-warn="{Binding AgentActivity.IsSelectedActivityFlagged}"
-                                 Classes.tone-ok="{Binding AgentActivity.IsSelectedActivityPassed}" />
+                      <controls:LockTierSelectableTextBlock Text="{Binding AgentActivity.SelectedActivity.SecurityOutcome}" FontSize="9.5" FontWeight="Bold"
+                                 Classes="security outcome-passed"
+                                 Classes.outcome-blocked="{Binding AgentActivity.IsSelectedActivityBlocked}"
+                                 Classes.outcome-flagged="{Binding AgentActivity.IsSelectedActivityFlagged}"
+                                 Classes.threat="{Binding AgentActivity.IsSelectedActivityBlocked}"
+                                 Classes.flagged="{Binding AgentActivity.IsSelectedActivityFlagged}" />
                     </Border>
                   </Grid>
 

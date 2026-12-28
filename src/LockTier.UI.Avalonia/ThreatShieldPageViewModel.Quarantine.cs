@@ -22,10 +22,77 @@ namespace LockTier.UI.Avalonia;
 
 public sealed partial class ThreatShieldPageViewModel
 {
+    private static readonly TimeSpan ConfirmationWindow = TimeSpan.FromSeconds(8);
+    private string? _pendingConfirmDeleteId;
+    private DateTimeOffset _pendingConfirmDeleteUntilUtc = DateTimeOffset.MinValue;
+    private string? _pendingConfirmQuarantinePath;
+    private DateTimeOffset _pendingConfirmQuarantineUntilUtc = DateTimeOffset.MinValue;
+
+    public string? PendingConfirmDeleteId =>
+        DateTimeOffset.UtcNow <= _pendingConfirmDeleteUntilUtc ? _pendingConfirmDeleteId : null;
+
+    public bool HasPendingDeleteConfirmation => !string.IsNullOrWhiteSpace(PendingConfirmDeleteId);
+
+    public string? PendingConfirmQuarantinePath =>
+        DateTimeOffset.UtcNow <= _pendingConfirmQuarantineUntilUtc ? _pendingConfirmQuarantinePath : null;
+
+    public bool IsSelectedHitQuarantineArmed =>
+        SelectedHit is not null &&
+        !string.IsNullOrWhiteSpace(SelectedHit.FilePath) &&
+        string.Equals(PendingConfirmQuarantinePath, SelectedHit.FilePath, StringComparison.OrdinalIgnoreCase);
+
+    public string SelectedHitQuarantineButtonText =>
+        IsSelectedHitQuarantineArmed ? "Confirm Quarantine" : "Quarantine";
+
+    [RelayCommand]
+    private void CancelPendingQuarantineConfirmations()
+    {
+        ClearPendingDeleteConfirmation();
+        ClearPendingQuarantineConfirmation();
+    }
+
+    private void ClearPendingDeleteConfirmation()
+    {
+        _pendingConfirmDeleteId = null;
+        _pendingConfirmDeleteUntilUtc = DateTimeOffset.MinValue;
+        OnPropertyChanged(nameof(PendingConfirmDeleteId));
+        OnPropertyChanged(nameof(HasPendingDeleteConfirmation));
+    }
+
+    private void ClearPendingQuarantineConfirmation()
+    {
+        _pendingConfirmQuarantinePath = null;
+        _pendingConfirmQuarantineUntilUtc = DateTimeOffset.MinValue;
+        OnPropertyChanged(nameof(PendingConfirmQuarantinePath));
+        OnPropertyChanged(nameof(IsSelectedHitQuarantineArmed));
+        OnPropertyChanged(nameof(SelectedHitQuarantineButtonText));
+    }
+
     [RelayCommand]
     private void QuarantineFileFromInput()
     {
-        var res = _quarantineStore.QuarantineFile(QuarantinePathInput, "Manual quarantine from ThreatShield Dashboard");
+        var path = (QuarantinePathInput ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        if (!string.Equals(_pendingConfirmQuarantinePath, path, StringComparison.OrdinalIgnoreCase) ||
+            now > _pendingConfirmQuarantineUntilUtc)
+        {
+            _pendingConfirmQuarantinePath = path;
+            _pendingConfirmQuarantineUntilUtc = now.Add(ConfirmationWindow);
+            HasQuarantineStatus = true;
+            QuarantineStatusText = $"Click Quarantine File again within 8s to isolate '{Path.GetFileName(path)}' into Safe Quarantine.";
+            OnPropertyChanged(nameof(PendingConfirmQuarantinePath));
+            OnPropertyChanged(nameof(IsSelectedHitQuarantineArmed));
+            OnPropertyChanged(nameof(SelectedHitQuarantineButtonText));
+            return;
+        }
+
+        ClearPendingQuarantineConfirmation();
+        var res = _quarantineStore.QuarantineFile(path, "Manual quarantine from ThreatShield Dashboard");
         HasQuarantineStatus = true;
         QuarantineStatusText = res.Message;
         if (res.Success)
@@ -42,9 +109,29 @@ public sealed partial class ThreatShieldPageViewModel
             return;
         }
 
+        var now = DateTimeOffset.UtcNow;
+        if (!string.Equals(_pendingConfirmQuarantinePath, hit.FilePath, StringComparison.OrdinalIgnoreCase) ||
+            now > _pendingConfirmQuarantineUntilUtc)
+        {
+            _pendingConfirmQuarantinePath = hit.FilePath;
+            _pendingConfirmQuarantineUntilUtc = now.Add(ConfirmationWindow);
+            var prompt = $"Click Confirm Quarantine again within 8s to isolate '{Path.GetFileName(hit.FilePath)}' into Safe Quarantine.";
+            HasQuarantineStatus = true;
+            QuarantineStatusText = prompt;
+            CopyStatusText = prompt;
+            HasCopyStatus = true;
+            OnPropertyChanged(nameof(PendingConfirmQuarantinePath));
+            OnPropertyChanged(nameof(IsSelectedHitQuarantineArmed));
+            OnPropertyChanged(nameof(SelectedHitQuarantineButtonText));
+            return;
+        }
+
+        ClearPendingQuarantineConfirmation();
         var res = _quarantineStore.QuarantineFile(hit.FilePath, $"Quarantined from {hit.Category} hit ({hit.Indicator})");
         HasQuarantineStatus = true;
         QuarantineStatusText = res.Message;
+        CopyStatusText = res.Message;
+        HasCopyStatus = true;
     }
 
     [RelayCommand]
@@ -53,6 +140,11 @@ public sealed partial class ThreatShieldPageViewModel
         if (entry is null)
         {
             return;
+        }
+
+        if (string.Equals(_pendingConfirmDeleteId, entry.Id, StringComparison.Ordinal))
+        {
+            ClearPendingDeleteConfirmation();
         }
 
         var res = _quarantineStore.RestoreFile(entry.Id);
@@ -68,6 +160,20 @@ public sealed partial class ThreatShieldPageViewModel
             return;
         }
 
+        var now = DateTimeOffset.UtcNow;
+        if (!string.Equals(_pendingConfirmDeleteId, entry.Id, StringComparison.Ordinal) ||
+            now > _pendingConfirmDeleteUntilUtc)
+        {
+            _pendingConfirmDeleteId = entry.Id;
+            _pendingConfirmDeleteUntilUtc = now.Add(ConfirmationWindow);
+            HasQuarantineStatus = true;
+            QuarantineStatusText = $"Click Delete again within 8s to permanently delete '{entry.FileName}' (cannot be undone).";
+            OnPropertyChanged(nameof(PendingConfirmDeleteId));
+            OnPropertyChanged(nameof(HasPendingDeleteConfirmation));
+            return;
+        }
+
+        ClearPendingDeleteConfirmation();
         var res = _quarantineStore.DeletePermanently(entry.Id);
         HasQuarantineStatus = true;
         QuarantineStatusText = res.Message;

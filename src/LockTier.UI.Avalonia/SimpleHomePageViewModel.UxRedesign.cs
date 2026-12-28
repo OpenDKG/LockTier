@@ -146,6 +146,48 @@ public sealed partial class SimpleHomePageViewModel
 
     public bool HasNoPendingDecisions => !Firewall.HasPending;
 
+    public bool IsHeroToneCritical =>
+        !Firewall.ProtectionKnown || (!Firewall.ShieldEnabled && RingActiveCount == 0);
+
+    public bool IsHeroToneSuccess =>
+        !IsHeroToneCritical &&
+        Firewall.ProtectionKnown &&
+        Firewall.ShieldEnabled &&
+        !IsShieldUnverified &&
+        !Firewall.HasPending &&
+        PrivacyShield.Enabled &&
+        (ThreatShield is null || ThreatShield.IsBlockMode) &&
+        (DeviceShield is null || DeviceShield.ClipboardShieldEnabled) &&
+        (Neural is null || Neural.IsNeuralOn);
+
+    public bool IsHeroToneWarning => !IsHeroToneSuccess && !IsHeroToneCritical;
+
+    public bool IsPendingSectionAllClear =>
+        HasNoPendingDecisions &&
+        Firewall.ProtectionKnown &&
+        Firewall.ShieldEnabled &&
+        !IsShieldUnverified;
+
+    public bool IsPendingSectionWarning => HasNoPendingDecisions && !IsPendingSectionAllClear;
+
+    public string PendingEmptyHeadlineText =>
+        !Firewall.ProtectionKnown
+            ? "Firewall status unknown — unable to monitor app approvals"
+            : !Firewall.ShieldEnabled
+                ? "Firewall is off — outbound app approvals are paused"
+                : IsShieldUnverified
+                    ? "Firewall enforcement not verified — open Firewall to check"
+                    : "All clear — no apps waiting for approval";
+
+    public string PendingEmptyDetailText =>
+        !Firewall.ProtectionKnown
+            ? "Open Firewall to reconnect the local service and verify protection."
+            : !Firewall.ShieldEnabled
+                ? "Turn on Firewall Shield above to review and control outbound app connections."
+                : IsShieldUnverified
+                    ? Firewall.Enforcement.NotVerifiedReason
+                    : Agents.BlockSummaryText;
+
     [RelayCommand]
     private async Task ToggleAgentGuardAsync()
     {
@@ -234,5 +276,12 @@ public sealed partial class SimpleHomePageViewModel
         OnPropertyChanged(nameof(DeviceToggleText));
         OnPropertyChanged(nameof(DevicePrimaryMetric));
         OnPropertyChanged(nameof(HasNoPendingDecisions));
+        OnPropertyChanged(nameof(IsHeroToneSuccess));
+        OnPropertyChanged(nameof(IsHeroToneWarning));
+        OnPropertyChanged(nameof(IsHeroToneCritical));
+        OnPropertyChanged(nameof(IsPendingSectionAllClear));
+        OnPropertyChanged(nameof(IsPendingSectionWarning));
+        OnPropertyChanged(nameof(PendingEmptyHeadlineText));
+        OnPropertyChanged(nameof(PendingEmptyDetailText));
     }
 }

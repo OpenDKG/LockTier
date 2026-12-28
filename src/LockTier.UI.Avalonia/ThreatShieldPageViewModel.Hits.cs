@@ -64,35 +64,38 @@ public sealed partial class ThreatShieldPageViewModel
         var guardAudited = guardHits.Count(h => string.Equals(h.Decision, "AUDITED", StringComparison.OrdinalIgnoreCase));
         var guardFlagged = guardHits.Count(h => h.IsFlagged);
 
+        var topTs = guardHits.Count > 0 ? guardHits[0].TimestampUtc : DateTimeOffset.MinValue;
+        var hitsChanged = guardHits.Count != _lastSnapshotHitCount || topTs != _lastSnapshotTopTimestamp;
+        if (hitsChanged)
+        {
+            _lastSnapshotHitCount = guardHits.Count;
+            _lastSnapshotTopTimestamp = topTs;
+
+            // Sync LiveHits and FilteredHits BEFORE raising count PropertyChanged events so
+            // subscribers (Mini/Simple home views) never read an empty LiveHits on the first hit.
+            CollectionSync.SyncInPlace(LiveHits, guardHits);
+            ApplyHitFilters();
+
+            HitCategoryBars = guardHits
+                .GroupBy(h => h.Category, StringComparer.OrdinalIgnoreCase)
+                .Select(g => new AgentBlockBar(g.Key, g.Count()))
+                .OrderByDescending(b => b.Count)
+                .ThenBy(b => b.Label, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            HitSummaryText = guardHits.Count > 0
+                ? $"{guardBlocked} blocked · {guardAudited} audited · {guardFlagged} flagged (Clipboard Shield alerts appear in Device Dashboard)"
+                : "No Guard Threat Shield hits recorded yet. Click Test Shield to verify Malware, Phishing, Ransomware, or AI Supply Chain detection.";
+        }
+
         TotalCheckedCount = snap.TotalChecked;
         BlockedHitCount = guardBlocked;
         AuditedFlaggedCount = guardAudited + guardFlagged;
 
-        var topTs = guardHits.Count > 0 ? guardHits[0].TimestampUtc : DateTimeOffset.MinValue;
-        var hitsChanged = guardHits.Count != _lastSnapshotHitCount || topTs != _lastSnapshotTopTimestamp;
-        if (!hitsChanged)
+        if (hitsChanged)
         {
-            return;
+            OnPropertyChanged(nameof(HasHits));
+            OnPropertyChanged(nameof(HasNoHits));
         }
-
-        _lastSnapshotHitCount = guardHits.Count;
-        _lastSnapshotTopTimestamp = topTs;
-
-        HitCategoryBars = guardHits
-            .GroupBy(h => h.Category, StringComparer.OrdinalIgnoreCase)
-            .Select(g => new AgentBlockBar(g.Key, g.Count()))
-            .OrderByDescending(b => b.Count)
-            .ThenBy(b => b.Label, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        HitSummaryText = guardHits.Count > 0
-            ? $"{guardBlocked} blocked · {guardAudited} audited · {guardFlagged} flagged (Clipboard Shield alerts appear in Device Dashboard)"
-            : "No Guard Threat Shield hits recorded yet. Click Test Shield to verify Malware, Phishing, Ransomware, or AI Supply Chain detection.";
-
-        CollectionSync.SyncInPlace(LiveHits, guardHits);
-
-        OnPropertyChanged(nameof(HasHits));
-        OnPropertyChanged(nameof(HasNoHits));
-        ApplyHitFilters();
     }
 
     private void ApplyHitFilters()
@@ -269,11 +272,20 @@ public sealed partial class ThreatShieldPageViewModel
         HasCopyStatus = true;
     }
 
-    [RelayCommand]
+    private bool CanInspectSelectedHitInRelay(ThreatShieldHitRecord? hit = null) =>
+        CanVerifyInCloudRelay(hit ?? SelectedHit);
+
+    [RelayCommand(CanExecute = nameof(CanInspectSelectedHitInRelay))]
     private async Task InspectSelectedHitInRelayAsync(ThreatShieldHitRecord? hit = null)
     {
         var target = hit ?? SelectedHit;
         if (target is null) return;
+        if (!CanVerifyInCloudRelay(target))
+        {
+            SelectedHitVerifyText = "Local-only indicator — never sent to LockTierGuard Cloud Relay.";
+            HasSelectedHitVerify = true;
+            return;
+        }
         LookupInput = target.Indicator;
         if (_modeStore.GetOfflineMode())
         {

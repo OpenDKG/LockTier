@@ -1432,6 +1432,59 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
 
     public bool IsNeuralOff => !NeuralEnabled;
 
+    public bool IsStatusToneOk => ClassifyStatusTone(StatusBadge) == "ok";
+
+    public bool IsStatusToneWarn => ClassifyStatusTone(StatusBadge) == "warn";
+
+    public bool IsStatusToneFail => ClassifyStatusTone(StatusBadge) == "fail";
+
+    public bool IsStatusToneIdle => ClassifyStatusTone(StatusBadge) == "idle";
+
+    internal static string ClassifyStatusTone(string? badge)
+    {
+        var b = (badge ?? string.Empty).Trim().ToUpperInvariant();
+        if (b.Length == 0 || b == "OFF" || b == "STOPPED" || b == "PAUSED" || b == "IDLE")
+        {
+            return "idle";
+        }
+
+        if (b.Contains("UNAVAILABLE", StringComparison.Ordinal) ||
+            b.Contains("FAILED", StringComparison.Ordinal) ||
+            b.Contains("ERROR", StringComparison.Ordinal) ||
+            b.Contains("REJECTED", StringComparison.Ordinal))
+        {
+            return "fail";
+        }
+
+        if (b.Contains("DEGRADED", StringComparison.Ordinal) ||
+            b.Contains("DOWNLOADING", StringComparison.Ordinal) ||
+            b.Contains("STARTING", StringComparison.Ordinal) ||
+            b.Contains("CHECKING", StringComparison.Ordinal) ||
+            b.Contains("MODEL NEEDED", StringComparison.Ordinal))
+        {
+            return "warn";
+        }
+
+        if (b.StartsWith("RUNNING", StringComparison.Ordinal) ||
+            b.StartsWith("ACTIVE", StringComparison.Ordinal) ||
+            b.StartsWith("READY", StringComparison.Ordinal) ||
+            b.StartsWith("VERIFIED", StringComparison.Ordinal) ||
+            b.StartsWith("PROTECTING", StringComparison.Ordinal))
+        {
+            return "ok";
+        }
+
+        return "idle";
+    }
+
+    partial void OnStatusBadgeChanged(string value)
+    {
+        OnPropertyChanged(nameof(IsStatusToneOk));
+        OnPropertyChanged(nameof(IsStatusToneWarn));
+        OnPropertyChanged(nameof(IsStatusToneFail));
+        OnPropertyChanged(nameof(IsStatusToneIdle));
+    }
+
     public bool IsSharingOn => SharingEnabled;
 
     public bool IsSharingOff => !SharingEnabled;

@@ -501,6 +501,13 @@ public sealed partial class SimpleHomePageViewModel : PageViewModel, IActivatabl
             OnPropertyChanged(nameof(FirewallToggleText));
             OnPropertyChanged(nameof(FirewallPrimaryMetric));
             OnPropertyChanged(nameof(HasNoPendingDecisions));
+            OnPropertyChanged(nameof(IsHeroToneSuccess));
+            OnPropertyChanged(nameof(IsHeroToneWarning));
+            OnPropertyChanged(nameof(IsHeroToneCritical));
+            OnPropertyChanged(nameof(IsPendingSectionAllClear));
+            OnPropertyChanged(nameof(IsPendingSectionWarning));
+            OnPropertyChanged(nameof(PendingEmptyHeadlineText));
+            OnPropertyChanged(nameof(PendingEmptyDetailText));
             InvalidateRingCache();
             return;
         }
@@ -525,6 +532,9 @@ public sealed partial class SimpleHomePageViewModel : PageViewModel, IActivatabl
             OnPropertyChanged(nameof(CanTogglePrivacy));
             OnPropertyChanged(nameof(PrivacyToggleText));
             OnPropertyChanged(nameof(PrivacyPrimaryMetric));
+            OnPropertyChanged(nameof(IsHeroToneSuccess));
+            OnPropertyChanged(nameof(IsHeroToneWarning));
+            OnPropertyChanged(nameof(IsHeroToneCritical));
             InvalidateRingCache();
             return;
         }
@@ -569,6 +579,9 @@ public sealed partial class SimpleHomePageViewModel : PageViewModel, IActivatabl
             OnPropertyChanged(nameof(IsThreatGuardBlock));
             OnPropertyChanged(nameof(ThreatToggleText));
             OnPropertyChanged(nameof(ThreatPrimaryMetric));
+            OnPropertyChanged(nameof(IsHeroToneSuccess));
+            OnPropertyChanged(nameof(IsHeroToneWarning));
+            OnPropertyChanged(nameof(IsHeroToneCritical));
             InvalidateRingCache();
             return;
         }
@@ -585,6 +598,9 @@ public sealed partial class SimpleHomePageViewModel : PageViewModel, IActivatabl
             OnPropertyChanged(nameof(IsDeviceShieldOn));
             OnPropertyChanged(nameof(DeviceToggleText));
             OnPropertyChanged(nameof(DevicePrimaryMetric));
+            OnPropertyChanged(nameof(IsHeroToneSuccess));
+            OnPropertyChanged(nameof(IsHeroToneWarning));
+            OnPropertyChanged(nameof(IsHeroToneCritical));
             InvalidateRingCache();
             return;
         }
