@@ -106,7 +106,7 @@ public sealed partial class AgentsPageViewModel
             return;
         }
 
-        CopyToClipboard(string.Join(
+        CopyToClipboard(RedactAndClamp(string.Join(
             Environment.NewLine,
             $"Time: {target.DateTimeText}",
             $"Agent: {target.Agent}",
@@ -115,7 +115,7 @@ public sealed partial class AgentsPageViewModel
             $"Session: {target.SessionFull}",
             $"Severity: {target.Severity}",
             $"Decision: {target.Decision}",
-            $"Security: {target.SecurityOutcomeDetail}"));
+            $"Security: {target.SecurityOutcomeDetail}"), 20_000));
     }
 
     [RelayCommand]
@@ -754,6 +754,7 @@ public sealed partial class AgentsPageViewModel
         AddActivityDetail("Decision", entry.Decision);
         AddActivityDetail("Severity", entry.Severity);
         AddActivityDetail("Identifier", entry.Identifier);
+        AddDiagnosticTagsFromRawJson(entry.RawJson);
         AddActivityDetail("Finding", entry.Detail?.FindingTitle);
         AddActivityDetail("Category", entry.Detail?.FindingCategory);
         AddActivityDetail("Evidence", entry.Detail?.FindingEvidence);
@@ -848,6 +849,12 @@ public sealed partial class AgentsPageViewModel
         AddHookEvidenceDetail("Session", evidence.Session);
         AddHookEvidenceDetail("Call ID", evidence.Call);
         AddHookEvidenceDetail("Error", evidence.ErrorCode);
+        AddHookEvidenceDetail("Wrapper", evidence.WrapperKind);
+        AddHookEvidenceDetail("Check stage", evidence.CheckStage);
+        if (evidence.TriggerFlags.Count > 0)
+        {
+            AddHookEvidenceDetail("Trigger flags", string.Join(", ", evidence.TriggerFlags));
+        }
 
         var finding = FindCorrelatedFinding(evidence, isBlocked);
         var activity = FindCorrelatedActivity(evidence, isBlocked);
@@ -1023,11 +1030,70 @@ public sealed partial class AgentsPageViewModel
                 entry.Identifier,
                 entry.Action);
 
-    private static string RedactAndClamp(string value, int limit)
+    private void AddDiagnosticTagsFromRawJson(string? rawJson)
+    {
+        if (string.IsNullOrWhiteSpace(rawJson))
+        {
+            return;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+
+            var root = doc.RootElement;
+            if (root.TryGetProperty("wrapperKind", out var wrapper) &&
+                wrapper.ValueKind == JsonValueKind.String)
+            {
+                AddActivityDetail("Wrapper", wrapper.GetString());
+            }
+
+            if (root.TryGetProperty("checkStage", out var stage) &&
+                stage.ValueKind == JsonValueKind.String)
+            {
+                AddActivityDetail("Check stage", stage.GetString());
+            }
+
+            if (root.TryGetProperty("triggerFlags", out var flags) &&
+                flags.ValueKind == JsonValueKind.Array)
+            {
+                var items = new List<string>();
+                foreach (var flag in flags.EnumerateArray())
+                {
+                    if (flag.ValueKind == JsonValueKind.String)
+                    {
+                        var text = flag.GetString()?.Trim();
+                        if (!string.IsNullOrEmpty(text))
+                        {
+                            items.Add(text);
+                        }
+                    }
+                }
+
+                if (items.Count > 0)
+                {
+                    AddActivityDetail("Trigger flags", string.Join(", ", items));
+                }
+            }
+        }
+        catch (JsonException)
+        {
+        }
+    }
+
+    internal static string RedactAndClamp(string value, int limit)
     {
         var redacted = SecretPattern.Replace(value, "$1=[redacted]");
         redacted = BearerPattern.Replace(redacted, "Bearer [redacted]");
         redacted = LongHexPattern.Replace(redacted, "[redacted-hex]");
+        redacted = WindowsJsonEscapedUserPathPattern.Replace(redacted, @"$1\\Users\\<USER>");
+        redacted = WindowsUserPathPattern.Replace(redacted, @"$1\Users\<USER>");
+        redacted = MacUserPathPattern.Replace(redacted, "/Users/<USER>");
+        redacted = LinuxHomePathPattern.Replace(redacted, "/home/<USER>");
         return redacted.Length <= limit ? redacted : redacted[..limit] + "\n… (truncated)";
     }
 

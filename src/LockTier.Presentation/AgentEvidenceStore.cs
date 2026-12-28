@@ -26,6 +26,12 @@ public sealed record AgentEvidenceEvent(
 
     public double? NeuralConfidence { get; init; }
 
+    public string WrapperKind { get; init; } = string.Empty;
+
+    public string CheckStage { get; init; } = string.Empty;
+
+    public IReadOnlyList<string> TriggerFlags { get; init; } = Array.Empty<string>();
+
     public string EffectiveChannel
     {
         get
@@ -246,6 +252,9 @@ public sealed class AgentEvidenceStore
                                    nc.TryGetDouble(out var conf)
                     ? conf
                     : null,
+                WrapperKind = ReadString(root, "wrapperKind"),
+                CheckStage = ReadString(root, "checkStage"),
+                TriggerFlags = ReadStringArray(root, "triggerFlags", maxItems: 16, maxLength: 48),
             };
         }
         catch (JsonException)
@@ -258,4 +267,40 @@ public sealed class AgentEvidenceStore
         element.TryGetProperty(propertyName, out var property) && property.ValueKind == JsonValueKind.String
             ? property.GetString() ?? string.Empty
             : string.Empty;
+
+    private static string[] ReadStringArray(JsonElement element, string propertyName, int maxItems, int maxLength)
+    {
+        if (!element.TryGetProperty(propertyName, out var property) || property.ValueKind != JsonValueKind.Array)
+        {
+            return Array.Empty<string>();
+        }
+
+        var items = new List<string>();
+        foreach (var item in property.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String)
+            {
+                continue;
+            }
+
+            var value = item.GetString()?.Trim();
+            if (string.IsNullOrEmpty(value))
+            {
+                continue;
+            }
+
+            if (value.Length > maxLength)
+            {
+                value = value[..maxLength];
+            }
+
+            items.Add(value);
+            if (items.Count >= maxItems)
+            {
+                break;
+            }
+        }
+
+        return items.Count == 0 ? Array.Empty<string>() : items.ToArray();
+    }
 }

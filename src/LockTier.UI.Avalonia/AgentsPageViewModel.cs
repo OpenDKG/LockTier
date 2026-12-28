@@ -57,6 +57,22 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
         @"\b[A-Fa-f0-9]{32,}\b",
         RegexOptions.Compiled);
 
+    private static readonly Regex WindowsJsonEscapedUserPathPattern = new(
+        @"(?i)\b([A-Za-z]:)\\\\Users\\\\([^\\/\s""'`,;}\]]+)",
+        RegexOptions.Compiled);
+
+    private static readonly Regex WindowsUserPathPattern = new(
+        @"(?i)\b([A-Za-z]:)[\\/]Users[\\/]([^\\/\s""'`,;}\]]+)",
+        RegexOptions.Compiled);
+
+    private static readonly Regex MacUserPathPattern = new(
+        @"(?<![A-Za-z0-9_:\\/])/Users/([^\\/\s""'`,;}\]]+)",
+        RegexOptions.Compiled);
+
+    private static readonly Regex LinuxHomePathPattern = new(
+        @"(?<![A-Za-z0-9_:\\/])/home/([^\\/\s""'`,;}\]]+)",
+        RegexOptions.Compiled);
+
     private readonly BlackboxDashboardClient _client;
 
     private readonly BlackboxAutoSyncStore _autoSyncStore;

@@ -2,6 +2,8 @@
 using System.Globalization;
 using System.IO;
 using System.Net.Http;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -47,6 +49,7 @@ internal static class Program
             "gateway" => await RunGatewayAsync(rest),
             "mcp-wrap" => await RunMcpWrapAsync(rest),
             "license-info" => RunLicenseInfo(rest),
+            "diagnostics" => RunDiagnosticsCommand(rest),
             "remove-hooks" => RunRemoveHooks(),
             _ => UnknownCommand(args[0]),
         };
@@ -121,6 +124,7 @@ internal static class Program
               gateway --upstream <url> [opts]   Run LockTier AI Security Gateway (HTTP reverse proxy for Azure AI / OpenAI / Anthropic)
               mcp-wrap --server <id> -- <cmd>   Fail-closed stdio MCP wrapper with SHA-256 schema pinning, PreToolUse guard & signed action receipts
               license-info [--license <key>]    Verify an offline ECDSA-signed LockTier Enterprise license key (or LOCKTIER_LICENSE_KEY env)
+              diagnostics [--redact] [--last N] Print a paste-ready, strictly redacted JSON diagnostics report (default: --last 20)
               version                           Print CLI version
 
             Gateway options:
@@ -1786,6 +1790,64 @@ internal static class Program
         return (criticalFindings.Count > 0 || hardeningWarnings.Count > 0) ? 2 : 0;
     }
 
+    private static int RunDiagnosticsCommand(string[] args)
+    {
+        var lastN = 20;
+        for (var i = 0; i < args.Length; i++)
+        {
+            var arg = args[i];
+            if (arg is "-h" or "--help")
+            {
+                Console.WriteLine("""
+                    Usage:
+                      locktier diagnostics [--redact] [--last <N>]
+
+                    Prints a single paste-ready, strictly redacted JSON diagnostics report to stdout.
+                    Options:
+                      --redact        Always enabled (default: true); strips all user paths, usernames, commands, and secrets.
+                      --last <N>      Number of recent non-sensitive hook evidence entries to include (default: 20, range: 1..200).
+                    """);
+                return 0;
+            }
+
+            if (string.Equals(arg, "--redact", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (string.Equals(arg, "--last", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 >= args.Length || !int.TryParse(args[i + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out lastN))
+                {
+                    Console.Error.WriteLine("[ERROR] --last requires an integer value (1..200). Usage: locktier diagnostics [--redact] [--last <N>]");
+                    return 1;
+                }
+
+                i++;
+                continue;
+            }
+
+            if (arg.StartsWith("--last=", StringComparison.OrdinalIgnoreCase))
+            {
+                var raw = arg["--last=".Length..];
+                if (!int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out lastN))
+                {
+                    Console.Error.WriteLine("[ERROR] --last requires an integer value (1..200). Usage: locktier diagnostics [--redact] [--last <N>]");
+                    return 1;
+                }
+
+                continue;
+            }
+
+            Console.Error.WriteLine($"[ERROR] Unknown option for diagnostics: '{arg}'. Usage: locktier diagnostics [--redact] [--last <N>]");
+            return 1;
+        }
+
+        var dataDir = RedactedDiagnosticsReport.GetDefaultDataDirectory();
+        Console.WriteLine(RedactedDiagnosticsReport.BuildRedactedDiagnosticsJson(dataDir, lastN));
+        return 0;
+    }
+
     private static HttpClient CreateHttpClient()
     {
         var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
@@ -1971,5 +2033,265 @@ public static class CliOutputSanitizer
 
             return builder.ToString() + suffix;
         });
+    }
+}
+
+/// <summary>Builds a strictly redacted, paste-ready JSON diagnostics report for bug reports and support.</summary>
+public static class RedactedDiagnosticsReport
+{
+    private static readonly JsonSerializerOptions ReportJsonOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+    };
+
+    private static readonly Regex SecretPattern = new(
+        @"(?i)\b(token|secret|password|passwd|api[_-]?key|authorization)\b\s*[:=]\s*(""[^""]*""|'[^']*'|[^\s,}\]]+)",
+        RegexOptions.Compiled);
+
+    private static readonly Regex BearerPattern = new(
+        @"(?i)\bBearer\s+[A-Za-z0-9._~+/\-]+=*",
+        RegexOptions.Compiled);
+
+    private static readonly Regex LongHexPattern = new(
+        @"\b[A-Fa-f0-9]{32,}\b",
+        RegexOptions.Compiled);
+
+    private static readonly Regex WindowsUserPathPattern = new(
+        @"(?i)\b([A-Za-z]:)[\\/]Users[\\/]([^\\/\s""'`,;}\]]+)",
+        RegexOptions.Compiled);
+
+    private static readonly Regex MacUserPathPattern = new(
+        @"(?<![A-Za-z0-9_:\\/])/Users/([^\\/\s""'`,;}\]]+)",
+        RegexOptions.Compiled);
+
+    private static readonly Regex LinuxHomePathPattern = new(
+        @"(?<![A-Za-z0-9_:\\/])/home/([^\\/\s""'`,;}\]]+)",
+        RegexOptions.Compiled);
+
+    public static string GetDefaultDataDirectory()
+    {
+        var baseDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrWhiteSpace(baseDir))
+        {
+            baseDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                ".local",
+                "share");
+        }
+
+        return Path.Combine(baseDir, "LockTier");
+    }
+
+    public static string BuildRedactedDiagnosticsJson(string dataDir, int lastN = 20)
+    {
+        var clampedLast = Math.Clamp(lastN, 1, 200);
+        var version = ResolveVersion();
+        var os = $"{RuntimeInformation.OSDescription.Trim()} ({RuntimeInformation.OSArchitecture})";
+        var guardMode = ReadGuardMode(dataDir);
+        var neuralGuard = ReadNeuralGuardSummary(dataDir);
+
+        var evidencePath = Path.Combine(dataDir, "agent-evidence.jsonl");
+        var store = new AgentEvidenceStore(evidencePath);
+        var recentEvents = store.ReadRecent(clampedLast);
+
+        var recentEvidence = recentEvents.Select(ev => new
+        {
+            timestampUtc = ev.Timestamp == DateTimeOffset.MinValue
+                ? string.Empty
+                : ev.Timestamp.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
+            framework = SanitizeSafeField(ev.Framework, 48),
+            eventType = SanitizeSafeField(ev.EventType, 48),
+            tool = SanitizeSafeField(ev.Tool, 64),
+            decision = SanitizeSafeField(ev.Decision, 32),
+            guardStatus = SanitizeSafeField(ev.GuardStatus, 32),
+            durationMs = ev.DurationMs,
+            errorCode = SanitizeSafeField(ev.ErrorCode, 64),
+            channel = SanitizeSafeField(string.IsNullOrWhiteSpace(ev.Channel) ? ev.EffectiveChannel : ev.Channel, 48),
+            neuralFamily = SanitizeSafeField(ev.NeuralFamily, 64),
+            neuralConfidence = ev.NeuralConfidence,
+            wrapperKind = SanitizeSafeField(ev.WrapperKind, 32),
+            checkStage = SanitizeSafeField(ev.CheckStage, 64),
+            triggerFlags = ev.TriggerFlags
+                .Select(flag => SanitizeSafeField(flag, 48))
+                .Where(flag => !string.IsNullOrEmpty(flag))
+                .Take(16)
+                .ToArray(),
+        }).ToArray();
+
+        var report = new
+        {
+            locktierVersion = version,
+            os,
+            guardMode,
+            neuralGuard,
+            recentEvidence,
+        };
+
+        return JsonSerializer.Serialize(report, ReportJsonOptions);
+    }
+
+    private static string ResolveVersion()
+    {
+        var assembly = typeof(Program).Assembly;
+        var infoVer = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(infoVer))
+        {
+            var plusIdx = infoVer.IndexOf('+');
+            return plusIdx > 0 ? infoVer[..plusIdx] : infoVer;
+        }
+
+        var fileVer = assembly.GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version;
+        if (!string.IsNullOrWhiteSpace(fileVer))
+        {
+            return fileVer;
+        }
+
+        return assembly.GetName().Version?.ToString(3) ?? "1.0.0";
+    }
+
+    private static string ReadGuardMode(string dataDir)
+    {
+        try
+        {
+            var modePath = Path.Combine(dataDir, "agent-guard-mode.txt");
+            if (!File.Exists(modePath))
+            {
+                return "block";
+            }
+
+            var raw = File.ReadAllText(modePath).Trim().ToLowerInvariant();
+            return raw is "block" or "audit" or "monitor" or "off" ? raw : "block";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return "block";
+        }
+    }
+
+    private static object ReadNeuralGuardSummary(string dataDir)
+    {
+        var defaults = new NeuralGuardSettings();
+        var enabled = defaults.Enabled;
+        var preExecEnabled = defaults.PreExecutionAgentGuardEnabled;
+        var preExecMode = defaults.PreExecutionMode;
+        var edgeJudgeEnabled = defaults.EdgeJudgeEnabled;
+
+        try
+        {
+            var settingsPath = Path.Combine(dataDir, "neural-guard-settings.json");
+            if (File.Exists(settingsPath))
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(settingsPath));
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    var root = doc.RootElement;
+                    if (root.TryGetProperty("enabled", out var en) && en.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    {
+                        enabled = en.GetBoolean();
+                    }
+
+                    if (root.TryGetProperty("preExecutionAgentGuardEnabled", out var pe) && pe.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    {
+                        preExecEnabled = pe.GetBoolean();
+                    }
+
+                    if (root.TryGetProperty("preExecutionMode", out var pm) && pm.ValueKind == JsonValueKind.String)
+                    {
+                        var mode = pm.GetString()?.Trim().ToLowerInvariant();
+                        if (mode is "block" or "audit" or "off")
+                        {
+                            preExecMode = mode;
+                        }
+                    }
+
+                    if (root.TryGetProperty("edgeJudgeEnabled", out var ej) && ej.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    {
+                        edgeJudgeEnabled = ej.GetBoolean();
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+        }
+
+        var modelVersion = ReadInstalledModelVersion(dataDir);
+
+        return new
+        {
+            enabled,
+            preExecutionAgentGuardEnabled = preExecEnabled,
+            preExecutionMode = preExecMode,
+            edgeJudgeEnabled,
+            modelVersion,
+        };
+    }
+
+    private static string ReadInstalledModelVersion(string dataDir)
+    {
+        string[] candidates =
+        [
+            Path.Combine(dataDir, "models", "neural-guard", "manifest.json"),
+            Path.Combine(dataDir, "manifest.json"),
+        ];
+
+        foreach (var manifestPath in candidates)
+        {
+            try
+            {
+                if (!File.Exists(manifestPath))
+                {
+                    continue;
+                }
+
+                using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath));
+                if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                var root = doc.RootElement;
+                if (root.TryGetProperty("modelVersion", out var mv) && mv.ValueKind == JsonValueKind.String)
+                {
+                    var v = SanitizeSafeField(mv.GetString(), 48);
+                    if (!string.IsNullOrEmpty(v))
+                    {
+                        return v;
+                    }
+                }
+
+                if (root.TryGetProperty("version", out var ver) && ver.ValueKind == JsonValueKind.String)
+                {
+                    var v = SanitizeSafeField(ver.GetString(), 48);
+                    if (!string.IsNullOrEmpty(v))
+                    {
+                        return v;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+            }
+        }
+
+        return string.Empty;
+    }
+
+    private static string SanitizeSafeField(string? value, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return string.Empty;
+        }
+
+        var sanitized = value.Trim();
+        sanitized = SecretPattern.Replace(sanitized, "$1=[redacted]");
+        sanitized = BearerPattern.Replace(sanitized, "Bearer [redacted]");
+        sanitized = LongHexPattern.Replace(sanitized, "[redacted-hex]");
+        sanitized = WindowsUserPathPattern.Replace(sanitized, @"$1\Users\<USER>");
+        sanitized = MacUserPathPattern.Replace(sanitized, "/Users/<USER>");
+        sanitized = LinuxHomePathPattern.Replace(sanitized, "/home/<USER>");
+        return sanitized.Length <= maxLength ? sanitized : sanitized[..maxLength];
     }
 }

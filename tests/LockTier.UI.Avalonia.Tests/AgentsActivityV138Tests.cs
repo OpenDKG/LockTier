@@ -179,6 +179,73 @@ public sealed class AgentsActivityV138Tests
         }
     }
 
+    [Fact]
+    public void RedactAndClamp_redacts_windows_macos_and_linux_usernames()
+    {
+        var input = string.Join(
+            "\n",
+            @"win_bs=C:\Users\alice\Documents\secret.txt",
+            @"win_fs=C:/Users/alice/Documents/secret.txt",
+            @"mac=/Users/bob/Library/Application Support/app",
+            @"linux=/home/carol/.ssh/id_rsa");
+
+        var redacted = AgentsPageViewModel.RedactAndClamp(input, 8_000);
+
+        Assert.DoesNotContain("alice", redacted, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("bob", redacted, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("carol", redacted, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(@"C:\Users\<USER>\Documents\secret.txt", redacted);
+        Assert.Contains(@"C:\Users\<USER>/Documents/secret.txt", redacted);
+        Assert.Contains("/Users/<USER>/Library/Application Support/app", redacted);
+        Assert.Contains("/home/<USER>/.ssh/id_rsa", redacted);
+    }
+
+    [Fact]
+    public void SelectedActivityDetails_and_CopyActivityJson_surface_wrapperKind_checkStage_and_triggerFlags()
+    {
+        var tempFile = Path.Combine(Path.GetTempPath(), $"locktier-ev-diag-ui-{Guid.NewGuid():N}.jsonl");
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            var line =
+                $$"""{"timestampUtc":"{{now.AddSeconds(-5):O}}","framework":"claude","eventType":"GUARD_BLOCKED","tool":"run_command","decision":"block","guardStatus":"blocked","durationMs":15,"errorCode":"neural-preexec","session":"sess-diag-1","call":"call-diag-1","channel":"HOST_DENY_SENT","neuralFamily":"webshell_aof","neuralConfidence":0.95,"wrapperKind":"powershell","checkStage":"neural-preexec","triggerFlags":["non_readonly_cmd","pipeChains"]}""";
+            File.WriteAllLines(tempFile, [line]);
+
+            TestAppBuilder.RunOnUiThread(() =>
+            {
+                var ui = new RecordingUserInteraction();
+                using var shell = CreateShell(ui);
+                var agents = shell.Agents;
+
+                var (audit, _) = agents.BuildLightweightAuditAndFindings(new AgentEvidenceStore(tempFile));
+                agents.ApplyActivity(audit);
+                var entry = Assert.Single(agents.Activity);
+                agents.SelectedActivity = entry;
+
+                Assert.Contains(agents.SelectedActivityDetails, row => row.Label == "Wrapper" && row.Value == "powershell");
+                Assert.Contains(agents.SelectedActivityDetails, row => row.Label == "Check stage" && row.Value == "neural-preexec");
+                Assert.Contains(agents.SelectedActivityDetails, row => row.Label == "Trigger flags" && row.Value == "non_readonly_cmd, pipeChains");
+
+                agents.CopyActivityJsonCommand.Execute(null);
+                Dispatcher.UIThread.RunJobs();
+
+                Assert.False(string.IsNullOrWhiteSpace(ui.LastClipboardText));
+                using var parsed = JsonDocument.Parse(ui.LastClipboardText);
+                Assert.Equal("powershell", parsed.RootElement.GetProperty("wrapperKind").GetString());
+                Assert.Equal("neural-preexec", parsed.RootElement.GetProperty("checkStage").GetString());
+                var flags = parsed.RootElement.GetProperty("triggerFlags").EnumerateArray().Select(e => e.GetString() ?? string.Empty).ToArray();
+                Assert.Equal(["non_readonly_cmd", "pipeChains"], flags);
+            });
+        }
+        finally
+        {
+            if (File.Exists(tempFile))
+            {
+                File.Delete(tempFile);
+            }
+        }
+    }
+
     private static ShellViewModel CreateShell(RecordingUserInteraction ui) =>
         new(new FakeSource(), new FakeTimerFactory(), userInteraction: ui);
 
