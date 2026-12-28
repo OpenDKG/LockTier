@@ -46,6 +46,7 @@ internal static class Program
             "harden" => RunHardenAudit(rest),
             "neural" => await RunNeuralCommandAsync(rest),
             "total-scan" => RunTotalScanCommand(rest),
+            "inspect" => await RunInspectCommandAsync(rest),
             "gateway" => await RunGatewayAsync(rest),
             "mcp-wrap" => await RunMcpWrapAsync(rest),
             "license-info" => RunLicenseInfo(rest),
@@ -121,6 +122,7 @@ internal static class Program
               neural <status|verify|sync|enable|disable> [--json]
                                                 Layer 13: Manage local CPU ONNX LockTier Neural AI, verify ECDSA P-256 bundle & sync models
               total-scan [--json]               Unified local audit: OS hardening, browser/IDE extensions, MCP configs, Neural AI & profile
+              inspect <harness> [opts]          Layers 04/09: Passive canary & telemetry audit (claude|opencode|codex|gemini|cursor|custom; exit 2 on leak)
               gateway --upstream <url> [opts]   Run LockTier AI Security Gateway (HTTP reverse proxy for Azure AI / OpenAI / Anthropic)
               mcp-wrap --server <id> -- <cmd>   Fail-closed stdio MCP wrapper with SHA-256 schema pinning, PreToolUse guard & signed action receipts
               license-info [--license <key>]    Verify an offline ECDSA-signed LockTier Enterprise license key (or LOCKTIER_LICENSE_KEY env)
@@ -137,6 +139,9 @@ internal static class Program
               --redact                          Automatically mask/redact leaked secrets in outbound prompts instead of blocking
               --max-requests-min <N>            Opt-in sliding 60s request velocity cap (0 = unlimited; HTTP 429 when exceeded)
               --max-tokens-hour <N>             Opt-in sliding 1h token budget cap (0 = unlimited; HTTP 429 when exceeded)
+              --no-telemetry-sinkhole           Disable local HTTP 204 sinkhole for same-origin AI telemetry paths
+              --no-device-check-block           Disable HTTP 403 blocking of remote device-check/debug-upload paths
+              --pseudonymize-ids                Opt-in: pseudonymize non-auth telemetry client/device/session ID headers
               --relay <url>                     LockTierGuard relay URL (default: https://guard.opendkg.org)
               --license <key>                   Enterprise offline ECDSA license key (or set LOCKTIER_LICENSE_KEY env var)
               --pii-dlp                         [Enterprise] Enable PII/GDPR/HIPAA DLP (Luhn payment cards, IBAN, SSN, emails)
@@ -1132,6 +1137,9 @@ internal static class Program
         }
 
         var allowUpstreamAuth = args.Contains("--allow-upstream-auth", StringComparer.OrdinalIgnoreCase);
+        var sinkholeTelemetry = !args.Contains("--no-telemetry-sinkhole", StringComparer.OrdinalIgnoreCase);
+        var blockDeviceCheck = !args.Contains("--no-device-check-block", StringComparer.OrdinalIgnoreCase);
+        var pseudonymizeIds = args.Contains("--pseudonymize-ids", StringComparer.OrdinalIgnoreCase);
 
         var maxRequestsPerMin = 0;
         var maxRequestsRaw = GetOptionValue(args, "--max-requests-min");
@@ -1174,9 +1182,61 @@ internal static class Program
             enableSemanticShield: enableSemanticShield,
             allowUpstreamAuthPassthrough: allowUpstreamAuth,
             maxRequestsPerMinute: maxRequestsPerMin,
-            maxTokensPerHour: maxTokensPerHour);
+            maxTokensPerHour: maxTokensPerHour,
+            sinkholeTelemetry: sinkholeTelemetry,
+            blockDeviceCheck: blockDeviceCheck,
+            pseudonymizeTelemetryIds: pseudonymizeIds);
         await gateway.RunHttpListenerAsync(listen, Console.Error, cts.Token);
         return 0;
+    }
+
+    private static async Task<int> RunInspectCommandAsync(string[] args)
+    {
+        if (args.Length == 0 || args[0].StartsWith('-'))
+        {
+            Console.Error.WriteLine("Usage: locktier inspect <claude|opencode|codex|gemini|cursor|custom> [--idle 60] [--via-gateway] [--tls-keylog <path>] [--command <cmd>] [--json|--format md]");
+            return 1;
+        }
+
+        var harness = args[0].Trim().ToLowerInvariant();
+        if (harness is not ("claude" or "opencode" or "codex" or "gemini" or "cursor" or "custom"))
+        {
+            Console.Error.WriteLine($"[ERROR] Unsupported harness '{harness}'. Expected one of: claude, opencode, codex, gemini, cursor, custom.");
+            return 1;
+        }
+
+        var idleSeconds = 60;
+        var idleRaw = GetOptionValue(args, "--idle");
+        if (!string.IsNullOrWhiteSpace(idleRaw))
+        {
+            if (!int.TryParse(idleRaw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out idleSeconds) ||
+                idleSeconds < 0 || idleSeconds > 300)
+            {
+                Console.Error.WriteLine($"[ERROR] Invalid --idle '{idleRaw}'. Expected an integer between 0 and 300.");
+                return 1;
+            }
+        }
+
+        var viaGateway = args.Contains("--via-gateway", StringComparer.OrdinalIgnoreCase);
+        var keylogPath = GetOptionValue(args, "--tls-keylog");
+        var customCommand = GetOptionValue(args, "--command");
+        var format = args.Any(a => a is "--json" or "-j")
+            ? "json"
+            : (GetOptionValue(args, "--format") ?? "text").Trim().ToLowerInvariant();
+        if (format is not ("text" or "json" or "md"))
+        {
+            Console.Error.WriteLine($"[ERROR] Invalid --format '{format}'. Allowed values: text, json, md.");
+            return 1;
+        }
+
+        var report = await AiHarnessCanaryInspector.RunAsync(
+            harness,
+            idleSeconds: idleSeconds,
+            viaGateway: viaGateway,
+            tlsKeylogPath: keylogPath,
+            customCommand: customCommand);
+        Console.WriteLine(AiHarnessCanaryInspector.FormatReport(report, format));
+        return report.ExitCode;
     }
 
     private static async Task<RuntimeShieldsCatalog> LoadSignedShieldsAsync(HttpClient http, string relayBaseUrl)

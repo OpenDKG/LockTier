@@ -136,6 +136,9 @@ public sealed partial class SimpleHomePageViewModel
     public string PrivacyPrimaryMetric => PrivacyShield.Enabled
         ? $"{PrivacyShield.BlockedCountText} blocked"
         : "Off";
+    public string PrivacyAiTelemetryNote => PrivacyShield.Enabled && PrivacyShield.AiTelemetry
+        ? "AI Telemetry DNS shield active"
+        : "AI Telemetry DNS shield off";
 
     public bool IsDeviceShieldOn => DeviceShield?.ClipboardShieldEnabled == true;
     public string DeviceToggleText => IsDeviceShieldOn ? "On" : "Off";
@@ -272,6 +275,7 @@ public sealed partial class SimpleHomePageViewModel
         OnPropertyChanged(nameof(FirewallPrimaryMetric));
         OnPropertyChanged(nameof(PrivacyToggleText));
         OnPropertyChanged(nameof(PrivacyPrimaryMetric));
+        OnPropertyChanged(nameof(PrivacyAiTelemetryNote));
         OnPropertyChanged(nameof(IsDeviceShieldOn));
         OnPropertyChanged(nameof(DeviceToggleText));
         OnPropertyChanged(nameof(DevicePrimaryMetric));

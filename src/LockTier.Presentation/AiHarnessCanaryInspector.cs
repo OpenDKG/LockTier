@@ -81,6 +81,11 @@ public sealed class AiHarnessCanaryInspector
         "raw.githubusercontent.com",
     };
 
+    private static readonly JsonSerializerOptions IndentedJsonOptions = new()
+    {
+        WriteIndented = true,
+    };
+
     private static readonly PrivacyShieldPolicy AiTelemetryPolicy = PrivacyShieldPolicy.Create(
         new PrivacyShieldSettings
         {
@@ -347,18 +352,18 @@ public sealed class AiHarnessCanaryInspector
     {
         if (string.Equals(format, "json", StringComparison.OrdinalIgnoreCase))
         {
-            return JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true });
+            return JsonSerializer.Serialize(report, IndentedJsonOptions);
         }
 
         var sb = new StringBuilder();
         if (string.Equals(format, "md", StringComparison.OrdinalIgnoreCase))
         {
-            sb.AppendLine($"# LockTier Canary Audit — `{report.Harness}`");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"# LockTier Canary Audit — `{report.Harness}`");
             sb.AppendLine();
-            sb.AppendLine($"- **Verdict:** {(report.Clean ? "CLEAN (exit 0)" : "CANARY LEAK (exit 2)")}");
-            sb.AppendLine($"- **Idle Window:** {report.IdleSeconds}s");
-            sb.AppendLine($"- **Via Gateway:** {report.ViaGateway}");
-            sb.AppendLine($"- **Completed (UTC):** {report.CompletedUtc.ToString("O", CultureInfo.InvariantCulture)}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"- **Verdict:** {(report.Clean ? "CLEAN (exit 0)" : "CANARY LEAK (exit 2)")}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"- **Idle Window:** {report.IdleSeconds}s");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"- **Via Gateway:** {report.ViaGateway}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"- **Completed (UTC):** {report.CompletedUtc.ToString("O", CultureInfo.InvariantCulture)}");
             sb.AppendLine();
             sb.AppendLine("## Observed Hosts");
             if (report.ObservedHosts.Count == 0)
@@ -371,7 +376,7 @@ public sealed class AiHarnessCanaryInspector
                 sb.AppendLine("|------|----------------|------|");
                 foreach (var h in report.ObservedHosts)
                 {
-                    sb.AppendLine($"| `{h.Host}` | {h.Classification} | {h.HitCount} |");
+                    sb.AppendLine(CultureInfo.InvariantCulture, $"| `{h.Host}` | {h.Classification} | {h.HitCount} |");
                 }
             }
 
@@ -381,21 +386,21 @@ public sealed class AiHarnessCanaryInspector
                 sb.AppendLine("## Canary Leaks");
                 foreach (var l in report.CanaryLeaks)
                 {
-                    sb.AppendLine($"- **{l.CanaryKind}** ({l.Source}): {l.Detail}");
+                    sb.AppendLine(CultureInfo.InvariantCulture, $"- **{l.CanaryKind}** ({l.Source}): {l.Detail}");
                 }
             }
 
             return sb.ToString();
         }
 
-        sb.AppendLine($"[LockTier Canary Audit] {report.Summary}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"[LockTier Canary Audit] {report.Summary}");
         foreach (var h in report.ObservedHosts)
         {
-            sb.AppendLine($"  [{h.Classification}] {h.Host} ({h.HitCount}x)");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  [{h.Classification}] {h.Host} ({h.HitCount}x)");
         }
         foreach (var l in report.CanaryLeaks)
         {
-            sb.AppendLine($"  [CANARY LEAK] {l.CanaryKind} via {l.Source}: {l.Detail}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  [CANARY LEAK] {l.CanaryKind} via {l.Source}: {l.Detail}");
         }
         return sb.ToString();
     }

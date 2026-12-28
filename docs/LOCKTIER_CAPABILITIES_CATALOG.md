@@ -61,3 +61,4 @@
 
 - **116 Consecutive Internal Red-Team, Adversarial Fuzzing, Soak & Zero-FP Hardening Rounds (`R1–R116`)** + **5 Lean 4 (`code-proof`) Formal Proofs** documented in [AUDIT.md](AUDIT.md), [CAPABILITY_MATRIX.md](CAPABILITY_MATRIX.md), and [TRUST_PACK.md](TRUST_PACK.md).
 - **4,700+ automated regression tests** passing across Community, Enterprise, and Rust `locktier-neurald`; published `SHA256SUMS.txt`, CycloneDX SBOM (`locktier-sbom.cdx.json`), and GitHub SLSA provenance.
+- **Zero-MITM AI Harness Privacy & Telemetry Shield:** Curated `AI Telemetry` DNS shield, reversible 1-click harness opt-out hygiene, Gateway `HTTP 204` telemetry sinkhole & `HTTP 403` device-check block, Passive Binary Watch, and `locktier inspect` canary CLI ([AI_HARNESS_PRIVACY.md](AI_HARNESS_PRIVACY.md)).

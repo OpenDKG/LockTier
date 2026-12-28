@@ -526,6 +526,36 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
     [ObservableProperty]
     private bool _phishing = true;
 
+    [ObservableProperty]
+    private bool _aiTelemetry = true;
+
+    public AiHarnessPrivacySectionViewModel AiHarnessPrivacy { get; } = new();
+
+    public bool IsAiTelemetryOff => !AiTelemetry;
+
+    partial void OnAiTelemetryChanged(bool value) =>
+        OnPropertyChanged(nameof(IsAiTelemetryOff));
+
+    [RelayCommand]
+    private async Task SetAiTelemetryOnAsync()
+    {
+        if (!AiTelemetry)
+        {
+            AiTelemetry = true;
+            await ApplyAsync().ConfigureAwait(true);
+        }
+    }
+
+    [RelayCommand]
+    private async Task SetAiTelemetryOffAsync()
+    {
+        if (AiTelemetry)
+        {
+            AiTelemetry = false;
+            await ApplyAsync().ConfigureAwait(true);
+        }
+    }
+
     public bool IsProtectionOn => Enabled || _resolverActive;
 
     public string ProtectionToggleText => IsProtectionOn
@@ -921,7 +951,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             }
         }
 
-        if (!Telemetry && !Ads && !Tracking && !Analytics && !Malware && !Phishing)
+        if (!Telemetry && !Ads && !Tracking && !Analytics && !Malware && !Phishing && !AiTelemetry)
         {
             SelectedProfile = Profiles[2];
             ApplyProfileCategories(PrivacyShieldProfile.Strict);
@@ -1570,6 +1600,11 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             categories |= PrivacyCategory.Phishing;
         }
 
+        if (AiTelemetry)
+        {
+            categories |= PrivacyCategory.AiTelemetry;
+        }
+
         return new PrivacyShieldSettings
         {
             Enabled = Enabled,
@@ -1636,6 +1671,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             Analytics = (effectiveCategories & PrivacyCategory.Analytics) != 0;
             Malware = (effectiveCategories & PrivacyCategory.Malware) != 0;
             Phishing = (effectiveCategories & PrivacyCategory.Phishing) != 0;
+            AiTelemetry = (effectiveCategories & PrivacyCategory.AiTelemetry) != 0;
             PortText = settings.Port.ToString(CultureInfo.InvariantCulture);
             UpstreamText = settings.UpstreamDns;
             EncryptDnsViaDoh = settings.EncryptDnsViaDoh;
@@ -2182,6 +2218,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             Analytics = (categories & PrivacyCategory.Analytics) != 0;
             Malware = (categories & PrivacyCategory.Malware) != 0;
             Phishing = (categories & PrivacyCategory.Phishing) != 0;
+            AiTelemetry = (categories & PrivacyCategory.AiTelemetry) != 0;
         }
         finally
         {

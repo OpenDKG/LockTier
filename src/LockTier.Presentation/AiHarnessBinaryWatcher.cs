@@ -305,7 +305,7 @@ public sealed class AiHarnessBinaryWatcher
     private static string MakeKey(string harnessName, string relativePath) =>
         $"{harnessName}::{relativePath}";
 
-    private static IReadOnlyList<(string Name, string RootDir)> DiscoverDefaultRoots(string localAppData)
+    private static List<(string Name, string RootDir)> DiscoverDefaultRoots(string localAppData)
     {
         var roots = new List<(string Name, string RootDir)>();
         if (OperatingSystem.IsWindows())

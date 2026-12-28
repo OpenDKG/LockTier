@@ -14,6 +14,8 @@ This is the public milestone roadmap for **LockTier** ([`OpenDKG/LockTier`](http
 
 ## Next (In Progress / Planned)
 
+- **AI Harness Privacy & Telemetry Shield (`v1.4.0`, Zero-Breakage, Zero-MITM):**
+  - Curated Layer 02 `AI Telemetry` DNS category, explicit 1-click reversible privacy hygiene (`Apply`/`Restore` with atomic backups), Layer 05 Gateway local `HTTP 204` telemetry sinkhole + `HTTP 403` remote device-check blocking + 15s SSE reasoning keep-alive + opt-in `--pseudonymize-ids`, and Layer 04/09 Passive Binary Watch + `locktier inspect <harness>` canary audit CLI (see [AI_HARNESS_PRIVACY.md](AI_HARNESS_PRIVACY.md)).
 - **Native Purple-Team Verifier & External Report Attestation (`v1.4.0`):**
   - `locktier verify --local` — 100% offline deterministic self-test of all 13 local layers using safe synthetic canaries (0 API tokens, 0 cloud calls) proving `gateway` DLP, `lt_vault_*` boundaries, `mcp-wrap` SHA-256 rug-pull blocking, Multi-Rail `x402`/`ERC-8183`/`Stripe MPP` caps, Hybrid ClickFix, and `locktier-neurald` are active.
   - `locktier attest --import-garak / --import-sarif` — strict native parser for external CI scan artifacts (`.report.jsonl`, `.hitlog.jsonl`, AVID, Promptfoo SARIF) that catches silent scanner failures (`exit code 0`, truncated JSONL, `total_evaluated == 0`), correlates findings against active LockTier runtime shields, and seals signed evidence bundles — with **zero Python/PyTorch/LiteLLM dependencies** inside LockTier packages.

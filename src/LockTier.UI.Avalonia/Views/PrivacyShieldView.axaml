@@ -86,7 +86,9 @@
                   <CheckBox Content="Tracking" IsChecked="{Binding Tracking}" Foreground="{DynamicResource LockTier.TextPrimary}" Margin="0,0,14,4" />
                   <CheckBox Content="Analytics" IsChecked="{Binding Analytics}" Foreground="{DynamicResource LockTier.TextPrimary}" Margin="0,0,14,4" />
                   <CheckBox Content="Malware" IsChecked="{Binding Malware}" Foreground="{DynamicResource LockTier.TextPrimary}" Margin="0,0,14,4" />
-                  <CheckBox Content="Phishing" IsChecked="{Binding Phishing}" Foreground="{DynamicResource LockTier.TextPrimary}" Margin="0,0,0,4" />
+                  <CheckBox Content="Phishing" IsChecked="{Binding Phishing}" Foreground="{DynamicResource LockTier.TextPrimary}" Margin="0,0,14,4" />
+                  <CheckBox Content="AI Telemetry" IsChecked="{Binding AiTelemetry}" Foreground="{DynamicResource LockTier.TextPrimary}" Margin="0,0,0,4"
+                            ToolTip.Tip="Blocks curated third-party AI coding-tool telemetry hosts (Statsig, Datadog, Cursor metrics, Copilot telemetry) while keeping all LLM work and auth domains open." />
                 </WrapPanel>
                 <controls:LockTierSelectableTextBlock Text="{Binding StarterRulesText}" FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" />
               </StackPanel>

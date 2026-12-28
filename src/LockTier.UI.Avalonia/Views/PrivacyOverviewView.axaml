@@ -79,6 +79,75 @@
         </Grid>
       </Border>
 
+      <Border Classes="card" Padding="14,12">
+        <StackPanel Spacing="10">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
+            <StackPanel Grid.Column="0" Spacing="3" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <controls:LockTierSelectableTextBlock Text="AI Harness Privacy" FontSize="12.5" FontWeight="SemiBold"
+                                                        Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
+                <Border Background="{DynamicResource LockTier.AccentSoft}" CornerRadius="10" Padding="8,2" VerticalAlignment="Center">
+                  <controls:LockTierSelectableTextBlock Text="ZERO-MITM" FontSize="9" FontWeight="Bold"
+                                                          Foreground="{DynamicResource LockTier.Accent}" />
+                </Border>
+              </StackPanel>
+              <controls:LockTierSelectableTextBlock Text="Blocks curated 3P AI telemetry hosts at DNS, applies reversible official opt-out flags on click, and runs passive canary audits. No system Root CA is installed; all LLM work/auth routes stay open."
+                                                      FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+            </StackPanel>
+            <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+              <Border Classes="segmented-control" Margin="0,2,8,2" VerticalAlignment="Center"
+                      ToolTip.Tip="Toggle Layer 02 curated AI Telemetry DNS category">
+                <StackPanel Orientation="Horizontal" Spacing="2">
+                  <Button Content="AI Telemetry DNS: On" Classes="segment" Classes.primary="{Binding PrivacyShield.AiTelemetry}"
+                          Command="{Binding PrivacyShield.SetAiTelemetryOnCommand}" Padding="9,4" FontSize="10.5" />
+                  <Button Content="Off" Classes="segment" Classes.primary="{Binding PrivacyShield.IsAiTelemetryOff}"
+                          Command="{Binding PrivacyShield.SetAiTelemetryOffCommand}" Padding="8,4" FontSize="10.5" />
+                </StackPanel>
+              </Border>
+              <Button Content="{Binding PrivacyShield.AiHarnessPrivacy.HygieneToggleLabel}"
+                      Command="{Binding PrivacyShield.AiHarnessPrivacy.ToggleHygienePanelCommand}"
+                      Padding="10,5" FontSize="10.5" Margin="0,2,8,2" />
+              <Button Content="Run Canary Audit"
+                      Command="{Binding PrivacyShield.AiHarnessPrivacy.RunCanaryAuditCommand}"
+                      IsEnabled="{Binding !PrivacyShield.AiHarnessPrivacy.IsCanaryRunning}"
+                      Padding="10,5" FontSize="10.5" Margin="0,2,0,2" />
+            </WrapPanel>
+          </Grid>
+
+          <controls:LockTierSelectableTextBlock Text="{Binding PrivacyShield.AiHarnessPrivacy.CanaryStatusText}"
+                                                  FontSize="10.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+
+          <Border IsVisible="{Binding PrivacyShield.AiHarnessPrivacy.IsHygienePanelExpanded}"
+                  Background="{DynamicResource LockTier.SurfaceAlt}" BorderBrush="{DynamicResource LockTier.Border}"
+                  BorderThickness="1" CornerRadius="8" Padding="12,10">
+            <StackPanel Spacing="8">
+              <controls:LockTierSelectableTextBlock Text="{Binding PrivacyShield.AiHarnessPrivacy.HygieneStatusText}"
+                                                      FontSize="10.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+              <ItemsControl ItemsSource="{Binding PrivacyShield.AiHarnessPrivacy.HygieneRows}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Grid ColumnDefinitions="110,*,Auto,Auto" ColumnSpacing="8" Margin="0,3">
+                      <controls:LockTierSelectableTextBlock Grid.Column="0" Text="{Binding DisplayName}" FontSize="11" FontWeight="SemiBold"
+                                                              Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
+                      <controls:LockTierSelectableTextBlock Grid.Column="1" Text="{Binding Summary}" FontSize="10.5"
+                                                              Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                      <Button Grid.Column="2" Content="Apply" Padding="9,3" FontSize="10"
+                              IsEnabled="{Binding CanApply}"
+                              Command="{Binding $parent[UserControl].DataContext.PrivacyShield.AiHarnessPrivacy.ApplyHarnessCommand}"
+                              CommandParameter="{Binding}" />
+                      <Button Grid.Column="3" Content="Restore" Padding="9,3" FontSize="10"
+                              IsEnabled="{Binding CanRestore}"
+                              Command="{Binding $parent[UserControl].DataContext.PrivacyShield.AiHarnessPrivacy.RestoreHarnessCommand}"
+                              CommandParameter="{Binding}" />
+                    </Grid>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </Border>
+
       <Grid ColumnDefinitions="*,14,*,14,*,14,*,14,*">
         <Button Grid.Column="0" Classes="kpi-card" Padding="14,10" Command="{Binding OpenSettingsCommand}"
                 ToolTip.Tip="Click to configure Privacy Shield blocklists and profiles">

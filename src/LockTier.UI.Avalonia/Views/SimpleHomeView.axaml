@@ -216,8 +216,12 @@
             </Grid>
             <controls:LockTierSelectableTextBlock Grid.Row="1" Text="{Binding PrivacyPrimaryMetric}"
                                                   Classes="kpi-value" FontSize="17" TextTrimming="CharacterEllipsis" IsHitTestVisible="False" />
-            <controls:LockTierSelectableTextBlock Grid.Row="2" Text="Filters ads, trackers, and malicious domains locally via DoH."
-                                                  FontSize="11" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" IsHitTestVisible="False" />
+            <StackPanel Grid.Row="2" Spacing="2">
+              <controls:LockTierSelectableTextBlock Text="Filters ads, trackers, and malicious domains locally via DoH."
+                                                    FontSize="11" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" IsHitTestVisible="False" />
+              <controls:LockTierSelectableTextBlock Text="{Binding PrivacyAiTelemetryNote}"
+                                                    FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" IsHitTestVisible="False" />
+            </StackPanel>
             <Button Grid.Row="3" Content="Open" Command="{Binding OpenPrivacyCommand}"
                     Padding="10,4" FontSize="10.5" HorizontalAlignment="Left" Margin="0,2,0,0" />
           </Grid>

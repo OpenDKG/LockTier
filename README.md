@@ -236,4 +236,4 @@ Copyright (C) 2026 The LockTier contributors.
 - **Commercial / Enterprise Overlay:** Paid Pro/Team/Enterprise tiers and proprietary overlay modules are governed by [`LICENSE-COMMERCIAL.md`](LICENSE-COMMERCIAL.md).
 - **Third-Party Components & Trademarks:** Listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`TRADEMARKS.md`](TRADEMARKS.md), and embedded offline under **Settings → About LockTier**.
 
-Contributions require a Developer Certificate of Origin (`git commit -s`) and the repository CLA; see [`CONTRIBUTING.md`](CONTRIBUTING.md). Security disclosures follow [`SECURITY.md`](SECURITY.md). Support ongoing development at [opendkg.org/support](https://opendkg.org/support).
+Contributions require a Developer Certificate of Origin (`git commit -s`) and the repository CLA; see [`CONTRIBUTING.md`](CONTRIBUTING.md). Security disclosures follow [`SECURITY.md`](SECURITY.md). For AI coding-tool telemetry & canary privacy details, see [`docs/AI_HARNESS_PRIVACY.md`](docs/AI_HARNESS_PRIVACY.md). Support ongoing development at [opendkg.org/support](https://opendkg.org/support).

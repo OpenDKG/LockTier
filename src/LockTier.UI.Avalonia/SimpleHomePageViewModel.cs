@@ -532,6 +532,7 @@ public sealed partial class SimpleHomePageViewModel : PageViewModel, IActivatabl
             OnPropertyChanged(nameof(CanTogglePrivacy));
             OnPropertyChanged(nameof(PrivacyToggleText));
             OnPropertyChanged(nameof(PrivacyPrimaryMetric));
+            OnPropertyChanged(nameof(PrivacyAiTelemetryNote));
             OnPropertyChanged(nameof(IsHeroToneSuccess));
             OnPropertyChanged(nameof(IsHeroToneWarning));
             OnPropertyChanged(nameof(IsHeroToneCritical));
