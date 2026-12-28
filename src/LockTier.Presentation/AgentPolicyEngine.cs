@@ -409,6 +409,21 @@ public static class AgentPolicyEngine
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         TimeSpan.FromMilliseconds(150));
 
+    private static readonly Regex BenignEnvGitignoreAppendRegex = new(
+        @"^(?:echo|printf)\s+['""]?\.env(?:\.[a-z0-9_*.-]+)?(?:\s*\\n)?['""]?\s*>>?\s*['""]?(?:[^\s'""]*/)?\.(?:git|docker|npm)ignore['""]?$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(150));
+
+    private static readonly Regex ProtectedSshPrivateKeyPathRegex = new(
+        @"/\.ssh/id_[a-z0-9_.-]*(?<!\.pub)(?=$|[\s;""'|&<>),])",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(150));
+
+    private static readonly Regex SshIdentityFlagArgRegex = new(
+        @"(?<=\s)-i\s+(?:'[^']+'|""[^""]+""|[^\s;|&]+)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(150));
+
     private static readonly Regex FindCommandBoundaryRegex = new(
         @"(?:^|[\s;|&(])find\s+",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
@@ -511,6 +526,11 @@ public static class AgentPolicyEngine
             return null;
         }
 
+        if (BenignEnvGitignoreAppendRegex.IsMatch(trimmedSlash))
+        {
+            return null;
+        }
+
         var isSimpleSshIdentityCommand =
             isSimpleUnchained &&
             (((trimmedSlash.StartsWith("ssh ", StringComparison.Ordinal) ||
@@ -521,12 +541,15 @@ public static class AgentPolicyEngine
               slashNorm.Contains("ssh ", StringComparison.Ordinal) &&
               slashNorm.Contains(" -i ", StringComparison.Ordinal)));
 
+        var effectiveSlashNorm = isSimpleSshIdentityCommand
+            ? SshIdentityFlagArgRegex.Replace(slashNorm, string.Empty)
+            : slashNorm;
+
         string[] protectedNeedles =
         [
             "/.aws/credentials",
             "~/.aws/credentials",
             "/.aws/config",
-            "/.ssh/id_",
             "/.ssh/authorized_keys",
             "/.gnupg/",
             "/.kube/config",
@@ -566,23 +589,23 @@ public static class AgentPolicyEngine
 
         foreach (var needle in protectedNeedles)
         {
-            if (isSimpleSshIdentityCommand && needle == "/.ssh/id_")
-            {
-                continue;
-            }
-
-            if (slashNorm.Contains(needle, StringComparison.Ordinal))
+            if (effectiveSlashNorm.Contains(needle, StringComparison.Ordinal))
             {
                 return needle;
             }
         }
 
-        if (SensitiveEnvRegex.IsMatch(slashNorm))
+        if (ProtectedSshPrivateKeyPathRegex.IsMatch(effectiveSlashNorm))
+        {
+            return "/.ssh/id_";
+        }
+
+        if (SensitiveEnvRegex.IsMatch(effectiveSlashNorm))
         {
             return ".env";
         }
 
-        if (!isSimpleSshIdentityCommand && SensitiveKeyFileRegex.IsMatch(slashNorm))
+        if (SensitiveKeyFileRegex.IsMatch(effectiveSlashNorm))
         {
             return "ssh/id_*";
         }

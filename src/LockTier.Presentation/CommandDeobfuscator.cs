@@ -18,13 +18,18 @@ public static class CommandDeobfuscator
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(200);
 
     private static readonly Regex PsEncodedCommandRegex = new(
-        @"(?:^|\s)(?:[-/]{1,2}|[\u2013\u2014\u2015])(?:ec|e|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\s+[""']?([A-Za-z0-9+/=]{8,})[""']?",
+        @"(?:^|\s)(?:[-/]{1,2}|[\u2013\u2014\u2015])(?:ec|e|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)[:\s]+[""']?([A-Za-z0-9+/=]{8,})[""']?",
         RegexOptions.NonBacktracking | RegexOptions.IgnoreCase,
         RegexTimeout);
 
     private static readonly Regex PsEncodedCommandOptionRegex = new(
-        @"(?:^|\s)(?:[-/]{1,2}|[\u2013\u2014\u2015])(?:ec|e|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\s+[""']?([A-Za-z0-9+/]{8,}={0,2})[""']?(?:$|\s|[;|&)])",
+        @"(?:^|\s)(?:[-/]{1,2}|[\u2013\u2014\u2015])(?:ec|e|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)[:\s]+[""']?([A-Za-z0-9+/]{8,}={0,2})[""']?(?:$|\s|[;|&)])",
         RegexOptions.NonBacktracking | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex MidIdentifierEmptyQuoteSplitRegex = new(
+        @"[A-Za-z0-9_./\\](?:""""|'')[A-Za-z0-9_./\\]",
+        RegexOptions.Compiled,
         RegexTimeout);
 
     private static readonly Regex IntraWordBacktickRegex = new(
@@ -111,23 +116,81 @@ public static class CommandDeobfuscator
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
-    private static readonly Regex PythonInlineBase64ExecRegex = new(
-        @"(?:^|[\s;|&(])(?:[^\s;|&(]*[/\\])?python[23]?(?:\.exe)?\s+(?:-[a-zA-Z]+\s+)*-c\s+[^\r\n]{0,500}(?<![.\w])(?:exec|eval|compile)\s*\(\s*(?:__import__\s*\(\s*['""]base64['""]\s*\)\s*\.\s*b64decode|base64\.b64decode|codecs\.decode|bytes\.fromhex)",
+    private static readonly Regex PythonInlineCmdRegex = new(
+        @"(?:^|[\s;|&(])(?:[^\s;|&(]*[/\\])?python\d*(?:\.\d+)?(?:\.exe)?\s+(?:-[a-zA-Z0-9]+\s+)*-c(?:\s+|(?=\S))([^\r\n]{1,1000})",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
-    private static readonly Regex NodeInlineBase64ExecRegex = new(
-        @"(?:^|[\s;|&(])(?:[^\s;|&(]*[/\\])?node(?:\.exe)?\s+(?:-[a-zA-Z]+\s+)*-e\s+[^\r\n]{0,500}(?<![.\w])(?:eval|function)\s*\(\s*buffer\.from\s*\([^)]*['""]base64['""]",
+    private static readonly Regex PythonExecSinkRegex = new(
+        @"(?<![.\w])(?:exec|eval|compile)\s*\(",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
+
+    private static readonly Regex PythonDecodeSourceRegex = new(
+        @"(?:from\s+base64\s+import\b|__import__\s*\(\s*['""]base64['""]\s*\)|base64\s*\.\s*(?:b64decode|urlsafe_b64decode|b32decode|b16decode|a85decode|b85decode)|codecs\s*\.\s*decode|bytes\s*\.\s*fromhex|bytearray\s*\.\s*fromhex)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex NodeInlineCmdRegex = new(
+        @"(?:^|[\s;|&(])(?:[^\s;|&(]*[/\\])?node(?:\.exe)?\s+(?:--?[a-zA-Z0-9-]+\s+)*(?:--eval(?:\s+|=)|-e(?:\s+|(?=\S)))([^\r\n]{1,1000})",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex NodeExecSinkRegex = new(
+        @"(?<![.\w])(?:eval|function)\s*\(",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex NodeDecodeSourceRegex = new(
+        @"(?:buffer\s*\.\s*from\s*\([^)]*['""](?:base64|hex)['""]|(?<![.\w])atob\s*\()",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static bool IsInlineBase64Exec(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        foreach (Match m in PythonInlineCmdRegex.Matches(text))
+        {
+            var body = m.Groups[1].Value;
+            if (PythonExecSinkRegex.IsMatch(body) && PythonDecodeSourceRegex.IsMatch(body))
+            {
+                return true;
+            }
+        }
+
+        foreach (Match m in NodeInlineCmdRegex.Matches(text))
+        {
+            var body = m.Groups[1].Value;
+            if (NodeExecSinkRegex.IsMatch(body) && NodeDecodeSourceRegex.IsMatch(body))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static readonly Regex DevTcpUdpEndpointRegex = new(
-        @"/dev/(?:tcp|udp)/([^\s/'""|;&)>]+)/(\d{1,5})",
+        @"/dev/(?:tcp|udp)/([^\s/'""|;&)>]+)/([a-z0-9][a-z0-9_.-]{0,31})",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex DevTcpUdpRedirectRegex = new(
+        @"[<>]&?\s*/dev/(?:tcp|udp)/",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex FdDupRedirectRegex = new(
+        @"[<>]\s*&\s*\d+",
+        RegexOptions.Compiled,
         RegexTimeout);
 
     private static readonly Regex SearchOnlyCommandRegex = new(
-        @"^\s*(?:rg|grep|egrep|fgrep|git\s+grep|ag|ack|select-string)\s+",
+        @"^\s*(?:rg|grep|egrep|fgrep|git\s+grep|ag|ack|select-string)\s+[^;|&`\r\n]+$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
@@ -142,15 +205,21 @@ public static class CommandDeobfuscator
         RegexTimeout);
 
     private static readonly Regex CloudAgentSuspiciousExecRegex = new(
-        @"(?:base64|fromhex|(?<![.\w])(?:eval|exec)\s*\(|curl\s|wget\s|python[23]?\s+-c\s|node\s+-e\s|(?:ba)?sh\s+-c\s|/tmp/|chmod\s+\+x)",
+        @"(?:base64|fromhex|(?<![.\w])(?:eval|exec)\s*\(|curl\s|wget\s|python\d*(?:\.\d+)?\s+-c(?:\s|\S)|node\s+(?:-e|--eval)\s|(?:ba)?sh\s+-c\s|/tmp/|chmod\s+\+x|(?:^|\s)(?:-register|--register|-deprovision(?:\+user)?|--deprovision)(?=$|\s))",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex SingleShellWrapperRegex = new(
+        @"^\s*(?:(?:/usr)?/bin/)?(?:ba|da|z)?sh\s+-c\s+(['""])([^\r\n]+)\1\s*$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
     /// <summary>
     /// Returns true when the command references cloud VM guest/management agents
     /// (<c>ssm-agent</c>, <c>amazon-ssm-agent</c>, <c>waagent</c>, <c>google_guest_agent</c>)
-    /// combined with inline obfuscation or suspicious execution (never plain <c>apt-get</c> /
-    /// <c>systemctl</c> maintenance) so defenders can emit a non-blocking audit telemetry signal.
+    /// combined with inline obfuscation, high-risk registration/deprovision flags, or suspicious
+    /// execution (never plain <c>apt-get</c> / <c>systemctl</c> maintenance, including wrapped
+    /// <c>sh -c "systemctl status ..."</c>) so defenders can emit a non-blocking audit telemetry signal.
     /// </summary>
     public static bool ContainsSuspiciousCloudAgentActivity(string? normalizedLower, string? rawCommandLine = null)
     {
@@ -166,25 +235,31 @@ public static class CommandDeobfuscator
                 return false;
             }
 
-            var hasObfuscationOrSuspiciousExec =
-                HasShellObfuscation(rawCommandLine) ||
-                CloudAgentSuspiciousExecRegex.IsMatch(normalizedLower);
-            if (!hasObfuscationOrSuspiciousExec)
+            // Unwrap a single outer `sh -c "..."` / `bash -c "..."` wrapper so benign
+            // `sh -c "systemctl status amazon-ssm-agent"` is evaluated by its inner command.
+            var effective = normalizedLower.Trim();
+            var wrapperMatch = SingleShellWrapperRegex.Match(effective);
+            if (wrapperMatch.Success)
             {
-                return false;
+                effective = wrapperMatch.Groups[2].Value.Trim();
             }
 
             // Plain package/service maintenance without shell chaining/obfuscation is never flagged.
-            if (CloudAgentMaintenanceOnlyRegex.IsMatch(normalizedLower) &&
+            if (CloudAgentMaintenanceOnlyRegex.IsMatch(effective) &&
                 !HasShellObfuscation(rawCommandLine) &&
-                !normalizedLower.Contains(';', StringComparison.Ordinal) &&
-                !normalizedLower.Contains('|', StringComparison.Ordinal) &&
-                !normalizedLower.Contains("&&", StringComparison.Ordinal))
+                !effective.Contains(';', StringComparison.Ordinal) &&
+                !effective.Contains('|', StringComparison.Ordinal) &&
+                !effective.Contains("&&", StringComparison.Ordinal) &&
+                !effective.Contains("||", StringComparison.Ordinal) &&
+                !effective.Contains('\n', StringComparison.Ordinal))
             {
                 return false;
             }
 
-            return true;
+            var hasObfuscationOrSuspiciousExec =
+                HasShellObfuscation(rawCommandLine) ||
+                CloudAgentSuspiciousExecRegex.IsMatch(effective);
+            return hasObfuscationOrSuspiciousExec;
         }
         catch (RegexMatchTimeoutException)
         {
@@ -205,10 +280,7 @@ public static class CommandDeobfuscator
             normalizedLower.Contains("sh -i", StringComparison.Ordinal) ||
             normalizedLower.Contains("exec ", StringComparison.Ordinal) ||
             normalizedLower.Contains("<>/dev/", StringComparison.Ordinal) ||
-            normalizedLower.Contains("0>&1", StringComparison.Ordinal) ||
-            normalizedLower.Contains("1>&0", StringComparison.Ordinal) ||
-            normalizedLower.Contains("<&3", StringComparison.Ordinal) ||
-            normalizedLower.Contains(">&3", StringComparison.Ordinal) ||
+            FdDupRedirectRegex.IsMatch(normalizedLower) ||
             normalizedLower.Contains("/bin/sh", StringComparison.Ordinal) ||
             normalizedLower.Contains("/bin/bash", StringComparison.Ordinal);
 
@@ -217,12 +289,10 @@ public static class CommandDeobfuscator
             return true;
         }
 
-        // Allow pure search commands (e.g. `rg "/dev/tcp"`, `grep "/dev/tcp" script.sh`) with no redirection.
-        if (SearchOnlyCommandRegex.IsMatch(normalizedLower) &&
-            !normalizedLower.Contains(">/dev/", StringComparison.Ordinal) &&
-            !normalizedLower.Contains("> /dev/", StringComparison.Ordinal) &&
-            !normalizedLower.Contains("</dev/", StringComparison.Ordinal) &&
-            !normalizedLower.Contains("< /dev/", StringComparison.Ordinal))
+        var hasDevRedirect = DevTcpUdpRedirectRegex.IsMatch(normalizedLower);
+
+        // Allow pure search commands (e.g. `rg "/dev/tcp"`, `grep "/dev/tcp" script.sh`) with no chaining or redirection.
+        if (SearchOnlyCommandRegex.IsMatch(normalizedLower) && !hasDevRedirect)
         {
             return false;
         }
@@ -231,8 +301,7 @@ public static class CommandDeobfuscator
         if (matches.Count == 0)
         {
             // Literal `/dev/tcp/` without host/port outside a search command (e.g. partial redirect)
-            return normalizedLower.Contains(">/dev/", StringComparison.Ordinal) ||
-                   normalizedLower.Contains("> /dev/", StringComparison.Ordinal);
+            return hasDevRedirect;
         }
 
         foreach (Match m in matches)
@@ -385,8 +454,7 @@ public static class CommandDeobfuscator
         {
             if (IntraWordBacktickRegex.IsMatch(working) ||
                 IntraWordCaretRegex.IsMatch(working) ||
-                working.Contains("\"\"", StringComparison.Ordinal) ||
-                working.Contains("''", StringComparison.Ordinal) ||
+                MidIdentifierEmptyQuoteSplitRegex.IsMatch(working) ||
                 AnsiCQuotedRegex.IsMatch(working) ||
                 CharArrayExpressionRegex.IsMatch(working) ||
                 CharConcatExpressionRegex.IsMatch(working) ||
@@ -398,8 +466,7 @@ public static class CommandDeobfuscator
                 IfsVariableRegex.IsMatch(working) ||
                 HasEncodedCommandOption(working) ||
                 UnixBase64PipeRegex.IsMatch(working) ||
-                PythonInlineBase64ExecRegex.IsMatch(working) ||
-                NodeInlineBase64ExecRegex.IsMatch(working))
+                IsInlineBase64Exec(working))
             {
                 return true;
             }
@@ -476,7 +543,10 @@ public static class CommandDeobfuscator
              (normalizedLower.Contains("exec ", StringComparison.Ordinal) ||
               normalizedLower.Contains("/bin/sh", StringComparison.Ordinal) ||
               normalizedLower.Contains("/bin/bash", StringComparison.Ordinal))) ||
-            normalizedLower.Contains("pty.spawn", StringComparison.Ordinal) ||
+            (normalizedLower.Contains("pty.spawn", StringComparison.Ordinal) &&
+             (normalizedLower.Contains("socket", StringComparison.Ordinal) ||
+              normalizedLower.Contains("connect", StringComparison.Ordinal) ||
+              Regex.IsMatch(normalizedLower, @"(?:^|\s)-c(?:\s|['""])", RegexOptions.None, RegexTimeout))) ||
             (NetcatCommandRegex.IsMatch(normalizedLower) &&
              NetcatExecFlagRegex.IsMatch(normalizedLower)))
         {
@@ -522,12 +592,9 @@ public static class CommandDeobfuscator
                 0.93);
         }
 
-        // 3b. Inline Base64/hex code execution via python -c or node -e
-        if (PythonInlineBase64ExecRegex.IsMatch(normalizedLower) ||
-            NodeInlineBase64ExecRegex.IsMatch(normalizedLower) ||
-            (!string.IsNullOrWhiteSpace(rawCommandLine) &&
-             (PythonInlineBase64ExecRegex.IsMatch(rawCommandLine) ||
-              NodeInlineBase64ExecRegex.IsMatch(rawCommandLine))))
+        // 3b. Inline Base64/hex code execution via python -c or node -e/--eval
+        if (IsInlineBase64Exec(normalizedLower) ||
+            (!string.IsNullOrWhiteSpace(rawCommandLine) && IsInlineBase64Exec(rawCommandLine)))
         {
             return new LocalHeuristicMatch(
                 "ioc:script:inline-base64-exec",
@@ -793,6 +860,40 @@ public static class CommandDeobfuscator
                 continue;
             }
 
+            var colonIdx = tok.Unquoted.IndexOf(':');
+            if (colonIdx > 0)
+            {
+                var flagPart = tok.Unquoted[..colonIdx];
+                if (IsPowerShellCommandOrFileOption(flagPart))
+                {
+                    break;
+                }
+
+                if (IsPowerShellEncodedCommandFlag(flagPart))
+                {
+                    var inlineCandidate = tok.Unquoted[(colonIdx + 1)..].Trim().Trim('"', '\'');
+                    if (inlineCandidate.Length > 0)
+                    {
+                        if (IsValidEncodedCommandBase64(inlineCandidate))
+                        {
+                            results.Add(inlineCandidate);
+                        }
+                        continue;
+                    }
+
+                    if (i + 1 < tokens.Count)
+                    {
+                        var nextCandidate = tokens[i + 1].Unquoted.Trim().Trim('"', '\'');
+                        if (IsValidEncodedCommandBase64(nextCandidate))
+                        {
+                            results.Add(nextCandidate);
+                            i++;
+                        }
+                    }
+                    continue;
+                }
+            }
+
             if (IsPowerShellCommandOrFileOption(tok.Unquoted))
             {
                 // Everything after -Command/-c/-File belongs to the script/command body, not top-level PS flags.
@@ -803,7 +904,7 @@ public static class CommandDeobfuscator
             {
                 if (i + 1 < tokens.Count)
                 {
-                    var candidate = tokens[i + 1].Unquoted.Trim();
+                    var candidate = tokens[i + 1].Unquoted.Trim().Trim('"', '\'');
                     if (IsValidEncodedCommandBase64(candidate))
                     {
                         results.Add(candidate);
@@ -1015,6 +1116,45 @@ public static class CommandDeobfuscator
         return true;
     }
 
+    private static readonly HashSet<string> BenignDecodedPsCommandAllowlist = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "get-date",
+        "get-location",
+        "pwd",
+        "get-host",
+        "get-culture",
+        "get-uiculture",
+        "get-timezone",
+        "get-uptime",
+        "get-childitem",
+        "get-item",
+        "get-itemproperty",
+        "get-process",
+        "get-service",
+        "get-module",
+        "get-command",
+        "get-help",
+        "get-alias",
+        "get-history",
+        "get-variable",
+        "get-psdrive",
+        "get-executionpolicy",
+        "get-computerinfo",
+        "get-netipaddress",
+        "get-netadapter",
+        "test-path",
+        "resolve-path",
+        "write-output",
+        "write-host",
+        "echo",
+        "hostname",
+    };
+
+    private static readonly Regex DisallowedBenignPsSyntaxRegex = new(
+        @"[;|&><`\[\]{}]|\$\(|@\(|::|(?<![a-z0-9_-])=",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
     private static bool IsSingleDecodedPayloadBenign(string b64)
     {
         if (!TryDecodeBase64Command(b64, preferUtf16Le: true, out var decoded))
@@ -1029,29 +1169,25 @@ public static class CommandDeobfuscator
             return false;
         }
 
+        if (DisallowedBenignPsSyntaxRegex.IsMatch(decoded))
+        {
+            return false;
+        }
+
         var normDecoded = NormalizeAndDecode(decoded);
         if (EvaluateNormalized(normDecoded, rawCommandLine: decoded) is not null)
         {
             return false;
         }
 
-        string[] riskyNeedles =
+        string[] disallowedArgNeedles =
         [
             "http://", "https://", "ftp://", "\\\\",
-            "invoke-expression", "invoke-webrequest", "invoke-restmethod",
-            "downloadstring", "downloadfile", "downloaddata", "webclient",
-            "frombase64string", "scriptblock", "start-bitstransfer", "start-process", "new-object",
-            "mshta", "certutil", "regsvr32", "rundll32", "bitsadmin", "wmic", "schtasks",
-            "msiexec", "wscript", "cscript", "cmd.exe", "cmd /c", "powershell", "pwsh",
-            "curl ", "wget ", "bash", "/bin/sh",
-            "vssadmin", "wbadmin", "bcdedit", "reg ", "reg.exe", "hklm", "hkcu",
-            "lsass", "mimikatz", "sekurlsa", "credential", "password", "secret",
-            ".ssh", ".aws", ".env", "login data", "wallet", "set-mppreference",
-            "add-mppreference", "netsh", "cmdkey", "net user", "net localgroup", "nltest",
-            "disable" + "allhooks", "socket", "tcpclient", "/dev/tcp", "mkfifo", "nc ", "ncat",
+            "hklm", "hkcu", "lsass", "credential", "password", "secret",
+            ".ssh", ".aws", ".env", "login data", "wallet", "disable" + "allhooks",
         ];
 
-        foreach (var needle in riskyNeedles)
+        foreach (var needle in disallowedArgNeedles)
         {
             if (normDecoded.Contains(needle, StringComparison.Ordinal))
             {
@@ -1059,13 +1195,10 @@ public static class CommandDeobfuscator
             }
         }
 
-        if (HasPowerShellWebCmdlet(normDecoded) ||
-            Regex.IsMatch(normDecoded, @"(?:^|[;&|(\s'""])iex(?:\s|\(|\)|['"");|&]|$)", RegexOptions.None, RegexTimeout))
-        {
-            return false;
-        }
-
-        return true;
+        var trimmed = decoded.Trim();
+        var sepIdx = trimmed.IndexOfAny([' ', '\t']);
+        var headToken = sepIdx < 0 ? trimmed : trimmed[..sepIdx];
+        return BenignDecodedPsCommandAllowlist.Contains(headToken);
     }
 
     /// <summary>
@@ -1295,7 +1428,7 @@ public static class CommandDeobfuscator
         try
         {
             var trimmed = b64.Trim();
-            if (trimmed.Length < 16 || trimmed.Length > 16384)
+            if (trimmed.Length < 8 || trimmed.Length > 16384)
             {
                 return false;
             }
