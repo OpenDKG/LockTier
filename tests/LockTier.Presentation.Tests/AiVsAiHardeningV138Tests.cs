@@ -423,6 +423,7 @@ public sealed class AiVsAiHardeningV138Tests
             }
             else
             {
+                File.SetUnixFileMode(quarantineStore.AllowlistPath, UnixFileMode.UserRead);
                 File.SetUnixFileMode(quarantineDir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
                 try
                 {
@@ -432,6 +433,7 @@ public sealed class AiVsAiHardeningV138Tests
                 finally
                 {
                     File.SetUnixFileMode(quarantineDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                    File.SetUnixFileMode(quarantineStore.AllowlistPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
                 }
 
                 Assert.Equal(allowBefore, File.ReadAllText(quarantineStore.AllowlistPath));
