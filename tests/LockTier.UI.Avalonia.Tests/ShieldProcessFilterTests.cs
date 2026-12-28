@@ -11,6 +11,13 @@ public sealed class ShieldProcessFilterTests
     [Fact]
     public void LockTier_own_install_and_module_paths_are_never_prompted()
     {
+        // Linux and macOS own paths are covered by their dedicated platform tests; user-writable
+        // LocalAppData/modules paths are intentionally Windows-only.
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         var programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
@@ -19,13 +26,6 @@ public sealed class ShieldProcessFilterTests
             Path.Combine(local, "Programs", "LockTier", "LockTier.Desktop.exe")));
         Assert.True(ShieldProcessFilter.IsIgnored(
             Path.Combine(local, "LockTier", "modules", "blackbox", "agent-blackbox", "node.exe")));
-
-        // Program Files exists only on Windows (the folder paths are empty elsewhere).
-        if (!OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         Assert.True(ShieldProcessFilter.IsIgnored(
             Path.Combine(programFiles, "LockTier", "Service", "LockTier.Service.exe")));
         Assert.True(ShieldProcessFilter.IsIgnored(

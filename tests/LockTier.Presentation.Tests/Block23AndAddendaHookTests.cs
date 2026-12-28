@@ -89,11 +89,12 @@ public sealed class Block23AndAddendaHookTests : IDisposable
         }
 
         using var proc = Process.Start(psi)!;
+        var stderrTask = proc.StandardError.ReadToEndAsync();
         proc.StandardInput.Write(stdin);
         proc.StandardInput.Close();
         var stdout = proc.StandardOutput.ReadToEnd();
-        var stderr = proc.StandardError.ReadToEnd();
         proc.WaitForExit(15000);
+        var stderr = stderrTask.GetAwaiter().GetResult();
         return (proc.ExitCode, stdout, stderr);
     }
 

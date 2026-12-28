@@ -386,7 +386,8 @@ public static class ProtectedProcesses
 
     private static bool IsKnownSignedLockTierModule(string normalizedPath)
     {
-        if (string.IsNullOrWhiteSpace(LocalAppData) ||
+        if (!OperatingSystem.IsWindows() ||
+            string.IsNullOrWhiteSpace(LocalAppData) ||
             !IsUnder(normalizedPath, Path.Combine(LocalAppData, "LockTier", "modules")))
         {
             return false;
@@ -398,16 +399,17 @@ public static class ProtectedProcesses
             return false;
         }
 
-        return !OperatingSystem.IsWindows() || VerifyWindowsAuthenticode(normalizedPath);
+        return VerifyWindowsAuthenticode(normalizedPath);
     }
 
     private static bool IsOwnPath(string normalizedPath) =>
         (OperatingSystem.IsMacOS() && IsMacOwnPath(normalizedPath, OwnBundleRoot)) ||
         (OperatingSystem.IsLinux() && IsLinuxOwnPath(normalizedPath)) ||
-        IsUnder(normalizedPath, Path.Combine(LocalAppData, "Programs", "LockTier")) ||
-        IsKnownSignedLockTierModule(normalizedPath) ||
-        IsUnder(normalizedPath, Path.Combine(ProgramFiles, "LockTier")) ||
-        IsUnder(normalizedPath, Path.Combine(ProgramFilesX86, "LockTier"));
+        (OperatingSystem.IsWindows() &&
+         (IsUnder(normalizedPath, Path.Combine(LocalAppData, "Programs", "LockTier")) ||
+          IsKnownSignedLockTierModule(normalizedPath) ||
+          IsUnder(normalizedPath, Path.Combine(ProgramFiles, "LockTier")) ||
+          IsUnder(normalizedPath, Path.Combine(ProgramFilesX86, "LockTier"))));
 
     private static bool IsCanonicalSystemPath(string appPath)
     {

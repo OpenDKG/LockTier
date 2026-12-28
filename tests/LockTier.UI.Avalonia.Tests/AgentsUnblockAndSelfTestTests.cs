@@ -16,6 +16,7 @@ using Xunit;
 
 namespace LockTier.UI.Avalonia.Tests;
 
+[Collection("LocalGuardMode")]
 public sealed class AgentsUnblockAndSelfTestTests
 {
     [Fact]
@@ -335,13 +336,14 @@ public sealed class AgentsUnblockAndSelfTestTests
                     }
                 };
                 var switchTask = agents.SwitchAgentGuardToAuditModeCommand.ExecuteAsync(null);
-                var deadline = DateTime.UtcNow.AddSeconds(5);
+                var deadline = DateTime.UtcNow.AddSeconds(25);
                 while (!switchTask.IsCompleted && DateTime.UtcNow < deadline)
                 {
                     Dispatcher.UIThread.RunJobs();
                     Thread.Sleep(15);
                 }
                 Dispatcher.UIThread.RunJobs();
+                Assert.True(switchTask.IsCompleted, "Timed out waiting for SwitchAgentGuardToAuditModeCommand to complete.");
                 switchTask.GetAwaiter().GetResult();
 
                 Assert.True(agents.Security.BlackboxModeIsAudit);
