@@ -52,7 +52,7 @@ public static class LocalDataProtectionGuard
         ("OpenDKG Access Token", "high", new Regex(@"\bopd_[A-Za-z0-9_-]{16,}\b", RegexOptions.Compiled, RegexTimeout)),
         ("Telegram Bot Token", "high", new Regex(@"\b\d{8,11}:AA[A-Za-z0-9_-]{33}\b", RegexOptions.NonBacktracking, RegexTimeout)),
         ("JWT Token", "high", new Regex(@"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b", RegexOptions.Compiled, RegexTimeout)),
-        ("Database Connection String", "critical", new Regex(@"(?i)\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|amqp|mssql)://[^:\s/'""]+:[^@\s'""]{4,}@[^\s'""]+", RegexOptions.Compiled, RegexTimeout)),
+        ("Database Connection String", "critical", new Regex(@"(?i)\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|rediss?|amqp|mssql)://[^:\s/'""`,}\]]+:[^@\s'""`,}\]]{4,}@[^\s'""`,}\]]+", RegexOptions.Compiled, RegexTimeout)),
         ("Authorization Bearer Token", "high", new Regex(@"(?i)\bAuthorization\s*:\s*Bearer\s+[A-Za-z0-9._-]{20,}", RegexOptions.Compiled, RegexTimeout)),
         ("Hardcoded Password / Secret", "high", new Regex(@"(?i)\b(?:DB_PASSWORD|DATABASE_PASSWORD|API_SECRET|CLIENT_SECRET|JWT_SECRET|APP_SECRET)\s*[:=]\s*['""]?[^\s'""#]{8,}['""]?", RegexOptions.NonBacktracking, RegexTimeout)),
     ];
@@ -266,9 +266,18 @@ public static class LocalDataProtectionGuard
             return true;
         }
 
+        // 2b. Exclude UUIDs and lowercase kebab-case slugs from bare `sk-` OpenAI/Anthropic matching
+        //     (e.g. `sk-550e8400-e29b-41d4-a716-446655440000`, `sk-user-profile-settings-panel`).
+        if (string.Equals(secretType, "OpenAI / Anthropic API Key", StringComparison.Ordinal) &&
+            IsSkUuidOrKebabSlug(rawMatch))
+        {
+            return true;
+        }
+
         // 3. Whole-body placeholder check: exempt vault aliases (lt_vault_<alias>), template
-        //    variables (${VAR}, {{VAR}}, <VAR>), and env-var references (process.env.VAR) ONLY
-        //    when the ENTIRE raw secret value is the placeholder itself (preserving case and
+        //    variables (${VAR}, ${{VAR}}, {{VAR}}, <VAR>), and env-var references (process.env.VAR,
+        //    os.getenv(...), os.environ[...], Environment.GetEnvironmentVariable(...), import.meta.env.*)
+        //    ONLY when the ENTIRE raw secret value is the placeholder itself (preserving case and
         //    never allowing prefixed/concatenated real secrets like lt_vault_a_REAL_SECRET or
         //    ${a}REAL_SECRET${b}). Also exempt bodies consisting entirely of placeholder words,
         //    repeating filler characters ('x', '0', '*'), or trivial monotonic sequences.
@@ -277,6 +286,15 @@ public static class LocalDataProtectionGuard
         if (IsVaultOrTemplatePlaceholder(rawSecretValue) || IsEntirelyPlaceholderBody(secretBody))
         {
             return true;
+        }
+
+        if (string.Equals(secretType, "Hardcoded Password / Secret", StringComparison.Ordinal))
+        {
+            var fullLineRhs = ExtractFullLineRhs(fullContent, matchIndex, rawMatch);
+            if (fullLineRhs is not null && IsVaultOrTemplatePlaceholder(fullLineRhs))
+            {
+                return true;
+            }
         }
 
         // 4. PEM / PGP header mentioned inline in prose/docs (e.g. "files start with -----BEGIN PRIVATE KEY----- and end")
@@ -452,8 +470,23 @@ public static class LocalDataProtectionGuard
         "me", "my", "db", "to", "of", "in",
     };
 
+    private static readonly Regex UuidExactRegex = new(
+        @"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static readonly Regex SkKebabSlugExactRegex = new(
+        @"^[a-z0-9]+(?:-[a-z0-9]+)+$",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static readonly Regex SkAntPrefixRegex = new(
+        @"^sk-ant-api\d{2}-",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
     private static readonly Regex VaultAliasExactRegex = new(
-        @"^lt_vault_[a-z0-9](?:[a-z0-9_-]{0,30}[a-z0-9])?$",
+        @"^lt_vault_[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$",
         RegexOptions.Compiled,
         RegexTimeout);
 
@@ -462,8 +495,18 @@ public static class LocalDataProtectionGuard
         RegexOptions.Compiled,
         RegexTimeout);
 
+    private static readonly Regex ImportMetaEnvExactRegex = new(
+        @"^import\.meta\.env\.[A-Za-z_][A-Za-z0-9_]*$",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
     private static readonly Regex DollarBraceTemplateExactRegex = new(
         @"^\$\{[A-Za-z_][A-Za-z0-9_.:-]*\}$",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static readonly Regex GitHubActionsTemplateExactRegex = new(
+        @"^\$\{\{\s*[A-Za-z_][A-Za-z0-9_.:-]*\s*\}\}$",
         RegexOptions.Compiled,
         RegexTimeout);
 
@@ -476,6 +519,78 @@ public static class LocalDataProtectionGuard
         @"^<[A-Za-z_][A-Za-z0-9_.: -]{1,48}>$",
         RegexOptions.Compiled,
         RegexTimeout);
+
+    private static readonly Regex PythonOsGetenvExactRegex = new(
+        @"^os\.getenv\(\s*(?:'[A-Za-z_][A-Za-z0-9_]*'|""[A-Za-z_][A-Za-z0-9_]*"")(?:\s*,\s*(?:None|''|""""))?\s*\)$",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static readonly Regex PythonOsEnvironExactRegex = new(
+        @"^os\.environ(?:\[\s*(?:'[A-Za-z_][A-Za-z0-9_]*'|""[A-Za-z_][A-Za-z0-9_]*"")\s*\]|\.get\(\s*(?:'[A-Za-z_][A-Za-z0-9_]*'|""[A-Za-z_][A-Za-z0-9_]*"")(?:\s*,\s*(?:None|''|""""))?\s*\))$",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static readonly Regex DotNetGetEnvExactRegex = new(
+        @"^(?:System\.)?Environment\.GetEnvironmentVariable\(\s*""[A-Za-z_][A-Za-z0-9_]*""(?:\s*,\s*EnvironmentVariableTarget\.[A-Za-z]+)?\s*\)$",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    internal static bool IsSkUuidOrKebabSlug(string rawMatch)
+    {
+        if (string.IsNullOrWhiteSpace(rawMatch) || !rawMatch.StartsWith("sk-", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var afterSk = rawMatch[3..];
+        if (UuidExactRegex.IsMatch(afterSk))
+        {
+            return true;
+        }
+
+        if (rawMatch.StartsWith("sk-proj-", StringComparison.Ordinal))
+        {
+            return UuidExactRegex.IsMatch(rawMatch[8..]);
+        }
+
+        var antMatch = SkAntPrefixRegex.Match(rawMatch);
+        if (antMatch.Success)
+        {
+            return UuidExactRegex.IsMatch(rawMatch[antMatch.Length..]);
+        }
+
+        return SkKebabSlugExactRegex.IsMatch(afterSk) && afterSk.Any(char.IsAsciiLetterLower);
+    }
+
+    private static string? ExtractFullLineRhs(string fullContent, int matchIndex, string rawMatch)
+    {
+        var sepOffset = rawMatch.IndexOfAny(['=', ':']);
+        if (sepOffset < 0)
+        {
+            return null;
+        }
+
+        var rhsStart = matchIndex + sepOffset + 1;
+        if (rhsStart >= fullContent.Length)
+        {
+            return null;
+        }
+
+        var lineEnd = fullContent.IndexOfAny(['\r', '\n'], rhsStart);
+        if (lineEnd < 0)
+        {
+            lineEnd = fullContent.Length;
+        }
+
+        var rhs = fullContent.AsSpan(rhsStart, lineEnd - rhsStart).Trim().TrimEnd([';', ',']).Trim();
+        if (rhs.Length >= 2 &&
+            ((rhs[0] == '"' && rhs[^1] == '"') || (rhs[0] == '\'' && rhs[^1] == '\'')))
+        {
+            rhs = rhs[1..^1].Trim();
+        }
+
+        return rhs.Length == 0 ? null : rhs.ToString();
+    }
 
     private static string ExtractRawSecretValue(string secretType, string rawMatch)
     {
@@ -527,7 +642,7 @@ public static class LocalDataProtectionGuard
         return trimmed;
     }
 
-    private static bool IsVaultOrTemplatePlaceholder(string value)
+    internal static bool IsVaultOrTemplatePlaceholder(string value)
     {
         if (string.IsNullOrWhiteSpace(value))
         {
@@ -537,12 +652,17 @@ public static class LocalDataProtectionGuard
         var trimmed = value.Trim();
         return VaultAliasExactRegex.IsMatch(trimmed) ||
                ProcessEnvExactRegex.IsMatch(trimmed) ||
+               ImportMetaEnvExactRegex.IsMatch(trimmed) ||
                DollarBraceTemplateExactRegex.IsMatch(trimmed) ||
+               GitHubActionsTemplateExactRegex.IsMatch(trimmed) ||
                MustacheTemplateExactRegex.IsMatch(trimmed) ||
-               AngleTemplateExactRegex.IsMatch(trimmed);
+               AngleTemplateExactRegex.IsMatch(trimmed) ||
+               PythonOsGetenvExactRegex.IsMatch(trimmed) ||
+               PythonOsEnvironExactRegex.IsMatch(trimmed) ||
+               DotNetGetEnvExactRegex.IsMatch(trimmed);
     }
 
-    private static bool IsEntirelyPlaceholderBody(string body)
+    internal static bool IsEntirelyPlaceholderBody(string body)
     {
         if (string.IsNullOrWhiteSpace(body))
         {
