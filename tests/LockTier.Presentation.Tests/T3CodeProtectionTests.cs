@@ -277,11 +277,12 @@ public sealed class T3CodeProtectionTests : IDisposable
         Assert.Contains("BEGIN { d=0; q=0; out=\"\" }", posixScript, StringComparison.Ordinal);
         Assert.DoesNotContain("\"tool_name\"[[:space:]]*:[[:space:]]*\"(write|edit|", posixScript, StringComparison.Ordinal);
 
-        // PowerShell -ec flag present in Node & PS1 scripts
+        // PowerShell encoded-command prefix flags (-e/-ec/-en/-enc/.../-encodedcommand) present in Node & PS1 scripts
         var nodeScript = AgentNativeHookScript.BuildNodeScript("t3code");
         var psScript = AgentNativeHookScript.BuildPowerShellScript("t3code");
-        Assert.Contains("-(?:ec|enc(?:odedcommand)?)", nodeScript, StringComparison.Ordinal);
-        Assert.Contains("-(?:ec|enc(?:odedcommand)?)", psScript, StringComparison.Ordinal);
+        const string psEncPrefixRegex = "[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)";
+        Assert.Contains(psEncPrefixRegex, nodeScript, StringComparison.Ordinal);
+        Assert.Contains(psEncPrefixRegex, psScript, StringComparison.Ordinal);
         Assert.Contains("neural-unavailable", nodeScript, StringComparison.Ordinal);
         Assert.Contains("neural-unavailable", psScript, StringComparison.Ordinal);
     }

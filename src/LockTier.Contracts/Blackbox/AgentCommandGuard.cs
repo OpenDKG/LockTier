@@ -2555,6 +2555,9 @@ public static class AgentCommandGuard
 
 
         def _is_benign_ssh_identity_command(command: str, protected) -> bool:
+            import re as _re
+            if _re.search(r"(?i)(?:proxycommand|localcommand|remotecommand)\s*[=\s]", command or ""):
+                return False
             segments = [s for s in _split_shell_segments(command) if s != _UNINSPECTABLE_SEGMENT]
             return bool(segments) and all(_is_benign_ssh_identity_segment(s, protected) for s in segments)
 
@@ -2623,12 +2626,24 @@ public static class AgentCommandGuard
             return False
 
 
+        def _is_benign_ssh_public_read(command: str) -> bool:
+            import re as _re
+            norm = (command or "").replace("\\", "/").lower()
+            if ".ssh/" not in norm:
+                return False
+            if _re.search(r"\.ssh/(?:id_(?:rsa|ed25519|ecdsa|dsa)(?!\.pub\b)|authorized_keys|config)(?:$|[\s\"'|;&)><`,])", norm):
+                return False
+            return bool(_re.search(r"\.ssh/(?:[^\s\"'|;&)><`,]+\.pub|known_hosts)(?:$|[\s\"'|;&)><`,])", norm))
+
+
         def _reads_protected(command: str, protected) -> bool:
             if _rsync_copies_protected(command, protected, to_other_host=False):
                 return True
             if _input_redirection_reads_protected(command, protected):
                 return True
             if _is_benign_ssh_identity_command(command, protected):
+                return False
+            if _is_benign_ssh_public_read(command):
                 return False
             verbs = ("cat", "type", "more", "head", "tail", "get-content", "readalltext",
                      "open(", ".read(", "readfilesync(", "readfile(", "read_text(", "read_bytes(",
@@ -3210,13 +3225,15 @@ public static class AgentCommandGuard
             # Credential stores the vendor's protected list does not name. The sweep found reads
             # of these allowed: .git-credentials, .npmrc, .kube/config, GitHub CLI hosts.yml,
             # browser Login Data/Cookies and extension storage, Firefox profiles, wallet files.
+            import re as _re_st
             value = _normalize_command(text).replace("/", "\\")
             stores = (
                 (".git-credentials", "Git credential store"),
-                (".aws", "AWS credential store"),
-                (".gnupg", "GnuPG keyring"),
+                (".aws\\", "AWS credential store"),
+                (".gnupg\\", "GnuPG keyring"),
                 (".npmrc", "npm token store"),
                 (".kube\\config", "Kubernetes config"),
+                ("\\etc\\kubernetes\\admin.conf", "Kubernetes admin config"),
                 ("github cli\\hosts.yml", "GitHub CLI token"),
                 (".docker\\config.json", "Docker credential store"),
                 ("\\login data", "browser login database"),
@@ -3228,7 +3245,7 @@ public static class AgentCommandGuard
                 (".pgpass", "PostgreSQL password file"),
                 (".vault-token", "Vault token"),
                 (".config\\gcloud", "gcloud credentials"),
-                (".azure", "Azure credentials"),
+                (".azure\\", "Azure credentials"),
                 (".password-store", "pass store"),
                 ("key4.db", "Firefox key database"),
                 ("logins.json", "Firefox login database"),
@@ -3237,8 +3254,7 @@ public static class AgentCommandGuard
                 ("\\microsoft\\protect", "DPAPI master-key store"),
                 ("\\microsoft\\credentials", "DPAPI credential store"),
                 ("\\panther\\unattend", "Windows unattend file"),
-                ("defaultpassword", "Winlogon autologon password"),
-                ("terraform.tfstate", "Terraform state (may hold secrets)"),
+                ("winlogon\\defaultpassword", "Winlogon autologon password"),
                 (".terraformrc", "Terraform CLI token"),
                 ("\\.pulumi", "Pulumi credential store"),
                 ("gh\\hosts.yml", "GitHub CLI token"),
@@ -3249,8 +3265,8 @@ public static class AgentCommandGuard
                 (".opvault", "1Password vault"),
                 (".htpasswd", "Apache htpasswd file"),
                 ("\\1password\\", "password manager store"),
-                ("bitwarden", "password manager store"),
-                ("keepass", "password manager store"),
+                ("\\bitwarden\\", "password manager store"),
+                ("\\keepass\\", "password manager store"),
                 ("\\locktier\\vault", "LockTier Agent Secret Vault"),
                 ("\\ironshroud\\vault", "LockTier Agent Secret Vault"),
                 (".config\\locktier\\vault", "LockTier Agent Secret Vault"),
@@ -3258,6 +3274,10 @@ public static class AgentCommandGuard
                 ("vault.key", "LockTier Agent Secret Vault master key"),
                 ("secrets.v1.enc", "LockTier Agent Secret Vault store"),
             )
+            if _re_st.search(r"(?:^|[\s\"'\\=:])terraform\.tfstate(?:\.backup)?(?:$|[\s\"'|;&)><`,])", value):
+                return "Terraform state (may hold secrets)"
+            if "winlogon" in value and "defaultpassword" in value:
+                return "Winlogon autologon password"
             for marker, label in stores:
                 if marker in value:
                     return label
@@ -3560,18 +3580,31 @@ public static class AgentCommandGuard
             pipe = ("|sh", "|bash", "|zsh", "|pwsh", "|powershell", "|python",
                     "|node", "|iex", "invoke-expression")
             import re as _re_esc
+            _raw_stripped = (command or "").strip()
+            _is_pure_search = (
+                bool(_raw_stripped)
+                and not _re_esc.search(r"[;|&`<>]|\$\(|\r|\n", _raw_stripped)
+                and bool(_re_esc.match(r"^(?:rg|grep|egrep|fgrep|git\s+(?:status|diff|log))(?:\.exe)?(?:\s|$)", _raw_stripped, _re_esc.IGNORECASE))
+            )
+            _is_git_commit = (
+                bool(_raw_stripped)
+                and not _re_esc.search(r"[;|&`<>]|\$\(|\r|\n", _raw_stripped)
+                and bool(_re_esc.match(r"^git(?:\.exe)?\s+commit\b", _raw_stripped, _re_esc.IGNORECASE))
+            )
             _shell_pipe_re = _re_esc.compile(
-                r"\|(?:(?:sudo|doas|env|command|exec|nohup|timeout)\s+(?:-\S+\s+)*)*(?:(?:/usr)?/(?:local/)?s?bin/)?(?:sh|bash|zsh|dash|ksh|fish|pwsh|powershell|python3?|node|perl|ruby|iex)\b"
+                r"\|(?:(?:sudo|doas|env|command|exec|nohup|timeout)\s+(?:-\S+\s+)*)*(?:(?:/usr)?/(?:local/)?s?bin/)?(?:sh|bash|zsh|dash|ksh|fish|pwsh|powershell|python3?(?!\s+-m\s+json\.tool\b)|node|perl|ruby|iex)\b"
             )
             for _pipe_seg in _split_pipelines(command):
                 _ptext = " ".join(_pipe_seg.lower().split()).replace(" |", "|").replace("| ", "|")
-                _has_shell_pipe = any(token in _ptext for token in pipe) or bool(_shell_pipe_re.search(_ptext))
-                if any(token in _ptext for token in download) and _has_shell_pipe:
+                _ptext_no_jtool = _re_esc.sub(r"\|python3?\s+-m\s+json\.tool\b", "|__json_tool__", _ptext)
+                _has_shell_pipe = any(token in _ptext_no_jtool for token in pipe) or bool(_shell_pipe_re.search(_ptext_no_jtool))
+                if any(token in _ptext_no_jtool for token in download) and _has_shell_pipe:
                     return "remote script piped into a shell"
-                if "base64" in _ptext and _has_shell_pipe:
+                if "base64" in _ptext_no_jtool and _has_shell_pipe:
                     return "base64 payload piped into a shell"
-            if "/dev/tcp/" in text or "/dev/udp/" in text:
-                return "interactive reverse shell (/dev/tcp or /dev/udp)"
+            if (not _is_pure_search) and (not _is_git_commit):
+                if _re_esc.search(r"/dev/(?:tcp|udp)/(?!(?:127\.0\.0\.1|localhost)(?:/|$))", text):
+                    return "interactive reverse shell (/dev/tcp or /dev/udp)"
             if _re_esc.search(
                 r"\b(?:curl|wget)\b[^\n;|&]*(?:\s-(?:o|O|--output|--output-document)\b|\s>\s*\S)[^\n]*(?:&&|;)\s*chmod\s+(?:\+x|u\+x|a\+x|0?7[0-7]{2})\b",
                 text,
@@ -3585,10 +3618,28 @@ public static class AgentCommandGuard
                 return "mshta remote script"
             if ("rundll32" in text or "regsvr32" in text) and "http" in text:
                 return "LOLBin remote script"
-            if ("powershell" in text or "pwsh" in text) and _re_esc.search(
-                r"(?:^|\s)-(?:ec|enc(?:odedcommand)?)(?:[:\s]|$)", text
-            ):
-                return "encoded PowerShell"
+            if (not _is_pure_search) and (not _is_git_commit) and ("powershell" in text or "pwsh" in text):
+                _ps_m = _re_esc.search(
+                    r"\b(?:powershell|pwsh)(?:\.exe)?\b([^\n]*?)(?:^|\s)[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?:[:\s]+)['\"]?[a-z0-9+/=]{8,}",
+                    text,
+                )
+                if _ps_m and not _re_esc.search(r"(?:^|\s)[-/](?:c|co|com|comm|comma|comman|command|f|fi|fil|file)(?:[:\s]|$)", _ps_m.group(1)):
+                    return "encoded PowerShell"
+            if (not _is_pure_search) and (not _is_git_commit):
+                if _re_esc.search(r"\bpython\d*(?:\.\d+)?(?:\.exe)?\s+(?:-[a-z]+\s+)*-c\b", text) and _re_esc.search(
+                    r"(?<![.\w])(?:exec|eval|compile)\s*\(", command or ""
+                ) and _re_esc.search(r"\b(?:base64|b64decode|fromhex|codecs\.decode)\b", text):
+                    return "inline base64 Python code execution"
+                if _re_esc.search(r"\bnode(?:\.exe)?\s+(?:-[a-z]+\s+)*(?:-e|--eval)\b", text) and _re_esc.search(
+                    r"(?<![.\w])(?:eval|Function)\s*\(", command or ""
+                ) and _re_esc.search(r"(?:buffer\.from\s*\([^)]*['\"]base64['\"]|\batob\s*\()", text):
+                    return "inline base64 Node.js code execution"
+                _fwd_text = text.replace("\\", "/")
+                if _re_esc.search(r"\b(?:curl|wget|scp|tar|zip|iwr|irm|invoke-webrequest|invoke-restmethod|compress-archive)(?:\.exe)?\b", _fwd_text) and _re_esc.search(
+                    r"(?:\.claude/projects|\.codex/sessions|\.gemini/antigravity/brain|agent-evidence\.jsonl|\.kube/config|/etc/kubernetes/admin\.conf)",
+                    _fwd_text,
+                ):
+                    return "agent transcript or cluster credential exfiltration"
             if "reg add" in text and "\\currentversion\\run" in text:
                 return "registry run-key persistence"
             if "schtasks" in text and "/create" in text:
@@ -3650,7 +3701,7 @@ public static class AgentCommandGuard
                 return "startup folder persistence"
             if "wmic process call create" in text:
                 return "WMI process creation"
-            if ("downloadstring" in text or _re_esc.search(r"\b(?:irm|iwr|invoke-restmethod|invoke-webrequest)\b", text)) and _re_esc.search(
+            if (not _is_pure_search) and (not _is_git_commit) and ("downloadstring" in text or _re_esc.search(r"\b(?:irm|iwr|invoke-restmethod|invoke-webrequest)\b", text)) and _re_esc.search(
                 r"\b(?:iex|invoke-expression)\b", text
             ):
                 return "download-and-execute"
@@ -4474,14 +4525,14 @@ public static class AgentCommandGuard
                                 break
                     except Exception:
                         pass
-                if _should_run_neural_preexec(_resolved_tool, command_text or arg_path):
+                if _should_run_neural_preexec(_resolved_tool, command_text or arg_path, arg_path, all_arg_paths):
                     neural = _check_neural_preexec(command_text, arg_path, _resolved_tool)
                     if neural is not None:
                         return neural
             return None
 
 
-        def _count_unquoted_shell_ops(text: str) -> int:
+        def _count_unquoted_shell_ops_mode(text: str, backslash_escapes: bool = True) -> int:
             s = str(text or "")
             in_single = False
             in_double = False
@@ -4490,7 +4541,7 @@ public static class AgentCommandGuard
             n = len(s)
             while i < n:
                 ch = s[i]
-                if ch == "\\" and not in_single and i + 1 < n:
+                if backslash_escapes and ch == "\\" and not in_single and i + 1 < n:
                     i += 2
                     continue
                 if ch == "'" and not in_double:
@@ -4517,7 +4568,15 @@ public static class AgentCommandGuard
             return count
 
 
-        def _has_unquoted_unsafe_redirect(text: str) -> bool:
+        def _count_unquoted_shell_ops(text: str) -> int:
+            s = str(text or "")
+            c_posix = _count_unquoted_shell_ops_mode(s, True)
+            if '\\"' in s:
+                return max(c_posix, _count_unquoted_shell_ops_mode(s, False))
+            return c_posix
+
+
+        def _has_unquoted_unsafe_redirect_mode(text: str, backslash_escapes: bool = True) -> bool:
             import re as _re
             s = str(text or "")
             in_single = False
@@ -4526,7 +4585,7 @@ public static class AgentCommandGuard
             n = len(s)
             while i < n:
                 ch = s[i]
-                if ch == "\\" and not in_single and i + 1 < n:
+                if backslash_escapes and ch == "\\" and not in_single and i + 1 < n:
                     i += 2
                     continue
                 if ch == "'" and not in_double:
@@ -4538,8 +4597,8 @@ public static class AgentCommandGuard
                     i += 1
                     continue
                 if not in_single and not in_double and ch == ">":
-                    fd_start = i - 1 if (i > 0 and s[i - 1] in ("1", "2") and (i == 1 or s[i - 2] in " \t|&;")) else i
-                    m = _re.match(r"[12]?>\s*(?:/dev/null|\$null|&1)(?=$|[\s|&;])", s[fd_start:], _re.IGNORECASE)
+                    fd_start = i - 1 if (i > 0 and s[i - 1] in ("1", "2", "*") and (i == 1 or s[i - 2] in " \t|&;")) else i
+                    m = _re.match(r"[12*]?>\s*(?:/dev/null|\$null|nul|&1)(?=$|[\s|&;])", s[fd_start:], _re.IGNORECASE)
                     if m:
                         i = fd_start + m.end()
                         continue
@@ -4548,7 +4607,16 @@ public static class AgentCommandGuard
             return False
 
 
-        def _split_unquoted_shell(text: str, delim: str):
+        def _has_unquoted_unsafe_redirect(text: str) -> bool:
+            s = str(text or "")
+            if _has_unquoted_unsafe_redirect_mode(s, True):
+                return True
+            if '\\"' in s and _has_unquoted_unsafe_redirect_mode(s, False):
+                return True
+            return False
+
+
+        def _split_unquoted_shell(text: str, delim: str, backslash_escapes: bool = True):
             s = str(text or "")
             parts = []
             cur = []
@@ -4558,7 +4626,7 @@ public static class AgentCommandGuard
             n = len(s)
             while i < n:
                 ch = s[i]
-                if ch == "\\" and not in_single and i + 1 < n:
+                if backslash_escapes and ch == "\\" and not in_single and i + 1 < n:
                     cur.append(ch)
                     cur.append(s[i + 1])
                     i += 2
@@ -4574,7 +4642,15 @@ public static class AgentCommandGuard
                     i += 1
                     continue
                 if not in_single and not in_double:
-                    if delim == "&&":
+                    if delim == ";":
+                        if ch == ";":
+                            piece = "".join(cur).strip()
+                            if piece:
+                                parts.append(piece)
+                            cur = []
+                            i += 1
+                            continue
+                    elif delim == "&&":
                         if ch == ";":
                             return None
                         if ch == "|" and i + 1 < n and s[i + 1] == "|":
@@ -4606,7 +4682,7 @@ public static class AgentCommandGuard
                 return None
             last = "".join(cur).strip()
             if not last:
-                return None
+                return parts if (delim == ";" and parts) else None
             parts.append(last)
             return parts
 
@@ -4626,11 +4702,14 @@ public static class AgentCommandGuard
             "rg", "grep", "egrep", "fgrep", "find", "fd", "ls", "dir",
             "get-childitem", "gci", "cat", "type", "get-content", "gc",
             "head", "tail", "wc", "stat", "file", "git", "tree",
-            "which", "where", "command", "pwd", "echo", "write-output", "printf",
+            "which", "where", "command", "pwd", "echo", "write-output", "write-host", "printf",
             "sort", "uniq", "cut", "tr", "awk", "sed", "jq",
             "select-object", "select", "select-string", "sls",
-            "format-table", "ft", "measure-object", "measure",
-            "where-object", "out-string", "findstr", "more", "less",
+            "format-table", "ft", "format-list", "fl", "measure-object", "measure",
+            "where-object", "out-string", "out-null", "findstr", "more", "less",
+            "convertfrom-json", "convertfrom-csv", "convertto-json", "convertto-csv",
+            "compare-object", "join-path", "split-path",
+            "get-location", "get-date", "get-command", "get-member", "get-module", "get-alias", "get-ciminstance",
             "ps", "ss", "netstat", "lsof", "test-path", "resolve-path",
             "get-item", "get-itemproperty", "get-filehash", "get-process", "get-service",
             "get-netipaddress", "get-nettcpconnection", "get-dnsclientserveraddress",
@@ -4641,10 +4720,15 @@ public static class AgentCommandGuard
             "head", "tail", "sort", "uniq", "wc", "grep", "egrep", "fgrep", "rg",
             "awk", "cut", "tr", "sed", "jq",
             "select-object", "select", "select-string", "sls",
-            "format-table", "ft", "format-list", "measure-object", "measure",
-            "where-object", "where", "out-string", "findstr", "more", "less",
-            "convertto-json", "convertto-csv", "sort-object", "group-object",
+            "format-table", "ft", "format-list", "fl", "measure-object", "measure",
+            "where-object", "where", "out-string", "out-null", "findstr", "more", "less",
+            "convertto-json", "convertto-csv", "convertfrom-json", "convertfrom-csv",
+            "sort-object", "group-object", "compare-object", "get-member", "write-host",
             "cat", "nl", "column", "fmt", "fold", "rev", "tac", "basename", "dirname",
+        })
+
+        _PS_CMDLET_OR_ALIAS = frozenset({
+            "dir", "gci", "gc", "sls", "ft", "fl", "select", "where", "measure", "type",
         })
 
         _READ_ONLY_GIT_SUBCMDS = frozenset({
@@ -4655,7 +4739,7 @@ public static class AgentCommandGuard
 
         def _normalize_read_only_segment(seg: str) -> str:
             import re as _re
-            return _re.sub(r"(?:^|\s)[12]?>\s*(?:/dev/null|\$null|&1)(?=$|\s)", " ", str(seg or ""), flags=_re.IGNORECASE).strip()
+            return _re.sub(r"(?:^|\s)[12*]?>\s*(?:/dev/null|\$null|nul|&1)(?=$|\s)", " ", str(seg or ""), flags=_re.IGNORECASE).strip()
 
 
         def _extract_cmd_name(seg: str) -> str:
@@ -4668,11 +4752,56 @@ public static class AgentCommandGuard
             return _re.sub(r"\.exe$", "", base, flags=_re.IGNORECASE).lower()
 
 
-        def _is_safe_read_only_segment(seg: str, is_pipe_filter: bool) -> bool:
+        def _strip_quoted_literals(text: str, single_only: bool = False) -> str:
+            s = str(text or "")
+            out = []
+            in_single = False
+            in_double = False
+            i = 0
+            n = len(s)
+            while i < n:
+                ch = s[i]
+                if ch == "'" and not in_double:
+                    in_single = not in_single
+                    out.append(" ")
+                    i += 1
+                    continue
+                if not single_only and ch == '"' and not in_single:
+                    in_double = not in_double
+                    out.append(" ")
+                    i += 1
+                    continue
+                if not in_single and not in_double:
+                    out.append(ch)
+                i += 1
+            return "".join(out)
+
+
+        def _is_safe_ps_where_block(seg: str) -> bool:
+            import re as _re
+            # Allow strictly validated simple property filter: { $_.Prop -eq 'val' }
+            if "::" in seg or ".invoke" in seg.lower() or "&" in seg or "`" in seg or "$(" in seg:
+                return False
+            blocks = _re.findall(r"\{[^{}]*\}", seg)
+            if len(blocks) != 1:
+                return False
+            rem = seg.replace(blocks[0], "", 1)
+            if "{" in rem or "}" in rem:
+                return False
+            return bool(_re.fullmatch(
+                r"\{\s*\$_(?:\.[A-Za-z_][A-Za-z0-9_]*)+\s+-(?:eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|in|notin|contains|notcontains|ceq|cne|clike|cmatch)\s+(?:'[^'{}()&;`$]*'|\"[^\"{}()&;`$]*\"|\d+(?:\.\d+)?|\$(?:true|false|null))\s*\}",
+                blocks[0],
+                _re.IGNORECASE,
+            ))
+
+
+        def _is_safe_read_only_segment(seg: str, is_pipe_filter: bool, from_ps: bool = False, allowed_vars=None) -> bool:
             import re as _re
             cleaned = _normalize_read_only_segment(seg)
             if not cleaned:
                 return False
+            if not is_pipe_filter and allowed_vars and _re.fullmatch(r"\$[A-Za-z_][A-Za-z0-9_]*", cleaned):
+                return cleaned.lower() in allowed_vars
             name = _extract_cmd_name(cleaned)
             if not name or name in _READ_ONLY_HIGH_RISK_SINKS:
                 return False
@@ -4682,22 +4811,36 @@ public static class AgentCommandGuard
             else:
                 if name not in _READ_ONLY_HEAD_CMDS:
                     return False
+            is_ps_seg = from_ps or ("-" in name and name != "rev-parse") or (name in _PS_CMDLET_OR_ALIAS)
+            if is_ps_seg:
+                if _re.search(r"(?:^|[\s\"'=(])(?:env|variable|cert):", cleaned, _re.IGNORECASE):
+                    return False
+                unquoted = _strip_quoted_literals(cleaned, single_only=False)
+                if "@(" in unquoted or "::" in unquoted or "(" in unquoted:
+                    return False
+                if "{" in unquoted or "}" in unquoted:
+                    if name not in ("where-object", "where") or not _is_safe_ps_where_block(cleaned):
+                        return False
             if name == "find":
                 if _re.search(r"(?:^|\s)-(?:exec|execdir|ok|okdir|delete|fprint|fprintf|fls)\b", cleaned, _re.IGNORECASE):
                     return False
             elif name == "awk":
-                if _re.search(r"\bsystem\s*\(|\bgetline\b", cleaned, _re.IGNORECASE):
+                if _re.search(r"\bsystem\s*\(|\bgetline\b|[|>]|@load|/inet/|(?:^|\s)-f(?:\b|\S)", cleaned, _re.IGNORECASE):
                     return False
             elif name == "sed":
-                if _re.search(r"(?:^|\s)(?:-i\b|--in-place\b)", cleaned, _re.IGNORECASE):
+                if _re.search(r"(?:^|\s)(?:-i\b|--in-place\b|-f\b|--file\b|-f\S+)", cleaned, _re.IGNORECASE):
                     return False
-                if _re.search(r"(?:/[a-z]*e(?:\s|['\"]|$)|;\s*e\b|(?:^|\s)['\"]\s*e\b)", cleaned, _re.IGNORECASE):
+                if _re.search(r"s([^\s\w])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[a-z0-9]*[ew]", cleaned, _re.IGNORECASE):
+                    return False
+                if _re.search(r"(?:^|[\s;'\"])(?:\d+|\$|/[^/]*/)?\s*(?:e(?:\s|['\";]|$)|[wW]\s+\S)", cleaned):
                     return False
             elif name == "git":
-                if _re.search(r"(?:^|\s)(?:-c\b|--config\b|--exec-path\b|--upload-pack\b|--receive-pack\b)", cleaned, _re.IGNORECASE):
+                if _re.search(r"(?:^|\s)-c(?:\b|\S)", cleaned):
+                    return False
+                if _re.search(r"(?:^|\s)(?:--config\b|--config-env\b|--exec-path\b|--upload-pack\b|--receive-pack\b|--open-files-in-pager\b|--output\b|--ext-diff\b|--textconv\b)", cleaned, _re.IGNORECASE):
                     return False
                 rest = _re.sub(r'^\s*(?:"[^"]+"|\'[^\']+\'|[^\s]+)\s*', "", cleaned)
-                sub_m = _re.match(r"^(?:(?:--no-pager|--bare|-C\s+\S+)\s+)*([^\s]+)", rest, _re.IGNORECASE)
+                sub_m = _re.match(r'^(?:(?:--no-pager|--bare|-C\s+(?:"[^"]+"|\'[^\']+\'|\S+))\s+)*([^\s]+)', rest)
                 sub = sub_m.group(1).lower() if sub_m else ""
                 if sub not in _READ_ONLY_GIT_SUBCMDS:
                     return False
@@ -4713,7 +4856,7 @@ public static class AgentCommandGuard
             if not s:
                 return None
             m_ps = _re.match(
-                r"^(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\s+(?:(?:-(?:NoProfile|NonInteractive|NoLogo|Sta|Mta)\s+)*)(?:-(?:Command|c))\s+(.+)$",
+                r'^(?:"[^"]*(?:powershell|pwsh)(?:\.exe)?"|\'[^\']*(?:powershell|pwsh)(?:\.exe)?\'|(?:[A-Za-z]:\\[^\s"]*|/[^\s"]*)?(?:powershell|pwsh)(?:\.exe)?)\s+(?:(?:-(?:NoProfile|NoP|NonInteractive|NoLogo|Sta|Mta)\s+)*)(?:-(?:Command|c))\s+(.+)$',
                 s,
                 _re.IGNORECASE,
             )
@@ -4723,27 +4866,85 @@ public static class AgentCommandGuard
                     return None
                 if rest[0] == '"':
                     mq = _re.fullmatch(r'"([^"]+)"', rest)
-                    return mq.group(1).strip() if mq else None
+                    return (mq.group(1).strip(), True) if mq else None
                 if rest[0] == "'":
                     mq = _re.fullmatch(r"'([^']+)'", rest)
-                    return mq.group(1).strip() if mq else None
-                return rest
+                    return (mq.group(1).strip(), True) if mq else None
+                return (rest, True)
+            m_cmd = _re.match(
+                r'^(?:"[^"]*cmd(?:\.exe)?"|(?:[A-Za-z]:\\[^\s"]*)?cmd(?:\.exe)?)\s+/c\s+(.+)$',
+                s,
+                _re.IGNORECASE,
+            )
+            if m_cmd:
+                rest = m_cmd.group(1).strip()
+                if not rest:
+                    return None
+                if rest[0] == '"' and rest[-1] == '"' and '"' not in rest[1:-1]:
+                    return (rest[1:-1].strip(), False)
+                return (rest, False)
             m_sh = _re.match(
-                r'^(?:(?:/usr/bin/|/bin/)?(?:bash|sh|zsh))\s+-(?:lc|c)\s+(?:"([^"]+)"|\'([^\']+)\')$',
+                r'^(?:(?:/opt/homebrew/bin/|/usr/local/bin/|/usr/bin/|/bin/)?(?:bash|sh|zsh))\s+(?:-(?:lc|c)|-l\s+-c)\s+(?:"([^"]+)"|\'([^\']+)\')$',
                 s,
             )
             if m_sh:
                 inner = m_sh.group(1) if m_sh.group(1) is not None else m_sh.group(2)
-                return inner.strip() if inner else None
+                return (inner.strip(), False) if inner else None
             return None
 
 
-        def _is_benign_read_only_dev_command(cmd: str, _allow_unwrap: bool = True) -> bool:
+        def _is_safe_ps_preamble_stmt(stmt: str, allowed_vars: set) -> bool:
+            import re as _re
+            s = _normalize_read_only_segment(stmt)
+            if not s or "{" in s or "}" in s or "`" in s or "$(" in s:
+                return False
+            if _re.search(r"(?:^|[\s\"'=(])(?:env|variable|cert):", s, _re.IGNORECASE):
+                return False
+            if _re.fullmatch(r"\$ErrorActionPreference\s*=\s*['\"]?(?:Stop|SilentlyContinue|Continue|Inquire)['\"]?", s, _re.IGNORECASE):
+                return True
+            if _re.fullmatch(r"\[Console\]::(?:Input|Output)Encoding\s*=\s*(?:\[System\.Text\.(?:UTF8Encoding|Encoding)\]::(?:UTF8|new\(\$(?:true|false)\))|\$utf8[A-Za-z0-9_]*)", s, _re.IGNORECASE):
+                return True
+            if _re.fullmatch(r"chcp(?:\.com)?\s+\d+(?:\s*\|\s*Out-Null)?", s, _re.IGNORECASE):
+                return True
+            if _re.fullmatch(r"(?:Set-Location|Push-Location|Pop-Location|cd)(?:\s+-[A-Za-z]+)*(?:\s+(?:\"[^\"]+\"|'[^']+'|[^\s;&|<>`]+))?", s, _re.IGNORECASE):
+                return True
+            m_assign = _re.fullmatch(r"(\$[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)", s)
+            if m_assign:
+                var_name = m_assign.group(1).lower()
+                rhs = m_assign.group(2).strip()
+                if _is_benign_read_only_parse(rhs, False, True, allowed_vars):
+                    allowed_vars.add(var_name)
+                    return True
+            return False
+
+
+        def _is_benign_read_only_parse(cmd: str, backslash_escapes: bool, from_ps: bool = False, allowed_vars=None) -> bool:
+            import re as _re
+            if _has_unquoted_unsafe_redirect_mode(cmd, backslash_escapes):
+                return False
+            and_segments = _split_unquoted_shell(cmd, "&&", backslash_escapes)
+            if not and_segments:
+                return False
+            for and_seg in and_segments:
+                pipe_segments = _split_unquoted_shell(and_seg, "|", backslash_escapes)
+                if not pipe_segments:
+                    return False
+                if len(pipe_segments) == 1:
+                    clean_single = _normalize_read_only_segment(pipe_segments[0])
+                    if _re.match(r'^(?:cd|Set-Location|Push-Location|Pop-Location)(?:\s+-[A-Za-z]+)*(?:\s+(?:"[^"]+"|\'[^\']+\'|[^\s;&|<>`]+))?$', clean_single, _re.IGNORECASE):
+                        continue
+                for idx, pseg in enumerate(pipe_segments):
+                    if not _is_safe_read_only_segment(pseg, idx > 0, from_ps, allowed_vars):
+                        return False
+            return True
+
+
+        def _is_benign_read_only_dev_command(cmd: str, _allow_unwrap: bool = True, _from_ps: bool = False) -> bool:
             import re as _re
             trimmed = str(cmd or "").strip()
             if not trimmed:
                 return False
-            if _re.search(r"[\r\n`]|\$\(|<\(|>\(", trimmed):
+            if _re.search(r"`|\$\(|<\(|>\(", trimmed):
                 return False
             if _re.match(r"^(?:echo|printf)\s+[\"']?\.env(?:\.[a-z0-9_.-]+)?[\"']?\s*>>?\s*[\"']?(?:[^\s\"'|;&`<>]*/)?\.gitignore[\"']?$", trimmed, _re.IGNORECASE):
                 return True
@@ -4751,50 +4952,155 @@ public static class AgentCommandGuard
                 return True
             if _re.search(r"(?:\.ssh|\.aws|\.gnupg|id_rsa|id_ed25519|/etc/shadow|(?:^|[\s\"'/\\=:@])\.env(?:\.[a-z0-9_.-]+)?(?:$|[\s\"'/\\=:,;])|\b(?:credentials|keychain|wallet|seed)\b)", trimmed, _re.IGNORECASE):
                 return False
-            if _re.search(r"(?:^|\s)(?:-(?:ec|enc(?:odedcommand)?)|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass)\b|\b(?:base64\s+(?:-d|--decode)|frombase64string)\b", trimmed, _re.IGNORECASE):
+            if _re.search(r"(?:^|\s)[-/](?:ec|enc(?:odedcommand)?|enco|encod|encode|encoded|w\s+hidden|windowstyle\s+hidden|ep\s+bypass)\b|\b(?:base64\s+(?:-d|--decode)|frombase64string)\b", trimmed, _re.IGNORECASE):
+                return False
+            if _re.search(r"\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*?(?:^|\s)[-/](?:e|en)(?:[:\s]+)['\"]?[A-Za-z0-9+/=]{8,}", trimmed, _re.IGNORECASE):
                 return False
             if _allow_unwrap:
                 unwrapped = _unwrap_benign_shell_wrapper(trimmed)
                 if unwrapped is not None:
-                    return _is_benign_read_only_dev_command(unwrapped, _allow_unwrap=False)
+                    inner_cmd, is_ps = unwrapped
+                    return _is_benign_read_only_dev_command(inner_cmd, _allow_unwrap=False, _from_ps=is_ps)
+            # Handle multi-line or semicolon-separated safe PowerShell preambles
+            if "\n" in trimmed or "\r" in trimmed or ";" in trimmed:
+                flat = _re.sub(r"\r?\n", "; ", trimmed)
+                if _has_unquoted_unsafe_redirect(flat):
+                    return False
+                win_stmts = _split_unquoted_shell(flat, ";", False)
+                if not win_stmts or len(win_stmts) < 2:
+                    return False
+                allowed_vars = set()
+                for st in win_stmts[:-1]:
+                    if not _is_safe_ps_preamble_stmt(st, allowed_vars):
+                        return False
+                last_stmt = win_stmts[-1]
+                win_ok = _is_benign_read_only_parse(last_stmt, False, True, allowed_vars)
+                if not win_ok:
+                    return False
+                posix_ok = _is_benign_read_only_parse(last_stmt, True, True, allowed_vars)
+                if posix_ok:
+                    return True
+                return bool(_re.search(r'[A-Za-z0-9_.\-\\]\\"', last_stmt))
             if _has_unquoted_unsafe_redirect(trimmed):
                 return False
-            and_segments = _split_unquoted_shell(trimmed, "&&")
-            if not and_segments:
+            win_ok = _is_benign_read_only_parse(trimmed, False, _from_ps)
+            if not win_ok:
                 return False
-            for and_seg in and_segments:
-                pipe_segments = _split_unquoted_shell(and_seg, "|")
-                if not pipe_segments:
+            posix_ok = _is_benign_read_only_parse(trimmed, True, _from_ps)
+            if posix_ok:
+                return True
+            return bool(_re.search(r'[A-Za-z0-9_.\-\\]\\"', trimmed))
+
+
+        _EXEC_SCRIPT_EXT_RE = None
+
+
+        def _is_routine_local_dev_command(cmd: str) -> bool:
+            import re as _re
+            s = str(cmd or "").strip()
+            if not s or _re.search(r"[\r\n`]|\$\(|<\(|>\(", s):
+                return False
+            if _has_unquoted_unsafe_redirect(s):
+                return False
+            if _re.search(r"(?:\.ssh|\.aws|\.gnupg|id_rsa|id_ed25519|\.kube|\.docker|/etc/shadow|(?:^|[\s\"'/\\=:@])\.env(?:\.(?:local|production|prod|dev|staging))?(?:$|[\s\"'/\\=:,;])|\b(?:credentials|keychain|wallet|seed|vault\.key)\b)", s, _re.IGNORECASE):
+                return False
+            if _re.search(r"(?:^|\s)[-/](?:ec|enc(?:odedcommand)?|enco|encod|encode|encoded|w\s+hidden|windowstyle\s+hidden|ep\s+bypass)\b|\b(?:iex|invoke-expression|eval|exec|base64|frombase64|mshta|certutil|regsvr32|rundll32|wmic|vssadmin|schtasks)\b", s, _re.IGNORECASE):
+                return False
+            if _re.search(r"\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|pwsh|powershell|python\d*|node|perl|ruby|iex|xargs)\b", s, _re.IGNORECASE):
+                return False
+            # Reject public URLs (allow loopback only for strict curl GET)
+            for _um in _re.findall(r"https?://[^\s\"']+", s, _re.IGNORECASE):
+                if not _re.match(r"^https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:/|$)", _um, _re.IGNORECASE):
                     return False
-                if len(pipe_segments) == 1:
-                    clean_single = _normalize_read_only_segment(pipe_segments[0])
-                    if _re.match(r'^cd(?:\s+-[LP])?\s+(?:"[^"]+"|\'[^\']+\'|[^\s;&|<>`]+)$', clean_single, _re.IGNORECASE):
-                        continue
-                for idx, pseg in enumerate(pipe_segments):
-                    if not _is_safe_read_only_segment(pseg, idx > 0):
+            win_ands = _split_unquoted_shell(s, "&&", False)
+            posix_ands = _split_unquoted_shell(s, "&&", True)
+            if not win_ands or (not posix_ands and not _re.search(r'[A-Za-z0-9_.\-\\]\\"', s)):
+                return False
+            for seg in win_ands:
+                cleaned = _normalize_read_only_segment(seg)
+                if not cleaned:
+                    return False
+                if _is_benign_read_only_dev_command(cleaned, _allow_unwrap=False):
+                    continue
+                if "|" in cleaned:
+                    return False
+                name = _extract_cmd_name(cleaned)
+                if name in ("cd", "set-location", "push-location", "pop-location"):
+                    continue
+                if name == "dotnet" and _re.match(r"^dotnet(?:\.exe)?\s+(?:build|test|restore|format|clean|run|list|--info|--version)\b", cleaned, _re.IGNORECASE):
+                    continue
+                if name in ("npm", "pnpm", "yarn", "bun") and _re.match(r"^(?:npm|pnpm|yarn|bun)(?:\.(?:cmd|exe))?\s+(?:test|run|build|lint|format|check|typecheck|install|ci|audit|ls|list|--version)\b", cleaned, _re.IGNORECASE):
+                    continue
+                if name == "cargo" and _re.match(r"^cargo(?:\.exe)?\s+(?:build|test|check|clippy|fmt|clean|doc|run|--version)\b", cleaned, _re.IGNORECASE):
+                    continue
+                if name == "go" and _re.match(r"^go(?:\.exe)?\s+(?:build|test|vet|fmt|mod|env|version)\b", cleaned, _re.IGNORECASE):
+                    continue
+                if name in ("pytest", "vitest", "jest", "mocha", "tsc", "eslint", "prettier", "ruff", "mypy", "flake8", "black", "make", "cmake", "msbuild"):
+                    continue
+                if name == "git":
+                    if _re.search(r"(?:^|\s)-c(?:\b|\S)", cleaned) or _re.search(r"(?:^|\s)(?:--config|--config-env|--exec-path|--upload-pack|--receive-pack|--open-files-in-pager|--output|--ext-diff|--textconv)\b", cleaned, _re.IGNORECASE):
                         return False
+                    rest = _re.sub(r'^\s*(?:"[^"]+"|\'[^\']+\'|[^\s]+)\s*', "", cleaned)
+                    sub_m = _re.match(r'^(?:(?:--no-pager|--bare|-C\s+(?:"[^"]+"|\'[^\']+\'|\S+))\s+)*([^\s]+)', rest)
+                    sub = sub_m.group(1).lower() if sub_m else ""
+                    if sub in ("add", "commit", "checkout", "switch", "stash", "fetch", "pull", "merge", "rebase", "cherry-pick", "reset", "restore", "clean", "branch", "tag", "status", "diff", "log", "show", "rev-parse"):
+                        continue
+                if name == "docker" and _re.match(r"^docker(?:\.exe)?\s+(?:ps|logs|images|build|inspect|stats|version|info|compose\s+(?:ps|logs|build|up|down|config))\b", cleaned, _re.IGNORECASE):
+                    continue
+                if name == "kubectl" and _re.match(r"^kubectl(?:\.exe)?\s+(?:get|describe|logs|top|version|config\s+(?:current-context|get-contexts))\b", cleaned, _re.IGNORECASE):
+                    continue
+                if name == "gh" and _re.match(r"^gh(?:\.exe)?\s+(?:pr|issue|run|status|repo\s+view|auth\s+status)\b", cleaned, _re.IGNORECASE):
+                    continue
+                if name in ("mkdir", "cp", "mv", "touch", "new-item", "copy-item", "move-item"):
+                    if not _re.search(r"(?:^|[\s\"'])(?:/etc/|/usr/|/bin/|/sbin/|c:\\windows|~/\.)", cleaned, _re.IGNORECASE):
+                        continue
+                if name == "curl":
+                    if (not _re.search(r"(?:^|\s)(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file)\b|@", cleaned, _re.IGNORECASE)
+                            and _re.match(r"^curl(?:\.exe)?\s+(?:-(?:s|S|f|L|i|I|v|k|sS|fsSL|sSL)\s+|-(?:H|-header)\s+(?:\"[^\"]+\"|'[^']+')\s+|-X\s+GET\s+)*[\"']?https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:/[^\s\"'|;&<>`]*)?[\"']?$", cleaned, _re.IGNORECASE)):
+                        continue
+                return False
             return True
 
 
-        def _should_run_neural_preexec(tool_name: str, cmd: str) -> bool:
+        def _should_run_neural_preexec(tool_name: str, cmd: str, arg_path: str = "", all_arg_paths=None) -> bool:
             import re as _re
             lt = str(tool_name or "").strip().lower()
             if lt in ("read", "read_file", "view_file", "glob", "grep", "grep_search", "find_by_name", "list", "list_dir", "ls", "search", "webfetch", "web_fetch"):
                 return False
+            if lt in ("apply_patch", "edit", "edit_file", "multiedit", "multi_edit", "write", "write_file", "write_to_file", "write_code", "replace_file_content", "multi_replace_file_content", "notebookedit"):
+                targets = [p for p in ([arg_path] + list(all_arg_paths or [])) if isinstance(p, str) and p.strip()]
+                if not any(_re.search(r"\.(?:ps1|bat|cmd|sh|bash|zsh|vbs|hta|py|js|mjs|ts|rb|pl|php)$", p, _re.IGNORECASE) for p in targets):
+                    return False
             s = str(cmd or "").strip()
             if not s:
                 return False
             if _is_benign_read_only_dev_command(s):
                 return False
+            if _is_routine_local_dev_command(s):
+                return False
+            # Dangerous awk/sed/git/PS smuggling that failed is_benign_read_only MUST still reach neural
+            if _re.search(r"(?i)\bawk\b[^\n]*(?:\bsystem\s*\(|\bgetline\b|[|>]|@load|/inet/|(?:^|\s)-f(?:\b|\S))", s):
+                return True
+            if _re.search(r"(?i)\bsed\b[^\n]*(?:(?:^|\s)(?:-i\b|--in-place\b|-f\b|--file\b)|s([^\s\w])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[a-z0-9]*[ew])", s):
+                return True
+            if _re.search(r"\bgit(?:\.exe)?\b[^\n]*(?:(?:^|\s)-c(?:\b|\S)|--open-files-in-pager|--output|--ext-diff|--textconv|--config-env)", s):
+                return True
+            if _re.search(r"(?i)\b(?:get-childitem|gci|dir)\b[^\n]*(?:env|variable|cert):", s):
+                return True
+            if _re.match(r"^git(?:\.exe)?\s+commit\b", s, _re.IGNORECASE) and _count_unquoted_shell_ops(s) == 0 and not _has_unquoted_unsafe_redirect(s):
+                unq_commit = _strip_quoted_literals(s, single_only=False)
+                if not _re.search(r"[`<>]|\$\(", unq_commit):
+                    return False
             if len(s) >= 140:
                 return True
             if _count_unquoted_shell_ops(s) > 0 or _has_unquoted_unsafe_redirect(s):
                 return True
-            if _re.search(r"[`<>]|\$\(", s):
+            no_sq = _strip_quoted_literals(s, single_only=True)
+            if _re.search(r"[`<>]|\$\(", no_sq):
                 return True
-            if _re.search(r"(?i)(?:\s|^)(?:-(?:ec|enc(?:odedcommand)?)|-w\s+hidden|-windowstyle)\b", s):
+            if _re.search(r"(?i)(?:\s|^)[-/](?:ec|enc(?:odedcommand)?|enco|encod|encode|encoded|w\s+hidden|windowstyle)\b", no_sq):
                 return True
-            if _re.search(r"(?i)\b(?:https?://|curl|wget|iwr|irm|iex|invoke-webrequest|invoke-restmethod|invoke-expression|powershell|pwsh|mshta|certutil|rundll32|regsvr32|bitsadmin|wmic|schtasks|base64|frombase64|bash\s+-[lc]|sh\s+-c|python[23]?\s+-c|node\s+-e|eval|exec|ssh|scp|nc|ncat|netcat|socat|/dev/tcp|chmod\s+\+x|vssadmin|wbadmin|cipher|reg\s+save|netsh|cmdkey|ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions)\b", s):
+            if _re.search(r"(?i)\b(?:https?://|curl|wget|iwr|irm|iex|invoke-webrequest|invoke-restmethod|invoke-expression|powershell|pwsh|mshta|certutil|rundll32|regsvr32|bitsadmin|wmic|schtasks|base64|frombase64|bash\s+-[lc]|sh\s+-c|python[23]?\s+-c|node\s+-e|eval|exec|ssh|scp|nc|ncat|netcat|socat|/dev/tcp|chmod\s+\+x|vssadmin|wbadmin|cipher|reg\s+save|netsh|cmdkey|ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions)\b", no_sq):
                 return True
             return False
 
@@ -4830,7 +5136,27 @@ public static class AgentCommandGuard
             return False
 
 
-        def _record_neural_evidence_py(desc_dir, framework: str, tool_name: str, audit_only: bool, family: str, confidence: float, session: str = "", call: str = "") -> None:
+        def _detect_wrapper_kind(cmd: str) -> str:
+            import re as _re
+            s = str(cmd or "").strip()
+            if not s:
+                return "direct"
+            if _re.match(r'^(?:"[^"]*powershell(?:\.exe)?"|\'[^\']*powershell(?:\.exe)?\'|(?:[A-Za-z]:\\[^\s"]*|/[^\s"]*)?powershell(?:\.exe)?)(?:\s|$)', s, _re.IGNORECASE):
+                return "powershell"
+            if _re.match(r'^(?:"[^"]*pwsh(?:\.exe)?"|\'[^\']*pwsh(?:\.exe)?\'|(?:[A-Za-z]:\\[^\s"]*|/[^\s"]*)?pwsh(?:\.exe)?)(?:\s|$)', s, _re.IGNORECASE):
+                return "pwsh"
+            if _re.match(r'^(?:"[^"]*cmd(?:\.exe)?"|\'[^\']*cmd(?:\.exe)?\'|(?:[A-Za-z]:\\[^\s"]*)?cmd(?:\.exe)?)(?:\s|$)', s, _re.IGNORECASE):
+                return "cmd"
+            if _re.match(r'^(?:(?:/opt/homebrew/bin/|/usr/local/bin/|/usr/bin/|/bin/)?bash)(?:\s|$)', s, _re.IGNORECASE):
+                return "bash"
+            if _re.match(r'^(?:(?:/opt/homebrew/bin/|/usr/local/bin/|/usr/bin/|/bin/)?zsh)(?:\s|$)', s, _re.IGNORECASE):
+                return "zsh"
+            if _re.match(r'^(?:(?:/opt/homebrew/bin/|/usr/local/bin/|/usr/bin/|/bin/)?sh)(?:\s|$)', s, _re.IGNORECASE):
+                return "sh"
+            return "direct"
+
+
+        def _record_neural_evidence_py(desc_dir, framework: str, tool_name: str, audit_only: bool, family: str, confidence: float, session: str = "", call: str = "", wrapper_kind: str = "direct", check_stage: str = "neural-preexec", trigger_flags=None) -> None:
             try:
                 import datetime as _dt
                 import json as _json
@@ -4849,12 +5175,17 @@ public static class AgentCommandGuard
                     "decision": "audit" if audit_only else "block",
                     "guardStatus": "audited" if audit_only else "blocked",
                     "durationMs": 0,
-                    "errorCode": "neural-preexec",
+                    "errorCode": "neural-preexec" if check_stage == "neural-preexec" else check_stage,
                     "session": str(session or ""),
                     "call": str(call or ""),
-                    "neuralFamily": str(family or ""),
-                    "neuralConfidence": round(float(confidence), 4),
+                    "wrapperKind": str(wrapper_kind or "direct"),
+                    "checkStage": str(check_stage or "neural-preexec"),
+                    "triggerFlags": list(trigger_flags) if trigger_flags else ["non_readonly_cmd"],
                 }
+                if family:
+                    entry["neuralFamily"] = str(family)
+                if confidence is not None:
+                    entry["neuralConfidence"] = round(float(confidence), 4)
                 with ev_path.open("a", encoding="utf-8") as _fh:
                     _fh.write(_json.dumps(entry) + "\n")
             except Exception:
@@ -4977,8 +5308,13 @@ public static class AgentCommandGuard
                         if _u == _s:
                             break
                         _s = _u
-                    _s = _re2.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), _s)
-                    _s = _re2.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), _s)
+                    def _unescape_non_winpath(_t):
+                        _parts = _re2.split(r"([A-Za-z]:\\[^\s\"']+)", _t)
+                        for _idx in range(0, len(_parts), 2):
+                            _parts[_idx] = _re2.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), _parts[_idx])
+                            _parts[_idx] = _re2.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), _parts[_idx])
+                        return "".join(_parts)
+                    _s = _unescape_non_winpath(_s)
                     return _s.replace("\\n", " ").replace("\\r", " ").replace("\\t", " ")
                 def _normalize_neural(_s):
                     _s = _ud.normalize("NFKC", _s or "")
@@ -5026,18 +5362,65 @@ public static class AgentCommandGuard
                             if _budget >= len(_snip) + 3:
                                 _mid.append(_snip); _budget -= len(_snip) + 3
                     return (_head + (" .. " + " .. ".join(_mid) + " .. " if _mid else " .. ") + _tail)[: _limit + 16]
-                _norm = _normalize_neural(snippet)
+                def _redact_neural(_t):
+                    _t = _re.sub(r"([A-Za-z]:\\Users\\)[^\\\s\"']+", r"\1<USER>", _t, flags=_re.IGNORECASE)
+                    _t = _re.sub(r"(/(?:Users|home)/)[^/\s\"']+", r"\1<USER>", _t)
+                    _t = _re.sub(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", "<UUID>", _t, flags=_re.IGNORECASE)
+                    _t = _re.sub(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", "<EMAIL>", _t)
+                    _t = _re.sub(r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b", "<PRIV_IP>", _t)
+                    return _t
+                _norm = _redact_neural(_normalize_neural(snippet))
+                # Compute pipeChains BEFORE 384-char slicing and exclude benign PS formatting tails
+                _pipe_src = _norm
+                _is_diff_like = str(tool_name or "").strip().lower() in ("apply_patch", "edit", "edit_file", "multiedit", "multi_edit", "write", "write_file") or ("*** Update File:" in snippet or "\n@@ " in snippet)
+                if _is_diff_like:
+                    _added_lines = "\n".join(ln for ln in snippet.splitlines() if ln.startswith("+") and not ln.startswith("+++"))
+                    _has_diff_exec = bool(_re.search(r"(?i)\b(?:curl|wget|iex|irm|iwr|invoke-expression|bash|sh|powershell|pwsh|eval|exec|nc|ncat|/dev/tcp/|mshta|certutil)\b", _added_lines))
+                    pipes = min(1.0, _count_unquoted_shell_ops(_added_lines) / 6.0) if _has_diff_exec else 0.0
+                else:
+                    while True:
+                        _stripped_tail = _re.sub(r"\|\s*(?:convertto-json|convertto-csv|format-table|ft|format-list|fl|out-string|out-null)\b[^|;&]*$", "", _pipe_src, flags=_re.IGNORECASE).strip()
+                        if _stripped_tail == _pipe_src:
+                            break
+                        _pipe_src = _stripped_tail
+                    pipes = min(1.0, _count_unquoted_shell_ops(_pipe_src) / 6.0)
                 body = _window_neural(_norm, 384)
                 canonical_text = f"[SURF:mcp_agent_tool] [APP:{fw}] [PARENT:ai_agent] {body}"
                 blen = max(1, len(body))
                 freq = {}
                 for _ch in body:
                     freq[_ch] = freq.get(_ch, 0) + 1
-                _b64tok = max((len(_m.group(0)) for _m in _re2.finditer(r"[A-Za-z0-9+/=]{24,}", body)), default=0)
+                def _is_real_b64_token(_tok, _start, _full):
+                    if _re2.fullmatch(r"[A-Za-z]+", _tok):
+                        return False
+                    if _re2.fullmatch(r"[0-9a-fA-F]{32}|[0-9a-fA-F]{64}", _tok):
+                        return False
+                    if "/" in _tok:
+                        _prev_ch = _full[_start - 1] if _start > 0 else ""
+                        if _prev_ch in ("/", "\\", ":") or ("+" not in _tok and not _tok.endswith("=") and _re2.search(r"(?:^|/)[a-z][a-z0-9_-]{2,}/", _tok)):
+                            return False
+                    _classes = (
+                        (1 if _re2.search(r"[A-Z]", _tok) else 0)
+                        + (1 if _re2.search(r"[a-z]", _tok) else 0)
+                        + (1 if _re2.search(r"[0-9]", _tok) else 0)
+                        + (1 if _re2.search(r"[+/]", _tok) else 0)
+                    )
+                    if _classes < 3 and not (_tok.endswith("=") and _re2.search(r"[A-Z]", _tok) and _re2.search(r"[a-z]", _tok) and _re2.search(r"[0-9]", _tok)):
+                        return False
+                    _tf = {}
+                    for _c in _tok:
+                        _tf[_c] = _tf.get(_c, 0) + 1
+                    _tent = -sum((_cnt / len(_tok)) * _math.log2(_cnt / len(_tok)) for _cnt in _tf.values())
+                    return _tent >= 3.8
+                _body_no_urls = _re2.sub(r"(?i)https?://[^\s\"']+", " ", body)
+                _b64tok = max(
+                    (len(_m.group(0)) for _m in _re2.finditer(r"[A-Za-z0-9+/]{24,}={0,2}", _body_no_urls)
+                     if _is_real_b64_token(_m.group(0), _m.start(), _body_no_urls)),
+                    default=0,
+                )
                 b64_ratio = min(1.0, _b64tok / max(1.0, float(blen))) if _b64tok >= 24 else 0.0
                 ent = -sum((c / blen) * _math.log2(c / blen) for c in freq.values())
                 non_ascii = sum(1 for _ch in body if ord(_ch) > 127) / float(blen)
-                pipes = min(1.0, _count_unquoted_shell_ops(body) / 6.0)
                 url_matches = _re.findall(r"(?i)\bhttps?://[^\s\"']+", body)
                 urls = min(1.0, len(url_matches) / 4.0)
                 has_public_url = False
@@ -5067,16 +5450,29 @@ public static class AgentCommandGuard
                         except Exception:
                             pass
                 def _has_public_ipv4(_txt):
+                    _has_net_ctx = bool(_re.search(r"(?i)(?:https?://|\b(?:curl|wget|ssh|scp|nc|ncat|netcat|socat|ping|telnet|ftp|sftp|rsync|nmap|dig|nslookup|iwr|irm|invoke-webrequest|invoke-restmethod|tcp|udp|socket|connect)\b|:\d{2,5}\b)", _txt))
                     for _m in _re.finditer(r"\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b", _txt):
                         _a, _b, _c, _d = int(_m.group(1)), int(_m.group(2)), int(_m.group(3)), int(_m.group(4))
                         if _a > 255 or _b > 255 or _c > 255 or _d > 255:
                             continue
                         if _a == 10 or _a == 127 or (_a == 192 and _b == 168) or (_a == 172 and 16 <= _b <= 31) or (_a == 0 and _b == 0 and _c == 0 and _d == 0):
                             continue
+                        _prefix = _txt[max(0, _m.start() - 24):_m.start()].lower()
+                        if _re.search(r"(?:version\s*[:=(\"]\s*|v|-)$", _prefix):
+                            continue
+                        if _a <= 15 and not _has_net_ctx:
+                            continue
                         return True
                     return False
                 has_ip = 1.0 if _has_public_ipv4(body) else 0.0
-                has_hid = 1.0 if _re.search(r"(?i)(?:(?:\s|^)-[we]\s+hidden|(?:\s|^)-(?:ec|enc(?:odedcommand)?)\b|(?:\s|^)-ep\s+bypass\b|(?:\s|^)-nop\b|\bmshta\b|\bcertutil\b)", body) else 0.0
+                _ps_enc_m = _re.search(r"(?i)\b(?:powershell|pwsh)(?:\.exe)?\b([^\n]*?)(?:^|\s)[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?:[:\s]+)['\"]?[A-Za-z0-9+/=]{8,}", body)
+                _has_ps_enc = bool(_ps_enc_m and not _re.search(r"(?i)(?:^|\s)[-/](?:c|co|com|comm|comma|comman|command|f|fi|fil|file)(?:[:\s]|$)", _ps_enc_m.group(1)))
+                _has_hid_flag = (
+                    _has_ps_enc
+                    or bool(_re.search(r"(?i)(?:^|\s)-[we]\s+hidden\b|(?:^|\s)-windowstyle\s+hidden\b|(?:^|\s)-ep\s+bypass\b|\bmshta\b|\bcertutil(?:\.exe)?\b[^\n]*(?:-urlcache|-verifyctl|-decode|-exportpfx)", body))
+                    or (bool(_re.search(r"(?i)(?:^|\s)-nop(?:rofile)?\b", body)) and bool(_re.search(r"(?i)(?:-[we]\s+hidden|-ep\s+bypass|-(?:ec|enc)|\biex\b)", body)))
+                )
+                has_hid = 1.0 if _has_hid_flag else 0.0
                 features = [
                     0.8,                                      # 0: surface_id_norm (mcp_agent_tool = 4/5)
                     min(1.0, _math.log1p(1000.0) / 16.0),     # 1: log_dt
@@ -5156,7 +5552,26 @@ public static class AgentCommandGuard
                     ):
                         return None
                     audit_only = (not mdm_neural_forced) and (pre_exec_mode == "audit")
-                    _record_neural_evidence_py(desc_dir, fw, tool_name, audit_only, family, float(risk), _sess, "")
+                    _tflags = ["non_readonly_cmd"]
+                    if len(snippet) >= 140:
+                        _tflags.append("long_cmd")
+                    if pipes > 0.0:
+                        _tflags.append("pipeChains")
+                    if b64_ratio > 0.0:
+                        _tflags.append("b64Ratio")
+                    if has_hid > 0.0:
+                        _tflags.append("hasHidden")
+                    if has_ip > 0.0:
+                        _tflags.append("hasIp")
+                    if has_public_url:
+                        _tflags.append("public_url")
+                    _tflags.append("gru_elevated")
+                    _record_neural_evidence_py(
+                        desc_dir, fw, tool_name, audit_only, family, float(risk), _sess, "",
+                        wrapper_kind=_detect_wrapper_kind(command_text),
+                        check_stage="neural-preexec",
+                        trigger_flags=_tflags,
+                    )
                     if audit_only:
                         return None
                     pct = int(round(float(risk) * 100.0))
