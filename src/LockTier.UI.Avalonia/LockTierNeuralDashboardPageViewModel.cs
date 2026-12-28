@@ -135,7 +135,7 @@ public sealed record NeuralTrackedEntityRow(
 /// updates from <c>guard.opendkg.org</c>, live detections + inspector, and local benign allowlist.
 /// Enterprise builds attach MDM governance and OCSF v1.1 SIEM formatting via <see cref="EnterpriseOcsfFormatter"/>.
 /// </summary>
-public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel, IDisposable
+public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel, IActivatablePage, IDisposable
 {
     private readonly IUserInteraction _ui;
     private readonly NeuralGuardSettingsStore _settingsStore = new();
@@ -173,6 +173,9 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     private int _scoredFlushScheduled;
     private const int MaxRecentScoredEvents = 100;
     private const int MaxTrackedEntitiesDisplayed = 64;
+    private long _localEventsScored;
+    private long _lastHealthEventsScored;
+    private int _lastHealthTrackedEntities;
     private DateTimeOffset _lastLiveHealthRefreshUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastFindingHealthRefreshUtc = DateTimeOffset.MinValue;
 
@@ -1872,9 +1875,12 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             StatusText = EdgeJudgeEnabled
                 ? "LockTier Neural active: 99.9% scored locally on CPU; ~0.1% suspicious events verified via zero-PII numeric vectors on guard.opendkg.org (zero server storage)."
                 : "LockTier Neural active in 100% local Stage-1 mode on your CPU (Edge Judge OFF, 0 outbound calls).";
-            EventsScoredText = health.EventsScored.ToString("N0", CultureInfo.InvariantCulture);
-            TrackedEntitiesText = $"{health.TrackedEntities:N0} / 4,096";
+            _lastHealthEventsScored = health.EventsScored;
+            _lastHealthTrackedEntities = health.TrackedEntities;
+            EventsScoredText = Math.Max(_lastHealthEventsScored, _localEventsScored).ToString("N0", CultureInfo.InvariantCulture);
+            TrackedEntitiesText = $"{Math.Max(_lastHealthTrackedEntities, TrackedEntities.Count):N0} / 4,096";
             LatencyP50Text = health.P50LatencyMs > 0 ? $"{health.P50LatencyMs:0.0} ms" : "< 2 ms";
+            OnPropertyChanged(nameof(CompactMetricsText));
         }
         else if (!NeuralEnabled)
         {
@@ -2562,10 +2568,16 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         }
 
         var processed = 0;
+        var lastLatencyMs = 0f;
         while (processed < 64 && _pendingScoredEvents.TryDequeue(out var item))
         {
             processed++;
+            _localEventsScored++;
             var (ev, score, nowUtc) = item;
+            if (score.LatencyMs > 0f)
+            {
+                lastLatencyMs = score.LatencyMs;
+            }
             var surfaceLabel = FormatSurfaceLabel(ev.Surface);
             var appFamily = string.IsNullOrWhiteSpace(ev.AppFamily) ? "unknown" : ev.AppFamily.Trim();
             var verdict = score.HighConfidence ? "HIGH CONF" : (score.Advisory ? "ADVISORY" : "CLEAR");
@@ -2651,12 +2663,28 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
 
         if (processed > 0)
         {
+            EventsScoredText = Math.Max(_lastHealthEventsScored, _localEventsScored)
+                .ToString("N0", CultureInfo.InvariantCulture);
+            TrackedEntitiesText = $"{Math.Max(_lastHealthTrackedEntities, TrackedEntities.Count):N0} / 4,096";
+            if (lastLatencyMs > 0f && (LatencyP50Text is "—" or "< 2 ms"))
+            {
+                LatencyP50Text = $"{lastLatencyMs:0.0} ms";
+            }
+
             OnPropertyChanged(nameof(HasRecentScoredEvents));
             OnPropertyChanged(nameof(HasNoRecentScoredEvents));
             OnPropertyChanged(nameof(ScoredEventsTabLabel));
             OnPropertyChanged(nameof(HasTrackedEntities));
             OnPropertyChanged(nameof(HasNoTrackedEntities));
             OnPropertyChanged(nameof(TrackedEntitiesTabLabel));
+            OnPropertyChanged(nameof(CompactMetricsText));
+
+            var nowUtc = DateTimeOffset.UtcNow;
+            if (nowUtc - _lastLiveHealthRefreshUtc >= TimeSpan.FromSeconds(5))
+            {
+                _lastLiveHealthRefreshUtc = nowUtc;
+                _ = RefreshHealthAsync();
+            }
         }
 
         if (!_pendingScoredEvents.IsEmpty && Interlocked.CompareExchange(ref _scoredFlushScheduled, 1, 0) == 0)
@@ -2667,6 +2695,18 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
                 TaskContinuationOptions.None,
                 TaskScheduler.Default);
         }
+    }
+
+    public void Activate()
+    {
+        if (NeuralEnabled && !_disposed)
+        {
+            _ = RefreshHealthAsync();
+        }
+    }
+
+    public void Deactivate()
+    {
     }
 
     public void Dispose()

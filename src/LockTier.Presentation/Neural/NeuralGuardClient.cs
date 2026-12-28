@@ -554,6 +554,10 @@ public sealed class NeuralGuardClient : IDisposable
                 : localScore;
 
             EventScored?.Invoke(ev, finalScore);
+            if (finalScore.Advisory || finalScore.HighConfidence)
+            {
+                FindingRaised?.Invoke(ev, finalScore);
+            }
             return finalScore;
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
@@ -2144,18 +2148,14 @@ public sealed class NeuralGuardClient : IDisposable
                 try
                 {
                     var score = await ScoreAsync(ev, ct).ConfigureAwait(false);
-                    if (score is not null && (score.Advisory || score.HighConfidence))
+                    if (score is not null && score.HighConfidence)
                     {
-                        FindingRaised?.Invoke(ev, score);
-                        if (score.HighConfidence)
-                        {
-                            var activeVer = _activeModelVersion;
-                            _ = TryShareAnonymousFindingAsync(
-                                ev,
-                                score,
-                                string.IsNullOrWhiteSpace(activeVer) ? "1.3.5" : activeVer,
-                                ct: CancellationToken.None);
-                        }
+                        var activeVer = _activeModelVersion;
+                        _ = TryShareAnonymousFindingAsync(
+                            ev,
+                            score,
+                            string.IsNullOrWhiteSpace(activeVer) ? "1.3.6" : activeVer,
+                            ct: CancellationToken.None);
                     }
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)

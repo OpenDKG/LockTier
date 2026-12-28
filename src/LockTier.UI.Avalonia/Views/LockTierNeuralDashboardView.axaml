@@ -116,7 +116,7 @@
 
       <!-- 5 KPI Cards (clickable shortcuts into live Scored Events / Detections / Tracked Entities) -->
       <Grid ColumnDefinitions="*,14,*,14,*,14,*,14,*">
-        <Button Grid.Column="0" Command="{Binding ShowScoredEventsTabCommand}" Padding="0" Background="Transparent" BorderThickness="0"
+        <Button Grid.Column="0" Classes="ghost" Command="{Binding ShowScoredEventsTabCommand}" Padding="0" Background="Transparent" BorderThickness="0"
                 HorizontalAlignment="Stretch" VerticalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Cursor="Hand"
                 ToolTip.Tip="Click to inspect the live feed of recently scored local events">
           <Border Classes="card" Padding="14,10">
@@ -130,7 +130,7 @@
             </StackPanel>
           </Border>
         </Button>
-        <Button Grid.Column="2" Command="{Binding ShowHighConfDetectionsCommand}" Padding="0" Background="Transparent" BorderThickness="0"
+        <Button Grid.Column="2" Classes="ghost" Command="{Binding ShowHighConfDetectionsCommand}" Padding="0" Background="Transparent" BorderThickness="0"
                 HorizontalAlignment="Stretch" VerticalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Cursor="Hand"
                 ToolTip.Tip="Click to filter high-confidence behavioral detections">
           <Border Classes="card" Padding="14,10">
@@ -144,7 +144,7 @@
             </StackPanel>
           </Border>
         </Button>
-        <Button Grid.Column="4" Command="{Binding ShowAdvisoryDetectionsCommand}" Padding="0" Background="Transparent" BorderThickness="0"
+        <Button Grid.Column="4" Classes="ghost" Command="{Binding ShowAdvisoryDetectionsCommand}" Padding="0" Background="Transparent" BorderThickness="0"
                 HorizontalAlignment="Stretch" VerticalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Cursor="Hand"
                 ToolTip.Tip="Click to filter advisory review signals">
           <Border Classes="card" Padding="14,10">
@@ -158,7 +158,7 @@
             </StackPanel>
           </Border>
         </Button>
-        <Button Grid.Column="6" Command="{Binding ShowTrackedEntitiesTabCommand}" Padding="0" Background="Transparent" BorderThickness="0"
+        <Button Grid.Column="6" Classes="ghost" Command="{Binding ShowTrackedEntitiesTabCommand}" Padding="0" Background="Transparent" BorderThickness="0"
                 HorizontalAlignment="Stretch" VerticalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Cursor="Hand"
                 ToolTip.Tip="Click to inspect apps and processes currently tracked in local Neural memory">
           <Border Classes="card" Padding="14,10">
