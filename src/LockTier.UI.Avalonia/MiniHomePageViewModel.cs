@@ -18,13 +18,86 @@ public sealed record MiniMetricTile(
     string Value,
     string Tone = "default",
     string? TargetShieldId = null,
-    string? TargetAgentFilter = null)
+    string? TargetAgentFilter = null,
+    string? TargetSubView = null,
+    bool IsClickable = false)
 {
     public bool IsToneOk => string.Equals(Tone, "ok", StringComparison.OrdinalIgnoreCase);
     public bool IsToneWarn => string.Equals(Tone, "warn", StringComparison.OrdinalIgnoreCase);
     public bool IsToneCritical => string.Equals(Tone, "critical", StringComparison.OrdinalIgnoreCase);
     public bool IsToneAccent => string.Equals(Tone, "accent", StringComparison.OrdinalIgnoreCase);
     public bool IsToneDefault => !IsToneOk && !IsToneWarn && !IsToneCritical && !IsToneAccent;
+}
+
+public sealed record MiniGuardHitRow(ThreatShieldHitRecord Hit)
+{
+    public string Decision => Hit.Decision;
+    public string Indicator => Hit.Indicator;
+    public string Detail => Hit.Detail;
+    public string TimeLabel => Hit.TimeLabel;
+
+    public bool IsCritical => ClassifyVerdict(Hit.Decision) == "critical";
+    public bool IsWarn => ClassifyVerdict(Hit.Decision) == "warn";
+    public bool IsOk => ClassifyVerdict(Hit.Decision) == "ok";
+
+    public static string ClassifyVerdict(string? decision)
+    {
+        var normalized = (decision ?? string.Empty).Trim().ToUpperInvariant();
+        if (normalized is "BLOCKED" or "BLOCK" or "DENIED" or "QUARANTINED" or "CRITICAL")
+        {
+            return "critical";
+        }
+
+        if (normalized is "ALLOW" or "ALLOWED" or "PASS" or "PASSED" or "SAFE" or "CLEAN")
+        {
+            return "ok";
+        }
+
+        return "warn";
+    }
+}
+
+public sealed record MiniDeviceClipboardRow(ClipboardEventRow Event)
+{
+    public string VerdictText => Event.VerdictText;
+    public string Indicator => Event.Indicator;
+    public string Detail => Event.Detail;
+    public string TimeText => Event.TimeText;
+
+    public bool IsCritical => ClassifyVerdict(Event.VerdictText, Event.IsBlocked) == "critical";
+    public bool IsWarn => ClassifyVerdict(Event.VerdictText, Event.IsBlocked) == "warn";
+    public bool IsOk => ClassifyVerdict(Event.VerdictText, Event.IsBlocked) == "ok";
+
+    public static string ClassifyVerdict(string? verdict, bool isBlocked = false)
+    {
+        var normalized = (verdict ?? string.Empty).Trim().ToUpperInvariant();
+        if (isBlocked || normalized is "BLOCKED" or "BLOCK" or "DENIED" or "QUARANTINED" or "CRITICAL")
+        {
+            return "critical";
+        }
+
+        if (normalized is "PASS" or "PASSED" or "ALLOW" or "ALLOWED" or "SAFE" or "CLEAN" or "INFO")
+        {
+            return "ok";
+        }
+
+        return "warn";
+    }
+}
+
+public sealed record MiniDevicePostureRow(DeviceOsPostureRow Check)
+{
+    public string Id => Check.Id;
+    public string Title => Check.Title;
+    public string Status => Check.Status;
+    public string Detail => Check.Detail;
+
+    public bool IsPass => Check.IsPass;
+    public bool IsFail => !IsPass && (
+        string.Equals(Check.Status, "FAIL", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(Check.Status, "CRITICAL", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(Check.Status, "ERROR", StringComparison.OrdinalIgnoreCase));
+    public bool IsWarn => !IsPass && !IsFail;
 }
 
 public sealed class MiniAgentActivityRow : ObservableObject
@@ -159,6 +232,12 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
     private string? _selectedShieldId;
     private string _agentActivityFilter = "all";
+    private string _deviceSubView = "all";
+    private bool _devicePostureWarningsOnly;
+    private string _guardHitFilter = "all";
+    private string _neuralSubView = "all";
+    private string _firewallSubView = "all";
+    private string _privacySubView = "all";
     private IReadOnlyList<MiniRingSegment> _defenseRingSegments = [];
 
     private readonly Action _openNetworkOverview;
@@ -221,11 +300,16 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         if (ThreatShield is not null)
         {
             ThreatShield.PropertyChanged += OnChildPropertyChanged;
+            ThreatShield.LiveHits.CollectionChanged += OnGuardCollectionChanged;
         }
         if (DeviceShield is not null)
         {
             DeviceShield.PropertyChanged += OnChildPropertyChanged;
+            DeviceShield.ClipboardEvents.CollectionChanged += OnDeviceCollectionChanged;
+            DeviceShield.OsPostureChecks.CollectionChanged += OnDeviceCollectionChanged;
+            DeviceShield.VaultEntries.CollectionChanged += OnDeviceCollectionChanged;
         }
+        Overview.TopApps.CollectionChanged += OnOverviewTopAppsCollectionChanged;
         Firewall.Rules.CollectionChanged += OnFirewallCollectionChanged;
         Firewall.Decisions.CollectionChanged += OnFirewallCollectionChanged;
         Firewall.Pending.CollectionChanged += OnFirewallCollectionChanged;
@@ -236,6 +320,8 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         SyncBlockedAgents();
         SyncBlockedPrivacy();
         SyncRecentAgentActivity();
+        SyncFilteredGuardHits();
+        SyncDeviceCollections();
         SyncAttentionItems();
         SyncRadialCockpitState();
     }
@@ -321,29 +407,70 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
     public string RightPanelHeaderTitle => _selectedShieldId switch
     {
-        "firewall" => "FIREWALL · PENDING & APPS",
-        "privacy" => "PRIVACY DNS BLOCKED",
-        "neural" => "NEURAL AI DETECTIONS",
-        "guard" => "THREAT GUARD HITS",
-        "device" => "DEVICE SHIELD & CLIPBOARD",
+        "firewall" => _firewallSubView switch
+        {
+            "pending" => "FIREWALL · PENDING",
+            "blocked" => "FIREWALL · BLOCKED",
+            _ => "FIREWALL · ACTIVITY",
+        },
+        "privacy" => _privacySubView switch
+        {
+            "blocked" => "PRIVACY DNS · BLOCKED",
+            _ => "PRIVACY DNS",
+        },
+        "neural" => _neuralSubView switch
+        {
+            "high" => "NEURAL AI · HIGH CONF",
+            "advisory" => "NEURAL AI · ADVISORY",
+            _ => "NEURAL AI · ACTIVITY",
+        },
+        "guard" => _guardHitFilter switch
+        {
+            "blocked" => "THREAT GUARD · BLOCKED",
+            "flagged" => "THREAT GUARD · FLAGGED",
+            _ => "THREAT GUARD HITS",
+        },
+        "device" => _deviceSubView switch
+        {
+            "blocked" => "DEVICE · BLOCKED",
+            "flagged" => "DEVICE · FLAGGED",
+            "posture" => _devicePostureWarningsOnly ? "DEVICE · OS WARNINGS" : "DEVICE · OS POSTURE",
+            "vault" => "DEVICE · SECRET VAULT",
+            _ => "DEVICE · CLIPBOARD",
+        },
         _ => "LIVE AGENT ACTIVITY",
     };
 
     public string RightPanelFooterSummary => _selectedShieldId switch
     {
-        "firewall" => Firewall.Pending.Count > 0
-            ? $"{Firewall.Pending.Count} pending · {Overview.TopApps.Count} online"
-            : $"{Overview.TopApps.Count} active apps · {Overview.ConnectionsText} sockets",
+        "firewall" => _firewallSubView switch
+        {
+            "pending" => $"{Firewall.Pending.Count} pending approval{(Firewall.Pending.Count == 1 ? string.Empty : "s")}",
+            "blocked" => $"{BlockedNetwork.Count} blocked · {NetworkBlockedCountText}",
+            _ => Firewall.Pending.Count > 0
+                ? $"{Firewall.Pending.Count} pending · {Overview.TopApps.Count} online"
+                : $"{Overview.TopApps.Count} active apps · {Overview.ConnectionsText} sockets",
+        },
         "privacy" => $"{PrivacyShield.BlockedCountText} blocked · {PrivacyShield.QueriesCountText} queries",
         "neural" => Neural is null
             ? "Neural AI offline"
-            : $"{Neural.Findings.Count} detections · {Neural.EventsScoredText} scored",
+            : _neuralSubView switch
+            {
+                "high" => $"{FilteredNeuralFindings.Count} high-conf · {Neural.EventsScoredText} scored",
+                "advisory" => $"{FilteredNeuralFindings.Count} advisory · {Neural.EventsScoredText} scored",
+                _ => $"{Neural.Findings.Count} detections · {Neural.EventsScoredText} scored",
+            },
         "guard" => ThreatShield is null
             ? "Threat Guard offline"
-            : $"{ThreatShield.LiveHits.Count} recent hits · {ThreatShield.BlockedHitCount} blocked",
+            : $"{FilteredGuardHits.Count} shown · {ThreatShield.BlockedHitCount} blocked · {ThreatShield.AuditedFlaggedCount} flagged",
         "device" => DeviceShield is null
             ? "Device Shield offline"
-            : $"{DeviceShield.ClipboardEvents.Count} clipboard events · OS {DeviceShield.OsPostureScoreBadge}",
+            : _deviceSubView switch
+            {
+                "posture" => $"{FilteredDevicePostureChecks.Count} checks shown · OS {DeviceShield.OsPostureScoreBadge}",
+                "vault" => $"{DeviceShield.VaultSummaryBadge} · encrypted local vault",
+                _ => $"{FilteredDeviceClipboardEvents.Count} shown · {DeviceShield.ClipboardBlockedCount} blocked · {DeviceShield.ClipboardFlaggedCount} flagged",
+            },
         _ => FilteredAgentActivityCountText,
     };
 
@@ -353,22 +480,232 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         "privacy" => "Open Privacy",
         "neural" => "Open Neural",
         "guard" => "Open Guard",
-        "device" => "Open Device",
+        "device" => _deviceSubView == "vault" ? "Open Vault" : "Open Device",
         _ => "Open Agents",
     };
 
     public bool HasMiniFirewallPending => Firewall.Pending.Count > 0;
+    public bool ShowMiniFirewallPendingSection => IsFirewallSubViewPending || (IsFirewallSubViewAll && Firewall.Pending.Count > 0);
+    public bool ShowMiniFirewallPendingEmpty => IsFirewallSubViewPending && Firewall.Pending.Count == 0;
+    public bool ShowMiniFirewallAppsSection => IsFirewallSubViewAll;
+    public bool ShowMiniFirewallAppsEmpty => IsFirewallSubViewAll && Overview.TopApps.Count == 0;
+    public bool ShowMiniFirewallBlockedSection => IsFirewallSubViewBlocked;
+    public bool ShowMiniFirewallBlockedEmpty => IsFirewallSubViewBlocked && BlockedNetwork.Count == 0;
+
     public bool HasMiniPrivacyBlocked => BlockedPrivacy.Count > 0;
     public bool HasMiniNeuralFindings => Neural?.Findings.Count > 0;
     public bool HasMiniNeuralScoredOnly => !HasMiniNeuralFindings && Neural?.RecentScoredEvents.Count > 0;
     public bool HasMiniNeuralEmpty => !HasMiniNeuralFindings && !HasMiniNeuralScoredOnly;
-    public bool HasMiniGuardHits => ThreatShield?.LiveHits.Count > 0;
-    public bool HasMiniDeviceEvents => DeviceShield?.ClipboardEvents.Count > 0;
+    public bool ShowMiniNeuralFindings => FilteredNeuralFindings.Count > 0;
+    public bool ShowMiniNeuralScored => IsNeuralSubViewAll && (Neural?.RecentScoredEvents.Count > 0);
+    public bool ShowMiniNeuralEmpty => !ShowMiniNeuralFindings && !ShowMiniNeuralScored;
+
+    public string MiniNeuralEmptyText => _neuralSubView switch
+    {
+        "high" => "No high-confidence Neural AI detections.",
+        "advisory" => "No advisory Neural AI findings.",
+        _ => "No Neural AI detections or scored events yet.",
+    };
+
+    public bool HasMiniGuardHits => FilteredGuardHits.Count > 0;
+    public bool HasMiniDeviceEvents => FilteredDeviceClipboardEvents.Count > 0;
+    public bool HasFilteredDevicePostureChecks => FilteredDevicePostureChecks.Count > 0;
+    public bool HasMiniDeviceVaultEntries => DeviceShield?.VaultEntries.Count > 0;
+    public string DeviceVaultSummaryText => DeviceShield is null
+        ? "Secret Vault offline."
+        : $"{DeviceShield.VaultSummaryBadge} · Zero-knowledge local agent secret store";
+
+    public ObservableCollection<MiniGuardHitRow> FilteredGuardHits { get; } = [];
+    public ObservableCollection<MiniDeviceClipboardRow> FilteredDeviceClipboardEvents { get; } = [];
+    public ObservableCollection<MiniDevicePostureRow> FilteredDevicePostureChecks { get; } = [];
+    public ObservableCollection<NeuralFindingRow> FilteredNeuralFindings { get; } = [];
+
+    public string DeviceSubView
+    {
+        get => _deviceSubView;
+        set => ApplyDeviceSubView(value);
+    }
+
+    public bool DevicePostureWarningsOnly => _devicePostureWarningsOnly;
+    public bool IsDeviceSubViewAll => string.Equals(_deviceSubView, "all", StringComparison.Ordinal);
+    public bool IsDeviceSubViewBlocked => string.Equals(_deviceSubView, "blocked", StringComparison.Ordinal);
+    public bool IsDeviceSubViewFlagged => string.Equals(_deviceSubView, "flagged", StringComparison.Ordinal);
+    public bool IsDeviceSubViewIntercepts => IsDeviceSubViewAll || IsDeviceSubViewBlocked || IsDeviceSubViewFlagged;
+    public bool IsDeviceSubViewPosture => string.Equals(_deviceSubView, "posture", StringComparison.Ordinal);
+    public bool IsDeviceSubViewVault => string.Equals(_deviceSubView, "vault", StringComparison.Ordinal);
+
+    public string DeviceClipboardEmptyText => _deviceSubView switch
+    {
+        "blocked" => "No blocked clipboard intercepts recorded.",
+        "flagged" => "No flagged or cleared clipboard events recorded.",
+        _ => "No clipboard or device shield alerts yet.",
+    };
+
+    public string DevicePostureEmptyText => _devicePostureWarningsOnly
+        ? "No OS posture warnings — all checks passing."
+        : "No OS posture checks loaded yet.";
+
+    [RelayCommand]
+    private void SetDeviceSubView(string? view) => ApplyDeviceSubView(view);
+
+    private void ApplyDeviceSubView(string? view)
+    {
+        var raw = (view ?? string.Empty).Trim().ToLowerInvariant();
+        var nextWarningsOnly = raw == "warnings";
+        var nextSubView = raw switch
+        {
+            "blocked" => "blocked",
+            "flagged" => "flagged",
+            "posture" or "warnings" => "posture",
+            "vault" => "vault",
+            _ => "all",
+        };
+
+        if (string.Equals(_deviceSubView, nextSubView, StringComparison.Ordinal) &&
+            _devicePostureWarningsOnly == nextWarningsOnly)
+        {
+            return;
+        }
+
+        _deviceSubView = nextSubView;
+        _devicePostureWarningsOnly = nextWarningsOnly;
+        OnPropertyChanged(nameof(DeviceSubView));
+        OnPropertyChanged(nameof(DevicePostureWarningsOnly));
+        OnPropertyChanged(nameof(IsDeviceSubViewAll));
+        OnPropertyChanged(nameof(IsDeviceSubViewBlocked));
+        OnPropertyChanged(nameof(IsDeviceSubViewFlagged));
+        OnPropertyChanged(nameof(IsDeviceSubViewIntercepts));
+        OnPropertyChanged(nameof(IsDeviceSubViewPosture));
+        OnPropertyChanged(nameof(IsDeviceSubViewVault));
+        OnPropertyChanged(nameof(DeviceClipboardEmptyText));
+        OnPropertyChanged(nameof(DevicePostureEmptyText));
+        SyncDeviceCollections();
+        RaiseRightPanelProperties();
+    }
+
+    public string GuardHitFilter
+    {
+        get => _guardHitFilter;
+        set
+        {
+            var normalized = NormalizeGuardFilter(value);
+            if (string.Equals(_guardHitFilter, normalized, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _guardHitFilter = normalized;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IsGuardFilterAll));
+            OnPropertyChanged(nameof(IsGuardFilterBlocked));
+            OnPropertyChanged(nameof(IsGuardFilterFlagged));
+            OnPropertyChanged(nameof(IsGuardFilterAudited));
+            OnPropertyChanged(nameof(FilteredGuardHitsEmptyText));
+            SyncFilteredGuardHits();
+            RaiseRightPanelProperties();
+        }
+    }
+
+    public bool IsGuardFilterAll => string.Equals(_guardHitFilter, "all", StringComparison.Ordinal);
+    public bool IsGuardFilterBlocked => string.Equals(_guardHitFilter, "blocked", StringComparison.Ordinal);
+    public bool IsGuardFilterFlagged => string.Equals(_guardHitFilter, "flagged", StringComparison.Ordinal);
+    public bool IsGuardFilterAudited => IsGuardFilterFlagged;
+
+    public string FilteredGuardHitsEmptyText => _guardHitFilter switch
+    {
+        "blocked" => "No blocked Threat Guard hits recorded.",
+        "flagged" => "No flagged or audited Threat Guard hits recorded.",
+        _ => "No Threat Guard hits recorded yet.",
+    };
+
+    [RelayCommand]
+    private void SetGuardHitFilter(string? filter) => GuardHitFilter = NormalizeGuardFilter(filter);
+
+    public string NeuralSubView
+    {
+        get => _neuralSubView;
+        set
+        {
+            var normalized = NormalizeNeuralSubView(value);
+            if (string.Equals(_neuralSubView, normalized, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _neuralSubView = normalized;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IsNeuralSubViewAll));
+            OnPropertyChanged(nameof(IsNeuralSubViewHighConf));
+            OnPropertyChanged(nameof(IsNeuralSubViewAdvisory));
+            OnPropertyChanged(nameof(MiniNeuralEmptyText));
+            SyncFilteredNeuralFindings();
+            RaiseRightPanelProperties();
+        }
+    }
+
+    public bool IsNeuralSubViewAll => string.Equals(_neuralSubView, "all", StringComparison.Ordinal);
+    public bool IsNeuralSubViewHighConf => string.Equals(_neuralSubView, "high", StringComparison.Ordinal);
+    public bool IsNeuralSubViewAdvisory => string.Equals(_neuralSubView, "advisory", StringComparison.Ordinal);
+
+    [RelayCommand]
+    private void SetNeuralSubView(string? view) => NeuralSubView = NormalizeNeuralSubView(view);
+
+    public string FirewallSubView
+    {
+        get => _firewallSubView;
+        set
+        {
+            var normalized = NormalizeFirewallSubView(value);
+            if (string.Equals(_firewallSubView, normalized, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _firewallSubView = normalized;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IsFirewallSubViewAll));
+            OnPropertyChanged(nameof(IsFirewallSubViewPending));
+            OnPropertyChanged(nameof(IsFirewallSubViewBlocked));
+            RaiseRightPanelProperties();
+        }
+    }
+
+    public bool IsFirewallSubViewAll => string.Equals(_firewallSubView, "all", StringComparison.Ordinal);
+    public bool IsFirewallSubViewPending => string.Equals(_firewallSubView, "pending", StringComparison.Ordinal);
+    public bool IsFirewallSubViewBlocked => string.Equals(_firewallSubView, "blocked", StringComparison.Ordinal);
+
+    [RelayCommand]
+    private void SetFirewallSubView(string? view) => FirewallSubView = NormalizeFirewallSubView(view);
+
+    public string PrivacySubView
+    {
+        get => _privacySubView;
+        set
+        {
+            var normalized = NormalizePrivacySubView(value);
+            if (string.Equals(_privacySubView, normalized, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _privacySubView = normalized;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IsPrivacySubViewAll));
+            OnPropertyChanged(nameof(IsPrivacySubViewBlocked));
+            RaiseRightPanelProperties();
+        }
+    }
+
+    public bool IsPrivacySubViewAll => string.Equals(_privacySubView, "all", StringComparison.Ordinal);
+    public bool IsPrivacySubViewBlocked => string.Equals(_privacySubView, "blocked", StringComparison.Ordinal);
+
+    [RelayCommand]
+    private void SetPrivacySubView(string? view) => PrivacySubView = NormalizePrivacySubView(view);
 
     [RelayCommand]
     private void ClickMetricTile(MiniMetricTile? tile)
     {
-        if (tile is null)
+        if (tile is null || !tile.IsClickable)
         {
             return;
         }
@@ -381,6 +718,28 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         if (!string.IsNullOrWhiteSpace(tile.TargetAgentFilter))
         {
             SetAgentActivityFilter(tile.TargetAgentFilter);
+        }
+
+        if (!string.IsNullOrWhiteSpace(tile.TargetSubView))
+        {
+            switch (SelectedShieldId)
+            {
+                case "device":
+                    ApplyDeviceSubView(tile.TargetSubView);
+                    break;
+                case "guard":
+                    GuardHitFilter = tile.TargetSubView;
+                    break;
+                case "neural":
+                    NeuralSubView = tile.TargetSubView;
+                    break;
+                case "firewall":
+                    FirewallSubView = tile.TargetSubView;
+                    break;
+                case "privacy":
+                    PrivacySubView = tile.TargetSubView;
+                    break;
+            }
         }
     }
 
@@ -399,6 +758,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
     private void RaiseRightPanelProperties()
     {
+        SyncFilteredNeuralFindings();
         OnPropertyChanged(nameof(IsRightPanelAgent));
         OnPropertyChanged(nameof(IsRightPanelFirewall));
         OnPropertyChanged(nameof(IsRightPanelPrivacy));
@@ -409,12 +769,25 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         OnPropertyChanged(nameof(RightPanelFooterSummary));
         OnPropertyChanged(nameof(RightPanelOpenButtonText));
         OnPropertyChanged(nameof(HasMiniFirewallPending));
+        OnPropertyChanged(nameof(ShowMiniFirewallPendingSection));
+        OnPropertyChanged(nameof(ShowMiniFirewallPendingEmpty));
+        OnPropertyChanged(nameof(ShowMiniFirewallAppsSection));
+        OnPropertyChanged(nameof(ShowMiniFirewallAppsEmpty));
+        OnPropertyChanged(nameof(ShowMiniFirewallBlockedSection));
+        OnPropertyChanged(nameof(ShowMiniFirewallBlockedEmpty));
         OnPropertyChanged(nameof(HasMiniPrivacyBlocked));
         OnPropertyChanged(nameof(HasMiniNeuralFindings));
         OnPropertyChanged(nameof(HasMiniNeuralScoredOnly));
         OnPropertyChanged(nameof(HasMiniNeuralEmpty));
+        OnPropertyChanged(nameof(ShowMiniNeuralFindings));
+        OnPropertyChanged(nameof(ShowMiniNeuralScored));
+        OnPropertyChanged(nameof(ShowMiniNeuralEmpty));
+        OnPropertyChanged(nameof(MiniNeuralEmptyText));
         OnPropertyChanged(nameof(HasMiniGuardHits));
         OnPropertyChanged(nameof(HasMiniDeviceEvents));
+        OnPropertyChanged(nameof(HasFilteredDevicePostureChecks));
+        OnPropertyChanged(nameof(HasMiniDeviceVaultEntries));
+        OnPropertyChanged(nameof(DeviceVaultSummaryText));
     }
 
     public bool HasSelectedShield => !string.IsNullOrEmpty(_selectedShieldId);
@@ -721,6 +1094,8 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         SyncBlockedAgents();
         SyncBlockedPrivacy();
         SyncRecentAgentActivity();
+        SyncFilteredGuardHits();
+        SyncDeviceCollections();
         SyncAttentionItems();
         SyncRadialCockpitState();
         BroadcastAllChildProperties();
@@ -853,15 +1228,20 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         if (ThreatShield is not null)
         {
             ThreatShield.PropertyChanged -= OnChildPropertyChanged;
+            ThreatShield.LiveHits.CollectionChanged -= OnGuardCollectionChanged;
         }
         if (DeviceShield is not null)
         {
             DeviceShield.PropertyChanged -= OnChildPropertyChanged;
+            DeviceShield.ClipboardEvents.CollectionChanged -= OnDeviceCollectionChanged;
+            DeviceShield.OsPostureChecks.CollectionChanged -= OnDeviceCollectionChanged;
+            DeviceShield.VaultEntries.CollectionChanged -= OnDeviceCollectionChanged;
         }
         if (Neural is not null)
         {
             Neural.PropertyChanged -= OnNeuralPropertyChanged;
         }
+        Overview.TopApps.CollectionChanged -= OnOverviewTopAppsCollectionChanged;
         Firewall.Rules.CollectionChanged -= OnFirewallCollectionChanged;
         Firewall.Decisions.CollectionChanged -= OnFirewallCollectionChanged;
         Firewall.Pending.CollectionChanged -= OnFirewallCollectionChanged;
@@ -1056,6 +1436,184 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
             "flagged" => "flagged",
             _ => "all",
         };
+
+    private static string NormalizeGuardFilter(string? filter) =>
+        (filter ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "blocked" => "blocked",
+            "flagged" or "audited" => "flagged",
+            _ => "all",
+        };
+
+    private static string NormalizeNeuralSubView(string? view) =>
+        (view ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "high" or "highconf" or "blocked" => "high",
+            "advisory" or "flagged" => "advisory",
+            _ => "all",
+        };
+
+    private static string NormalizeFirewallSubView(string? view) =>
+        (view ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "pending" => "pending",
+            "blocked" => "blocked",
+            _ => "all",
+        };
+
+    private static string NormalizePrivacySubView(string? view) =>
+        (view ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "blocked" => "blocked",
+            _ => "all",
+        };
+
+    private void OnGuardCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (!_isActive)
+        {
+            return;
+        }
+
+        SyncFilteredGuardHits();
+        RaiseRightPanelProperties();
+        SyncRadialCockpitState();
+    }
+
+    private void OnDeviceCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (!_isActive)
+        {
+            return;
+        }
+
+        SyncDeviceCollections();
+        SyncAttentionItems();
+        SyncRadialCockpitState();
+    }
+
+    private void OnOverviewTopAppsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (!_isActive)
+        {
+            return;
+        }
+
+        if (_selectedShieldId is null or "firewall")
+        {
+            RaiseRightPanelProperties();
+        }
+    }
+
+    private void SyncFilteredGuardHits()
+    {
+        FilteredGuardHits.Clear();
+        if (ThreatShield is not null)
+        {
+            foreach (var hit in ThreatShield.LiveHits)
+            {
+                var row = new MiniGuardHitRow(hit);
+                var include = _guardHitFilter switch
+                {
+                    "blocked" => row.IsCritical,
+                    "flagged" => row.IsWarn,
+                    _ => true,
+                };
+                if (include)
+                {
+                    FilteredGuardHits.Add(row);
+                }
+            }
+        }
+
+        OnPropertyChanged(nameof(HasMiniGuardHits));
+        OnPropertyChanged(nameof(RightPanelFooterSummary));
+    }
+
+    private void SyncFilteredNeuralFindings()
+    {
+        var desired = new List<NeuralFindingRow>();
+        if (Neural is not null)
+        {
+            foreach (var finding in Neural.Findings)
+            {
+                var include = _neuralSubView switch
+                {
+                    "high" => finding.HighConfidence,
+                    "advisory" => finding.IsAdvisory,
+                    _ => true,
+                };
+                if (include)
+                {
+                    desired.Add(finding);
+                }
+            }
+        }
+
+        if (FilteredNeuralFindings.Count == desired.Count)
+        {
+            var same = true;
+            for (var i = 0; i < desired.Count; i++)
+            {
+                if (!ReferenceEquals(FilteredNeuralFindings[i], desired[i]))
+                {
+                    same = false;
+                    break;
+                }
+            }
+
+            if (same)
+            {
+                return;
+            }
+        }
+
+        FilteredNeuralFindings.Clear();
+        foreach (var item in desired)
+        {
+            FilteredNeuralFindings.Add(item);
+        }
+    }
+
+    private void SyncDeviceCollections()
+    {
+        FilteredDeviceClipboardEvents.Clear();
+        FilteredDevicePostureChecks.Clear();
+
+        if (DeviceShield is not null)
+        {
+            foreach (var ev in DeviceShield.ClipboardEvents)
+            {
+                var row = new MiniDeviceClipboardRow(ev);
+                var include = _deviceSubView switch
+                {
+                    "blocked" => row.IsCritical,
+                    "flagged" => row.IsWarn,
+                    _ => true,
+                };
+                if (include)
+                {
+                    FilteredDeviceClipboardEvents.Add(row);
+                }
+            }
+
+            foreach (var check in DeviceShield.OsPostureChecks)
+            {
+                if (_devicePostureWarningsOnly && check.IsPass)
+                {
+                    continue;
+                }
+
+                FilteredDevicePostureChecks.Add(new MiniDevicePostureRow(check));
+            }
+        }
+
+        OnPropertyChanged(nameof(HasMiniDeviceEvents));
+        OnPropertyChanged(nameof(HasFilteredDevicePostureChecks));
+        OnPropertyChanged(nameof(HasMiniDeviceVaultEntries));
+        OnPropertyChanged(nameof(DeviceVaultSummaryText));
+        OnPropertyChanged(nameof(RightPanelFooterSummary));
+    }
 
     private void OnPrivacyCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
@@ -1256,8 +1814,12 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         {
             if (name is not null and not (nameof(DeviceShieldPageViewModel.ClipboardShieldEnabled)
                 or nameof(DeviceShieldPageViewModel.ClipboardBlockedCount)
+                or nameof(DeviceShieldPageViewModel.ClipboardFlaggedCount)
+                or nameof(DeviceShieldPageViewModel.ClipboardPassedCount)
                 or nameof(DeviceShieldPageViewModel.OsPostureScoreBadge)
-                or nameof(DeviceShieldPageViewModel.VaultSummaryBadge)))
+                or nameof(DeviceShieldPageViewModel.VaultSummaryBadge)
+                or nameof(DeviceShieldPageViewModel.VaultSecretsCount)
+                or nameof(DeviceShieldPageViewModel.HasVaultEntries)))
             {
                 return;
             }
@@ -1265,6 +1827,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
             OnPropertyChanged(nameof(IsDeviceShieldOn));
             OnPropertyChanged(nameof(DeviceShieldButtonText));
             OnPropertyChanged(nameof(DeviceModeShort));
+            SyncDeviceCollections();
             SyncAttentionItems();
             SyncRadialCockpitState();
             return;
@@ -1332,66 +1895,66 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         {
             "agent" =>
             [
-                new("Mode", Agents.Security.BlackboxModeIsOff ? "OFF" : (IsAgentGuardBlock ? "BLOCK" : "AUDIT"), IsAgentGuardBlock ? "ok" : (Agents.Security.BlackboxModeIsOff ? "default" : "warn"), "agent", "all"),
-                new("Active rules", Agents.ActiveRulesCountText, "default", "agent", "all"),
-                new("Tool calls", Agents.ToolCallCount.ToString("N0", CultureInfo.InvariantCulture), "default", "agent", "all"),
-                new("Blocked", Agents.BlockSummary.Blocked.ToString("N0", CultureInfo.InvariantCulture), Agents.BlockSummary.Blocked > 0 ? "critical" : "default", "agent", "blocked"),
-                new("Flagged", Agents.FlaggedFindingCount.ToString("N0", CultureInfo.InvariantCulture), Agents.FlaggedFindingCount > 0 ? "warn" : "default", "agent", "flagged"),
-                new("Enforcement", Agents.Enforcement.LevelText, Agents.Enforcement.IsProtected ? "ok" : Agents.Enforcement.IsUnprotected ? "critical" : "warn", "agent", "all"),
+                new("Mode", Agents.Security.BlackboxModeIsOff ? "OFF" : (IsAgentGuardBlock ? "BLOCK" : "AUDIT"), IsAgentGuardBlock ? "ok" : (Agents.Security.BlackboxModeIsOff ? "default" : "warn")),
+                new("Active rules", Agents.ActiveRulesCountText, "default"),
+                new("Tool calls", Agents.ToolCallCount.ToString("N0", CultureInfo.InvariantCulture), "default", "agent", "all", IsClickable: true),
+                new("Blocked", Agents.BlockSummary.Blocked.ToString("N0", CultureInfo.InvariantCulture), Agents.BlockSummary.Blocked > 0 ? "critical" : "default", "agent", "blocked", IsClickable: true),
+                new("Flagged", Agents.FlaggedFindingCount.ToString("N0", CultureInfo.InvariantCulture), Agents.FlaggedFindingCount > 0 ? "warn" : "default", "agent", "flagged", IsClickable: true),
+                new("Enforcement", Agents.Enforcement.LevelText, Agents.Enforcement.IsProtected ? "ok" : Agents.Enforcement.IsUnprotected ? "critical" : "warn"),
             ],
             "guard" =>
             [
-                new("Mode", ThreatShield is null ? "OFF" : (ThreatShield.IsBlockMode ? "BLOCK" : "AUDIT"), ThreatShield?.IsBlockMode == true ? "ok" : "warn", "guard"),
-                new("Indicators", ThreatShield?.SyncedIndicatorsText ?? "0", "default", "guard"),
-                new("Checked", (ThreatShield?.TotalCheckedCount ?? 0).ToString("N0", CultureInfo.InvariantCulture), "default", "guard"),
-                new("Blocked", (ThreatShield?.BlockedHitCount ?? 0).ToString("N0", CultureInfo.InvariantCulture), (ThreatShield?.BlockedHitCount ?? 0) > 0 ? "critical" : "default", "guard"),
-                new("Audited", (ThreatShield?.AuditedFlaggedCount ?? 0).ToString("N0", CultureInfo.InvariantCulture), (ThreatShield?.AuditedFlaggedCount ?? 0) > 0 ? "warn" : "default", "guard"),
-                new("Engine", ThreatShield?.IsConnected == true ? "Online" : "Offline", ThreatShield?.IsConnected == true ? "ok" : "warn", "guard"),
+                new("Mode", ThreatShield is null ? "OFF" : (ThreatShield.IsBlockMode ? "BLOCK" : "AUDIT"), ThreatShield?.IsBlockMode == true ? "ok" : "warn"),
+                new("Indicators", ThreatShield?.SyncedIndicatorsText ?? "0", "default"),
+                new("Checked", (ThreatShield?.TotalCheckedCount ?? 0).ToString("N0", CultureInfo.InvariantCulture), "default"),
+                new("Blocked", (ThreatShield?.BlockedHitCount ?? 0).ToString("N0", CultureInfo.InvariantCulture), (ThreatShield?.BlockedHitCount ?? 0) > 0 ? "critical" : "default", "guard", TargetSubView: "blocked", IsClickable: true),
+                new("Audited", (ThreatShield?.AuditedFlaggedCount ?? 0).ToString("N0", CultureInfo.InvariantCulture), (ThreatShield?.AuditedFlaggedCount ?? 0) > 0 ? "warn" : "default", "guard", TargetSubView: "flagged", IsClickable: true),
+                new("Engine", ThreatShield?.IsConnected == true ? "Online" : "Offline", ThreatShield?.IsConnected == true ? "ok" : "warn"),
             ],
             "neural" =>
             [
-                new("AI Engine", IsNeuralOn ? "ON" : "OFF", IsNeuralOn ? "ok" : "warn", "neural"),
-                new("Status", Neural?.StatusBadge ?? "Offline", "accent", "neural"),
-                new("Checked", Neural?.EventsScoredText ?? "0", "default", "neural"),
-                new("Alerts", (Neural?.HighConfCount ?? 0).ToString("N0", CultureInfo.InvariantCulture), (Neural?.HighConfCount ?? 0) > 0 ? "critical" : "default", "neural"),
-                new("Neural p50", Neural?.LatencyP50Text ?? "—", "ok", "neural"),
-                new("Pipeline", IsNeuralOn ? "Behavioral" : "Paused", "default", "neural"),
+                new("AI Engine", IsNeuralOn ? "ON" : "OFF", IsNeuralOn ? "ok" : "warn"),
+                new("Status", Neural?.StatusBadge ?? "Offline", "accent"),
+                new("Checked", Neural?.EventsScoredText ?? "0", "default", "neural", TargetSubView: "all", IsClickable: true),
+                new("Alerts", (Neural?.HighConfCount ?? 0).ToString("N0", CultureInfo.InvariantCulture), (Neural?.HighConfCount ?? 0) > 0 ? "critical" : "default", "neural", TargetSubView: "high", IsClickable: true),
+                new("Neural p50", Neural?.LatencyP50Text ?? "—", "ok"),
+                new("Pipeline", IsNeuralOn ? "Behavioral" : "Paused", "default"),
             ],
             "firewall" =>
             [
-                new("Shield", FirewallModeShort, Firewall.ShieldEnabled ? "ok" : "warn", "firewall"),
-                new("Posture", ShieldLevelText, IsShieldToneOk ? "ok" : IsShieldToneFail ? "critical" : "warn", "firewall"),
-                new("Pending", Firewall.Pending.Count.ToString("N0", CultureInfo.InvariantCulture), Firewall.Pending.Count > 0 ? "warn" : "default", "firewall"),
-                new("Active sockets", Overview.ConnectionsText, "default", "firewall"),
-                new("Processes", Overview.ProcessesText, "default", "firewall"),
-                new("Download", Overview.DownloadText, "accent", "firewall"),
+                new("Shield", FirewallModeShort, Firewall.ShieldEnabled ? "ok" : "warn"),
+                new("Posture", ShieldLevelText, IsShieldToneOk ? "ok" : IsShieldToneFail ? "critical" : "warn"),
+                new("Pending", Firewall.Pending.Count.ToString("N0", CultureInfo.InvariantCulture), Firewall.Pending.Count > 0 ? "warn" : "default", "firewall", TargetSubView: "pending", IsClickable: true),
+                new("Active sockets", Overview.ConnectionsText, "default", "firewall", TargetSubView: "all", IsClickable: true),
+                new("Processes", Overview.ProcessesText, "default"),
+                new("Download", Overview.DownloadText, "accent"),
             ],
             "privacy" =>
             [
-                new("DNS Shield", PrivacyModeShort, PrivacyShield.Enabled ? "ok" : "warn", "privacy"),
-                new("Active rules", PrivacyShield.RuleCountText, "default", "privacy"),
-                new("Queries", PrivacyShield.QueriesCountText, "default", "privacy"),
-                new("DNS blocked", PrivacyShield.BlockedCountText, ParseMetricCount(PrivacyShield.BlockedCountText) > 0 ? "critical" : "default", "privacy"),
-                new("State", PrivacyShield.IsBusy ? "Applying" : (PrivacyShield.Enabled ? "Filtering" : "Idle"), PrivacyShield.Enabled ? "ok" : "default", "privacy"),
-                new("Support", PrivacyShield.IsSupported ? "Ready" : "Unavailable", "default", "privacy"),
+                new("DNS Shield", PrivacyModeShort, PrivacyShield.Enabled ? "ok" : "warn"),
+                new("Active rules", PrivacyShield.RuleCountText, "default"),
+                new("Queries", PrivacyShield.QueriesCountText, "default"),
+                new("DNS blocked", PrivacyShield.BlockedCountText, ParseMetricCount(PrivacyShield.BlockedCountText) > 0 ? "critical" : "default", "privacy", TargetSubView: "blocked", IsClickable: true),
+                new("State", PrivacyShield.IsBusy ? "Applying" : (PrivacyShield.Enabled ? "Filtering" : "Idle"), PrivacyShield.Enabled ? "ok" : "default"),
+                new("Support", PrivacyShield.IsSupported ? "Ready" : "Unavailable", "default"),
             ],
             "device" =>
             [
-                new("Clipboard", DeviceModeShort, IsDeviceShieldOn ? "ok" : "warn", "device"),
-                new("Intercepts", (DeviceShield?.ClipboardBlockedCount ?? 0).ToString("N0", CultureInfo.InvariantCulture), (DeviceShield?.ClipboardBlockedCount ?? 0) > 0 ? "critical" : "default", "device"),
-                new("OS posture", DeviceShield?.OsPostureScoreBadge ?? "—", "ok", "device"),
-                new("Vault", DeviceShield?.VaultSummaryBadge ?? "—", "accent", "device"),
-                new("Checks pass", DeviceShield is null ? "0" : $"{DeviceShield.OsPostureChecks.Count(c => c.IsPass)}/{DeviceShield.OsPostureChecks.Count}", "default", "device"),
-                new("Warnings", DeviceShield is null ? "0" : DeviceShield.OsPostureChecks.Count(c => !c.IsPass).ToString("N0", CultureInfo.InvariantCulture), DeviceShield?.OsPostureChecks.Any(c => !c.IsPass) == true ? "warn" : "ok", "device"),
+                new("Clipboard", DeviceModeShort, IsDeviceShieldOn ? "ok" : "warn"),
+                new("Intercepts", (DeviceShield?.ClipboardBlockedCount ?? 0).ToString("N0", CultureInfo.InvariantCulture), (DeviceShield?.ClipboardBlockedCount ?? 0) > 0 ? "critical" : "default", "device", TargetSubView: "blocked", IsClickable: true),
+                new("OS posture", DeviceShield?.OsPostureScoreBadge ?? "—", "ok", "device", TargetSubView: "posture", IsClickable: true),
+                new("Vault", DeviceShield?.VaultSummaryBadge ?? "—", "accent", "device", TargetSubView: "vault", IsClickable: true),
+                new("Checks pass", DeviceShield is null ? "0" : $"{DeviceShield.OsPostureChecks.Count(c => c.IsPass)}/{DeviceShield.OsPostureChecks.Count}", "default"),
+                new("Warnings", DeviceShield is null ? "0" : DeviceShield.OsPostureChecks.Count(c => !c.IsPass).ToString("N0", CultureInfo.InvariantCulture), DeviceShield?.OsPostureChecks.Any(c => !c.IsPass) == true ? "warn" : "ok", "device", TargetSubView: "warnings", IsClickable: true),
             ],
             _ =>
             [
-                new("Blocked", TotalBlockedCount.ToString("N0", CultureInfo.InvariantCulture), TotalBlockedCount > 0 ? "critical" : "ok", "agent", "blocked"),
-                new("Agent calls", Agents.ToolCallCount.ToString("N0", CultureInfo.InvariantCulture), "default", "agent", "all"),
-                new("Neural p50", Neural?.LatencyP50Text ?? "—", "ok", "neural"),
-                new("DNS blocked", PrivacyShield.BlockedCountText, ParseMetricCount(PrivacyShield.BlockedCountText) > 0 ? "warn" : "default", "privacy"),
-                new("Active sockets", Overview.ConnectionsText, "default", "firewall"),
-                new("OS posture", DeviceShield?.OsPostureScoreBadge ?? "—", "ok", "device"),
+                new("Blocked", TotalBlockedCount.ToString("N0", CultureInfo.InvariantCulture), TotalBlockedCount > 0 ? "critical" : "ok", "agent", "blocked", IsClickable: true),
+                new("Agent calls", Agents.ToolCallCount.ToString("N0", CultureInfo.InvariantCulture), "default", "agent", "all", IsClickable: true),
+                new("Neural p50", Neural?.LatencyP50Text ?? "—", "ok"),
+                new("DNS blocked", PrivacyShield.BlockedCountText, ParseMetricCount(PrivacyShield.BlockedCountText) > 0 ? "warn" : "default", "privacy", TargetSubView: "blocked", IsClickable: true),
+                new("Active sockets", Overview.ConnectionsText, "default", "firewall", TargetSubView: "all", IsClickable: true),
+                new("OS posture", DeviceShield?.OsPostureScoreBadge ?? "—", "ok", "device", TargetSubView: "posture", IsClickable: true),
             ],
         };
 

@@ -127,17 +127,17 @@ public sealed class SetupProfilesAndCleanUpdateTests : IDisposable
         Assert.False(fullNeural.CommunitySharingEnabled);
         Assert.True(fullClip.Enabled);
 
-        // Slim profile sets UiMode.Simple on fresh install, but preserves existing custom settings on update
+        // Slim profile sets UiMode.Mini on fresh install, but preserves existing custom settings on update
         var slimLocalData = Path.Combine(_tempDir.FullName, "SlimLocal");
         var slimOpts = SetupOptions.Parse(["--slim"]);
         SetupDefaults.ApplyLocalShieldDefaults(slimOpts, _ => { }, slimLocalData);
         var uiModePath = Path.Combine(slimLocalData, "LockTier", "ui-mode.txt");
-        Assert.Equal(UiMode.Simple, UiModeSettingsStore.Load(uiModePath));
+        Assert.Equal(UiMode.Mini, UiModeSettingsStore.Load(uiModePath));
 
         // Update must preserve user's switched mode
-        UiModeSettingsStore.Save(UiMode.Mini, uiModePath);
+        UiModeSettingsStore.Save(UiMode.Simple, uiModePath);
         SetupDefaults.ApplyLocalShieldDefaults(slimOpts, _ => { }, slimLocalData);
-        Assert.Equal(UiMode.Mini, UiModeSettingsStore.Load(uiModePath));
+        Assert.Equal(UiMode.Simple, UiModeSettingsStore.Load(uiModePath));
     }
 
     [Fact]

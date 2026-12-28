@@ -474,7 +474,7 @@ internal static class SetupDefaults
         {
         }
 
-        // 4. Slim profile opens directly in Simple view on fresh installs so personal users see a clean interface.
+        // 4. Slim profile opens directly in Mini view on fresh installs so personal users see a clean interface.
         if (options.EffectiveMode == SetupInstallMode.Slim)
         {
             try
@@ -482,7 +482,7 @@ internal static class SetupDefaults
                 var uiModePath = Path.Combine(lockTierDataDir, "ui-mode.txt");
                 if (!File.Exists(uiModePath) && !StorageSafety.IsReparsePointInPath(uiModePath))
                 {
-                    UiModeSettingsStore.Save(UiMode.Simple, uiModePath);
+                    UiModeSettingsStore.Save(UiMode.Mini, uiModePath);
                 }
             }
             catch

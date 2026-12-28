@@ -24,10 +24,10 @@ public sealed class SimpleAndAdvancedModeTests : IDisposable
     }
 
     [Fact]
-    public void UiModeSettingsStore_defaults_to_simple_and_persists_round_trip()
+    public void UiModeSettingsStore_defaults_to_mini_and_persists_round_trip()
     {
         var path = Path.Combine(_tempDir.FullName, "ui-mode.txt");
-        Assert.Equal(UiMode.Simple, UiModeSettingsStore.Load(path));
+        Assert.Equal(UiMode.Mini, UiModeSettingsStore.Load(path));
 
         UiModeSettingsStore.Save(UiMode.Advanced, path);
         Assert.Equal(UiMode.Advanced, UiModeSettingsStore.Load(path));

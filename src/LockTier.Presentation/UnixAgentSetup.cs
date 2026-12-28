@@ -132,7 +132,7 @@ public static class UnixAgentSetup
                 var uiModePath = Path.Combine(dir, "ui-mode.txt");
                 if (!File.Exists(uiModePath))
                 {
-                    UiModeSettingsStore.Save(UiMode.Simple, uiModePath);
+                    UiModeSettingsStore.Save(UiMode.Mini, uiModePath);
                 }
             }
             catch

@@ -5,7 +5,7 @@ namespace LockTier.Presentation;
 
 /// <summary>
 /// Stores the chosen shell complexity mode (<see cref="UiMode.Mini"/>, <see cref="UiMode.Simple"/>,
-/// or <see cref="UiMode.Advanced"/>) in a small per-user text file. Defaults to Simple for everyday
+/// or <see cref="UiMode.Advanced"/>) in a small per-user text file. Defaults to Mini for everyday
 /// users on first launch.
 /// </summary>
 public static class UiModeSettingsStore
@@ -22,17 +22,17 @@ public static class UiModeSettingsStore
         {
             if (!File.Exists(target))
             {
-                return UiMode.Simple;
+                return UiMode.Mini;
             }
 
             var value = File.ReadAllText(target).Trim();
             return Enum.TryParse<UiMode>(value, ignoreCase: true, out var mode)
                 ? mode
-                : UiMode.Simple;
+                : UiMode.Mini;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            return UiMode.Simple;
+            return UiMode.Mini;
         }
     }
 
