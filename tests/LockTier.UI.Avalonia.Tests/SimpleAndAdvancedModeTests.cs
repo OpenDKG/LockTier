@@ -63,19 +63,35 @@ public sealed class SimpleAndAdvancedModeTests : IDisposable
             Assert.True(simpleBtn.IsVisible);
             Assert.True(advancedBtn.IsVisible);
 
-            // Starts in Simple mode cleanly with 11 essential navigation items (including 4 Enterprise tabs)
+            // Starts in Simple mode cleanly with 4 streamlined HOME items (Settings/Guide/About pinned in footer)
             Assert.True(shell.IsSimpleMode);
             Assert.False(shell.IsAdvancedMode);
-            Assert.True(shell.NavigationPages.Count >= 13);
+            Assert.Equal(4, shell.NavigationPages.Count);
+            Assert.DoesNotContain(shell.Enterprise, shell.NavigationPages);
             Assert.Same(shell.SimpleHome, shell.SelectedPage);
             Assert.Contains(window.GetVisualDescendants(), v => v is SimpleHomeView);
 
-            // Switch to Advanced mode -> shows full 20 pages and returns from SimpleHome to AgentDashboard
+            // Switch to Advanced mode -> shows 8 clean domains with horizontal sub-tabs
             shell.SwitchToAdvancedModeCommand.Execute(null);
             Dispatcher.UIThread.RunJobs();
             Assert.True(shell.IsAdvancedMode);
-            Assert.Equal(shell.Pages.Count, shell.NavigationPages.Count);
+            Assert.Equal(8, shell.NavigationPages.Count);
             Assert.Same(shell.AgentDashboard, shell.SelectedPage);
+            Assert.True(shell.HasActiveDomainSubTabs);
+            Assert.Equal(4, shell.ActiveDomainSubTabs.Count);
+
+            // Sidebar starts collapsed (56px) by default in Simple & Advanced and toggles cleanly
+            Assert.True(shell.IsSidebarCollapsed);
+            shell.ToggleSidebarCollapsedCommand.Execute(null);
+            Assert.False(shell.IsSidebarCollapsed);
+            shell.ToggleSidebarCollapsedCommand.Execute(null);
+            Assert.True(shell.IsSidebarCollapsed);
+
+            shell.QuickJumpQuery = "Deployment Kit";
+            Assert.Contains(shell.FilteredQuickJumpItems, item => ReferenceEquals(item.TargetPage, shell.EnterpriseGuide));
+            shell.ExecuteQuickJumpCommand.Execute(null);
+            Assert.Same(shell.EnterpriseGuide, shell.SelectedPage);
+            Assert.Same(shell.Enterprise, shell.SelectedNavigationPage);
 
             // Move to an Advanced-only page, then switch back to Simple -> cleanly falls back to SimpleHome
             shell.SelectedPage = shell.AgentStats;
@@ -83,7 +99,7 @@ public sealed class SimpleAndAdvancedModeTests : IDisposable
             shell.SwitchToSimpleModeCommand.Execute(null);
             Dispatcher.UIThread.RunJobs();
             Assert.True(shell.IsSimpleMode);
-            Assert.True(shell.NavigationPages.Count >= 13);
+            Assert.Equal(4, shell.NavigationPages.Count);
             Assert.Same(shell.SimpleHome, shell.SelectedPage);
 
             // SimpleHome surfaces AI agent activity cleanly and OpenAgents switches to Advanced -> Agents

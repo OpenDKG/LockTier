@@ -140,7 +140,7 @@ public sealed class TotalScanTests
     {
         TestAppBuilder.RunOnUiThread(() =>
         {
-            var modeService = new FixedUiModeService(UiMode.Simple);
+            var modeService = new FixedUiModeService(UiMode.Advanced);
             using var shell = new ShellViewModel(
                 new FakeSource(),
                 new FakeTimerFactory(),

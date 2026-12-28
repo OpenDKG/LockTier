@@ -25,8 +25,6 @@ public sealed class SimpleMiniNavigationTests
             Assert.Same(shell.PrivacyShield, shell.SelectedPage);
             Assert.Equal(UiMode.Simple, mode.Current);
             Assert.True(shell.HasContextualReturn);
-            Assert.Same(shell.PrivacyOverview, shell.SelectedNavigationPage);
-            Assert.Contains(shell.NavigationPages, page => ReferenceEquals(page, shell.PrivacyOverview));
 
             shell.GoBackCommand.Execute(null);
             Assert.Same(shell.PrivacyOverview, shell.SelectedPage);

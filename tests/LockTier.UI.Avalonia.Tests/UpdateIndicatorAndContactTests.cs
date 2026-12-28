@@ -54,25 +54,34 @@ public sealed class UpdateIndicatorAndContactTests : IDisposable
                 window.Show();
                 Dispatcher.UIThread.RunJobs();
 
-                var button = Assert.Single(window.GetVisualDescendants().OfType<Button>(),
-                    candidate => candidate.IsEffectivelyVisible && candidate.Classes.Contains("website-logo"));
-                var highlight = Assert.Single(button.GetVisualDescendants().OfType<Border>(),
-                    border => border.Classes.Contains("website-logo-highlight"));
-                var presenter = Assert.Single(button.GetVisualDescendants().OfType<ContentPresenter>());
-                Assert.IsAssignableFrom<IImageBrush>(highlight.OpacityMask);
-                Assert.Equal(0.0, highlight.Opacity);
+                if (mode == UiMode.Mini)
+                {
+                    var button = Assert.Single(window.GetVisualDescendants().OfType<Button>(),
+                        candidate => candidate.IsEffectivelyVisible && candidate.Classes.Contains("website-logo"));
+                    var highlight = Assert.Single(button.GetVisualDescendants().OfType<Border>(),
+                        border => border.Classes.Contains("website-logo-highlight"));
+                    var presenter = Assert.Single(button.GetVisualDescendants().OfType<ContentPresenter>());
+                    Assert.IsAssignableFrom<IImageBrush>(highlight.OpacityMask);
+                    Assert.Equal(0.0, highlight.Opacity);
 
-                var center = button.TranslatePoint(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2), window);
-                Assert.NotNull(center);
-                window.MouseMove(center.GetValueOrDefault(), RawInputModifiers.None);
-                Dispatcher.UIThread.RunJobs();
+                    var center = button.TranslatePoint(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2), window);
+                    Assert.NotNull(center);
+                    window.MouseMove(center.GetValueOrDefault(), RawInputModifiers.None);
+                    Dispatcher.UIThread.RunJobs();
 
-                Assert.True(button.IsPointerOver);
-                Assert.Equal(0.22, highlight.Opacity);
-                Assert.Equal(Colors.Transparent, Assert.IsAssignableFrom<ISolidColorBrush>(presenter.Background).Color);
-                Assert.Equal(0, presenter.BorderThickness.Left);
+                    Assert.True(button.IsPointerOver);
+                    Assert.Equal(0.22, highlight.Opacity);
+                    Assert.Equal(Colors.Transparent, Assert.IsAssignableFrom<ISolidColorBrush>(presenter.Background).Color);
+                    Assert.Equal(0, presenter.BorderThickness.Left);
 
-                button.Command!.Execute(null);
+                    button.Command!.Execute(null);
+                }
+                else
+                {
+                    // Simple and Advanced removed duplicate sidebar branding; public website link stays wired.
+                    shell.OpenWebsiteCommand.Execute(null);
+                }
+
                 shell.OpenGitHubCommand.Execute(null);
                 Dispatcher.UIThread.RunJobs();
                 Assert.Equal(
@@ -102,6 +111,10 @@ public sealed class UpdateIndicatorAndContactTests : IDisposable
                 updateChecker: checker);
             var window = new MainWindow { DataContext = shell, Width = 1024, Height = 768 };
             window.Show();
+            if (shell.IsSidebarCollapsed)
+            {
+                shell.ToggleSidebarCollapsedCommand.Execute(null);
+            }
             Dispatcher.UIThread.RunJobs();
 
             var contact = window.GetVisualDescendants()
