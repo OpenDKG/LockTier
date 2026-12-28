@@ -97,7 +97,7 @@ public sealed partial class AgentsPageViewModel
             System.Text.Json.JsonException or IOException or InvalidOperationException or
             TimeoutException or System.ComponentModel.Win32Exception)
         {
-            if (_useLightweightFallback && !LocalModuleRuntime.IsPortListening(LocalModuleRuntime.BlackboxPort, timeoutMilliseconds: 200))
+            if (_useLightweightFallback && !await LocalModuleRuntime.IsPortListeningAsync(LocalModuleRuntime.BlackboxPort, timeoutMilliseconds: 200).ConfigureAwait(true))
             {
                 ProtectionTestText = await RunNativeProtectionTestAsync().ConfigureAwait(true);
             }

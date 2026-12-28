@@ -182,9 +182,15 @@ public sealed class FirstRunDialog : Window
     private ScrollViewer BuildContent(Button skip)
     {
         var panel = new StackPanel { Spacing = 12, Margin = new Thickness(24) };
+        Bitmap logoBitmap;
+        using (var logoStream = AssetLoader.Open(new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-lockup-active.png")))
+        {
+            logoBitmap = new Bitmap(logoStream);
+        }
+
         panel.Children.Add(new Image
         {
-            Source = new Bitmap(AssetLoader.Open(new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-lockup-active.png"))),
+            Source = logoBitmap,
             Width = 220,
             HorizontalAlignment = HorizontalAlignment.Left,
             Margin = new Thickness(0, 0, 0, 4),

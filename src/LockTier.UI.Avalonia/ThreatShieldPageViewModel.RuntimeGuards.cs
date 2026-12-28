@@ -1037,8 +1037,8 @@ public sealed partial class ThreatShieldPageViewModel
     {
         try
         {
-            // Initial baseline capture right after startup
-            _persistenceAndHostsGuard.CheckForChanges();
+            // Initial baseline capture right after startup (off the UI thread)
+            await Task.Run(() => _persistenceAndHostsGuard.CheckForChanges(), ct).ConfigureAwait(false);
 
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(60));
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
@@ -1046,7 +1046,7 @@ public sealed partial class ThreatShieldPageViewModel
                 if (_disposed) break;
                 try
                 {
-                    var findings = _persistenceAndHostsGuard.CheckForChanges();
+                    var findings = await Task.Run(() => _persistenceAndHostsGuard.CheckForChanges(), ct).ConfigureAwait(false);
                     foreach (var f in findings)
                     {
                         _auditStore.RecordHit(

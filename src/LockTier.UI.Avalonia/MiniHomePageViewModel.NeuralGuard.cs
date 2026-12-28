@@ -37,6 +37,27 @@ public sealed partial class MiniHomePageViewModel
 
     private void OnNeuralPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (!_isActive)
+        {
+            return;
+        }
+
+        switch (e.PropertyName)
+        {
+            case null or "":
+            case nameof(LockTierNeuralDashboardPageViewModel.IsNeuralOn):
+            case nameof(LockTierNeuralDashboardPageViewModel.NeuralEnabled):
+            case nameof(LockTierNeuralDashboardPageViewModel.StatusBadge):
+            case nameof(LockTierNeuralDashboardPageViewModel.EventsScoredText):
+            case nameof(LockTierNeuralDashboardPageViewModel.HighConfCount):
+            case nameof(LockTierNeuralDashboardPageViewModel.LatencyP50Text):
+            case nameof(LockTierNeuralDashboardPageViewModel.HasFindings):
+            case nameof(LockTierNeuralDashboardPageViewModel.HasRecentScoredEvents):
+                break;
+            default:
+                return;
+        }
+
         OnPropertyChanged(nameof(IsNeuralOn));
         OnPropertyChanged(nameof(NeuralButtonText));
         OnPropertyChanged(nameof(NeuralModeShort));

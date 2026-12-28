@@ -29,6 +29,23 @@ public sealed partial class SimpleHomePageViewModel
 
     private void OnNeuralPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (!_isActive)
+        {
+            return;
+        }
+
+        switch (e.PropertyName)
+        {
+            case null or "":
+            case nameof(LockTierNeuralDashboardPageViewModel.IsNeuralOn):
+            case nameof(LockTierNeuralDashboardPageViewModel.NeuralEnabled):
+            case nameof(LockTierNeuralDashboardPageViewModel.SimpleStatusBadge):
+            case nameof(LockTierNeuralDashboardPageViewModel.StatusBadge):
+                break;
+            default:
+                return;
+        }
+
         OnPropertyChanged(nameof(Neural));
         NotifyUxRedesignStateChanged();
     }

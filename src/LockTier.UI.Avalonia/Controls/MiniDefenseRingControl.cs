@@ -254,7 +254,7 @@ public sealed class MiniDefenseRingControl : Control
         }
     }
 
-    private static readonly Cursor HandCursor = new(StandardCursorType.Hand);
+    private static readonly Lazy<Cursor> HandCursor = new(() => new Cursor(StandardCursorType.Hand));
 
     protected override void OnPointerMoved(PointerEventArgs e)
     {
@@ -268,7 +268,7 @@ public sealed class MiniDefenseRingControl : Control
             _hoveredShieldId = hitShield;
             _hoveredCenter = hitCenter;
             Cursor = hitShield is not null || (hitCenter && SelectedShieldId is not null)
-                ? HandCursor
+                ? HandCursor.Value
                 : Cursor.Default;
             InvalidateVisual();
         }

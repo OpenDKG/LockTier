@@ -749,22 +749,39 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         try
         {
             var trimmed = filePath.Trim();
-            if (AuthenticodeCache.TryGetValue(trimmed, out var cached))
+            string cacheKey;
+            var isMacBundle = false;
+            var fileInfo = new FileInfo(trimmed);
+            if (fileInfo.Exists)
+            {
+                cacheKey = $"{trimmed}|{fileInfo.Length}|{fileInfo.LastWriteTimeUtc.Ticks}";
+            }
+            else if (OperatingSystem.IsMacOS() &&
+                     trimmed.EndsWith(".app", StringComparison.OrdinalIgnoreCase) &&
+                     Directory.Exists(trimmed))
+            {
+                isMacBundle = true;
+                var dirInfo = new DirectoryInfo(trimmed);
+                cacheKey = $"{trimmed}|dir|{dirInfo.LastWriteTimeUtc.Ticks}";
+            }
+            else
+            {
+                return false;
+            }
+
+            if (AuthenticodeCache.TryGetValue(cacheKey, out var cached))
             {
                 return cached;
             }
 
-            if (AuthenticodeInFlight.TryAdd(trimmed, 0))
+            if (AuthenticodeInFlight.TryAdd(cacheKey, 0))
             {
                 _ = Task.Run(() =>
                 {
                     try
                     {
                         var verified = false;
-                        if (File.Exists(trimmed) ||
-                            (OperatingSystem.IsMacOS() &&
-                             Directory.Exists(trimmed) &&
-                             trimmed.EndsWith(".app", StringComparison.OrdinalIgnoreCase)))
+                        if (File.Exists(trimmed) || (isMacBundle && Directory.Exists(trimmed)))
                         {
                             verified = OperatingSystem.IsWindows()
                                 ? VerifyWindowsAuthenticode(trimmed)
@@ -776,15 +793,15 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
                             AuthenticodeCache.Clear();
                         }
 
-                        AuthenticodeCache[trimmed] = verified;
+                        AuthenticodeCache[cacheKey] = verified;
                     }
                     catch
                     {
-                        AuthenticodeCache[trimmed] = false;
+                        AuthenticodeCache[cacheKey] = false;
                     }
                     finally
                     {
-                        AuthenticodeInFlight.TryRemove(trimmed, out _);
+                        AuthenticodeInFlight.TryRemove(cacheKey, out _);
                     }
                 });
             }
@@ -823,6 +840,10 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             {
                 return false;
             }
+
+            // Drain redirected stdout/stderr asynchronously so codesign cannot deadlock on pipe buffer fill.
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
 
             if (!process.WaitForExit(1500))
             {
@@ -1831,7 +1852,20 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
                     FilePath: null,
                     EdgeVerified: aRes.EdgeVerified,
                     EdgeJudgeVersion: aRes.EdgeJudgeVersion);
+                for (var i = Findings.Count - 1; i >= 0; i--)
+                {
+                    if (string.Equals(Findings[i].EntityId, attack.EntityId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Findings.RemoveAt(i);
+                    }
+                }
+
                 Findings.Insert(0, probeRow);
+                while (Findings.Count > 100)
+                {
+                    Findings.RemoveAt(Findings.Count - 1);
+                }
+
                 RebuildFilteredFindings();
                 SelectedFinding = probeRow;
             }
@@ -2396,6 +2430,13 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
 
     private void OnFindingRaised(NormalizedBehaviorEvent ev, NeuralScoreResult score)
     {
+        // Synthetic self-test probes are rendered directly by TestNeuralAsync and must never
+        // duplicate rows, emit production SIEM/OCSF webhooks, or fire critical red toasts.
+        if (ev.EntityId.StartsWith("neural-self-test-", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
         var conceptsText = score.Concepts.Count > 0 ? string.Join(", ", score.Concepts) : "behavioral_sequence";
         var extractedPath = TryExtractSafeQuarantinePath(ev.Text);
         var entityAppPath = _entityAppPaths.TryGetValue(ev.EntityId, out var knownAppPath) ? knownAppPath : null;

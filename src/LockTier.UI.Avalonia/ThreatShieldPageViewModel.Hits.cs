@@ -105,7 +105,7 @@ public sealed partial class ThreatShieldPageViewModel
         foreach (var hit in LiveHits)
         {
             if (!string.Equals(actionFilter, "All", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(hit.Decision, actionFilter, StringComparison.OrdinalIgnoreCase))
+                !MatchesActionFilter(hit.Decision, actionFilter))
             {
                 continue;
             }
@@ -156,6 +156,17 @@ public sealed partial class ThreatShieldPageViewModel
         OnPropertyChanged(nameof(HasFilteredHits));
         OnPropertyChanged(nameof(HasNoFilteredHits));
         OnPropertyChanged(nameof(FilteredHitsCountText));
+    }
+
+    private static bool MatchesActionFilter(string? decision, string filter)
+    {
+        if (string.Equals(filter, "Audited / Flagged", StringComparison.OrdinalIgnoreCase))
+        {
+            return string.Equals(decision, "Audited", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(decision, "Flagged", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return string.Equals(decision, filter, StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool MatchesCategoryFilter(string? rawCategory, string filter)
