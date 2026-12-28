@@ -24,11 +24,13 @@ public sealed partial class SimpleHomePageViewModel
         Neural.PropertyChanged += OnNeuralPropertyChanged;
         OnPropertyChanged(nameof(Neural));
         OnPropertyChanged(nameof(HasNeural));
+        NotifyUxRedesignStateChanged();
     }
 
     private void OnNeuralPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         OnPropertyChanged(nameof(Neural));
+        NotifyUxRedesignStateChanged();
     }
 
     [RelayCommand]

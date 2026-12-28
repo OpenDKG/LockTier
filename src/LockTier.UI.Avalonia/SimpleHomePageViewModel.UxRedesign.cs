@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+using CommunityToolkit.Mvvm.Input;
+using LockTier.UI.Avalonia.Controls;
+
+namespace LockTier.UI.Avalonia;
+
+public sealed partial class SimpleHomePageViewModel
+{
+    public IReadOnlyList<MiniRingSegment> RingSegments
+    {
+        get
+        {
+            var agentBlock = Agents.Security.BlackboxModeIsBlock;
+            var agentAudit = Agents.Security.BlackboxModeIsAudit;
+            var guardBlock = ThreatShield?.IsBlockMode == true;
+            var guardAudit = ThreatShield?.IsAuditMode == true;
+            var neuralOn = Neural?.IsNeuralOn == true;
+            var fwOn = Firewall.ProtectionKnown && Firewall.ShieldEnabled;
+            var dnsOn = PrivacyShield.Enabled;
+            var deviceOn = DeviceShield is not null;
+
+            return
+            [
+                new("agent", "Agent", agentBlock ? "BLK" : agentAudit ? "AUD" : "OFF",
+                    agentBlock ? "ok" : agentAudit ? "warn" : "idle", agentBlock || agentAudit),
+                new("guard", "Guard", guardBlock ? "BLK" : guardAudit ? "AUD" : "OFF",
+                    guardBlock ? "ok" : guardAudit ? "warn" : "idle", guardBlock || guardAudit),
+                new("neural", "Neural", neuralOn ? "ON" : "OFF",
+                    neuralOn ? "ok" : "idle", neuralOn),
+                new("firewall", "Firewall", fwOn ? "ON" : "OFF",
+                    fwOn ? "ok" : "idle", fwOn),
+                new("privacy", "Privacy", dnsOn ? "ON" : "OFF",
+                    dnsOn ? "ok" : "idle", dnsOn),
+                new("device", "Device", deviceOn ? "ON" : "OFF",
+                    deviceOn ? "ok" : "idle", deviceOn),
+            ];
+        }
+    }
+
+    public int RingActiveCount => RingSegments.Count(s => s.IsActive);
+
+    public int RingTotalCount => 6;
+
+    public int RingTotalBlocked =>
+        Agents.BlockedFindingCount + (ThreatShield?.BlockedHitCount ?? 0);
+
+    public bool IsAgentGuardOn => Agents.Security.BlackboxModeIsBlock;
+    public bool IsAgentGuardAudit => Agents.Security.BlackboxModeIsAudit;
+    public string AgentToggleText => Agents.Security.BlackboxModeIsBlock ? "Block" : Agents.Security.BlackboxModeIsAudit ? "Audit" : "Off";
+    public string AgentPrimaryMetric => $"{Agents.Security.ProtectedAgents.Count} tools · {Agents.BlockedFindingCount} blocked";
+
+    public bool IsThreatGuardBlock => ThreatShield?.IsBlockMode == true;
+    public string ThreatToggleText => ThreatShield?.IsBlockMode == true ? "Block" : "Audit";
+    public string ThreatPrimaryMetric => ThreatShield is null
+        ? "Ready"
+        : $"{ThreatShield.BlockedHitCount} blocked · {ThreatShield.ModeBadge}";
+
+    public bool IsNeuralShieldOn => Neural?.IsNeuralOn == true;
+    public string NeuralToggleText => Neural?.IsNeuralOn == true ? "On" : "Off";
+    public string NeuralPrimaryMetric => Neural?.SimpleStatusBadge ?? "Local ONNX";
+
+    public string FirewallToggleText => Firewall.ShieldEnabled ? "On" : "Off";
+    public string FirewallPrimaryMetric => Firewall.PendingCount > 0
+        ? $"{Firewall.PendingCount} awaiting · {Firewall.ShieldBadgeText}"
+        : Firewall.ShieldBadgeText;
+
+    public string PrivacyToggleText => PrivacyShield.Enabled ? "On" : "Off";
+    public string PrivacyPrimaryMetric => PrivacyShield.Enabled
+        ? $"{PrivacyShield.BlockedCountText} blocked"
+        : "Off";
+
+    public string DevicePrimaryMetric => DeviceShield is null
+        ? "Ready"
+        : $"OS {DeviceShield.OsPostureScoreBadge} · {DeviceShield.VaultSummaryBadge}";
+
+    public bool HasNoPendingDecisions => !Firewall.HasPending;
+
+    [RelayCommand]
+    private async Task ToggleAgentGuardAsync()
+    {
+        var next = Agents.Security.BlackboxModeIsBlock ? "off" : "block";
+        if (Agents.Security.SetBlackboxModeCommand.CanExecute(next))
+        {
+            await Agents.Security.SetBlackboxModeCommand.ExecuteAsync(next);
+        }
+        NotifyUxRedesignStateChanged();
+    }
+
+    [RelayCommand]
+    private void ToggleThreatShield()
+    {
+        if (ThreatShield is null)
+        {
+            return;
+        }
+
+        if (ThreatShield.IsBlockMode)
+        {
+            ThreatShield.SetAuditModeCommand.Execute(null);
+        }
+        else
+        {
+            ThreatShield.SetBlockModeCommand.Execute(null);
+        }
+
+        NotifyUxRedesignStateChanged();
+    }
+
+    [RelayCommand]
+    private void ToggleNeuralShield()
+    {
+        if (Neural is null)
+        {
+            return;
+        }
+
+        if (Neural.IsNeuralOn)
+        {
+            Neural.SetNeuralOffCommand.Execute(null);
+        }
+        else
+        {
+            Neural.SetNeuralOnCommand.Execute(null);
+        }
+
+        NotifyUxRedesignStateChanged();
+    }
+
+    private void NotifyUxRedesignStateChanged()
+    {
+        OnPropertyChanged(nameof(RingSegments));
+        OnPropertyChanged(nameof(RingActiveCount));
+        OnPropertyChanged(nameof(RingTotalBlocked));
+        OnPropertyChanged(nameof(IsAgentGuardOn));
+        OnPropertyChanged(nameof(IsAgentGuardAudit));
+        OnPropertyChanged(nameof(AgentToggleText));
+        OnPropertyChanged(nameof(AgentPrimaryMetric));
+        OnPropertyChanged(nameof(IsThreatGuardBlock));
+        OnPropertyChanged(nameof(ThreatToggleText));
+        OnPropertyChanged(nameof(ThreatPrimaryMetric));
+        OnPropertyChanged(nameof(IsNeuralShieldOn));
+        OnPropertyChanged(nameof(NeuralToggleText));
+        OnPropertyChanged(nameof(NeuralPrimaryMetric));
+        OnPropertyChanged(nameof(FirewallToggleText));
+        OnPropertyChanged(nameof(FirewallPrimaryMetric));
+        OnPropertyChanged(nameof(PrivacyToggleText));
+        OnPropertyChanged(nameof(PrivacyPrimaryMetric));
+        OnPropertyChanged(nameof(DevicePrimaryMetric));
+        OnPropertyChanged(nameof(HasNoPendingDecisions));
+    }
+}

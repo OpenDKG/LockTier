@@ -59,6 +59,14 @@ public sealed partial class SimpleHomePageViewModel : PageViewModel, IActivatabl
         Overview.PropertyChanged += OnChildPropertyChanged;
         Agents.PropertyChanged += OnChildPropertyChanged;
         Agents.Security.PropertyChanged += OnChildPropertyChanged;
+        if (ThreatShield is not null)
+        {
+            ThreatShield.PropertyChanged += OnChildPropertyChanged;
+        }
+        if (DeviceShield is not null)
+        {
+            DeviceShield.PropertyChanged += OnChildPropertyChanged;
+        }
         Overview.TopApps.CollectionChanged += OnTopAppsCollectionChanged;
         Agents.Activity.CollectionChanged += OnAgentActivityCollectionChanged;
         Agents.Security.ProtectedAgents.CollectionChanged += OnProtectedAgentsCollectionChanged;
@@ -302,6 +310,14 @@ public sealed partial class SimpleHomePageViewModel : PageViewModel, IActivatabl
         Overview.PropertyChanged -= OnChildPropertyChanged;
         Agents.PropertyChanged -= OnChildPropertyChanged;
         Agents.Security.PropertyChanged -= OnChildPropertyChanged;
+        if (ThreatShield is not null)
+        {
+            ThreatShield.PropertyChanged -= OnChildPropertyChanged;
+        }
+        if (DeviceShield is not null)
+        {
+            DeviceShield.PropertyChanged -= OnChildPropertyChanged;
+        }
         if (Neural is not null)
         {
             Neural.PropertyChanged -= OnNeuralPropertyChanged;
@@ -361,5 +377,6 @@ public sealed partial class SimpleHomePageViewModel : PageViewModel, IActivatabl
         OnPropertyChanged(nameof(AgentGuardStatusText));
         OnPropertyChanged(nameof(AgentActivityCountText));
         OnPropertyChanged(nameof(AgentActivitySummaryText));
+        NotifyUxRedesignStateChanged();
     }
 }
