@@ -1313,7 +1313,19 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     private bool _autoSyncModel = true;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsEdgeJudgeOn))]
+    [NotifyPropertyChangedFor(nameof(IsEdgeJudgeOff))]
     private bool _edgeJudgeEnabled;
+
+    public bool IsEdgeJudgeOn => EdgeJudgeEnabled;
+
+    public bool IsEdgeJudgeOff => !EdgeJudgeEnabled;
+
+    [RelayCommand]
+    private void SetEdgeJudgeOn() => EdgeJudgeEnabled = true;
+
+    [RelayCommand]
+    private void SetEdgeJudgeOff() => EdgeJudgeEnabled = false;
 
     [ObservableProperty]
     private bool _sharingEnabled;

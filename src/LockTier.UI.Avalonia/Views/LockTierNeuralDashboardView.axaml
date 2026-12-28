@@ -50,6 +50,15 @@
                         Command="{Binding SetNeuralOffCommand}" Padding="10,4" />
               </StackPanel>
             </Border>
+            <Border Classes="segmented-control" Margin="0,2,8,2" VerticalAlignment="Center"
+                    ToolTip.Tip="Hybrid Edge Neural Judge (zero-PII verification for ~0.1% suspicious events). 99.9% of events stay 100% local on your CPU. Only suspicious sequences verify via strictly anonymized, irreversible numeric signals (0 text, 0 paths, 0 PII, 0 storage) on guard.opendkg.org/v1/neural/judge (automatically disabled in Strict Offline Mode).">
+              <StackPanel Orientation="Horizontal" Spacing="2">
+                <Button Content="Hybrid Judge On" Classes="segment" Classes.primary="{Binding IsEdgeJudgeOn}"
+                        Command="{Binding SetEdgeJudgeOnCommand}" Padding="10,4" FontSize="10.5" />
+                <Button Content="Off" Classes="segment" Classes.primary="{Binding IsEdgeJudgeOff}"
+                        Command="{Binding SetEdgeJudgeOffCommand}" Padding="9,4" FontSize="10.5" />
+              </StackPanel>
+            </Border>
             <Border Classes="segmented-control" Margin="0,2,8,2" VerticalAlignment="Center" ToolTip.Tip="Turn LockTier desktop &amp; tray notifications On or Off">
               <StackPanel Orientation="Horizontal" Spacing="2">
                 <Button Content="Notify On" Classes="segment" Classes.primary="{Binding IsNotificationsEnabled}"
@@ -58,10 +67,10 @@
                         Command="{Binding SetNotificationsOffCommand}" Padding="8,4" FontSize="10.5" />
               </StackPanel>
             </Border>
+            <Button Content="Test Neural" Classes="primary" Command="{Binding TestNeuralCommand}" Padding="11,5" Margin="0,2,8,2" Cursor="Hand" />
             <Button Content="{Binding UpdateModelButtonText}" Classes.primary="{Binding IsModelUpdateAvailable}"
                     Command="{Binding DownloadSignedModelCommand}" Padding="10,5" Margin="0,2,8,2" Cursor="Hand"
                     ToolTip.Tip="Sync the ECDSA P-256 signed LockTier Neural model package (~4.7 MB)" />
-            <Button Content="Test Neural" Classes="primary" Command="{Binding TestNeuralCommand}" Padding="11,5" Margin="0,2,8,2" Cursor="Hand" />
             <Button Content="Open Full Observatory" Command="{Binding OpenObservatoryCommand}" Padding="10,5" Margin="0,2,0,2" Cursor="Hand"
                     ToolTip.Tip="Open the live LockTier Neural AI behavioral cluster in the Guard Observatory (guard.opendkg.org)" />
           </WrapPanel>
@@ -675,14 +684,6 @@
                       IsChecked="{Binding AutoSyncModel, Mode=TwoWay}"
                       Foreground="{DynamicResource LockTier.TextPrimary}"
                       ToolTip.Tip="Automatically checks guard.opendkg.org/v1/neural/latest.json and downloads newer ECDSA P-256 signed model bundles (skipped in Strict Offline Mode)" />
-            <CheckBox Content="Hybrid Edge Neural Judge (zero-PII verification for ~0.1% suspicious events)"
-                      IsChecked="{Binding EdgeJudgeEnabled, Mode=TwoWay}"
-                      Foreground="{DynamicResource LockTier.TextPrimary}"
-                      ToolTip.Tip="99.9% of events stay 100% local on your CPU. Only suspicious sequences verify via strictly anonymized, irreversible numeric signals (0 text, 0 paths, 0 PII, 0 storage) on guard.opendkg.org/v1/neural/judge (automatically disabled in Strict Offline Mode)." />
-            <WrapPanel Orientation="Horizontal">
-              <Button Content="Sync / Update Model" Classes="primary"
-                      Command="{Binding DownloadSignedModelCommand}" Padding="11,5" Margin="0,0,0,6" FontSize="11" />
-            </WrapPanel>
           </StackPanel>
         </Border>
 
