@@ -284,8 +284,6 @@ public sealed class AiVsAiHardeningV138Tests
     [Fact]
     public async Task Gateway_http_listener_returns_429_when_token_budget_exceeded()
     {
-        var port = GetFreeTcpPort();
-        var listenPrefix = $"http://127.0.0.1:{port}/";
         using var upstreamHttp = new HttpClient(new StubOkHandler("""{"usage":{"input_tokens":80,"output_tokens":40}}"""));
         using var gateway = new LockTierGatewayEngine(
             new Uri("http://127.0.0.1:9999"),
@@ -295,8 +293,27 @@ public sealed class AiVsAiHardeningV138Tests
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var logWriter = new StringWriter();
-        var serverTask = gateway.RunHttpListenerAsync(listenPrefix, logWriter, cts.Token);
-        await Task.Delay(150, cts.Token);
+        var listenPrefix = string.Empty;
+        Task? serverTask = null;
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            var port = GetFreeTcpPort();
+            listenPrefix = $"http://127.0.0.1:{port}/";
+            var candidate = gateway.RunHttpListenerAsync(listenPrefix, logWriter, cts.Token);
+            await Task.Delay(150, cts.Token);
+            if (!candidate.IsFaulted)
+            {
+                serverTask = candidate;
+                break;
+            }
+
+            if (attempt == 4 || candidate.Exception?.InnerException is not (HttpListenerException or SocketException))
+            {
+                await candidate;
+            }
+        }
+
+        Assert.NotNull(serverTask);
 
         using var client = new HttpClient();
         using var r1 = await client.PostAsync($"{listenPrefix}v1/chat", new StringContent("{\"msg\":\"hello\"}", Encoding.UTF8, "application/json"), cts.Token);

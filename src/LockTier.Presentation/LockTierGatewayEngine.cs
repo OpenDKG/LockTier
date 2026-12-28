@@ -54,6 +54,40 @@ public sealed class LockTierGatewayEngine : IDisposable
         RegexOptions.NonBacktracking | RegexOptions.IgnoreCase,
         RegexTimeout);
 
+    private static readonly HashSet<string> CommonCodeOrAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".ts", ".tsx", ".js", ".jsx", ".py", ".sol", ".cs", ".go", ".rs",
+        ".json", ".md", ".yaml", ".yml", ".xml", ".html", ".css", ".svg",
+        ".png", ".jpg", ".zip", ".tar", ".gz", ".pdf", ".toml", ".lock",
+    };
+
+    internal static bool IsExcludedBareDomainPathExtension(string host)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            return false;
+        }
+
+        var trimmed = host.Trim().TrimEnd('.');
+        var lastDot = trimmed.LastIndexOf('.');
+        if (lastDot < 0 || lastDot >= trimmed.Length - 1)
+        {
+            return false;
+        }
+
+        return CommonCodeOrAssetExtensions.Contains(trimmed[lastDot..]);
+    }
+
+    private static readonly Regex PercentEncodedByteRegex = new(
+        @"%[0-9A-Fa-f]{2}",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static readonly Regex BinaryMediaDataUriRegex = new(
+        @"data:(?:image/[A-Za-z0-9.+-]+|audio/[A-Za-z0-9.+-]+|application/pdf);base64,[A-Za-z0-9+/=_\s-]+",
+        RegexOptions.NonBacktracking | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
     private static readonly HashSet<string> UrlInspectHeaderNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "Location", "Content-Location", "Refresh", "Link",
@@ -69,28 +103,30 @@ public sealed class LockTierGatewayEngine : IDisposable
         RegexOptions.NonBacktracking,
         RegexTimeout);
 
-    private static readonly (string Name, Regex Pattern)[] RedactablePatterns =
+    private static readonly (string Name, string DlpSecretType, Regex Pattern)[] RedactablePatterns =
     [
-        ("PEM-PRIVATE-KEY", new Regex(@"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----(?:(?!-----BEGIN )[\s\S]){0,8192}?-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----", RegexOptions.Compiled, RegexTimeout)),
-        ("PGP-PRIVATE-KEY", new Regex(@"-----BEGIN PGP PRIVATE KEY BLOCK-----(?:(?!-----BEGIN )[\s\S]){0,16384}?-----END PGP PRIVATE KEY BLOCK-----", RegexOptions.Compiled, RegexTimeout)),
-        ("PUTTY-PRIVATE-KEY", new Regex(@"PuTTY-User-Key-File-\d+:[^\r\n""\\]*", RegexOptions.Compiled, RegexTimeout)),
-        ("AI-API-KEY", new Regex(@"\bsk-(?:proj-|ant-api\d{2}-)?[A-Za-z0-9_-]{24,}\b", RegexOptions.NonBacktracking, RegexTimeout)),
-        ("STRIPE-SECRET", new Regex(@"\b(?:sk|rk)_live_[A-Za-z0-9]{20,}\b", RegexOptions.Compiled, RegexTimeout)),
-        ("STRIPE-WEBHOOK-SECRET", new Regex(@"\bwhsec_[A-Za-z0-9]{32,}\b", RegexOptions.Compiled, RegexTimeout)),
-        ("GITHUB-TOKEN", new Regex(@"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b", RegexOptions.Compiled, RegexTimeout)),
-        ("NPM-TOKEN", new Regex(@"\bnpm_[A-Za-z0-9]{36}\b", RegexOptions.Compiled, RegexTimeout)),
-        ("PYPI-TOKEN", new Regex(@"\bpypi-[A-Za-z0-9_-]{40,}\b", RegexOptions.Compiled, RegexTimeout)),
-        ("GITLAB-TOKEN", new Regex(@"\bglpat-[A-Za-z0-9_-]{20,}\b", RegexOptions.Compiled, RegexTimeout)),
-        ("AWS-ACCESS-KEY", new Regex(@"\bAKIA[0-9A-Z]{16}\b", RegexOptions.Compiled, RegexTimeout)),
-        ("AWS-SECRET-KEY", new Regex(@"(?i)\baws_secret_access_key\s*[:=]\s*(?:\\""[A-Za-z0-9/+=]{40}\\""|'[A-Za-z0-9/+=]{40}'|""[A-Za-z0-9/+=]{40}""|[A-Za-z0-9/+=]{40})", RegexOptions.Compiled, RegexTimeout)),
-        ("SLACK-TOKEN", new Regex(@"\bxox[baprs]-[0-9A-Za-z-]{12,}\b", RegexOptions.Compiled, RegexTimeout)),
-        ("GOOGLE-API-KEY", new Regex(@"\bAIza[0-9A-Za-z_-]{35}\b", RegexOptions.Compiled, RegexTimeout)),
-        ("OPENDKG-TOKEN", new Regex(@"\bopd_[A-Za-z0-9_-]{16,}\b", RegexOptions.Compiled, RegexTimeout)),
-        ("TELEGRAM-BOT-TOKEN", new Regex(@"\b\d{8,11}:AA[A-Za-z0-9_-]{33}\b", RegexOptions.NonBacktracking, RegexTimeout)),
-        ("JWT-TOKEN", new Regex(@"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b", RegexOptions.Compiled, RegexTimeout)),
-        ("DB-CONNECTION-STRING", new Regex(@"(?i)\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|amqp|mssql)://[^:\s/'""\\]+:[^@\s'""\\]{4,}@[^\s'""\\]+", RegexOptions.Compiled, RegexTimeout)),
-        ("BEARER-TOKEN", new Regex(@"(?i)\bAuthorization\s*:\s*Bearer\s+[A-Za-z0-9._-]{20,}", RegexOptions.Compiled, RegexTimeout)),
-        ("HARDCODED-SECRET", new Regex(@"(?i)\b(?:DB_PASSWORD|DATABASE_PASSWORD|API_SECRET|CLIENT_SECRET|JWT_SECRET|APP_SECRET)\s*[:=]\s*(?:\\""[^\s'""#\\]{8,}\\""|'[^\s'""#\\]{8,}'|""[^\s'""#\\]{8,}""|[^\s'""#\\]{8,})", RegexOptions.NonBacktracking, RegexTimeout)),
+        ("PEM-PRIVATE-KEY", "PEM Private Key", new Regex(@"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----(?:(?!-----BEGIN )[\s\S]){0,8192}?-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----", RegexOptions.Compiled, RegexTimeout)),
+        ("PGP-PRIVATE-KEY", "PGP Private Key Block", new Regex(@"-----BEGIN PGP PRIVATE KEY BLOCK-----(?:(?!-----BEGIN )[\s\S]){0,16384}?-----END PGP PRIVATE KEY BLOCK-----", RegexOptions.Compiled, RegexTimeout)),
+        ("PUTTY-PRIVATE-KEY", "PuTTY Private Key", new Regex(@"PuTTY-User-Key-File-\d+:[^\r\n""\\]*", RegexOptions.Compiled, RegexTimeout)),
+        ("AI-API-KEY", "OpenAI / Anthropic API Key", new Regex(@"\bsk-(?:proj-|ant-api\d{2}-)?[A-Za-z0-9_-]{24,}\b", RegexOptions.NonBacktracking, RegexTimeout)),
+        ("STRIPE-SECRET", "Stripe Live Secret Key", new Regex(@"\b(?:sk|rk)_live_[A-Za-z0-9]{20,}\b", RegexOptions.Compiled, RegexTimeout)),
+        ("STRIPE-WEBHOOK-SECRET", "Stripe Webhook Secret", new Regex(@"\bwhsec_[A-Za-z0-9]{32,}\b", RegexOptions.Compiled, RegexTimeout)),
+        ("GITHUB-TOKEN", "GitHub Personal Access Token", new Regex(@"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b", RegexOptions.Compiled, RegexTimeout)),
+        ("NPM-TOKEN", "npm Access Token", new Regex(@"\bnpm_[A-Za-z0-9]{36}\b", RegexOptions.Compiled, RegexTimeout)),
+        ("PYPI-TOKEN", "PyPI API Token", new Regex(@"\bpypi-[A-Za-z0-9_-]{40,}\b", RegexOptions.Compiled, RegexTimeout)),
+        ("GITLAB-TOKEN", "GitLab Personal Access Token", new Regex(@"\bglpat-[A-Za-z0-9_-]{20,}\b", RegexOptions.Compiled, RegexTimeout)),
+        ("HUGGINGFACE-TOKEN", "Hugging Face Token", new Regex(@"\bhf_[A-Za-z0-9]{20,}\b", RegexOptions.Compiled, RegexTimeout)),
+        ("AZURE-STORAGE-KEY", "Azure Storage Account Key", new Regex(@"(?i)\bAccountKey\s*=\s*[A-Za-z0-9+/]{40,}={0,2}", RegexOptions.Compiled, RegexTimeout)),
+        ("AWS-ACCESS-KEY", "AWS Access Key ID", new Regex(@"\bAKIA[0-9A-Z]{16}\b", RegexOptions.Compiled, RegexTimeout)),
+        ("AWS-SECRET-KEY", "AWS Secret Access Key", new Regex(@"(?i)\baws_secret_access_key\s*[:=]\s*(?:\\""[A-Za-z0-9/+=]{40}\\""|'[A-Za-z0-9/+=]{40}'|""[A-Za-z0-9/+=]{40}""|[A-Za-z0-9/+=]{40})", RegexOptions.Compiled, RegexTimeout)),
+        ("SLACK-TOKEN", "Slack Token", new Regex(@"\bxox[baprs]-[0-9A-Za-z-]{12,}\b", RegexOptions.Compiled, RegexTimeout)),
+        ("GOOGLE-API-KEY", "Google API Key", new Regex(@"\bAIza[0-9A-Za-z_-]{35}\b", RegexOptions.Compiled, RegexTimeout)),
+        ("OPENDKG-TOKEN", "OpenDKG Access Token", new Regex(@"\bopd_[A-Za-z0-9_-]{16,}\b", RegexOptions.Compiled, RegexTimeout)),
+        ("TELEGRAM-BOT-TOKEN", "Telegram Bot Token", new Regex(@"\b\d{8,11}:AA[A-Za-z0-9_-]{33}\b", RegexOptions.NonBacktracking, RegexTimeout)),
+        ("JWT-TOKEN", "JWT Token", new Regex(@"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b", RegexOptions.Compiled, RegexTimeout)),
+        ("DB-CONNECTION-STRING", "Database Connection String", new Regex(@"(?i)\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|amqp|mssql)://[^:\s/'""\\]+:[^@\s'""\\]{4,}@[^\s'""\\]+", RegexOptions.Compiled, RegexTimeout)),
+        ("BEARER-TOKEN", "Authorization Bearer Token", new Regex(@"(?i)\bAuthorization\s*:\s*Bearer\s+[A-Za-z0-9._-]{20,}", RegexOptions.Compiled, RegexTimeout)),
+        ("HARDCODED-SECRET", "Hardcoded Password / Secret", new Regex(@"(?i)\b(?:DB_PASSWORD|DATABASE_PASSWORD|API_SECRET|CLIENT_SECRET|JWT_SECRET|APP_SECRET)\s*[:=]\s*(?:\\""[^\s'""#\\]{8,}\\""|'[^\s'""#\\]{8,}'|""[^\s'""#\\]{8,}""|[^\s'""#\\]{8,})", RegexOptions.NonBacktracking, RegexTimeout)),
     ];
 
     private static readonly HashSet<string> HopByHopHeaders = new(StringComparer.OrdinalIgnoreCase)
@@ -152,6 +188,19 @@ public sealed class LockTierGatewayEngine : IDisposable
         "api.anthropic.com",
         "api.openai.com",
         "generativelanguage.googleapis.com",
+        "openrouter.ai",
+        "api.x.ai",
+        "api.cohere.com",
+        "api.cohere.ai",
+        "api.mistral.ai",
+        "api.groq.com",
+        "api.together.xyz",
+        "api.deepseek.com",
+        "api.perplexity.ai",
+        "api.fireworks.ai",
+        "router.huggingface.co",
+        "api-inference.huggingface.co",
+        "api.voyageai.com",
     ];
 
     private static readonly string[] AzureApiKeyProviderSuffixes =
@@ -244,6 +293,7 @@ public sealed class LockTierGatewayEngine : IDisposable
         "OpenAI / AI API Key", "OpenAI / Anthropic API Key", "AI-API-KEY",
         "Google API Key", "GOOGLE-API-KEY",
         "GitHub Personal Access Token", "GITHUB-TOKEN",
+        "Hugging Face Token", "HUGGINGFACE-TOKEN",
         "Bearer Token", "Authorization Bearer Token", "BEARER-TOKEN",
         "JWT Token", "JWT-TOKEN",
     };
@@ -294,6 +344,7 @@ public sealed class LockTierGatewayEngine : IDisposable
     private readonly Queue<DateTimeOffset> _requestTimestamps = new();
     private readonly Queue<(DateTimeOffset Timestamp, long Tokens)> _tokenUsageWindow = new();
     private long _windowTokenTotal;
+    private long _inFlightReservedTokens;
     private long _requestsInspected;
     private long _requestsBlocked;
     private long _requestsAudited;
@@ -415,7 +466,8 @@ public sealed class LockTierGatewayEngine : IDisposable
 
     /// <summary>
     /// Returns <c>true</c> when the opt-in sliding 3600-second token budget
-    /// (<see cref="MaxTokensPerHour"/>) would be exceeded by <paramref name="incomingEstimatedTokens"/>.
+    /// (<see cref="MaxTokensPerHour"/>) is exhausted or would be exceeded by
+    /// <paramref name="incomingEstimatedTokens"/>.
     /// </summary>
     public bool IsTokenBudgetExceeded(long incomingEstimatedTokens = 0, DateTimeOffset? utcNow = null)
     {
@@ -429,7 +481,91 @@ public sealed class LockTierGatewayEngine : IDisposable
         lock (_velocityGate)
         {
             PruneTokenWindowLocked(cutoff);
-            return _windowTokenTotal + Math.Max(0L, incomingEstimatedTokens) > _maxTokensPerHour;
+            var activeTotal = _windowTokenTotal + _inFlightReservedTokens;
+            if (incomingEstimatedTokens <= 0)
+            {
+                return activeTotal >= _maxTokensPerHour;
+            }
+
+            return activeTotal + incomingEstimatedTokens > _maxTokensPerHour;
+        }
+    }
+
+    internal long GetCurrentWindowTokenTotal(DateTimeOffset? utcNow = null)
+    {
+        var now = utcNow ?? DateTimeOffset.UtcNow;
+        var cutoff = now - TimeSpan.FromSeconds(3600);
+        lock (_velocityGate)
+        {
+            PruneTokenWindowLocked(cutoff);
+            return _windowTokenTotal;
+        }
+    }
+
+    /// <summary>
+    /// Atomically checks whether the hourly token budget is already exhausted
+    /// (<c>_windowTokenTotal + _inFlightReservedTokens >= _maxTokensPerHour</c>) and, if not,
+    /// reserves an in-flight estimate under <c>_velocityGate</c> so concurrent requests cannot race
+    /// past <see cref="MaxTokensPerHour"/>. Does NOT reject a single request on pre-flight based on
+    /// raw uncached body size (e.g. cached prompts or screenshots) before upstream reports actual usage.
+    /// </summary>
+    internal bool TryReserveTokenBudget(long estimatedRequestTokens, out long reservedTokens, DateTimeOffset? utcNow = null)
+    {
+        reservedTokens = 0;
+        if (_maxTokensPerHour <= 0)
+        {
+            return true;
+        }
+
+        var now = utcNow ?? DateTimeOffset.UtcNow;
+        var cutoff = now - TimeSpan.FromSeconds(3600);
+        lock (_velocityGate)
+        {
+            PruneTokenWindowLocked(cutoff);
+            var activeTotal = _windowTokenTotal + _inFlightReservedTokens;
+            if (activeTotal >= _maxTokensPerHour)
+            {
+                return false;
+            }
+
+            var remaining = _maxTokensPerHour - activeTotal;
+            var reservation = Math.Min(Math.Max(1L, estimatedRequestTokens), remaining);
+            _inFlightReservedTokens += reservation;
+            reservedTokens = reservation;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Releases a prior in-flight token reservation and optionally commits the final reconciled
+    /// billable token count (HTTP 2xx only) into the sliding 3600-second window.
+    /// </summary>
+    internal void ReleaseOrCommitTokenReservation(
+        long reservedTokens,
+        long actualTokens,
+        bool commitActual,
+        DateTimeOffset? utcNow = null)
+    {
+        if (_maxTokensPerHour <= 0)
+        {
+            return;
+        }
+
+        var now = utcNow ?? DateTimeOffset.UtcNow;
+        var cutoff = now - TimeSpan.FromSeconds(3600);
+        lock (_velocityGate)
+        {
+            if (reservedTokens > 0)
+            {
+                _inFlightReservedTokens = Math.Max(0L, _inFlightReservedTokens - reservedTokens);
+            }
+
+            if (commitActual && actualTokens > 0)
+            {
+                PruneTokenWindowLocked(cutoff);
+                _tokenUsageWindow.Enqueue((now, actualTokens));
+                _windowTokenTotal += actualTokens;
+            }
         }
     }
 
@@ -476,11 +612,12 @@ public sealed class LockTierGatewayEngine : IDisposable
     }
 
     /// <summary>
-    /// Extracts uncached billable token usage from an OpenAI/Anthropic JSON <c>usage</c> object,
-    /// explicitly excluding prompt-cache read tokens (<c>cache_read_input_tokens</c> and
-    /// <c>prompt_tokens_details.cached_tokens</c>) so long cached sessions do not trip false 429s.
+    /// Extracts uncached billable token usage from an OpenAI Chat/Responses, Anthropic, or Gemini
+    /// JSON payload, explicitly excluding prompt-cache read tokens (<c>cache_read_input_tokens</c>,
+    /// <c>prompt_tokens_details.cached_tokens</c>, <c>input_tokens_details.cached_tokens</c>, and
+    /// Gemini <c>usageMetadata.cachedContentTokenCount</c>) so long cached sessions do not trip false 429s.
     /// Falls back to <paramref name="fallbackRequestTokens"/> + body-size estimation when no JSON
-    /// <c>usage</c> block is present.
+    /// usage block is present.
     /// </summary>
     public static long ExtractOrEstimateResponseTokens(string? responseBody, long fallbackRequestTokens = 0)
     {
@@ -490,38 +627,9 @@ public sealed class LockTierGatewayEngine : IDisposable
             {
                 using var doc = JsonDocument.Parse(responseBody, new JsonDocumentOptions { MaxDepth = 32 });
                 if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                    doc.RootElement.TryGetProperty("usage", out var usage) &&
-                    usage.ValueKind == JsonValueKind.Object)
+                    TryExtractBillableUsageFromRoot(doc.RootElement, out var billableTokens))
                 {
-                    var cacheReadTokens = TryGetInt64(usage, "cache_read_input_tokens");
-                    var cachedPromptTokens = 0L;
-                    if (usage.TryGetProperty("prompt_tokens_details", out var details) &&
-                        details.ValueKind == JsonValueKind.Object)
-                    {
-                        cachedPromptTokens = TryGetInt64(details, "cached_tokens");
-                    }
-
-                    var totalCached = Math.Max(0L, cacheReadTokens) + Math.Max(0L, cachedPromptTokens);
-
-                    if (TryGetNullableInt64(usage, "total_tokens") is { } totalTokens)
-                    {
-                        return Math.Max(0L, totalTokens - totalCached);
-                    }
-
-                    var inputTokens = TryGetNullableInt64(usage, "input_tokens");
-                    var outputTokens = TryGetNullableInt64(usage, "output_tokens");
-                    if (inputTokens.HasValue || outputTokens.HasValue)
-                    {
-                        var cacheCreate = Math.Max(0L, TryGetInt64(usage, "cache_creation_input_tokens"));
-                        return Math.Max(0L, (inputTokens ?? 0L) + (outputTokens ?? 0L) + cacheCreate);
-                    }
-
-                    var promptTokens = TryGetNullableInt64(usage, "prompt_tokens");
-                    var completionTokens = TryGetNullableInt64(usage, "completion_tokens");
-                    if (promptTokens.HasValue || completionTokens.HasValue)
-                    {
-                        return Math.Max(0L, (promptTokens ?? 0L) + (completionTokens ?? 0L) - totalCached);
-                    }
+                    return billableTokens;
                 }
             }
             catch (JsonException)
@@ -530,6 +638,221 @@ public sealed class LockTierGatewayEngine : IDisposable
         }
 
         return Math.Max(0L, fallbackRequestTokens) + EstimateTokensFromBody(responseBody);
+    }
+
+    private static bool TryExtractBillableUsageFromRoot(JsonElement root, out long billableTokens)
+    {
+        billableTokens = 0;
+
+        // 1. OpenAI Chat Completions, OpenAI Responses API, and Anthropic Messages API (`usage` at root
+        //    or nested under `response.usage` for Responses API events).
+        if (root.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object &&
+            TryExtractBillableFromUsageObject(usage, out billableTokens))
+        {
+            return true;
+        }
+
+        if (root.TryGetProperty("response", out var responseObj) &&
+            responseObj.ValueKind == JsonValueKind.Object &&
+            responseObj.TryGetProperty("usage", out var nestedUsage) &&
+            nestedUsage.ValueKind == JsonValueKind.Object &&
+            TryExtractBillableFromUsageObject(nestedUsage, out billableTokens))
+        {
+            return true;
+        }
+
+        // 2. Google Gemini API (`usageMetadata` with `cachedContentTokenCount` exclusion).
+        if (root.TryGetProperty("usageMetadata", out var usageMeta) &&
+            usageMeta.ValueKind == JsonValueKind.Object)
+        {
+            var cachedContentTokens = Math.Max(0L, TryGetInt64(usageMeta, "cachedContentTokenCount"));
+            if (TryGetNullableInt64(usageMeta, "totalTokenCount") is { } totalTokenCount)
+            {
+                billableTokens = Math.Max(0L, totalTokenCount - cachedContentTokens);
+                return true;
+            }
+
+            var promptCount = TryGetNullableInt64(usageMeta, "promptTokenCount");
+            var candidatesCount = TryGetNullableInt64(usageMeta, "candidatesTokenCount");
+            var thoughtsCount = TryGetNullableInt64(usageMeta, "thoughtsTokenCount");
+            if (promptCount.HasValue || candidatesCount.HasValue || thoughtsCount.HasValue)
+            {
+                billableTokens = Math.Max(0L, (promptCount ?? 0L) + (candidatesCount ?? 0L) + (thoughtsCount ?? 0L) - cachedContentTokens);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryExtractBillableFromUsageObject(JsonElement usage, out long billableTokens)
+    {
+        billableTokens = 0;
+
+        var cacheReadTokens = Math.Max(0L, TryGetInt64(usage, "cache_read_input_tokens"));
+        var cachedPromptTokens = 0L;
+        if (usage.TryGetProperty("prompt_tokens_details", out var promptDetails) &&
+            promptDetails.ValueKind == JsonValueKind.Object)
+        {
+            cachedPromptTokens = Math.Max(0L, TryGetInt64(promptDetails, "cached_tokens"));
+        }
+
+        var cachedInputTokens = 0L;
+        if (usage.TryGetProperty("input_tokens_details", out var inputDetails) &&
+            inputDetails.ValueKind == JsonValueKind.Object)
+        {
+            cachedInputTokens = Math.Max(0L, TryGetInt64(inputDetails, "cached_tokens"));
+        }
+
+        var totalCached = cacheReadTokens + cachedPromptTokens + cachedInputTokens;
+
+        if (TryGetNullableInt64(usage, "total_tokens") is { } totalTokens)
+        {
+            billableTokens = Math.Max(0L, totalTokens - totalCached);
+            return true;
+        }
+
+        var inputTokens = TryGetNullableInt64(usage, "input_tokens");
+        var outputTokens = TryGetNullableInt64(usage, "output_tokens");
+        if (inputTokens.HasValue || outputTokens.HasValue)
+        {
+            var cacheCreate = Math.Max(0L, TryGetInt64(usage, "cache_creation_input_tokens"));
+            // Anthropic reports cache_read_input_tokens separately from input_tokens, whereas
+            // OpenAI Responses API includes input_tokens_details.cached_tokens inside input_tokens.
+            billableTokens = Math.Max(0L, (inputTokens ?? 0L) + (outputTokens ?? 0L) + cacheCreate - cachedInputTokens);
+            return true;
+        }
+
+        var promptTokens = TryGetNullableInt64(usage, "prompt_tokens");
+        var completionTokens = TryGetNullableInt64(usage, "completion_tokens");
+        if (promptTokens.HasValue || completionTokens.HasValue)
+        {
+            billableTokens = Math.Max(0L, (promptTokens ?? 0L) + (completionTokens ?? 0L) - totalCached);
+            return true;
+        }
+
+        return false;
+    }
+
+    private sealed class SseTokenUsageAccumulator
+    {
+        private bool _sawExplicitUsage;
+        private long _explicitTotalUncached;
+        private bool _sawAnthropicUsage;
+        private long _anthropicInputUncached;
+        private long _anthropicOutputTokens;
+        private long _deltaUtf8Bytes;
+
+        public void ObserveFrame(string dataPayload, List<(string Field, string Value)> deltaParts)
+        {
+            if (deltaParts.Count > 0)
+            {
+                foreach (var (field, value) in deltaParts)
+                {
+                    if (!string.IsNullOrEmpty(value) && IsStreamOutputTextField(field))
+                    {
+                        _deltaUtf8Bytes += Encoding.UTF8.GetByteCount(value);
+                    }
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(dataPayload))
+            {
+                return;
+            }
+
+            var trimmed = dataPayload.Trim();
+            if (trimmed.Length == 0 || trimmed[0] != '{')
+            {
+                return;
+            }
+
+            try
+            {
+                using var doc = JsonDocument.Parse(trimmed, new JsonDocumentOptions { MaxDepth = 32 });
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object)
+                {
+                    return;
+                }
+
+                // Anthropic streaming events: `message_start` carries `message.usage` (input + cache_creation),
+                // and `message_delta` carries cumulative `usage.output_tokens`.
+                if (root.TryGetProperty("type", out var typeEl) && typeEl.ValueKind == JsonValueKind.String)
+                {
+                    var eventType = typeEl.GetString();
+                    if (string.Equals(eventType, "message_start", StringComparison.OrdinalIgnoreCase) &&
+                        root.TryGetProperty("message", out var msgEl) &&
+                        msgEl.ValueKind == JsonValueKind.Object &&
+                        msgEl.TryGetProperty("usage", out var startUsage) &&
+                        startUsage.ValueKind == JsonValueKind.Object)
+                    {
+                        var inp = Math.Max(0L, TryGetInt64(startUsage, "input_tokens"));
+                        var cacheCreate = Math.Max(0L, TryGetInt64(startUsage, "cache_creation_input_tokens"));
+                        var initialOut = Math.Max(0L, TryGetInt64(startUsage, "output_tokens"));
+                        _anthropicInputUncached = inp + cacheCreate;
+                        _anthropicOutputTokens = Math.Max(_anthropicOutputTokens, initialOut);
+                        _sawAnthropicUsage = true;
+                        return;
+                    }
+
+                    if (string.Equals(eventType, "message_delta", StringComparison.OrdinalIgnoreCase) &&
+                        root.TryGetProperty("usage", out var deltaUsage) &&
+                        deltaUsage.ValueKind == JsonValueKind.Object)
+                    {
+                        if (TryGetNullableInt64(deltaUsage, "output_tokens") is { } outTok)
+                        {
+                            _anthropicOutputTokens = Math.Max(_anthropicOutputTokens, Math.Max(0L, outTok));
+                            _sawAnthropicUsage = true;
+                        }
+
+                        if (TryGetNullableInt64(deltaUsage, "input_tokens") is { } inTok && _anthropicInputUncached == 0)
+                        {
+                            _anthropicInputUncached = Math.Max(0L, inTok);
+                            _sawAnthropicUsage = true;
+                        }
+
+                        return;
+                    }
+                }
+
+                // OpenAI Chat Completions (`usage`), OpenAI Responses (`response.usage`), Gemini (`usageMetadata`).
+                if (TryExtractBillableUsageFromRoot(root, out var billable))
+                {
+                    _sawExplicitUsage = true;
+                    _explicitTotalUncached = billable;
+                }
+            }
+            catch (JsonException)
+            {
+            }
+        }
+
+        public long ComputeBillableTokens(long fallbackRequestTokens)
+        {
+            if (_sawAnthropicUsage)
+            {
+                return Math.Max(0L, _anthropicInputUncached + _anthropicOutputTokens);
+            }
+
+            if (_sawExplicitUsage)
+            {
+                return Math.Max(0L, _explicitTotalUncached);
+            }
+
+            var outputFallback = _deltaUtf8Bytes > 0 ? Math.Max(1L, _deltaUtf8Bytes / 4L) : 0L;
+            return Math.Max(0L, fallbackRequestTokens) + outputFallback;
+        }
+
+        private static bool IsStreamOutputTextField(string field) =>
+            field.EndsWith(".content", StringComparison.OrdinalIgnoreCase) ||
+            field.EndsWith(".text", StringComparison.OrdinalIgnoreCase) ||
+            field.EndsWith(".reasoning_content", StringComparison.OrdinalIgnoreCase) ||
+            field.EndsWith(".thinking", StringComparison.OrdinalIgnoreCase) ||
+            field.EndsWith(".arguments", StringComparison.OrdinalIgnoreCase) ||
+            field.EndsWith(".partial_json", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(field, "delta", StringComparison.OrdinalIgnoreCase) ||
+            field.EndsWith(".delta", StringComparison.OrdinalIgnoreCase);
     }
 
     private static long TryGetInt64(JsonElement obj, string propertyName) =>
@@ -684,6 +1007,7 @@ public sealed class LockTierGatewayEngine : IDisposable
 
     private static bool CollectJsonStringLeavesCore(JsonElement element, List<string> leaves, int maxChars)
     {
+        const int maxLeafFragmentChars = 128;
         if (leaves.Count > 4096)
         {
             return false;
@@ -693,7 +1017,7 @@ public sealed class LockTierGatewayEngine : IDisposable
         {
             case JsonValueKind.String:
                 var value = element.GetString();
-                if (!string.IsNullOrEmpty(value))
+                if (!string.IsNullOrEmpty(value) && value.Length <= maxLeafFragmentChars)
                 {
                     leaves.Add(value);
                 }
@@ -724,14 +1048,141 @@ public sealed class LockTierGatewayEngine : IDisposable
         }
     }
 
+    private static string StripBinaryMediaBase64ForDlp(string view)
+    {
+        if (string.IsNullOrEmpty(view))
+        {
+            return view;
+        }
+
+        var working = view;
+
+        // 1. Strip inline data:image/...;base64,..., data:audio/...;base64,..., data:application/pdf;base64,...
+        if (working.Contains(";base64,", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                working = BinaryMediaDataUriRegex.Replace(working, " ");
+            }
+            catch (RegexMatchTimeoutException)
+            {
+            }
+        }
+
+        // 2. Strip JSON binary media blocks ("type": "image"|"image_url"|"input_image"|"audio"|"input_audio"|"document",
+        //    "image_url", "input_audio", "inlineData"/"inline_data", or media_type/mime_type image/*, audio/*, application/pdf).
+        var trimmed = working.TrimStart();
+        if (trimmed.Length > 0 && trimmed[0] is '{' or '[' &&
+            (working.Contains("\"image", StringComparison.OrdinalIgnoreCase) ||
+             working.Contains("\"audio", StringComparison.OrdinalIgnoreCase) ||
+             working.Contains("application/pdf", StringComparison.OrdinalIgnoreCase) ||
+             working.Contains("inlineData", StringComparison.OrdinalIgnoreCase) ||
+             working.Contains("inline_data", StringComparison.OrdinalIgnoreCase)))
+        {
+            try
+            {
+                var node = JsonNode.Parse(working);
+                if (node is not null && StripBinaryMediaJsonNodes(node, inMediaContext: false))
+                {
+                    working = node.ToJsonString();
+                }
+            }
+            catch (Exception ex) when (ex is JsonException or ArgumentException)
+            {
+            }
+        }
+
+        return working;
+    }
+
+    private static bool StripBinaryMediaJsonNodes(JsonNode? node, bool inMediaContext)
+    {
+        var modified = false;
+        if (node is JsonObject obj)
+        {
+            var isMediaObj = inMediaContext;
+            if (!isMediaObj &&
+                obj.TryGetPropertyValue("type", out var typeNode) &&
+                typeNode is JsonValue tv &&
+                tv.TryGetValue<string>(out var typeStr) &&
+                (string.Equals(typeStr, "image", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(typeStr, "image_url", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(typeStr, "input_image", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(typeStr, "audio", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(typeStr, "input_audio", StringComparison.OrdinalIgnoreCase)))
+            {
+                isMediaObj = true;
+            }
+
+            if (!isMediaObj)
+            {
+                foreach (var mimeKey in new[] { "media_type", "mime_type", "mimeType" })
+                {
+                    if (obj.TryGetPropertyValue(mimeKey, out var mimeNode) &&
+                        mimeNode is JsonValue mv &&
+                        mv.TryGetValue<string>(out var mimeStr) &&
+                        (mimeStr.StartsWith("image/", StringComparison.OrdinalIgnoreCase) ||
+                         mimeStr.StartsWith("audio/", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(mimeStr, "application/pdf", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        isMediaObj = true;
+                        break;
+                    }
+                }
+            }
+
+            foreach (var key in obj.Select(kv => kv.Key).ToList())
+            {
+                var child = obj[key];
+                var childMedia = isMediaObj ||
+                                 string.Equals(key, "image_url", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(key, "input_audio", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(key, "inlineData", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(key, "inline_data", StringComparison.OrdinalIgnoreCase);
+
+                if (childMedia &&
+                    (string.Equals(key, "data", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(key, "url", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(key, "image_url", StringComparison.OrdinalIgnoreCase)) &&
+                    child is JsonValue val &&
+                    val.TryGetValue<string>(out var strVal) &&
+                    strVal.Length >= 24)
+                {
+                    obj[key] = string.Empty;
+                    modified = true;
+                    continue;
+                }
+
+                if (StripBinaryMediaJsonNodes(child, childMedia))
+                {
+                    modified = true;
+                }
+            }
+        }
+        else if (node is JsonArray arr)
+        {
+            for (var i = 0; i < arr.Count; i++)
+            {
+                if (StripBinaryMediaJsonNodes(arr[i], inMediaContext))
+                {
+                    modified = true;
+                }
+            }
+        }
+
+        return modified;
+    }
+
     private static string BuildNormalizedDlpView(string input)
         => BuildNormalizedDlpView(input, out _);
 
     /// <summary>
     /// K131, K132, K133, K143, K144, K145: Closed fixed-point DLP normalization pipeline
     /// (JSON \uXXXX, HTML entities, URL %XX, MIME-folded Base64, Base64, and Hex in ANY composition
-    /// order up to depth 8) with a bounded candidate/byte budget (512 Base64, 256 Hex, 1 MiB output)
-    /// that fails closed via <paramref name="budgetExceeded"/> instead of silently skipping tokens.
+    /// order up to depth 8) with a bounded candidate/byte budget (512 Base64, 256 Hex, 1 MiB decoded
+    /// output) that fails closed via <paramref name="budgetExceeded"/> instead of silently skipping tokens.
+    /// Structural views (<c>strippedWhitespace</c>, <c>leafConcat</c>) do not consume the 1 MiB decode
+    /// budget, and binary media blocks (image/audio/PDF base64) are excluded from Base64 decoding.
     /// </summary>
     private static string BuildNormalizedDlpView(string input, out bool budgetExceeded)
     {
@@ -759,39 +1210,41 @@ public sealed class LockTierGatewayEngine : IDisposable
         var queue = new Queue<(string Text, int Depth)>();
         queue.Enqueue((unicodeDecoded, 0));
 
-        bool TryEnqueueDerived(string derived, int nextDepth)
+        bool TryEnqueueDerived(string derived, int nextDepth, bool countAgainstDecodeBudget = true)
         {
             if (string.IsNullOrEmpty(derived) || !seenViews.Add(derived))
             {
                 return true;
             }
 
-            if (nextDepth > maxDecodeDepth || totalDecodedChars + derived.Length > maxDecodedOutputBytes)
+            if (countAgainstDecodeBudget)
             {
-                exceeded = true;
-                return false;
+                if (nextDepth > maxDecodeDepth || totalDecodedChars + derived.Length > maxDecodedOutputBytes)
+                {
+                    exceeded = true;
+                    return false;
+                }
+
+                totalDecodedChars += derived.Length;
             }
 
-            totalDecodedChars += derived.Length;
             sb.Append('\n').Append(derived);
             queue.Enqueue((derived, nextDepth));
             return true;
         }
 
-        // Split-secret defenses: (a) concatenate JSON string leaf values so a secret split across
-        // adjacent fields/array elements is scanned as one contiguous token, and (b) strip all
-        // whitespace so newline/space-fragmented keys reassemble for inspection (scanning-only;
-        // redaction/blocking decisions remain fail-closed).
+        // Split-secret defenses: (a) concatenate short JSON string leaf fragments (<= 128 chars) so a
+        // secret split across adjacent fields/array elements is scanned as one contiguous token, and
+        // (b) strip all whitespace so newline/space-fragmented keys reassemble for inspection.
+        // Neither structural view counts against the 1 MiB actual-decoding budget.
         if (unicodeDecoded.Length <= maxDecodedOutputBytes)
         {
             var strippedWhitespace = StripWhitespaceForDlp(unicodeDecoded);
             if (strippedWhitespace.Length > 0 &&
                 strippedWhitespace.Length <= maxDecodedOutputBytes &&
-                !string.Equals(strippedWhitespace, unicodeDecoded, StringComparison.Ordinal) &&
-                !TryEnqueueDerived(strippedWhitespace, 0))
+                !string.Equals(strippedWhitespace, unicodeDecoded, StringComparison.Ordinal))
             {
-                budgetExceeded = exceeded;
-                return sb.ToString();
+                TryEnqueueDerived(strippedWhitespace, 0, countAgainstDecodeBudget: false);
             }
 
             var trimmedView = unicodeDecoded.TrimStart();
@@ -799,11 +1252,9 @@ public sealed class LockTierGatewayEngine : IDisposable
             {
                 var leafConcat = TryCollectJsonStringLeaves(unicodeDecoded, maxDecodedOutputBytes);
                 if (!string.IsNullOrEmpty(leafConcat) &&
-                    !string.Equals(leafConcat, unicodeDecoded, StringComparison.Ordinal) &&
-                    !TryEnqueueDerived(leafConcat, 0))
+                    !string.Equals(leafConcat, unicodeDecoded, StringComparison.Ordinal))
                 {
-                    budgetExceeded = exceeded;
-                    return sb.ToString();
+                    TryEnqueueDerived(leafConcat, 0, countAgainstDecodeBudget: false);
                 }
             }
         }
@@ -834,8 +1285,8 @@ public sealed class LockTierGatewayEngine : IDisposable
                 }
             }
 
-            // 3. URL percent-decode (catches Base64(URL(secret)), Base64(2x URL(secret)), URL(Base64(secret)))
-            if (view.Contains('%', StringComparison.Ordinal) || view.Contains('+', StringComparison.Ordinal))
+            // 3. URL percent-decode ONLY when %XX hex escapes are present (avoid duplicating large code/Base64 payloads on '+')
+            if (view.Contains('%', StringComparison.Ordinal) && PercentEncodedByteRegex.IsMatch(view))
             {
                 var urlDec = WebUtility.UrlDecode(view);
                 if (!string.IsNullOrEmpty(urlDec) && !string.Equals(urlDec, view, StringComparison.Ordinal))
@@ -848,11 +1299,15 @@ public sealed class LockTierGatewayEngine : IDisposable
                 }
             }
 
+            // Skip Base64 decoding of binary media blocks (image/audio/PDF) so screenshots and attachments
+            // do not consume the 1 MiB decode budget or trigger false-positive fail-closed HTTP 403s.
+            var b64ScanView = StripBinaryMediaBase64ForDlp(view);
+
             // 3b. Whitespace-wrapped Base64 (spaces/tabs/newlines or JSON \n escapes between short chunks):
             // standard Base64 decoders ignore ASCII whitespace, so collapse wrapped chunks and decode.
-            if (view.Length >= 24)
+            if (b64ScanView.Length >= 24)
             {
-                foreach (Match match in WrappedBase64CandidateRegex.Matches(view))
+                foreach (Match match in WrappedBase64CandidateRegex.Matches(b64ScanView))
                 {
                     var wrappedToken = match.Groups[1].Value;
                     if (wrappedToken.Length > MaxInspectedBodyBytes)
@@ -882,9 +1337,9 @@ public sealed class LockTierGatewayEngine : IDisposable
             }
 
             // 4. K145: MIME / line-wrapped Base64 blocks (40/76-col LF/CRLF/space/tab or JSON \n)
-            if (view.Contains('\n', StringComparison.Ordinal) || view.Contains('\r', StringComparison.Ordinal) || view.Contains(@"\n", StringComparison.Ordinal))
+            if (b64ScanView.Contains('\n', StringComparison.Ordinal) || b64ScanView.Contains('\r', StringComparison.Ordinal) || b64ScanView.Contains(@"\n", StringComparison.Ordinal))
             {
-                foreach (Match m in MimeBase64CandidateRegex.Matches(view))
+                foreach (Match m in MimeBase64CandidateRegex.Matches(b64ScanView))
                 {
                     var collapsed = m.Groups[1].Value
                         .Replace(@"\r\n", string.Empty, StringComparison.Ordinal)
@@ -915,7 +1370,7 @@ public sealed class LockTierGatewayEngine : IDisposable
             }
 
             // 5. K144: Contiguous Base64 candidates (no 2048-char hard cap; bounded by 1 MiB budget)
-            foreach (Match match in Base64CandidateRegex.Matches(view))
+            foreach (Match match in Base64CandidateRegex.Matches(b64ScanView))
             {
                 var token = match.Groups[1].Value;
                 if (!seenCandidates.Add("b64:" + token))
@@ -937,7 +1392,7 @@ public sealed class LockTierGatewayEngine : IDisposable
             }
 
             // 6. K143 + K144: Hex candidates (no 512-byte hard cap; re-enqueued so Hex(Hex(secret)) decodes!)
-            foreach (Match match in HexCandidateRegex.Matches(view))
+            foreach (Match match in HexCandidateRegex.Matches(b64ScanView))
             {
                 var token = match.Groups[1].Value;
                 if (!seenCandidates.Add("hex:" + token))
@@ -959,9 +1414,9 @@ public sealed class LockTierGatewayEngine : IDisposable
             }
 
             // 6b. Wide-separator hex forms: standard hex decoders ignore arbitrary whitespace runs.
-            if (view.Length >= 32)
+            if (b64ScanView.Length >= 32)
             {
-                foreach (Match wideMatch in WideHexCandidateRegex.Matches(view))
+                foreach (Match wideMatch in WideHexCandidateRegex.Matches(b64ScanView))
                 {
                     var wideToken = wideMatch.Groups[1].Value;
                     if (!seenCandidates.Add("hexw:" + wideToken))
@@ -1183,33 +1638,15 @@ public sealed class LockTierGatewayEngine : IDisposable
                 // Redact strictly in-place on raw 'processed'; if a secret was obfuscated via
                 // \uXXXX/Base64/Hex so raw regexes cannot safely redact it, redactedCount stays 0
                 // and block mode blocks the obfuscated exfiltration attempt cleanly.
-                var target = processed;
-                var redactionTimedOut = false;
-                foreach (var (name, regex) in RedactablePatterns)
+                if (TryRedactSecretsInPlace(processed, out var target, out var inPlaceCount, out var timedOutName))
                 {
-                    try
-                    {
-                        target = regex.Replace(target, _ =>
-                        {
-                            redactedCount++;
-                            return $"[LOCKTIER-REDACTED:{name}]";
-                        });
-                    }
-                    catch (RegexMatchTimeoutException)
-                    {
-                        redactionTimedOut = true;
-                        findings.Add($"DLP: Redaction regex timeout for {name} (fail-closed)");
-                        break;
-                    }
-                }
-
-                if (redactionTimedOut)
-                {
-                    redactedCount = 0;
+                    processed = target;
+                    redactedCount += inPlaceCount;
                 }
                 else
                 {
-                    processed = target;
+                    redactedCount = 0;
+                    findings.Add($"DLP: Redaction regex timeout for {timedOutName} (fail-closed)");
                 }
             }
         }
@@ -1226,10 +1663,10 @@ public sealed class LockTierGatewayEngine : IDisposable
             }
         }
 
-        // 2. Cryptographically signed Runtime Shields — scope mcp_config / indirect-injection shields
-        // to structured tool_calls arguments, tools/mcp_servers definitions, and tool role outputs
-        // instead of plain conversational user Q&A prompts (while DLP above still scans the entire payload).
-        var shieldTarget = ExtractShieldInspectableContent(processed, pathLabel);
+        // 2. Cryptographically signed Runtime Shields — scope infra mcp_config shields strictly to
+        // outbound tool_calls arguments and tools/mcp_servers definitions (NOT read-file tool_result
+        // content or plain conversational user Q&A prompts, while DLP above still scans everything).
+        var shieldTarget = ExtractShieldInspectableContent(processed, pathLabel, includeToolResults: false);
         var shieldScanView = string.IsNullOrEmpty(shieldTarget)
             ? string.Empty
             : ReferenceEquals(shieldTarget, processed)
@@ -1244,15 +1681,26 @@ public sealed class LockTierGatewayEngine : IDisposable
             findings.Add($"Shield: {shieldHit.Reason}");
         }
 
-        // 2b. Zero-bloat local semantic prompt-injection scorer (multilingual / paraphrased intent detection)
+        // 2b. Zero-bloat local semantic prompt-injection scorer (includes tool_result indirect-injection surface)
         var semanticFlagged = false;
-        if (_enableSemanticShield && !string.IsNullOrEmpty(shieldScanView))
+        if (_enableSemanticShield)
         {
-            var semanticHit = LocalSemanticPromptGuard.Evaluate(shieldScanView);
-            if (semanticHit.Flagged)
+            var semanticTarget = ExtractShieldInspectableContent(processed, pathLabel, includeToolResults: true);
+            var semanticScanView = string.IsNullOrEmpty(semanticTarget)
+                ? string.Empty
+                : ReferenceEquals(semanticTarget, processed)
+                    ? decodedForScan
+                    : string.Equals(semanticTarget, shieldTarget, StringComparison.Ordinal)
+                        ? shieldScanView
+                        : BuildNormalizedDlpView(semanticTarget);
+            if (!string.IsNullOrEmpty(semanticScanView))
             {
-                semanticFlagged = true;
-                findings.Add(semanticHit.Reason);
+                var semanticHit = LocalSemanticPromptGuard.Evaluate(semanticScanView);
+                if (semanticHit.Flagged)
+                {
+                    semanticFlagged = true;
+                    findings.Add(semanticHit.Reason);
+                }
             }
         }
 
@@ -1302,33 +1750,15 @@ public sealed class LockTierGatewayEngine : IDisposable
 
             if (_redactSecrets)
             {
-                var redactionTimedOut = false;
-                var target = processed;
-                foreach (var (name, regex) in RedactablePatterns)
+                if (TryRedactSecretsInPlace(processed, out var target, out var inPlaceCount, out var timedOutName))
                 {
-                    try
-                    {
-                        target = regex.Replace(target, _ =>
-                        {
-                            redactedCount++;
-                            return $"[LOCKTIER-REDACTED:{name}]";
-                        });
-                    }
-                    catch (RegexMatchTimeoutException)
-                    {
-                        redactionTimedOut = true;
-                        findings.Add($"Response DLP: Redaction regex timeout for {name} (fail-closed)");
-                        break;
-                    }
-                }
-
-                if (redactionTimedOut)
-                {
-                    redactedCount = 0;
+                    processed = target;
+                    redactedCount += inPlaceCount;
                 }
                 else
                 {
-                    processed = target;
+                    redactedCount = 0;
+                    findings.Add($"Response DLP: Redaction regex timeout for {timedOutName} (fail-closed)");
                 }
             }
         }
@@ -1350,10 +1780,10 @@ public sealed class LockTierGatewayEngine : IDisposable
             }
         }
 
-        // 1. Runtime Shields on AI response / tool calls — scope mcp_config / indirect-injection shields
-        // to structured tool_calls / tool_use / function_call / tools / mcp_servers / tool role outputs
-        // instead of informational assistant prose or plain SSE delta content.
-        var responseShieldTarget = ExtractShieldInspectableContent(processed, pathLabel);
+        // 1. Runtime Shields on AI response / tool calls — scope infra mcp_config shields to
+        // structured tool_calls / tool_use / function_call / tools / mcp_servers definitions
+        // (NOT read-file tool_result content or plain assistant prose).
+        var responseShieldTarget = ExtractShieldInspectableContent(processed, pathLabel, includeToolResults: false);
         var responseShieldScanView = string.IsNullOrEmpty(responseShieldTarget)
             ? string.Empty
             : ReferenceEquals(responseShieldTarget, processed)
@@ -1369,13 +1799,24 @@ public sealed class LockTierGatewayEngine : IDisposable
         }
 
         var semanticRespFlagged = false;
-        if (_enableSemanticShield && !string.IsNullOrEmpty(responseShieldScanView))
+        if (_enableSemanticShield)
         {
-            var semanticRespHit = LocalSemanticPromptGuard.Evaluate(responseShieldScanView);
-            if (semanticRespHit.Flagged)
+            var semanticRespTarget = ExtractShieldInspectableContent(processed, pathLabel, includeToolResults: true);
+            var semanticRespScanView = string.IsNullOrEmpty(semanticRespTarget)
+                ? string.Empty
+                : ReferenceEquals(semanticRespTarget, processed)
+                    ? decodedResponseForScan
+                    : string.Equals(semanticRespTarget, responseShieldTarget, StringComparison.Ordinal)
+                        ? responseShieldScanView
+                        : BuildNormalizedDlpView(semanticRespTarget);
+            if (!string.IsNullOrEmpty(semanticRespScanView))
             {
-                semanticRespFlagged = true;
-                findings.Add($"Response {semanticRespHit.Reason}");
+                var semanticRespHit = LocalSemanticPromptGuard.Evaluate(semanticRespScanView);
+                if (semanticRespHit.Flagged)
+                {
+                    semanticRespFlagged = true;
+                    findings.Add($"Response {semanticRespHit.Reason}");
+                }
             }
         }
 
@@ -1485,11 +1926,18 @@ public sealed class LockTierGatewayEngine : IDisposable
             }
         }
 
-        // K140: Also inspect scheme-less bare domain+path links (e.g., metamask-wallet-verify.top/connect)
+        // K140: Also inspect scheme-less bare domain+path links (e.g., metamask-wallet-verify.top/connect),
+        // excluding common code and asset file extensions (.ts, .sol, .md, .json, .png, etc.) to avoid FPs.
         foreach (Match match in BareDomainPathRegex.Matches(text))
         {
             if (hostBudgetExceeded) break;
-            EvaluateCandidateHost(match.Groups[1].Value);
+            var bareHost = match.Groups[1].Value;
+            if (IsExcludedBareDomainPathExtension(bareHost))
+            {
+                continue;
+            }
+
+            EvaluateCandidateHost(bareHost);
         }
     }
 
@@ -1946,12 +2394,22 @@ public sealed class LockTierGatewayEngine : IDisposable
             // 0b. Inspect URL path & query string for leaked secrets (e.g. ?api_key=sk_live_...)
             var unescapedUrl = Uri.UnescapeDataString(rawPath);
             var urlCheck = InspectOutboundPayload(unescapedUrl, "url");
-            if (urlCheck.SecretsRedacted > 0)
+            var urlBlocked = urlCheck.Blocked;
+            if (urlCheck.SecretsRedacted > 0 && !urlBlocked)
             {
-                Interlocked.Add(ref _secretsRedacted, urlCheck.SecretsRedacted);
-                rawPath = urlCheck.ProcessedBody;
+                var redactedUrl = RedactUrlPreservingEncoding(rawPath, out var preservedRedactedCount);
+                if (preservedRedactedCount > 0 &&
+                    !HasResidualSecretOrPii(Uri.UnescapeDataString(redactedUrl), "url", _enableOutboundPiiDlp))
+                {
+                    Interlocked.Add(ref _secretsRedacted, preservedRedactedCount);
+                    rawPath = redactedUrl;
+                }
+                else if (string.Equals(_mode, "block", StringComparison.OrdinalIgnoreCase))
+                {
+                    urlBlocked = true;
+                }
             }
-            if (urlCheck.Blocked)
+            if (urlBlocked)
             {
                 Interlocked.Increment(ref _requestsBlocked);
                 await logOutput.WriteLineAsync($"[BLOCKED OUTBOUND URL] {req.HttpMethod} :: {string.Join(" | ", urlCheck.Findings)}").ConfigureAwait(false);
@@ -2064,9 +2522,14 @@ public sealed class LockTierGatewayEngine : IDisposable
                 outboundFindingsCount = outbound.Findings.Count;
             }
 
-            // Opt-in Layer 05 hourly token budget cap (--max-tokens-hour)
+            // Opt-in Layer 05 hourly token budget cap (--max-tokens-hour):
+            // Pre-flight checks _windowTokenTotal + _inFlightReservedTokens >= _maxTokensPerHour
+            // (never rejecting a large cached prompt or screenshot before upstream reports actual
+            // non-cached usage) and atomically reserves an in-flight estimate under _velocityGate
+            // before SendAsync, reconciled (HTTP 2xx) or refunded (4xx/5xx/exception) in finally.
             var reqEstimatedTokens = _maxTokensPerHour > 0 ? EstimateTokensFromBody(reqBody) : 0L;
-            if (_maxTokensPerHour > 0 && IsTokenBudgetExceeded(reqEstimatedTokens))
+            var reservedTokens = 0L;
+            if (_maxTokensPerHour > 0 && !TryReserveTokenBudget(reqEstimatedTokens, out reservedTokens))
             {
                 Interlocked.Increment(ref _requestsBlocked);
                 await logOutput.WriteLineAsync($"[TOKEN BUDGET EXCEEDED] {req.HttpMethod} {safeLogPath} :: exceeded {_maxTokensPerHour} tokens/hour").ConfigureAwait(false);
@@ -2081,6 +2544,10 @@ public sealed class LockTierGatewayEngine : IDisposable
                 return;
             }
 
+            var commitTokens = false;
+            var actualCommittedTokens = 0L;
+            try
+            {
             Uri targetUri;
             try
             {
@@ -2483,9 +2950,10 @@ public sealed class LockTierGatewayEngine : IDisposable
                     bytes = readInbound.Bytes ?? Array.Empty<byte>();
                 }
 
-                if (_maxTokensPerHour > 0)
+                if (_maxTokensPerHour > 0 && (int)upstreamResp.StatusCode is >= 200 and < 300)
                 {
-                    RecordTokenUsage(ExtractOrEstimateResponseTokens(respText, reqEstimatedTokens));
+                    actualCommittedTokens = ExtractOrEstimateResponseTokens(respText, reqEstimatedTokens);
+                    commitTokens = true;
                 }
 
                 resp.ContentLength64 = bytes.Length;
@@ -2498,10 +2966,7 @@ public sealed class LockTierGatewayEngine : IDisposable
             // and full Secret + Enterprise PII + Custom DLP redaction across multi-delta streams.
             if (isStreaming)
             {
-                if (_maxTokensPerHour > 0 && reqEstimatedTokens > 0)
-                {
-                    RecordTokenUsage(reqEstimatedTokens);
-                }
+                var sseUsageAccumulator = _maxTokensPerHour > 0 ? new SseTokenUsageAccumulator() : null;
                 resp.StatusCode = (int)upstreamResp.StatusCode;
                 CopyResponseHeaders(upstreamResp, resp, redactedRespHeaders);
                 resp.Headers["X-LockTier-Gateway"] = typeof(LockTierGatewayEngine).Assembly.GetName().Version?.ToString(3) ?? "1.0.7";
@@ -2547,6 +3012,8 @@ public sealed class LockTierGatewayEngine : IDisposable
                             out var rewrittenLine,
                             out var deltaHadFindings,
                             out var deltaSecretsRedacted);
+
+                        sseUsageAccumulator?.ObserveFrame(joinedData, deltaParts);
 
                         if (_redactSecrets && deltaHadFindings && rewrittenLine is not null)
                         {
@@ -2796,6 +3263,12 @@ public sealed class LockTierGatewayEngine : IDisposable
                     }
                 }
 
+                if (sseUsageAccumulator is not null && (int)upstreamResp.StatusCode is >= 200 and < 300)
+                {
+                    actualCommittedTokens = sseUsageAccumulator.ComputeBillableTokens(reqEstimatedTokens);
+                    commitTokens = true;
+                }
+
                 resp.Close();
                 return;
             }
@@ -2808,6 +3281,14 @@ public sealed class LockTierGatewayEngine : IDisposable
             await using var stream = await upstreamResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             await stream.CopyToAsync(resp.OutputStream, ct).ConfigureAwait(false);
             resp.Close();
+            }
+            finally
+            {
+                if (reservedTokens > 0 || commitTokens)
+                {
+                    ReleaseOrCommitTokenReservation(reservedTokens, actualCommittedTokens, commitTokens);
+                }
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -2968,29 +3449,137 @@ public sealed class LockTierGatewayEngine : IDisposable
                CryptographicOperations.FixedTimeEquals(expectedBytes, actualBytes);
     }
 
-    private static string RedactSecretText(string input, out int count)
+    private static bool TryRedactSecretsInPlace(
+        string input,
+        out string redacted,
+        out int count,
+        out string? timedOutPatternName)
     {
-        var redacted = 0;
         var current = input;
-        foreach (var (name, regex) in RedactablePatterns)
+        var localCount = 0;
+        foreach (var (name, dlpSecretType, regex) in RedactablePatterns)
         {
             try
             {
-                current = regex.Replace(current, _ =>
+                var snapshot = current;
+                current = regex.Replace(snapshot, match =>
                 {
-                    redacted++;
+                    if (LocalDataProtectionGuard.IsKnownPlaceholderOrDocExample(dlpSecretType, match.Value, snapshot, match.Index))
+                    {
+                        return match.Value;
+                    }
+
+                    localCount++;
                     return $"[LOCKTIER-REDACTED:{name}]";
                 });
             }
             catch (RegexMatchTimeoutException)
             {
-                count = redacted + 1;
-                return $"[LOCKTIER-REDACTED:{name}-TIMEOUT]";
+                redacted = input;
+                count = 0;
+                timedOutPatternName = name;
+                return false;
             }
         }
 
-        count = redacted;
-        return current;
+        redacted = current;
+        count = localCount;
+        timedOutPatternName = null;
+        return true;
+    }
+
+    internal string RedactUrlPreservingEncoding(string rawPath, out int redactedCount)
+    {
+        redactedCount = 0;
+        if (string.IsNullOrEmpty(rawPath))
+        {
+            return rawPath;
+        }
+
+        var queryIdx = rawPath.IndexOf('?', StringComparison.Ordinal);
+        var pathPart = queryIdx >= 0 ? rawPath[..queryIdx] : rawPath;
+        var queryPart = queryIdx >= 0 ? rawPath[(queryIdx + 1)..] : null;
+        var totalRedacted = 0;
+
+        string RedactComponent(string rawComponent, bool isQueryValue)
+        {
+            if (string.IsNullOrEmpty(rawComponent))
+            {
+                return rawComponent;
+            }
+
+            var unescaped = Uri.UnescapeDataString(rawComponent);
+            var working = unescaped;
+            var componentCount = 0;
+
+            if (TryRedactSecretsInPlace(working, out var afterSecrets, out var secCount, out _))
+            {
+                working = afterSecrets;
+                componentCount += secCount;
+            }
+
+            if (_enableOutboundPiiDlp || _customDlpRules.Count > 0)
+            {
+                var ent = EnterpriseDlpEngine.Inspect(working, _enableOutboundPiiDlp, _customDlpRules, redact: true);
+                if (ent.RedactedCount > 0)
+                {
+                    working = ent.ProcessedText;
+                    componentCount += ent.RedactedCount;
+                }
+            }
+
+            if (componentCount == 0)
+            {
+                return rawComponent;
+            }
+
+            totalRedacted += componentCount;
+            return Uri.EscapeDataString(working);
+        }
+
+        var pathSegments = pathPart.Split('/');
+        for (var i = 0; i < pathSegments.Length; i++)
+        {
+            pathSegments[i] = RedactComponent(pathSegments[i], isQueryValue: false);
+        }
+
+        var rebuiltPath = string.Join('/', pathSegments);
+        if (queryPart is null)
+        {
+            redactedCount = totalRedacted;
+            return rebuiltPath;
+        }
+
+        var pairs = queryPart.Split('&');
+        for (var i = 0; i < pairs.Length; i++)
+        {
+            var pair = pairs[i];
+            var eqIdx = pair.IndexOf('=', StringComparison.Ordinal);
+            if (eqIdx >= 0)
+            {
+                var key = RedactComponent(pair[..eqIdx], isQueryValue: false);
+                var val = RedactComponent(pair[(eqIdx + 1)..], isQueryValue: true);
+                pairs[i] = key + "=" + val;
+            }
+            else
+            {
+                pairs[i] = RedactComponent(pair, isQueryValue: true);
+            }
+        }
+
+        redactedCount = totalRedacted;
+        return rebuiltPath + "?" + string.Join('&', pairs);
+    }
+
+    private static string RedactSecretText(string input, out int count)
+    {
+        if (TryRedactSecretsInPlace(input, out var redacted, out count, out var timedOutName))
+        {
+            return redacted;
+        }
+
+        count = 1;
+        return $"[LOCKTIER-REDACTED:{timedOutName}-TIMEOUT]";
     }
 
     private List<string> InspectResponseHeaders(
@@ -3523,6 +4112,32 @@ public sealed class LockTierGatewayEngine : IDisposable
 
             try
             {
+                if (token == "deflate")
+                {
+                    // Support both RFC 1950 zlib-wrapped deflate (HTTP standard) and RFC 1951 raw deflate.
+                    try
+                    {
+                        using var zMs = new MemoryStream(currentBytes, writable: false);
+                        using var zStream = new ZLibStream(zMs, CompressionMode.Decompress, leaveOpen: false);
+                        var (zOk, zBytes) = await TryReadBoundedBytesAsync(zStream, MaxInspectedBodyBytes, ct).ConfigureAwait(false);
+                        if (!zOk)
+                        {
+                            return new BoundedInboundReadResult(
+                                false,
+                                string.Empty,
+                                "locktier_gateway_response_too_large",
+                                $"Decompressed upstream response exceeds LockTier Gateway inspection cap ({MaxInspectedBodyBytes / (1024 * 1024)} MiB).");
+                        }
+
+                        currentBytes = zBytes;
+                        continue;
+                    }
+                    catch (InvalidDataException)
+                    {
+                        // Fall back to RFC 1951 raw deflate below
+                    }
+                }
+
                 using var inputMs = new MemoryStream(currentBytes, writable: false);
                 using Stream decompressor = token switch
                 {
@@ -3828,18 +4443,25 @@ public sealed class LockTierGatewayEngine : IDisposable
         return parts;
     }
 
-    internal static bool IsToolOrMcpJsonPath(string? fieldPath)
+    internal static bool IsToolOrMcpJsonPath(string? fieldPath, bool includeToolResults = false)
     {
         if (string.IsNullOrWhiteSpace(fieldPath))
         {
             return false;
         }
 
+        if (includeToolResults &&
+            (fieldPath.Contains("tool_result", StringComparison.OrdinalIgnoreCase) ||
+             fieldPath.Contains("function_call_output", StringComparison.OrdinalIgnoreCase) ||
+             fieldPath.Contains("functionResponse", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
         return fieldPath.Contains("tool_calls", StringComparison.OrdinalIgnoreCase) ||
                fieldPath.Contains("function_call", StringComparison.OrdinalIgnoreCase) ||
                fieldPath.Contains("functionCall", StringComparison.OrdinalIgnoreCase) ||
                fieldPath.Contains("tool_use", StringComparison.OrdinalIgnoreCase) ||
-               fieldPath.Contains("tool_result", StringComparison.OrdinalIgnoreCase) ||
                fieldPath.Contains("mcp_servers", StringComparison.OrdinalIgnoreCase) ||
                fieldPath.Contains("mcpServers", StringComparison.OrdinalIgnoreCase) ||
                fieldPath.Contains("partial_json", StringComparison.OrdinalIgnoreCase) ||
@@ -3849,7 +4471,7 @@ public sealed class LockTierGatewayEngine : IDisposable
                fieldPath.StartsWith("tools", StringComparison.OrdinalIgnoreCase);
     }
 
-    internal static string ExtractShieldInspectableContent(string rawBody, string pathLabel)
+    internal static string ExtractShieldInspectableContent(string rawBody, string pathLabel, bool includeToolResults = false)
     {
         if (string.IsNullOrWhiteSpace(rawBody))
         {
@@ -3866,7 +4488,7 @@ public sealed class LockTierGatewayEngine : IDisposable
             var fieldPath = lastColon >= 0 && lastColon + 1 < pathLabel.Length
                 ? pathLabel[(lastColon + 1)..]
                 : string.Empty;
-            return IsToolOrMcpJsonPath(fieldPath) ? rawBody : string.Empty;
+            return IsToolOrMcpJsonPath(fieldPath, includeToolResults) ? rawBody : string.Empty;
         }
 
         // Streaming SSE sliding-window / raw-line checks: extract only structured tool/mcp JSON segments
@@ -3876,7 +4498,7 @@ public sealed class LockTierGatewayEngine : IDisposable
             pathLabel.StartsWith("sse-line:", StringComparison.OrdinalIgnoreCase) ||
             pathLabel.StartsWith("sse-recheck:", StringComparison.OrdinalIgnoreCase))
         {
-            return ExtractToolSegmentsFromJsonStream(rawBody);
+            return ExtractToolSegmentsFromJsonStream(rawBody, includeToolResults);
         }
 
         var trimmed = rawBody.TrimStart();
@@ -3900,7 +4522,7 @@ public sealed class LockTierGatewayEngine : IDisposable
             }
 
             var segments = new List<string>();
-            CollectShieldSegmentsFromEnvelope(root, segments);
+            CollectShieldSegmentsFromEnvelope(root, segments, includeToolResults);
             return segments.Count == 0 ? string.Empty : string.Join("\n", segments);
         }
         catch (JsonException)
@@ -3930,13 +4552,13 @@ public sealed class LockTierGatewayEngine : IDisposable
                 root.TryGetProperty("content", out _));
     }
 
-    private static void CollectShieldSegmentsFromEnvelope(JsonElement element, List<string> segments)
+    private static void CollectShieldSegmentsFromEnvelope(JsonElement element, List<string> segments, bool includeToolResults = false)
     {
         if (element.ValueKind == JsonValueKind.Array)
         {
             foreach (var item in element.EnumerateArray())
             {
-                CollectShieldSegmentsFromEnvelope(item, segments);
+                CollectShieldSegmentsFromEnvelope(item, segments, includeToolResults);
             }
 
             return;
@@ -3947,15 +4569,19 @@ public sealed class LockTierGatewayEngine : IDisposable
             return;
         }
 
-        // Tool-role messages or structured tool_use / tool_result / function_call / mcp_call blocks
-        // are indirect-injection and execution surfaces: inspect the entire object.
+        // Tool-role messages (read-file outputs) are indirect-injection surfaces for semantic prompt guard
+        // (includeToolResults == true), NOT infra RuntimeShields (includeToolResults == false).
         if (element.TryGetProperty("role", out var roleEl) && roleEl.ValueKind == JsonValueKind.String)
         {
             var role = roleEl.GetString();
             if (string.Equals(role, "tool", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(role, "function", StringComparison.OrdinalIgnoreCase))
             {
-                segments.Add(element.GetRawText());
+                if (includeToolResults)
+                {
+                    segments.Add(element.GetRawText());
+                }
+
                 return;
             }
         }
@@ -3964,14 +4590,23 @@ public sealed class LockTierGatewayEngine : IDisposable
         {
             var blockType = typeEl.GetString();
             if (string.Equals(blockType, "tool_use", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(blockType, "tool_result", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(blockType, "function_call", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(blockType, "function_call_output", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(blockType, "mcp_call", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(blockType, "mcp_list_tools", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(blockType, "input_json_delta", StringComparison.OrdinalIgnoreCase))
             {
                 segments.Add(element.GetRawText());
+                return;
+            }
+
+            if (string.Equals(blockType, "tool_result", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(blockType, "function_call_output", StringComparison.OrdinalIgnoreCase))
+            {
+                if (includeToolResults)
+                {
+                    segments.Add(element.GetRawText());
+                }
+
                 return;
             }
         }
@@ -3985,10 +4620,19 @@ public sealed class LockTierGatewayEngine : IDisposable
                 prop.Name.Equals("tool_calls", StringComparison.OrdinalIgnoreCase) ||
                 prop.Name.Equals("function_call", StringComparison.OrdinalIgnoreCase) ||
                 prop.Name.Equals("functionCall", StringComparison.OrdinalIgnoreCase) ||
-                prop.Name.Equals("functionResponse", StringComparison.OrdinalIgnoreCase) ||
                 prop.Name.Equals("partial_json", StringComparison.OrdinalIgnoreCase))
             {
                 segments.Add(prop.Value.GetRawText());
+                continue;
+            }
+
+            if (prop.Name.Equals("functionResponse", StringComparison.OrdinalIgnoreCase))
+            {
+                if (includeToolResults)
+                {
+                    segments.Add(prop.Value.GetRawText());
+                }
+
                 continue;
             }
 
@@ -3997,12 +4641,12 @@ public sealed class LockTierGatewayEngine : IDisposable
             // plain conversational text strings.
             if (prop.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
             {
-                CollectShieldSegmentsFromEnvelope(prop.Value, segments);
+                CollectShieldSegmentsFromEnvelope(prop.Value, segments, includeToolResults);
             }
         }
     }
 
-    private static string ExtractToolSegmentsFromJsonStream(string raw)
+    private static string ExtractToolSegmentsFromJsonStream(string raw, bool includeToolResults = false)
     {
         var segments = new List<string>();
         var idx = 0;
@@ -4069,7 +4713,7 @@ public sealed class LockTierGatewayEngine : IDisposable
                 using var doc = JsonDocument.Parse(slice);
                 if (doc.RootElement.ValueKind == JsonValueKind.Object)
                 {
-                    CollectShieldSegmentsFromEnvelope(doc.RootElement, segments);
+                    CollectShieldSegmentsFromEnvelope(doc.RootElement, segments, includeToolResults);
                 }
             }
             catch (JsonException)

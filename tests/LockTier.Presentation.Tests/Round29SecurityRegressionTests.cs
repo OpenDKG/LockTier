@@ -42,7 +42,7 @@ public sealed class Round29SecurityRegressionTests : IDisposable
     {
         var vault = new AgentSecretVault(Path.Combine(_tempDir, "vault1"));
         var realSecret = "sk" + "_live_" + "r29secret0123456789abcdef";
-        vault.SetSecret("r29_key", realSecret, "api.openai.com");
+        vault.SetSecret("r29_key", realSecret, "api.openai.com", allowBodyRehydration: true);
 
         var attackBody = """
         {
@@ -96,7 +96,7 @@ public sealed class Round29SecurityRegressionTests : IDisposable
     {
         var vault = new AgentSecretVault(Path.Combine(_tempDir, "vault2"));
         var realSecret = "sk" + "_live_" + "r29malformed9876543210abcd";
-        vault.SetSecret("r29_m", realSecret, "api.openai.com");
+        vault.SetSecret("r29_m", realSecret, "api.openai.com", allowBodyRehydration: true);
 
         var malformedInputs = new[]
         {

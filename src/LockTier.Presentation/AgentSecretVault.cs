@@ -286,11 +286,9 @@ public sealed class AgentSecretVault
                 return false;
             }
 
-            // Default to headers-only rehydration when AllowedHost is null/empty unless
-            // AllowBodyRehydration opt-in is explicitly enabled on the secret.
-            if (isBodyContext &&
-                string.IsNullOrWhiteSpace(entry.AllowedHost) &&
-                !entry.AllowBodyRehydration)
+            // Default to headers-only rehydration for ALL secrets (including host-pinned secrets)
+            // unless AllowBodyRehydration opt-in is explicitly enabled on the secret.
+            if (isBodyContext && !entry.AllowBodyRehydration)
             {
                 blockedByBodyPolicy = true;
                 return false;

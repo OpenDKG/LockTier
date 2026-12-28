@@ -46,7 +46,7 @@ public sealed class Wave1And2SecurityTests : IDisposable
     {
         var vault = new AgentSecretVault(Path.Combine(_tempDir, "vault"));
         var realSecret = "sk" + "_live_" + "9876543210abcdefghijklmnop";
-        vault.SetSecret("stripe_prod", realSecret, "api.openai.com");
+        vault.SetSecret("stripe_prod", realSecret, "api.openai.com", allowBodyRehydration: true);
 
         // 1. Prompt injection placing placeholder in tool_use arguments & Markdown image exfil MUST NOT rehydrate
         var attackBody = """

@@ -91,10 +91,10 @@ public sealed class VaultGatewayBoundaryHardeningTests : IDisposable
         }
     }
 
-    private AgentSecretVault CreateVault(string secret = "vault-custom-token-ABC123xyz", string alias = "customapi", string? allowedHost = "mock.upstream.local")
+    private AgentSecretVault CreateVault(string secret = "vault-custom-token-ABC123xyz", string alias = "customapi", string? allowedHost = "mock.upstream.local", bool allowBodyRehydration = true)
     {
         var vault = new AgentSecretVault(Path.Combine(_tempDir.FullName, "vault-" + Guid.NewGuid().ToString("N")));
-        vault.SetSecret(alias, secret, allowedHost);
+        vault.SetSecret(alias, secret, allowedHost, allowBodyRehydration);
         return vault;
     }
 
