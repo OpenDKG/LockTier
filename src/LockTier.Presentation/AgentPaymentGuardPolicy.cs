@@ -25,7 +25,7 @@ public sealed record AgentPaymentGuardPolicy
 
     public decimal MaxPerTxUsd { get; init; } = 0.10m;
 
-    public decimal MaxPerHourUsd { get; init; } = 2.00m;
+    public decimal MaxPerHourUsd { get; init; } = 5.00m;
 
     public decimal MaxPerDayUsd { get; init; } = 10.00m;
 
