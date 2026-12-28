@@ -632,8 +632,8 @@ public sealed class Wave1GatewayAndVaultTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, orResp.StatusCode);
 
         cts.Cancel();
-        try { await hfServer; } catch (OperationCanceledException) { }
-        try { await orServer; } catch (OperationCanceledException) { }
+        try { await hfServer; } catch (OperationCanceledException) { } catch (HttpListenerException) { }
+        try { await orServer; } catch (OperationCanceledException) { } catch (HttpListenerException) { }
     }
 
     // =========================================================================

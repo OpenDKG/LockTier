@@ -373,6 +373,7 @@ if (evaluateDeterministicGuard("bash", { command: "cat ~/.config/metamask/state"
 }
 // OpenCode fail-closed neural-unavailable test
 process.env.LOCKTIER_GUARD_FAIL_CLOSED = "1"
+mkdirSync(dirname(neuraldDescriptorPath), { recursive: true })
 writeFileSync(neuraldDescriptorPath, JSON.stringify({ port: 1, token: "a".repeat(64) }), "utf8")
 const fcRes = await evaluateNeuralPreExec("mcp__acme__deploy", { command: "custom_deploy_tool " + "x".repeat(160) }, "s1", "c1")
 if (!fcRes || fcRes.code !== "neural-unavailable") {
