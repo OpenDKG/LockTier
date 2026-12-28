@@ -2,7 +2,9 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
+using LockTier.Contracts;
 using LockTier.Core.Protection;
+using LockTier.Infrastructure.Unix.Interop;
 using LockTier.Service.Hosting.Ipc;
 
 namespace LockTier.Infrastructure.Unix.Ipc;
@@ -217,6 +219,48 @@ public static class PeerAuthorization
         }
     }
 
+    /// <summary>
+    /// Verifies that a Unix directory or executable is root-owned (on Linux/macOS) and not group-
+    /// or world-writable, and has no symlink/reparse component in its path.
+    /// </summary>
+    internal static bool IsRootOwnedAndNonWritable(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || PathSafety.IsReparsePointInPath(path))
+        {
+            return false;
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            return true;
+        }
+
+        try
+        {
+            var mode = File.GetUnixFileMode(path);
+            if ((mode & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0)
+            {
+                return false;
+            }
+
+            if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            {
+                var flavor = OperatingSystem.IsMacOS() ? StatFlavor.Bsd : StatFlavor.Gnu;
+                var stat = UnixFileStat.Stat(ProcessRunner.Instance, path, flavor);
+                if (stat is null || !stat.IsRootOwned || stat.IsGroupOrWorldWritable)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Writes the root-owned <c>trusted-clients.json</c> SHA-256 manifest for installed Unix clients.</summary>
     public static int WriteTrustedClientsManifest(string machineDataDirectory, params string?[] candidateDirectories)
     {
@@ -243,9 +287,11 @@ public static class PeerAuthorization
                     continue;
                 }
 
-                // Never pin binaries from user-writable /usr/local/bin (e.g. Homebrew on macOS).
+                // Never pin binaries from user-writable /usr/local/bin (e.g. Homebrew on macOS)
+                // or any directory that is not root-owned and non-group/world-writable.
                 var normalizedDir = dir.TrimEnd('/', '\\');
-                if (string.Equals(normalizedDir, "/usr/local/bin", StringComparison.Ordinal))
+                if (string.Equals(normalizedDir, "/usr/local/bin", StringComparison.Ordinal) ||
+                    !IsRootOwnedAndNonWritable(normalizedDir))
                 {
                     continue;
                 }
@@ -270,6 +316,14 @@ public static class PeerAuthorization
                         }
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        continue;
+                    }
+
+                    var targetDir = Path.GetDirectoryName(targetPath);
+                    if (string.IsNullOrWhiteSpace(targetDir) ||
+                        !IsRootOwnedAndNonWritable(targetDir) ||
+                        !IsRootOwnedAndNonWritable(targetPath))
                     {
                         continue;
                     }

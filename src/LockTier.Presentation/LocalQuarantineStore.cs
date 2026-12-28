@@ -378,9 +378,18 @@ public sealed class LocalQuarantineStore
                 sha256 = Convert.ToHexStringLower(SHA256.HashData(stream));
             }
 
+            if (IsReparsePointInPath(QuarantineDirectory))
+            {
+                return new QuarantineResult(false, "Refused: quarantine directory contains a symbolic link or reparse point.");
+            }
+
             Directory.CreateDirectory(QuarantineDirectory);
             var id = $"{DateTimeOffset.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}"[..24];
             var quarPath = Path.Combine(QuarantineDirectory, id + ".quar");
+            if (IsReparsePointInPath(quarPath))
+            {
+                return new QuarantineResult(false, "Refused: quarantine target path contains a symbolic link or reparse point.");
+            }
 
             File.Move(fullPath, quarPath, overwrite: true);
             if (!OperatingSystem.IsWindows())
@@ -440,6 +449,11 @@ public sealed class LocalQuarantineStore
             return new QuarantineResult(false, "Refused: invalid quarantine entry id.");
         }
 
+        if (IsReparsePointInPath(QuarantineDirectory) || IsReparsePointInPath(quarPath))
+        {
+            return new QuarantineResult(false, "Refused: quarantine vault or payload path is a symbolic link or reparse point.");
+        }
+
         if (!File.Exists(quarPath))
         {
             RemoveEntry(entry.Id);
@@ -483,13 +497,6 @@ public sealed class LocalQuarantineStore
                 Directory.CreateDirectory(destDir);
             }
 
-            // Record hash in allowlist BEFORE moving the file back so file-system watchers
-            // (DownloadsThreatWatcher / AntiRansomwareWatcher) never re-quarantine it in a loop.
-            if (trustHash)
-            {
-                AllowHash(expectedSha, entry.FileName);
-            }
-
             // Never overwrite an existing file, and never fail just because the .restored
             // fallback name is already taken: walk to the first free non-reparse candidate.
             string? restoreDest = null;
@@ -531,11 +538,22 @@ public sealed class LocalQuarantineStore
             }
 
             dest = restoreDest;
+            if (trustHash)
+            {
+                AllowHash(expectedSha, entry.FileName);
+            }
+
             if (!OperatingSystem.IsWindows() && entry.OriginalUnixFileMode is { } savedMode)
             {
                 try
                 {
-                    File.SetUnixFileMode(dest, (UnixFileMode)savedMode);
+                    const UnixFileMode UnsafeRestoreBits =
+                        UnixFileMode.SetUser |
+                        UnixFileMode.SetGroup |
+                        UnixFileMode.StickyBit |
+                        UnixFileMode.OtherWrite;
+                    var safeMode = (UnixFileMode)savedMode & ~UnsafeRestoreBits;
+                    File.SetUnixFileMode(dest, safeMode);
                 }
                 catch
                 {
@@ -572,6 +590,11 @@ public sealed class LocalQuarantineStore
             if (!IsContainedQuarantineFile(entry.Id, out var quarPath))
             {
                 return new QuarantineResult(false, "Refused: invalid quarantine entry id.");
+            }
+
+            if (IsReparsePointInPath(QuarantineDirectory) || IsReparsePointInPath(quarPath))
+            {
+                return new QuarantineResult(false, "Refused: quarantine vault or payload path is a symbolic link or reparse point.");
             }
 
             if (File.Exists(quarPath))

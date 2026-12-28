@@ -183,19 +183,19 @@ jobs:
           Get-ChildItem -Path "$PWD/src" -Recurse -File -Filter "publish.packages.lock.json" |
             Where-Object { $_.Directory.Name -eq "obj" } | Remove-Item -Force
           dotnet publish src/LockTier.Desktop.Avalonia.Windows/LockTier.Desktop.Avalonia.Windows.csproj -c Release `
-            -p:PublishProfile=win-x64-selfcontained -p:RestoreLockedMode=false -p:RestorePackagesWithLockFile=true `
+            -p:PublishProfile=win-x64-selfcontained -p:RestorePackagesWithLockFile=true `
             -p:NuGetLockFilePath=obj/publish.packages.lock.json
           if ($LASTEXITCODE -ne 0) { throw 'Failed to publish LockTier.Desktop (win-x64)' }
           $serviceOut = "$PWD/artifacts/publish/service"
           Remove-Item $serviceOut -Recurse -Force -ErrorAction SilentlyContinue
           dotnet publish src/LockTier.Service/LockTier.Service.csproj -c Release -f net10.0-windows -r win-x64 --self-contained true `
-            -p:RestoreLockedMode=false -p:RestorePackagesWithLockFile=true -p:NuGetLockFilePath=obj/publish.packages.lock.json `
+            -p:RestorePackagesWithLockFile=true -p:NuGetLockFilePath=obj/publish.packages.lock.json `
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=false -p:EnableCompressionInSingleFile=false `
             -p:DebugType=None -p:DebugSymbols=false -p:AllowedReferenceRelatedFileExtensions=none -o $serviceOut
           if ($LASTEXITCODE -ne 0) { throw 'Failed to publish LockTier.Service (win-x64)' }
           dotnet publish src/LockTier.Cli/LockTier.Cli.csproj -c Release -r win-x64 --self-contained true `
             -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false `
-            -p:RestoreLockedMode=false -o "$env:RUNNER_TEMP/locktier-cli-win-x64"
+            -o "$env:RUNNER_TEMP/locktier-cli-win-x64"
           if ($LASTEXITCODE -ne 0) { throw 'Failed to publish LockTier.Cli (win-x64)' }
           Copy-Item "$env:RUNNER_TEMP/locktier-cli-win-x64/locktier.exe" "$companionDir/locktier.exe" -Force
       - name: Connect Certum OV Cloud (SimplySign, conditional)
@@ -258,9 +258,11 @@ jobs:
           if ($sig.Status -ne 'Valid') { throw "LockTier-Setup.exe Authenticode signature invalid: $($sig.Status)" }
       - name: Disconnect Certum SimplySign session (conditional)
         if: ${{ always() && steps.certum.outputs.teardown-script != '' }}
+        env:
+          TEARDOWN_SCRIPT: ${{ steps.certum.outputs.teardown-script }}
         run: |
-          if (Test-Path '${{ steps.certum.outputs.teardown-script }}') {
-            & '${{ steps.certum.outputs.teardown-script }}'
+          if (-not [string]::IsNullOrWhiteSpace($env:TEARDOWN_SCRIPT) -and (Test-Path -LiteralPath $env:TEARDOWN_SCRIPT)) {
+            & $env:TEARDOWN_SCRIPT
           }
       - name: Refresh Windows SHA256SUMS.txt
         run: |
@@ -382,7 +384,7 @@ jobs:
           cp "$package" release/
           dotnet publish src/LockTier.Cli/LockTier.Cli.csproj -c Release -r linux-x64 --self-contained true \
             -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false \
-            -p:RestoreLockedMode=false -o "$RUNNER_TEMP/locktier-cli-linux-x64"
+            -o "$RUNNER_TEMP/locktier-cli-linux-x64"
           tar -czf release/locktier-cli-linux-x64.tar.gz -C "$RUNNER_TEMP/locktier-cli-linux-x64" locktier
           cd release
           sha256sum "$(basename "$package")" locktier-cli-linux-x64.tar.gz > SHA256SUMS.txt
@@ -584,7 +586,7 @@ jobs:
 
           dotnet publish src/LockTier.Cli/LockTier.Cli.csproj -c Release -r ${{ matrix.rid }} --self-contained true \
             -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false \
-            -p:RestoreLockedMode=false -o "$RUNNER_TEMP/locktier-cli-${{ matrix.rid }}"
+            -o "$RUNNER_TEMP/locktier-cli-${{ matrix.rid }}"
           cli_bin="$RUNNER_TEMP/locktier-cli-${{ matrix.rid }}/locktier"
           if [ "${LOCKTIER_MACOS_SIGNED:-0}" = "1" ]; then
             codesign --force --sign "$LOCKTIER_SIGN_IDENTITY" --options runtime --timestamp "$cli_bin"

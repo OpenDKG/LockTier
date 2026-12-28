@@ -208,6 +208,8 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
     private readonly ConcurrentDictionary<int, long> _inspectedPids = new();
     private readonly ConcurrentDictionary<string, DateTimeOffset> _hashedOutboundPaths = new(StringComparer.OrdinalIgnoreCase);
     private volatile LockTierGuardBloomFilter? _bloom;
+
+    internal LockTierGuardBloomFilter? CurrentBloom => _bloom;
     private readonly bool _enableBackgroundGuards;
     private int _mcpAuditRan;
     private bool _disposed;

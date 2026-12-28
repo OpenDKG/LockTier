@@ -245,7 +245,20 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/hb
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p 'SHA256SUMS.txt' -D /tmp/hb
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p 'SHA256SUMS.txt' -p 'SHA256SUMS.txt.sig' -D /tmp/hb
+          cat > /tmp/hb/release.pub.pem <<'PEM'
+          -----BEGIN PUBLIC KEY-----
+          MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAErYEzEoZDVWkcoho4W1QsmIYFFKQ3
+          xxb5+oraqkYezPRkOMSy32PWNzkrzhvaZwsjsFn+Oi6X4/OjmE1T8xQVjQ==
+          -----END PUBLIC KEY-----
+          PEM
+          tr -d '\r\n\t ' < /tmp/hb/SHA256SUMS.txt.sig | openssl base64 -d -A > /tmp/hb/SHA256SUMS.txt.sig.bin
+          openssl dgst -sha256 -verify /tmp/hb/release.pub.pem -signature /tmp/hb/SHA256SUMS.txt.sig.bin /tmp/hb/SHA256SUMS.txt
+          first_line="$(head -n 1 /tmp/hb/SHA256SUMS.txt | tr -d '\r')"
+          if [ "$first_line" != "# locktier-release: $TAG" ]; then
+            echo "SHA256SUMS.txt tag binding mismatch: got '$first_line', expected '# locktier-release: $TAG'" >&2
+            exit 1
+          fi
           cli_arm_sha=$(awk '/locktier-cli-osx-arm64\.tar\.gz$/{print $1}' /tmp/hb/SHA256SUMS.txt)
           cli_x64_sha=$(awk '/locktier-cli-osx-x64\.tar\.gz$/{print $1}' /tmp/hb/SHA256SUMS.txt)
           cli_lin_sha=$(awk '/locktier-cli-linux-x64\.tar\.gz$/{print $1}' /tmp/hb/SHA256SUMS.txt)
@@ -350,7 +363,20 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/sc scoop/bucket
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p 'SHA256SUMS.txt' -D /tmp/sc
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p 'SHA256SUMS.txt' -p 'SHA256SUMS.txt.sig' -D /tmp/sc
+          cat > /tmp/sc/release.pub.pem <<'PEM'
+          -----BEGIN PUBLIC KEY-----
+          MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAErYEzEoZDVWkcoho4W1QsmIYFFKQ3
+          xxb5+oraqkYezPRkOMSy32PWNzkrzhvaZwsjsFn+Oi6X4/OjmE1T8xQVjQ==
+          -----END PUBLIC KEY-----
+          PEM
+          tr -d '\r\n\t ' < /tmp/sc/SHA256SUMS.txt.sig | openssl base64 -d -A > /tmp/sc/SHA256SUMS.txt.sig.bin
+          openssl dgst -sha256 -verify /tmp/sc/release.pub.pem -signature /tmp/sc/SHA256SUMS.txt.sig.bin /tmp/sc/SHA256SUMS.txt
+          first_line="$(head -n 1 /tmp/sc/SHA256SUMS.txt | tr -d '\r')"
+          if [ "$first_line" != "# locktier-release: $TAG" ]; then
+            echo "SHA256SUMS.txt tag binding mismatch: got '$first_line', expected '# locktier-release: $TAG'" >&2
+            exit 1
+          fi
           cli_sha=$(awk '/locktier-cli-win-x64\.zip$/{print $1}' /tmp/sc/SHA256SUMS.txt)
           port_sha=$(awk "/LockTier-${VERSION}-win-x64\\.zip$/{print \$1}" /tmp/sc/SHA256SUMS.txt)
           test -n "$cli_sha" && test -n "$port_sha"
@@ -401,6 +427,8 @@ jobs:
     if: ${{ github.repository == 'OpenDKG/LockTier' && needs.publish.outputs.winget_enabled == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - name: Submit OpenDKG.LockTier to winget-pkgs
         uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2

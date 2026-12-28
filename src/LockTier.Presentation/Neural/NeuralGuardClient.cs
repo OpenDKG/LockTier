@@ -123,11 +123,13 @@ public sealed class NeuralGuardClient : IDisposable
             return defaultDir;
         }
 
+#if DEBUG
         var envDir = Environment.GetEnvironmentVariable("LOCKTIER_NEURAL_BUNDLE_DIR");
         if (HasManifest(envDir))
         {
             return envDir!;
         }
+#endif
 
         if (!string.IsNullOrWhiteSpace(s.ModelDirectory) && Directory.Exists(s.ModelDirectory))
         {
@@ -1361,9 +1363,13 @@ public sealed class NeuralGuardClient : IDisposable
             tmp = tmpFile;
             if (OperatingSystem.IsWindows())
             {
-                using var fs = new FileStream(tmpFile, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                fs.Write(jsonBytes, 0, jsonBytes.Length);
-                fs.Flush(flushToDisk: true);
+                using (var fs = new FileStream(tmpFile, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    fs.Write(jsonBytes, 0, jsonBytes.Length);
+                    fs.Flush(flushToDisk: true);
+                }
+
+                TryApplyWindowsOwnerOnlyDacl(tmpFile);
             }
             else
             {
@@ -1414,6 +1420,33 @@ public sealed class NeuralGuardClient : IDisposable
                 {
                 }
             }
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void TryApplyWindowsOwnerOnlyDacl(string filePath)
+    {
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            var ownerSid = identity.User;
+            if (ownerSid is null)
+            {
+                return;
+            }
+
+            var security = new FileSecurity();
+            security.SetOwner(ownerSid);
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            security.SetAccessRule(new FileSystemAccessRule(
+                ownerSid,
+                FileSystemRights.FullControl,
+                AccessControlType.Allow));
+            new FileInfo(filePath).SetAccessControl(security);
+        }
+        catch
+        {
+            // Best-effort owner-only DACL hardening on Windows.
         }
     }
 
@@ -1918,7 +1951,11 @@ public sealed class NeuralGuardClient : IDisposable
         }
 
         var targetUrl = string.IsNullOrWhiteSpace(endpointOverride)
+#if DEBUG
             ? (Environment.GetEnvironmentVariable("LOCKTIER_NEURAL_TELEMETRY_URL") ?? DefaultTelemetryEndpointUrl)
+#else
+            ? DefaultTelemetryEndpointUrl
+#endif
             : endpointOverride.Trim();
         if (!Uri.TryCreate(targetUrl, UriKind.Absolute, out var uri) ||
             !(string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
@@ -1991,7 +2028,11 @@ public sealed class NeuralGuardClient : IDisposable
         }
 
         var rawBase = string.IsNullOrWhiteSpace(baseUrlOverride)
+#if DEBUG
             ? (Environment.GetEnvironmentVariable("LOCKTIER_NEURAL_CDN_URL") ?? DefaultSignedBundleBaseUrl)
+#else
+            ? DefaultSignedBundleBaseUrl
+#endif
             : baseUrlOverride;
         rawBase = rawBase.Trim().TrimEnd('/');
 

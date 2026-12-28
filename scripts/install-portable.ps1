@@ -96,13 +96,19 @@ if ([string]::IsNullOrWhiteSpace($version)) {
     $version = "0.0.0"
 }
 
-New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-$target = Join-Path $InstallDir "LockTier.Desktop.exe"
-Copy-Item $sourceItem.FullName $target -Force
-
 $packageRoot = Split-Path -Parent $sourceItem.FullName
 
-# Verify ECDSA P-256 release signature and binary SHA-256 hashes when SHA256SUMS.txt.sig is present alongside the portable package (or when -RequireSignedRelease is passed).
+$dllFiles = @(Get-ChildItem -LiteralPath $packageRoot -Filter "*.dll" -File -ErrorAction SilentlyContinue)
+$companionExes = @()
+foreach ($companion in "locktier.exe", "locktier-neurald.exe", "LockTier.McpGuard.exe", "membridged.exe", "membridge-mcp.exe") {
+    $companionSrc = Join-Path $packageRoot $companion
+    if (Test-Path -LiteralPath $companionSrc -PathType Leaf) {
+        $companionExes += (Get-Item -LiteralPath $companionSrc)
+    }
+}
+
+# Verify ECDSA P-256 release signature and SHA-256 hashes of ALL binaries (Desktop, Service,
+# sibling native DLLs, and bundled companion EXEs) BEFORE creating or copying anything into $InstallDir.
 $localSums = Join-Path $packageRoot "SHA256SUMS.txt"
 $localSig = Join-Path $packageRoot "SHA256SUMS.txt.sig"
 if ($RequireSignedRelease -or (Test-Path -LiteralPath $localSig -PathType Leaf)) {
@@ -120,6 +126,7 @@ if ($RequireSignedRelease -or (Test-Path -LiteralPath $localSig -PathType Leaf))
     $pos = 2; if (($der[1] -band 0x80) -ne 0) { $pos += ($der[1] -band 0x7F) }
     if ($pos + 2 -gt $der.Length -or $der[$pos] -ne 0x02) { throw "Invalid DER signature (missing R)." }
     $rLen = $der[$pos + 1]; $rStart = $pos + 2; $pos = $rStart + $rLen
+    if ($pos -gt $der.Length) { throw "Truncated DER ECDSA signature (R)." }
     if ($pos + 2 -gt $der.Length -or $der[$pos] -ne 0x02) { throw "Invalid DER signature (missing S)." }
     $sLen = $der[$pos + 1]; $sStart = $pos + 2
     if ($sStart + $sLen -gt $der.Length) { throw "Truncated DER ECDSA signature." }
@@ -151,28 +158,33 @@ if ($RequireSignedRelease -or (Test-Path -LiteralPath $localSig -PathType Leaf))
             $sumMap[$Matches[2]] = $Matches[1].ToLowerInvariant()
         }
     }
-    foreach ($binPath in @($sourceItem.FullName, $ServiceSource)) {
-        if (-not [string]::IsNullOrWhiteSpace($binPath) -and (Test-Path -LiteralPath $binPath -PathType Leaf)) {
-            $binName = [IO.Path]::GetFileName($binPath)
-            if ($sumMap.ContainsKey($binName)) {
-                $actualBinHash = (Get-FileHash -LiteralPath $binPath -Algorithm SHA256).Hash.ToLowerInvariant()
-                if ($actualBinHash -ne $sumMap[$binName]) {
-                    throw "SHA-256 mismatch for ${binName}: expected $($sumMap[$binName]), got $actualBinHash."
-                }
-            }
+    $allBinariesToVerify = @($sourceItem.FullName)
+    if ($hasService) { $allBinariesToVerify += $ServiceSource }
+    foreach ($dll in $dllFiles) { $allBinariesToVerify += $dll.FullName }
+    foreach ($comp in $companionExes) { $allBinariesToVerify += $comp.FullName }
+
+    foreach ($binPath in $allBinariesToVerify) {
+        $binName = [IO.Path]::GetFileName($binPath)
+        if (-not $sumMap.ContainsKey($binName)) {
+            throw "SHA256SUMS.txt is missing a required checksum entry for ${binName}. Refusing unverified install."
+        }
+        $actualBinHash = (Get-FileHash -LiteralPath $binPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualBinHash -ne $sumMap[$binName]) {
+            throw "SHA-256 mismatch for ${binName}: expected $($sumMap[$binName]), got $actualBinHash."
         }
     }
 }
 
+New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+$target = Join-Path $InstallDir "LockTier.Desktop.exe"
+Copy-Item $sourceItem.FullName $target -Force
+
 # Copy required sibling native DLLs (e_sqlite3.dll, onnxruntime.dll, VC CRT) and bundled companions.
-Get-ChildItem -LiteralPath $packageRoot -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
-    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $InstallDir $_.Name) -Force
+foreach ($dll in $dllFiles) {
+    Copy-Item -LiteralPath $dll.FullName -Destination (Join-Path $InstallDir $dll.Name) -Force
 }
-foreach ($companion in "locktier.exe", "locktier-neurald.exe", "LockTier.McpGuard.exe", "membridged.exe", "membridge-mcp.exe") {
-    $companionSrc = Join-Path $packageRoot $companion
-    if (Test-Path -LiteralPath $companionSrc -PathType Leaf) {
-        Copy-Item -LiteralPath $companionSrc -Destination (Join-Path $InstallDir $companion) -Force
-    }
+foreach ($comp in $companionExes) {
+    Copy-Item -LiteralPath $comp.FullName -Destination (Join-Path $InstallDir $comp.Name) -Force
 }
 
 $communitySource = Join-Path $packageRoot "community"

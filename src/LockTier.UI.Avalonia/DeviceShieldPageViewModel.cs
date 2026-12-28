@@ -852,8 +852,44 @@ public sealed partial class DeviceShieldPageViewModel : PageViewModel, IDisposab
         try
         {
             var license = LockTierLicenseVerifier.LoadFromMachineOrEnvironment(null);
+            var managedPolicy = EnterpriseManagedPolicy.Load(license);
             var shields = new RuntimeShieldsCatalog();
-            var paymentGuard = AgentPaymentGuardEngine.CreateFromStore();
+            var bloom = _threatShield.CurrentBloom;
+            var paymentGuard = AgentPaymentGuardEngine.CreateFromStore(bloom: bloom);
+
+            var customRulesList = new List<CustomDlpRule>();
+            if (license.HasFeature("custom-rules"))
+            {
+                var defaultRulesPath = EnterpriseDlpPacks.DefaultDlpRulesPath();
+                if (File.Exists(defaultRulesPath))
+                {
+                    var loaded = EnterpriseDlpEngine.LoadCustomRulesFromFile(defaultRulesPath, out var rulesError);
+                    if (string.IsNullOrWhiteSpace(rulesError) && loaded.Count > 0)
+                    {
+                        customRulesList.AddRange(loaded);
+                    }
+                }
+
+                if (managedPolicy.IsEnforced && managedPolicy.ActiveDlpPacks.Count > 0)
+                {
+                    var packJson = EnterpriseDlpPacks.BuildRulesJson(managedPolicy.ActiveDlpPacks);
+                    var mdmRules = EnterpriseDlpEngine.ParseCustomRulesJson(packJson, out var mdmRulesErr);
+                    if (string.IsNullOrWhiteSpace(mdmRulesErr) && mdmRules.Count > 0)
+                    {
+                        var existingNames = new HashSet<string>(customRulesList.Select(r => r.Name), StringComparer.OrdinalIgnoreCase);
+                        foreach (var r in mdmRules)
+                        {
+                            if (customRulesList.Count < EnterpriseDlpEngine.MaxCustomRules && existingNames.Add(r.Name))
+                            {
+                                customRulesList.Add(r);
+                            }
+                        }
+                    }
+                }
+            }
+
+            var siemUri = EnterpriseAdminConfigStore.TryResolveSiemWebhookUri(license);
+
             // Always require a per-session Gateway auth token because the live Secret Vault is
             // attached and may receive new secrets while the Gateway is running.
             var token = "ltgw_" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
@@ -863,9 +899,11 @@ public sealed partial class DeviceShieldPageViewModel : PageViewModel, IDisposab
                 mode: "block",
                 redactSecrets: true,
                 runtimeShields: shields,
-                bloom: null,
+                bloom: bloom,
                 license: license,
                 enablePiiDlp: license.HasFeature("pii-dlp"),
+                customDlpRules: customRulesList,
+                siemWebhookUri: siemUri,
                 gatewayAuthToken: string.IsNullOrWhiteSpace(token) ? null : token,
                 secretVault: _vault,
                 paymentGuard: paymentGuard,

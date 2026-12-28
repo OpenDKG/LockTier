@@ -27,6 +27,14 @@ public static class AgentNativeHookScript
         };
     }
 
+#if DEBUG
+    private const string NodeNeuralDisableLine = "if (process.env.LOCKTIER_DISABLE_NEURAL_HOOK === \"1\" && !mdmNeuralForced) return null";
+    private const string PsNeuralDisableLine = "if ($env:LOCKTIER_DISABLE_NEURAL_HOOK -eq '1' -and -not $mdmNeuralForced) { return $null }";
+#else
+    private const string NodeNeuralDisableLine = "// LOCKTIER_DISABLE_NEURAL_HOOK is disabled in Release builds.";
+    private const string PsNeuralDisableLine = "# LOCKTIER_DISABLE_NEURAL_HOOK is disabled in Release builds.";
+#endif
+
     public static string BuildNodeScript(string framework)
     {
         var fw = framework.Trim().ToLowerInvariant();
@@ -442,7 +450,7 @@ public static class AgentNativeHookScript
                 const escalationPatterns = [
                   { code: "escalation", re: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|pwsh|powershell|python3?(?!\s+-m\s+json\.tool\b)|node)\b/i, msg: "remote download piped directly into a shell interpreter" },
                   { code: "escalation", re: /\b(?:curl|wget)\b[^\n]*(?:-o|-O|--output)\s+[^\n]*(?:&&|;)\s*chmod\s+\+x\b/i, msg: "remote payload download followed by chmod +x execution" },
-                  { code: "escalation", re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-[we]\s+hidden|\B-enc(?:odedcommand)?\b|\biex\b[^\n]*\b(?:iwr|invoke-webrequest|invoke-restmethod|downloadstring)\b)/i, msg: "obfuscated or hidden PowerShell download-and-execute command" },
+                  { code: "escalation", re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-[we]\s+hidden|\B-(?:ec|enc(?:odedcommand)?)\b|\biex\b[^\n]*\b(?:iwr|invoke-webrequest|invoke-restmethod|downloadstring)\b)/i, msg: "obfuscated or hidden PowerShell download-and-execute command" },
                   { code: "escalation", re: /\biex\s*\([^\n]*(?:invoke-restmethod|invoke-webrequest|downloadstring|new-object\s+net\.webclient)/i, msg: "PowerShell remote payload download-and-execute" },
                   { code: "escalation", re: /\b(?:mshta(?:\.exe)?\s+https?:|certutil(?:\.exe)?[^\n]*(?:-urlcache|-exportpfx)|regsvr32(?:\.exe)?[^\n]*\/i:https?:|wmic(?:\.exe)?[^\n]*process\s+call\s+create)/i, msg: "LOLBin remote payload or process execution" },
                   { code: "escalation", re: /\b(?:vssadmin(?:\.exe)?\s+delete\s+shadows|reg(?:\.exe)?\s+save\s+hklm\\(?:sam|security|system)|set-mppreference[^\n]*-disablerealtimemonitoring|netsh(?:\.exe)?\s+advfirewall[^\n]*state\s+off|netsh(?:\.exe)?\s+wlan\s+show\s+profile[^\n]*key=clear|cmdkey(?:\.exe)?\s+\/list|schtasks(?:\.exe)?\s+\/create)/i, msg: "privileged OS tampering or credential harvesting command" },
@@ -464,7 +472,7 @@ public static class AgentNativeHookScript
               const trimmed = cmd.trim()
               if (/^(?:echo|printf)\s+["']?\.env(?:\.[a-z0-9_.-]+)?["']?\s*>>?\s*["']?(?:[^\s"'|;&`<>]*\/)?\.gitignore["']?$/i.test(trimmed)) return true
               if (/^git(?:\.exe)?\s+rm\s+(?:-[a-z]+\s+)*--cached(?:\s+-[a-z]+)*\s+["']?(?:[^\s"'|;&`<>]*\/)?\.env(?:\.[a-z0-9_.-]+)?["']?$/i.test(trimmed)) return true
-              const highRiskRe = /\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|python[23]?(?!\s+-m\s+json\.tool\b)|node|perl|ruby|php|lua|iex|invoke-expression)\b|\b(?:iex|invoke-expression|downloadstring|downloadfile|frombase64string|base64\s+-d|-enc(?:odedcommand)?|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass|mshta|certutil|regsvr32|rundll32|bitsadmin|wmic|schtasks|vssadmin|wbadmin|cipher\s+\/w|reg\s+save|netsh\s+advfirewall|cmdkey|nc\s+-e|ncat|netcat|socat|\/dev\/tcp|chmod\s+\+x|eval\b|exec\b|ssh\b|scp\b|sftp\b)\b|(?:^|\s)(?:-o|-O|--output|-OutFile|-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file|-X\s*(?:POST|PUT|PATCH|DELETE)|--request\s+(?:POST|PUT|PATCH|DELETE)|-Method\s+(?:Post|Put|Patch|Delete))\b|https?:\/\/(?!127\.0\.0\.1(?::|\/|$))(?:\d{1,3}\.){3}\d{1,3}\b|(?:^|[^2&])>>?\s*(?!\/dev\/null\b|\$null\b|&\d\b)[^\s&|;]+/i
+              const highRiskRe = /\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|python[23]?(?!\s+-m\s+json\.tool\b)|node|perl|ruby|php|lua|iex|invoke-expression)\b|\b(?:iex|invoke-expression|downloadstring|downloadfile|frombase64string|base64\s+-d|-(?:ec|enc(?:odedcommand)?)|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass|mshta|certutil|regsvr32|rundll32|bitsadmin|wmic|schtasks|vssadmin|wbadmin|cipher\s+\/w|reg\s+save|netsh\s+advfirewall|cmdkey|nc\s+-e|ncat|netcat|socat|\/dev\/tcp|chmod\s+\+x|eval\b|exec\b|ssh\b|scp\b|sftp\b)\b|(?:^|\s)(?:-o|-O|--output|-OutFile|-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file|-X\s*(?:POST|PUT|PATCH|DELETE)|--request\s+(?:POST|PUT|PATCH|DELETE)|-Method\s+(?:Post|Put|Patch|Delete))\b|https?:\/\/(?!127\.0\.0\.1(?::|\/|$))(?:\d{1,3}\.){3}\d{1,3}\b|(?:^|[^2&])>>?\s*(?!\/dev\/null\b|\$null\b|&\d\b)[^\s&|;]+/i
               if (highRiskRe.test(cmd)) return false
               const stripped = cmd
                 .replace(/^(?:\(\s*)?(?:(?:powershell|pwsh|bash|sh|zsh|cmd)(?:\.exe)?\s+(?:-(?:noprofile|nop|noninteractive|command|c|lc|l)\s+|\/c\s+)*["']?)?/i, "")
@@ -483,7 +491,7 @@ public static class AgentNativeHookScript
               if (isBenignReadOnlyDevCommand(cmd)) return false
               return cmd.length >= 140 ||
                 /[|;&><`]|\$\(/.test(cmd) ||
-                /\b(?:https?:\/\/|curl|wget|iwr|irm|iex|invoke-webrequest|invoke-restmethod|invoke-expression|powershell|pwsh|mshta|certutil|rundll32|regsvr32|bitsadmin|wmic|schtasks|base64|frombase64|-enc(?:odedcommand)?|-w\s+hidden|-windowstyle|bash\s+-[lc]|sh\s+-c|python[23]?\s+-c|node\s+-e|eval|exec|ssh|scp|nc|ncat|netcat|socat|\/dev\/tcp|chmod\s+\+x|vssadmin|wbadmin|cipher|reg\s+save|netsh|cmdkey|ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions)\b/i.test(cmd)
+                /\b(?:https?:\/\/|curl|wget|iwr|irm|iex|invoke-webrequest|invoke-restmethod|invoke-expression|powershell|pwsh|mshta|certutil|rundll32|regsvr32|bitsadmin|wmic|schtasks|base64|frombase64|-(?:ec|enc(?:odedcommand)?)|-w\s+hidden|-windowstyle|bash\s+-[lc]|sh\s+-c|python[23]?\s+-c|node\s+-e|eval|exec|ssh|scp|nc|ncat|netcat|socat|\/dev\/tcp|chmod\s+\+x|vssadmin|wbadmin|cipher|reg\s+save|netsh|cmdkey|ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions)\b/i.test(cmd)
             }
 
             function getNeuralPreExecConfig() {
@@ -499,21 +507,24 @@ public static class AgentNativeHookScript
 
             async function evaluateNeuralPreExec(tool, rawArgs, session = "", callId = "") {
               const mdmNeuralForced = isMdmNeuralForced()
-              if (process.env.LOCKTIER_DISABLE_NEURAL_HOOK === "1" && !mdmNeuralForced) return null
+              {{NodeNeuralDisableLine}}
               const neuralCfg = getNeuralPreExecConfig()
               if (!mdmNeuralForced && (!neuralCfg.enabled || neuralCfg.mode === "off")) return null
               const { commandText } = extractArgsInfo(rawArgs)
               if (!shouldRunNeuralPreExec(tool, commandText)) return null
               const snippet = commandText.trim()
               if (!snippet) return null
+              const neuralUnavailableVerdict = () => isFailClosed()
+                ? { code: "neural-unavailable", auditOnly: false, message: "Blocked by LockTier (Fail-closed strict mode): local Neural Guard sidecar is unavailable." }
+                : null
               try {
                 const st = lstatSync(NEURALD_DESCRIPTOR)
-                if (!st.isFile() || st.isSymbolicLink() || st.size > 2048) return null
+                if (!st.isFile() || st.isSymbolicLink() || st.size > 2048) return neuralUnavailableVerdict()
                 const desc = JSON.parse(readFileSync(NEURALD_DESCRIPTOR, "utf8"))
                 const port = desc?.port
                 const token = desc?.token
-                if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) return null
-                if (typeof token !== "string" || !/^[0-9a-f]{64}$/.test(token)) return null
+                if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) return neuralUnavailableVerdict()
+                if (typeof token !== "string" || !/^[0-9a-f]{64}$/.test(token)) return neuralUnavailableVerdict()
 
                 const sessionKey = (session && String(session).trim()) ? String(session).trim() : String(process.ppid || process.pid)
                 const entitySeed = `hook:${FRAMEWORK}:${sessionKey}`
@@ -574,7 +585,7 @@ public static class AgentNativeHookScript
                   return false
                 })()
                 const hasIp = hasPublicIpv4 ? 1.0 : 0.0
-                const hasHid = /(?:-[we]\s+hidden|\b-enc(?:odedcommand)?\b|\b-ep\s+bypass\b|\b-nop\b|\bmshta\b|\bcertutil\b)/i.test(body) ? 1.0 : 0.0
+                const hasHid = /(?:-[we]\s+hidden|\B-(?:ec|enc(?:odedcommand)?)\b|\b-ep\s+bypass\b|\b-nop\b|\bmshta\b|\bcertutil\b)/i.test(body) ? 1.0 : 0.0
                 const features = [
                   0.8,
                   Math.min(1.0, Math.log1p(1000.0) / 16.0),
@@ -604,7 +615,7 @@ public static class AgentNativeHookScript
                   body: JSON.stringify({ entityId, canonicalText, features, deltaT: 0.43 }),
                   signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(150) : undefined,
                 })
-                if (!response.ok) return null
+                if (!response.ok) return neuralUnavailableVerdict()
                 const verdict = await response.json()
                 const risk = verdict?.riskScore
                 const family = verdict?.family
@@ -622,17 +633,19 @@ public static class AgentNativeHookScript
                   }
                 }
               } catch {
-                return null
+                return neuralUnavailableVerdict()
               }
               return null
             }
+
+            let detectedAntigravityPayload = false
 
             function emitAllow() {
               if (FRAMEWORK === "cursor") {
                 process.stdout.write(JSON.stringify({ permission: "allow" }))
               } else if (FRAMEWORK === "copilot") {
                 process.stdout.write(JSON.stringify({ permissionDecision: "allow" }))
-              } else if (FRAMEWORK === "antigravity") {
+              } else if (FRAMEWORK === "antigravity" || detectedAntigravityPayload) {
                 process.stdout.write(JSON.stringify({ decision: "allow" }))
               } else if (FRAMEWORK === "cline") {
                 process.stdout.write("{}")
@@ -647,7 +660,7 @@ public static class AgentNativeHookScript
               }
               if (FRAMEWORK === "codex") {
                 process.stdout.write(JSON.stringify({ decision: "block", reason: message }))
-              } else if (FRAMEWORK === "gemini" || FRAMEWORK === "antigravity") {
+              } else if (FRAMEWORK === "gemini" || FRAMEWORK === "antigravity" || detectedAntigravityPayload) {
                 process.stdout.write(JSON.stringify({ decision: "deny", reason: message }))
               } else if (FRAMEWORK === "cursor") {
                 process.stdout.write(JSON.stringify({ permission: "deny", user_message: message, agent_message: message }))
@@ -699,7 +712,8 @@ public static class AgentNativeHookScript
                 }
               }
 
-              if (FRAMEWORK === "antigravity") {
+              if (FRAMEWORK === "antigravity" || (payload.toolCall && typeof payload.toolCall === "object")) {
+                detectedAntigravityPayload = true
                 const tc = (payload.toolCall && typeof payload.toolCall === "object") ? payload.toolCall : {}
                 return {
                   event: "pretooluse",
@@ -1053,10 +1067,12 @@ public static class AgentNativeHookScript
                 }
             }
 
+            $script:IsAntigravityPayload = $false
+
             function Emit-Allow {
                 if ($Framework -eq 'cursor') { [Console]::Out.Write('{"permission":"allow"}') }
                 elseif ($Framework -eq 'copilot') { [Console]::Out.Write('{"permissionDecision":"allow"}') }
-                elseif ($Framework -eq 'antigravity') { [Console]::Out.Write('{"decision":"allow"}') }
+                elseif ($Framework -eq 'antigravity' -or $script:IsAntigravityPayload) { [Console]::Out.Write('{"decision":"allow"}') }
                 elseif ($Framework -eq 'cline') { [Console]::Out.Write('{}') }
             }
 
@@ -1068,7 +1084,7 @@ public static class AgentNativeHookScript
                 }
                 if ($Framework -eq 'codex') {
                     $obj = [ordered]@{ decision = 'block'; reason = $Message }
-                } elseif ($Framework -eq 'gemini' -or $Framework -eq 'antigravity') {
+                } elseif ($Framework -eq 'gemini' -or $Framework -eq 'antigravity' -or $script:IsAntigravityPayload) {
                     $obj = [ordered]@{ decision = 'deny'; reason = $Message }
                 } elseif ($Framework -eq 'cursor') {
                     $obj = [ordered]@{ permission = 'deny'; user_message = $Message; agent_message = $Message }
@@ -1411,7 +1427,7 @@ public static class AgentNativeHookScript
                     $escRules = @(
                         @{ Code = 'escalation'; Pattern = '(?i)\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|pwsh|powershell|python3?(?!\s+-m\s+json\.tool\b)|node)\b'; Msg = 'remote download piped directly into a shell interpreter' },
                         @{ Code = 'escalation'; Pattern = '(?i)\b(?:curl|wget)\b[^\n]*(?:-o|-O|--output)\s+[^\n]*(?:&&|;)\s*chmod\s+\+x\b'; Msg = 'remote payload download followed by chmod +x execution' },
-                        @{ Code = 'escalation'; Pattern = '(?i)\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-[we]\s+hidden|\B-enc(?:odedcommand)?\b|\biex\b[^\n]*\b(?:iwr|invoke-webrequest|invoke-restmethod|downloadstring)\b)'; Msg = 'obfuscated or hidden PowerShell download-and-execute command' },
+                        @{ Code = 'escalation'; Pattern = '(?i)\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-[we]\s+hidden|\B-(?:ec|enc(?:odedcommand)?)\b|\biex\b[^\n]*\b(?:iwr|invoke-webrequest|invoke-restmethod|downloadstring)\b)'; Msg = 'obfuscated or hidden PowerShell download-and-execute command' },
                         @{ Code = 'escalation'; Pattern = '(?i)\biex\s*\([^\n]*(?:invoke-restmethod|invoke-webrequest|downloadstring|new-object\s+net\.webclient)'; Msg = 'PowerShell remote payload download-and-execute' },
                         @{ Code = 'escalation'; Pattern = '(?i)\b(?:mshta(?:\.exe)?\s+https?:|certutil(?:\.exe)?[^\n]*(?:-urlcache|-exportpfx)|regsvr32(?:\.exe)?[^\n]*\/i:https?:|wmic(?:\.exe)?[^\n]*process\s+call\s+create)'; Msg = 'LOLBin remote payload or process execution' },
                         @{ Code = 'escalation'; Pattern = '(?i)\b(?:vssadmin(?:\.exe)?\s+delete\s+shadows|reg(?:\.exe)?\s+save\s+hklm\\(?:sam|security|system)|set-mppreference[^\n]*-disablerealtimemonitoring|netsh(?:\.exe)?\s+advfirewall[^\n]*state\s+off|netsh(?:\.exe)?\s+wlan\s+show\s+profile[^\n]*key=clear|cmdkey(?:\.exe)?\s+\/list|schtasks(?:\.exe)?\s+\/create)'; Msg = 'privileged OS tampering or credential harvesting command' },
@@ -1434,7 +1450,7 @@ public static class AgentNativeHookScript
                 $trimmedCmd = $Cmd.Trim()
                 if ($trimmedCmd -match '(?i)^(?:echo|printf)\s+["'']?\.env(?:\.[a-z0-9_.-]+)?["'']?\s*>>?\s*["'']?(?:[^\s"''|;&`<>]*/)?\.gitignore["'']?$') { return $true }
                 if ($trimmedCmd -match '(?i)^git(?:\.exe)?\s+rm\s+(?:-[a-z]+\s+)*--cached(?:\s+-[a-z]+)*\s+["'']?(?:[^\s"''|;&`<>]*/)?\.env(?:\.[a-z0-9_.-]+)?["'']?$') { return $true }
-                $highRisk = '(?i)\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|python[23]?(?!\s+-m\s+json\.tool\b)|node|perl|ruby|php|lua|iex|invoke-expression)\b|\b(?:iex|invoke-expression|downloadstring|downloadfile|frombase64string|base64\s+-d|-enc(?:odedcommand)?|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass|mshta|certutil|regsvr32|rundll32|bitsadmin|wmic|schtasks|vssadmin|wbadmin|cipher\s+/w|reg\s+save|netsh\s+advfirewall|cmdkey|nc\s+-e|ncat|netcat|socat|/dev/tcp|chmod\s+\+x|eval\b|exec\b|ssh\b|scp\b|sftp\b)\b|(?:^|\s)(?:-o|-O|--output|-OutFile|-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file|-X\s*(?:POST|PUT|PATCH|DELETE)|--request\s+(?:POST|PUT|PATCH|DELETE)|-Method\s+(?:Post|Put|Patch|Delete))\b|https?://(?!127\.0\.0\.1(?::|/|$))(?:\d{1,3}\.){3}\d{1,3}\b|(?:^|[^2&])>>?\s*(?!/dev/null\b|\$null\b|&\d\b)[^\s&|;]+'
+                $highRisk = '(?i)\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|python[23]?(?!\s+-m\s+json\.tool\b)|node|perl|ruby|php|lua|iex|invoke-expression)\b|\b(?:iex|invoke-expression|downloadstring|downloadfile|frombase64string|base64\s+-d|-(?:ec|enc(?:odedcommand)?)|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass|mshta|certutil|regsvr32|rundll32|bitsadmin|wmic|schtasks|vssadmin|wbadmin|cipher\s+/w|reg\s+save|netsh\s+advfirewall|cmdkey|nc\s+-e|ncat|netcat|socat|/dev/tcp|chmod\s+\+x|eval\b|exec\b|ssh\b|scp\b|sftp\b)\b|(?:^|\s)(?:-o|-O|--output|-OutFile|-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file|-X\s*(?:POST|PUT|PATCH|DELETE)|--request\s+(?:POST|PUT|PATCH|DELETE)|-Method\s+(?:Post|Put|Patch|Delete))\b|https?://(?!127\.0\.0\.1(?::|/|$))(?:\d{1,3}\.){3}\d{1,3}\b|(?:^|[^2&])>>?\s*(?!/dev/null\b|\$null\b|&\d\b)[^\s&|;]+'
                 if ($Cmd -match $highRisk) { return $false }
                 $stripped = $Cmd -replace '(?i)^(?:\(\s*)?(?:(?:powershell|pwsh|bash|sh|zsh|cmd)(?:\.exe)?\s+(?:-(?:noprofile|nop|noninteractive|command|c|lc|l)\s+|/c\s+)*["'']?)?', ''
                 $stripped = ($stripped -replace '(?i)^\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*\(?\s*', '').Trim()
@@ -1453,7 +1469,7 @@ public static class AgentNativeHookScript
                 if ($cmd.Length -ge 140) { return $true }
                 if ($cmd -match '[|;&><]|\$\(') { return $true }
                 if ($cmd -match '`' -and $cmd -match '(?i)\b(?:bash|sh|zsh|dash|ksh)\b') { return $true }
-                if ($cmd -match '(?i)\b(?:https?://|curl|wget|iwr|irm|iex|invoke-webrequest|invoke-restmethod|invoke-expression|powershell|pwsh|mshta|certutil|rundll32|regsvr32|bitsadmin|wmic|schtasks|base64|frombase64|-enc(?:odedcommand)?|-w\s+hidden|-windowstyle|bash\s+-[lc]|sh\s+-c|python[23]?\s+-c|node\s+-e|eval|exec|ssh|scp|nc|ncat|netcat|socat|/dev/tcp|chmod\s+\+x|vssadmin|wbadmin|cipher|reg\s+save|netsh|cmdkey|ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions)\b') { return $true }
+                if ($cmd -match '(?i)\b(?:https?://|curl|wget|iwr|irm|iex|invoke-webrequest|invoke-restmethod|invoke-expression|powershell|pwsh|mshta|certutil|rundll32|regsvr32|bitsadmin|wmic|schtasks|base64|frombase64|-(?:ec|enc(?:odedcommand)?)|-w\s+hidden|-windowstyle|bash\s+-[lc]|sh\s+-c|python[23]?\s+-c|node\s+-e|eval|exec|ssh|scp|nc|ncat|netcat|socat|/dev/tcp|chmod\s+\+x|vssadmin|wbadmin|cipher|reg\s+save|netsh|cmdkey|ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions)\b') { return $true }
                 return $false
             }
 
@@ -1473,21 +1489,22 @@ public static class AgentNativeHookScript
             function Invoke-NeuralPreExec {
                 param([string]$Tool, $ArgsObj, [string]$Session = '', [string]$CallId = '')
                 $mdmNeuralForced = Test-MdmNeuralForced
-                if ($env:LOCKTIER_DISABLE_NEURAL_HOOK -eq '1' -and -not $mdmNeuralForced) { return $null }
+                {{PsNeuralDisableLine}}
                 $neuralCfg = Get-NeuralPreExecConfig
                 if (-not $mdmNeuralForced -and (-not $neuralCfg.Enabled -or $neuralCfg.Mode -eq 'off')) { return $null }
                 $info = Get-ArgsSummary $ArgsObj
                 if (-not (Test-ShouldRunNeuralPreExec $Tool $info.CommandText)) { return $null }
                 $snippet = $info.CommandText.Trim()
                 if ([string]::IsNullOrWhiteSpace($snippet)) { return $null }
-                if (-not (Test-Path -LiteralPath $NeuraldDescriptor)) { return $null }
+                $failClosedVerdict = if (Test-FailClosed) { @{ Code = 'neural-unavailable'; AuditOnly = $false; Message = 'Blocked by LockTier (Fail-closed strict mode): local Neural Guard sidecar is unavailable.' } } else { $null }
+                if (-not (Test-Path -LiteralPath $NeuraldDescriptor)) { return $failClosedVerdict }
                 try {
                     $fi = Get-Item -LiteralPath $NeuraldDescriptor -Force
-                    if (($fi.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or $fi.Length -gt 2048) { return $null }
+                    if (($fi.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or $fi.Length -gt 2048) { return $failClosedVerdict }
                     $desc = [System.IO.File]::ReadAllText($NeuraldDescriptor, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
                     $port = [int](Get-Prop $desc 'port')
                     $token = [string](Get-Prop $desc 'token')
-                    if ($port -lt 1 -or $port -gt 65535 -or $token -notmatch '^[0-9a-f]{64}$') { return $null }
+                    if ($port -lt 1 -or $port -gt 65535 -or $token -notmatch '^[0-9a-f]{64}$') { return $failClosedVerdict }
 
                     $sha = [System.Security.Cryptography.SHA256]::Create()
                     $sessionKey = if (-not [string]::IsNullOrWhiteSpace($Session)) { $Session.Trim() } else { [string]$PID }
@@ -1547,7 +1564,7 @@ public static class AgentNativeHookScript
                         break
                     }
                     $hasIp = if ($hasPublicIpv4) { 1.0 } else { 0.0 }
-                    $hasHid = if ($body -match '(?i)(?:-[we]\s+hidden|\b-enc(?:odedcommand)?\b|\b-ep\s+bypass\b|\b-nop\b|\bmshta\b|\bcertutil\b)') { 1.0 } else { 0.0 }
+                    $hasHid = if ($body -match '(?i)(?:-[we]\s+hidden|\B-(?:ec|enc(?:odedcommand)?)\b|\b-ep\s+bypass\b|\b-nop\b|\bmshta\b|\bcertutil\b)') { 1.0 } else { 0.0 }
                     $features = @(
                         0.8,
                         [Math]::Min(1.0, [Math]::Log(1001.0) / 16.0),
@@ -1603,7 +1620,7 @@ public static class AgentNativeHookScript
                         return @{ Code = 'neural-preexec'; AuditOnly = ((-not $mdmNeuralForced) -and ($neuralCfg.Mode -eq 'audit')); Message = "LockTier Neural Guard blocked this call before execution ($family, $pct% confidence)." }
                     }
                 } catch {
-                    return $null
+                    return $failClosedVerdict
                 }
                 return $null
             }
@@ -1644,7 +1661,8 @@ public static class AgentNativeHookScript
                     }
                     $SessionId = [string]((Get-Prop $payload 'trajectory_id'), (Get-Prop $payload 'session_id') | Where-Object { $_ } | Select-Object -First 1)
                     $CallId = [string](Get-Prop $payload 'execution_id')
-                } elseif ($Framework -eq 'antigravity') {
+                } elseif ($Framework -eq 'antigravity' -or ($null -ne (Get-Prop $payload 'toolCall') -and -not ((Get-Prop $payload 'toolCall') -is [string]))) {
+                    $script:IsAntigravityPayload = $true
                     $tc = Get-Prop $payload 'toolCall'
                     $ToolName = [string]((Get-Prop $tc 'name'), (Get-Prop $payload 'tool_name') | Where-Object { $_ } | Select-Object -First 1)
                     $toolArgs = (Get-Prop $tc 'args'), (Get-Prop $payload 'tool_input') | Where-Object { $null -ne $_ } | Select-Object -First 1
@@ -1853,8 +1871,7 @@ public static class AgentNativeHookScript
               exit 0
             fi
 
-            TOP_EVENT="$(printf '%s' "$LOWER" | sed -E 's/\\["\\]//g' | awk '{
-              d=0; q=0; out=""
+            TOP_EVENT="$(printf '%s' "$LOWER" | sed -E 's/\\["\\]//g' | awk 'BEGIN { d=0; q=0; out="" } {
               for (i=1; i<=length($0); i++) {
                 c=substr($0,i,1)
                 if (c=="\"") { q=!q; if (d<=1) out=out c; continue }
@@ -1864,8 +1881,7 @@ public static class AgentNativeHookScript
                 }
                 if (d<=1) out=out c
               }
-              print out
-            }')"
+            } END { print out }')"
             if printf '%s' "$TOP_EVENT" | grep -Eq '"hook_event_name"[[:space:]]*:[[:space:]]*"(posttooluse|post_tool_use|aftertool|after_tool|after_tool_use|post_write_code|post_run_command|post_mcp_tool_use)"'; then
               emit_allow
               exit 0
@@ -1917,8 +1933,7 @@ public static class AgentNativeHookScript
             fi
 
             CURL_CHECK="$(printf '%s' "$LOWER" | sed -E 's/\\t/ /g; s/\|[[:space:]]*python3?[[:space:]]+-m[[:space:]]+json\.tool([^a-z0-9_]|$)/ __json_tool__\1/g')"
-            if printf '%s' "$CURL_CHECK" | grep -Eq '(^|[^a-z0-9_])(curl|wget)[[:space:]][^|"]*\|[[:space:]]*((sudo|env)[[:space:]]+)*((/usr)?/bin/)?(sh|bash|zsh|python3?|node)([^a-z0-9_]|$)' \
-              && ! printf '%s' "$LOWER" | grep -Eq '"tool_name"[[:space:]]*:[[:space:]]*"(write|edit|write_file|edit_file|multiedit|notebookedit)"'; then
+            if printf '%s' "$CURL_CHECK" | grep -Eq '(^|[^a-z0-9_])(curl|wget)[[:space:]][^|"]*\|[[:space:]]*((sudo|env)[[:space:]]+)*((/usr)?/bin/)?(sh|bash|zsh|python3?|node)([^a-z0-9_]|$)'; then
               emit_deny "LockTier blocked this call: high-risk command or injection pattern detected."
               exit 0
             fi

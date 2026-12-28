@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 param(
+    [ValidatePattern('^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$')]
     [string]$Repo = 'OpenDKG/LockTier',
+    [ValidatePattern('^(latest|v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?)$')]
     [string]$Version = 'latest',
     [ValidateSet('standard', 'ai-only', 'ai-devsecops', 'web3', 'web3-shield')]
     [string]$Profile = 'standard',
@@ -43,10 +45,12 @@ function Test-LockTierReleaseSignature {
     if ($der.Length -lt 8 -or $der[0] -ne 0x30) { throw 'Invalid DER ECDSA signature.' }
     $pos = 2
     if (($der[1] -band 0x80) -ne 0) { $pos += ($der[1] -band 0x7F) }
-    if ($der[$pos] -ne 0x02) { throw 'Invalid DER signature (missing R).' }
+    if ($pos + 2 -gt $der.Length -or $der[$pos] -ne 0x02) { throw 'Invalid DER signature (missing R).' }
     $rLen = $der[$pos + 1]; $rStart = $pos + 2; $pos = $rStart + $rLen
-    if ($der[$pos] -ne 0x02) { throw 'Invalid DER signature (missing S).' }
+    if ($pos -gt $der.Length) { throw 'Truncated DER ECDSA signature (R).' }
+    if ($pos + 2 -gt $der.Length -or $der[$pos] -ne 0x02) { throw 'Invalid DER signature (missing S).' }
     $sLen = $der[$pos + 1]; $sStart = $pos + 2
+    if ($sStart + $sLen -gt $der.Length) { throw 'Truncated DER ECDSA signature (S).' }
     $p1363 = New-Object byte[] 64
     function Copy-Int32($src, $start, $len, $dst, $dstOff) {
         while ($len -gt 0 -and $src[$start] -eq 0) { $start++; $len-- }
@@ -96,7 +100,7 @@ try {
     Write-Host "[LockTier CLI] ECDSA P-256 release signature and tag binding ($($release.tag_name)) verified." -ForegroundColor Green
     $expectedLine = Get-Content $sumsPath |
         ForEach-Object { $_.Trim("`r", ' ', "`t") } |
-        Where-Object { $_ -match '\s+\*?locktier-cli-win-x64\.zip$' } |
+        Where-Object { $_ -match '^[0-9a-fA-F]{64}\s+\*?locktier-cli-win-x64\.zip$' } |
         Select-Object -First 1
     if (-not $expectedLine) {
         throw "SHA256SUMS.txt does not contain a checksum entry for $($asset.name). Refusing unverified install."
@@ -110,7 +114,26 @@ try {
     Write-Host "[LockTier CLI] SHA-256 verified ($actualHash)." -ForegroundColor Green
 
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-    Expand-Archive -Path $zipPath -DestinationPath $InstallDir -Force
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $fullInstallDir = [System.IO.Path]::GetFullPath($InstallDir).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+    try {
+        foreach ($entry in $archive.Entries) {
+            if ([string]::IsNullOrEmpty($entry.Name)) { continue }
+            $destPath = [System.IO.Path]::GetFullPath((Join-Path $InstallDir $entry.FullName))
+            if (-not $destPath.StartsWith($fullInstallDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "Refused Zip-Slip archive entry outside install directory: $($entry.FullName)"
+            }
+            $destParent = Split-Path -Parent $destPath
+            if ($destParent -and -not (Test-Path -LiteralPath $destParent)) {
+                New-Item -ItemType Directory -Force -Path $destParent | Out-Null
+            }
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destPath, $true)
+        }
+    }
+    finally {
+        $archive.Dispose()
+    }
 
     $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
     if (-not $envKey) {

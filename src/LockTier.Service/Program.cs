@@ -115,12 +115,12 @@ StrictOfflineGate.RegisterServiceOfflineCheck(() =>
     var machineOfflinePath = Path.Combine(
         LockTierPaths.MachineDataDirectory,
         "service-offline-mode.json");
+#if WINDOWS
     if (TryReadFlag(machineOfflinePath))
     {
         return true;
     }
 
-#if WINDOWS
     try
     {
         var sid = new ProtectionSettingsStore().Load().AllowedSid;
@@ -135,6 +135,97 @@ StrictOfflineGate.RegisterServiceOfflineCheck(() =>
                 if (TryReadFlag(userModePath))
                 {
                     return true;
+                }
+            }
+        }
+    }
+    catch
+    {
+    }
+#else
+    var statFlavor = OperatingSystem.IsMacOS()
+        ? LockTier.Infrastructure.Unix.Interop.StatFlavor.Bsd
+        : LockTier.Infrastructure.Unix.Interop.StatFlavor.Gnu;
+    if (File.Exists(machineOfflinePath) && !MachineStateSecurity.IsReparsePointInPath(machineOfflinePath))
+    {
+        var machineStat = LockTier.Infrastructure.Unix.Interop.UnixFileStat.Stat(
+            LockTier.Infrastructure.Unix.Interop.ProcessRunner.Instance,
+            machineOfflinePath,
+            statFlavor);
+        if (machineStat is { IsRootOwned: true, IsGroupOrWorldWritable: false } &&
+            TryReadFlag(machineOfflinePath))
+        {
+            return true;
+        }
+    }
+
+    try
+    {
+        var allowedUid = new ProtectionSettingsStore().Load().AllowedUid;
+        if (allowedUid is { } ownerUid && ownerUid > 0)
+        {
+            string? homeDir = null;
+            if (File.Exists("/etc/passwd") && !MachineStateSecurity.IsReparsePointInPath("/etc/passwd"))
+            {
+                var uidText = ownerUid.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                foreach (var line in File.ReadLines("/etc/passwd"))
+                {
+                    if (string.IsNullOrWhiteSpace(line) || line.StartsWith('#'))
+                    {
+                        continue;
+                    }
+
+                    var parts = line.Split(':');
+                    if (parts.Length >= 6 &&
+                        string.Equals(parts[2], uidText, StringComparison.Ordinal) &&
+                        !string.IsNullOrWhiteSpace(parts[5]) &&
+                        Directory.Exists(parts[5]))
+                    {
+                        homeDir = parts[5];
+                        break;
+                    }
+                }
+            }
+
+            if (homeDir is null && OperatingSystem.IsMacOS() && Directory.Exists("/Users"))
+            {
+                foreach (var dir in Directory.EnumerateDirectories("/Users"))
+                {
+                    if (MachineStateSecurity.IsReparsePointInPath(dir))
+                    {
+                        continue;
+                    }
+
+                    var dirStat = LockTier.Infrastructure.Unix.Interop.UnixFileStat.Stat(
+                        LockTier.Infrastructure.Unix.Interop.ProcessRunner.Instance,
+                        dir,
+                        LockTier.Infrastructure.Unix.Interop.StatFlavor.Bsd);
+                    if (dirStat is not null && dirStat.Uid == ownerUid)
+                    {
+                        homeDir = dir;
+                        break;
+                    }
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(homeDir) && !MachineStateSecurity.IsReparsePointInPath(homeDir))
+            {
+                var userModePath = OperatingSystem.IsMacOS()
+                    ? Path.Combine(homeDir, "Library", "Application Support", "LockTier", "locktierguard-mode.json")
+                    : Path.Combine(homeDir, ".local", "share", "LockTier", "locktierguard-mode.json");
+                if (File.Exists(userModePath) && !MachineStateSecurity.IsReparsePointInPath(userModePath))
+                {
+                    var userStat = LockTier.Infrastructure.Unix.Interop.UnixFileStat.Stat(
+                        LockTier.Infrastructure.Unix.Interop.ProcessRunner.Instance,
+                        userModePath,
+                        statFlavor);
+                    if (userStat is not null &&
+                        (userStat.Uid == ownerUid || userStat.IsRootOwned) &&
+                        !userStat.IsGroupOrWorldWritable &&
+                        TryReadFlag(userModePath))
+                    {
+                        return true;
+                    }
                 }
             }
         }

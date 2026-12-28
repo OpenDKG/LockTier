@@ -421,7 +421,7 @@ public sealed partial class EnterprisePageViewModel : PageViewModel, IDisposable
                 : configuredFleetConsoleUrl.Trim();
 
         if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var parsed) ||
-            !EnterpriseAdminConfigStore.IsSafeSiemWebhookUri(parsed))
+            !EnterpriseAdminConfigStore.IsSafeSiemWebhookUri(parsed, allowLoopbackHttp: true))
         {
             baseUri = null;
             return false;
@@ -537,7 +537,7 @@ public sealed partial class EnterprisePageViewModel : PageViewModel, IDisposable
 
         var rawUrl = (SiemWebhookUrl ?? string.Empty).Trim();
         if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var siemUri) ||
-            !EnterpriseAdminConfigStore.IsSafeSiemWebhookUri(siemUri))
+            !EnterpriseAdminConfigStore.IsSafeSiemWebhookUri(siemUri, allowLoopbackHttp: true))
         {
             SetFeedback("Enter a valid HTTPS (or loopback HTTP) SIEM Webhook URL (cloud metadata/link-local addresses are blocked).", isError: true);
             return;
@@ -642,7 +642,7 @@ public sealed partial class EnterprisePageViewModel : PageViewModel, IDisposable
 
         if (!string.IsNullOrWhiteSpace(SiemWebhookUrl) &&
             (!Uri.TryCreate(SiemWebhookUrl.Trim(), UriKind.Absolute, out var siemUri) ||
-             !EnterpriseAdminConfigStore.IsSafeSiemWebhookUri(siemUri)))
+             !EnterpriseAdminConfigStore.IsSafeSiemWebhookUri(siemUri, allowLoopbackHttp: true)))
         {
             SetFeedback("SIEM Webhook URL must be HTTPS (or loopback HTTP for local testing) and cannot target cloud metadata/link-local addresses.", isError: true);
             return;

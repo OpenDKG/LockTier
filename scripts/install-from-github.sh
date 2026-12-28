@@ -326,13 +326,13 @@ download_package() {
     trap 'rm -rf -- "$scratch"' EXIT
 
     # Resolve the concrete release tag first so SHA256SUMS.txt, SHA256SUMS.txt.sig, and the
-    # package binary are all fetched from the same immutable tag URL.
-    if effective_url=$(curl -fsSL -I -o /dev/null -w '%{url_effective}' "$release_latest_page" 2>/dev/null); then
-        if [[ $effective_url =~ ^https://github\.com/OpenDKG/LockTier/releases/tag/(v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?)$ ]]; then
-            resolved_tag=${BASH_REMATCH[1]}
-            base_url="$release_download_base/$resolved_tag"
-        fi
-    fi
+    # package binary are all fetched from the same immutable tag URL (fail-closed).
+    effective_url=$(curl -fsSL -I -o /dev/null -w '%{url_effective}' "$release_latest_page" 2>/dev/null) ||
+        fail 'Could not resolve the latest release tag URL.'
+    [[ $effective_url =~ ^https://github\.com/OpenDKG/LockTier/releases/tag/(v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?)$ ]] ||
+        fail "Could not parse release tag from latest release redirect: $effective_url"
+    resolved_tag=${BASH_REMATCH[1]}
+    base_url="$release_download_base/$resolved_tag"
 
     # Releases publish one signed SHA256SUMS.txt (+ SHA256SUMS.txt.sig) for every platform.
     curl -fsSL "$base_url/SHA256SUMS.txt" -o "$scratch/SHA256SUMS.txt" ||
@@ -364,7 +364,7 @@ download_package() {
         fail 'Signed SHA256SUMS.txt is missing the required # locktier-release: v<version> header.'
     [[ $signed_release_tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?$ ]] ||
         fail "Signed SHA256SUMS.txt has an invalid release header: $signed_release_tag"
-    if [[ -n $resolved_tag && $signed_release_tag != "$resolved_tag" ]]; then
+    if [[ $signed_release_tag != "$resolved_tag" ]]; then
         fail "Signed SHA256SUMS.txt release header ($signed_release_tag) does not match expected release ($resolved_tag)."
     fi
 

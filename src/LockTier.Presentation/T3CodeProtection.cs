@@ -26,6 +26,8 @@ public sealed class T3CodeProtection
 {
     private const string ScriptStem = "locktier-t3code-hook";
 
+    private const string AntigravityScriptStem = "locktier-t3code-hook-antigravity";
+
     private const string AntigravityHookName = "locktier-guard";
 
     private static readonly (string Name, bool Matcher, string? Status)[] HookEvents =
@@ -109,17 +111,24 @@ public sealed class T3CodeProtection
 
     public string HookScriptPath => Path.Combine(HooksDirectory, ScriptStem + AgentPlatform.ScriptExtension(ActiveRuntimeKind));
 
+    public string AntigravityHookScriptPath => Path.Combine(HooksDirectory, AntigravityScriptStem + AgentPlatform.ScriptExtension(ActiveRuntimeKind));
+
     public IReadOnlyList<string> AllAllowedHookPaths =>
         [
             SettingsPath,
             .. DiscoverClaudeSettingsPaths(),
             .. DiscoverAntigravityHooksPaths(),
             .. AgentPlatform.ManagedScriptVariants(HooksDirectory, ScriptStem),
+            .. AgentPlatform.ManagedScriptVariants(HooksDirectory, AntigravityScriptStem),
         ];
 
     private string ManagedCommand => HookRuntime is { } rt
         ? AgentPlatform.BuildPosixCommandLine(rt, HookScriptPath, "--bridge-version", AgentHookScript.Version)
         : $"{AgentPlatform.QuotePosix(AgentPlatform.ResolveHookPython(BlackboxAgentRoot, _allowSystemPython))} {AgentPlatform.QuotePosix(HookScriptPath)} --bridge-version {AgentHookScript.Version}";
+
+    private string ManagedAntigravityCommand => HookRuntime is { } rt
+        ? AgentPlatform.BuildPosixCommandLine(rt, AntigravityHookScriptPath, "--bridge-version", AgentHookScript.Version)
+        : $"{AgentPlatform.QuotePosix(AgentPlatform.ResolveHookPython(BlackboxAgentRoot, _allowSystemPython))} {AgentPlatform.QuotePosix(AntigravityHookScriptPath)} --bridge-version {AgentHookScript.Version}";
 
     public bool IsT3CodeDetected =>
         Directory.Exists(T3Root) ||
@@ -149,7 +158,7 @@ public sealed class T3CodeProtection
                 return false;
             }
 
-            if (agPaths.Any(p => !HasAntigravityOwnedHook(p)))
+            if (agPaths.Count > 0 && (!File.Exists(AntigravityHookScriptPath) || agPaths.Any(p => !HasAntigravityOwnedHook(p))))
             {
                 return false;
             }
@@ -207,6 +216,7 @@ public sealed class T3CodeProtection
                 StorageSafety.IsReparsePointInPath(SettingsPath) ||
                 StorageSafety.IsReparsePointInPath(HooksDirectory) ||
                 StorageSafety.IsReparsePointInPath(HookScriptPath) ||
+                StorageSafety.IsReparsePointInPath(AntigravityHookScriptPath) ||
                 StorageSafety.IsReparsePointInPath(ProvidersDirectory) ||
                 claudePaths.Any(StorageSafety.IsReparsePointInPath) ||
                 agPaths.Any(StorageSafety.IsReparsePointInPath))
@@ -246,6 +256,19 @@ public sealed class T3CodeProtection
                 }
             }
 
+            if (agPaths.Count > 0)
+            {
+                AgentPlatform.DeleteInactiveScriptVariants(HooksDirectory, AntigravityScriptStem, AntigravityHookScriptPath);
+                var agScript = AgentNativeHookScript.Build(runtime.Kind, "antigravity", () => AgentHookScript.Build("antigravity"));
+                if (!File.Exists(AntigravityHookScriptPath) || File.ReadAllText(AntigravityHookScriptPath) != agScript)
+                {
+                    File.WriteAllText(
+                        AntigravityHookScriptPath,
+                        agScript,
+                        new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                }
+            }
+
             return IsInstalled;
         }
         catch (Exception exception) when (exception is
@@ -267,7 +290,8 @@ public sealed class T3CodeProtection
                 return;
             }
 
-            foreach (var variant in AgentPlatform.ManagedScriptVariants(HooksDirectory, ScriptStem))
+            foreach (var variant in AgentPlatform.ManagedScriptVariants(HooksDirectory, ScriptStem)
+                .Concat(AgentPlatform.ManagedScriptVariants(HooksDirectory, AntigravityScriptStem)))
             {
                 if (File.Exists(variant) && !StorageSafety.IsReparsePointInPath(variant))
                 {
@@ -603,7 +627,7 @@ public sealed class T3CodeProtection
                         new JsonObject
                         {
                             ["type"] = "command",
-                            ["command"] = ManagedCommand,
+                            ["command"] = ManagedAntigravityCommand,
                             ["timeout"] = 30,
                         },
                     },
@@ -694,7 +718,7 @@ public sealed class T3CodeProtection
 
             return groups.OfType<JsonObject>().Any(group =>
                 group["hooks"] is JsonArray handlers &&
-                handlers.OfType<JsonObject>().Any(IsCurrentHandler));
+                handlers.OfType<JsonObject>().Any(IsCurrentAntigravityHandler));
         }
         catch (Exception exception) when (exception is
                      IOException or UnauthorizedAccessException or JsonException)
@@ -707,6 +731,15 @@ public sealed class T3CodeProtection
         handler["command"] is JsonValue commandValue &&
         commandValue.TryGetValue<string>(out var command) &&
         string.Equals(command, ManagedCommand, StringComparison.OrdinalIgnoreCase) &&
+        handler["args"] is null &&
+        handler["timeout"] is JsonValue timeoutValue &&
+        timeoutValue.TryGetValue<int>(out var timeout) &&
+        timeout == 30;
+
+    private bool IsCurrentAntigravityHandler(JsonObject handler) =>
+        handler["command"] is JsonValue commandValue &&
+        commandValue.TryGetValue<string>(out var command) &&
+        string.Equals(command, ManagedAntigravityCommand, StringComparison.OrdinalIgnoreCase) &&
         handler["args"] is null &&
         handler["timeout"] is JsonValue timeoutValue &&
         timeoutValue.TryGetValue<int>(out var timeout) &&

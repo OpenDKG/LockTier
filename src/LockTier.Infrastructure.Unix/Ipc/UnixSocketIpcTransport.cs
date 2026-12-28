@@ -190,16 +190,25 @@ public sealed class UnixSocketIpcTransport : IIpcTransport
         {
             uid = _readPeerUid(client);
             var decision = _authorize(uid);
+            string? pinnedManifestPath = null;
+            int pinnedPeerPid = 0;
+            string? pinnedPeerExePath = null;
             if (decision.Allowed && (decision.CanWrite || decision.CanReadPrivate) && uid is not null && uid != PeerAuthorization.RootUid)
             {
                 var manifestPath = Path.Combine(_paths.MachineDataDirectory, "trusted-clients.json");
                 string? peerExePath = null;
                 if (UnixPeerCredentials.TryGetPeerProcessId(client, out var peerPid))
                 {
+                    pinnedPeerPid = peerPid;
                     _ = UnixPeerCredentials.TryGetProcessExecutablePath(peerPid, out peerExePath);
+                    pinnedPeerExePath = peerExePath;
                 }
 
                 decision = PeerAuthorization.ApplyPinnedClientHashPolicy(decision, uid, peerExePath, manifestPath);
+                if (decision.CanWrite || decision.CanReadPrivate)
+                {
+                    pinnedManifestPath = manifestPath;
+                }
             }
 
             if (!decision.Allowed)
@@ -219,15 +228,18 @@ public sealed class UnixSocketIpcTransport : IIpcTransport
 
             counted = true;
 
-            var stream = new NetworkStream(client, ownsSocket: true);
-            await using (stream.ConfigureAwait(false))
+            var networkStream = new NetworkStream(client, ownsSocket: true);
+            Stream effectiveStream = pinnedManifestPath is not null && pinnedPeerPid > 0 && !string.IsNullOrWhiteSpace(pinnedPeerExePath)
+                ? new PeerIdentityGuardStream(networkStream, client, pinnedPeerPid, pinnedPeerExePath, pinnedManifestPath)
+                : networkStream;
+            await using (effectiveStream.ConfigureAwait(false))
             {
                 if (!decision.CanReadPrivate)
                 {
                     log($"IPC client {decision.Actor} connected with public health access only ({decision.Reason}).");
                 }
 
-                await dispatcher.HandleConnectionAsync(stream, decision.ToCaller(), cancellationToken).ConfigureAwait(false);
+                await dispatcher.HandleConnectionAsync(effectiveStream, decision.ToCaller(), cancellationToken).ConfigureAwait(false);
             }
         }
         catch (Exception exception) when (exception is
@@ -251,6 +263,100 @@ public sealed class UnixSocketIpcTransport : IIpcTransport
             {
                 // The accept loop already ended.
             }
+        }
+    }
+
+    /// <summary>
+    /// Re-verifies the connected peer's PID and pinned executable identity on every IPC read to
+    /// defend against <c>connect()</c> + pre-buffer + <c>execve()</c> TOCTOU attacks where an
+    /// untrusted process queues a privileged command and then execs or exits.
+    /// </summary>
+    private sealed class PeerIdentityGuardStream(
+        NetworkStream inner,
+        Socket socket,
+        int expectedPid,
+        string expectedExePath,
+        string manifestPath) : Stream
+    {
+        private void VerifyPeerIdentity()
+        {
+            if (!UnixPeerCredentials.TryGetPeerProcessId(socket, out var currentPid) ||
+                currentPid != expectedPid ||
+                !UnixPeerCredentials.TryGetProcessExecutablePath(currentPid, out var currentExePath) ||
+                !string.Equals(currentExePath, expectedExePath, StringComparison.Ordinal) ||
+                !PeerAuthorization.VerifyPinnedClientHash(currentExePath, manifestPath))
+            {
+                throw new IOException("IPC peer executable identity changed or could not be re-verified.");
+            }
+        }
+
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => false;
+        public override bool CanWrite => inner.CanWrite;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() => inner.Flush();
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            VerifyPeerIdentity();
+            var read = inner.Read(buffer, offset, count);
+            if (read > 0)
+            {
+                VerifyPeerIdentity();
+            }
+
+            return read;
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            VerifyPeerIdentity();
+            var read = await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            if (read > 0)
+            {
+                VerifyPeerIdentity();
+            }
+
+            return read;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+            inner.WriteAsync(buffer, cancellationToken);
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            inner.WriteAsync(buffer, offset, count, cancellationToken);
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                inner.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
+
+        public override async ValueTask DisposeAsync()
+        {
+            await inner.DisposeAsync().ConfigureAwait(false);
+            await base.DisposeAsync().ConfigureAwait(false);
         }
     }
 }

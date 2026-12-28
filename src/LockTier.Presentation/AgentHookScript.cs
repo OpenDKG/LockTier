@@ -58,12 +58,19 @@ public static class AgentHookScript
                 pass
 
 
+        def is_antigravity_payload(payload):
+            return FRAMEWORK == "antigravity" or isinstance(payload.get("toolCall"), dict)
+
+
         def event_name(payload):
-            return str(payload.get("hook_event_name") or payload.get("event") or "").strip().lower()
+            ev = str(payload.get("hook_event_name") or payload.get("event") or "").strip().lower()
+            if not ev and isinstance(payload.get("toolCall"), dict):
+                return "pretooluse"
+            return ev
 
 
         def session_id(payload):
-            for key in ("session_id", "conversation_id", "thread_id"):
+            for key in ("session_id", "conversation_id", "conversationId", "thread_id"):
                 value = payload.get(key)
                 if isinstance(value, (str, int)) and str(value).strip():
                     return str(value).strip()
@@ -82,6 +89,8 @@ public static class AgentHookScript
 
         def tool_call_id(payload):
             value = payload.get("tool_use_id") or payload.get("tool_call_id")
+            if value is None and payload.get("stepIdx") is not None:
+                value = payload.get("stepIdx")
             return str(value).strip() if value is not None else ""
 
 
@@ -94,7 +103,12 @@ public static class AgentHookScript
 
 
         def tool_args(payload):
-            raw = payload.get("tool_input")
+            if isinstance(payload.get("toolCall"), dict):
+                raw = payload["toolCall"].get("args")
+                if raw is None:
+                    raw = payload.get("tool_input") or {}
+            else:
+                raw = payload.get("tool_input")
             if raw is None:
                 raw = payload.get("tool_args")
             if raw is None:
@@ -120,10 +134,10 @@ public static class AgentHookScript
             return args
 
 
-        def deny(message):
+        def deny(message, is_ag=False):
             if FRAMEWORK == "codex":
                 return {"decision": "block", "reason": message}
-            if FRAMEWORK == "gemini":
+            if FRAMEWORK == "gemini" or FRAMEWORK == "antigravity" or is_ag:
                 return {"decision": "deny", "reason": message}
             return {
                 "hookSpecificOutput": {
@@ -132,6 +146,12 @@ public static class AgentHookScript
                     "permissionDecisionReason": message,
                 }
             }
+
+
+        def emit_allow(is_ag=False):
+            if FRAMEWORK == "antigravity" or is_ag:
+                sys.stdout.write('{"decision":"allow"}')
+                sys.stdout.flush()
 
 
         def audit_stop(sid, tid, ws):
@@ -161,11 +181,13 @@ public static class AgentHookScript
                 payload = json.loads(raw) if raw.strip() else {}
                 if not isinstance(payload, dict):
                     return
+                is_ag = is_antigravity_payload(payload)
                 event = event_name(payload)
                 sid = session_id(payload)
                 tid = turn_id(payload)
                 ws = workspace(payload)
-                tool = str(payload.get("tool_name") or "")
+                tc = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+                tool = str(tc.get("name") or payload.get("tool_name") or "")
                 call = tool_call_id(payload)
 
                 if event in ("sessionstart", "session_start"):
@@ -218,6 +240,7 @@ public static class AgentHookScript
                                 session=sid,
                                 call=call,
                             )
+                            emit_allow(is_ag)
                             return
                         record(
                             "GUARD_BLOCKED",
@@ -229,7 +252,7 @@ public static class AgentHookScript
                             session=sid,
                             call=call,
                         )
-                        sys.stdout.write(json.dumps(deny(safety[1]), separators=(",", ":")))
+                        sys.stdout.write(json.dumps(deny(safety[1], is_ag), separators=(",", ":")))
                         sys.stdout.flush()
                         return
                     decision = None
@@ -261,8 +284,10 @@ public static class AgentHookScript
                     )
                     if blocked:
                         message = str(decision.get("message") or "Blocked by LockTier/Blackbox")
-                        sys.stdout.write(json.dumps(deny(message), separators=(",", ":")))
+                        sys.stdout.write(json.dumps(deny(message, is_ag), separators=(",", ":")))
                         sys.stdout.flush()
+                    else:
+                        emit_allow(is_ag)
                     return
 
                 if event in ("posttooluse", "post_tool_use"):

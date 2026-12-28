@@ -8,6 +8,15 @@ namespace LockTier.Contracts.Blackbox;
 /// </summary>
 public static class AgentCommandGuard
 {
+#if DEBUG
+    private const string PythonNeuralDisableGate =
+        "\n    if os.environ.get(\"LOCKTIER_DISABLE_NEURAL_HOOK\") == \"1\" and not _is_mdm_neural_forced():\n" +
+        "        return None\n";
+#else
+    private const string PythonNeuralDisableGate =
+        "\n    # LOCKTIER_DISABLE_NEURAL_HOOK is disabled in Release builds.\n";
+#endif
+
     public const string PythonHelpers = """
         _MAX_SHELL_UNWRAP_DEPTH = 8
         _MAX_NESTED_COMMANDS = 512
@@ -4451,10 +4460,16 @@ public static class AgentCommandGuard
 
 
         def _check_neural_preexec(command_text: str, arg_path: str = ""):
-            if os.environ.get("LOCKTIER_DISABLE_NEURAL_HOOK") == "1" and not _is_mdm_neural_forced():
-                return None
+        """ + PythonNeuralDisableGate + """
             snippet = (command_text or arg_path or "").strip()
             if not snippet:
+                return None
+            def _neural_unavailable():
+                if _is_fail_closed():
+                    return (
+                        "neural-unavailable",
+                        "Blocked by LockTier (Fail-closed strict mode): local Neural Guard sidecar is unavailable.",
+                    )
                 return None
             try:
                 import hashlib as _hl
@@ -4479,29 +4494,45 @@ public static class AgentCommandGuard
                 else:
                     base = os.environ.get("XDG_DATA_HOME") or str(_Path.home() / ".local" / "share")
                 desc_dir = _Path(base) / "LockTier"
+                settings_path = desc_dir / "neural-guard-settings.json"
+                neural_explicitly_enabled = False
+                if settings_path.is_file() and not settings_path.is_symlink():
+                    try:
+                        _ns = _json.loads(settings_path.read_text(encoding="utf-8"))
+                        if isinstance(_ns, dict):
+                            if _ns.get("enabled") is False or _ns.get("preExecutionAgentGuardEnabled") is False:
+                                return None
+                            if str(_ns.get("preExecutionMode") or "").strip().lower() == "off":
+                                return None
+                            if _ns.get("enabled") is True:
+                                neural_explicitly_enabled = True
+                    except Exception:
+                        pass
                 desc_path = desc_dir / "neurald-endpoint.json"
                 try:
                     if desc_dir.is_symlink() or (hasattr(desc_dir, "is_junction") and desc_dir.is_junction()):
-                        return None
+                        return _neural_unavailable() if neural_explicitly_enabled else None
+                    if not desc_path.exists():
+                        return _neural_unavailable() if neural_explicitly_enabled else None
                     if not desc_path.is_file() or desc_path.is_symlink() or (hasattr(desc_path, "is_junction") and desc_path.is_junction()):
-                        return None
+                        return _neural_unavailable()
                     desc_root = desc_dir.resolve(strict=True)
                     desc_real = desc_path.resolve(strict=True)
                     if desc_root not in desc_real.parents:
-                        return None
+                        return _neural_unavailable()
                     if desc_path.stat().st_size > 2048:
-                        return None
+                        return _neural_unavailable()
                 except Exception:
-                    return None
+                    return _neural_unavailable()
                 desc = _json.loads(desc_path.read_text(encoding="utf-8"))
                 if not isinstance(desc, dict):
-                    return None
+                    return _neural_unavailable()
                 port = desc.get("port")
                 token = desc.get("token")
                 if not isinstance(port, int) or isinstance(port, bool) or port < 1 or port > 65535:
-                    return None
+                    return _neural_unavailable()
                 if not isinstance(token, str) or not _re.fullmatch(r"[0-9a-f]{64}", token):
-                    return None
+                    return _neural_unavailable()
 
                 fw = str(globals().get("FRAMEWORK") or "agent")[:24].lower()
                 _sess = (
@@ -4631,7 +4662,7 @@ public static class AgentCommandGuard
                         return True
                     return False
                 has_ip = 1.0 if _has_public_ipv4(body) else 0.0
-                has_hid = 1.0 if _re.search(r"(?i)(?:-[we]\s+hidden|\b-enc(?:odedcommand)?\b|\b-ep\s+bypass\b|\b-nop\b|\bmshta\b|\bcertutil\b)", body) else 0.0
+                has_hid = 1.0 if _re.search(r"(?i)(?:-[we]\s+hidden|\B-(?:ec|enc(?:odedcommand)?)\b|\b-ep\s+bypass\b|\b-nop\b|\bmshta\b|\bcertutil\b)", body) else 0.0
                 features = [
                     0.8,                                      # 0: surface_id_norm (mcp_agent_tool = 4/5)
                     min(1.0, _math.log1p(1000.0) / 16.0),     # 1: log_dt
@@ -4686,11 +4717,11 @@ public static class AgentCommandGuard
                 opener = _ur.build_opener(_ur.ProxyHandler({}))
                 with opener.open(req, timeout=0.06) as resp:
                     if getattr(resp, "status", 0) != 200:
-                        return None
+                        return _neural_unavailable()
                     raw = resp.read(4096)
                 verdict = _json.loads(raw.decode("utf-8", errors="replace"))
                 if not isinstance(verdict, dict):
-                    return None
+                    return _neural_unavailable()
                 risk = verdict.get("riskScore")
                 family = verdict.get("family")
                 if (
@@ -4716,7 +4747,7 @@ public static class AgentCommandGuard
                         f"LockTier Neural Guard blocked this call before execution ({family}, {pct}% confidence).",
                     )
             except Exception:
-                return None
+                return _neural_unavailable()
             return None
         """;
 }
