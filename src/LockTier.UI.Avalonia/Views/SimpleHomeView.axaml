@@ -190,12 +190,15 @@
           <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="6">
             <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
               <Ellipse Grid.Column="0" Width="8" Height="8" VerticalAlignment="Center"
-                       Fill="{DynamicResource LockTier.Success}" />
+                       Fill="{DynamicResource LockTier.Success}" IsVisible="{Binding IsDeviceShieldOn}" />
+              <Ellipse Grid.Column="0" Width="8" Height="8" VerticalAlignment="Center"
+                       Fill="{DynamicResource LockTier.TextMuted}" IsVisible="{Binding !IsDeviceShieldOn}" />
               <TextBlock Grid.Column="1" Text="Device Shield" FontSize="13.5" FontWeight="SemiBold"
                          Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-              <Border Grid.Column="2" Background="{DynamicResource LockTier.AccentSoft}" CornerRadius="4" Padding="8,3" VerticalAlignment="Center">
-                <TextBlock Text="Active" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.Accent}" />
-              </Border>
+              <Button Grid.Column="2" Content="{Binding DeviceToggleText}"
+                      Classes.primary="{Binding IsDeviceShieldOn}"
+                      Command="{Binding ToggleDeviceShieldCommand}"
+                      Padding="10,3" FontSize="10.5" MinWidth="54" HorizontalContentAlignment="Center" />
             </Grid>
             <controls:LockTierSelectableTextBlock Grid.Row="1" Text="{Binding DevicePrimaryMetric}"
                                                   Classes="kpi-value" FontSize="17" TextTrimming="CharacterEllipsis" />
@@ -286,7 +289,14 @@
 
             <controls:TrafficChartControl Height="64" IsCompact="True"
                                           DownloadSeries="{Binding Overview.DownloadSeries}"
-                                          UploadSeries="{Binding Overview.UploadSeries}" />
+                                          UploadSeries="{Binding Overview.UploadSeries}"
+                                          GridLineBrush="{DynamicResource LockTier.GridLine}"
+                                          UploadBrush="{DynamicResource LockTier.Upload}"
+                                          DownloadBrush="{DynamicResource LockTier.Download}"
+                                          MutedBrush="{DynamicResource LockTier.TextMuted}"
+                                          TextBrush="{DynamicResource LockTier.TextPrimary}"
+                                          TooltipBackgroundBrush="{DynamicResource LockTier.PopupSurface}"
+                                          TooltipBorderBrush="{DynamicResource LockTier.BorderStrong}" />
 
             <Border Background="{DynamicResource LockTier.SurfaceAlt}"
                     BorderBrush="{DynamicResource LockTier.Border}"

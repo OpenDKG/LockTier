@@ -739,11 +739,8 @@
 
     <Border Classes="glass-chrome" Grid.Row="1" Grid.Column="0" IsVisible="{Binding !IsMiniMode}" Background="{DynamicResource LockTier.Nav}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="0,0,1,0">
       <Grid RowDefinitions="Auto,*,Auto">
-        <!-- Sidebar Collapse Header (Simple & Advanced, collapsed by default) -->
+        <!-- Sidebar Collapse Header (Simple & Advanced, collapsed by default; single GroupLabel lives in ListBox) -->
         <Grid Grid.Row="0" Margin="8,8,8,2" ColumnDefinitions="*,Auto" IsVisible="{Binding !IsMiniMode}">
-          <TextBlock Grid.Column="0" Text="DOMAINS" Classes="nav-group" FontSize="9.5" FontWeight="SemiBold" LetterSpacing="1.2"
-                     Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" Margin="6,0,0,0"
-                     IsVisible="{Binding IsSidebarExpanded}" />
           <Button Grid.Column="1" Content="{Binding SidebarCollapseChevron}"
                   Command="{Binding ToggleSidebarCollapsedCommand}"
                   ToolTip.Tip="{Binding SidebarCollapseTooltip}"

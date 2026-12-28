@@ -17,7 +17,7 @@ public sealed partial class SimpleHomePageViewModel
             var neuralOn = Neural?.IsNeuralOn == true;
             var fwOn = Firewall.ProtectionKnown && Firewall.ShieldEnabled;
             var dnsOn = PrivacyShield.Enabled;
-            var deviceOn = DeviceShield is not null;
+            var deviceOn = DeviceShield?.ClipboardShieldEnabled == true;
 
             return
             [
@@ -68,6 +68,9 @@ public sealed partial class SimpleHomePageViewModel
     public string PrivacyPrimaryMetric => PrivacyShield.Enabled
         ? $"{PrivacyShield.BlockedCountText} blocked"
         : "Off";
+
+    public bool IsDeviceShieldOn => DeviceShield?.ClipboardShieldEnabled == true;
+    public string DeviceToggleText => IsDeviceShieldOn ? "On" : "Off";
 
     public string DevicePrimaryMetric => DeviceShield is null
         ? "Ready"
@@ -126,6 +129,18 @@ public sealed partial class SimpleHomePageViewModel
         NotifyUxRedesignStateChanged();
     }
 
+    [RelayCommand]
+    private void ToggleDeviceShield()
+    {
+        if (DeviceShield is null)
+        {
+            return;
+        }
+
+        DeviceShield.ToggleClipboardShieldCommand.Execute(null);
+        NotifyUxRedesignStateChanged();
+    }
+
     private void NotifyUxRedesignStateChanged()
     {
         OnPropertyChanged(nameof(RingSegments));
@@ -145,6 +160,8 @@ public sealed partial class SimpleHomePageViewModel
         OnPropertyChanged(nameof(FirewallPrimaryMetric));
         OnPropertyChanged(nameof(PrivacyToggleText));
         OnPropertyChanged(nameof(PrivacyPrimaryMetric));
+        OnPropertyChanged(nameof(IsDeviceShieldOn));
+        OnPropertyChanged(nameof(DeviceToggleText));
         OnPropertyChanged(nameof(DevicePrimaryMetric));
         OnPropertyChanged(nameof(HasNoPendingDecisions));
     }
