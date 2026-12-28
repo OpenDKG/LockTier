@@ -114,6 +114,8 @@ public sealed class NeuralGuardSettingsStore
                 PreExecutionMode = "block",
                 HybridClickFixEscalationEnabled = true,
                 AllowlistedAppFamilies = Array.Empty<string>(),
+                AllowlistedMcpServers = Array.Empty<string>(),
+                AllowlistedTools = Array.Empty<string>(),
             };
         }
 
@@ -282,6 +284,8 @@ public sealed class NeuralGuardSettingsStore
         string? modelDirectory = null;
         string? sidecarPath = null;
         IReadOnlyList<string>? allowlisted = null;
+        IReadOnlyList<string>? allowlistedMcpServers = null;
+        IReadOnlyList<string>? allowlistedTools = null;
         var communitySharing = false;
         var autoSyncModel = true;
         var edgeJudgeEnabled = false;
@@ -333,6 +337,32 @@ public sealed class NeuralGuardSettingsStore
 
                 allowlisted = list;
             }
+            else if (name.Equals("allowlistedMcpServers", StringComparison.OrdinalIgnoreCase) && val.ValueKind == JsonValueKind.Array)
+            {
+                var list = new List<string>();
+                foreach (var item in val.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String && item.GetString() is { } s)
+                    {
+                        list.Add(s);
+                    }
+                }
+
+                allowlistedMcpServers = list;
+            }
+            else if (name.Equals("allowlistedTools", StringComparison.OrdinalIgnoreCase) && val.ValueKind == JsonValueKind.Array)
+            {
+                var list = new List<string>();
+                foreach (var item in val.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String && item.GetString() is { } s)
+                    {
+                        list.Add(s);
+                    }
+                }
+
+                allowlistedTools = list;
+            }
             else if (name.Equals("communitySharingEnabled", StringComparison.OrdinalIgnoreCase) && (val.ValueKind is JsonValueKind.True or JsonValueKind.False))
             {
                 communitySharing = val.GetBoolean();
@@ -371,7 +401,9 @@ public sealed class NeuralGuardSettingsStore
             EdgeJudgeEnabled: edgeJudgeEnabled,
             PreExecutionAgentGuardEnabled: preExecEnabled,
             PreExecutionMode: preExecMode,
-            HybridClickFixEscalationEnabled: hybridClickFix);
+            HybridClickFixEscalationEnabled: hybridClickFix,
+            AllowlistedMcpServers: allowlistedMcpServers,
+            AllowlistedTools: allowlistedTools);
         return true;
     }
 
@@ -409,6 +441,28 @@ public sealed class NeuralGuardSettingsStore
             writer.WriteBoolean("preExecutionAgentGuardEnabled", settings.PreExecutionAgentGuardEnabled);
             writer.WriteString("preExecutionMode", string.IsNullOrWhiteSpace(settings.PreExecutionMode) ? "block" : settings.PreExecutionMode);
             writer.WriteBoolean("hybridClickFixEscalationEnabled", settings.HybridClickFixEscalationEnabled);
+            if (settings.AllowlistedMcpServers is not null)
+            {
+                writer.WriteStartArray("allowlistedMcpServers");
+                foreach (var srv in settings.AllowlistedMcpServers)
+                {
+                    writer.WriteStringValue(srv);
+                }
+
+                writer.WriteEndArray();
+            }
+
+            if (settings.AllowlistedTools is not null)
+            {
+                writer.WriteStartArray("allowlistedTools");
+                foreach (var tool in settings.AllowlistedTools)
+                {
+                    writer.WriteStringValue(tool);
+                }
+
+                writer.WriteEndArray();
+            }
+
             writer.WriteEndObject();
         }
 

@@ -105,6 +105,28 @@ public sealed class McpStdioWrapperGuard
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         RegexTimeout);
 
+    private static readonly string[] ShellMcpToolTokens =
+    [
+        "bash", "shell", "exec", "command", "terminal",
+        "powershell", "pwsh", "cmd", "run_script", "run_command",
+        "eval", "spawn",
+    ];
+
+    private static readonly HashSet<string> ShellMcpArgKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "command", "cmd", "script", "shell", "exec", "bash", "powershell", "code",
+    };
+
+    private static readonly HashSet<string> ConcretePromptOrCredConcepts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "prompt_injection",
+        "prompt_injection_cue",
+        "credential_harvest",
+        "credential_target",
+        "secret_exfiltration",
+        "prompt_exfil",
+    };
+
     private readonly string _stateDir;
     private readonly string _pinsPath;
     private readonly string _receiptsPath;
@@ -113,6 +135,7 @@ public sealed class McpStdioWrapperGuard
     private readonly AgentPaymentGuardEngine? _paymentGuard;
     private readonly Func<EnterpriseManagedPolicy>? _managedPolicyProvider;
     private readonly Func<NormalizedBehaviorEvent, CancellationToken, Task<NeuralScoreResult?>>? _neuralScorer;
+    private readonly NeuralGuardSettingsStore _neuralSettingsStore;
     private readonly string _neuralMode;
     private readonly int _neuralTimeoutMs;
     private readonly bool _neuralFailClosedOnTimeout;
@@ -120,6 +143,7 @@ public sealed class McpStdioWrapperGuard
     private readonly TimeProvider _timeProvider;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Reason, DateTimeOffset ExpiresUtc)> _taintedSessions = new(StringComparer.Ordinal);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _unscoredToolOutputSessions = new(StringComparer.Ordinal);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset> _lastCallUtcBySession = new(StringComparer.Ordinal);
     private readonly object _sync = new();
 
     public McpStdioWrapperGuard(
@@ -132,9 +156,11 @@ public sealed class McpStdioWrapperGuard
         int neuralTimeoutMs = 45,
         bool neuralFailClosedOnTimeout = false,
         TimeSpan? sessionTaintTtl = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        NeuralGuardSettingsStore? neuralSettingsStore = null)
     {
         _managedPolicyProvider = managedPolicyProvider;
+        _neuralSettingsStore = neuralSettingsStore ?? new NeuralGuardSettingsStore();
         _neuralMode = NormalizeNeuralMode(neuralMode);
         _neuralTimeoutMs = Math.Clamp(neuralTimeoutMs, 10, 2000);
         _neuralFailClosedOnTimeout = neuralFailClosedOnTimeout;
@@ -701,6 +727,127 @@ public sealed class McpStdioWrapperGuard
     }
 
     /// <summary>
+    /// Returns <c>true</c> when an MCP tool name or its top-level JSON argument keys indicate
+    /// shell/command/script execution, and <c>false</c> for non-shell tools (e.g. CMS/wiki/CRUD).
+    /// </summary>
+    public static bool IsShellOrExecMcpTool(string toolName, string? rawArgumentsJson)
+    {
+        if (!string.IsNullOrWhiteSpace(toolName))
+        {
+            var lowerName = toolName.Trim().ToLowerInvariant();
+            foreach (var token in ShellMcpToolTokens)
+            {
+                if (lowerName.Contains(token, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(rawArgumentsJson))
+        {
+            var trimmed = rawArgumentsJson.TrimStart();
+            if (trimmed.Length > 0 && trimmed[0] == '{')
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(rawArgumentsJson);
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                    {
+                        foreach (var prop in doc.RootElement.EnumerateObject())
+                        {
+                            if (ShellMcpArgKeys.Contains(prop.Name))
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                catch (JsonException)
+                {
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private bool IsNeuralAllowlisted(string serverId, string toolName)
+    {
+        var managed = _managedPolicyProvider?.Invoke();
+        if (managed is { IsEnforced: true, ForceNeuralGuardOn: true })
+        {
+            return false;
+        }
+
+        var settings = _neuralSettingsStore.Load();
+        var srv = (serverId ?? string.Empty).Trim();
+        var tool = (toolName ?? string.Empty).Trim();
+        var qualifiedTool = string.IsNullOrEmpty(srv) ? tool : $"{srv}:{tool}";
+        var appFamily = $"mcp-{srv}";
+
+        if (settings.AllowlistedMcpServers is { Count: > 0 } servers &&
+            !string.IsNullOrEmpty(srv) &&
+            servers.Any(s => string.Equals(s?.Trim(), srv, StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        if (settings.AllowlistedTools is { Count: > 0 } tools &&
+            !string.IsNullOrEmpty(tool) &&
+            tools.Any(t =>
+            {
+                var candidate = t?.Trim();
+                return !string.IsNullOrEmpty(candidate) &&
+                       (string.Equals(candidate, tool, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(candidate, qualifiedTool, StringComparison.OrdinalIgnoreCase));
+            }))
+        {
+            return true;
+        }
+
+        if (settings.AllowlistedAppFamilies is { Count: > 0 } families &&
+            families.Any(f => string.Equals(f?.Trim(), appFamily, StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasConcretePromptOrCredSignal(NeuralScoreResult score, string? rawArgumentsJson)
+    {
+        if (score.Concepts is { Count: > 0 })
+        {
+            foreach (var concept in score.Concepts)
+            {
+                if (!string.IsNullOrWhiteSpace(concept) && ConcretePromptOrCredConcepts.Contains(concept.Trim()))
+                {
+                    return true;
+                }
+            }
+        }
+
+        if (HasExplicitPromptInjectionMarker(rawArgumentsJson))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(rawArgumentsJson))
+        {
+            var redacted = NeuralBehaviorFeatureExtractor.RedactText(rawArgumentsJson, 2048);
+            if (redacted.Contains("<SECRET>", StringComparison.Ordinal) ||
+                redacted.Contains("<PEM_KEY>", StringComparison.Ordinal) ||
+                redacted.Contains("<JWT>", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Evaluates a single MCP <c>tools/call</c> using deterministic guards first, followed by
     /// the bounded synchronous Native Neural Agent Guard (~2 ms local + optional Edge Judge)
     /// when enabled. Feeds the session trajectory so Indirect Prompt Injection in
@@ -719,6 +866,11 @@ public sealed class McpStdioWrapperGuard
         }
 
         if (_neuralScorer is null || string.Equals(_neuralMode, "off", StringComparison.Ordinal))
+        {
+            return deterministic;
+        }
+
+        if (IsNeuralAllowlisted(serverId, toolName))
         {
             return deterministic;
         }
@@ -751,6 +903,16 @@ public sealed class McpStdioWrapperGuard
                 $"Blocked MCP tool '{toolName}' because a prior tool output could not be scored by the Neural Guard (fail-closed policy).");
         }
 
+        var nowUtc = _timeProvider.GetUtcNow();
+        var deltaTMs = 1000.0;
+        if (_lastCallUtcBySession.TryGetValue(sessionKey, out var prevUtc))
+        {
+            deltaTMs = Math.Clamp((nowUtc - prevUtc).TotalMilliseconds, 1.0, 86_400_000.0);
+        }
+
+        _lastCallUtcBySession[sessionKey] = nowUtc;
+
+        var isShellTool = IsShellOrExecMcpTool(toolName, rawArgumentsJson);
         var safeTool = NeuralBehaviorFeatureExtractor.RedactText(toolName, 96);
         var safeArgs = BuildNeuralSummary(rawArgumentsJson, NeuralArgsRunes);
         var ev = new NormalizedBehaviorEvent(
@@ -759,7 +921,10 @@ public sealed class McpStdioWrapperGuard
             AppFamily: $"mcp-{serverId}",
             ParentClass: "ai_agent",
             Text: $"tools/call {safeTool} {safeArgs}".Trim(),
-            McpSchemaPinned: true);
+            DeltaTMs: deltaTMs,
+            IsSignedBinary: true,
+            McpSchemaPinned: true,
+            SuppressPipeChains: !isShellTool);
 
         NeuralScoreResult? score;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -790,12 +955,29 @@ public sealed class McpStdioWrapperGuard
             return deterministic;
         }
 
-        if (score.HighConfidence)
+        if (score.HighConfidence || (!isShellTool && score.Advisory))
         {
             var engineTag = score.EdgeVerified
                 ? (string.IsNullOrWhiteSpace(score.EdgeJudgeVersion) ? "Edge Judge" : $"Edge Judge {score.EdgeJudgeVersion}")
                 : "Local ONNX";
             var detail = $"Neural Pre-Execution Guard ({engineTag}) flagged '{toolName}' as {score.Family} (risk={score.RiskScore:F2}).";
+
+            if (!isShellTool)
+            {
+                var allowNonShellBlock =
+                    score.HighConfidence &&
+                    (string.Equals(score.Family, "prompt_exfil", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(score.Family, "credential_theft", StringComparison.OrdinalIgnoreCase)) &&
+                    HasConcretePromptOrCredSignal(score, rawArgumentsJson);
+
+                if (allowNonShellBlock && string.Equals(_neuralMode, "block", StringComparison.Ordinal))
+                {
+                    return new McpToolGuardDecision(false, "LT-NEURAL-PREEXEC-BLOCK", detail);
+                }
+
+                return new McpToolGuardDecision(true, "LT-NEURAL-PREEXEC-AUDIT", $"[AUDIT] {detail}");
+            }
+
             if (string.Equals(_neuralMode, "block", StringComparison.Ordinal))
             {
                 return new McpToolGuardDecision(false, "LT-NEURAL-PREEXEC-BLOCK", detail);

@@ -173,14 +173,17 @@ public static class NeuralBehaviorFeatureExtractor
         }
 
         var pipes = 0;
-        for (var i = 0; i < redactedBody.Length; i++)
+        if (!ev.SuppressPipeChains)
         {
-            var ch = redactedBody[i];
-            if (ch == '|' || ch == ';') pipes++;
-            else if (ch == '&' && i + 1 < redactedBody.Length && redactedBody[i + 1] == '&')
+            for (var i = 0; i < redactedBody.Length; i++)
             {
-                pipes++;
-                i++;
+                var ch = redactedBody[i];
+                if (ch == '|' || ch == ';') pipes++;
+                else if (ch == '&' && i + 1 < redactedBody.Length && redactedBody[i + 1] == '&')
+                {
+                    pipes++;
+                    i++;
+                }
             }
         }
 

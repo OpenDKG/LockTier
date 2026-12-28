@@ -39,7 +39,8 @@ public sealed record NormalizedBehaviorEvent(
     bool PaymentIntentFlag = false,
     int DlpHitCount = 0,
     bool ClipboardClearedRecently = false,
-    bool UserTrustedApp = false);
+    bool UserTrustedApp = false,
+    bool SuppressPipeChains = false);
 
 /// <summary>
 /// Strictly numeric, zero-PII quantized behavioral embedding sequence (1..12 steps x 128 int8)
@@ -84,7 +85,9 @@ public sealed record NeuralGuardSettings(
     bool EdgeJudgeEnabled = false,
     bool PreExecutionAgentGuardEnabled = true,
     string PreExecutionMode = "block",
-    bool HybridClickFixEscalationEnabled = true);
+    bool HybridClickFixEscalationEnabled = true,
+    IReadOnlyList<string>? AllowlistedMcpServers = null,
+    IReadOnlyList<string>? AllowlistedTools = null);
 
 /// <summary>
 /// Loopback endpoint descriptor written atomically with user-only permissions so
