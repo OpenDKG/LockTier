@@ -216,6 +216,7 @@ print("PY_NESTING_OK")
             CreateNoWindow = true,
         };
         psi.ArgumentList.Add(scriptPath);
+        IsolatePythonGuardEnvironment(psi);
         using var proc = Process.Start(psi)!;
         var stdout = await proc.StandardOutput.ReadToEndAsync();
         var stderr = await proc.StandardError.ReadToEndAsync();
@@ -316,6 +317,7 @@ print("PY_BOUNDS_OK")
             CreateNoWindow = true,
         };
         psi.ArgumentList.Add(scriptPath);
+        IsolatePythonGuardEnvironment(psi);
         using var proc = Process.Start(psi)!;
         var stdout = proc.StandardOutput.ReadToEndAsync();
         var stderr = proc.StandardError.ReadToEndAsync();
@@ -423,6 +425,7 @@ print("PY_CHAINS_OK")
             CreateNoWindow = true,
         };
         psi.ArgumentList.Add(scriptPath);
+        IsolatePythonGuardEnvironment(psi);
         using var proc = Process.Start(psi)!;
         var stdout = proc.StandardOutput.ReadToEndAsync();
         var stderr = proc.StandardError.ReadToEndAsync();
@@ -704,6 +707,7 @@ print("BLOCKED " + result[0] if result else "ALLOWED")
         };
         psi.ArgumentList.Add(scriptPath);
         psi.ArgumentList.Add(command);
+        IsolatePythonGuardEnvironment(psi);
         using var proc = Process.Start(psi)!;
         var stdout = await proc.StandardOutput.ReadToEndAsync();
         var stderr = await proc.StandardError.ReadToEndAsync();
@@ -2243,6 +2247,7 @@ print(result[0] if result else "allowed")
         };
         psi.ArgumentList.Add(scriptPath);
         psi.ArgumentList.Add(command);
+        IsolatePythonGuardEnvironment(psi);
         using var proc = Process.Start(psi)!;
         var stdout = await proc.StandardOutput.ReadToEndAsync();
         var stderr = await proc.StandardError.ReadToEndAsync();
@@ -2362,6 +2367,7 @@ print(result[0] if result else "allowed")
         psi.ArgumentList.Add(scriptPath);
         psi.ArgumentList.Add(protectedList);
         psi.ArgumentList.Add(command);
+        IsolatePythonGuardEnvironment(psi);
         using var proc = Process.Start(psi)!;
         var stdout = await proc.StandardOutput.ReadToEndAsync();
         var stderr = await proc.StandardError.ReadToEndAsync();
@@ -2497,6 +2503,7 @@ print("PY_BLOCKS_OK")
         };
         psi.ArgumentList.Add(scriptPath);
         psi.ArgumentList.Add(shape);
+        IsolatePythonGuardEnvironment(psi);
         using var proc = Process.Start(psi)!;
         var stdout = proc.StandardOutput.ReadToEndAsync();
         var stderr = proc.StandardError.ReadToEndAsync();
@@ -2505,6 +2512,19 @@ print("PY_BLOCKS_OK")
         Assert.True(proc.ExitCode == 0, $"python failed ({proc.ExitCode}): {await stderr}\n{await stdout}");
         Assert.Empty((await stderr).Trim()); // hooks must stay quiet
         Assert.Contains("PY_BLOCKS_OK", await stdout, StringComparison.Ordinal);
+    }
+
+    private void IsolatePythonGuardEnvironment(ProcessStartInfo psi)
+    {
+        var isolatedHome = Path.Combine(_tempDir, "isolated-home");
+        var isolatedLocalAppData = Path.Combine(isolatedHome, "AppData", "Local");
+        var isolatedXdgData = Path.Combine(isolatedHome, ".local", "share");
+        Directory.CreateDirectory(isolatedLocalAppData);
+        Directory.CreateDirectory(isolatedXdgData);
+        psi.Environment["HOME"] = isolatedHome;
+        psi.Environment["USERPROFILE"] = isolatedHome;
+        psi.Environment["LOCALAPPDATA"] = isolatedLocalAppData;
+        psi.Environment["XDG_DATA_HOME"] = isolatedXdgData;
     }
 
     private static string? FindPython()
