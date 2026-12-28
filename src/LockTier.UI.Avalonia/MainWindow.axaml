@@ -140,7 +140,7 @@
   </Window.DataTemplates>
 
   <LayoutTransformControl x:Name="ScaleHost">
-  <Grid x:Name="RootLayout" ColumnDefinitions="244,*" RowDefinitions="44,*"
+  <Grid x:Name="RootLayout" ColumnDefinitions="56,*" RowDefinitions="44,*"
         Classes.dark="{Binding IsDarkTheme}"
         Classes.light="{Binding IsLightTheme}"
         Classes.midnight="{Binding IsMidnightTheme}"
@@ -652,34 +652,117 @@
       </Border>
     </Popup>
 
-    <Border Classes="glass-chrome" Grid.Row="1" Grid.Column="0" IsVisible="{Binding !IsMiniMode}" Background="{DynamicResource LockTier.Nav}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="0,0,1,0">
-      <Grid RowDefinitions="Auto,*,Auto">
-        <StackPanel Grid.Row="0" Margin="14,14,14,10" Spacing="8">
-          <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-            <Image Source="avares://LockTier.UI.Avalonia/Assets/locktier-icon.png"
-                   Width="44" Height="44" Stretch="Uniform" VerticalAlignment="Center"
-                   RenderOptions.BitmapInterpolationMode="HighQuality" />
-            <StackPanel VerticalAlignment="Center" Spacing="2">
-              <TextBlock Text="LockTier" Classes="brand-wordmark" FontSize="15.5" FontWeight="SemiBold" LetterSpacing="-0.1"
-                         Foreground="{DynamicResource LockTier.TextPrimary}" />
-              <TextBlock Text="LOCAL-FIRST · NO TELEMETRY" Foreground="{DynamicResource LockTier.TextMuted}"
-                         FontSize="7.5" FontWeight="Medium" LetterSpacing="1.6" />
-            </StackPanel>
+    <Popup x:Name="AppearancePopup"
+           PlacementTarget="{Binding #AppearanceButton}"
+           Placement="BottomEdgeAlignedRight"
+           IsLightDismissEnabled="True"
+           HorizontalOffset="0" VerticalOffset="4">
+      <Border Classes="floating-card appearance-popup"
+              Classes.sovereign="{Binding IsSovereignPlatinumTheme}"
+              Classes.sovereignlight="{Binding IsSovereignLightTheme}"
+              Width="300" Padding="14">
+        <StackPanel Spacing="12">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Grid.Column="0" Text="Appearance" FontSize="13.5" FontWeight="SemiBold"
+                       Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1" Text="Saved across updates" FontSize="9.5"
+                       Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
+          </Grid>
+          <StackPanel Spacing="4">
+            <TextBlock Text="THEME (10)" Classes="kpi-label" FontSize="9.5" />
+            <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Themes}"
+                      SelectedItem="{Binding SelectedTheme}"
+                      ToolTip.Tip="Switch LockTier surface theme (all 10 palettes)" />
+          </StackPanel>
+          <StackPanel Spacing="4">
+            <TextBlock Text="FONT PRESET (7)" Classes="kpi-label" FontSize="9.5" />
+            <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding FontPresets}"
+                      SelectedItem="{Binding SelectedFontPreset, Mode=TwoWay}"
+                      ToolTip.Tip="Switch interface font (7 free bundled OFL fonts)" />
+          </StackPanel>
+          <StackPanel Spacing="4">
+            <TextBlock Text="UI SCALE" Classes="kpi-label" FontSize="9.5" />
+            <Border Classes="segmented-control" HorizontalAlignment="Stretch">
+              <UniformGrid Columns="3">
+                <Button Content="Compact" Classes="segment" Classes.primary="{Binding IsCompactScale}"
+                        Command="{Binding ApplyUiScaleCommand}" CommandParameter="Compact"
+                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="6,4" FontSize="10.5" />
+                <Button Content="Comfortable" Classes="segment" Classes.primary="{Binding IsComfortableScale}"
+                        Command="{Binding ApplyUiScaleCommand}" CommandParameter="Comfortable"
+                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="6,4" FontSize="10.5" />
+                <Button Content="Large" Classes="segment" Classes.primary="{Binding IsLargeScale}"
+                        Command="{Binding ApplyUiScaleCommand}" CommandParameter="Large"
+                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="6,4" FontSize="10.5" />
+              </UniformGrid>
+            </Border>
           </StackPanel>
         </StackPanel>
+      </Border>
+    </Popup>
+
+    <Popup x:Name="QuickJumpPopup"
+           PlacementTarget="{Binding #QuickJumpButton}"
+           Placement="BottomEdgeAlignedRight"
+           IsLightDismissEnabled="True"
+           HorizontalOffset="0" VerticalOffset="4">
+      <Border Classes="floating-card appearance-popup"
+              Classes.sovereign="{Binding IsSovereignPlatinumTheme}"
+              Classes.sovereignlight="{Binding IsSovereignLightTheme}"
+              Width="380" MaxHeight="440" Padding="12">
+        <Grid RowDefinitions="Auto,*,Auto" RowSpacing="8">
+          <TextBox x:Name="QuickJumpSearchBox" Grid.Row="0"
+                   PlaceholderText="Jump to domain, sub-tab, or tool…"
+                   Text="{Binding QuickJumpQuery, Mode=TwoWay}"
+                   KeyDown="OnQuickJumpSearchKeyDown" />
+          <ListBox Grid.Row="1" Classes="flat-list" MaxHeight="320"
+                   ItemsSource="{Binding FilteredQuickJumpItems}"
+                   Background="Transparent" BorderThickness="0"
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <Button Click="OnQuickJumpItemClicked" Classes="sidebar-utility" Padding="10,7" Margin="0,1">
+                  <StackPanel Spacing="1">
+                    <TextBlock Text="{Binding DisplayText}" FontSize="12" FontWeight="SemiBold"
+                               Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{Binding Subtitle}" FontSize="10"
+                               Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                  </StackPanel>
+                </Button>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+          <TextBlock Grid.Row="2" Text="Enter to jump · Esc to close · Ctrl+K anywhere in Advanced"
+                     FontSize="9.5" Foreground="{DynamicResource LockTier.TextMuted}" />
+        </Grid>
+      </Border>
+    </Popup>
+
+    <Border Classes="glass-chrome" Grid.Row="1" Grid.Column="0" IsVisible="{Binding !IsMiniMode}" Background="{DynamicResource LockTier.Nav}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="0,0,1,0">
+      <Grid RowDefinitions="Auto,*,Auto">
+        <!-- Sidebar Collapse Header (Simple & Advanced, collapsed by default) -->
+        <Grid Grid.Row="0" Margin="8,8,8,2" ColumnDefinitions="*,Auto" IsVisible="{Binding !IsMiniMode}">
+          <TextBlock Grid.Column="0" Text="DOMAINS" Classes="nav-group" FontSize="9.5" FontWeight="SemiBold" LetterSpacing="1.2"
+                     Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" Margin="6,0,0,0"
+                     IsVisible="{Binding IsSidebarExpanded}" />
+          <Button Grid.Column="1" Content="{Binding SidebarCollapseChevron}"
+                  Command="{Binding ToggleSidebarCollapsedCommand}"
+                  ToolTip.Tip="{Binding SidebarCollapseTooltip}"
+                  Width="28" Height="26" MinHeight="26" Padding="0" FontSize="13"
+                  HorizontalAlignment="Center" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
+        </Grid>
 
         <ListBox Grid.Row="1" Classes="nav-list" ItemsSource="{Binding NavigationPages}" SelectedItem="{Binding SelectedNavigationPage, Mode=TwoWay}"
-                 Background="Transparent" BorderThickness="0" Margin="10,2">
+                 Background="Transparent" BorderThickness="0" Margin="6,4,6,4">
           <ListBox.ItemTemplate>
             <DataTemplate>
               <StackPanel>
                 <Button IsVisible="{Binding HasGroupLabel}"
                         Command="{Binding #RootLayout.DataContext.ToggleNavGroupCommand}"
                         CommandParameter="{Binding GroupLabel}"
-                        Background="Transparent" BorderThickness="0" MinHeight="22" Padding="10,8,8,4"
+                        Background="Transparent" BorderThickness="0" MinHeight="0" Padding="10,4,8,2"
                         HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Cursor="Hand"
                         ToolTip.Tip="Click to expand or collapse section">
-                  <Grid ColumnDefinitions="*,Auto">
+                  <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding #RootLayout.DataContext.IsSidebarExpanded}">
                     <TextBlock Grid.Column="0" Classes="nav-group" Text="{Binding GroupLabel}"
                                FontSize="9.5" FontWeight="SemiBold" LetterSpacing="0.9"
                                TextTrimming="CharacterEllipsis"
@@ -688,13 +771,16 @@
                                FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
                   </Grid>
                 </Button>
-                <Border Classes="nav-item" IsVisible="{Binding IsNavItemVisible}">
-                  <Grid ColumnDefinitions="20,10,*">
+                <Border Classes="nav-item" IsVisible="{Binding IsNavItemVisible}"
+                        ToolTip.Tip="{Binding NavDisplayTitle}">
+                  <Grid ColumnDefinitions="20,Auto,*">
                     <PathIcon Grid.Column="0" Classes="nav-icon" Width="15" Height="15"
                               HorizontalAlignment="Center" VerticalAlignment="Center"
                               Data="{Binding ., Converter={x:Static controls:PageIconConverter.Instance}}" />
-                    <TextBlock Grid.Column="2" Classes="nav-label" Text="{Binding Title}" FontSize="12.5"
+                    <Border Grid.Column="1" Width="10" IsVisible="{Binding #RootLayout.DataContext.IsSidebarExpanded}" />
+                    <TextBlock Grid.Column="2" Classes="nav-label" Text="{Binding NavDisplayTitle}" FontSize="12.5"
                                VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                               IsVisible="{Binding #RootLayout.DataContext.IsSidebarExpanded}"
                                Foreground="{DynamicResource LockTier.TextPrimary}" />
                   </Grid>
                 </Border>
@@ -703,109 +789,132 @@
           </ListBox.ItemTemplate>
         </ListBox>
 
-        <StackPanel Grid.Row="2" Margin="14,6,14,12" Spacing="8">
-          <Border Height="1" Background="{DynamicResource LockTier.Border}" />
-          <Button Command="{Binding OpenWebsiteCommand}" Classes="website-logo"
-                  HorizontalAlignment="Stretch" Cursor="Hand"
-                  ToolTip.Tip="Open opendkg.org/locktier"
-                  AutomationProperties.Name="Open the LockTier website">
-            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
-              <Grid Grid.Column="0" Width="28" Height="28">
-                <Image Source="avares://LockTier.UI.Avalonia/Assets/locktier-icon.png" Stretch="Uniform"
-                       RenderOptions.BitmapInterpolationMode="HighQuality" />
-                <Border Classes="website-logo-highlight" OpacityMask="{StaticResource LockTier.WebsiteLogoMask}"
-                        RenderOptions.BitmapInterpolationMode="HighQuality" />
-              </Grid>
-              <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                <TextBlock Text="LockTier Security" FontWeight="SemiBold" FontSize="11.5"
-                           TextTrimming="CharacterEllipsis"
-                           Foreground="{DynamicResource LockTier.TextPrimary}" />
-                <TextBlock Text="{Binding VersionText}" FontSize="9.5"
-                           TextTrimming="CharacterEllipsis"
-                           Foreground="{DynamicResource LockTier.TextMuted}" />
-              </StackPanel>
-              <Border Grid.Column="2" Background="{DynamicResource LockTier.AccentSoft}" CornerRadius="5" Padding="6,2" VerticalAlignment="Center">
-                <TextBlock Text="OSS" FontSize="8.5" FontWeight="Bold" Foreground="{DynamicResource LockTier.Accent}" />
-              </Border>
-            </Grid>
+        <StackPanel Grid.Row="2" Margin="8,4,8,10" Spacing="3">
+          <Border Height="1" Background="{DynamicResource LockTier.Border}" Margin="4,0,4,4" />
+          <Button Classes="sidebar-utility" Classes.active="{Binding IsSettingsPageSelected}"
+                  Command="{Binding OpenSettingsPageCommand}" ToolTip.Tip="Settings">
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+              <PathIcon Width="14" Height="14" Data="{DynamicResource LockTier.Icon.Settings}"
+                        Foreground="{DynamicResource LockTier.TextSecondary}" VerticalAlignment="Center" />
+              <TextBlock Text="Settings" FontSize="12" VerticalAlignment="Center"
+                         IsVisible="{Binding IsSidebarExpanded}" />
+            </StackPanel>
           </Button>
-          <Grid ColumnDefinitions="*,4,1.25*,4,*" HorizontalAlignment="Stretch">
-            <Button Grid.Column="0" Content="GitHub" Command="{Binding OpenGitHubCommand}" Padding="4,4" FontSize="10" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
-            <Button Grid.Column="2" Command="{Binding OpenSupportCommand}" Padding="4,4" FontSize="10" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
-                    AutomationProperties.Name="Support"
-                    ToolTip.Tip="Back free, open-source development">
-              <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center">
-                <PathIcon Width="10" Height="10" Foreground="{DynamicResource LockTier.Accent}" Data="{DynamicResource LockTier.Icon.Heart}" />
-                <TextBlock Text="Support" FontSize="10" VerticalAlignment="Center" />
-              </StackPanel>
-            </Button>
-            <Button Grid.Column="4" Content="Contact" Command="{Binding OpenContactCommand}" Padding="4,4" FontSize="10" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
-                    AutomationProperties.Name="Contact LockTier"
+          <Button Classes="sidebar-utility" Classes.active="{Binding IsSupportPageSelected}"
+                  Command="{Binding OpenSupportPageCommand}" ToolTip.Tip="Community Guide">
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+              <PathIcon Width="14" Height="14" Data="{DynamicResource LockTier.Icon.Guide}"
+                        Foreground="{DynamicResource LockTier.TextSecondary}" VerticalAlignment="Center" />
+              <TextBlock Text="Community Guide" FontSize="12" VerticalAlignment="Center"
+                         IsVisible="{Binding IsSidebarExpanded}" />
+            </StackPanel>
+          </Button>
+          <Button Classes="sidebar-utility" Classes.active="{Binding IsAboutPageSelected}"
+                  Command="{Binding OpenAboutPageCommand}" ToolTip.Tip="About LockTier">
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+              <PathIcon Width="14" Height="14" Data="{DynamicResource LockTier.Icon.InfoCircle}"
+                        Foreground="{DynamicResource LockTier.TextSecondary}" VerticalAlignment="Center" />
+              <TextBlock Text="About LockTier" FontSize="12" VerticalAlignment="Center"
+                         IsVisible="{Binding IsSidebarExpanded}" />
+            </StackPanel>
+          </Button>
+          <Border Height="1" Background="{DynamicResource LockTier.Border}" Margin="4,4,4,2"
+                  IsVisible="{Binding IsSidebarExpanded}" />
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="4"
+                      IsVisible="{Binding IsSidebarExpanded}">
+            <Button Content="GitHub" Classes="ghost" Command="{Binding OpenGitHubCommand}"
+                    Padding="4,2" FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" />
+            <TextBlock Text="·" FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
+            <Button Content="Support" Classes="ghost" Command="{Binding OpenSupportCommand}"
+                    Padding="4,2" FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}"
+                    ToolTip.Tip="Back free, open-source development" />
+            <TextBlock Text="·" FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
+            <Button Content="Contact" Classes="ghost" Command="{Binding OpenContactCommand}"
+                    Padding="4,2" FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}"
                     ToolTip.Tip="Email contact@opendkg.org" />
-          </Grid>
+          </StackPanel>
         </StackPanel>
       </Grid>
     </Border>
 
     <Grid Grid.Row="1" Grid.Column="1" RowDefinitions="Auto,*,Auto">
-      <Border Classes="glass-chrome" Grid.Row="0" IsVisible="{Binding !IsMiniMode}" MinHeight="62" Background="{DynamicResource LockTier.Header}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="0,0,0,1">
-        <Grid x:Name="HeaderGrid" Margin="20,8,18,8" RowDefinitions="Auto,Auto" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+      <Border Classes="glass-chrome" Grid.Row="0" IsVisible="{Binding !IsMiniMode}" MinHeight="56" Background="{DynamicResource LockTier.Header}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="0,0,0,1">
+        <Grid x:Name="HeaderGrid" Margin="20,8,18,8" RowDefinitions="Auto,Auto" ColumnDefinitions="*,Auto" ColumnSpacing="12">
           <StackPanel Grid.Row="0" Grid.Column="0" VerticalAlignment="Center" Spacing="2">
             <controls:LockTierSelectableTextBlock x:Name="HeaderPageTitle" Text="{Binding SelectedPage.Title}" Classes="page-title" TextTrimming="CharacterEllipsis" />
             <controls:LockTierSelectableTextBlock x:Name="HeaderPageSubtitle" Text="{Binding SelectedPage.Subtitle}" Classes="page-subtitle" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding SelectedPage.Subtitle}" />
           </StackPanel>
-          <Border x:Name="HeaderStatusPill" Grid.Row="0" Grid.Column="1" IsVisible="{Binding IsAdvancedMode}"
-                  Background="{DynamicResource LockTier.SurfaceAlt}" BorderBrush="{DynamicResource LockTier.Border}"
-                  BorderThickness="1" CornerRadius="16" Padding="10,4" VerticalAlignment="Center" MaxWidth="140"
-                  ToolTip.Tip="{Binding Overview.StatusText}">
-            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-              <PathIcon Width="12" Height="12" Foreground="{DynamicResource LockTier.Success}"
-                        Data="{DynamicResource LockTier.Icon.ShieldCheck}" VerticalAlignment="Center" />
-              <TextBlock Text="{Binding HeaderProtectionStatusText}" FontSize="11" FontWeight="Medium"
-                         Foreground="{DynamicResource LockTier.TextSecondary}" TextTrimming="CharacterEllipsis"
-                         MaxWidth="105" VerticalAlignment="Center" />
-            </StackPanel>
-          </Border>
-          <WrapPanel x:Name="HeaderSelectorsPanel" Grid.Row="0" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-            <ComboBox Width="124" Margin="0,2,6,2" ItemsSource="{Binding Themes}" SelectedItem="{Binding SelectedTheme}"
-                      ToolTip.Tip="Switch LockTier surface theme" />
-            <ComboBox Width="124" Margin="0,2,6,2" ItemsSource="{Binding FontPresets}" SelectedItem="{Binding SelectedFontPreset, Mode=TwoWay}"
-                      ToolTip.Tip="Switch interface font (7 free bundled OFL fonts · saved across updates)" />
-            <ComboBox Width="96" Margin="0,2,0,2" ItemsSource="{Binding UiScales}" SelectedItem="{Binding SelectedUiScale, Mode=TwoWay}"
-                      ToolTip.Tip="Switch interface scale (Compact / Comfortable / Large · saved across updates)" />
-          </WrapPanel>
+          <StackPanel x:Name="HeaderSelectorsPanel" Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <Button x:Name="QuickJumpButton" Click="OnQuickJumpClicked"
+                    IsVisible="{Binding IsAdvancedMode}"
+                    Padding="10,5" FontSize="11"
+                    ToolTip.Tip="Quick jump to any domain, sub-tab, or tool (Ctrl+K)">
+              <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <PathIcon Width="12" Height="12" Foreground="{DynamicResource LockTier.TextMuted}"
+                          Data="{DynamicResource LockTier.Icon.Search}" VerticalAlignment="Center" />
+                <TextBlock Text="Quick jump" FontSize="11" Foreground="{DynamicResource LockTier.TextSecondary}" VerticalAlignment="Center" />
+                <Border Background="{DynamicResource LockTier.SurfaceAlt}" BorderBrush="{DynamicResource LockTier.Border}"
+                        BorderThickness="1" CornerRadius="3" Padding="5,1" VerticalAlignment="Center">
+                  <TextBlock Text="Ctrl+K" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextMuted}" />
+                </Border>
+              </StackPanel>
+            </Button>
+            <Button x:Name="AppearanceButton" Click="OnAppearanceClicked"
+                    Padding="11,5" FontSize="11"
+                    ToolTip.Tip="Theme (10), Font Preset (7), and UI Scale">
+              <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <TextBlock Text="{Binding SelectedTheme}" FontSize="11" FontWeight="Medium"
+                           Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
+                <TextBlock Text="▾" FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+          </StackPanel>
         </Grid>
       </Border>
 
-      <Grid Grid.Row="1" RowDefinitions="Auto,*">
-        <Button Grid.Row="0" Content="{Binding ContextualReturnText}" Command="{Binding GoBackCommand}"
+      <Grid Grid.Row="1" RowDefinitions="Auto,Auto,*">
+        <!-- Advanced Domain Horizontal Sub-Tab Bar -->
+        <Border Grid.Row="0" Classes="subtab-bar" IsVisible="{Binding HasActiveDomainSubTabs}">
+          <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+            <ItemsControl ItemsSource="{Binding ActiveDomainSubTabs}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Orientation="Horizontal" Spacing="4" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Button Content="{Binding Label}"
+                          Classes="subtab" Classes.active="{Binding IsActive}"
+                          Command="{Binding #RootLayout.DataContext.SelectDomainSubTabCommand}"
+                          CommandParameter="{Binding}" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </Border>
+        <Button Grid.Row="1" Content="{Binding ContextualReturnText}" Command="{Binding GoBackCommand}"
                 IsVisible="{Binding HasContextualReturn}" HorizontalAlignment="Left" Margin="24,8,0,0"
                 Padding="12,5" FontSize="11" />
-        <ContentControl x:Name="PageHost" Grid.Row="1" Content="{Binding SelectedPage}" />
+        <ContentControl x:Name="PageHost" Grid.Row="2" Content="{Binding SelectedPage}" />
       </Grid>
 
-      <Border Classes="glass-chrome" Grid.Row="2" IsVisible="{Binding !IsMiniMode}" MinHeight="32" Background="{DynamicResource LockTier.StatusBar}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="0,1,0,0" ClipToBounds="True">
-        <Grid Margin="20,5,18,5" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+      <Border Classes="glass-chrome" Grid.Row="2" IsVisible="{Binding !IsMiniMode}" MinHeight="30" Background="{DynamicResource LockTier.StatusBar}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="0,1,0,0" ClipToBounds="True">
+        <Grid Margin="20,4,18,4" ColumnDefinitions="*,Auto" ColumnSpacing="12">
           <WrapPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" ClipToBounds="True">
-            <controls:LockTierSelectableTextBlock Text="{Binding StatusMonitoringText}" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="10" Margin="0,1,14,1" MaxWidth="260" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding StatusMonitoringText}" />
-            <controls:LockTierSelectableTextBlock Text="{Binding StatusStorageText}" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="10" Margin="0,1,14,1" MaxWidth="220" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding StatusStorageText}" IsVisible="{Binding IsAdvancedMode}" />
-            <controls:LockTierSelectableTextBlock Text="{Binding StatusFirewallText}" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="10" Margin="0,1,14,1" MaxWidth="260" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding StatusFirewallText}" />
-            <controls:LockTierSelectableTextBlock Text="{Binding StatusSourceText}" Foreground="{DynamicResource LockTier.Accent}" FontSize="10" Margin="0,1,8,1" MaxWidth="240" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding StatusSourceText}" IsVisible="{Binding IsAdvancedMode}" />
+            <controls:LockTierSelectableTextBlock Text="{Binding StatusMonitoringText}" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="10" Margin="0,1,14,1" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding StatusMonitoringText}" />
+            <controls:LockTierSelectableTextBlock Text="{Binding StatusStorageText}" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="10" Margin="0,1,14,1" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding StatusStorageText}" IsVisible="{Binding IsAdvancedMode}" />
+            <controls:LockTierSelectableTextBlock Text="{Binding StatusFirewallText}" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="10" Margin="0,1,14,1" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding StatusFirewallText}" />
+            <controls:LockTierSelectableTextBlock Text="{Binding StatusSourceText}" Foreground="{DynamicResource LockTier.Accent}" FontSize="10" Margin="0,1,8,1" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding StatusSourceText}" IsVisible="{Binding IsAdvancedMode}" />
           </WrapPanel>
           <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-            <Border Background="{DynamicResource LockTier.Surface}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="10" Padding="7,2" IsVisible="{Binding IsAdvancedMode}">
-              <StackPanel Orientation="Horizontal" Spacing="5">
-                <Ellipse Width="6" Height="6" Fill="{DynamicResource LockTier.Accent}" VerticalAlignment="Center" />
-                <controls:LockTierSelectableTextBlock Text="{Binding StatusModeText}" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="9.5" />
-              </StackPanel>
-            </Border>
             <Border Background="{DynamicResource LockTier.Surface}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="10" Padding="7,2">
               <StackPanel Orientation="Horizontal" Spacing="5">
                 <Ellipse Width="6" Height="6" Fill="{Binding StatusFirewallBadgeBrush}" VerticalAlignment="Center" />
                 <controls:LockTierSelectableTextBlock Text="{Binding StatusFirewallBadgeText}" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="9.5" />
               </StackPanel>
             </Border>
-            <controls:LockTierSelectableTextBlock Text="{Binding StatusIpcText}" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="10" MaxWidth="160" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding StatusIpcText}" VerticalAlignment="Center" IsVisible="{Binding IsAdvancedMode}" />
+            <controls:LockTierSelectableTextBlock Text="{Binding StatusIpcText}" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="10" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding StatusIpcText}" VerticalAlignment="Center" IsVisible="{Binding IsAdvancedMode}" />
           </StackPanel>
         </Grid>
       </Border>

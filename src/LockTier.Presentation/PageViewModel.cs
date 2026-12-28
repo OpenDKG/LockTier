@@ -16,6 +16,13 @@ public abstract class PageViewModel : ObservableObject
 
     public string Title { get; }
 
+    /// <summary>Optional sidebar display override (falls back to <see cref="Title"/>).</summary>
+    public string NavDisplayTitle
+    {
+        get => string.IsNullOrEmpty(_navDisplayTitle) ? Title : _navDisplayTitle;
+        set => SetProperty(ref _navDisplayTitle, value);
+    }
+
     public string Subtitle { get; }
 
     /// <summary>Portable icon key. Hosts map it to their own icon set.</summary>
@@ -84,6 +91,7 @@ public abstract class PageViewModel : ObservableObject
         OnPropertyChanged(nameof(IsNotificationsDisabled));
     }
 
+    private string? _navDisplayTitle;
     private string? _groupLabel;
     private bool _isGroupExpanded = true;
     private bool _isNavItemVisible = true;

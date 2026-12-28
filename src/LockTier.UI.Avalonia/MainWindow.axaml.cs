@@ -20,7 +20,8 @@ namespace LockTier.UI.Avalonia;
 public partial class MainWindow : Window
 {
     private const string WindowBrushKey = "LockTier.Window";
-    private const double SidebarExpandedWidth = 244;
+    private const double SidebarExpandedWidth = 224;
+    private const double SidebarCollapsedWidth = 56;
     private const double MiniWindowMinWidth = 760;
     private const double MiniWindowMinHeight = 540;
     private const double MiniWindowDefaultWidth = 840;
@@ -62,6 +63,7 @@ public partial class MainWindow : Window
         Controls.ScrollWheelChaining.Attach(this);
         SizeChanged += OnWindowSizeChanged;
         AddHandler(PointerPressedEvent, OnWindowPointerPressed, RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel, handledEventsToo: false);
     }
 
     /// <summary>
@@ -213,7 +215,7 @@ public partial class MainWindow : Window
             UpdateWindowDefenseIcon(_shell.DefenseVisualState);
         }
 
-        if (e.PropertyName is null or nameof(ShellViewModel.IsMiniMode) or nameof(ShellViewModel.CurrentUiMode))
+        if (e.PropertyName is null or nameof(ShellViewModel.IsMiniMode) or nameof(ShellViewModel.CurrentUiMode) or nameof(ShellViewModel.IsSidebarCollapsed))
         {
             ApplyWindowLayoutForMode(_shell.CurrentUiMode);
         }
@@ -267,26 +269,21 @@ public partial class MainWindow : Window
 
         if (HeaderSelectorsPanel is not null)
         {
-            var stackHeaderControls = logicalWidth < 1160;
+            var stackHeaderControls = logicalWidth < 980;
             if (stackHeaderControls)
             {
                 Grid.SetRow(HeaderSelectorsPanel, 1);
                 Grid.SetColumn(HeaderSelectorsPanel, 0);
-                Grid.SetColumnSpan(HeaderSelectorsPanel, 3);
+                Grid.SetColumnSpan(HeaderSelectorsPanel, 2);
                 HeaderSelectorsPanel.Margin = new Thickness(0, 6, 0, 0);
             }
             else
             {
                 Grid.SetRow(HeaderSelectorsPanel, 0);
-                Grid.SetColumn(HeaderSelectorsPanel, 2);
+                Grid.SetColumn(HeaderSelectorsPanel, 1);
                 Grid.SetColumnSpan(HeaderSelectorsPanel, 1);
                 HeaderSelectorsPanel.Margin = new Thickness(0);
             }
-        }
-
-        if (HeaderStatusPill is not null && _shell is not null)
-        {
-            HeaderStatusPill.IsVisible = _shell.IsAdvancedMode && logicalWidth >= 1080;
         }
     }
 
@@ -397,11 +394,14 @@ public partial class MainWindow : Window
     private void ApplyWindowLayoutForMode(UiMode mode)
     {
         var mini = mode == UiMode.Mini;
+        var collapsed = !mini && _shell?.IsSidebarCollapsed == true;
         if (RootLayout?.ColumnDefinitions.Count >= 2)
         {
             RootLayout.ColumnDefinitions[0].Width = mini
                 ? new GridLength(0)
-                : new GridLength(SidebarExpandedWidth);
+                : collapsed
+                    ? new GridLength(SidebarCollapsedWidth)
+                    : new GridLength(SidebarExpandedWidth);
         }
 
         if (_appliedWindowMode == mode)
@@ -897,6 +897,107 @@ public partial class MainWindow : Window
         catch (Exception)
 #pragma warning restore CA1031
         {
+        }
+    }
+
+    internal void OpenTotalScanFromHome()
+    {
+        if (TotalScanPopup is not null)
+        {
+            if (AppearancePopup is not null) AppearancePopup.IsOpen = false;
+            if (QuickJumpPopup is not null) QuickJumpPopup.IsOpen = false;
+            if (AlertsPopup is not null) AlertsPopup.IsOpen = false;
+            TotalScanPopup.IsOpen = true;
+        }
+
+        if (_shell is not null && !_shell.IsTotalScanRunning)
+        {
+            _shell.RunTotalScanCommand.Execute(null);
+        }
+    }
+
+    private void OnAppearanceClicked(object? sender, RoutedEventArgs e)
+    {
+        if (AppearancePopup is null)
+        {
+            return;
+        }
+
+        if (QuickJumpPopup is not null) QuickJumpPopup.IsOpen = false;
+        if (AlertsPopup is not null) AlertsPopup.IsOpen = false;
+        if (TotalScanPopup is not null) TotalScanPopup.IsOpen = false;
+        AppearancePopup.IsOpen = !AppearancePopup.IsOpen;
+    }
+
+    private void OnQuickJumpClicked(object? sender, RoutedEventArgs e)
+    {
+        OpenQuickJumpPopup();
+    }
+
+    private void OpenQuickJumpPopup()
+    {
+        if (QuickJumpPopup is null || _shell is null || !_shell.IsAdvancedMode)
+        {
+            return;
+        }
+
+        if (AppearancePopup is not null) AppearancePopup.IsOpen = false;
+        if (AlertsPopup is not null) AlertsPopup.IsOpen = false;
+        if (TotalScanPopup is not null) TotalScanPopup.IsOpen = false;
+        _shell.QuickJumpQuery = string.Empty;
+        QuickJumpPopup.IsOpen = true;
+        Dispatcher.UIThread.Post(() => QuickJumpSearchBox?.Focus(), DispatcherPriority.Input);
+    }
+
+    private void OnWindowKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.K && e.KeyModifiers.HasFlag(KeyModifiers.Control) && _shell is { IsAdvancedMode: true })
+        {
+            OpenQuickJumpPopup();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            if (QuickJumpPopup is { IsOpen: true })
+            {
+                QuickJumpPopup.IsOpen = false;
+                e.Handled = true;
+            }
+            else if (AppearancePopup is { IsOpen: true })
+            {
+                AppearancePopup.IsOpen = false;
+                e.Handled = true;
+            }
+        }
+    }
+
+    private void OnQuickJumpSearchKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && _shell is not null)
+        {
+            _shell.ExecuteQuickJumpCommand.Execute(null);
+            if (QuickJumpPopup is not null)
+            {
+                QuickJumpPopup.IsOpen = false;
+            }
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape && QuickJumpPopup is not null)
+        {
+            QuickJumpPopup.IsOpen = false;
+            e.Handled = true;
+        }
+    }
+
+    private void OnQuickJumpItemClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: ShellViewModel.QuickJumpItem item } && _shell is not null)
+        {
+            _shell.ExecuteQuickJumpCommand.Execute(item);
+            if (QuickJumpPopup is not null)
+            {
+                QuickJumpPopup.IsOpen = false;
+            }
         }
     }
 

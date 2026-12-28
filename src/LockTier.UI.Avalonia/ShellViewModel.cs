@@ -565,6 +565,9 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     partial void OnSelectedUiScaleChanged(string value)
     {
+        OnPropertyChanged(nameof(IsCompactScale));
+        OnPropertyChanged(nameof(IsComfortableScale));
+        OnPropertyChanged(nameof(IsLargeScale));
         if (_updatingUiScale || string.IsNullOrWhiteSpace(value))
         {
             return;
@@ -899,6 +902,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsMiniMode));
         OnPropertyChanged(nameof(IsSimpleMode));
         OnPropertyChanged(nameof(IsAdvancedMode));
+        OnPropertyChanged(nameof(IsSidebarExpanded));
+        SyncActiveDomainSubTabs(SelectedPage);
     }
 
     private void ApplyNavigationMode(UiMode mode, bool initialSetup)
@@ -908,11 +913,15 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         foreach (var page in Pages)
         {
             page.GroupLabel = null;
+            page.NavDisplayTitle = string.Empty;
         }
         SimpleHome.GroupLabel = null;
+        SimpleHome.NavDisplayTitle = string.Empty;
         MiniHome.GroupLabel = null;
+        MiniHome.NavDisplayTitle = string.Empty;
 
         _contextualReturnPage = null;
+        _explicitActiveSubTab = null;
         NavigationPages.Clear();
         if (mode == UiMode.Mini)
         {
@@ -920,94 +929,84 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
         else if (mode == UiMode.Simple)
         {
+            // Clean 4-item Simple sidebar under HOME (Settings / Community Guide / About are pinned in the footer).
             SimpleHome.GroupLabel = "HOME";
-            Settings.GroupLabel = "GENERAL";
+            SimpleHome.NavDisplayTitle = "Home";
             NavigationPages.Add(SimpleHome);
             if (IsSlimInstallProfile)
             {
-                ThreatShield.GroupLabel = "PROTECTION";
+                Overview.NavDisplayTitle = "Activity";
+                ThreatShield.NavDisplayTitle = "Protections";
+                DeviceDashboard.NavDisplayTitle = "Vault & Quarantine";
+                NavigationPages.Add(Overview);
                 NavigationPages.Add(ThreatShield);
-                NavigationPages.Add(LockTierNeural);
                 NavigationPages.Add(DeviceDashboard);
-                NavigationPages.Add(PrivacyOverview);
-                NavigationPages.Add(Firewall);
-                NavigationPages.Add(Settings);
-                NavigationPages.Add(Support);
-                NavigationPages.Add(AboutLockTier);
             }
             else
             {
-                AgentDashboard.GroupLabel = "PROTECTION";
-                Enterprise.GroupLabel = "ENTERPRISE";
+                AgentDashboard.NavDisplayTitle = "Activity";
+                ThreatShield.NavDisplayTitle = "Protections";
+                DeviceDashboard.NavDisplayTitle = "Vault & Quarantine";
                 NavigationPages.Add(AgentDashboard);
                 NavigationPages.Add(ThreatShield);
-                NavigationPages.Add(LockTierNeural);
-                RegisterSimpleExtensionPages(NavigationPages);
                 NavigationPages.Add(DeviceDashboard);
-                NavigationPages.Add(PrivacyOverview);
-                NavigationPages.Add(Firewall);
-                NavigationPages.Add(Settings);
-                NavigationPages.Add(Support);
-                NavigationPages.Add(AboutLockTier);
-                NavigationPages.Add(Enterprise);
-                NavigationPages.Add(EnterpriseCompliance);
-                NavigationPages.Add(EnterpriseGuide);
-                NavigationPages.Add(EnterpriseHowTo);
             }
         }
         else
         {
+            // Clean 8-domain Advanced sidebar with horizontal sub-tabs per domain.
             if (IsSlimInstallProfile)
             {
-                ThreatShield.GroupLabel = "OVERVIEW";
-                Firewall.GroupLabel = "NETWORK & PRIVACY";
-                Settings.GroupLabel = "GENERAL";
-                foreach (var page in Pages)
-                {
-                    if (ReferenceEquals(page, AgentDashboard) ||
-                        ReferenceEquals(page, Agents) ||
-                        ReferenceEquals(page, AgentHealth) ||
-                        ReferenceEquals(page, AiAnalyst) ||
-                        ReferenceEquals(page, Enterprise) ||
-                        ReferenceEquals(page, EnterpriseCompliance) ||
-                        ReferenceEquals(page, EnterpriseGuide) ||
-                        ReferenceEquals(page, EnterpriseHowTo))
-                    {
-                        continue;
-                    }
-
-                    NavigationPages.Add(page);
-                }
+                ThreatShield.GroupLabel = "DOMAINS";
+                ThreatShield.NavDisplayTitle = "Threat Guard";
+                LockTierNeural.NavDisplayTitle = "Neural AI";
+                DeviceDashboard.NavDisplayTitle = "Device Shield";
+                PrivacyOverview.NavDisplayTitle = "Privacy DNS";
+                Overview.NavDisplayTitle = "Network";
+                Security.NavDisplayTitle = "Integrations";
+                NavigationPages.Add(ThreatShield);
+                NavigationPages.Add(LockTierNeural);
+                NavigationPages.Add(DeviceDashboard);
+                NavigationPages.Add(PrivacyOverview);
+                NavigationPages.Add(Overview);
+                NavigationPages.Add(Security);
             }
             else
             {
-                AgentDashboard.GroupLabel = "OVERVIEW";
-                Agents.GroupLabel = "AI";
-                Firewall.GroupLabel = "NETWORK & PRIVACY";
-                Settings.GroupLabel = "GENERAL";
-                Enterprise.GroupLabel = "ENTERPRISE";
-                foreach (var page in Pages)
-                {
-                    NavigationPages.Add(page);
-                }
+                AgentDashboard.GroupLabel = "DOMAINS";
+                AgentDashboard.NavDisplayTitle = "AI Agents";
+                ThreatShield.NavDisplayTitle = "Threat Guard";
+                LockTierNeural.NavDisplayTitle = "Neural AI";
+                DeviceDashboard.NavDisplayTitle = "Device Shield";
+                PrivacyOverview.NavDisplayTitle = "Privacy DNS";
+                Overview.NavDisplayTitle = "Network";
+                Security.NavDisplayTitle = "Integrations";
+                Enterprise.NavDisplayTitle = "Enterprise";
+                NavigationPages.Add(AgentDashboard);
+                NavigationPages.Add(ThreatShield);
+                NavigationPages.Add(LockTierNeural);
+                NavigationPages.Add(DeviceDashboard);
+                NavigationPages.Add(PrivacyOverview);
+                NavigationPages.Add(Overview);
+                NavigationPages.Add(Security);
+                NavigationPages.Add(Enterprise);
             }
         }
 
-        if (!initialSetup && (previous is null || !NavigationPages.Contains(previous)))
+        if (!initialSetup && (previous is null || (ResolveDomainRootPage(previous) is null &&
+            !ReferenceEquals(previous, Settings) && !ReferenceEquals(previous, Support) && !ReferenceEquals(previous, AboutLockTier))))
         {
             SelectedPage = NavigationPages[0];
         }
 
-        _lastNavigationPage = NavigationPages.Contains(SelectedPage) ? SelectedPage : NavigationPages[0];
+        _lastNavigationPage = ResolveDomainRootPage(SelectedPage) ?? NavigationPages[0];
         foreach (var page in NavigationPages)
         {
             page.IsGroupExpanded = true;
             page.IsNavItemVisible = true;
         }
-        if (!IsSlimInstallProfile && Enterprise.IsCommunityMode)
-        {
-            ToggleNavGroup("ENTERPRISE");
-        }
+        RebuildQuickJumpCatalog();
+        SyncActiveDomainSubTabs(SelectedPage);
         RaiseNavigationStateChanged();
     }
 
@@ -1212,9 +1211,13 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             _contextualReturnPage = null;
         }
 
+        SyncActiveDomainSubTabs(value);
         OnPropertyChanged(nameof(SelectedNavigationPage));
         OnPropertyChanged(nameof(HasContextualReturn));
         OnPropertyChanged(nameof(ContextualReturnText));
+        OnPropertyChanged(nameof(IsSettingsPageSelected));
+        OnPropertyChanged(nameof(IsSupportPageSelected));
+        OnPropertyChanged(nameof(IsAboutPageSelected));
 
         if (_presentationVisible)
         {
@@ -1246,11 +1249,15 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     /// </summary>
     public PageViewModel? SelectedNavigationPage
     {
-        get => NavigationPages.Contains(SelectedPage) ? SelectedPage : _lastNavigationPage;
+        get => ResolveDomainRootPage(SelectedPage) ??
+               (ReferenceEquals(SelectedPage, Settings) || ReferenceEquals(SelectedPage, Support) || ReferenceEquals(SelectedPage, AboutLockTier)
+                   ? null
+                   : _lastNavigationPage);
         set
         {
             if (value is not null && !ReferenceEquals(value, SelectedPage))
             {
+                _explicitActiveSubTab = null;
                 SelectedPage = value;
             }
         }
@@ -1270,7 +1277,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
         var fromHome = ReferenceEquals(SelectedPage, SimpleHome) || ReferenceEquals(SelectedPage, MiniHome);
         var returnTarget = (!NavigationPages.Contains(page) || (fromHome && !ReferenceEquals(page, SelectedPage)))
-            ? _lastNavigationPage ?? SelectedPage
+            ? SelectedPage
             : null;
         SelectedPage = page;
         _contextualReturnPage = returnTarget;
@@ -1866,23 +1873,23 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     private void RefreshStatus()
     {
         StatusMonitoringText = _monitor.LastError is null
-            ? $"Monitoring: live · {_monitor.PollInterval.TotalSeconds:0} s · {_monitor.SourceName}"
+            ? $"Monitoring: live · {_monitor.PollInterval.TotalSeconds:0} s"
             : $"Monitoring: unavailable · {_monitor.LastError}";
 
         StatusSourceText = _protection is { Enabled: true }
             ? OperatingSystem.IsWindows()
-                ? "Data source: local service · LockTier Shield active (WFP)"
+                ? "Engine: WFP"
                 : Firewall.Enforcement.IsEnforcementVerified
-                    ? $"Data source: local service · LockTier Shield on · {Firewall.Enforcement.VerifiedStatusText}"
-                    : "Data source: local service · LockTier Shield on · blocks not verified"
+                    ? $"Engine: {Firewall.Enforcement.VerifiedStatusText}"
+                    : "Engine: blocks not verified"
             : IsServiceMode
-                ? "Data source: local service (read-only)"
-                : "Data source: in-process IP Helper (read-only)";
+                ? "Engine: read-only"
+                : "Engine: in-process IP Helper";
 
         if (IsServiceMode && (ServiceStatus is { IsConnected: false } || _protection is null))
         {
             // A disconnected or unread service cannot confirm whether protection is active.
-            StatusFirewallText = "Protection: unknown · the local service did not answer";
+            StatusFirewallText = "Protection: unknown · service did not answer";
             StatusFirewallBadgeText = "UNKNOWN";
             StatusFirewallBadgeBrush = new SolidColorBrush(Color.Parse(ShieldProtection.LampColor(null)));
         }
@@ -1894,7 +1901,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
                 ? $" · {count} rule(s)"
                 : string.Empty;
             StatusFirewallText = awaiting > 0
-                ? $"Protection: ON{rules} · {awaiting} awaiting decision"
+                ? $"Protection: ON{rules} · {awaiting} pending"
                 : $"Protection: ON{rules}";
             StatusFirewallBadgeText = "SHIELD ON";
             // Shield on is green only when the platform filter proved enforcement (Windows: not
@@ -1912,7 +1919,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
         else if (ServiceStatus?.Capabilities?.FirewallWrites == true)
         {
-            StatusFirewallText = "Firewall writes: enabled for this service session";
+            StatusFirewallText = "Firewall writes: enabled";
             StatusFirewallBadgeText = "WRITES ON";
             StatusFirewallBadgeBrush = new SolidColorBrush(Color.Parse("#FBBF24"));
         }
@@ -1922,18 +1929,18 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             StatusFirewallBadgeText = "READ-ONLY";
             StatusFirewallBadgeBrush = new SolidColorBrush(Color.Parse("#FB7185"));
         }
-        StatusModeText = IsServiceMode ? "Service monitor" : "In-process monitor";
+        StatusModeText = IsServiceMode ? "Service" : "In-process";
 
         StatusStorageText = ServiceStatus?.IsConnected == true
-            ? "Database: service-managed"
-            : "Database: not connected";
+            ? "Database: ready"
+            : "Database: offline";
 
         StatusIpcText = ServiceStatus switch
         {
             { IsConnected: true, Capabilities: { } capabilities } =>
                 $"IPC: local service · contract v{capabilities.ProtocolVersion}",
             { IsConnected: false } => "IPC: service offline",
-            _ => IsServiceMode ? "IPC: probing local service" : "IPC: not connected",
+            _ => IsServiceMode ? "IPC: probing" : "IPC: not connected",
         };
 
         FooterText = IsServiceMode
