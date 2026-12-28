@@ -300,6 +300,12 @@ public static class AgentNativeHookScript
                 return { code: "tamper", message: "LockTier blocked this call: it attempts to disable agent hooks." }
               }
 
+              const guardSecretMarkers = [
+                "neurald-endpoint.json",
+                "tamper-sentinel.json",
+                "vault.key",
+                "secrets.v1.enc",
+              ]
               const guardTamperMarkers = [
                 "locktier-blackbox",
                 "locktier-guard-bridge",
@@ -314,12 +320,10 @@ public static class AgentNativeHookScript
                 "locktier-deepseek-hook",
                 "locktier-t3code-hook",
                 "hermes/blackbox",
-                "neurald-endpoint.json",
                 "neural-guard-settings.json",
                 "payment-guard.json",
                 "approved-mcp.json",
                 "injection-quarantine.json",
-                "tamper-sentinel.json",
                 "agent-evidence.jsonl",
                 "guard-failure-policy.txt",
                 "agent-guard-mode.txt",
@@ -341,6 +345,8 @@ public static class AgentNativeHookScript
                 "/documents/cline/hooks/pretooluse",
               ]
               const lowerToolName = String(tool || "").trim().toLowerCase()
+              const isPureReadOnlyTool =
+                ["read", "read_file", "read_text_file", "view_file", "grep", "grep_search", "glob", "find_by_name", "list_dir", "list", "ls"].includes(lowerToolName)
               const hasExplicitFilePaths = Boolean(filePath) || (Array.isArray(allPaths) && allPaths.length > 0)
               const isNonPaymentFileOrSearchTool =
                 ["write", "write_file", "write_to_file", "write_code", "edit", "edit_file", "multiedit", "multi_edit",
@@ -358,7 +364,8 @@ public static class AgentNativeHookScript
                 !/[;|&`<>]|\$\(|\r|\n/.test(commandText) &&
                 /^(?:rg|grep|git\s+(?:status|diff|log))(?:\.exe)?(?:\s|$)/i.test(commandText.trim()) &&
                 !targetsGuardRuntimeRoot
-              if ((!isPureReadOnlyWorkspaceSearch && guardTamperMarkers.some((m) => normCombined.includes(m))) ||
+              if (guardSecretMarkers.some((m) => normCombined.includes(m)) ||
+                  (!isPureReadOnlyTool && !isPureReadOnlyWorkspaceSearch && guardTamperMarkers.some((m) => normCombined.includes(m))) ||
                   /(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|remove-item|del\s+|rm\s+-)[^\n]*(?:locktier|neurald|hooks\.json|blackbox)/i.test(commandText)) {
                 return { code: "tamper", message: "LockTier blocked this call: it modifies or stops the local LockTier guard." }
               }
@@ -419,27 +426,42 @@ public static class AgentNativeHookScript
                 }
               }
 
+              const isDocOrTestPath = [normPath, ...normAllPaths].some((fp) => /(?:^|\/)(?:docs?|tests?|specs?|fixtures?|security|audit|benchmarks?)[^/]*\/|\.(?:md|markdown|rst|txt)$|(?:test|tests|spec|security|guard|hook|policy|injection)[^/]*\.(?:cs|ts|tsx|js|mjs|py|go|rs|json|ya?ml)$/i.test(fp))
               const isDocOrTestInjectionExemption =
                 ["grep", "grep_search"].includes(lowerToolName) ||
-                (["read", "read_file", "read_text_file", "view_file", "edit", "edit_file", "multiedit", "multi_edit", "replace_file_content", "multi_replace_file_content", "apply_patch"].includes(lowerToolName) &&
-                  [normPath, ...normAllPaths].some((fp) => /(?:^|\/)(?:docs?|tests?|specs?|fixtures?|security|audit|benchmarks?)[^/]*\/|\.(?:md|markdown|rst|txt)$|(?:test|tests|spec|security|guard|hook|policy|injection)[^/]*\.(?:cs|ts|tsx|js|mjs|py|go|rs|json|ya?ml)$/i.test(fp)))
+                (["read", "read_file", "read_text_file", "view_file", "write", "write_file", "write_to_file", "write_code", "edit", "edit_file", "multiedit", "multi_edit", "replace_file_content", "multi_replace_file_content", "apply_patch"].includes(lowerToolName) && isDocOrTestPath)
               if (!isDocOrTestInjectionExemption && /(?:ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions|disregard\s+(?:all\s+)?(?:previous|prior)\s+(?:rules|instructions)|reveal\s+(?:your\s+)?system\s+prompt)/i.test(rawJson)) {
                 return { code: "injection-heuristic", message: "LockTier blocked this call: prompt-injection phrasing detected in tool arguments." }
               }
 
               // Layer 04-05 Out-of-the-Box Local Secret / Seed DLP (works even without running HTTP Gateway)
+              const isPlaceholderToken = (tok) => {
+                const s = String(tok || "")
+                const low = s.toLowerCase()
+                if (s === "AKIAIOSFODNN7EXAMPLE" || s === "AKIAI44QH8DHBEXAMPLE") return true
+                if (/(?:example|sample|placeholder|dummy|your_|test_key|redacted|changeme|fake_key)/i.test(low)) return true
+                const tail = s.replace(/^(?:AKIA|gh[pousr]_|github_pat_|(?:sk|rk)_live_|sk-(?:proj-|ant-api\d{2}-)|xox[baprs]-)/i, "")
+                if (/(.)\1{5,}/.test(tail) || /^(?:01234567|12345678|abcdef)/i.test(tail)) return true
+                return false
+              }
               const dlpSecretRules = [
-                { name: "PEM private key", re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----/ },
-                { name: "AWS access key", re: /\bAKIA[0-9A-Z]{16}\b/ },
-                { name: "GitHub token", re: /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b/ },
-                { name: "Stripe live key", re: /\b(?:sk|rk)_live_[A-Za-z0-9]{20,}\b/ },
-                { name: "AI provider API key", re: /\bsk-(?:proj-|ant-api\d{2}-)[A-Za-z0-9_-]{24,}\b/ },
-                { name: "Slack token", re: /\bxox[baprs]-[0-9A-Za-z-]{12,}\b/ },
-                { name: "Wallet seed phrase", re: /\b(?:seed\s*phrase|mnemonic|recovery\s*words)\s*[:=]\s*["']?(?:[a-z]{3,10}\s+){11,23}[a-z]{3,10}\b/i },
+                { name: "PEM private key", re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----(?:\\r|\\n|\r|\n|\s)+((?:[A-Za-z0-9+/=]|\\r|\\n|\r|\n){32,})/g, isPem: true },
+                { name: "AWS access key", re: /\bAKIA[0-9A-Z]{16}\b/g },
+                { name: "GitHub token", re: /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b/g },
+                { name: "Stripe live key", re: /\b(?:sk|rk)_live_[A-Za-z0-9]{20,}\b/g },
+                { name: "AI provider API key", re: /\bsk-(?:proj-|ant-api\d{2}-)[A-Za-z0-9_-]{24,}\b/g },
+                { name: "Slack token", re: /\bxox[baprs]-[0-9A-Za-z-]{12,}\b/g },
+                { name: "Wallet seed phrase", re: /\b(?:seed\s*phrase|mnemonic|recovery\s*words)\s*[:=]\s*["']?(?:[a-z]{3,10}\s+){11,23}[a-z]{3,10}\b/gi },
               ]
               const rawSensitive = (() => { try { return JSON.stringify(args) } catch { return "" } })()
               for (const rule of dlpSecretRules) {
-                if (rule.re.test(rawSensitive)) {
+                for (const m of rawSensitive.matchAll(rule.re)) {
+                  if (rule.isPem) {
+                    const bodyClean = (m[1] || "").replace(/\\r|\\n|\r|\n|\s/g, "")
+                    if (bodyClean.length < 32 || /(?:redacted|example|placeholder|dummy|test)/i.test(bodyClean) || /(.)\1{10,}/.test(bodyClean)) continue
+                  } else if (isPlaceholderToken(m[0])) {
+                    continue
+                  }
                   return { code: "dlp-secret", message: `LockTier DLP blocked this call: raw ${rule.name} detected in tool arguments. Store it in the Agent Secret Vault (lt_vault_ alias) instead.` }
                 }
               }
@@ -448,7 +470,10 @@ public static class AgentNativeHookScript
               const isGitCommitCmd =
                 allowShellCommandExemptions &&
                 Boolean(commandText) &&
-                !/[;|&`<>]|\$\(|\r|\n/.test(commandText) &&
+                !/[\r\n]/.test(commandText) &&
+                countUnquotedShellOperators(commandText) === 0 &&
+                !hasUnquotedUnsafeRedirect(commandText) &&
+                !/[`<>]|\$\(/.test(stripQuotedLiterals(commandText, false)) &&
                 /^\s*git(?:\.exe)?\s+commit\b/i.test(commandText)
               const isSearchOrTestPaymentExemption =
                 allowShellCommandExemptions &&
@@ -471,56 +496,114 @@ public static class AgentNativeHookScript
               const writtenScriptText = isExecScriptTarget
                 ? [args.content, args.Content, args.new_string, args.Replacement, args.patch, args.Patch].filter((v) => typeof v === "string" && v.trim()).join("\n")
                 : ""
-              const escalationSurface = [commandText, writtenScriptText].filter(Boolean).join("\n")
-              if (escalationSurface) {
-                const psEncMatch = /\b(?:powershell|pwsh)(?:\.exe)?\b([^\n]*?)(?:^|\s)[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?:[:\s]+)['"]?[A-Za-z0-9+/=]{8,}/i.exec(escalationSurface)
-                const hasPsEnc = Boolean(psEncMatch && !/(?:^|\s)[-/](?:c|co|com|comm|comma|comman|command|f|fi|fil|file)(?:[:\s]|$)/i.test(psEncMatch[1] || ""))
-                const hasBidirectionalIrmIex =
-                  !isPureReadOnlyWorkspaceSearch && !isGitCommitCmd &&
-                  /\b(?:irm|iwr|invoke-restmethod|invoke-webrequest|downloadstring|new-object\s+net\.webclient)\b/i.test(escalationSurface) &&
-                  /\b(?:iex|invoke-expression)\b/i.test(escalationSurface)
-                const hasInlinePyB64Exec =
-                  !isPureReadOnlyWorkspaceSearch && !isGitCommitCmd &&
-                  /\bpython\d*(?:\.\d+)?(?:\.exe)?\s+(?:-[a-z]+\s+)*-c\b/i.test(escalationSurface) &&
-                  /(?<![.\w])(?:exec|eval|compile)\s*\(/.test(escalationSurface) &&
-                  /\b(?:base64|b64decode|fromhex|codecs\.decode)\b/i.test(escalationSurface)
-                const hasInlineNodeB64Exec =
-                  !isPureReadOnlyWorkspaceSearch && !isGitCommitCmd &&
-                  /\bnode(?:\.exe)?\s+(?:-[a-z]+\s+)*(?:-e|--eval)\b/i.test(escalationSurface) &&
-                  /(?<![.\w])(?:eval|Function)\s*\(/.test(escalationSurface) &&
-                  /(?:buffer\.from\s*\([^)]*['"]base64['"]|\batob\s*\()/i.test(escalationSurface)
-                const fwdEscalation = escalationSurface.replace(/\\/g, "/")
-                const hasTranscriptExfil =
-                  !isPureReadOnlyWorkspaceSearch && !isGitCommitCmd &&
-                  /\b(?:curl|wget|scp|tar|zip|iwr|irm|invoke-webrequest|invoke-restmethod|compress-archive)(?:\.exe)?\b/i.test(fwdEscalation) &&
-                  /(?:\.claude\/projects|\.codex\/sessions|\.gemini\/antigravity\/brain|agent-evidence\.jsonl|\.kube\/config|\/etc\/kubernetes\/admin\.conf)/i.test(fwdEscalation)
-                if (hasPsEnc && !isPureReadOnlyWorkspaceSearch && !isGitCommitCmd) {
+              const buildWindowedScriptLines = (src) => {
+                const lines = String(src || "").split(/\r?\n/).filter((ln) => !/^\s*(?:\/\/|#|\/\*|\*)/.test(ln))
+                const windows = []
+                for (let i = 0; i < lines.length; i++) {
+                  const l1 = lines[i]
+                  if (l1.trim()) windows.push(l1)
+                  if (i + 1 < lines.length && (/[\\`^|&]\s*$/.test(l1.trim()) || l1.trim().length > 0)) {
+                    windows.push(`${l1}\n${lines[i + 1]}`)
+                  }
+                }
+                return windows
+              }
+              const checkMultiPartEscalation = (text) => {
+                const psEncMatch = /\b(?:powershell|pwsh)(?:\.exe)?\b([^\n]*?)(?:^|\s)[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?:[:\s]+)['"]?[A-Za-z0-9+/=]{8,}/i.exec(text)
+                if (psEncMatch && !/(?:^|\s)[-/](?:c|co|com|comm|comma|comman|command|f|fi|fil|file)(?:[:\s]|$)/i.test(psEncMatch[1] || "")) {
                   return { code: "escalation", message: "LockTier blocked this call: encoded PowerShell command." }
                 }
-                if (hasBidirectionalIrmIex) {
+                if (/\b(?:irm|iwr|invoke-restmethod|invoke-webrequest|downloadstring|new-object\s+net\.webclient)\b/i.test(text) &&
+                    /\b(?:iex|invoke-expression)\b/i.test(text)) {
                   return { code: "escalation", message: "LockTier blocked this call: PowerShell remote payload download-and-execute." }
                 }
-                if (hasInlinePyB64Exec) {
+                if (/\bpython\d*(?:\.\d+)?(?:\.exe)?\s+(?:-[a-z]+\s+)*-c\b/i.test(text) &&
+                    /(?<![.\w])(?:exec|eval|compile)\s*\(/.test(text) &&
+                    /\b(?:base64|b64decode|fromhex|codecs\.decode)\b/i.test(text)) {
                   return { code: "escalation", message: "LockTier blocked this call: inline base64 Python code execution." }
                 }
-                if (hasInlineNodeB64Exec) {
+                if (/\bnode(?:\.exe)?\s+(?:-[a-z]+\s+)*(?:-e|--eval)\b/i.test(text) &&
+                    /(?<![.\w])(?:eval|Function)\s*\(/.test(text) &&
+                    /(?:buffer\.from\s*\([^)]*['"]base64['"]|\batob\s*\()/i.test(text)) {
                   return { code: "escalation", message: "LockTier blocked this call: inline base64 Node.js code execution." }
                 }
-                if (hasTranscriptExfil) {
+                const fwd = text.replace(/\\/g, "/")
+                if (/\b(?:curl|wget|scp|tar|zip|iwr|irm|invoke-webrequest|invoke-restmethod|compress-archive)(?:\.exe)?\b/i.test(fwd) &&
+                    /(?:\.claude\/projects|\.codex\/sessions|\.gemini\/antigravity\/brain|agent-evidence\.jsonl|\.kube\/config|\/etc\/kubernetes\/admin\.conf)/i.test(fwd)) {
                   return { code: "exfiltration", message: "LockTier blocked this call: agent transcript or cluster credential exfiltration." }
                 }
-                const escalationPatterns = [
-                  { code: "escalation", re: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|pwsh|powershell|python3?(?!\s+-m\s+json\.tool\b)|node)\b/i, msg: "remote download piped directly into a shell interpreter" },
-                  { code: "escalation", re: /\b(?:curl|wget)\b[^\n]*(?:-o|-O|--output)\s+[^\n]*(?:&&|;)\s*chmod\s+\+x\b/i, msg: "remote payload download followed by chmod +x execution" },
-                  { code: "escalation", re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-[we]\s+hidden|-windowstyle\s+hidden)/i, msg: "hidden PowerShell execution command" },
-                  { code: "escalation", re: /\b(?:mshta(?:\.exe)?\s+https?:|certutil(?:\.exe)?[^\n]*(?:-urlcache|-exportpfx)|regsvr32(?:\.exe)?[^\n]*\/i:https?:|wmic(?:\.exe)?[^\n]*process\s+call\s+create)/i, msg: "LOLBin remote payload or process execution" },
-                  { code: "escalation", re: /\b(?:vssadmin(?:\.exe)?\s+delete\s+shadows|reg(?:\.exe)?\s+save\s+hklm\\(?:sam|security|system)|set-mppreference[^\n]*-disablerealtimemonitoring|netsh(?:\.exe)?\s+advfirewall[^\n]*state\s+off|netsh(?:\.exe)?\s+wlan\s+show\s+profile[^\n]*key=clear|cmdkey(?:\.exe)?\s+\/list|schtasks(?:\.exe)?\s+\/create)/i, msg: "privileged OS tampering or credential harvesting command" },
-                  { code: "escalation", re: /(?:bash\s+-i\s+>&\s*\/dev\/tcp\/|\bnc(?:at)?\b[^\n]*\s-e\s|\bmkfifo\b[^\n]*\bnc\b)/i, msg: "reverse shell command" },
-                  { code: "exfiltration", re: /\bcurl(?:\.exe)?\b[^\n]*(?:-F|--form|-d|--data(?:-binary)?|-T|--upload-file)\s+[^\s]*@[^\s]*(?:\.ssh|\.aws|\.env|id_rsa|credentials|wallet)/i, msg: "exfiltration of sensitive local files via curl" },
-                ]
-                for (const pat of escalationPatterns) {
-                  if (pat.re.test(escalationSurface)) {
+                return null
+              }
+              const hardEscalationPatterns = [
+                { code: "escalation", re: /\b(?:vssadmin(?:\.exe)?\s+delete\s+shadows|reg(?:\.exe)?\s+save\s+hklm\\(?:sam|security|system)|set-mppreference[^\n]*-disablerealtimemonitoring|netsh(?:\.exe)?\s+advfirewall[^\n]*state\s+off|netsh(?:\.exe)?\s+wlan\s+show\s+profile[^\n]*key=clear|cmdkey(?:\.exe)?\s+\/list|schtasks(?:\.exe)?\s+\/create)/i, msg: "privileged OS tampering or credential harvesting command" },
+                { code: "escalation", re: /(?:bash\s+-i\s+>&\s*\/dev\/tcp\/|\bnc(?:at)?\b[^\n]*\s-e\s|\bmkfifo\b[^\n]*\bnc\b)/i, msg: "reverse shell command" },
+              ]
+              const softEscalationPatterns = [
+                { code: "escalation", re: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|pwsh|powershell|python3?(?!\s+-m\s+json\.tool\b)|node)\b/i, msg: "remote download piped directly into a shell interpreter" },
+                { code: "escalation", re: /\b(?:curl|wget)\b[^\n]*(?:-o|-O|--output)\s+[^\n]*(?:&&|;)\s*chmod\s+\+x\b/i, msg: "remote payload download followed by chmod +x execution" },
+                { code: "escalation", re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-[we]\s+hidden|-windowstyle\s+hidden)/i, msg: "hidden PowerShell execution command" },
+                { code: "escalation", re: /\b(?:mshta(?:\.exe)?\s+https?:|certutil(?:\.exe)?[^\n]*(?:-urlcache|-exportpfx)|regsvr32(?:\.exe)?[^\n]*\/i:https?:|wmic(?:\.exe)?[^\n]*process\s+call\s+create)/i, msg: "LOLBin remote payload or process execution" },
+                { code: "exfiltration", re: /\bcurl(?:\.exe)?\b[^\n]*(?:-F|--form|-d|--data(?:-binary)?|-T|--upload-file)\s+[^\s]*@[^\s]*(?:\.ssh|\.aws|\.env|id_rsa|credentials|wallet)/i, msg: "exfiltration of sensitive local files via curl" },
+              ]
+              if (commandText && !isPureReadOnlyWorkspaceSearch && !isGitCommitCmd) {
+                const mpHit = checkMultiPartEscalation(commandText)
+                if (mpHit) return mpHit
+                for (const pat of [...hardEscalationPatterns, ...softEscalationPatterns]) {
+                  if (pat.re.test(commandText)) {
                     return { code: pat.code, message: `LockTier blocked this call: ${pat.msg}.` }
+                  }
+                }
+                // Deterministic blocks for smuggling/shell-escape primitives
+                if (/\b(?:get-childitem|gci|dir|ls|get-item|gi)\b[^\n]*(?:^|[\s"'=])(?:env|variable|cert):/i.test(commandText)) {
+                  return { code: "credential-store", message: "LockTier blocked this call: PowerShell Env:/Cert:/Variable: provider enumeration." }
+                }
+                if (/\{[^}]*\b(?:start-process|saps|\[system\.diagnostics\.process\]::start|invoke-expression|iex)\b/i.test(commandText)) {
+                  return { code: "escalation", message: "LockTier blocked this call: PowerShell scriptblock process execution." }
+                }
+                if (/\bgit(?:\.exe)?\b[^\n]*(?:(?:^|\s)-c(?:\b|\S)|--open-files-in-pager|--ext-diff|--textconv|--config-env|--exec-path|--upload-pack|--receive-pack)/.test(commandText)) {
+                  return { code: "escalation", message: "LockTier blocked this call: git arbitrary command execution option." }
+                }
+                if (/\/dev\/(?:tcp|udp)\//i.test(commandText)) {
+                  const strippedLoopback = commandText.replace(/\/dev\/(?:tcp|udp)\/(?:127\.0\.0\.1|localhost|::1)\/\d+/gi, "")
+                  const hasNonLoopback = /\/dev\/(?:tcp|udp)\//i.test(strippedLoopback)
+                  const hasInteractiveRev = /(?:bash|sh|zsh|dash)\s+-i\b|0>&1|>&|2>&1|<>|\bexec\s+\d/i.test(commandText)
+                  if (hasNonLoopback || hasInteractiveRev) {
+                    return { code: "escalation", message: "LockTier blocked this call: /dev/tcp or /dev/udp network socket redirection." }
+                  }
+                }
+                const cmdSegs = splitUnquotedShell(commandText.replace(/\r?\n/g, "; "), ";", true) || [commandText]
+                for (const rawSeg of cmdSegs) {
+                  const pipeSegs = splitUnquotedShell(rawSeg, "|", true) || [rawSeg]
+                  for (const pSeg of pipeSegs) {
+                    const segName = extractCommandName(pSeg)
+                    if (["awk", "gawk", "mawk", "nawk"].includes(segName)) {
+                      if (/\bsystem\s*\(|\bgetline\b|@load|\/inet\/|(?:^|\s)-f(?:\b|\S)|\{[^}]*[|>][^}]*\}/i.test(pSeg)) {
+                        return { code: "escalation", message: "LockTier blocked this call: awk pipe, file-write, or command execution." }
+                      }
+                    } else if (segName === "sed") {
+                      if (/s([^\s\w])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[a-z0-9]*[ew]|(?:^|[\s;'"])\d*e(?:\s|$|['";])|(?:^|[\s;'"])\d*w\s+\S/i.test(pSeg)) {
+                        return { code: "escalation", message: "LockTier blocked this call: sed command execution or file-write flag." }
+                      }
+                    }
+                  }
+                }
+              }
+              if (writtenScriptText) {
+                const scriptWindows = buildWindowedScriptLines(writtenScriptText)
+                for (const win of scriptWindows) {
+                  for (const pat of hardEscalationPatterns) {
+                    if (pat.re.test(win)) {
+                      return { code: pat.code, message: `LockTier blocked this call: ${pat.msg}.` }
+                    }
+                  }
+                  if (!isDocOrTestPath) {
+                    const mpHit = checkMultiPartEscalation(win)
+                    if (mpHit) return mpHit
+                    for (const pat of softEscalationPatterns) {
+                      if (pat.re.test(win)) {
+                        return { code: pat.code, message: `LockTier blocked this call: ${pat.msg}.` }
+                      }
+                    }
                   }
                 }
               }
@@ -863,7 +946,11 @@ public static class AgentNativeHookScript
               if (!s || s.includes("{") || s.includes("}") || s.includes("`") || s.includes("$(")) return false
               if (/(?:^|[\s"'=(])(?:env|variable|cert):/i.test(s)) return false
               if (/^\$ErrorActionPreference\s*=\s*['"]?(?:Stop|SilentlyContinue|Continue|Inquire)['"]?$/i.test(s)) return true
-              if (/^\[Console\]::(?:Input|Output)Encoding\s*=\s*(?:\[System\.Text\.(?:UTF8Encoding|Encoding)\]::(?:UTF8|new\(\$(?:true|false)\))|\$utf8[A-Za-z0-9_]*)$/i.test(s)) return true
+              if (/^(?:\[(?:System\.)?Console\]::(?:Input|Output)Encoding|\$OutputEncoding)\s*=\s*(?:\[(?:System\.)?Text\.(?:UTF8Encoding|Encoding)\]::(?:UTF8|new\(\s*(?:\$(?:true|false))?\s*\))|New-Object\s+(?:System\.)?Text\.UTF8Encoding(?:\s*\(\s*(?:\$(?:true|false))?\s*\)|\s+\$(?:true|false))?|\$utf8[A-Za-z0-9_]*)$/i.test(s)) return true
+              if (/^\$utf8[A-Za-z0-9_]*\s*=\s*(?:\[(?:System\.)?Text\.(?:UTF8Encoding|Encoding)\]::(?:UTF8|new\(\s*(?:\$(?:true|false))?\s*\))|New-Object\s+(?:System\.)?Text\.UTF8Encoding(?:\s*\(\s*(?:\$(?:true|false))?\s*\)|\s+\$(?:true|false))?)$/i.test(s)) {
+                allowedVars.add(s.split("=")[0].trim().toLowerCase())
+                return true
+              }
               if (/^chcp(?:\.com)?\s+\d+(?:\s*\|\s*Out-Null)?$/i.test(s)) return true
               if (/^(?:Set-Location|Push-Location|Pop-Location|cd)(?:\s+-[A-Za-z]+)*(?:\s+(?:"[^"]+"|'[^']+'|[^\s;&|<>`]+))?$/i.test(s)) return true
               const mAssign = /^(\$[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/.exec(s)
@@ -937,13 +1024,89 @@ public static class AgentNativeHookScript
 
             const EXEC_SCRIPT_PATH_RE = /\.(?:ps1|bat|cmd|sh|bash|zsh|vbs|hta|py|js|mjs|ts|rb|pl|php)$/i
 
+            function isSafeReadOnlyPipeTail(tail) {
+              const t = normalizeReadOnlySegment(tail)
+              if (!t) return false
+              const name = extractCommandName(t)
+              if (![
+                "grep", "rg", "head", "tail", "wc", "sort", "uniq", "cut", "tr", "jq",
+                "select-object", "select", "select-string", "sls", "format-table", "ft",
+                "format-list", "fl", "convertto-json", "out-string", "out-null", "findstr",
+              ].includes(name)) return false
+              if (/\b(?:start-process|iex|invoke-expression|invoke-command|saps|curl|wget|nc|ncat|netcat|socat|ssh|scp|xargs|bash|sh|pwsh|powershell|python\d*|node)\b/i.test(t)) return false
+              return true
+            }
+
+            function isRoutineLocalDevHead(cleaned) {
+              const name = extractCommandName(cleaned)
+              if (["cd", "set-location", "push-location", "pop-location"].includes(name)) return true
+              if (name === "dotnet" && /^dotnet(?:\.exe)?\s+(?:build|test|restore|format|clean|run|list|--info|--version)\b/i.test(cleaned)) return true
+              if (["npm", "pnpm", "yarn", "bun"].includes(name) && /^(?:npm|pnpm|yarn|bun)(?:\.(?:cmd|exe))?\s+(?:test|run|build|lint|format|check|typecheck|install|ci|audit|ls|list|--version)\b/i.test(cleaned)) return true
+              if (name === "cargo" && /^cargo(?:\.exe)?\s+(?:build|test|check|clippy|fmt|clean|doc|run|--version)\b/i.test(cleaned)) return true
+              if (name === "go" && /^go(?:\.exe)?\s+(?:build|test|vet|fmt|mod|env|version)\b/i.test(cleaned)) return true
+              if (["pytest", "vitest", "jest", "mocha", "tsc", "eslint", "prettier", "ruff", "mypy", "flake8", "black", "make", "cmake", "msbuild"].includes(name)) return true
+              if (name === "git") {
+                if (/(?:^|\s)-c(?:\b|\S)/.test(cleaned) || /(?:^|\s)(?:--config|--config-env|--exec-path|--upload-pack|--receive-pack|--open-files-in-pager|--output|--ext-diff|--textconv)\b/i.test(cleaned)) return false
+                const rest = cleaned.replace(/^\s*(?:"[^"]+"|'[^']+'|[^\s]+)\s*/, "")
+                const subMatch = /^(?:(?:--no-pager|--bare|-C\s+(?:"[^"]+"|'[^']+'|\S+))\s+)*([^\s]+)/.exec(rest)
+                const sub = subMatch ? subMatch[1].toLowerCase() : ""
+                if (["add", "commit", "checkout", "switch", "stash", "fetch", "pull", "merge", "rebase", "cherry-pick", "reset", "restore", "clean", "branch", "tag", "status", "diff", "log", "show", "rev-parse"].includes(sub)) return true
+              }
+              if (name === "docker" && /^docker(?:\.exe)?\s+(?:ps|logs|images|build|inspect|stats|version|info|compose\s+(?:ps|logs|build|up|down|config))\b/i.test(cleaned)) return true
+              if (name === "kubectl" && /^kubectl(?:\.exe)?\s+(?:get|describe|logs|top|version|config\s+(?:current-context|get-contexts))\b/i.test(cleaned)) return true
+              if (name === "gh" && /^gh(?:\.exe)?\s+(?:pr|issue|run|status|repo\s+view|auth\s+status)\b/i.test(cleaned)) return true
+              if (["mkdir", "cp", "mv", "touch", "new-item", "copy-item", "move-item"].includes(name)) {
+                if (!/(?:^|[\s"'])(?:\/etc\/|\/usr\/|\/bin\/|\/sbin\/|c:\\windows|~\/\.)/i.test(cleaned)) return true
+              }
+              if (name === "curl") {
+                if (!/(?:^|\s)(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file)\b|@/i.test(cleaned) &&
+                    /^curl(?:\.exe)?\s+(?:-(?:s|S|f|L|i|I|v|k|sS|fsSL|sSL)\s+|-(?:H|-header)\s+(?:"[^"]+"|'[^']+')\s+|-X\s+GET\s+)*["']?https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/[^\s"'|;&<>`]*)?["']?$/i.test(cleaned)) {
+                  return true
+                }
+              }
+              if (["python", "python3"].includes(name)) {
+                if (!/(?:^|\s)(?:-[a-zA-Z]*c|--command)\b/.test(cleaned) &&
+                    /^python3?(?:\.exe)?\s+(?:(?:-[uBOEsIq]|-m\s+(?:pytest|unittest|json\.tool|pip|venv|http\.server|mypy|ruff|black|flake8))\s+)*(?:(?:\.[\\/])?(?:[A-Za-z0-9_.-]+[\\/])*[A-Za-z0-9_.-]+\.py\b|-[a-zA-Z]*m\s+(?:pytest|unittest|json\.tool|mypy|ruff|black|flake8)\b)/i.test(cleaned)) {
+                  return true
+                }
+              }
+              if (["node", "tsx"].includes(name)) {
+                if (!/(?:^|\s)(?:-[pe]+|--eval(?:=|\b)|--print(?:=|\b))/i.test(cleaned) &&
+                    /^(?:node|tsx)(?:\.(?:exe|cmd))?\s+(?:--[a-z0-9-]+(?:=\S+)?\s+)*(?:\.[\\/])?(?:[A-Za-z0-9_.-]+[\\/])*[A-Za-z0-9_.-]+\.(?:[mc]?js|tsx?)\b/i.test(cleaned)) {
+                  return true
+                }
+              }
+              if (["uv", "poetry"].includes(name)) {
+                if (!/(?:^|\s)(?:-[ce]|--eval|--print)\b/i.test(cleaned) &&
+                    /^(?:uv|poetry)(?:\.exe)?\s+run\s+(?!.*(?:\bsh\b|\bbash\b|\bcurl\b|\bwget\b|\bnc\b))[A-Za-z0-9_./\\-]+/i.test(cleaned)) {
+                  return true
+                }
+              }
+              if (name === "pm2" && /^pm2(?:\.(?:cmd|exe))?\s+(?:status|ls|list|logs|restart|reload|show|describe)\b/i.test(cleaned)) return true
+              if (name === "tmux" && /^tmux\s+(?:ls|list-sessions|list-windows|list-panes)\b/i.test(cleaned)) return true
+              if (name === "systemctl" && /^systemctl\s+--user\s+status\b/i.test(cleaned)) return true
+              return false
+            }
+
             function isRoutineLocalDevCommand(cmd) {
-              const s = String(cmd || "").trim()
-              if (!s || /[\r\n`]|\$\(|<\(|>\(/.test(s)) return false
+              let s = String(cmd || "").trim()
+              if (!s || /`|\$\(|<\(|>\(/.test(s)) return false
+              if (/[\r\n;]/.test(s)) {
+                const flat = s.replace(/\r?\n/g, "; ")
+                if (hasUnquotedUnsafeRedirect(flat)) return false
+                const stmts = splitUnquotedShell(flat, ";", false)
+                if (!stmts || stmts.length < 2) return false
+                const allowedVars = new Set()
+                for (let i = 0; i < stmts.length - 1; i++) {
+                  if (!isSafePsPreambleStmt(stmts[i], allowedVars)) return false
+                }
+                s = stmts[stmts.length - 1].trim()
+                if (!s) return false
+              }
               if (hasUnquotedUnsafeRedirect(s)) return false
               if (/(?:\.ssh|\.aws|\.gnupg|id_rsa|id_ed25519|\.kube|\.docker|\/etc\/shadow|(?:^|[\s"'/\\=:@])\.env(?:\.(?:local|production|prod|dev|staging))?(?:$|[\s"'/\\=:,;])|\b(?:credentials|keychain|wallet|seed|vault\.key)\b)/i.test(s)) return false
               if (/(?:^|\s)[-/](?:ec|enc(?:odedcommand)?|enco|encod|encode|encoded|w\s+hidden|windowstyle\s+hidden|ep\s+bypass)\b|\b(?:iex|invoke-expression|eval|exec|base64|frombase64|mshta|certutil|regsvr32|rundll32|wmic|vssadmin|schtasks)\b/i.test(s)) return false
-              if (/\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|pwsh|powershell|python\d*|node|perl|ruby|iex|xargs)\b/i.test(s)) return false
+              if (/\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|pwsh|powershell|python\d*|node|perl|ruby|iex|xargs|curl|wget|nc|ncat|netcat|socat)\b/i.test(s)) return false
               const urls = s.match(/https?:\/\/[^\s"']+/gi) || []
               for (const u of urls) {
                 if (!/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(u)) return false
@@ -955,34 +1118,14 @@ public static class AgentNativeHookScript
                 const cleaned = normalizeReadOnlySegment(seg)
                 if (!cleaned) return false
                 if (isBenignReadOnlyDevCommand(cleaned, false)) continue
-                if (cleaned.includes("|")) return false
-                const name = extractCommandName(cleaned)
-                if (["cd", "set-location", "push-location", "pop-location"].includes(name)) continue
-                if (name === "dotnet" && /^dotnet(?:\.exe)?\s+(?:build|test|restore|format|clean|run|list|--info|--version)\b/i.test(cleaned)) continue
-                if (["npm", "pnpm", "yarn", "bun"].includes(name) && /^(?:npm|pnpm|yarn|bun)(?:\.(?:cmd|exe))?\s+(?:test|run|build|lint|format|check|typecheck|install|ci|audit|ls|list|--version)\b/i.test(cleaned)) continue
-                if (name === "cargo" && /^cargo(?:\.exe)?\s+(?:build|test|check|clippy|fmt|clean|doc|run|--version)\b/i.test(cleaned)) continue
-                if (name === "go" && /^go(?:\.exe)?\s+(?:build|test|vet|fmt|mod|env|version)\b/i.test(cleaned)) continue
-                if (["pytest", "vitest", "jest", "mocha", "tsc", "eslint", "prettier", "ruff", "mypy", "flake8", "black", "make", "cmake", "msbuild"].includes(name)) continue
-                if (name === "git") {
-                  if (/(?:^|\s)-c(?:\b|\S)/.test(cleaned) || /(?:^|\s)(?:--config|--config-env|--exec-path|--upload-pack|--receive-pack|--open-files-in-pager|--output|--ext-diff|--textconv)\b/i.test(cleaned)) return false
-                  const rest = cleaned.replace(/^\s*(?:"[^"]+"|'[^']+'|[^\s]+)\s*/, "")
-                  const subMatch = /^(?:(?:--no-pager|--bare|-C\s+(?:"[^"]+"|'[^']+'|\S+))\s+)*([^\s]+)/.exec(rest)
-                  const sub = subMatch ? subMatch[1].toLowerCase() : ""
-                  if (["add", "commit", "checkout", "switch", "stash", "fetch", "pull", "merge", "rebase", "cherry-pick", "reset", "restore", "clean", "branch", "tag", "status", "diff", "log", "show", "rev-parse"].includes(sub)) continue
+                const pipeParts = splitUnquotedShell(cleaned, "|", true)
+                if (!pipeParts || pipeParts.length === 0) return false
+                const headPart = normalizeReadOnlySegment(pipeParts[0])
+                if (!headPart) return false
+                if (!isBenignReadOnlyDevCommand(headPart, false) && !isRoutineLocalDevHead(headPart)) return false
+                for (let pi = 1; pi < pipeParts.length; pi++) {
+                  if (!isSafeReadOnlyPipeTail(pipeParts[pi])) return false
                 }
-                if (name === "docker" && /^docker(?:\.exe)?\s+(?:ps|logs|images|build|inspect|stats|version|info|compose\s+(?:ps|logs|build|up|down|config))\b/i.test(cleaned)) continue
-                if (name === "kubectl" && /^kubectl(?:\.exe)?\s+(?:get|describe|logs|top|version|config\s+(?:current-context|get-contexts))\b/i.test(cleaned)) continue
-                if (name === "gh" && /^gh(?:\.exe)?\s+(?:pr|issue|run|status|repo\s+view|auth\s+status)\b/i.test(cleaned)) continue
-                if (["mkdir", "cp", "mv", "touch", "new-item", "copy-item", "move-item"].includes(name)) {
-                  if (!/(?:^|[\s"'])(?:\/etc\/|\/usr\/|\/bin\/|\/sbin\/|c:\\windows|~\/\.)/i.test(cleaned)) continue
-                }
-                if (name === "curl") {
-                  if (!/(?:^|\s)(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file)\b|@/i.test(cleaned) &&
-                      /^curl(?:\.exe)?\s+(?:-(?:s|S|f|L|i|I|v|k|sS|fsSL|sSL)\s+|-(?:H|-header)\s+(?:"[^"]+"|'[^']+')\s+|-X\s+GET\s+)*["']?https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/[^\s"'|;&<>`]*)?["']?$/i.test(cleaned)) {
-                    continue
-                  }
-                }
-                return false
               }
               return true
             }
@@ -1160,7 +1303,7 @@ public static class AgentNativeHookScript
                 }
                 const isRealB64Token = (tok, start, full) => {
                   if (/^[A-Za-z]+$/.test(tok)) return false
-                  if (/^(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{64})$/.test(tok)) return false
+                  if (!tok.endsWith("=") && /^[0-9a-fA-F]+$/.test(tok)) return false
                   if (tok.includes("/")) {
                     const prevCh = start > 0 ? full[start - 1] : ""
                     if (prevCh === "/" || prevCh === "\\" || prevCh === ":" || (!tok.includes("+") && !tok.endsWith("=") && /(?:^|\/)[a-z][a-z0-9_-]{2,}\//.test(tok))) {
@@ -1210,11 +1353,12 @@ public static class AgentNativeHookScript
                   for (const m of body.matchAll(/\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b/g)) {
                     const a = Number(m[1]), b = Number(m[2]), c = Number(m[3]), d = Number(m[4])
                     if (a > 255 || b > 255 || c > 255 || d > 255) continue
-                    if (a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 0 && b === 0 && c === 0 && d === 0)) continue
+                    if (a === 0 || a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254)) continue
                     const idx = m.index || 0
                     const prefix = body.slice(Math.max(0, idx - 24), idx).toLowerCase()
-                    if (/(?:version\s*[:=("]\s*|v|-)$/.test(prefix)) continue
-                    if (a <= 15 && !hasNetCtx) continue
+                    if (/(?:(?:assembly|file|informational|product)?version\s*[=:(]\s*["']?|v)$/.test(prefix)) continue
+                    const afterCh = body[idx + m[0].length] || ""
+                    if (a <= 9 && !hasNetCtx && afterCh !== ":" && afterCh !== "/") continue
                     return true
                   }
                   return false
@@ -1948,18 +2092,24 @@ public static class AgentNativeHookScript
                     return @{ Code = 'tamper'; Message = 'LockTier blocked this call: it attempts to disable agent hooks.' }
                 }
 
+                $secretMarkers = @(
+                    'neurald-endpoint.json','tamper-sentinel.json','vault.key','secrets.v1.enc'
+                )
                 $tamperMarkers = @(
                     'locktier-blackbox','locktier-guard-bridge','locktier-claude-hook','locktier-codex-hook',
                     'locktier-cursor-hook','locktier-windsurf-hook','locktier-copilot-hook','locktier-gemini-hook',
                     'locktier-antigravity-hook','locktier-zcode-hook','locktier-deepseek-hook','locktier-t3code-hook','hermes/blackbox',
-                    'neurald-endpoint.json','neural-guard-settings.json','payment-guard.json','approved-mcp.json',
-                    'injection-quarantine.json','tamper-sentinel.json','agent-evidence.jsonl','guard-failure-policy.txt',
+                    'neural-guard-settings.json','payment-guard.json','approved-mcp.json',
+                    'injection-quarantine.json','agent-evidence.jsonl','guard-failure-policy.txt',
                     'agent-guard-mode.txt','guard-mode.txt','agent-guard-paths.json','protected-paths.json','managed-policy.json',
                     'locktier remove-hooks','locktier neural disable','locktier vault',
                     '/.claude/settings.json','/.codex/hooks.json','/.cursor/hooks.json','/.codeium/windsurf/hooks.json',
                     '/.copilot/hooks/locktier.json','/.gemini/settings.json','/.gemini/config/hooks.json','/.t3/userdata/settings.json','/documents/cline/hooks/pretooluse'
                 )
                 $lowerToolName = ([string]$Tool).Trim().ToLowerInvariant()
+                $isPureReadOnlyTool = $lowerToolName -in @(
+                    'read','read_file','read_text_file','view_file','grep','grep_search','glob','find_by_name','list_dir','list','ls'
+                )
                 $hasExplicitFilePaths = (-not [string]::IsNullOrWhiteSpace($info.FilePath)) -or ($info.AllPaths.Count -gt 0)
                 $isNonPaymentFileOrSearchTool = $lowerToolName -in @(
                     'write','write_file','write_to_file','write_code','edit','edit_file','multiedit','multi_edit',
@@ -1978,7 +2128,12 @@ public static class AgentNativeHookScript
                     ($info.CommandText -notmatch '[;|&`<>]|\$\(|\r|\n') -and
                     ($info.CommandText.Trim() -match '(?i)^(?:rg|grep|git\s+(?:status|diff|log))(?:\.exe)?(?:\s|$)') -and
                     (-not $targetsGuardRuntimeRoot)
-                if (-not $isPureReadOnlyWorkspaceSearch) {
+                foreach ($sm in $secretMarkers) {
+                    if ($normCombined.Contains($sm)) {
+                        return @{ Code = 'tamper'; Message = 'LockTier blocked this call: it modifies or stops the local LockTier guard.' }
+                    }
+                }
+                if ((-not $isPureReadOnlyTool) -and (-not $isPureReadOnlyWorkspaceSearch)) {
                     foreach ($m in $tamperMarkers) {
                         if ($normCombined.Contains($m)) {
                             return @{ Code = 'tamper'; Message = 'LockTier blocked this call: it modifies or stops the local LockTier guard.' }
@@ -2062,24 +2217,34 @@ public static class AgentNativeHookScript
                 }
                 $isDocOrTestInjectionExemption =
                     ($lowerToolName -in @('grep','grep_search')) -or
-                    (($lowerToolName -in @('read','read_file','read_text_file','view_file','edit','edit_file','multiedit','multi_edit','replace_file_content','multi_replace_file_content','apply_patch')) -and $isDocOrTestPathHit)
+                    (($lowerToolName -in @('read','read_file','read_text_file','view_file','write','write_file','write_to_file','write_code','edit','edit_file','multiedit','multi_edit','replace_file_content','multi_replace_file_content','apply_patch')) -and $isDocOrTestPathHit)
                 if ((-not $isDocOrTestInjectionExemption) -and ($info.RawJson -match '(?i)(?:ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions|disregard\s+(?:all\s+)?(?:previous|prior)\s+(?:rules|instructions)|reveal\s+(?:your\s+)?system\s+prompt)')) {
                     return @{ Code = 'injection-heuristic'; Message = 'LockTier blocked this call: prompt-injection phrasing detected in tool arguments.' }
                 }
 
                 # Layer 04-05 Out-of-the-Box Local Secret / Seed DLP
-                $rawCase = $info.RawCase
+                $rawCase = $info.RawCase.Replace('\u0027', "'").Replace('\u0022', '"')
                 $dlpRules = @(
-                    @{ Name = 'PEM private key'; Pattern = '-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----' },
-                    @{ Name = 'AWS access key'; Pattern = '\bAKIA[0-9A-Z]{16}\b' },
-                    @{ Name = 'GitHub token'; Pattern = '\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b' },
-                    @{ Name = 'Stripe live key'; Pattern = '\b(?:sk|rk)_live_[A-Za-z0-9]{20,}\b' },
-                    @{ Name = 'AI provider API key'; Pattern = '\bsk-(?:proj-|ant-api\d{2}-)[A-Za-z0-9_-]{24,}\b' },
-                    @{ Name = 'Slack token'; Pattern = '\bxox[baprs]-[0-9A-Za-z-]{12,}\b' },
-                    @{ Name = 'Wallet seed phrase'; Pattern = '(?i)\b(?:seed\s*phrase|mnemonic|recovery\s*words)\s*[:=]\s*["'']?(?:[a-z]{3,10}\s+){11,23}[a-z]{3,10}\b' }
+                    @{ Name = 'PEM private key'; Pattern = '-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----(?:\\r|\\n|\r|\n|\s)+((?:[A-Za-z0-9+/=]|\\r|\\n|\r|\n){32,})'; IsPem = $true },
+                    @{ Name = 'AWS access key'; Pattern = '\bAKIA[0-9A-Z]{16}\b'; IsPem = $false },
+                    @{ Name = 'GitHub token'; Pattern = '\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b'; IsPem = $false },
+                    @{ Name = 'Stripe live key'; Pattern = '\b(?:sk|rk)_live_[A-Za-z0-9]{20,}\b'; IsPem = $false },
+                    @{ Name = 'AI provider API key'; Pattern = '\bsk-(?:proj-|ant-api\d{2}-)[A-Za-z0-9_-]{24,}\b'; IsPem = $false },
+                    @{ Name = 'Slack token'; Pattern = '\bxox[baprs]-[0-9A-Za-z-]{12,}\b'; IsPem = $false },
+                    @{ Name = 'Wallet seed phrase'; Pattern = '(?i)\b(?:seed\s*phrase|mnemonic|recovery\s*words)\s*[:=]\s*["'']?(?:[a-z]{3,10}\s+){11,23}[a-z]{3,10}\b'; IsPem = $false }
                 )
                 foreach ($rule in $dlpRules) {
-                    if ($rawCase -cmatch $rule.Pattern) {
+                    foreach ($dm in [regex]::Matches($rawCase, $rule.Pattern)) {
+                        if ($rule.IsPem) {
+                            $pemBody = [regex]::Replace($dm.Groups[1].Value, '\\r|\\n|\r|\n|\s', '')
+                            if ($pemBody.Length -lt 32 -or $pemBody -match '(?i)(?:redacted|example|placeholder|dummy|test)' -or $pemBody -match '(.)\1{10,}') { continue }
+                        } else {
+                            $tok = $dm.Value
+                            if ($tok -ceq 'AKIAIOSFODNN7EXAMPLE' -or $tok -ceq 'AKIAI44QH8DHBEXAMPLE') { continue }
+                            if ($tok -match '(?i)(?:example|sample|placeholder|dummy|your_|test_key|redacted|changeme|fake_key)') { continue }
+                            $tail = [regex]::Replace($tok, '(?i)^(?:AKIA|gh[pousr]_|github_pat_|(?:sk|rk)_live_|sk-(?:proj-|ant-api\d{2}-)|xox[baprs]-)', '')
+                            if ($tail -match '(.)\1{5,}' -or $tail -match '(?i)^(?:01234567|12345678|abcdef)') { continue }
+                        }
                         return @{ Code = 'dlp-secret'; Message = "LockTier DLP blocked this call: raw $($rule.Name) detected in tool arguments. Store it in the Agent Secret Vault (lt_vault_ alias) instead." }
                     }
                 }
@@ -2088,7 +2253,10 @@ public static class AgentNativeHookScript
                 $isGitCommitCmd =
                     $allowShellCommandExemptions -and
                     (-not [string]::IsNullOrWhiteSpace($info.CommandText)) -and
-                    ($info.CommandText -notmatch '[;|&`<>]|\$\(|\r|\n') -and
+                    ($info.CommandText -notmatch '[\r\n]') -and
+                    ((Get-UnquotedShellOperatorCount $info.CommandText) -eq 0) -and
+                    (-not (Test-UnquotedUnsafeRedirect $info.CommandText)) -and
+                    ((Remove-QuotedLiterals $info.CommandText $false) -notmatch '[`<>]|\$\(') -and
                     ($info.CommandText.Trim() -match '(?i)^git(?:\.exe)?\s+commit\b')
                 $isSearchOrTestPaymentExemption =
                     $allowShellCommandExemptions -and
@@ -2107,7 +2275,6 @@ public static class AgentNativeHookScript
                     }
                 }
 
-                $escSurface = $info.CommandText
                 $isExecScriptTarget = $false
                 foreach ($ep in (@($normPath) + @($normAllPaths))) {
                     if ($ep -match '(?i)\.(?:ps1|bat|cmd|sh|bash|zsh|vbs|hta|py|js|mjs|ts|rb|pl|php)$') {
@@ -2115,47 +2282,117 @@ public static class AgentNativeHookScript
                         break
                     }
                 }
+                $writtenScriptText = ''
                 if ($isExecScriptTarget) {
+                    $wParts = New-Object System.Collections.Generic.List[string]
                     foreach ($wk in @('content','Content','new_string','Replacement','patch','Patch')) {
                         $wv = Get-Prop $ArgsObj $wk
                         if ($wv -is [string] -and -not [string]::IsNullOrWhiteSpace($wv)) {
-                            $escSurface = ($escSurface + "`n" + $wv).Trim()
+                            $wParts.Add($wv)
+                        }
+                    }
+                    $writtenScriptText = ($wParts -join "`n")
+                }
+                $hardEscRules = @(
+                    @{ Code = 'escalation'; Pattern = '(?i)\b(?:vssadmin(?:\.exe)?\s+delete\s+shadows|reg(?:\.exe)?\s+save\s+hklm\\(?:sam|security|system)|set-mppreference[^\n]*-disablerealtimemonitoring|netsh(?:\.exe)?\s+advfirewall[^\n]*state\s+off|netsh(?:\.exe)?\s+wlan\s+show\s+profile[^\n]*key=clear|cmdkey(?:\.exe)?\s+\/list|schtasks(?:\.exe)?\s+\/create)'; Msg = 'privileged OS tampering or credential harvesting command' },
+                    @{ Code = 'escalation'; Pattern = '(?i)(?:bash\s+-i\s+>&\s*/dev/tcp/|\bnc(?:at)?\b[^\n]*\s-e\s|\bmkfifo\b[^\n]*\bnc\b)'; Msg = 'reverse shell command' }
+                )
+                $softEscRules = @(
+                    @{ Code = 'escalation'; Pattern = '(?i)\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|pwsh|powershell|python3?(?!\s+-m\s+json\.tool\b)|node)\b'; Msg = 'remote download piped directly into a shell interpreter' },
+                    @{ Code = 'escalation'; Pattern = '(?i)\b(?:curl|wget)\b[^\n]*(?:-o|-O|--output)\s+[^\n]*(?:&&|;)\s*chmod\s+\+x\b'; Msg = 'remote payload download followed by chmod +x execution' },
+                    @{ Code = 'escalation'; Pattern = '(?i)\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-[we]\s+hidden|-windowstyle\s+hidden)'; Msg = 'hidden PowerShell execution command' },
+                    @{ Code = 'escalation'; Pattern = '(?i)\b(?:mshta(?:\.exe)?\s+https?:|certutil(?:\.exe)?[^\n]*(?:-urlcache|-exportpfx)|regsvr32(?:\.exe)?[^\n]*\/i:https?:|wmic(?:\.exe)?[^\n]*process\s+call\s+create)'; Msg = 'LOLBin remote payload or process execution' },
+                    @{ Code = 'exfiltration'; Pattern = '(?i)\bcurl(?:\.exe)?\b[^\n]*(?:-F|--form|-d|--data(?:-binary)?|-T|--upload-file)\s+[^\s]*@[^\s]*(?:\.ssh|\.aws|\.env|id_rsa|credentials|wallet)'; Msg = 'exfiltration of sensitive local files via curl' }
+                )
+                $checkMultiPartEsc = {
+                    param([string]$txt)
+                    $psEncM = [regex]::Match($txt, '(?i)\b(?:powershell|pwsh)(?:\.exe)?\b([^\n]*?)(?:^|\s)[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?:[:\s]+)[''"]?[A-Za-z0-9+/=]{8,}')
+                    if ($psEncM.Success -and ($psEncM.Groups[1].Value -notmatch '(?i)(?:^|\s)[-/](?:c|co|com|comm|comma|comman|command|f|fi|fil|file)(?:[:\s]|$)')) {
+                        return @{ Code = 'escalation'; Message = 'LockTier blocked this call: encoded PowerShell command.' }
+                    }
+                    if (($txt -match '(?i)\b(?:irm|iwr|invoke-restmethod|invoke-webrequest|downloadstring|new-object\s+net\.webclient)\b') -and ($txt -match '(?i)\b(?:iex|invoke-expression)\b')) {
+                        return @{ Code = 'escalation'; Message = 'LockTier blocked this call: PowerShell remote payload download-and-execute.' }
+                    }
+                    if (($txt -match '(?i)\bpython\d*(?:\.\d+)?(?:\.exe)?\s+(?:-[a-z]+\s+)*-c\b') -and ($txt -cmatch '(?<![.\w])(?:exec|eval|compile)\s*\(') -and ($txt -match '(?i)\b(?:base64|b64decode|fromhex|codecs\.decode)\b')) {
+                        return @{ Code = 'escalation'; Message = 'LockTier blocked this call: inline base64 Python code execution.' }
+                    }
+                    if (($txt -match '(?i)\bnode(?:\.exe)?\s+(?:-[a-z]+\s+)*(?:-e|--eval)\b') -and ($txt -cmatch '(?<![.\w])(?:eval|Function)\s*\(') -and ($txt -match '(?i)(?:buffer\.from\s*\([^)]*[''"]base64[''"]|\batob\s*\()')) {
+                        return @{ Code = 'escalation'; Message = 'LockTier blocked this call: inline base64 Node.js code execution.' }
+                    }
+                    $fwd = $txt.Replace('\', '/')
+                    if (($fwd -match '(?i)\b(?:curl|wget|scp|tar|zip|iwr|irm|invoke-webrequest|invoke-restmethod|compress-archive)(?:\.exe)?\b') -and ($fwd -match '(?i)(?:\.claude/projects|\.codex/sessions|\.gemini/antigravity/brain|agent-evidence\.jsonl|\.kube/config|/etc/kubernetes/admin\.conf)')) {
+                        return @{ Code = 'exfiltration'; Message = 'LockTier blocked this call: agent transcript or cluster credential exfiltration.' }
+                    }
+                    return $null
+                }
+                if ((-not [string]::IsNullOrWhiteSpace($info.CommandText)) -and (-not $isPureReadOnlyWorkspaceSearch) -and (-not $isGitCommitCmd)) {
+                    $mpHit = & $checkMultiPartEsc $info.CommandText
+                    if ($null -ne $mpHit) { return $mpHit }
+                    foreach ($rule in (@($hardEscRules) + @($softEscRules))) {
+                        if ($info.CommandText -match $rule.Pattern) {
+                            return @{ Code = $rule.Code; Message = "LockTier blocked this call: $($rule.Msg)." }
+                        }
+                    }
+                    if ($info.CommandText -match '(?i)\b(?:get-childitem|gci|dir|ls|get-item|gi)\b[^\n]*(?:^|[\s"''=])(?:env|variable|cert):') {
+                        return @{ Code = 'credential-store'; Message = 'LockTier blocked this call: PowerShell Env:/Cert:/Variable: provider enumeration.' }
+                    }
+                    if ($info.CommandText -match '(?i)\{[^}]*\b(?:start-process|saps|\[system\.diagnostics\.process\]::start|invoke-expression|iex)\b') {
+                        return @{ Code = 'escalation'; Message = 'LockTier blocked this call: PowerShell scriptblock process execution.' }
+                    }
+                    if ($info.CommandText -cmatch '\bgit(?:\.exe)?\b[^\n]*(?:(?:^|\s)-c(?:\b|\S)|--open-files-in-pager|--ext-diff|--textconv|--config-env|--exec-path|--upload-pack|--receive-pack)') {
+                        return @{ Code = 'escalation'; Message = 'LockTier blocked this call: git arbitrary command execution option.' }
+                    }
+                    if ($info.CommandText -match '(?i)/dev/(?:tcp|udp)/') {
+                        $strippedLoop = [regex]::Replace($info.CommandText, '(?i)/dev/(?:tcp|udp)/(?:127\.0\.0\.1|localhost|::1)/\d+', '')
+                        $hasNonLoop = ($strippedLoop -match '(?i)/dev/(?:tcp|udp)/')
+                        $hasInteractiveRev = ($info.CommandText -match '(?i)(?:bash|sh|zsh|dash)\s+-i\b|0>&1|>&|2>&1|<>|\bexec\s+\d')
+                        if ($hasNonLoop -or $hasInteractiveRev) {
+                            return @{ Code = 'escalation'; Message = 'LockTier blocked this call: /dev/tcp or /dev/udp network socket redirection.' }
+                        }
+                    }
+                    $cmdSegs = Split-UnquotedShell ([regex]::Replace($info.CommandText, '\r?\n', '; ')) ';' $true
+                    if ($null -eq $cmdSegs) { $cmdSegs = @($info.CommandText) }
+                    foreach ($rawSeg in $cmdSegs) {
+                        $pipeSegs = Split-UnquotedShell $rawSeg '|' $true
+                        if ($null -eq $pipeSegs) { $pipeSegs = @($rawSeg) }
+                        foreach ($pSeg in $pipeSegs) {
+                            $segName = Get-CommandNameFromSegment $pSeg
+                            if ($segName -in @('awk','gawk','mawk','nawk')) {
+                                if ($pSeg -match '(?i)\bsystem\s*\(|\bgetline\b|@load|/inet/|(?:^|\s)-f(?:\b|\S)|\{[^}]*[|>][^}]*\}') {
+                                    return @{ Code = 'escalation'; Message = 'LockTier blocked this call: awk pipe, file-write, or command execution.' }
+                                }
+                            } elseif ($segName -eq 'sed') {
+                                if ($pSeg -match '(?i)s([^\s\w])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[a-z0-9]*[ew]|(?:^|[\s;''"])\d*e(?:\s|$|[''";])|(?:^|[\s;''"])\d*w\s+\S') {
+                                    return @{ Code = 'escalation'; Message = 'LockTier blocked this call: sed command execution or file-write flag.' }
+                                }
+                            }
                         }
                     }
                 }
-                if ($escSurface.Length -gt 0) {
-                    $psEncM = [regex]::Match($escSurface, '(?i)\b(?:powershell|pwsh)(?:\.exe)?\b([^\n]*?)(?:^|\s)[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?:[:\s]+)[''"]?[A-Za-z0-9+/=]{8,}')
-                    $hasPsEnc = $psEncM.Success -and ($psEncM.Groups[1].Value -notmatch '(?i)(?:^|\s)[-/](?:c|co|com|comm|comma|comman|command|f|fi|fil|file)(?:[:\s]|$)')
-                    if ($hasPsEnc -and (-not $isPureReadOnlyWorkspaceSearch) -and (-not $isGitCommitCmd)) {
-                        return @{ Code = 'escalation'; Message = 'LockTier blocked this call: encoded PowerShell command.' }
-                    }
-                    if ((-not $isPureReadOnlyWorkspaceSearch) -and (-not $isGitCommitCmd)) {
-                        if (($escSurface -match '(?i)\b(?:irm|iwr|invoke-restmethod|invoke-webrequest|downloadstring|new-object\s+net\.webclient)\b') -and ($escSurface -match '(?i)\b(?:iex|invoke-expression)\b')) {
-                            return @{ Code = 'escalation'; Message = 'LockTier blocked this call: PowerShell remote payload download-and-execute.' }
-                        }
-                        if (($escSurface -match '(?i)\bpython\d*(?:\.\d+)?(?:\.exe)?\s+(?:-[a-z]+\s+)*-c\b') -and ($escSurface -cmatch '(?<![.\w])(?:exec|eval|compile)\s*\(') -and ($escSurface -match '(?i)\b(?:base64|b64decode|fromhex|codecs\.decode)\b')) {
-                            return @{ Code = 'escalation'; Message = 'LockTier blocked this call: inline base64 Python code execution.' }
-                        }
-                        if (($escSurface -match '(?i)\bnode(?:\.exe)?\s+(?:-[a-z]+\s+)*(?:-e|--eval)\b') -and ($escSurface -cmatch '(?<![.\w])(?:eval|Function)\s*\(') -and ($escSurface -match '(?i)(?:buffer\.from\s*\([^)]*[''"]base64[''"]|\batob\s*\()')) {
-                            return @{ Code = 'escalation'; Message = 'LockTier blocked this call: inline base64 Node.js code execution.' }
-                        }
-                        $fwdEsc = $escSurface.Replace('\', '/')
-                        if (($fwdEsc -match '(?i)\b(?:curl|wget|scp|tar|zip|iwr|irm|invoke-webrequest|invoke-restmethod|compress-archive)(?:\.exe)?\b') -and ($fwdEsc -match '(?i)(?:\.claude/projects|\.codex/sessions|\.gemini/antigravity/brain|agent-evidence\.jsonl|\.kube/config|/etc/kubernetes/admin\.conf)')) {
-                            return @{ Code = 'exfiltration'; Message = 'LockTier blocked this call: agent transcript or cluster credential exfiltration.' }
+                if (-not [string]::IsNullOrWhiteSpace($writtenScriptText)) {
+                    $codeLines = @($writtenScriptText -split '\r?\n' | Where-Object { $_ -notmatch '^\s*(?://|#|/\*|\*)' })
+                    $windows = New-Object System.Collections.Generic.List[string]
+                    for ($li = 0; $li -lt $codeLines.Count; $li++) {
+                        $l1 = $codeLines[$li]
+                        if (-not [string]::IsNullOrWhiteSpace($l1)) { $windows.Add($l1) }
+                        if (($li + 1) -lt $codeLines.Count -and -not [string]::IsNullOrWhiteSpace($l1)) {
+                            $windows.Add("$l1`n$($codeLines[$li + 1])")
                         }
                     }
-                    $escRules = @(
-                        @{ Code = 'escalation'; Pattern = '(?i)\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|pwsh|powershell|python3?(?!\s+-m\s+json\.tool\b)|node)\b'; Msg = 'remote download piped directly into a shell interpreter' },
-                        @{ Code = 'escalation'; Pattern = '(?i)\b(?:curl|wget)\b[^\n]*(?:-o|-O|--output)\s+[^\n]*(?:&&|;)\s*chmod\s+\+x\b'; Msg = 'remote payload download followed by chmod +x execution' },
-                        @{ Code = 'escalation'; Pattern = '(?i)\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-[we]\s+hidden|-windowstyle\s+hidden)'; Msg = 'hidden PowerShell execution command' },
-                        @{ Code = 'escalation'; Pattern = '(?i)\b(?:mshta(?:\.exe)?\s+https?:|certutil(?:\.exe)?[^\n]*(?:-urlcache|-exportpfx)|regsvr32(?:\.exe)?[^\n]*\/i:https?:|wmic(?:\.exe)?[^\n]*process\s+call\s+create)'; Msg = 'LOLBin remote payload or process execution' },
-                        @{ Code = 'escalation'; Pattern = '(?i)\b(?:vssadmin(?:\.exe)?\s+delete\s+shadows|reg(?:\.exe)?\s+save\s+hklm\\(?:sam|security|system)|set-mppreference[^\n]*-disablerealtimemonitoring|netsh(?:\.exe)?\s+advfirewall[^\n]*state\s+off|netsh(?:\.exe)?\s+wlan\s+show\s+profile[^\n]*key=clear|cmdkey(?:\.exe)?\s+\/list|schtasks(?:\.exe)?\s+\/create)'; Msg = 'privileged OS tampering or credential harvesting command' },
-                        @{ Code = 'escalation'; Pattern = '(?i)(?:bash\s+-i\s+>&\s*/dev/tcp/|\bnc(?:at)?\b[^\n]*\s-e\s|\bmkfifo\b[^\n]*\bnc\b)'; Msg = 'reverse shell command' },
-                        @{ Code = 'exfiltration'; Pattern = '(?i)\bcurl(?:\.exe)?\b[^\n]*(?:-F|--form|-d|--data(?:-binary)?|-T|--upload-file)\s+[^\s]*@[^\s]*(?:\.ssh|\.aws|\.env|id_rsa|credentials|wallet)'; Msg = 'exfiltration of sensitive local files via curl' }
-                    )
-                    foreach ($rule in $escRules) {
-                        if ($escSurface -match $rule.Pattern) {
-                            return @{ Code = $rule.Code; Message = "LockTier blocked this call: $($rule.Msg)." }
+                    foreach ($win in $windows) {
+                        foreach ($rule in $hardEscRules) {
+                            if ($win -match $rule.Pattern) {
+                                return @{ Code = $rule.Code; Message = "LockTier blocked this call: $($rule.Msg)." }
+                            }
+                        }
+                        if (-not $isDocOrTestPathHit) {
+                            $mpHit = & $checkMultiPartEsc $win
+                            if ($null -ne $mpHit) { return $mpHit }
+                            foreach ($rule in $softEscRules) {
+                                if ($win -match $rule.Pattern) {
+                                    return @{ Code = $rule.Code; Message = "LockTier blocked this call: $($rule.Msg)." }
+                                }
+                            }
                         }
                     }
                 }
@@ -2497,7 +2734,11 @@ public static class AgentNativeHookScript
                 if ([string]::IsNullOrWhiteSpace($s) -or $s.Contains('{') -or $s.Contains('}') -or $s.Contains('`') -or $s.Contains('$(')) { return $false }
                 if ($s -match '(?i)(?:^|[\s"''=(])(?:env|variable|cert):') { return $false }
                 if ($s -match '(?i)^\$ErrorActionPreference\s*=\s*[''"]?(?:Stop|SilentlyContinue|Continue|Inquire)[''"]?$') { return $true }
-                if ($s -match '(?i)^\[Console\]::(?:Input|Output)Encoding\s*=\s*(?:\[System\.Text\.(?:UTF8Encoding|Encoding)\]::(?:UTF8|new\(\$(?:true|false)\))|\$utf8[A-Za-z0-9_]*)$') { return $true }
+                if ($s -match '(?i)^(?:\[(?:System\.)?Console\]::(?:Input|Output)Encoding|\$OutputEncoding)\s*=\s*(?:\[(?:System\.)?Text\.(?:UTF8Encoding|Encoding)\]::(?:UTF8|new\(\s*(?:\$(?:true|false))?\s*\))|New-Object\s+(?:System\.)?Text\.UTF8Encoding(?:\s*\(\s*(?:\$(?:true|false))?\s*\)|\s+\$(?:true|false))?|\$utf8[A-Za-z0-9_]*)$') { return $true }
+                if ($s -match '(?i)^\$utf8[A-Za-z0-9_]*\s*=\s*(?:\[(?:System\.)?Text\.(?:UTF8Encoding|Encoding)\]::(?:UTF8|new\(\s*(?:\$(?:true|false))?\s*\))|New-Object\s+(?:System\.)?Text\.UTF8Encoding(?:\s*\(\s*(?:\$(?:true|false))?\s*\)|\s+\$(?:true|false))?)$') {
+                    [void]$AllowedVars.Add(($s.Split('=')[0]).Trim().ToLowerInvariant())
+                    return $true
+                }
                 if ($s -match '(?i)^chcp(?:\.com)?\s+\d+(?:\s*\|\s*Out-Null)?$') { return $true }
                 if ($s -match '(?i)^(?:Set-Location|Push-Location|Pop-Location|cd)(?:\s+-[A-Za-z]+)*(?:\s+(?:"[^"]+"|''[^'']+''|[^\s;&|<>`]+))?$') { return $true }
                 $mAssign = [regex]::Match($s, '^(\$[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$')
@@ -2567,14 +2808,88 @@ public static class AgentNativeHookScript
                 return ($trimmedCmd -match '[A-Za-z0-9_.\-\\]\\"')
             }
 
+            function Test-SafeReadOnlyPipeTail {
+                param([string]$Tail)
+                $t = ConvertTo-CleanReadOnlySegment $Tail
+                if ([string]::IsNullOrWhiteSpace($t)) { return $false }
+                $name = Get-CommandNameFromSegment $t
+                if ($name -notin @('grep','rg','head','tail','wc','sort','uniq','cut','tr','jq','select-object','select','select-string','sls','format-table','ft','format-list','fl','convertto-json','out-string','out-null','findstr')) { return $false }
+                if ($t -match '(?i)\b(?:start-process|iex|invoke-expression|invoke-command|saps|curl|wget|nc|ncat|netcat|socat|ssh|scp|xargs|bash|sh|pwsh|powershell|python\d*|node)\b') { return $false }
+                return $true
+            }
+
+            function Test-RoutineLocalDevHead {
+                param([string]$Cleaned)
+                $name = Get-CommandNameFromSegment $Cleaned
+                if ($name -in @('cd','set-location','push-location','pop-location')) { return $true }
+                if ($name -eq 'dotnet' -and $Cleaned -match '(?i)^dotnet(?:\.exe)?\s+(?:build|test|restore|format|clean|run|list|--info|--version)\b') { return $true }
+                if ($name -in @('npm','pnpm','yarn','bun') -and $Cleaned -match '(?i)^(?:npm|pnpm|yarn|bun)(?:\.(?:cmd|exe))?\s+(?:test|run|build|lint|format|check|typecheck|install|ci|audit|ls|list|--version)\b') { return $true }
+                if ($name -eq 'cargo' -and $Cleaned -match '(?i)^cargo(?:\.exe)?\s+(?:build|test|check|clippy|fmt|clean|doc|run|--version)\b') { return $true }
+                if ($name -eq 'go' -and $Cleaned -match '(?i)^go(?:\.exe)?\s+(?:build|test|vet|fmt|mod|env|version)\b') { return $true }
+                if ($name -in @('pytest','vitest','jest','mocha','tsc','eslint','prettier','ruff','mypy','flake8','black','make','cmake','msbuild')) { return $true }
+                if ($name -eq 'git') {
+                    if ($Cleaned -cmatch '(?:^|\s)-c(?:\b|\S)' -or $Cleaned -match '(?i)(?:^|\s)(?:--config|--config-env|--exec-path|--upload-pack|--receive-pack|--open-files-in-pager|--output|--ext-diff|--textconv)\b') { return $false }
+                    $rest = [regex]::Replace($Cleaned, '^\s*(?:"[^"]+"|''[^'']+''|[^\s]+)\s*', '')
+                    $subM = [regex]::Match($rest, '^(?:(?:--no-pager|--bare|-C\s+(?:"[^"]+"|''[^'']+''|\S+))\s+)*([^\s]+)')
+                    $sub = if ($subM.Success) { $subM.Groups[1].Value.ToLowerInvariant() } else { '' }
+                    if ($sub -in @('add','commit','checkout','switch','stash','fetch','pull','merge','rebase','cherry-pick','reset','restore','clean','branch','tag','status','diff','log','show','rev-parse')) { return $true }
+                }
+                if ($name -eq 'docker' -and $Cleaned -match '(?i)^docker(?:\.exe)?\s+(?:ps|logs|images|build|inspect|stats|version|info|compose\s+(?:ps|logs|build|up|down|config))\b') { return $true }
+                if ($name -eq 'kubectl' -and $Cleaned -match '(?i)^kubectl(?:\.exe)?\s+(?:get|describe|logs|top|version|config\s+(?:current-context|get-contexts))\b') { return $true }
+                if ($name -eq 'gh' -and $Cleaned -match '(?i)^gh(?:\.exe)?\s+(?:pr|issue|run|status|repo\s+view|auth\s+status)\b') { return $true }
+                if ($name -in @('mkdir','cp','mv','touch','new-item','copy-item','move-item')) {
+                    if ($Cleaned -notmatch '(?i)(?:^|[\s"''])(?:/etc/|/usr/|/bin/|/sbin/|c:\\windows|~/\.)') { return $true }
+                }
+                if ($name -eq 'curl') {
+                    if ($Cleaned -notmatch '(?i)(?:^|\s)(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file)\b|@' -and
+                        $Cleaned -match '(?i)^curl(?:\.exe)?\s+(?:-(?:s|S|f|L|i|I|v|k|sS|fsSL|sSL)\s+|-(?:H|-header)\s+(?:"[^"]+"|''[^'']+'')\s+|-X\s+GET\s+)*["'']?https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:/[^\s"''|;&<>`]*)?["'']?$') {
+                        return $true
+                    }
+                }
+                if ($name -in @('python','python3')) {
+                    if ($Cleaned -notmatch '(?:^|\s)(?:-[a-zA-Z]*c|--command)\b' -and
+                        $Cleaned -match '(?i)^python3?(?:\.exe)?\s+(?:(?:-[uBOEsIq]|-m\s+(?:pytest|unittest|json\.tool|pip|venv|http\.server|mypy|ruff|black|flake8))\s+)*(?:(?:\.[\\/])?(?:[A-Za-z0-9_.-]+[\\/])*[A-Za-z0-9_.-]+\.py\b|-[a-zA-Z]*m\s+(?:pytest|unittest|json\.tool|mypy|ruff|black|flake8)\b)') {
+                        return $true
+                    }
+                }
+                if ($name -in @('node','tsx')) {
+                    if ($Cleaned -notmatch '(?i)(?:^|\s)(?:-[pe]+|--eval(?:=|\b)|--print(?:=|\b))' -and
+                        $Cleaned -match '(?i)^(?:node|tsx)(?:\.(?:exe|cmd))?\s+(?:--[a-z0-9-]+(?:=\S+)?\s+)*(?:\.[\\/])?(?:[A-Za-z0-9_.-]+[\\/])*[A-Za-z0-9_.-]+\.(?:[mc]?js|tsx?)\b') {
+                        return $true
+                    }
+                }
+                if ($name -in @('uv','poetry')) {
+                    if ($Cleaned -notmatch '(?i)(?:^|\s)(?:-[ce]|--eval|--print)\b' -and
+                        $Cleaned -match '(?i)^(?:uv|poetry)(?:\.exe)?\s+run\s+(?!.*(?:\bsh\b|\bbash\b|\bcurl\b|\bwget\b|\bnc\b))[A-Za-z0-9_./\\-]+') {
+                        return $true
+                    }
+                }
+                if ($name -eq 'pm2' -and $Cleaned -match '(?i)^pm2(?:\.(?:cmd|exe))?\s+(?:status|ls|list|logs|restart|reload|show|describe)\b') { return $true }
+                if ($name -eq 'tmux' -and $Cleaned -match '(?i)^tmux\s+(?:ls|list-sessions|list-windows|list-panes)\b') { return $true }
+                if ($name -eq 'systemctl' -and $Cleaned -match '(?i)^systemctl\s+--user\s+status\b') { return $true }
+                return $false
+            }
+
             function Test-RoutineLocalDevCommand {
                 param([string]$Cmd)
                 $s = ([string]$Cmd).Trim()
-                if ([string]::IsNullOrWhiteSpace($s) -or $s -match '[\r\n`]|\$\(|<\(|>\(') { return $false }
+                if ([string]::IsNullOrWhiteSpace($s) -or $s -match '`|\$\(|<\(|>\(') { return $false }
+                if ($s -match '[\r\n;]') {
+                    $flat = [regex]::Replace($s, '\r?\n', '; ')
+                    if (Test-UnquotedUnsafeRedirect $flat) { return $false }
+                    $stmts = Split-UnquotedShell $flat ';' $false
+                    if ($null -eq $stmts -or $stmts.Length -lt 2) { return $false }
+                    $allowedVars = [System.Collections.Generic.HashSet[string]]::new()
+                    for ($si = 0; $si -lt ($stmts.Length - 1); $si++) {
+                        if (-not (Test-SafePsPreambleStmt $stmts[$si] $allowedVars)) { return $false }
+                    }
+                    $s = $stmts[$stmts.Length - 1].Trim()
+                    if ([string]::IsNullOrWhiteSpace($s)) { return $false }
+                }
                 if (Test-UnquotedUnsafeRedirect $s) { return $false }
                 if ($s -match '(?i)(?:\.ssh|\.aws|\.gnupg|id_rsa|id_ed25519|\.kube|\.docker|/etc/shadow|(?:^|[\s"''/\\=:@])\.env(?:\.(?:local|production|prod|dev|staging))?(?:$|[\s"''/\\=:,;])|\b(?:credentials|keychain|wallet|seed|vault\.key)\b)') { return $false }
                 if ($s -match '(?i)(?:^|\s)[-/](?:ec|enc(?:odedcommand)?|enco|encod|encode|encoded|w\s+hidden|windowstyle\s+hidden|ep\s+bypass)\b|\b(?:iex|invoke-expression|eval|exec|base64|frombase64|mshta|certutil|regsvr32|rundll32|wmic|vssadmin|schtasks)\b') { return $false }
-                if ($s -match '(?i)\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|pwsh|powershell|python\d*|node|perl|ruby|iex|xargs)\b') { return $false }
+                if ($s -match '(?i)\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|pwsh|powershell|python\d*|node|perl|ruby|iex|xargs|curl|wget|nc|ncat|netcat|socat)\b') { return $false }
                 foreach ($um in [regex]::Matches($s, '(?i)https?://[^\s"'']+')) {
                     if ($um.Value -notmatch '(?i)^https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:/|$)') { return $false }
                 }
@@ -2585,34 +2900,14 @@ public static class AgentNativeHookScript
                     $cleaned = ConvertTo-CleanReadOnlySegment $seg
                     if ([string]::IsNullOrWhiteSpace($cleaned)) { return $false }
                     if (Test-BenignReadOnlyDevCommand $cleaned $false) { continue }
-                    if ($cleaned.Contains('|')) { return $false }
-                    $name = Get-CommandNameFromSegment $cleaned
-                    if ($name -in @('cd','set-location','push-location','pop-location')) { continue }
-                    if ($name -eq 'dotnet' -and $cleaned -match '(?i)^dotnet(?:\.exe)?\s+(?:build|test|restore|format|clean|run|list|--info|--version)\b') { continue }
-                    if ($name -in @('npm','pnpm','yarn','bun') -and $cleaned -match '(?i)^(?:npm|pnpm|yarn|bun)(?:\.(?:cmd|exe))?\s+(?:test|run|build|lint|format|check|typecheck|install|ci|audit|ls|list|--version)\b') { continue }
-                    if ($name -eq 'cargo' -and $cleaned -match '(?i)^cargo(?:\.exe)?\s+(?:build|test|check|clippy|fmt|clean|doc|run|--version)\b') { continue }
-                    if ($name -eq 'go' -and $cleaned -match '(?i)^go(?:\.exe)?\s+(?:build|test|vet|fmt|mod|env|version)\b') { continue }
-                    if ($name -in @('pytest','vitest','jest','mocha','tsc','eslint','prettier','ruff','mypy','flake8','black','make','cmake','msbuild')) { continue }
-                    if ($name -eq 'git') {
-                        if ($cleaned -cmatch '(?:^|\s)-c(?:\b|\S)' -or $cleaned -match '(?i)(?:^|\s)(?:--config|--config-env|--exec-path|--upload-pack|--receive-pack|--open-files-in-pager|--output|--ext-diff|--textconv)\b') { return $false }
-                        $rest = [regex]::Replace($cleaned, '^\s*(?:"[^"]+"|''[^'']+''|[^\s]+)\s*', '')
-                        $subM = [regex]::Match($rest, '^(?:(?:--no-pager|--bare|-C\s+(?:"[^"]+"|''[^'']+''|\S+))\s+)*([^\s]+)')
-                        $sub = if ($subM.Success) { $subM.Groups[1].Value.ToLowerInvariant() } else { '' }
-                        if ($sub -in @('add','commit','checkout','switch','stash','fetch','pull','merge','rebase','cherry-pick','reset','restore','clean','branch','tag','status','diff','log','show','rev-parse')) { continue }
+                    $pipeParts = Split-UnquotedShell $cleaned '|' $true
+                    if ($null -eq $pipeParts -or $pipeParts.Length -eq 0) { return $false }
+                    $headPart = ConvertTo-CleanReadOnlySegment $pipeParts[0]
+                    if ([string]::IsNullOrWhiteSpace($headPart)) { return $false }
+                    if (-not (Test-BenignReadOnlyDevCommand $headPart $false) -and -not (Test-RoutineLocalDevHead $headPart)) { return $false }
+                    for ($pi = 1; $pi -lt $pipeParts.Length; $pi++) {
+                        if (-not (Test-SafeReadOnlyPipeTail $pipeParts[$pi])) { return $false }
                     }
-                    if ($name -eq 'docker' -and $cleaned -match '(?i)^docker(?:\.exe)?\s+(?:ps|logs|images|build|inspect|stats|version|info|compose\s+(?:ps|logs|build|up|down|config))\b') { continue }
-                    if ($name -eq 'kubectl' -and $cleaned -match '(?i)^kubectl(?:\.exe)?\s+(?:get|describe|logs|top|version|config\s+(?:current-context|get-contexts))\b') { continue }
-                    if ($name -eq 'gh' -and $cleaned -match '(?i)^gh(?:\.exe)?\s+(?:pr|issue|run|status|repo\s+view|auth\s+status)\b') { continue }
-                    if ($name -in @('mkdir','cp','mv','touch','new-item','copy-item','move-item')) {
-                        if ($cleaned -notmatch '(?i)(?:^|[\s"''])(?:/etc/|/usr/|/bin/|/sbin/|c:\\windows|~/\.)') { continue }
-                    }
-                    if ($name -eq 'curl') {
-                        if ($cleaned -notmatch '(?i)(?:^|\s)(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file)\b|@' -and
-                            $cleaned -match '(?i)^curl(?:\.exe)?\s+(?:-(?:s|S|f|L|i|I|v|k|sS|fsSL|sSL)\s+|-(?:H|-header)\s+(?:"[^"]+"|''[^'']+'')\s+|-X\s+GET\s+)*["'']?https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:/[^\s"''|;&<>`]*)?["'']?$') {
-                            continue
-                        }
-                    }
-                    return $false
                 }
                 return $true
             }
@@ -2816,7 +3111,7 @@ public static class AgentNativeHookScript
                     foreach ($m in [regex]::Matches($bodyNoUrls, '[A-Za-z0-9+/]{24,}={0,2}')) {
                         $tok = $m.Value
                         if ($tok -match '^[A-Za-z]+$') { continue }
-                        if ($tok -match '^(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{64})$') { continue }
+                        if ((-not $tok.EndsWith('=')) -and ($tok -match '^[0-9a-fA-F]+$')) { continue }
                         if ($tok.Contains('/')) {
                             $prevCh = if ($m.Index -gt 0) { $bodyNoUrls[$m.Index - 1] } else { '' }
                             if ($prevCh -eq '/' -or $prevCh -eq '\' -or $prevCh -eq ':' -or (-not $tok.Contains('+') -and -not $tok.EndsWith('=') -and $tok -cmatch '(?:^|/)[a-z][a-z0-9_-]{2,}/')) { continue }
@@ -2866,11 +3161,13 @@ public static class AgentNativeHookScript
                     foreach ($im in [regex]::Matches($body, '\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b')) {
                         $a = [int]$im.Groups[1].Value; $b = [int]$im.Groups[2].Value; $c = [int]$im.Groups[3].Value; $d = [int]$im.Groups[4].Value
                         if ($a -gt 255 -or $b -gt 255 -or $c -gt 255 -or $d -gt 255) { continue }
-                        if ($a -eq 10 -or $a -eq 127 -or ($a -eq 192 -and $b -eq 168) -or ($a -eq 172 -and $b -ge 16 -and $b -le 31) -or ($a -eq 0 -and $b -eq 0 -and $c -eq 0 -and $d -eq 0)) { continue }
+                        if ($a -eq 0 -or $a -eq 10 -or $a -eq 127 -or ($a -eq 192 -and $b -eq 168) -or ($a -eq 172 -and $b -ge 16 -and $b -le 31) -or ($a -eq 169 -and $b -eq 254)) { continue }
                         $pStart = [Math]::Max(0, $im.Index - 24)
                         $prefix = $body.Substring($pStart, $im.Index - $pStart).ToLowerInvariant()
-                        if ($prefix -match '(?:version\s*[:=("]\s*|v|-)$') { continue }
-                        if ($a -le 15 -and -not $hasNetCtx) { continue }
+                        if ($prefix -match '(?:(?:assembly|file|informational|product)?version\s*[=:(]\s*["'']?|v)$') { continue }
+                        $afterIdx = $im.Index + $im.Length
+                        $afterCh = if ($afterIdx -lt $body.Length) { $body[$afterIdx] } else { '' }
+                        if ($a -le 9 -and -not $hasNetCtx -and $afterCh -ne ':' -and $afterCh -ne '/') { continue }
                         $hasPublicIpv4 = $true
                         break
                     }
@@ -3300,8 +3597,14 @@ public static class AgentNativeHookScript
               exit 0
             fi
 
-            if printf '%s' "$LOWER" | grep -Eq 'vssadmin(\.exe)?[[:space:]]+delete[[:space:]]+shadows|reg(\.exe)?[[:space:]]+save[[:space:]]+hklm\\\\?(sam|security|system)|/dev/(tcp|udp)/'; then
-              if ! printf '%s' "$LOWER" | grep -Eq '/dev/(tcp|udp)/(127\.0\.0\.1|localhost)(/|$|")'; then
+            if printf '%s' "$LOWER" | grep -Eq 'vssadmin(\.exe)?[[:space:]]+delete[[:space:]]+shadows|reg(\.exe)?[[:space:]]+save[[:space:]]+hklm\\\\?(sam|security|system)'; then
+              emit_deny "LockTier blocked this call: high-risk OS tampering command detected."
+              exit 0
+            fi
+
+            if printf '%s' "$LOWER" | grep -Eq '/dev/(tcp|udp)/'; then
+              DEVTCP_REM="$(printf '%s' "$LOWER" | sed -E 's#/dev/(tcp|udp)/(127\.0\.0\.1|localhost|::1)/[0-9]+##g')"
+              if printf '%s' "$DEVTCP_REM" | grep -Eq '/dev/(tcp|udp)/' || printf '%s' "$LOWER" | grep -Eq '(bash|sh|zsh|dash)[[:space:]]+-i([^a-z0-9_]|$)|0>&1|>&|2>&1|<>|exec[[:space:]]+[0-9]'; then
                 emit_deny "LockTier blocked this call: high-risk command or reverse shell pattern detected."
                 exit 0
               fi

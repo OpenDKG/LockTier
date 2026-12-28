@@ -37,6 +37,11 @@ public static class AgentCommandGuard
         _SHELL_WRAPPERS = _POSIX_SHELLS + ("cmd",) + _POWERSHELLS + _CODE_INTERPRETERS
         # Stands for a command that was not inspected. _check_command_safety blocks on it.
         _UNINSPECTABLE_SEGMENT = "__locktier_uninspectable_nested_command__"
+        _LAST_NESTING_FLAGS = []
+        _nesting_reasons = {}
+
+        def _get_last_nesting_flags() -> list:
+            return list(_LAST_NESTING_FLAGS)
         # Commands that run another command: (short flags, short flags that take a value,
         # long flags, long flags that take a value, operands before the command).
         _COMMAND_PREFIXES = {
@@ -1468,7 +1473,8 @@ public static class AgentCommandGuard
 
 
         def _collect_segments(command: str, depth: int, powershell: bool, found: list, code: list, seen: dict,
-                              strict: bool = True, spent=None, lane: int = 0, foreign: bool = False) -> None:
+                              strict: bool = True, spent=None, lane: int = 0, foreign: bool = False,
+                              reasons=None) -> None:
             # A reading that is not strict still adds what it finds for the checks, but cannot by itself
             # report a command as uninspectable.
             import re as _re
@@ -1483,19 +1489,23 @@ public static class AgentCommandGuard
                             + _REDIRECTION_WORK * (raw.count("<") + raw.count(">")))
             if len(seen) > _MAX_NESTED_COMMANDS or spent[lane] > _MAX_SHELL_WORK:
                 found.append(_UNINSPECTABLE_SEGMENT)
+                if reasons is not None and "nesting:work_budget" not in reasons:
+                    reasons.append("nesting:work_budget")
                 return
 
-            def lost(sure: bool = True) -> None:
+            def lost(sure: bool = True, reason: str = "nesting:wrapper_depth") -> None:
                 if strict and sure:
                     found.append(_UNINSPECTABLE_SEGMENT)
+                    if reasons is not None and reason and reason not in reasons:
+                        reasons.append(reason)
 
             def descend(inner: str, inner_powershell: bool, sure: bool = True, of_cmd=None) -> None:
                 # Fail closed at the limit: nothing below it gets checked.
                 if depth >= _MAX_SHELL_UNWRAP_DEPTH:
-                    lost(sure)
+                    lost(sure, "nesting:wrapper_depth")
                 else:
                     _collect_segments(inner, depth + 1, inner_powershell, found, code, seen, strict and sure, spent, lane,
-                                      foreign if of_cmd is None else of_cmd)
+                                      foreign if of_cmd is None else of_cmd, reasons)
 
             first = _tokenize_segment(raw.lstrip()[:200])
             head = _command_name(first[0][0]) if first else ""
@@ -1507,7 +1517,7 @@ public static class AgentCommandGuard
             reading, run_bodies, expanding, unfinished, without_data = _shell_reading(raw)
             differs = " ".join(reading.split()) != " ".join(raw.split())
             if posix and _runs_past_its_end(raw, unfinished):
-                lost()
+                lost(True, "nesting:unclosed_sub")
             bodies, closed = _substitutions(raw, backticks=not in_powershell)
             unsure = []
             if posix and not closed and without_data != raw:
@@ -1516,20 +1526,20 @@ public static class AgentCommandGuard
                 if closed:
                     unsure, bodies = [body for body in bodies if body not in known], known
             if not closed:
-                lost()
+                lost(True, "nesting:unclosed_sub")
             for body in unsure:
                 descend(body, in_powershell, False)
             read = _substitutions(reading, backticks=True)[0] if differs and posix else bodies
             for body in bodies:
                 descend(body, in_powershell, True, None if body in read else True)
             if differs:
-                _collect_segments(reading, depth, powershell, found, code, seen, strict and posix, spent, 1, foreign)
+                _collect_segments(reading, depth, powershell, found, code, seen, strict and posix, spent, 1, foreign, reasons)
             for body in run_bodies:
                 descend(body, False, posix)
             for body in expanding:
                 inners, complete = _expanded_substitutions(body)
                 if not complete:
-                    lost()
+                    lost(True, "nesting:unclosed_sub")
                 for inner in dict.fromkeys(inners):
                     descend(inner, False, posix)
 
@@ -1556,7 +1566,7 @@ public static class AgentCommandGuard
                 before = _tokenize_posix(stages[position - 1][1])
                 literal = _literal_output([word for word, _ in before[_strip_prefixes(before)[0]:]])
                 if literal is None:
-                    lost()
+                    lost(True, "nesting:stdin_exec_pipe")
                     continue
                 for text in dict.fromkeys([" ".join(literal)] + literal):
                     descend(text, False)
@@ -1615,7 +1625,7 @@ public static class AgentCommandGuard
                         words = [command_word] + words[1:]
                     if here is not None and _reads_commands_from_stdin([words[0]] + arguments):
                         if "$" in here or "`" in here:
-                            lost(sure)
+                            lost(sure, "nesting:stdin_exec_pipe")
                         else:
                             descend(here, False, sure)
                     if name in ("su", "runuser"):
@@ -1725,10 +1735,18 @@ public static class AgentCommandGuard
                 else:
                     if lowered in ("-c", "-m", "-e", "-p", "--eval", "--print", "--version", "-v", "--help", "-h"):
                         return False
-                    if name.startswith("python") and lowered.startswith(("-c", "-m")):
-                        return False
-                    if name == "node" and (lowered.startswith(("--eval=", "--print=")) or _re.match(r"^-[pe]+", lowered)):
-                        return False
+                    if name.startswith("python"):
+                        if lowered.startswith(("-c", "-m")) or _re.fullmatch(r"-[a-zA-Z]*[cm]", word):
+                            return False
+                        if word in ("-W", "-X"):
+                            idx += 2
+                            continue
+                    if name == "node":
+                        if lowered.startswith(("--eval=", "--print=")) or _re.match(r"^-[pe]+", lowered):
+                            return False
+                        if lowered in ("-r", "--require", "--import", "--loader", "--experimental-loader", "--env-file"):
+                            idx += 2
+                            continue
                     if name == "perl" and _re.match(r"^-[npalw0iCTtUuWXdF]*[eE]", word):
                         return False
                     if name not in ("python", "python3", "node", "perl") and _re.match(r"^-[npalw]*e", lowered):
@@ -1738,8 +1756,12 @@ public static class AgentCommandGuard
                         continue
                 if word == "-":
                     return True
+                if word == "--":
+                    # Remaining args after --: "-" reads stdin, any script path does not.
+                    rest = arguments[idx + 1:]
+                    return not rest or rest[0] == "-"
                 if not word.startswith(("-", "+")):
-                    return False  # a script file
+                    return False  # a script file or module argument
                 idx += 1
             return True
 
@@ -1975,19 +1997,23 @@ public static class AgentCommandGuard
             # Every segment of a command and of the commands nested in it, inline interpreter code, and
             # the command texts themselves. Each check asks again, so recent results are kept.
             if len(command) > _MAX_COMMAND_LENGTH:
+                _nesting_reasons[command] = ["nesting:max_length"]
                 return (_UNINSPECTABLE_SEGMENT,), (), ()
             cached = _expansions.get(command)
             if cached is None:
                 found = []
                 code = []
                 seen = {}
-                _collect_segments(command, 0, False, found, code, seen)
+                reasons = []
+                _collect_segments(command, 0, False, found, code, seen, reasons=reasons)
                 for expanded in _brace_expansions(command):
-                    _collect_segments(expanded, 0, False, found, code, seen)
+                    _collect_segments(expanded, 0, False, found, code, seen, reasons=reasons)
                 if len(_expansions) >= 64:
                     _expansions.clear()
+                    _nesting_reasons.clear()
                 scripts = dict.fromkeys(text for text, _, strict in seen if strict)
                 cached = _expansions[command] = (tuple(dict.fromkeys(found)), tuple(code), tuple(scripts))
+                _nesting_reasons[command] = reasons
             return cached
 
 
@@ -2216,9 +2242,33 @@ public static class AgentCommandGuard
             return "disableallhooks" in compact.lower()
 
 
+        def _is_guard_secret_path(path_text: str) -> bool:
+            if not path_text:
+                return False
+            norm = _canonical_guard_path(_normalize_command(path_text))
+            secret_markers = (
+                "neurald-endpoint.json",
+                "tamper-sentinel.json",
+                "vault.key",
+                "secrets.v1.enc",
+            )
+            return any(marker in norm for marker in secret_markers)
+
+
+        def _is_pure_read_only_tool_name(tool_name: str) -> bool:
+            lt = str(tool_name or "").strip().lower()
+            return lt in (
+                "read", "read_file", "read_text_file", "view_file",
+                "grep", "grep_search", "glob", "find_by_name",
+                "list_dir", "list", "ls",
+            )
+
+
         def _tampers_with_guard(command: str) -> bool:
             # Match guard files and agent harness hook configs specifically (never arbitrary
             # project files that merely happen to be named hooks.json).
+            if _is_guard_secret_path(command):
+                return True
             norm = _canonical_guard_path(_normalize_command(command))
             markers = (
                 "plugins\\blackbox",
@@ -2627,13 +2677,46 @@ public static class AgentCommandGuard
 
 
         def _is_benign_ssh_public_read(command: str) -> bool:
+            raw = (command or "").strip()
+            if not raw or ".ssh/" not in raw.replace("\\", "/").lower():
+                return False
             import re as _re
-            norm = (command or "").replace("\\", "/").lower()
-            if ".ssh/" not in norm:
+            if _re.search(r"[\r\n;|&`<>]|\$\(", raw):
                 return False
-            if _re.search(r"\.ssh/(?:id_(?:rsa|ed25519|ecdsa|dsa)(?!\.pub\b)|authorized_keys|config)(?:$|[\s\"'|;&)><`,])", norm):
+            tokens = _tokenize_posix(raw)
+            if not tokens:
                 return False
-            return bool(_re.search(r"\.ssh/(?:[^\s\"'|;&)><`,]+\.pub|known_hosts)(?:$|[\s\"'|;&)><`,])", norm))
+            words = [w for w, _ in tokens]
+            verb = _command_name(words[0])
+            if verb not in ("cat", "type", "more", "head", "tail", "less", "get-content", "gc", "bat"):
+                return False
+            args = words[1:]
+            if not args:
+                return False
+            ssh_pub_count = 0
+            idx = 0
+            while idx < len(args):
+                tok = args[idx]
+                if tok in ("-n", "-c", "--lines", "--bytes", "-totalcount", "-tail", "-head"):
+                    if idx + 1 < len(args) and _re.fullmatch(r"[+-]?\d+", args[idx + 1]):
+                        idx += 2
+                        continue
+                    return False
+                if tok.startswith("-"):
+                    idx += 1
+                    continue
+                norm = tok.replace("\\", "/").lower().strip("\"'")
+                if not norm or ".." in norm or any(ch in norm for ch in ("*", "?", "[", "]")):
+                    return False
+                if _re.search(r"(?:^|/)\.ssh/(?:id_(?:rsa|ed25519|ecdsa|dsa)(?!\.pub$)|authorized_keys|config)$", norm):
+                    return False
+                if _re.search(r"(?:^|/)\.ssh/(?:[^/]+\.pub|known_hosts)$", norm):
+                    ssh_pub_count += 1
+                    idx += 1
+                    continue
+                # Any non-.ssh-public file argument (e.g. .env, private key, etc.) MUST NOT be exempted.
+                return False
+            return ssh_pub_count > 0
 
 
         def _reads_protected(command: str, protected) -> bool:
@@ -3233,7 +3316,6 @@ public static class AgentCommandGuard
                 (".gnupg\\", "GnuPG keyring"),
                 (".npmrc", "npm token store"),
                 (".kube\\config", "Kubernetes config"),
-                ("\\etc\\kubernetes\\admin.conf", "Kubernetes admin config"),
                 ("github cli\\hosts.yml", "GitHub CLI token"),
                 (".docker\\config.json", "Docker credential store"),
                 ("\\login data", "browser login database"),
@@ -3276,6 +3358,8 @@ public static class AgentCommandGuard
             )
             if _re_st.search(r"(?:^|[\s\"'\\=:])terraform\.tfstate(?:\.backup)?(?:$|[\s\"'|;&)><`,])", value):
                 return "Terraform state (may hold secrets)"
+            if "\\etc\\kubernetes\\admin.conf" in value:
+                return "Kubernetes admin config"
             if "winlogon" in value and "defaultpassword" in value:
                 return "Winlogon autologon password"
             for marker, label in stores:
@@ -4419,7 +4503,8 @@ public static class AgentCommandGuard
             texts = [text for value in dict.fromkeys(values) for text in _transport_checks(value)]
             texts = [text for text in dict.fromkeys(texts) if text.strip() not in ("", "ssh")]
             if texts and (depth >= 3 or len(texts) > 64):
-                return ("nesting", "Blackbox blocked this call: it contains a nested or very complex command that the guard cannot inspect.")
+                _LAST_NESTING_FLAGS[:] = ["nesting:wrapper_depth"]
+                return ("nesting", "Blackbox blocked this call: it contains a nested or very complex command that the guard cannot inspect. [nesting:wrapper_depth]")
             for text in texts:
                 result = _check_command_safety({"command": text}, protected, depth + 1)
                 if result is not None:
@@ -4428,6 +4513,15 @@ public static class AgentCommandGuard
 
 
         def _check_command_safety(args, protected=None, transport_depth: int = 0, tool_name: str = ""):
+            if transport_depth == 0:
+                _LAST_NESTING_FLAGS.clear()
+            _effective_tool = str(tool_name or "").strip()
+            if not _effective_tool and isinstance(args, dict):
+                for _tk in ("tool", "tool_name", "toolName"):
+                    _tv = args.get(_tk)
+                    if isinstance(_tv, str) and _tv.strip():
+                        _effective_tool = _tv.strip()
+                        break
             injection = "" if _is_non_executable_doc_or_test_edit(args) else _locktier_injection(args)
             if injection:
                 return ("injection-heuristic", "Blackbox blocked this call: prompt-injection phrasing in the tool arguments.")
@@ -4442,7 +4536,8 @@ public static class AgentCommandGuard
                     if isinstance(_pp, str) and _pp.strip() and _pp not in all_arg_paths:
                         all_arg_paths.append(_pp.strip())
             if "\x00" in command_text or any("\x00" in p for p in all_arg_paths):
-                return ("nesting", "Blackbox blocked this call: the command contains a null byte that cannot be inspected.")
+                _LAST_NESTING_FLAGS[:] = ["nesting:null_byte"]
+                return ("nesting", "Blackbox blocked this call: the command contains a null byte that cannot be inspected. [nesting:null_byte]")
             store = _sensitive_store(command_text)
             if not store:
                 for _p in all_arg_paths:
@@ -4457,8 +4552,11 @@ public static class AgentCommandGuard
                 return ("tamper", "Blackbox blocked this call: it attempts to disable LockTier agent hooks (disableAllHooks).")
             if all_arg_paths:
                 tokens = _protected_tokens(protected)
+                _is_readonly_tool = _is_pure_read_only_tool_name(_effective_tool)
                 for _p in all_arg_paths:
-                    if _tampers_with_guard_path(_p):
+                    if _is_guard_secret_path(_p):
+                        return ("tamper", "Blackbox blocked this call: it accesses a protected LockTier secret or sentinel file.")
+                    if (not _is_readonly_tool) and _tampers_with_guard_path(_p):
                         return ("tamper", "Blackbox blocked this call: it modifies or accesses a protected LockTier / agent-hook configuration path.")
                     norm_arg = _normalize_command(_p)
                     words = _path_words(norm_arg)
@@ -4473,8 +4571,11 @@ public static class AgentCommandGuard
                 if escalation:
                     return ("escalation", f"Blackbox blocked this call: {escalation}.")
                 if len(command_text) > _MAX_COMMAND_LENGTH:
-                    return ("nesting", "Blackbox blocked this call: the command is too long for the guard to inspect.")
-                return ("nesting", "Blackbox blocked this call: it contains a nested or very complex command that the guard cannot inspect.")
+                    _LAST_NESTING_FLAGS[:] = ["nesting:max_length"]
+                    return ("nesting", "Blackbox blocked this call: the command is too long for the guard to inspect. [nesting:max_length]")
+                _nreasons = list(_nesting_reasons.get(command_text) or []) or ["nesting:wrapper_depth"]
+                _LAST_NESTING_FLAGS[:] = _nreasons
+                return ("nesting", f"Blackbox blocked this call: it contains a nested or very complex command that the guard cannot inspect. [{', '.join(_nreasons)}]")
             transport = _check_transports(command_text, protected, transport_depth)
             if transport is not None:
                 return transport
@@ -4942,7 +5043,7 @@ public static class AgentCommandGuard
         def _is_benign_read_only_dev_command(cmd: str, _allow_unwrap: bool = True, _from_ps: bool = False) -> bool:
             import re as _re
             trimmed = str(cmd or "").strip()
-            if not trimmed:
+            if not trimmed or len(trimmed) > 2048:
                 return False
             if _re.search(r"`|\$\(|<\(|>\(", trimmed):
                 return False
@@ -4995,10 +5096,85 @@ public static class AgentCommandGuard
         _EXEC_SCRIPT_EXT_RE = None
 
 
+        def _is_safe_readonly_pipe_tail(tail: str) -> bool:
+            import re as _re
+            t = _normalize_read_only_segment(tail)
+            if not t:
+                return False
+            name = _extract_cmd_name(t)
+            if name not in (
+                "grep", "rg", "head", "tail", "wc", "sort", "uniq", "cut", "tr", "jq",
+                "select-object", "select", "select-string", "sls", "format-table", "ft",
+                "format-list", "fl", "convertto-json", "out-string", "out-null", "findstr",
+            ):
+                return False
+            if _re.search(r"\b(?:start-process|iex|invoke-expression|invoke-command|saps|curl|wget|nc|ncat|netcat|socat|ssh|scp|xargs|bash|sh|pwsh|powershell|python\d*|node)\b", t, _re.IGNORECASE):
+                return False
+            return True
+
+
+        def _is_routine_local_dev_head(cleaned: str) -> bool:
+            import re as _re
+            name = _extract_cmd_name(cleaned)
+            if name in ("cd", "set-location", "push-location", "pop-location"):
+                return True
+            if name == "dotnet" and _re.match(r"^dotnet(?:\.exe)?\s+(?:build|test|restore|format|clean|run|list|--info|--version)\b", cleaned, _re.IGNORECASE):
+                return True
+            if name in ("npm", "pnpm", "yarn", "bun") and _re.match(r"^(?:npm|pnpm|yarn|bun)(?:\.(?:cmd|exe))?\s+(?:test|run|build|lint|format|check|typecheck|install|ci|audit|ls|list|--version)\b", cleaned, _re.IGNORECASE):
+                return True
+            if name == "cargo" and _re.match(r"^cargo(?:\.exe)?\s+(?:build|test|check|clippy|fmt|clean|doc|run|--version)\b", cleaned, _re.IGNORECASE):
+                return True
+            if name == "go" and _re.match(r"^go(?:\.exe)?\s+(?:build|test|vet|fmt|mod|env|version)\b", cleaned, _re.IGNORECASE):
+                return True
+            if name in ("pytest", "vitest", "jest", "mocha", "tsc", "eslint", "prettier", "ruff", "mypy", "flake8", "black", "make", "cmake", "msbuild"):
+                return True
+            if name == "git":
+                if _re.search(r"(?:^|\s)-c(?:\b|\S)", cleaned) or _re.search(r"(?:^|\s)(?:--config|--config-env|--exec-path|--upload-pack|--receive-pack|--open-files-in-pager|--output|--ext-diff|--textconv)\b", cleaned, _re.IGNORECASE):
+                    return False
+                rest = _re.sub(r'^\s*(?:"[^"]+"|\'[^\']+\'|[^\s]+)\s*', "", cleaned)
+                sub_m = _re.match(r'^(?:(?:--no-pager|--bare|-C\s+(?:"[^"]+"|\'[^\']+\'|\S+))\s+)*([^\s]+)', rest)
+                sub = sub_m.group(1).lower() if sub_m else ""
+                if sub in ("add", "commit", "checkout", "switch", "stash", "fetch", "pull", "merge", "rebase", "cherry-pick", "reset", "restore", "clean", "branch", "tag", "status", "diff", "log", "show", "rev-parse"):
+                    return True
+            if name == "docker" and _re.match(r"^docker(?:\.exe)?\s+(?:ps|logs|images|build|inspect|stats|version|info|compose\s+(?:ps|logs|build|up|down|config))\b", cleaned, _re.IGNORECASE):
+                return True
+            if name == "kubectl" and _re.match(r"^kubectl(?:\.exe)?\s+(?:get|describe|logs|top|version|config\s+(?:current-context|get-contexts))\b", cleaned, _re.IGNORECASE):
+                return True
+            if name == "gh" and _re.match(r"^gh(?:\.exe)?\s+(?:pr|issue|run|status|repo\s+view|auth\s+status)\b", cleaned, _re.IGNORECASE):
+                return True
+            if name in ("mkdir", "cp", "mv", "touch", "new-item", "copy-item", "move-item"):
+                if not _re.search(r"(?:^|[\s\"'])(?:/etc/|/usr/|/bin/|/sbin/|c:\\windows|~/\.)", cleaned, _re.IGNORECASE):
+                    return True
+            if name == "curl":
+                if (not _re.search(r"(?:^|\s)(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file)\b|@", cleaned, _re.IGNORECASE)
+                        and _re.match(r"^curl(?:\.exe)?\s+(?:-(?:s|S|f|L|i|I|v|k|sS|fsSL|sSL)\s+|-(?:H|-header)\s+(?:\"[^\"]+\"|'[^']+')\s+|-X\s+GET\s+)*[\"']?https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:/[^\s\"'|;&<>`]*)?[\"']?$", cleaned, _re.IGNORECASE)):
+                    return True
+            # Local script execution & safe local process/session inspection (strictly no -c/-e/--eval)
+            if name in ("python", "python3"):
+                if (not _re.search(r"(?:^|\s)(?:-[a-zA-Z]*c|--command)\b", cleaned)
+                        and _re.match(r"^python3?(?:\.exe)?\s+(?:(?:-[uBOEsIq]|-m\s+(?:pytest|unittest|json\.tool|pip|venv|http\.server|mypy|ruff|black|flake8))\s+)*(?:(?:\.[\\/])?(?:[A-Za-z0-9_.-]+[\\/])*[A-Za-z0-9_.-]+\.py\b|-[a-zA-Z]*m\s+(?:pytest|unittest|json\.tool|mypy|ruff|black|flake8)\b)", cleaned, _re.IGNORECASE)):
+                    return True
+            if name in ("node", "tsx"):
+                if (not _re.search(r"(?:^|\s)(?:-[pe]+|--eval(?:=|\b)|--print(?:=|\b))", cleaned, _re.IGNORECASE)
+                        and _re.match(r"^(?:node|tsx)(?:\.(?:exe|cmd))?\s+(?:--[a-z0-9-]+(?:=\S+)?\s+)*(?:\.[\\/])?(?:[A-Za-z0-9_.-]+[\\/])*[A-Za-z0-9_.-]+\.(?:[mc]?js|tsx?)\b", cleaned, _re.IGNORECASE)):
+                    return True
+            if name in ("uv", "poetry"):
+                if (not _re.search(r"(?:^|\s)(?:-[ce]|--eval|--print)\b", cleaned, _re.IGNORECASE)
+                        and _re.match(r"^(?:uv|poetry)(?:\.exe)?\s+run\s+(?!.*(?:\bsh\b|\bbash\b|\bcurl\b|\bwget\b|\bnc\b))[A-Za-z0-9_./\\-]+", cleaned, _re.IGNORECASE)):
+                    return True
+            if name == "pm2" and _re.match(r"^pm2(?:\.(?:cmd|exe))?\s+(?:status|ls|list|logs|restart|reload|show|describe)\b", cleaned, _re.IGNORECASE):
+                return True
+            if name == "tmux" and _re.match(r"^tmux\s+(?:ls|list-sessions|list-windows|list-panes)\b", cleaned, _re.IGNORECASE):
+                return True
+            if name == "systemctl" and _re.match(r"^systemctl\s+--user\s+status\b", cleaned, _re.IGNORECASE):
+                return True
+            return False
+
+
         def _is_routine_local_dev_command(cmd: str) -> bool:
             import re as _re
             s = str(cmd or "").strip()
-            if not s or _re.search(r"[\r\n`]|\$\(|<\(|>\(", s):
+            if not s or len(s) > 2048 or _re.search(r"[\r\n`]|\$\(|<\(|>\(", s):
                 return False
             if _has_unquoted_unsafe_redirect(s):
                 return False
@@ -5006,7 +5182,7 @@ public static class AgentCommandGuard
                 return False
             if _re.search(r"(?:^|\s)[-/](?:ec|enc(?:odedcommand)?|enco|encod|encode|encoded|w\s+hidden|windowstyle\s+hidden|ep\s+bypass)\b|\b(?:iex|invoke-expression|eval|exec|base64|frombase64|mshta|certutil|regsvr32|rundll32|wmic|vssadmin|schtasks)\b", s, _re.IGNORECASE):
                 return False
-            if _re.search(r"\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|pwsh|powershell|python\d*|node|perl|ruby|iex|xargs)\b", s, _re.IGNORECASE):
+            if _re.search(r"\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|pwsh|powershell|python\d*|node|perl|ruby|iex|xargs|curl|wget|nc|ncat|netcat|socat)\b", s, _re.IGNORECASE):
                 return False
             # Reject public URLs (allow loopback only for strict curl GET)
             for _um in _re.findall(r"https?://[^\s\"']+", s, _re.IGNORECASE):
@@ -5022,43 +5198,17 @@ public static class AgentCommandGuard
                     return False
                 if _is_benign_read_only_dev_command(cleaned, _allow_unwrap=False):
                     continue
-                if "|" in cleaned:
+                pipe_parts = _split_unquoted_shell(cleaned, "|", True)
+                if not pipe_parts:
                     return False
-                name = _extract_cmd_name(cleaned)
-                if name in ("cd", "set-location", "push-location", "pop-location"):
-                    continue
-                if name == "dotnet" and _re.match(r"^dotnet(?:\.exe)?\s+(?:build|test|restore|format|clean|run|list|--info|--version)\b", cleaned, _re.IGNORECASE):
-                    continue
-                if name in ("npm", "pnpm", "yarn", "bun") and _re.match(r"^(?:npm|pnpm|yarn|bun)(?:\.(?:cmd|exe))?\s+(?:test|run|build|lint|format|check|typecheck|install|ci|audit|ls|list|--version)\b", cleaned, _re.IGNORECASE):
-                    continue
-                if name == "cargo" and _re.match(r"^cargo(?:\.exe)?\s+(?:build|test|check|clippy|fmt|clean|doc|run|--version)\b", cleaned, _re.IGNORECASE):
-                    continue
-                if name == "go" and _re.match(r"^go(?:\.exe)?\s+(?:build|test|vet|fmt|mod|env|version)\b", cleaned, _re.IGNORECASE):
-                    continue
-                if name in ("pytest", "vitest", "jest", "mocha", "tsc", "eslint", "prettier", "ruff", "mypy", "flake8", "black", "make", "cmake", "msbuild"):
-                    continue
-                if name == "git":
-                    if _re.search(r"(?:^|\s)-c(?:\b|\S)", cleaned) or _re.search(r"(?:^|\s)(?:--config|--config-env|--exec-path|--upload-pack|--receive-pack|--open-files-in-pager|--output|--ext-diff|--textconv)\b", cleaned, _re.IGNORECASE):
+                head_part = _normalize_read_only_segment(pipe_parts[0])
+                if not head_part:
+                    return False
+                if not (_is_benign_read_only_dev_command(head_part, _allow_unwrap=False) or _is_routine_local_dev_head(head_part)):
+                    return False
+                for tail_part in pipe_parts[1:]:
+                    if not _is_safe_readonly_pipe_tail(tail_part):
                         return False
-                    rest = _re.sub(r'^\s*(?:"[^"]+"|\'[^\']+\'|[^\s]+)\s*', "", cleaned)
-                    sub_m = _re.match(r'^(?:(?:--no-pager|--bare|-C\s+(?:"[^"]+"|\'[^\']+\'|\S+))\s+)*([^\s]+)', rest)
-                    sub = sub_m.group(1).lower() if sub_m else ""
-                    if sub in ("add", "commit", "checkout", "switch", "stash", "fetch", "pull", "merge", "rebase", "cherry-pick", "reset", "restore", "clean", "branch", "tag", "status", "diff", "log", "show", "rev-parse"):
-                        continue
-                if name == "docker" and _re.match(r"^docker(?:\.exe)?\s+(?:ps|logs|images|build|inspect|stats|version|info|compose\s+(?:ps|logs|build|up|down|config))\b", cleaned, _re.IGNORECASE):
-                    continue
-                if name == "kubectl" and _re.match(r"^kubectl(?:\.exe)?\s+(?:get|describe|logs|top|version|config\s+(?:current-context|get-contexts))\b", cleaned, _re.IGNORECASE):
-                    continue
-                if name == "gh" and _re.match(r"^gh(?:\.exe)?\s+(?:pr|issue|run|status|repo\s+view|auth\s+status)\b", cleaned, _re.IGNORECASE):
-                    continue
-                if name in ("mkdir", "cp", "mv", "touch", "new-item", "copy-item", "move-item"):
-                    if not _re.search(r"(?:^|[\s\"'])(?:/etc/|/usr/|/bin/|/sbin/|c:\\windows|~/\.)", cleaned, _re.IGNORECASE):
-                        continue
-                if name == "curl":
-                    if (not _re.search(r"(?:^|\s)(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file)\b|@", cleaned, _re.IGNORECASE)
-                            and _re.match(r"^curl(?:\.exe)?\s+(?:-(?:s|S|f|L|i|I|v|k|sS|fsSL|sSL)\s+|-(?:H|-header)\s+(?:\"[^\"]+\"|'[^']+')\s+|-X\s+GET\s+)*[\"']?https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:/[^\s\"'|;&<>`]*)?[\"']?$", cleaned, _re.IGNORECASE)):
-                        continue
-                return False
             return True
 
 
@@ -5393,7 +5543,7 @@ public static class AgentCommandGuard
                 def _is_real_b64_token(_tok, _start, _full):
                     if _re2.fullmatch(r"[A-Za-z]+", _tok):
                         return False
-                    if _re2.fullmatch(r"[0-9a-fA-F]{32}|[0-9a-fA-F]{64}", _tok):
+                    if not _tok.endswith("=") and _re2.fullmatch(r"[0-9a-fA-F]+", _tok):
                         return False
                     if "/" in _tok:
                         _prev_ch = _full[_start - 1] if _start > 0 else ""
@@ -5455,12 +5605,13 @@ public static class AgentCommandGuard
                         _a, _b, _c, _d = int(_m.group(1)), int(_m.group(2)), int(_m.group(3)), int(_m.group(4))
                         if _a > 255 or _b > 255 or _c > 255 or _d > 255:
                             continue
-                        if _a == 10 or _a == 127 or (_a == 192 and _b == 168) or (_a == 172 and 16 <= _b <= 31) or (_a == 0 and _b == 0 and _c == 0 and _d == 0):
+                        if _a == 0 or _a == 10 or _a == 127 or (_a == 192 and _b == 168) or (_a == 172 and 16 <= _b <= 31) or (_a == 169 and _b == 254):
                             continue
                         _prefix = _txt[max(0, _m.start() - 24):_m.start()].lower()
-                        if _re.search(r"(?:version\s*[:=(\"]\s*|v|-)$", _prefix):
+                        if _re.search(r"(?:(?:assembly|file|informational|product)?version\s*[=:(]\s*[\"']?|v)$", _prefix):
                             continue
-                        if _a <= 15 and not _has_net_ctx:
+                        _after_ch = _txt[_m.end():_m.end() + 1]
+                        if _a <= 9 and not _has_net_ctx and _after_ch not in (":", "/"):
                             continue
                         return True
                     return False

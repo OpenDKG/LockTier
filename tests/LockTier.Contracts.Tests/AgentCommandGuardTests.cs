@@ -52,7 +52,7 @@ public sealed class AgentCommandGuardTests
         var helpers = AgentCommandGuard.PythonHelpers;
 
         Assert.Contains("\"reg save\" in text or \"reg export\" in text", helpers, StringComparison.Ordinal);
-        Assert.Contains("(\".aws\", \"AWS credential store\")", helpers, StringComparison.Ordinal);
+        Assert.Contains("(\".aws\\\\\", \"AWS credential store\")", helpers, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -121,7 +121,7 @@ public sealed class AgentCommandGuardTests
 
         foreach (var marker in new[]
                  {
-                     "terraform.tfstate",
+                     "terraform\\.tfstate",
                      ".terraformrc",
                      "\\\\.pulumi",
                      "gh\\\\hosts.yml",

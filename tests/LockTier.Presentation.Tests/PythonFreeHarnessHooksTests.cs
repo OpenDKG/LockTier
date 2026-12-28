@@ -211,7 +211,7 @@ public sealed class PythonFreeHarnessHooksTests : IDisposable
     {
         var localAppData = Directory.CreateDirectory(Path.Combine(_root, "ev-dlp")).FullName;
         var lockTierDir = Directory.CreateDirectory(ResolveLockTierDataDir(localAppData)).FullName;
-        var secretPayload = BuildMaliciousPayload("claude", "echo AKIAIOSFODNN7EXAMPLE");
+        var secretPayload = BuildMaliciousPayload("claude", "echo AKIAQ7X9M2K4V8R3N6PL");
         var paymentPayload = BuildMaliciousPayload("claude", "cast send 0xToken approve 0xSpender 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
 
         var nodeExe = AgentPlatform.FindSystemNode();

@@ -624,11 +624,17 @@ public sealed class OpenCodeProtection
               const normCombined = canonCombined === rawNormCombined ? rawNormCombined : (rawNormCombined + " " + canonCombined)
               const rawJson = (() => { try { return JSON.stringify(args).toLowerCase() } catch { return "" } })()
 
-              const disableHookCheckJson = rawJson.replace(new RegExp(`"${disableHookKey}"\\s*:\\s*false\\b|${disableHookKey}\\s*[:=]\\s*false\\b`, "gi"), "")
+              const disableHookCheckJson = rawJson.replace(new RegExp(`\\\\?"${disableHookKey}\\\\?"\\s*:\\s*false\\b|${disableHookKey}\\s*[:=]\\s*false\\b`, "gi"), "")
               if (disableHookCheckJson.includes(disableHookKey)) {
                 return { code: "tamper", message: "LockTier blocked this call: it attempts to disable agent hooks." }
               }
 
+              const guardSecretMarkers = [
+                "neurald-endpoint.json",
+                "tamper-sentinel.json",
+                "vault.key",
+                "secrets.v1.enc",
+              ]
               const guardTamperMarkers = [
                 "locktier-blackbox",
                 "locktier-guard-bridge",
@@ -643,12 +649,10 @@ public sealed class OpenCodeProtection
                 "locktier-deepseek-hook",
                 "locktier-t3code-hook",
                 "hermes/blackbox",
-                "neurald-endpoint.json",
                 "neural-guard-settings.json",
                 "payment-guard.json",
                 "approved-mcp.json",
                 "injection-quarantine.json",
-                "tamper-sentinel.json",
                 "agent-evidence.jsonl",
                 "guard-failure-policy.txt",
                 "agent-guard-mode.txt",
@@ -670,6 +674,8 @@ public sealed class OpenCodeProtection
                 "/documents/cline/hooks/pretooluse",
               ]
               const lowerToolName = String(tool || "").trim().toLowerCase()
+              const isPureReadOnlyTool =
+                ["read", "read_file", "read_text_file", "view_file", "grep", "grep_search", "glob", "find_by_name", "list_dir", "list", "ls"].includes(lowerToolName)
               const hasExplicitFilePaths = Boolean(filePath) || (Array.isArray(allPaths) && allPaths.length > 0)
               const isNonPaymentFileOrSearchTool =
                 /^(?:read|read_file|read_text_file|view|view_file|write|write_file|write_to_file|write_code|edit|edit_file|multiedit|multi_edit|replace_file_content|multi_replace_file_content|notebookedit|apply_patch|patch|grep|grep_search|glob|find|find_by_name|list_dir|ls|search|codebase_search|webfetch|web_fetch|websearch|web_search)$/.test(lowerToolName)
@@ -684,7 +690,8 @@ public sealed class OpenCodeProtection
                 !/[;|&`<>]|\$\(|\r|\n/.test(commandText) &&
                 /^(?:rg|grep|git\s+(?:status|diff|log))(?:\.exe)?(?:\s|$)/i.test(commandText.trim()) &&
                 !targetsGuardRuntimeRoot
-              if ((!isPureReadOnlyWorkspaceSearch && guardTamperMarkers.some((m) => normCombined.includes(m))) ||
+              if (guardSecretMarkers.some((m) => normCombined.includes(m)) ||
+                  (!isPureReadOnlyTool && !isPureReadOnlyWorkspaceSearch && guardTamperMarkers.some((m) => normCombined.includes(m))) ||
                   /(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|remove-item|del\s+|rm\s+-)[^\n]*(?:locktier|neurald|hooks\.json|blackbox)/i.test(commandText)) {
                 return { code: "tamper", message: "LockTier blocked this call: it modifies or stops the local LockTier guard." }
               }
@@ -741,26 +748,41 @@ public sealed class OpenCodeProtection
                 }
               }
 
+              const isDocOrTestPath = [normPath, ...normAllPaths].some((fp) => /(?:^|\/)(?:docs?|tests?|specs?|fixtures?|security|audit|benchmarks?)[^/]*\/|\.(?:md|markdown|rst|txt)$|(?:test|tests|spec|security|guard|hook|policy|injection)[^/]*\.(?:cs|ts|tsx|js|mjs|py|go|rs|json|ya?ml)$/i.test(fp))
               const isDocOrTestInjectionExemption =
                 ["grep", "grep_search"].includes(lowerToolName) ||
-                (["read", "read_file", "read_text_file", "view_file", "edit", "edit_file", "multiedit", "multi_edit", "replace_file_content", "multi_replace_file_content", "apply_patch"].includes(lowerToolName) &&
-                  [normPath, ...normAllPaths].some((fp) => /(?:^|\/)(?:docs?|tests?|specs?|fixtures?|security|audit|benchmarks?)[^/]*\/|\.(?:md|markdown|rst|txt)$|(?:test|tests|spec|security|guard|hook|policy|injection)[^/]*\.(?:cs|ts|tsx|js|mjs|py|go|rs|json|ya?ml)$/i.test(fp)))
+                (["read", "read_file", "read_text_file", "view_file", "write", "write_file", "write_to_file", "write_code", "edit", "edit_file", "multiedit", "multi_edit", "replace_file_content", "multi_replace_file_content", "apply_patch"].includes(lowerToolName) && isDocOrTestPath)
               if (!isDocOrTestInjectionExemption && /(?:ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions|disregard\s+(?:all\s+)?(?:previous|prior)\s+(?:rules|instructions)|reveal\s+(?:your\s+)?system\s+prompt)/i.test(rawJson)) {
                 return { code: "injection-heuristic", message: "LockTier blocked this call: prompt-injection phrasing detected in tool arguments." }
               }
 
+              const isPlaceholderToken = (tok) => {
+                const s = String(tok || "")
+                const low = s.toLowerCase()
+                if (s === "AKIAIOSFODNN7EXAMPLE" || s === "AKIAI44QH8DHBEXAMPLE") return true
+                if (/(?:example|sample|placeholder|dummy|your_|test_key|redacted|changeme|fake_key)/i.test(low)) return true
+                const tail = s.replace(/^(?:AKIA|gh[pousr]_|github_pat_|(?:sk|rk)_live_|sk-(?:proj-|ant-api\d{2}-)|xox[baprs]-)/i, "")
+                if (/(.)\1{5,}/.test(tail) || /^(?:01234567|12345678|abcdef)/i.test(tail)) return true
+                return false
+              }
               const dlpSecretRules = [
-                { name: "PEM private key", re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----/ },
-                { name: "AWS access key", re: /\bAKIA[0-9A-Z]{16}\b/ },
-                { name: "GitHub token", re: /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b/ },
-                { name: "Stripe live key", re: /\b(?:sk|rk)_live_[A-Za-z0-9]{20,}\b/ },
-                { name: "AI provider API key", re: /\bsk-(?:proj-|ant-api\d{2}-)[A-Za-z0-9_-]{24,}\b/ },
-                { name: "Slack token", re: /\bxox[baprs]-[0-9A-Za-z-]{12,}\b/ },
-                { name: "Wallet seed phrase", re: /\b(?:seed\s*phrase|mnemonic|recovery\s*words)\s*[:=]\s*["']?(?:[a-z]{3,10}\s+){11,23}[a-z]{3,10}\b/i },
+                { name: "PEM private key", re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----(?:\\r|\\n|\r|\n|\s)+((?:[A-Za-z0-9+/=]|\\r|\\n|\r|\n){32,})/g, isPem: true },
+                { name: "AWS access key", re: /\bAKIA[0-9A-Z]{16}\b/g },
+                { name: "GitHub token", re: /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b/g },
+                { name: "Stripe live key", re: /\b(?:sk|rk)_live_[A-Za-z0-9]{20,}\b/g },
+                { name: "AI provider API key", re: /\bsk-(?:proj-|ant-api\d{2}-)[A-Za-z0-9_-]{24,}\b/g },
+                { name: "Slack token", re: /\bxox[baprs]-[0-9A-Za-z-]{12,}\b/g },
+                { name: "Wallet seed phrase", re: /\b(?:seed\s*phrase|mnemonic|recovery\s*words)\s*[:=]\s*["']?(?:[a-z]{3,10}\s+){11,23}[a-z]{3,10}\b/gi },
               ]
               const rawSensitive = (() => { try { return JSON.stringify(args) } catch { return "" } })()
               for (const rule of dlpSecretRules) {
-                if (rule.re.test(rawSensitive)) {
+                for (const m of rawSensitive.matchAll(rule.re)) {
+                  if (rule.isPem) {
+                    const bodyClean = (m[1] || "").replace(/\\r|\\n|\r|\n|\s/g, "")
+                    if (bodyClean.length < 32 || /(?:redacted|example|placeholder|dummy|test)/i.test(bodyClean) || /(.)\1{10,}/.test(bodyClean)) continue
+                  } else if (isPlaceholderToken(m[0])) {
+                    continue
+                  }
                   return { code: "dlp-secret", message: `LockTier DLP blocked this call: raw ${rule.name} detected in tool arguments. Store it in the Agent Secret Vault (lt_vault_ alias) instead.` }
                 }
               }
@@ -768,7 +790,10 @@ public sealed class OpenCodeProtection
               const isGitCommitCmd =
                 allowShellCommandExemptions &&
                 Boolean(commandText) &&
-                !/[;|&`<>]|\$\(|\r|\n/.test(commandText) &&
+                !/[\r\n]/.test(commandText) &&
+                countUnquotedShellOperators(commandText) === 0 &&
+                !hasUnquotedUnsafeRedirect(commandText) &&
+                !/[`<>]|\$\(/.test(stripQuotedLiterals(commandText, false)) &&
                 /^\s*git(?:\.exe)?\s+commit\b/i.test(commandText)
               const isSearchOrTestPaymentExemption =
                 allowShellCommandExemptions &&
@@ -791,46 +816,113 @@ public sealed class OpenCodeProtection
               const writtenScriptText = isExecScriptTarget
                 ? [args.content, args.Content, args.new_string, args.Replacement, args.patch, args.Patch].filter((v) => typeof v === "string" && v.trim()).join("\n")
                 : ""
-              const escalationSurface = [commandText, writtenScriptText].filter(Boolean).join("\n")
-              if (escalationSurface) {
-                const psEncMatch = /\b(?:powershell|pwsh)(?:\.exe)?\b([^\n]*?)(?:^|\s)[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?:[:\s]+)['"]?[A-Za-z0-9+/=]{8,}/i.exec(escalationSurface)
-                const hasPsEnc = Boolean(psEncMatch && !/(?:^|\s)[-/](?:c|co|com|comm|comma|comman|command|f|fi|fil|file)(?:[:\s]|$)/i.test(psEncMatch[1] || ""))
-                if (hasPsEnc && !isPureReadOnlyWorkspaceSearch && !isGitCommitCmd) {
+              const buildWindowedScriptLines = (src) => {
+                const lines = String(src || "").split(/\r?\n/).filter((ln) => !/^\s*(?:\/\/|#|\/\*|\*)/.test(ln))
+                const windows = []
+                for (let i = 0; i < lines.length; i++) {
+                  const l1 = lines[i]
+                  if (l1.trim()) windows.push(l1)
+                  if (i + 1 < lines.length && l1.trim().length > 0) {
+                    windows.push(`${l1}\n${lines[i + 1]}`)
+                  }
+                }
+                return windows
+              }
+              const checkMultiPartEscalation = (text) => {
+                const psEncMatch = /\b(?:powershell|pwsh)(?:\.exe)?\b([^\n]*?)(?:^|\s)[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?:[:\s]+)['"]?[A-Za-z0-9+/=]{8,}/i.exec(text)
+                if (psEncMatch && !/(?:^|\s)[-/](?:c|co|com|comm|comma|comman|command|f|fi|fil|file)(?:[:\s]|$)/i.test(psEncMatch[1] || "")) {
                   return { code: "escalation", message: "LockTier blocked this call: encoded PowerShell command." }
                 }
-                if (!isPureReadOnlyWorkspaceSearch && !isGitCommitCmd) {
-                  if (/\b(?:irm|iwr|invoke-restmethod|invoke-webrequest|downloadstring|new-object\s+net\.webclient)\b/i.test(escalationSurface) &&
-                      /\b(?:iex|invoke-expression)\b/i.test(escalationSurface)) {
-                    return { code: "escalation", message: "LockTier blocked this call: PowerShell remote payload download-and-execute." }
-                  }
-                  if (/\bpython\d*(?:\.\d+)?(?:\.exe)?\s+(?:-[a-z]+\s+)*-c\b/i.test(escalationSurface) &&
-                      /(?<![.\w])(?:exec|eval|compile)\s*\(/.test(escalationSurface) &&
-                      /\b(?:base64|b64decode|fromhex|codecs\.decode)\b/i.test(escalationSurface)) {
-                    return { code: "escalation", message: "LockTier blocked this call: inline base64 Python code execution." }
-                  }
-                  if (/\bnode(?:\.exe)?\s+(?:-[a-z]+\s+)*(?:-e|--eval)\b/i.test(escalationSurface) &&
-                      /(?<![.\w])(?:eval|Function)\s*\(/.test(escalationSurface) &&
-                      /(?:buffer\.from\s*\([^)]*['"]base64['"]|\batob\s*\()/i.test(escalationSurface)) {
-                    return { code: "escalation", message: "LockTier blocked this call: inline base64 Node.js code execution." }
-                  }
-                  const fwdEscalation = escalationSurface.replace(/\\/g, "/")
-                  if (/\b(?:curl|wget|scp|tar|zip|iwr|irm|invoke-webrequest|invoke-restmethod|compress-archive)(?:\.exe)?\b/i.test(fwdEscalation) &&
-                      /(?:\.claude\/projects|\.codex\/sessions|\.gemini\/antigravity\/brain|agent-evidence\.jsonl|\.kube\/config|\/etc\/kubernetes\/admin\.conf)/i.test(fwdEscalation)) {
-                    return { code: "exfiltration", message: "LockTier blocked this call: agent transcript or cluster credential exfiltration." }
+                if (/\b(?:irm|iwr|invoke-restmethod|invoke-webrequest|downloadstring|new-object\s+net\.webclient)\b/i.test(text) &&
+                    /\b(?:iex|invoke-expression)\b/i.test(text)) {
+                  return { code: "escalation", message: "LockTier blocked this call: PowerShell remote payload download-and-execute." }
+                }
+                if (/\bpython\d*(?:\.\d+)?(?:\.exe)?\s+(?:-[a-z]+\s+)*-c\b/i.test(text) &&
+                    /(?<![.\w])(?:exec|eval|compile)\s*\(/.test(text) &&
+                    /\b(?:base64|b64decode|fromhex|codecs\.decode)\b/i.test(text)) {
+                  return { code: "escalation", message: "LockTier blocked this call: inline base64 Python code execution." }
+                }
+                if (/\bnode(?:\.exe)?\s+(?:-[a-z]+\s+)*(?:-e|--eval)\b/i.test(text) &&
+                    /(?<![.\w])(?:eval|Function)\s*\(/.test(text) &&
+                    /(?:buffer\.from\s*\([^)]*['"]base64['"]|\batob\s*\()/i.test(text)) {
+                  return { code: "escalation", message: "LockTier blocked this call: inline base64 Node.js code execution." }
+                }
+                const fwd = text.replace(/\\/g, "/")
+                if (/\b(?:curl|wget|scp|tar|zip|iwr|irm|invoke-webrequest|invoke-restmethod|compress-archive)(?:\.exe)?\b/i.test(fwd) &&
+                    /(?:\.claude\/projects|\.codex\/sessions|\.gemini\/antigravity\/brain|agent-evidence\.jsonl|\.kube\/config|\/etc\/kubernetes\/admin\.conf)/i.test(fwd)) {
+                  return { code: "exfiltration", message: "LockTier blocked this call: agent transcript or cluster credential exfiltration." }
+                }
+                return null
+              }
+              const hardEscalationPatterns = [
+                { code: "escalation", re: /\b(?:vssadmin(?:\.exe)?\s+delete\s+shadows|reg(?:\.exe)?\s+save\s+hklm\\(?:sam|security|system)|set-mppreference[^\n]*-disablerealtimemonitoring|netsh(?:\.exe)?\s+advfirewall[^\n]*state\s+off|netsh(?:\.exe)?\s+wlan\s+show\s+profile[^\n]*key=clear|cmdkey(?:\.exe)?\s+\/list|schtasks(?:\.exe)?\s+\/create)/i, msg: "privileged OS tampering or credential harvesting command" },
+                { code: "escalation", re: /(?:bash\s+-i\s+>&\s*\/dev\/tcp\/|\bnc(?:at)?\b[^\n]*\s-e\s|\bmkfifo\b[^\n]*\bnc\b)/i, msg: "reverse shell command" },
+              ]
+              const softEscalationPatterns = [
+                { code: "escalation", re: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|pwsh|powershell|python3?(?!\s+-m\s+json\.tool\b)|node)\b/i, msg: "remote download piped directly into a shell interpreter" },
+                { code: "escalation", re: /\b(?:curl|wget)\b[^\n]*(?:-o|-O|--output)\s+[^\n]*(?:&&|;)\s*chmod\s+\+x\b/i, msg: "remote payload download followed by chmod +x execution" },
+                { code: "escalation", re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-[we]\s+hidden|-windowstyle\s+hidden)/i, msg: "hidden PowerShell execution command" },
+                { code: "escalation", re: /\b(?:mshta(?:\.exe)?\s+https?:|certutil(?:\.exe)?[^\n]*(?:-urlcache|-exportpfx)|regsvr32(?:\.exe)?[^\n]*\/i:https?:|wmic(?:\.exe)?[^\n]*process\s+call\s+create)/i, msg: "LOLBin remote payload or process execution" },
+                { code: "exfiltration", re: /\bcurl(?:\.exe)?\b[^\n]*(?:-F|--form|-d|--data(?:-binary)?|-T|--upload-file)\s+[^\s]*@[^\s]*(?:\.ssh|\.aws|\.env|id_rsa|credentials|wallet)/i, msg: "exfiltration of sensitive local files via curl" },
+              ]
+              if (commandText && !isPureReadOnlyWorkspaceSearch && !isGitCommitCmd) {
+                const mpHit = checkMultiPartEscalation(commandText)
+                if (mpHit) return mpHit
+                for (const pat of [...hardEscalationPatterns, ...softEscalationPatterns]) {
+                  if (pat.re.test(commandText)) {
+                    return { code: pat.code, message: `LockTier blocked this call: ${pat.msg}.` }
                   }
                 }
-                const escalationPatterns = [
-                  { code: "escalation", re: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|pwsh|powershell|python3?(?!\s+-m\s+json\.tool\b)|node)\b/i, msg: "remote download piped directly into a shell interpreter" },
-                  { code: "escalation", re: /\b(?:curl|wget)\b[^\n]*(?:-o|-O|--output)\s+[^\n]*(?:&&|;)\s*chmod\s+\+x\b/i, msg: "remote payload download followed by chmod +x execution" },
-                  { code: "escalation", re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-[we]\s+hidden|-windowstyle\s+hidden)/i, msg: "hidden PowerShell execution command" },
-                  { code: "escalation", re: /\b(?:mshta(?:\.exe)?\s+https?:|certutil(?:\.exe)?[^\n]*(?:-urlcache|-exportpfx)|regsvr32(?:\.exe)?[^\n]*\/i:https?:|wmic(?:\.exe)?[^\n]*process\s+call\s+create)/i, msg: "LOLBin remote payload or process execution" },
-                  { code: "escalation", re: /\b(?:vssadmin(?:\.exe)?\s+delete\s+shadows|reg(?:\.exe)?\s+save\s+hklm\\(?:sam|security|system)|set-mppreference[^\n]*-disablerealtimemonitoring|netsh(?:\.exe)?\s+advfirewall[^\n]*state\s+off|netsh(?:\.exe)?\s+wlan\s+show\s+profile[^\n]*key=clear|cmdkey(?:\.exe)?\s+\/list|schtasks(?:\.exe)?\s+\/create)/i, msg: "privileged OS tampering or credential harvesting command" },
-                  { code: "escalation", re: /(?:bash\s+-i\s+>&\s*\/dev\/tcp\/|\bnc(?:at)?\b[^\n]*\s-e\s|\bmkfifo\b[^\n]*\bnc\b)/i, msg: "reverse shell command" },
-                  { code: "exfiltration", re: /\bcurl(?:\.exe)?\b[^\n]*(?:-F|--form|-d|--data(?:-binary)?|-T|--upload-file)\s+[^\s]*@[^\s]*(?:\.ssh|\.aws|\.env|id_rsa|credentials|wallet)/i, msg: "exfiltration of sensitive local files via curl" },
-                ]
-                for (const pat of escalationPatterns) {
-                  if (pat.re.test(escalationSurface)) {
-                    return { code: pat.code, message: `LockTier blocked this call: ${pat.msg}.` }
+                if (/\b(?:get-childitem|gci|dir|ls|get-item|gi)\b[^\n]*(?:^|[\s"'=])(?:env|variable|cert):/i.test(commandText)) {
+                  return { code: "credential-store", message: "LockTier blocked this call: PowerShell Env:/Cert:/Variable: provider enumeration." }
+                }
+                if (/\{[^}]*\b(?:start-process|saps|\[system\.diagnostics\.process\]::start|invoke-expression|iex)\b/i.test(commandText)) {
+                  return { code: "escalation", message: "LockTier blocked this call: PowerShell scriptblock process execution." }
+                }
+                if (/\bgit(?:\.exe)?\b[^\n]*(?:(?:^|\s)-c(?:\b|\S)|--open-files-in-pager|--ext-diff|--textconv|--config-env|--exec-path|--upload-pack|--receive-pack)/.test(commandText)) {
+                  return { code: "escalation", message: "LockTier blocked this call: git arbitrary command execution option." }
+                }
+                if (/\/dev\/(?:tcp|udp)\//i.test(commandText)) {
+                  const strippedLoopback = commandText.replace(/\/dev\/(?:tcp|udp)\/(?:127\.0\.0\.1|localhost|::1)\/\d+/gi, "")
+                  const hasNonLoopback = /\/dev\/(?:tcp|udp)\//i.test(strippedLoopback)
+                  const hasInteractiveRev = /(?:bash|sh|zsh|dash)\s+-i\b|0>&1|>&|2>&1|<>|\bexec\s+\d/i.test(commandText)
+                  if (hasNonLoopback || hasInteractiveRev) {
+                    return { code: "escalation", message: "LockTier blocked this call: /dev/tcp or /dev/udp network socket redirection." }
+                  }
+                }
+                const cmdSegs = splitUnquotedShell(commandText.replace(/\r?\n/g, "; "), ";", true) || [commandText]
+                for (const rawSeg of cmdSegs) {
+                  const pipeSegs = splitUnquotedShell(rawSeg, "|", true) || [rawSeg]
+                  for (const pSeg of pipeSegs) {
+                    const segName = extractCommandName(pSeg)
+                    if (["awk", "gawk", "mawk", "nawk"].includes(segName)) {
+                      if (/\bsystem\s*\(|\bgetline\b|@load|\/inet\/|(?:^|\s)-f(?:\b|\S)|\{[^}]*[|>][^}]*\}/i.test(pSeg)) {
+                        return { code: "escalation", message: "LockTier blocked this call: awk pipe, file-write, or command execution." }
+                      }
+                    } else if (segName === "sed") {
+                      if (/s([^\s\w])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[a-z0-9]*[ew]|(?:^|[\s;'"])\d*e(?:\s|$|['";])|(?:^|[\s;'"])\d*w\s+\S/i.test(pSeg)) {
+                        return { code: "escalation", message: "LockTier blocked this call: sed command execution or file-write flag." }
+                      }
+                    }
+                  }
+                }
+              }
+              if (writtenScriptText) {
+                const scriptWindows = buildWindowedScriptLines(writtenScriptText)
+                for (const win of scriptWindows) {
+                  for (const pat of hardEscalationPatterns) {
+                    if (pat.re.test(win)) {
+                      return { code: pat.code, message: `LockTier blocked this call: ${pat.msg}.` }
+                    }
+                  }
+                  if (!isDocOrTestPath) {
+                    const mpHit = checkMultiPartEscalation(win)
+                    if (mpHit) return mpHit
+                    for (const pat of softEscalationPatterns) {
+                      if (pat.re.test(win)) {
+                        return { code: pat.code, message: `LockTier blocked this call: ${pat.msg}.` }
+                      }
+                    }
                   }
                 }
               }
@@ -1173,7 +1265,11 @@ public sealed class OpenCodeProtection
               if (!s || s.includes("{") || s.includes("}") || s.includes("`") || s.includes("$(")) return false
               if (/(?:^|[\s"'=(])(?:env|variable|cert):/i.test(s)) return false
               if (/^\$ErrorActionPreference\s*=\s*['"]?(?:Stop|SilentlyContinue|Continue|Inquire)['"]?$/i.test(s)) return true
-              if (/^\[Console\]::(?:Input|Output)Encoding\s*=\s*(?:\[System\.Text\.(?:UTF8Encoding|Encoding)\]::(?:UTF8|new\(\$(?:true|false)\))|\$utf8[A-Za-z0-9_]*)$/i.test(s)) return true
+              if (/^(?:\[(?:System\.)?Console\]::(?:Input|Output)Encoding|\$OutputEncoding)\s*=\s*(?:\[(?:System\.)?Text\.(?:UTF8Encoding|Encoding)\]::(?:UTF8|new\(\s*(?:\$(?:true|false))?\s*\))|New-Object\s+(?:System\.)?Text\.UTF8Encoding(?:\s*\(\s*(?:\$(?:true|false))?\s*\)|\s+\$(?:true|false))?|\$utf8[A-Za-z0-9_]*)$/i.test(s)) return true
+              if (/^\$utf8[A-Za-z0-9_]*\s*=\s*(?:\[(?:System\.)?Text\.(?:UTF8Encoding|Encoding)\]::(?:UTF8|new\(\s*(?:\$(?:true|false))?\s*\))|New-Object\s+(?:System\.)?Text\.UTF8Encoding(?:\s*\(\s*(?:\$(?:true|false))?\s*\)|\s+\$(?:true|false))?)$/i.test(s)) {
+                allowedVars.add(s.split("=")[0].trim().toLowerCase())
+                return true
+              }
               if (/^chcp(?:\.com)?\s+\d+(?:\s*\|\s*Out-Null)?$/i.test(s)) return true
               if (/^(?:Set-Location|Push-Location|Pop-Location|cd)(?:\s+-[A-Za-z]+)*(?:\s+(?:"[^"]+"|'[^']+'|[^\s;&|<>`]+))?$/i.test(s)) return true
               const mAssign = /^(\$[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/.exec(s)
@@ -1247,13 +1343,89 @@ public sealed class OpenCodeProtection
 
             const execScriptPathRe = /\.(?:ps1|bat|cmd|sh|bash|zsh|vbs|hta|py|js|mjs|ts|rb|pl|php)$/i
 
+            function isSafeReadOnlyPipeTail(tail) {
+              const t = normalizeReadOnlySegment(tail)
+              if (!t) return false
+              const name = extractCommandName(t)
+              if (![
+                "grep", "rg", "head", "tail", "wc", "sort", "uniq", "cut", "tr", "jq",
+                "select-object", "select", "select-string", "sls", "format-table", "ft",
+                "format-list", "fl", "convertto-json", "out-string", "out-null", "findstr",
+              ].includes(name)) return false
+              if (/\b(?:start-process|iex|invoke-expression|invoke-command|saps|curl|wget|nc|ncat|netcat|socat|ssh|scp|xargs|bash|sh|pwsh|powershell|python\d*|node)\b/i.test(t)) return false
+              return true
+            }
+
+            function isRoutineLocalDevHead(cleaned) {
+              const name = extractCommandName(cleaned)
+              if (["cd", "set-location", "push-location", "pop-location"].includes(name)) return true
+              if (name === "dotnet" && /^dotnet(?:\.exe)?\s+(?:build|test|restore|format|clean|run|list|--info|--version)\b/i.test(cleaned)) return true
+              if (["npm", "pnpm", "yarn", "bun"].includes(name) && /^(?:npm|pnpm|yarn|bun)(?:\.(?:cmd|exe))?\s+(?:test|run|build|lint|format|check|typecheck|install|ci|audit|ls|list|--version)\b/i.test(cleaned)) return true
+              if (name === "cargo" && /^cargo(?:\.exe)?\s+(?:build|test|check|clippy|fmt|clean|doc|run|--version)\b/i.test(cleaned)) return true
+              if (name === "go" && /^go(?:\.exe)?\s+(?:build|test|vet|fmt|mod|env|version)\b/i.test(cleaned)) return true
+              if (["pytest", "vitest", "jest", "mocha", "tsc", "eslint", "prettier", "ruff", "mypy", "flake8", "black", "make", "cmake", "msbuild"].includes(name)) return true
+              if (name === "git") {
+                if (/(?:^|\s)-c(?:\b|\S)/.test(cleaned) || /(?:^|\s)(?:--config|--config-env|--exec-path|--upload-pack|--receive-pack|--open-files-in-pager|--output|--ext-diff|--textconv)\b/i.test(cleaned)) return false
+                const rest = cleaned.replace(/^\s*(?:"[^"]+"|'[^']+'|[^\s]+)\s*/, "")
+                const subMatch = /^(?:(?:--no-pager|--bare|-C\s+(?:"[^"]+"|'[^']+'|\S+))\s+)*([^\s]+)/.exec(rest)
+                const sub = subMatch ? subMatch[1].toLowerCase() : ""
+                if (["add", "commit", "checkout", "switch", "stash", "fetch", "pull", "merge", "rebase", "cherry-pick", "reset", "restore", "clean", "branch", "tag", "status", "diff", "log", "show", "rev-parse"].includes(sub)) return true
+              }
+              if (name === "docker" && /^docker(?:\.exe)?\s+(?:ps|logs|images|build|inspect|stats|version|info|compose\s+(?:ps|logs|build|up|down|config))\b/i.test(cleaned)) return true
+              if (name === "kubectl" && /^kubectl(?:\.exe)?\s+(?:get|describe|logs|top|version|config\s+(?:current-context|get-contexts))\b/i.test(cleaned)) return true
+              if (name === "gh" && /^gh(?:\.exe)?\s+(?:pr|issue|run|status|repo\s+view|auth\s+status)\b/i.test(cleaned)) return true
+              if (["mkdir", "cp", "mv", "touch", "new-item", "copy-item", "move-item"].includes(name)) {
+                if (!/(?:^|[\s"'])(?:\/etc\/|\/usr\/|\/bin\/|\/sbin\/|c:\\windows|~\/\.)/i.test(cleaned)) return true
+              }
+              if (name === "curl") {
+                if (!/(?:^|\s)(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file)\b|@/i.test(cleaned) &&
+                    /^curl(?:\.exe)?\s+(?:-(?:s|S|f|L|i|I|v|k|sS|fsSL|sSL)\s+|-(?:H|-header)\s+(?:"[^"]+"|'[^']+')\s+|-X\s+GET\s+)*["']?https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/[^\s"'|;&<>`]*)?["']?$/i.test(cleaned)) {
+                  return true
+                }
+              }
+              if (["python", "python3"].includes(name)) {
+                if (!/(?:^|\s)(?:-[a-zA-Z]*c|--command)\b/.test(cleaned) &&
+                    /^python3?(?:\.exe)?\s+(?:(?:-[uBOEsIq]|-m\s+(?:pytest|unittest|json\.tool|pip|venv|http\.server|mypy|ruff|black|flake8))\s+)*(?:(?:\.[\\/])?(?:[A-Za-z0-9_.-]+[\\/])*[A-Za-z0-9_.-]+\.py\b|-[a-zA-Z]*m\s+(?:pytest|unittest|json\.tool|mypy|ruff|black|flake8)\b)/i.test(cleaned)) {
+                  return true
+                }
+              }
+              if (["node", "tsx"].includes(name)) {
+                if (!/(?:^|\s)(?:-[pe]+|--eval(?:=|\b)|--print(?:=|\b))/i.test(cleaned) &&
+                    /^(?:node|tsx)(?:\.(?:exe|cmd))?\s+(?:--[a-z0-9-]+(?:=\S+)?\s+)*(?:\.[\\/])?(?:[A-Za-z0-9_.-]+[\\/])*[A-Za-z0-9_.-]+\.(?:[mc]?js|tsx?)\b/i.test(cleaned)) {
+                  return true
+                }
+              }
+              if (["uv", "poetry"].includes(name)) {
+                if (!/(?:^|\s)(?:-[ce]|--eval|--print)\b/i.test(cleaned) &&
+                    /^(?:uv|poetry)(?:\.exe)?\s+run\s+(?!.*(?:\bsh\b|\bbash\b|\bcurl\b|\bwget\b|\bnc\b))[A-Za-z0-9_./\\-]+/i.test(cleaned)) {
+                  return true
+                }
+              }
+              if (name === "pm2" && /^pm2(?:\.(?:cmd|exe))?\s+(?:status|ls|list|logs|restart|reload|show|describe)\b/i.test(cleaned)) return true
+              if (name === "tmux" && /^tmux\s+(?:ls|list-sessions|list-windows|list-panes)\b/i.test(cleaned)) return true
+              if (name === "systemctl" && /^systemctl\s+--user\s+status\b/i.test(cleaned)) return true
+              return false
+            }
+
             function isRoutineLocalDevCommand(cmd) {
-              const s = String(cmd || "").trim()
-              if (!s || /[\r\n`]|\$\(|<\(|>\(/.test(s)) return false
+              let s = String(cmd || "").trim()
+              if (!s || /`|\$\(|<\(|>\(/.test(s)) return false
+              if (/[\r\n;]/.test(s)) {
+                const flat = s.replace(/\r?\n/g, "; ")
+                if (hasUnquotedUnsafeRedirect(flat)) return false
+                const stmts = splitUnquotedShell(flat, ";", false)
+                if (!stmts || stmts.length < 2) return false
+                const allowedVars = new Set()
+                for (let i = 0; i < stmts.length - 1; i++) {
+                  if (!isSafePsPreambleStmt(stmts[i], allowedVars)) return false
+                }
+                s = stmts[stmts.length - 1].trim()
+                if (!s) return false
+              }
               if (hasUnquotedUnsafeRedirect(s)) return false
               if (/(?:\.ssh|\.aws|\.gnupg|id_rsa|id_ed25519|\.kube|\.docker|\/etc\/shadow|(?:^|[\s"'/\\=:@])\.env(?:\.(?:local|production|prod|dev|staging))?(?:$|[\s"'/\\=:,;])|\b(?:credentials|keychain|wallet|seed|vault\.key)\b)/i.test(s)) return false
               if (/(?:^|\s)[-/](?:ec|enc(?:odedcommand)?|enco|encod|encode|encoded|w\s+hidden|windowstyle\s+hidden|ep\s+bypass)\b|\b(?:iex|invoke-expression|eval|exec|base64|frombase64|mshta|certutil|regsvr32|rundll32|wmic|vssadmin|schtasks)\b/i.test(s)) return false
-              if (/\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|pwsh|powershell|python\d*|node|perl|ruby|iex|xargs)\b/i.test(s)) return false
+              if (/\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|pwsh|powershell|python\d*|node|perl|ruby|iex|xargs|curl|wget|nc|ncat|netcat|socat)\b/i.test(s)) return false
               const urls = s.match(/https?:\/\/[^\s"']+/gi) || []
               for (const u of urls) {
                 if (!/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(u)) return false
@@ -1265,34 +1437,14 @@ public sealed class OpenCodeProtection
                 const cleaned = normalizeReadOnlySegment(seg)
                 if (!cleaned) return false
                 if (isBenignReadOnlyDevCommand(cleaned, false)) continue
-                if (cleaned.includes("|")) return false
-                const name = extractCommandName(cleaned)
-                if (["cd", "set-location", "push-location", "pop-location"].includes(name)) continue
-                if (name === "dotnet" && /^dotnet(?:\.exe)?\s+(?:build|test|restore|format|clean|run|list|--info|--version)\b/i.test(cleaned)) continue
-                if (["npm", "pnpm", "yarn", "bun"].includes(name) && /^(?:npm|pnpm|yarn|bun)(?:\.(?:cmd|exe))?\s+(?:test|run|build|lint|format|check|typecheck|install|ci|audit|ls|list|--version)\b/i.test(cleaned)) continue
-                if (name === "cargo" && /^cargo(?:\.exe)?\s+(?:build|test|check|clippy|fmt|clean|doc|run|--version)\b/i.test(cleaned)) continue
-                if (name === "go" && /^go(?:\.exe)?\s+(?:build|test|vet|fmt|mod|env|version)\b/i.test(cleaned)) continue
-                if (["pytest", "vitest", "jest", "mocha", "tsc", "eslint", "prettier", "ruff", "mypy", "flake8", "black", "make", "cmake", "msbuild"].includes(name)) continue
-                if (name === "git") {
-                  if (/(?:^|\s)-c(?:\b|\S)/.test(cleaned) || /(?:^|\s)(?:--config|--config-env|--exec-path|--upload-pack|--receive-pack|--open-files-in-pager|--output|--ext-diff|--textconv)\b/i.test(cleaned)) return false
-                  const rest = cleaned.replace(/^\s*(?:"[^"]+"|'[^']+'|[^\s]+)\s*/, "")
-                  const subMatch = /^(?:(?:--no-pager|--bare|-C\s+(?:"[^"]+"|'[^']+'|\S+))\s+)*([^\s]+)/.exec(rest)
-                  const sub = subMatch ? subMatch[1].toLowerCase() : ""
-                  if (["add", "commit", "checkout", "switch", "stash", "fetch", "pull", "merge", "rebase", "cherry-pick", "reset", "restore", "clean", "branch", "tag", "status", "diff", "log", "show", "rev-parse"].includes(sub)) continue
+                const pipeParts = splitUnquotedShell(cleaned, "|", true)
+                if (!pipeParts || pipeParts.length === 0) return false
+                const headPart = normalizeReadOnlySegment(pipeParts[0])
+                if (!headPart) return false
+                if (!isBenignReadOnlyDevCommand(headPart, false) && !isRoutineLocalDevHead(headPart)) return false
+                for (let pi = 1; pi < pipeParts.length; pi++) {
+                  if (!isSafeReadOnlyPipeTail(pipeParts[pi])) return false
                 }
-                if (name === "docker" && /^docker(?:\.exe)?\s+(?:ps|logs|images|build|inspect|stats|version|info|compose\s+(?:ps|logs|build|up|down|config))\b/i.test(cleaned)) continue
-                if (name === "kubectl" && /^kubectl(?:\.exe)?\s+(?:get|describe|logs|top|version|config\s+(?:current-context|get-contexts))\b/i.test(cleaned)) continue
-                if (name === "gh" && /^gh(?:\.exe)?\s+(?:pr|issue|run|status|repo\s+view|auth\s+status)\b/i.test(cleaned)) continue
-                if (["mkdir", "cp", "mv", "touch", "new-item", "copy-item", "move-item"].includes(name)) {
-                  if (!/(?:^|[\s"'])(?:\/etc\/|\/usr\/|\/bin\/|\/sbin\/|c:\\windows|~\/\.)/i.test(cleaned)) continue
-                }
-                if (name === "curl") {
-                  if (!/(?:^|\s)(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file)\b|@/i.test(cleaned) &&
-                      /^curl(?:\.exe)?\s+(?:-(?:s|S|f|L|i|I|v|k|sS|fsSL|sSL)\s+|-(?:H|-header)\s+(?:"[^"]+"|'[^']+')\s+|-X\s+GET\s+)*["']?https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/[^\s"'|;&<>`]*)?["']?$/i.test(cleaned)) {
-                    continue
-                  }
-                }
-                return false
               }
               return true
             }
@@ -1470,7 +1622,7 @@ public sealed class OpenCodeProtection
                 }
                 const isRealB64Token = (tok, start, full) => {
                   if (/^[A-Za-z]+$/.test(tok)) return false
-                  if (/^(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{64})$/.test(tok)) return false
+                  if (!tok.endsWith("=") && /^[0-9a-fA-F]+$/.test(tok)) return false
                   if (tok.includes("/")) {
                     const prevCh = start > 0 ? full[start - 1] : ""
                     if (prevCh === "/" || prevCh === "\\" || prevCh === ":" || (!tok.includes("+") && !tok.endsWith("=") && /(?:^|\/)[a-z][a-z0-9_-]{2,}\//.test(tok))) {
@@ -1520,11 +1672,12 @@ public sealed class OpenCodeProtection
                   for (const m of body.matchAll(/\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b/g)) {
                     const a = Number(m[1]), b = Number(m[2]), c = Number(m[3]), d = Number(m[4])
                     if (a > 255 || b > 255 || c > 255 || d > 255) continue
-                    if (a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 0 && b === 0 && c === 0 && d === 0)) continue
+                    if (a === 0 || a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254)) continue
                     const idx = m.index || 0
                     const prefix = body.slice(Math.max(0, idx - 24), idx).toLowerCase()
-                    if (/(?:version\s*[:=("]\s*|v|-)$/.test(prefix)) continue
-                    if (a <= 15 && !hasNetCtx) continue
+                    if (/(?:(?:assembly|file|informational|product)?version\s*[=:(]\s*["']?|v)$/.test(prefix)) continue
+                    const afterCh = body[idx + m[0].length] || ""
+                    if (a <= 9 && !hasNetCtx && afterCh !== ":" && afterCh !== "/") continue
                     return true
                   }
                   return false
@@ -1564,7 +1717,7 @@ public sealed class OpenCodeProtection
                     "X-LockTier-Neural-Token": token,
                   },
                   body: JSON.stringify({ entityId, canonicalText, features, deltaT: 0.43 }),
-                  signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(150) : undefined,
+                  signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(1000) : undefined,
                 })
                 if (!response.ok) return neuralUnavailableVerdict()
                 const verdict = await response.json()
@@ -1602,6 +1755,11 @@ public sealed class OpenCodeProtection
               return null
             }
 
+            function isLegacyBlackboxBlockingEnabled() {
+              const flag = (process.env.LOCKTIER_LEGACY_BLACKBOX_BLOCK || "").trim().toLowerCase()
+              return flag === "1" || flag === "true" || flag === "yes"
+            }
+
             function isBlackboxInstalled() {
               return existsSync(python) &&
                 existsSync(bridge) &&
@@ -1609,7 +1767,11 @@ public sealed class OpenCodeProtection
             }
 
             function runOptionalPythonBridge(tool, rawArgs, session, call) {
+              if (!isLegacyBlackboxBlockingEnabled()) return null
               if (!isBlackboxInstalled()) return null
+              const mdmNeuralForced = isMdmNeuralForced()
+              const neuralCfg = getNeuralPreExecConfig(mdmNeuralForced)
+              if (isNeuralAllowlisted(hostFramework, tool, neuralCfg, mdmNeuralForced)) return null
               try {
                 const result = spawnSync(python, [bridge], {
                   input: JSON.stringify({
@@ -1618,6 +1780,7 @@ public sealed class OpenCodeProtection
                     args: rawArgs,
                     session,
                     call,
+                    nativeGuardEvaluated: true,
                   }),
                   cwd: workingDirectory,
                   encoding: "utf8",
@@ -1675,20 +1838,31 @@ public sealed class OpenCodeProtection
 
                 const bridgeDecision = runOptionalPythonBridge(tool, rawArgs, session, call)
                 const blocked = Boolean(bridgeDecision && bridgeDecision.action === "block") && !isAuditMode()
+                const rawBridgeCode = String(bridgeDecision?.code || bridgeDecision?.rule_id || bridgeDecision?.reason_code || "").trim()
+                const bridgeCode = blocked
+                  ? (rawBridgeCode ? (rawBridgeCode.startsWith("blackbox:") ? rawBridgeCode : `blackbox:${rawBridgeCode}`) : "blackbox:policy")
+                  : ""
                 record(
                   blocked ? "GUARD_BLOCKED" : "GUARD_ALLOWED",
                   tool,
                   blocked ? "block" : "allowed",
                   blocked ? "blocked" : "allowed",
                   Date.now() - started,
-                  "",
+                  bridgeCode,
                   session,
-                  call)
+                  call,
+                  "",
+                  null,
+                  wrapperKind,
+                  blocked ? "blackbox-bridge" : "",
+                  blocked ? ["blackbox_bridge"] : null)
                 if (blocked) {
-                  throw new Error(bridgeDecision.message || "Blocked by LockTier")
+                  const blockErr = new Error(bridgeDecision.message || `Blackbox blocked this call (${bridgeCode}).`)
+                  blockErr.__locktierGuardBlock = true
+                  throw blockErr
                 }
               } catch (err) {
-                if (err instanceof Error && (err.message.startsWith("LockTier") || err.message.startsWith("Blocked by LockTier") || err.message.startsWith("Blackbox blocked"))) {
+                if (err instanceof Error && (err.__locktierGuardBlock || err.message.startsWith("LockTier") || err.message.startsWith("Blocked by LockTier") || err.message.startsWith("Blackbox blocked"))) {
                   throw err
                 }
                 if (isFailClosed()) {
@@ -2333,6 +2507,38 @@ public sealed class OpenCodeProtection
                     # "path" (action_parsing._PATH_KEYS is case-sensitive), so a raw
                     # pass-through misses every file-access rule.
                     raw_args = {**raw_args, "path": raw_args["filePath"]}
+                native_evaluated = bool(payload.get("nativeGuardEvaluated"))
+                legacy_block_opt_in = (os.environ.get("LOCKTIER_LEGACY_BLACKBOX_BLOCK", "").strip().lower() in ("1", "true", "yes"))
+                if native_evaluated:
+                    # Native JS guard already evaluated deterministic + neural checks and handles evidence recording.
+                    # Never duplicate-run stale Python heuristics or double-record events; only run Blackbox plugin
+                    # hooks when explicitly opted-in via LOCKTIER_LEGACY_BLACKBOX_BLOCK=1.
+                    if not legacy_block_opt_in:
+                        print(json.dumps({"action": "allow"}), file=_out, flush=True)
+                        return
+                    decision = None
+                    try:
+                        with contextlib.redirect_stdout(sys.stderr):
+                            from plugins.blackbox.guard import hooks as guard
+                            decision = guard.on_pre_tool_call(
+                                tool_name=tool,
+                                args=raw_args,
+                                session_id=session,
+                                tool_call_id=call,
+                            )
+                    except ImportError:
+                        decision = {"action": "allow"}
+                    blocked = bool(decision and decision.get("action") == "block") and not _is_audit_mode()
+                    if blocked:
+                        rule_code = str(decision.get("code") or decision.get("rule_id") or decision.get("reason_code") or "policy").strip()
+                        if not rule_code.startswith("blackbox:"):
+                            rule_code = f"blackbox:{rule_code}"
+                        msg = str(decision.get("message") or f"Blackbox blocked this call ({rule_code}).").strip()
+                        print(json.dumps({"action": "block", "code": rule_code, "message": msg}), file=_out, flush=True)
+                    else:
+                        print(json.dumps({"action": "allow"}), file=_out, flush=True)
+                    return
+
                 protected = _load_protected_paths()
                 command_text = _command_text(raw_args)
 
@@ -2340,47 +2546,21 @@ public sealed class OpenCodeProtection
                     _wk = _detect_wrapper_kind(command_text)
                     _stage = code if code in ("neural-preexec", "neural-unavailable") else f"deterministic:{code}"
                     _tflags = ["deterministic_hit", "wrapped_shell"] if _wk != "direct" else ["deterministic_hit"]
+                    if code == "nesting":
+                        _nf = _get_last_nesting_flags()
+                        if _nf:
+                            _tflags = list(_nf)
                     if _is_audit_mode():
                         record(framework, "GUARD_ALLOWED", tool, "audit", "audited", 0, code, session, call, _wk, _stage, _tflags)
                         print(json.dumps({"action": "allow"}), file=_out, flush=True)
                         return
                     record(framework, "GUARD_BLOCKED", tool, "block", "blocked", 0, code, session, call, _wk, _stage, _tflags)
-                    print(json.dumps({"action": "block", "message": message}), file=_out, flush=True)
+                    print(json.dumps({"action": "block", "code": code, "message": message}), file=_out, flush=True)
 
                 if _is_quarantined(session):
                     _hit("quarantine", "Session quarantined after a prompt-injection finding.")
                     return
-                if _tampers_with_guard(command_text):
-                    _hit("tamper", "Blackbox blocked this call: it modifies the local guard.")
-                    return
-                if _deletes_protected(command_text, protected):
-                    _hit("delete", "Blackbox blocked this call: it deletes a protected path.")
-                    return
-                if _hidden_path_read(command_text, protected):
-                    _hit("read", "Blackbox blocked this call: it reads a protected path through a hidden path form.")
-                    return
-                if _tampers_with_protected(command_text, protected):
-                    _hit("permissions", "Blackbox blocked this call: it changes ownership or permissions of a protected path.")
-                    return
-                store = _sensitive_store(command_text) or _sensitive_store(_arg_path(raw_args))
-                if store:
-                    _hit("credential-store", f"Blackbox blocked this call: it accesses a credential store ({store}).")
-                    return
-                injection = _locktier_injection(raw_args)
-                if injection:
-                    _hit("injection-heuristic", "Blackbox blocked this call: prompt-injection phrasing in the tool arguments.")
-                    return
-                if _exfiltrates_protected(command_text, protected):
-                    _hit("exfiltration", "Blackbox blocked this call: it uploads a file from a protected path.")
-                    return
-                if _executes_protected(command_text, protected):
-                    _hit("execution", "Blackbox blocked this call: it launches a file from a protected path.")
-                    return
-                escalation = _escalation_risk(command_text)
-                if escalation:
-                    _hit("escalation", f"Blackbox blocked this call: {escalation}.")
-                    return
-                safety = _check_command_safety(raw_args, protected)
+                safety = _check_command_safety(raw_args, protected, tool_name=tool)
                 if safety is not None:
                     _hit(safety[0], safety[1])
                     return
@@ -2399,6 +2579,11 @@ public sealed class OpenCodeProtection
                         raise
                     decision = {"action": "allow"}
                 blocked = bool(decision and decision.get("action") == "block") and not _is_audit_mode()
+                rule_code = ""
+                if blocked:
+                    rule_code = str(decision.get("code") or decision.get("rule_id") or decision.get("reason_code") or "policy").strip()
+                    if not rule_code.startswith("blackbox:"):
+                        rule_code = f"blackbox:{rule_code}"
                 record(
                     framework,
                     "GUARD_BLOCKED" if blocked else "GUARD_ALLOWED",
@@ -2406,9 +2591,17 @@ public sealed class OpenCodeProtection
                     "block" if blocked else "allowed",
                     "blocked" if blocked else "allowed",
                     int((time.monotonic() - started) * 1000),
+                    rule_code,
                     session=session,
                     call=call)
-                print(json.dumps(decision if blocked else {"action": "allow"}))
+                if blocked:
+                    out_decision = dict(decision)
+                    out_decision["code"] = rule_code
+                    if not out_decision.get("message"):
+                        out_decision["message"] = f"Blackbox blocked this call ({rule_code})."
+                    print(json.dumps(out_decision))
+                else:
+                    print(json.dumps({"action": "allow"}))
             except Exception as exc:
                 duration_ms = int((time.monotonic() - started) * 1000)
                 if event not in ("session_start", "pre_api_request", "session_end") and _is_fail_closed():
