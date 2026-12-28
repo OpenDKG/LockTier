@@ -107,7 +107,7 @@ public sealed class HeadlessUiStressR94Tests
                         window.UpdateLayout();
                         Assert.True(shell.IsSimpleMode);
                         Assert.Same(shell.SimpleHome, shell.SelectedPage);
-                        Assert.Equal(4, shell.NavigationPages.Count);
+                        Assert.Equal(5, shell.NavigationPages.Count);
                     });
                     RunStep($"cycle {cycleLabel} simple contextual device shield", () =>
                     {

@@ -63,10 +63,11 @@ public sealed class SimpleAndAdvancedModeTests : IDisposable
             Assert.True(simpleBtn.IsVisible);
             Assert.True(advancedBtn.IsVisible);
 
-            // Starts in Simple mode cleanly with 4 streamlined HOME items (Settings/Guide/About pinned in footer)
+            // Starts in Simple mode cleanly with 5 streamlined HOME items (including Neural AI; Settings/Guide/About pinned in footer)
             Assert.True(shell.IsSimpleMode);
             Assert.False(shell.IsAdvancedMode);
-            Assert.Equal(4, shell.NavigationPages.Count);
+            Assert.Equal(5, shell.NavigationPages.Count);
+            Assert.Contains(shell.LockTierNeural, shell.NavigationPages);
             Assert.DoesNotContain(shell.Enterprise, shell.NavigationPages);
             Assert.Same(shell.SimpleHome, shell.SelectedPage);
             Assert.Contains(window.GetVisualDescendants(), v => v is SimpleHomeView);
@@ -99,7 +100,7 @@ public sealed class SimpleAndAdvancedModeTests : IDisposable
             shell.SwitchToSimpleModeCommand.Execute(null);
             Dispatcher.UIThread.RunJobs();
             Assert.True(shell.IsSimpleMode);
-            Assert.Equal(4, shell.NavigationPages.Count);
+            Assert.Equal(5, shell.NavigationPages.Count);
             Assert.Same(shell.SimpleHome, shell.SelectedPage);
 
             // SimpleHome surfaces AI agent activity cleanly and OpenAgents switches to Advanced -> Agents
@@ -169,6 +170,24 @@ public sealed class SimpleAndAdvancedModeTests : IDisposable
 
             window.Close();
             shell.Dispose();
+        });
+    }
+
+    [Fact]
+    public void Advanced_mode_initializes_domain_subtabs_on_first_startup()
+    {
+        TestAppBuilder.RunOnUiThread(() =>
+        {
+            using var shell = new ShellViewModel(
+                new FakeSource(),
+                new FakeTimerFactory(),
+                uiModeService: new FixedUiModeService(UiMode.Advanced));
+
+            Assert.True(shell.IsAdvancedMode);
+            Assert.Same(shell.AgentDashboard, shell.SelectedPage);
+            Assert.True(shell.HasActiveDomainSubTabs);
+            Assert.Equal(4, shell.ActiveDomainSubTabs.Count);
+            Assert.True(shell.ActiveDomainSubTabs[0].IsActive);
         });
     }
 
