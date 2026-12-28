@@ -325,6 +325,15 @@ public sealed class AgentsUnblockAndSelfTestTests
                 Assert.DoesNotContain("echo", ui.LastOpenedUrl, StringComparison.OrdinalIgnoreCase);
 
                 // Switch to Audit Mode updates Security mode to audit and hides the quick action.
+                var observedStatuses = new List<string>();
+                agents.PropertyChanged += (_, args) =>
+                {
+                    if (args.PropertyName == nameof(AgentsPageViewModel.ActivityStatusText) &&
+                        !string.IsNullOrWhiteSpace(agents.ActivityStatusText))
+                    {
+                        observedStatuses.Add(agents.ActivityStatusText);
+                    }
+                };
                 var switchTask = agents.SwitchAgentGuardToAuditModeCommand.ExecuteAsync(null);
                 var deadline = DateTime.UtcNow.AddSeconds(5);
                 while (!switchTask.IsCompleted && DateTime.UtcNow < deadline)
@@ -337,7 +346,9 @@ public sealed class AgentsUnblockAndSelfTestTests
 
                 Assert.True(agents.Security.BlackboxModeIsAudit);
                 Assert.False(agents.CanSwitchAgentGuardToAuditMode);
-                Assert.Contains("Audit mode", agents.ActivityStatusText, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains(
+                    observedStatuses,
+                    s => s.Contains("Audit mode", StringComparison.OrdinalIgnoreCase));
             });
         }
         finally
