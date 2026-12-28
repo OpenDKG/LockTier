@@ -880,7 +880,17 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         SyncSelectedShieldMetrics();
     }
 
+    private readonly object _radialSyncLock = new();
+
     private void SyncSelectedShieldMetrics()
+    {
+        lock (_radialSyncLock)
+        {
+            SyncSelectedShieldMetricsCore();
+        }
+    }
+
+    private void SyncSelectedShieldMetricsCore()
     {
         MiniMetricTile[] tiles = _selectedShieldId switch
         {
