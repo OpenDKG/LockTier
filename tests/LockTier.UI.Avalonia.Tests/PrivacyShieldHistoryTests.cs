@@ -175,14 +175,93 @@ public sealed class PrivacyShieldHistoryTests
         }
     }
 
+    [Fact]
+    public async Task Switching_to_Strict_selects_all_sources_and_triggers_configure_and_update()
+    {
+        var client = new ConfiguringPrivacyShieldClient(dropLastTwoSources: false);
+        var page = CreatePage(client);
+        try
+        {
+            await page.RefreshCommand.ExecuteAsync(null);
+            // Start from Balanced with only a subset enabled
+            page.SelectedProfile = page.Profiles.First(p => p.Value == PrivacyShieldProfile.Balanced);
+            foreach (var source in page.Sources)
+            {
+                source.Enabled = source.Id == "oisd-big";
+            }
+
+            client.ResetRecordedCalls();
+
+            // Switching to Strict must check ALL sources (including hagezi-native-winoffice),
+            // enable all categories, and automatically configure + update sources.
+            page.SelectedProfile = page.Profiles.First(p => p.Value == PrivacyShieldProfile.Strict);
+            await page.PendingSelectionSyncTask;
+
+            Assert.All(page.Sources, source => Assert.True(source.Enabled, $"Expected {source.Id} to be enabled under Strict"));
+            Assert.True(page.Telemetry && page.Ads && page.Tracking && page.Analytics && page.Malware && page.Phishing);
+            Assert.NotNull(client.LastConfiguredSettings);
+            Assert.Equal(PrivacyShieldSourceCatalog.All.Count, client.LastConfiguredSettings!.EnabledSourceIds.Count);
+            Assert.Contains("hagezi-native-winoffice", client.LastConfiguredSettings.EnabledSourceIds);
+            Assert.Equal(1, client.ConfigureCallCount);
+            Assert.Equal(1, client.SourcesUpdateCallCount);
+        }
+        finally
+        {
+            page.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task SelectAllSources_checks_all_sources_and_triggers_configure_and_update()
+    {
+        var client = new ConfiguringPrivacyShieldClient(dropLastTwoSources: false);
+        var page = CreatePage(client);
+        try
+        {
+            await page.RefreshCommand.ExecuteAsync(null);
+            foreach (var source in page.Sources)
+            {
+                source.Enabled = false;
+            }
+
+            client.ResetRecordedCalls();
+
+            await page.SelectAllSourcesCommand.ExecuteAsync(null);
+
+            Assert.All(page.Sources, source => Assert.True(source.Enabled, $"Expected {source.Id} to be enabled by SelectAllSources"));
+            Assert.NotNull(client.LastConfiguredSettings);
+            Assert.Equal(PrivacyShieldSourceCatalog.All.Count, client.LastConfiguredSettings!.EnabledSourceIds.Count);
+            Assert.Equal(1, client.ConfigureCallCount);
+            Assert.Equal(1, client.SourcesUpdateCallCount);
+        }
+        finally
+        {
+            page.Dispose();
+        }
+    }
+
     private sealed class ConfiguringPrivacyShieldClient(bool dropLastTwoSources) : IServiceRequestClient
     {
+        private PrivacyShieldStatus _currentStatus = Status(secondApp: false);
+
         public PrivacyShieldSettings? LastConfiguredSettings { get; private set; }
+
+        public int ConfigureCallCount { get; private set; }
+
+        public int SourcesUpdateCallCount { get; private set; }
+
+        public void ResetRecordedCalls()
+        {
+            LastConfiguredSettings = null;
+            ConfigureCallCount = 0;
+            SourcesUpdateCallCount = 0;
+        }
 
         public Task<T> SendAsync<T>(string command, object? payload, CancellationToken cancellationToken)
         {
             if (command == IpcCommandTypes.PrivacyConfigure && payload is PrivacyShieldSettings settings)
             {
+                ConfigureCallCount++;
                 LastConfiguredSettings = settings;
                 var keptSources = dropLastTwoSources
                     ? settings.EnabledSourceIds
@@ -190,7 +269,7 @@ public sealed class PrivacyShieldHistoryTests
                         .ToArray()
                     : settings.EnabledSourceIds;
                 var effective = settings with { EnabledSourceIds = keptSources };
-                return Task.FromResult((T)(object)new PrivacyShieldStatus
+                _currentStatus = new PrivacyShieldStatus
                 {
                     State = "Active",
                     Enabled = effective.Enabled,
@@ -202,14 +281,21 @@ public sealed class PrivacyShieldHistoryTests
                     Allowed = 0,
                     Blocked = 0,
                     Errors = 0,
-                    RuleCount = 0,
+                    RuleCount = effective.EnabledSourceIds.Count * 100_000,
                     Settings = effective,
-                });
+                };
+                return Task.FromResult((T)(object)_currentStatus);
+            }
+
+            if (command == IpcCommandTypes.PrivacySourcesUpdate)
+            {
+                SourcesUpdateCallCount++;
+                return Task.FromResult((T)(object)_currentStatus);
             }
 
             if (command == IpcCommandTypes.PrivacyStatus)
             {
-                return Task.FromResult((T)(object)Status(secondApp: false));
+                return Task.FromResult((T)(object)_currentStatus);
             }
 
             throw new ServiceUnavailableException(IpcErrorCodes.NotSupported, "not supported");

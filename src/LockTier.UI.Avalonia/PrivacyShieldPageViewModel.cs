@@ -264,7 +264,13 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
     private readonly IUiTimer? _statsTimer;
     private readonly BlackboxGraphLookup _graphLookup = new();
     private bool _updating;
+    private bool _syncingSelection;
+    private bool _strictAutoSelectedAllSources;
+    private Task _pendingSelectionSyncTask = Task.CompletedTask;
     private bool _resolverActive;
+
+    /// <summary>Awaited by tests to observe background Strict/All profile syncs deterministically.</summary>
+    internal Task PendingSelectionSyncTask => _pendingSelectionSyncTask;
 
     /// <summary>True while the service reports the resolver as running (Overview wording).</summary>
     public bool IsResolverActive => _resolverActive;
@@ -651,6 +657,51 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
         }
 
         ApplyProfileCategories(value.Value);
+
+        if (value.Value == PrivacyShieldProfile.Strict)
+        {
+            _strictAutoSelectedAllSources = true;
+            foreach (var source in Sources)
+            {
+                source.Enabled = true;
+            }
+
+            UpdateProfileSummaryText();
+            if (_client is not null && IsProtectionOn)
+            {
+                _pendingSelectionSyncTask = SyncSelectionAndUpdateAsync(triggerSourceUpdate: true);
+            }
+        }
+        else if (value.Value == PrivacyShieldProfile.Balanced)
+        {
+            var balancedSet = PrivacyShieldProvisioner.DefaultBalancedSourceIds
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (Sources.All(s => !s.Enabled))
+            {
+                foreach (var source in Sources)
+                {
+                    source.Enabled = balancedSet.Contains(source.Id);
+                }
+            }
+            else if (_strictAutoSelectedAllSources)
+            {
+                foreach (var source in Sources)
+                {
+                    if (!balancedSet.Contains(source.Id))
+                    {
+                        source.Enabled = false;
+                    }
+                }
+            }
+
+            _strictAutoSelectedAllSources = false;
+            UpdateProfileSummaryText();
+        }
+        else
+        {
+            _strictAutoSelectedAllSources = false;
+            UpdateProfileSummaryText();
+        }
     }
 
     public void Activate()
@@ -1018,6 +1069,84 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
         {
             IsBusy = false;
         }
+    }
+
+    [RelayCommand]
+    private async Task SelectAllSourcesAsync()
+    {
+        foreach (var source in Sources)
+        {
+            source.Enabled = true;
+        }
+
+        UpdateProfileSummaryText();
+        if (_client is null)
+        {
+            return;
+        }
+
+        await SyncSelectionAndUpdateAsync(triggerSourceUpdate: IsProtectionOn).ConfigureAwait(true);
+    }
+
+    private async Task SyncSelectionAndUpdateAsync(bool triggerSourceUpdate)
+    {
+        if (_client is null || _syncingSelection)
+        {
+            return;
+        }
+
+        _syncingSelection = true;
+        IsBusy = true;
+        try
+        {
+            var settings = BuildSettings();
+            if (!ValidateSettingsSize(settings))
+            {
+                return;
+            }
+
+            var configuredStatus = await CreateConfigureClient()!
+                .SendAsync<PrivacyShieldStatus>(
+                    IpcCommandTypes.PrivacyConfigure,
+                    settings,
+                    CancellationToken.None)
+                .ConfigureAwait(true);
+
+            var finalStatus = configuredStatus;
+            if (triggerSourceUpdate && (configuredStatus.Enabled || configuredStatus.Running || IsProtectionOn))
+            {
+                var updateClient = _client is ServicePipeClient
+                    ? new ServicePipeClient(requestTimeout: TimeSpan.FromMinutes(5))
+                    : _client;
+                finalStatus = await updateClient
+                    .SendAsync<PrivacyShieldStatus>(
+                        IpcCommandTypes.PrivacySourcesUpdate,
+                        null,
+                        CancellationToken.None)
+                    .ConfigureAwait(true);
+            }
+
+            _syncingSelection = false;
+            ApplyStatus(finalStatus);
+            WarnIfSourcesDropped(settings, finalStatus);
+        }
+        catch (ServiceUnavailableException exception)
+        {
+            StatusBadge = "UNAVAILABLE";
+            StatusText = exception.Message;
+        }
+        finally
+        {
+            _syncingSelection = false;
+            IsBusy = false;
+        }
+    }
+
+    private void UpdateProfileSummaryText()
+    {
+        var enabledSourceCount = Sources.Count(source => source.Enabled);
+        var activeProfile = SelectedProfile?.Value.ToString() ?? nameof(PrivacyShieldProfile.Balanced);
+        ProfileSummaryText = $"{activeProfile} · {enabledSourceCount} source(s)";
     }
 
     [RelayCommand]
@@ -1483,6 +1612,11 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
 
     private void ApplyStatus(PrivacyShieldStatus status)
     {
+        if (_syncingSelection)
+        {
+            return;
+        }
+
         _updating = true;
         try
         {
@@ -2034,6 +2168,11 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
     private void ApplyProfileCategories(PrivacyShieldProfile profile)
     {
         var categories = PrivacyShieldCategories.ForProfile(profile);
+        if (profile == PrivacyShieldProfile.Strict)
+        {
+            categories |= PrivacyCategory.Malware | PrivacyCategory.Phishing;
+        }
+
         _updating = true;
         try
         {
