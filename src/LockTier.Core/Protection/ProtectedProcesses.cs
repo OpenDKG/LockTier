@@ -55,15 +55,17 @@ public static class ProtectedProcesses
             return false;
         }
 
-        if (IsUnder(path, WindowsRoot) ||
+        if ((IsUnder(path, WindowsRoot) && !IsWritableWindowsSubpath(path)) ||
             IsUnder(path, Path.Combine(ProgramFiles, "Microsoft")) ||
             IsUnder(path, Path.Combine(ProgramFilesX86, "Microsoft")) ||
-            IsUnder(path, Path.Combine(ProgramFiles, "WindowsApps")) ||
-            IsUnder(path, Path.Combine(ProgramData, "Microsoft")) ||
             (OperatingSystem.IsMacOS() && (IsMacSystemPath(path) || IsMacOwnPath(path, OwnBundleRoot))))
         {
             return true;
         }
+
+        // ProgramFiles\WindowsApps and ProgramData\Microsoft contain third-party store apps and
+        // user/service-writable subdirectories; do not blindly ignore them without verifying a
+        // valid Microsoft Corporation Authenticode signature below.
 
         // LockTier must never ask the user to block LockTier itself: the desktop, the service, and
         // its managed optional modules live under these roots. Do NOT exempt the entire user-writable
@@ -75,6 +77,14 @@ public static class ProtectedProcesses
 
         return CheckMicrosoftSignedCached(path);
     }
+
+    private static bool IsWritableWindowsSubpath(string path) =>
+        !string.IsNullOrWhiteSpace(WindowsRoot) &&
+        (IsUnder(path, Path.Combine(WindowsRoot, "Temp")) ||
+         IsUnder(path, Path.Combine(WindowsRoot, "Tasks")) ||
+         IsUnder(path, Path.Combine(WindowsRoot, "Tracing")) ||
+         IsUnder(path, Path.Combine(WindowsRoot, "System32", "Tasks")) ||
+         IsUnder(path, Path.Combine(WindowsRoot, "SysWOW64", "Tasks")));
 
     private static bool CheckMicrosoftSignedCached(string path)
     {
@@ -358,11 +368,44 @@ public static class ProtectedProcesses
     private static readonly string[] CanonicalUnixSystemRoots =
         ["/System", "/usr/libexec", "/usr/sbin", "/usr/bin", "/sbin", "/bin", "/lib/systemd", "/usr/lib/systemd"];
 
+    private static readonly HashSet<string> KnownLockTierModuleBinaries = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "LockTier.Service.exe",
+        "LockTier.Desktop.exe",
+        "LockTier.McpServer.exe",
+        "locktier-privacy-shield.exe",
+        "locktier-agent-guard.exe",
+        "locktier-dns-proxy.exe",
+        "locktier-mcp-server.exe",
+        "locktierd",
+        "locktier-privacy-shield",
+        "locktier-agent-guard",
+        "locktier-dns-proxy",
+        "locktier-mcp-server",
+    };
+
+    private static bool IsKnownSignedLockTierModule(string normalizedPath)
+    {
+        if (string.IsNullOrWhiteSpace(LocalAppData) ||
+            !IsUnder(normalizedPath, Path.Combine(LocalAppData, "LockTier", "modules")))
+        {
+            return false;
+        }
+
+        var fileName = Path.GetFileName(normalizedPath);
+        if (!KnownLockTierModuleBinaries.Contains(fileName))
+        {
+            return false;
+        }
+
+        return !OperatingSystem.IsWindows() || VerifyWindowsAuthenticode(normalizedPath);
+    }
+
     private static bool IsOwnPath(string normalizedPath) =>
         (OperatingSystem.IsMacOS() && IsMacOwnPath(normalizedPath, OwnBundleRoot)) ||
         (OperatingSystem.IsLinux() && IsLinuxOwnPath(normalizedPath)) ||
         IsUnder(normalizedPath, Path.Combine(LocalAppData, "Programs", "LockTier")) ||
-        IsUnder(normalizedPath, Path.Combine(LocalAppData, "LockTier", "modules")) ||
+        IsKnownSignedLockTierModule(normalizedPath) ||
         IsUnder(normalizedPath, Path.Combine(ProgramFiles, "LockTier")) ||
         IsUnder(normalizedPath, Path.Combine(ProgramFilesX86, "LockTier"));
 
@@ -378,7 +421,9 @@ public static class ProtectedProcesses
             return false;
         }
 
-        if (!string.IsNullOrWhiteSpace(WindowsRoot) && IsUnder(normalized, WindowsRoot))
+        if (!string.IsNullOrWhiteSpace(WindowsRoot) &&
+            IsUnder(normalized, WindowsRoot) &&
+            !IsWritableWindowsSubpath(normalized))
         {
             return true;
         }

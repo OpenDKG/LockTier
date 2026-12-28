@@ -40,6 +40,7 @@ struct FlowDescription {
     let direction: FlowDirection
     let proto: FlowProtocol
     let localAddress: String?
+    let localIP: IPAddress?
     let localPort: Int?
     let remoteAddress: String?
     let remoteIP: IPAddress?
@@ -70,14 +71,14 @@ enum FlowInspector {
         if host?.isEmpty == true { host = nil }
 
         // Normalise numeric addresses (strip zone ids, unmap ::ffff:a.b.c.d).
-        // Explicitly recognise `.name("localhost")` and `*.localhost` as loopback (127.0.0.1) so
-        // NEFilterDataProvider never drops legitimate localhost traffic (Gateway :8787, Ollama :11434, local DNS).
-        let remoteIP = remoteText.flatMap(IPAddress.init)
-            ?? (isLoopbackHostName(remoteText) || (remoteText == nil && isLoopbackHostName(host))
-                ? IPAddress(bytes: [127, 0, 0, 1])
-                : nil)
+        // Compute localIP first so untrusted flow.remoteHostname is NEVER used to fabricate
+        // 127.0.0.1 when remoteText == nil unless the local socket is itself bound to loopback.
         let localIP = localText.flatMap(IPAddress.init)
             ?? (isLoopbackHostName(localText) ? IPAddress(bytes: [127, 0, 0, 1]) : nil)
+        let remoteIP = remoteText.flatMap(IPAddress.init)
+            ?? (isLoopbackHostName(remoteText) || (remoteText == nil && localIP?.isLoopback == true && isLoopbackHostName(host))
+                ? IPAddress(bytes: [127, 0, 0, 1])
+                : nil)
 
         return FlowDescription(
             pid: who.pid,
@@ -87,6 +88,7 @@ enum FlowInspector {
             direction: flow.direction == .inbound ? .inbound : .outbound,
             proto: FlowProtocol(socketProtocol: flow.socketProtocol),
             localAddress: localIP?.description ?? localText,
+            localIP: localIP,
             localPort: localPort,
             remoteAddress: remoteIP?.description ?? remoteText,
             remoteIP: remoteIP,

@@ -89,11 +89,37 @@ public sealed class PrivacyShieldPolicy
         "windowsupdate.com",
         "windowsupdate.microsoft.com",
         "delivery.mp.microsoft.com",
-        // Windows Push Notification Services & NCSI connectivity probes
+        "ctldl.windowsupdate.com",
+        "time.windows.com",
+        "sls.update.microsoft.com",
+        "licensing.mp.microsoft.com",
+        // Windows Push Notification Services & OS connectivity/captive-portal probes
         "client.wns.windows.com",
         "wns.windows.com",
         "dns.msftncsi.com",
+        "www.msftncsi.com",
+        "ipv6.msftncsi.com",
         "www.msftconnecttest.com",
+        "ipv6.msftconnecttest.com",
+        "connectivitycheck.gstatic.com",
+        "connectivitycheck.android.com",
+        "detectportal.firefox.com",
+        "nmcheck.gnome.org",
+        "networkcheck.kde.org",
+        // Apple OS security, OCSP/CRL, software updates, APNs & captive portal
+        "captive.apple.com",
+        "ocsp.apple.com",
+        "ocsp2.apple.com",
+        "crl.apple.com",
+        "certs.apple.com",
+        "gdmf.apple.com",
+        "mesu.apple.com",
+        "swscan.apple.com",
+        "swcdn.apple.com",
+        "updates.cdn-apple.com",
+        "time.apple.com",
+        "push.apple.com",
+        "gs.apple.com",
         // Certificate revocation (OCSP/CRL) for common public CAs
         "ocsp.digicert.com",
         "crl3.digicert.com",
@@ -115,6 +141,22 @@ public sealed class PrivacyShieldPolicy
         "archive.ubuntu.com",
         "security.ubuntu.com",
         "deb.debian.org",
+        "security.debian.org",
+        "ftp.debian.org",
+        "cdn-fastly.deb.debian.org",
+        "mirrors.fedoraproject.org",
+        "dl.fedoraproject.org",
+        "archlinux.org",
+        "geo.mirror.pkgbuild.com",
+        "download.opensuse.org",
+        "dl-cdn.alpinelinux.org",
+        "flathub.org",
+        "dl.flathub.org",
+        "api.snapcraft.io",
+        "snapcraft.io",
+        "mirror.centos.org",
+        "mirrors.rockylinux.org",
+        "repo.almalinux.org",
     ];
 
     /// <summary>
@@ -239,7 +281,6 @@ public sealed class PrivacyShieldPolicy
         "curseforge.com",
         "nexusmods.com",
         "modrinth.com",
-        "itch.io",
         "humblebundle.com",
         "geforce.com",
         "nvidia.com",
@@ -268,6 +309,17 @@ public sealed class PrivacyShieldPolicy
         "msftauth.net",
         "okta.com",
         "auth0.com",
+        "duosecurity.com",
+        "duo.com",
+        "authy.com",
+        "yubico.com",
+        "entrust.com",
+        "onelogin.com",
+        "pingidentity.com",
+        "id.apple.com",
+        "appleid.apple.com",
+        "accounts.firefox.com",
+        "passkeys.google.com",
         "account.microsoft.com",
         "account.live.com",
         "outlook.com",
@@ -359,11 +411,9 @@ public sealed class PrivacyShieldPolicy
         "dropbox.com",
         "dropboxstatic.com",
         "box.com",
-        "notion.so",
         "figma.com",
         "canva.com",
         "atlassian.com",
-        "atlassian.net",
         "trello.com",
         "linear.app",
         "1password.com",
@@ -373,6 +423,17 @@ public sealed class PrivacyShieldPolicy
         "protonvpn.com",
         "mullvad.net",
         "tailscale.com",
+        "nordvpn.com",
+        "expressvpn.com",
+        "surfshark.com",
+        "wireguard.com",
+        "openvpn.net",
+        "ivpn.net",
+        "windscribe.com",
+        "privateinternetaccess.com",
+        "cloudflarewarp.com",
+        "cloudflareclient.com",
+        "zerotier.com",
         "stripe.com",
         "stripecdn.com",
         "paypal.com",
@@ -432,18 +493,30 @@ public sealed class PrivacyShieldPolicy
         // Web3 Wallets, Explorers & RPCs
         "ledger.com",
         "trezor.io",
+        "metamask.io",
+        "phantom.app",
+        "rabby.io",
+        "coinbase.com",
+        "kraken.com",
+        "binance.com",
         "walletconnect.com",
+        "walletconnect.org",
         "etherscan.io",
+        "solscan.io",
+        "arbiscan.io",
+        "basescan.org",
+        "polygonscan.com",
+        "coingecko.com",
         "alchemy.com",
         "infura.io",
         "helius-rpc.com",
     ];
 
     /// <summary>
-    /// Shared static-hosting and gateway apex roots protected ONLY on exact apex match (never
-    /// suffix-matched), so a rogue blocklist entry cannot nuke the platform apex while phishing or
-    /// malware subdomains (e.g. evil-metamask.vercel.app, phish.pages.dev, stealer.github.io)
-    /// remain blockable.
+    /// Shared static-hosting, multi-tenant SaaS, and gateway apex roots protected ONLY on exact
+    /// apex match (never suffix-matched), so a rogue blocklist entry cannot nuke the platform apex
+    /// while phishing or malware subdomains (e.g. evil-metamask.vercel.app, phish.pages.dev,
+    /// stealer.github.io, scam.itch.io, fake-login.atlassian.net, phish.notion.so) remain blockable.
     /// </summary>
     private static readonly string[] ProtectedExactApexHostingDomains =
     [
@@ -452,6 +525,9 @@ public sealed class PrivacyShieldPolicy
         "pages.dev",
         "netlify.app",
         "dweb.link",
+        "itch.io",
+        "atlassian.net",
+        "notion.so",
     ];
 
     private static readonly HashSet<string> ProtectedSecuritySet =
@@ -745,6 +821,11 @@ public sealed class PrivacyShieldPolicy
             MatchesSuffix(ProtectedEssentialAppSet.GetAlternateLookup<ReadOnlySpan<char>>(), span) ||
             ProtectedExactApexHostingSet.Contains(normalized));
         var isProtected = isProtectedSecurity || isProtectedGaming || isProtectedApp;
+        var isExactProtectedApex = isProtected && (
+            ProtectedSecuritySet.Contains(normalized) ||
+            ProtectedGamingSet.Contains(normalized) ||
+            ProtectedEssentialAppSet.Contains(normalized) ||
+            ProtectedExactApexHostingSet.Contains(normalized));
         var current = span;
         while (true)
         {
@@ -758,16 +839,28 @@ public sealed class PrivacyShieldPolicy
                     _sourcePalette[overlayEntry.SourceIndex]);
             }
 
-            if (!isProtected &&
-                catalogLookup.TryGetValue(current, out var catalogEntry) &&
+            if (catalogLookup.TryGetValue(current, out var catalogEntry) &&
                 IsCatalogRuleActive(catalogEntry))
             {
-                return new DnsPolicyDecision(
-                    true,
-                    catalogEntry.Category,
-                    current.ToString(),
-                    "Matched a local block rule.",
-                    _sourcePalette[catalogEntry.SourceIndex]);
+                // Allow exact-host Malware/Phishing catalog blocks on strict subdomains of
+                // non-security protected domains (so threat-intel feeds can block a specific
+                // malicious subdomain without ever letting broad parent blocks or ad/tracker
+                // lists break the protected service).
+                var allowExactThreatSubdomain =
+                    !isProtectedSecurity &&
+                    !isExactProtectedApex &&
+                    current.Length == span.Length &&
+                    (catalogEntry.Category & (PrivacyCategory.Malware | PrivacyCategory.Phishing)) != 0;
+
+                if (!isProtected || allowExactThreatSubdomain)
+                {
+                    return new DnsPolicyDecision(
+                        true,
+                        catalogEntry.Category,
+                        current.ToString(),
+                        "Matched a local block rule.",
+                        _sourcePalette[catalogEntry.SourceIndex]);
+                }
             }
 
             var separator = current.IndexOf('.');

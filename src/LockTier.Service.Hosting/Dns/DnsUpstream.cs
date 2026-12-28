@@ -279,6 +279,11 @@ public static class DnsUpstream
         "intranet",
         "localdomain",
         "ts.net",
+        "mshome.net",
+        "box",
+        "private",
+        "ddev.site",
+        "test",
     ];
 
     /// <summary>
@@ -300,15 +305,33 @@ public static class DnsUpstream
     /// <summary>
     /// Captures valid non-loopback local/VPN system resolvers so split-DNS private suffix routing
     /// and custom DoH bootstrapping remain available even when an explicit <c>UpstreamDns</c> is set.
+    /// When discovery returns valid non-loopback system resolvers that contain no local/private
+    /// resolvers (e.g. moving from a corporate/VPN network to a public-DNS Wi-Fi), stale preserved
+    /// resolvers are cleared instead of kept forever.
     /// </summary>
     public static void CapturePreservedSystemResolvers(IReadOnlyList<IPEndPoint> systemEndpoints)
     {
-        var localResolvers = SelectLocalSystemEndpoints(systemEndpoints);
-        if (localResolvers.Count > 0)
+        ArgumentNullException.ThrowIfNull(systemEndpoints);
+        var hasValidNonLoopback = false;
+        foreach (var endpoint in systemEndpoints)
         {
-            _preservedSystemResolvers = localResolvers;
+            if (endpoint is not null && !IsDisallowedUpstreamAddress(endpoint.Address))
+            {
+                hasValidNonLoopback = true;
+                break;
+            }
         }
+
+        if (!hasValidNonLoopback)
+        {
+            return;
+        }
+
+        _preservedSystemResolvers = SelectLocalSystemEndpoints(systemEndpoints);
     }
+
+    /// <summary>Clears preserved local system resolvers (e.g. on network disconnect or test reset).</summary>
+    public static void ClearPreservedSystemResolvers() => _preservedSystemResolvers = [];
 
     public static IReadOnlyList<DnsUpstreamTarget> SelectSystemTargets(
         IReadOnlyList<IPEndPoint> systemEndpoints,

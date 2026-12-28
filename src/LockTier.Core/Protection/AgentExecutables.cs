@@ -41,13 +41,13 @@ public static class AgentExecutables
         ("continue", [".continue", "continuedev", "continue-dev", "continue.dev", "agent-blackbox"]),
     ];
 
-    private static readonly string[] PathHints =
+    private static readonly string[] PathHintSegments =
     [
-        "\\opencode-cli\\",
-        "\\openchamber\\",
-        "\\.codex\\",
-        "\\.claude\\",
-        "\\agent-blackbox\\",
+        "opencode-cli",
+        "openchamber",
+        ".codex",
+        ".claude",
+        "agent-blackbox",
     ];
 
     public static bool IsAgentPath(string? path)
@@ -76,20 +76,41 @@ public static class AgentExecutables
             }
         }
 
-        return PathHints.Any(hint => path.Contains(hint, StringComparison.OrdinalIgnoreCase));
+        return HasPathHintSegment(path);
+    }
+
+    private static bool HasPathHintSegment(string path)
+    {
+        var separators = OperatingSystem.IsWindows() ? new[] { '\\', '/' } : new[] { '/' };
+        var lastSep = path.LastIndexOfAny(separators);
+        if (lastSep <= 0)
+        {
+            return false;
+        }
+
+        var segments = path[..lastSep].Split(separators, StringSplitOptions.RemoveEmptyEntries);
+        foreach (var segment in segments)
+        {
+            if (PathHintSegments.Contains(segment, StringComparer.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool HasAgentPathContext(string path, string[] requiredHints)
     {
-        var sep = System.IO.Path.DirectorySeparatorChar;
-        var lastSep = path.LastIndexOf(sep);
+        var separators = OperatingSystem.IsWindows() ? new[] { '\\', '/' } : new[] { '/' };
+        var lastSep = path.LastIndexOfAny(separators);
         if (lastSep <= 0)
         {
             return false;
         }
 
         var directory = path[..lastSep];
-        var segments = directory.Split(sep, StringSplitOptions.RemoveEmptyEntries);
+        var segments = directory.Split(separators, StringSplitOptions.RemoveEmptyEntries);
         foreach (var segment in segments)
         {
             foreach (var hint in requiredHints)

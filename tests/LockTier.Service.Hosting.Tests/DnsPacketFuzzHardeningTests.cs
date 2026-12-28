@@ -80,7 +80,6 @@ public sealed class DnsPacketFuzzHardeningTests
             Header(1, 0x0100, 1).Concat(new byte[] { 0x03, (byte)'a', (byte)'b', (byte)'c', 0, 0, 1, 0 }).ToArray(),
             Header(1, 0x0100, 1).Concat(new byte[] { 0x03, (byte)'a', 0x01, (byte)'b', 0 }).ToArray(),
             Header(1, 0x0100, 1).Concat(new byte[] { 0x03, (byte)'a', (byte)'b', (byte)'c', 0, 0, 1 }).ToArray(),
-            Header(1, 0x0100, 1).Concat(new byte[] { 0x00, 0, 1, 0, 1 }).ToArray(),
         };
         // Name longer than 253 bytes in wire form.
         var longName = new List<byte>(Header(1, 0x0100, 1));

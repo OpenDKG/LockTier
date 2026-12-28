@@ -59,24 +59,25 @@ public static class UpstreamRediscovery
     }
 
     /// <summary>
-    /// Whether a running resolver should be watched at all: the platform redirects system DNS to it
-    /// and the user configured no explicit upstream. An explicit upstream (IP, list or DoH URL) is
-    /// never replaced by discovery.
+    /// Whether a running resolver should be watched at all: true whenever the platform redirects
+    /// system DNS to it, even when an explicit upstream is configured, so
+    /// <see cref="DnsUpstream.PreservedSystemResolvers"/> is refreshed/cleared on network changes.
+    /// An explicit upstream (IP, list or DoH URL) itself is never replaced by discovery.
     /// </summary>
     public static bool ShouldWatch(IPrivacyDnsPlatform platform, PrivacyShieldSettings settings)
     {
         ArgumentNullException.ThrowIfNull(platform);
         ArgumentNullException.ThrowIfNull(settings);
-        return platform.RediscoversUpstreams && string.IsNullOrWhiteSpace(settings.UpstreamDns);
+        return platform.RediscoversUpstreams;
     }
 
     /// <summary>
-    /// One discovery: re-reads the system resolvers, applies the start path's selection
+    /// One discovery: re-reads the system resolvers, refreshes/clears
+    /// <see cref="DnsUpstream.PreservedSystemResolvers"/> even when an explicit upstream is set,
+    /// and when no explicit upstream is configured applies the start path's selection
     /// (<see cref="DnsUpstream.SelectSystemTargets"/> with the settings' <c>EncryptDnsViaDoh</c>) and
     /// swaps the result into <paramref name="server"/> when it differs from the targets in use.
-    /// Returns true when the upstreams changed. Nothing is discovered or changed when an explicit
-    /// upstream is configured; an empty or loopback-only discovery keeps the current targets;
-    /// discovery errors are logged and leave the server untouched.
+    /// Returns true when the server's active upstreams changed.
     /// </summary>
     public static bool Rediscover(
         DnsProxyServer server,
@@ -88,11 +89,6 @@ public static class UpstreamRediscovery
         ArgumentNullException.ThrowIfNull(platform);
         ArgumentNullException.ThrowIfNull(log);
         ArgumentNullException.ThrowIfNull(settings);
-
-        if (!string.IsNullOrWhiteSpace(settings.UpstreamDns))
-        {
-            return false;
-        }
 
         var streak = server.UpstreamFailureStreak;
         IReadOnlyList<IPEndPoint> discovered;
@@ -110,6 +106,16 @@ public static class UpstreamRediscovery
 
         // Loopback-free, de-duplicated discovery; null when nothing usable was found.
         var candidates = Decide([], discovered);
+        if (candidates is not null)
+        {
+            DnsUpstream.CapturePreservedSystemResolvers(candidates);
+        }
+
+        if (!string.IsNullOrWhiteSpace(settings.UpstreamDns))
+        {
+            return false;
+        }
+
         var replacement = candidates is null
             ? null
             : DnsUpstream.SelectSystemTargets(candidates, settings.EncryptDnsViaDoh);

@@ -37,16 +37,35 @@ public static class AgentProcessSpawnPolicy
 {
     private static readonly string[] AgentNames =
     [
-        "opencode", "openchamber", "claude", "codex", "hermes", "cursor", "windsurf",
+        "opencode", "openchamber", "claude", "codex", "cursor", "windsurf",
         "gemini", "cline", "copilot", "deepseek", "zcode",
+    ];
+
+    /// <summary>
+    /// Executable names that collide with common non-AI tools (e.g. React Native's Hermes JS
+    /// engine) and are only treated as agents when launched from an AI-agent directory context.
+    /// </summary>
+    private static readonly (string Name, string[] RequiredPathHints, string[] ExcludedPathHints)[] ContextGatedAgentNames =
+    [
+        (
+            "hermes",
+            ["hermes", "hermes-agent", ".hermes", "nous", "nousresearch", "agent-blackbox"],
+            ["node_modules", "react-native", "hermesc", "hermes-engine", "pods", "gradle"]
+        ),
     ];
 
     private static readonly string[] StagingRoots =
     [
         "\\downloads\\",
+        "/downloads/",
         "\\appdata\\local\\temp\\",
         "\\windows\\temp\\",
         "\\users\\public\\",
+        "c:\\temp\\",
+        "/tmp/",
+        "/var/tmp/",
+        "/private/tmp/",
+        "/dev/shm/",
     ];
 
     private static readonly string[] RiskyBinaries =
@@ -59,6 +78,7 @@ public static class AgentProcessSpawnPolicy
     private static readonly string[] ExecutableExtensions =
     [
         ".exe", ".dll", ".scr", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".msi", ".com", ".pif",
+        ".hta", ".vbe", ".jse", ".wsf", ".wsh", ".lnk", ".jar", ".py", ".sh",
     ];
 
     /// <summary>
@@ -77,6 +97,14 @@ public static class AgentProcessSpawnPolicy
         "php-fpm", "php-cgi.exe", "php-cgi",
         "tomcat.exe", "tomcat", "tomcat9.exe", "tomcat10.exe",
         "uvicorn", "gunicorn",
+    ];
+
+    private static readonly string[] WebServerParentPrefixes =
+    [
+        "php-fpm",
+        "tomcat",
+        "uvicorn",
+        "gunicorn",
     ];
 
     private static readonly string[] WebServerShellOrReconChildren =
@@ -136,7 +164,7 @@ public static class AgentProcessSpawnPolicy
         var directAgentParent = parent.Length > 0 && IsAgent(parent);
         var fromAgent = directAgentParent || parentInAgentLineage;
         var staging = IsStaging(image);
-        var executable = HasExecutableExtension(image);
+        var executable = HasExecutableExtension(image) || (staging && IsUnixRooted(image));
         var name = FileName(image);
 
         if (parent.Length > 0 &&
@@ -150,7 +178,7 @@ public static class AgentProcessSpawnPolicy
                 "ARTEX/AOF webshell guard: web server spawned a shell, recon, staging, broker, or arbitrary executable");
         }
 
-        if (fromAgent && staging && executable)
+        if (fromAgent && staging && executable && !IsGoBuildChild(parent, image))
         {
             return new ProcessSpawnDecision(
                 ProcessSpawnVerdict.Block,
@@ -202,12 +230,58 @@ public static class AgentProcessSpawnPolicy
         var stem = StripExecutableExtension(name);
         foreach (var agent in AgentNames)
         {
-            if (stem.Equals(agent, StringComparison.OrdinalIgnoreCase) ||
-                stem.StartsWith(agent + "-", StringComparison.OrdinalIgnoreCase) ||
-                stem.StartsWith(agent + "_", StringComparison.OrdinalIgnoreCase) ||
-                stem.StartsWith(agent + ".", StringComparison.OrdinalIgnoreCase))
+            if (MatchesAgentStem(stem, agent))
             {
                 return true;
+            }
+        }
+
+        foreach (var (agent, requiredHints, excludedHints) in ContextGatedAgentNames)
+        {
+            if (MatchesAgentStem(stem, agent) && HasAgentContextHint(parent, requiredHints, excludedHints))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool MatchesAgentStem(string stem, string agent) =>
+        stem.Equals(agent, StringComparison.OrdinalIgnoreCase) ||
+        stem.StartsWith(agent + "-", StringComparison.OrdinalIgnoreCase) ||
+        stem.StartsWith(agent + "_", StringComparison.OrdinalIgnoreCase) ||
+        stem.StartsWith(agent + ".", StringComparison.OrdinalIgnoreCase);
+
+    private static bool HasAgentContextHint(string path, string[] requiredHints, string[] excludedHints)
+    {
+        var lastSep = path.LastIndexOfAny(['\\', '/']);
+        if (lastSep <= 0)
+        {
+            return false;
+        }
+
+        var segments = path[..lastSep].Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
+        foreach (var segment in segments)
+        {
+            foreach (var excluded in excludedHints)
+            {
+                if (string.Equals(segment, excluded, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+        }
+
+        foreach (var segment in segments)
+        {
+            foreach (var hint in requiredHints)
+            {
+                if (string.Equals(segment, hint, StringComparison.OrdinalIgnoreCase) ||
+                    (hint.Length >= 6 && segment.Contains(hint, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
             }
         }
 
@@ -230,30 +304,63 @@ public static class AgentProcessSpawnPolicy
     private static bool IsLegitimateWebServerChild(string parentName, string childName)
     {
         if (parentName.Equals("iisexpress.exe", StringComparison.OrdinalIgnoreCase) ||
-            parentName.Equals("iisexpress", StringComparison.OrdinalIgnoreCase))
+            parentName.Equals("iisexpress", StringComparison.OrdinalIgnoreCase) ||
+            parentName.Equals("w3wp.exe", StringComparison.OrdinalIgnoreCase) ||
+            parentName.Equals("w3wp", StringComparison.OrdinalIgnoreCase))
         {
             return childName.Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase) ||
                    childName.Equals("dotnet", StringComparison.OrdinalIgnoreCase) ||
                    childName.Equals("csc.exe", StringComparison.OrdinalIgnoreCase) ||
                    childName.Equals("csc", StringComparison.OrdinalIgnoreCase) ||
                    childName.Equals("vbcscompiler.exe", StringComparison.OrdinalIgnoreCase) ||
-                   childName.Equals("vbcscompiler", StringComparison.OrdinalIgnoreCase);
+                   childName.Equals("vbcscompiler", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("vbc.exe", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("vbc", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("aspnet_compiler.exe", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("aspnet_compiler", StringComparison.OrdinalIgnoreCase);
         }
 
         if (parentName.Equals("nginx.exe", StringComparison.OrdinalIgnoreCase) ||
-            parentName.Equals("nginx", StringComparison.OrdinalIgnoreCase) ||
-            parentName.Equals("apache2", StringComparison.OrdinalIgnoreCase) ||
-            parentName.Equals("apache2.exe", StringComparison.OrdinalIgnoreCase) ||
-            parentName.Equals("httpd", StringComparison.OrdinalIgnoreCase) ||
-            parentName.Equals("httpd.exe", StringComparison.OrdinalIgnoreCase))
+            parentName.Equals("nginx", StringComparison.OrdinalIgnoreCase))
         {
-            return childName.StartsWith("php-fpm", StringComparison.OrdinalIgnoreCase) ||
+            return childName.Equals("nginx.exe", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("nginx", StringComparison.OrdinalIgnoreCase) ||
+                   childName.StartsWith("php-fpm", StringComparison.OrdinalIgnoreCase) ||
                    childName.Equals("php-cgi", StringComparison.OrdinalIgnoreCase) ||
                    childName.Equals("php-cgi.exe", StringComparison.OrdinalIgnoreCase);
         }
 
-        if (parentName.Equals("uvicorn", StringComparison.OrdinalIgnoreCase) ||
-            parentName.Equals("gunicorn", StringComparison.OrdinalIgnoreCase))
+        if (parentName.Equals("apache2", StringComparison.OrdinalIgnoreCase) ||
+            parentName.Equals("apache2.exe", StringComparison.OrdinalIgnoreCase) ||
+            parentName.Equals("httpd", StringComparison.OrdinalIgnoreCase) ||
+            parentName.Equals("httpd.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            return childName.Equals("apache2", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("apache2.exe", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("httpd", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("httpd.exe", StringComparison.OrdinalIgnoreCase) ||
+                   childName.StartsWith("php-fpm", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("php-cgi", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("php-cgi.exe", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (parentName.Equals("caddy.exe", StringComparison.OrdinalIgnoreCase) ||
+            parentName.Equals("caddy", StringComparison.OrdinalIgnoreCase))
+        {
+            return childName.Equals("caddy.exe", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("caddy", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (MatchesVersionedPrefix(parentName, "tomcat"))
+        {
+            return childName.Equals("java", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("java.exe", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("javaw", StringComparison.OrdinalIgnoreCase) ||
+                   childName.Equals("javaw.exe", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (MatchesVersionedPrefix(parentName, "uvicorn") ||
+            MatchesVersionedPrefix(parentName, "gunicorn"))
         {
             return childName.Equals("python", StringComparison.OrdinalIgnoreCase) ||
                    childName.Equals("python.exe", StringComparison.OrdinalIgnoreCase) ||
@@ -265,6 +372,27 @@ public static class AgentProcessSpawnPolicy
         return false;
     }
 
+    private static bool IsGoBuildChild(string parent, string image)
+    {
+        if (parent.Length == 0)
+        {
+            return false;
+        }
+
+        var parentName = FileName(parent);
+        if (!parentName.Equals("go", StringComparison.OrdinalIgnoreCase) &&
+            !parentName.Equals("go.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return image.Contains("\\go-build", StringComparison.OrdinalIgnoreCase) ||
+               image.Contains("/go-build", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsUnixRooted(string image) =>
+        image.Length > 0 && image[0] == '/';
+
     private static bool IsStaging(string image) =>
         Array.Exists(StagingRoots, root => image.Contains(root, StringComparison.OrdinalIgnoreCase));
 
@@ -274,7 +402,24 @@ public static class AgentProcessSpawnPolicy
     private static bool IsWebServerParent(string parent)
     {
         var parentName = FileName(parent);
-        return Array.Exists(WebServerParents, server => string.Equals(server, parentName, StringComparison.OrdinalIgnoreCase));
+        return Array.Exists(WebServerParents, server => string.Equals(server, parentName, StringComparison.OrdinalIgnoreCase)) ||
+               Array.Exists(WebServerParentPrefixes, prefix => MatchesVersionedPrefix(parentName, prefix));
+    }
+
+    private static bool MatchesVersionedPrefix(string name, string prefix)
+    {
+        if (!name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (name.Length == prefix.Length)
+        {
+            return true;
+        }
+
+        var next = name[prefix.Length];
+        return char.IsAsciiDigit(next) || next is '.' or '-' or '_';
     }
 
     private static bool IsWebServerShellOrReconChild(string childName) =>
@@ -302,8 +447,38 @@ public static class AgentProcessSpawnPolicy
             return string.Empty;
         }
 
+        var isUnixRooted = raw.StartsWith('/') && !raw.StartsWith("//", StringComparison.Ordinal);
+        string resolved;
+        if (isUnixRooted)
+        {
+            resolved = (!OperatingSystem.IsWindows() ? TryResolveRealPath(raw) : null) ?? raw;
+            var unixParts = resolved.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+            var unixStack = new List<string>(unixParts.Length);
+            foreach (var part in unixParts)
+            {
+                if (part == ".")
+                {
+                    continue;
+                }
+
+                if (part == "..")
+                {
+                    if (unixStack.Count > 0)
+                    {
+                        unixStack.RemoveAt(unixStack.Count - 1);
+                    }
+
+                    continue;
+                }
+
+                unixStack.Add(part);
+            }
+
+            return "/" + string.Join('/', unixStack);
+        }
+
         raw = StripExtendedPrefix(raw.Replace('/', '\\'));
-        var resolved = TryResolveRealPath(raw) ?? raw;
+        resolved = TryResolveRealPath(raw) ?? raw;
         resolved = StripExtendedPrefix(resolved.Replace('/', '\\'));
 
         var isUnc = resolved.StartsWith(@"\\", StringComparison.Ordinal);

@@ -187,8 +187,7 @@ public sealed partial class ProtectionController(
 
         foreach (var decision in blockedDecisions)
         {
-            if (LockTier.Core.Protection.ProtectedProcesses.IsIgnored(decision.AppPath) ||
-                LockTier.Core.Protection.ProtectedProcesses.IsCriticalSystemProcess(decision.AppName, decision.AppPath))
+            if (LockTier.Core.Protection.ProtectedProcesses.IsCriticalSystemProcess(decision.AppName, decision.AppPath))
             {
                 continue;
             }
@@ -272,8 +271,7 @@ public sealed partial class ProtectionController(
                 continue;
             }
 
-            if (LockTier.Core.Protection.ProtectedProcesses.IsIgnored(conn.AppPath) ||
-                LockTier.Core.Protection.ProtectedProcesses.IsCriticalSystemProcess(conn.AppDisplayName, conn.AppPath))
+            if (LockTier.Core.Protection.ProtectedProcesses.IsCriticalSystemProcess(conn.AppDisplayName, conn.AppPath))
             {
                 continue;
             }
@@ -415,8 +413,7 @@ public sealed partial class ProtectionController(
 
             if (request.Action == ProtectionDecisionAction.Block)
             {
-                if (LockTier.Core.Protection.ProtectedProcesses.IsIgnored(request.AppPath) ||
-                    LockTier.Core.Protection.ProtectedProcesses.IsCriticalSystemProcess(request.AppName, request.AppPath))
+                if (LockTier.Core.Protection.ProtectedProcesses.IsCriticalSystemProcess(request.AppName, request.AppPath))
                 {
                     return await GetStatusLockedAsync(
                         $"Refused to block protected system or LockTier executable '{request.AppPath}'.",

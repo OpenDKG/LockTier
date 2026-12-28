@@ -54,26 +54,36 @@ internal static class DnsProtocol
                 return false;
             }
 
-            var label = Encoding.ASCII.GetString(buffer.Slice(offset, labelLength));
-            // RFC 1035: reject control/non-ASCII characters and literal '.' (0x2E) inside a wire
-            // label so an attacker cannot smuggle dot-padded label injections past suffix matching.
-            if (label.Any(character => character is < (char)33 or > (char)126 or '.'))
+            var labelBytes = buffer.Slice(offset, labelLength);
+            // RFC 1035 / RFC 6763 (DNS-SD): allow printable ASCII including space (0x20) for
+            // AirPrint/Bonjour service instance names, while rejecting control/non-ASCII bytes
+            // and literal '.' (0x2E) inside a wire label so attackers cannot smuggle dot-padded
+            // label injections past suffix matching.
+            foreach (var b in labelBytes)
             {
-                return false;
+                if (b is < 32 or > 126 or (byte)'.')
+                {
+                    return false;
+                }
             }
+
+            var label = Encoding.ASCII.GetString(labelBytes);
 
             labels.Add(label);
             offset += labelLength;
         }
 
-        if (labels.Count == 0 || offset + 4 > buffer.Length)
+        if (offset + 4 > buffer.Length)
         {
             return false;
         }
 
-        query = new DnsQueryInfo(
-            string.Join('.', labels).ToLowerInvariant(),
-            offset + 4);
+        // Root zone query (single 0x00 label) is represented as "." so PrivacyShieldPolicy can
+        // classify it as a passthrough query instead of failing with FORMERR.
+        var domain = labels.Count == 0
+            ? "."
+            : string.Join('.', labels).ToLowerInvariant();
+        query = new DnsQueryInfo(domain, offset + 4);
         return true;
     }
 

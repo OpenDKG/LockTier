@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Numerics;
 using System.Text;
 using LockTier.Contracts.Firewall;
 
@@ -374,13 +376,15 @@ public static class NftRuleCompiler
         IReadOnlyList<string> LoopbackV4,
         bool LoopbackV6)
     {
+        private readonly record struct AddressInterval(UInt128 Start, UInt128 End, string Text);
+
         public static bool TryParse(IReadOnlyList<string> entries, out NftAddressSet result, out string error)
         {
             ArgumentNullException.ThrowIfNull(entries);
             error = string.Empty;
-            var v4 = new List<string>();
-            var v6 = new List<string>();
-            var loopback4 = new List<string>();
+            var v4 = new List<AddressInterval>();
+            var v6 = new List<AddressInterval>();
+            var loopback4 = new List<AddressInterval>();
             var loopback6 = false;
             var any = false;
             var seen = 0;
@@ -406,7 +410,7 @@ public static class NftRuleCompiler
                     return false;
                 }
 
-                if (!TryParseEntry(entry, out var text, out var family, out var isLoopback))
+                if (!TryParseEntry(entry, out var interval, out var family, out var isLoopback))
                 {
                     error = $"invalid address '{entry}' (IP, CIDR or a-b range expected; hostnames are not supported)";
                     result = Any();
@@ -415,7 +419,7 @@ public static class NftRuleCompiler
 
                 if (family == AddressFamily.InterNetwork)
                 {
-                    (isLoopback ? loopback4 : v4).Add(text);
+                    (isLoopback ? loopback4 : v4).Add(interval);
                 }
                 else if (isLoopback)
                 {
@@ -423,7 +427,7 @@ public static class NftRuleCompiler
                 }
                 else
                 {
-                    v6.Add(text);
+                    v6.Add(interval);
                 }
             }
 
@@ -433,15 +437,129 @@ public static class NftRuleCompiler
                 return true;
             }
 
-            result = new NftAddressSet(false, v4, v6, loopback4, loopback6);
+            result = new NftAddressSet(
+                false,
+                CoalesceIntervals(v4, isV4: true),
+                CoalesceIntervals(v6, isV4: false),
+                CoalesceIntervals(loopback4, isV4: true),
+                loopback6);
             return true;
         }
 
         private static NftAddressSet Any() => new(true, [], [], [], false);
 
-        private static bool TryParseEntry(string entry, out string text, out AddressFamily family, out bool isLoopback)
+        /// <summary>
+        /// Coalesces overlapping/duplicate CIDRs, IPs, and ranges (equivalent to nft <c>auto-merge</c>)
+        /// so inline anonymous sets never fail <c>nft -f</c> with "interval overlaps with an existing one".
+        /// </summary>
+        private static List<string> CoalesceIntervals(List<AddressInterval> items, bool isV4)
         {
-            text = string.Empty;
+            if (items.Count <= 1)
+            {
+                return items.Count == 0 ? [] : [items[0].Text];
+            }
+
+            var hasOverlap = false;
+            var sorted = items
+                .OrderBy(item => item.Start)
+                .ThenByDescending(item => item.End)
+                .ToList();
+            for (var i = 1; i < sorted.Count; i++)
+            {
+                if (sorted[i].Start <= sorted[i - 1].End)
+                {
+                    hasOverlap = true;
+                    break;
+                }
+            }
+
+            if (!hasOverlap)
+            {
+                return items.Select(item => item.Text).ToList();
+            }
+
+            var merged = new List<(UInt128 Start, UInt128 End, string? OriginalText)>(sorted.Count);
+            var currentStart = sorted[0].Start;
+            var currentEnd = sorted[0].End;
+            string? currentText = sorted[0].Text;
+
+            for (var i = 1; i < sorted.Count; i++)
+            {
+                var next = sorted[i];
+                if (next.Start <= currentEnd)
+                {
+                    if (next.End > currentEnd)
+                    {
+                        currentEnd = next.End;
+                        currentText = null;
+                    }
+                }
+                else
+                {
+                    merged.Add((currentStart, currentEnd, currentText));
+                    currentStart = next.Start;
+                    currentEnd = next.End;
+                    currentText = next.Text;
+                }
+            }
+
+            merged.Add((currentStart, currentEnd, currentText));
+            return merged.Select(m => m.OriginalText ?? FormatInterval(m.Start, m.End, isV4)).ToList();
+        }
+
+        private static string FormatInterval(UInt128 start, UInt128 end, bool isV4)
+        {
+            if (start == end)
+            {
+                return FromUInt128(start, isV4).ToString();
+            }
+
+            var bits = isV4 ? 32 : 128;
+            var maxMask = isV4 ? (UInt128)uint.MaxValue : UInt128.MaxValue;
+            var diff = end - start;
+            if (diff == maxMask && start == 0)
+            {
+                return isV4 ? "0.0.0.0/0" : "::/0";
+            }
+
+            var size = diff + 1;
+            if ((size & (size - 1)) == 0 && (start & (size - 1)) == 0)
+            {
+                var hostBits = (int)UInt128.TrailingZeroCount(size);
+                var prefix = bits - hostBits;
+                return string.Create(CultureInfo.InvariantCulture, $"{FromUInt128(start, isV4)}/{prefix}");
+            }
+
+            return string.Create(CultureInfo.InvariantCulture, $"{FromUInt128(start, isV4)}-{FromUInt128(end, isV4)}");
+        }
+
+        private static UInt128 ToUInt128(IPAddress address)
+        {
+            var bytes = address.GetAddressBytes();
+            return bytes.Length == 4
+                ? BinaryPrimitives.ReadUInt32BigEndian(bytes)
+                : BinaryPrimitives.ReadUInt128BigEndian(bytes);
+        }
+
+        private static IPAddress FromUInt128(UInt128 value, bool isV4)
+        {
+            if (isV4)
+            {
+                Span<byte> bytes = stackalloc byte[4];
+                BinaryPrimitives.WriteUInt32BigEndian(bytes, (uint)value);
+                return new IPAddress(bytes);
+            }
+            else
+            {
+                Span<byte> bytes = stackalloc byte[16];
+                BinaryPrimitives.WriteUInt128BigEndian(bytes, value);
+                return new IPAddress(bytes);
+            }
+        }
+
+        private static bool TryParseEntry(string entry, out AddressInterval interval, out AddressFamily family, out bool isLoopback)
+        {
+            interval = default;
             family = AddressFamily.Unspecified;
             isLoopback = false;
             var slash = entry.IndexOf('/', StringComparison.Ordinal);
@@ -469,7 +587,12 @@ public static class NftRuleCompiler
 
                 var masked = Mask(network, prefix);
                 family = network.AddressFamily;
-                text = string.Create(CultureInfo.InvariantCulture, $"{masked}/{prefix}");
+                var start = ToUInt128(masked);
+                var end = prefix == 0
+                    ? (bits == 32 ? (UInt128)uint.MaxValue : UInt128.MaxValue)
+                    : start | ((UInt128.One << (bits - prefix)) - 1);
+                var text = string.Create(CultureInfo.InvariantCulture, $"{masked}/{prefix}");
+                interval = new AddressInterval(start, end, text);
                 isLoopback = prefix > 0 && IsLoopback(masked);
                 return true;
             }
@@ -486,7 +609,8 @@ public static class NftRuleCompiler
                 }
 
                 family = from.AddressFamily;
-                text = string.Create(CultureInfo.InvariantCulture, $"{from}-{to}");
+                var text = string.Create(CultureInfo.InvariantCulture, $"{from}-{to}");
+                interval = new AddressInterval(ToUInt128(from), ToUInt128(to), text);
                 isLoopback = IsLoopback(from);
                 return true;
             }
@@ -497,7 +621,8 @@ public static class NftRuleCompiler
             }
 
             family = address.AddressFamily;
-            text = address.ToString();
+            var single = ToUInt128(address);
+            interval = new AddressInterval(single, single, address.ToString());
             isLoopback = IsLoopback(address);
             return true;
         }

@@ -131,12 +131,12 @@ final class FilterDataProvider: NEFilterDataProvider {
         let owner = mayBeResolverDNS ? FlowInspector.socketOwner(flow, attributedPid: info.pid) : nil
         let decision = table.decide(info.key, attributedPid: info.pid, owner: owner)
 
-        // Unconnected UDP sockets and hostname-only NWHostEndpoints can arrive with
+        // Unconnected UDP sockets and hostname-only URLSession/NWConnection flows can arrive with
         // remoteAddress == nil (or remotePort == nil). Defer to handleOutboundData / handleInboundData
-        // only when a broad lockdown block rule (or port-scoped rule with missing port) applies;
-        // narrow IP-scoped block rules do not fail-closed drop unresolved UDP/QUIC or hostname flows.
+        // for ANY matching block rule with missing address/port so macOS resolves the endpoint before
+        // the first bytes are transmitted.
         if decision.action == .allow,
-           table.pendingScopedBlockRuleId(info.key, attributedPid: info.pid, owner: owner) != nil {
+           table.deferredInspectionBlockRuleId(info.key, attributedPid: info.pid, owner: owner) != nil {
             let filterVerdict: NEFilterNewFlowVerdict = info.direction == .inbound
                 ? .filterDataVerdict(withFilterInbound: true, peekInboundBytes: 1, filterOutbound: false, peekOutboundBytes: 0)
                 : .filterDataVerdict(withFilterInbound: false, peekInboundBytes: 0, filterOutbound: true, peekOutboundBytes: 1)
@@ -191,8 +191,10 @@ final class FilterDataProvider: NEFilterDataProvider {
 
         // If the remote endpoint is still unresolved when data is actually transmitted (e.g. an
         // unconnected UDP sendto() where macOS does not populate remoteEndpoint), fail closed
-        // against any app-matched scoped block rule while preserving system DNS exemption.
-        if let pendingRuleId = table.pendingScopedBlockRuleId(info.key, attributedPid: info.pid, owner: owner) {
+        // only for broad lockdown or port-missing block rules while exempting loopback-bound local
+        // sockets (so broad Lockdown never drops localhost UDP such as 127.0.0.1:53) and system DNS.
+        if info.localIP?.isLoopback != true,
+           let pendingRuleId = table.unresolvedFailClosedBlockRuleId(info.key, attributedPid: info.pid, owner: owner) {
             emitFlowDecision(flow: flow, info: info, owner: owner, action: .block,
                              ruleId: pendingRuleId, resolverDelegated: decision.resolverDelegated,
                              exemptedRuleId: nil, pendingFallback: true)

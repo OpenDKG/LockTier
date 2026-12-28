@@ -23,6 +23,26 @@ public static class ProtectionPathFamily
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         TimeSpan.FromMilliseconds(100));
 
+    private static readonly Regex JetBrainsIdeFolderRegex = new(
+        @"^(?<prefix>(?:IntelliJ IDEA(?:\s+(?:Community|Ultimate)(?:\s+Edition)?)?|PyCharm(?:\s+(?:Community|Professional)(?:\s+Edition)?)?|WebStorm|Rider|GoLand|CLion|DataGrip|PhpStorm|RubyMine|RustRover|AppCode|Fleet))\s+20\d{2}(?:\.\d+)*$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(100));
+
+    private static readonly Regex JdkFolderRegex = new(
+        @"^(?<prefix>(?:jdk|jre|temurin|zulu|corretto|openjdk|graalvm|semeru|liberica|sapmachine|microsoft-jdk|amazon-corretto)[\-_]?)(?:[0-9]+(?:[._+\-][0-9a-z]+)*)(?<suffix>\.jdk)?$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(100));
+
+    private static readonly Regex JavaOpenJdkFolderRegex = new(
+        @"^java-[0-9]+(?:\.[0-9]+)*-(?<suffix>openjdk(?:-[a-z0-9_]+)?)$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(100));
+
+    private static readonly Regex NodeFolderRegex = new(
+        @"^node-v?[0-9]+(?:\.[0-9]+)+(?<suffix>-[a-z0-9\-_]+)?$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(100));
+
     private static readonly string[] MsixArchMarkers = ["_x64_", "_arm64_", "_x86_", "_neutral_"];
 
     public static string Key(string path)
@@ -38,10 +58,26 @@ public static class ProtectionPathFamily
             return path;
         }
 
+        // Never wildcard-collapse paths inside untrusted/staging directories so an allow decision
+        // for one downloaded/temp executable cannot auto-allow unrelated payloads in sibling
+        // versioned or hashed folders.
+        if (IsUntrustedStagingPath(segments))
+        {
+            return string.Join('\\', segments);
+        }
+
+        var inTrustedInstallRoot = IsTrustedInstallRoot(segments);
+
         for (var index = 0; index < segments.Length - 1; index++)
         {
             var segment = segments[index];
-            if (index >= 2 &&
+            if (index >= 1 &&
+                string.Equals(segments[index - 1], "AppTranslocation", StringComparison.OrdinalIgnoreCase) &&
+                IsUuidSegment(segment))
+            {
+                segments[index] = "*";
+            }
+            else if (index >= 2 &&
                 string.Equals(segments[index - 2], "snap", StringComparison.OrdinalIgnoreCase) &&
                 IsSnapRevisionSegment(segment))
             {
@@ -55,6 +91,10 @@ public static class ProtectionPathFamily
             {
                 segments[index] = normalizedCreative;
             }
+            else if (inTrustedInstallRoot && TryNormalizeTrustedToolchainSegment(segment, out var normalizedToolchain))
+            {
+                segments[index] = normalizedToolchain;
+            }
             else if (TryNormalizeVersionSegment(segment, out var normalizedVer))
             {
                 segments[index] = normalizedVer;
@@ -66,6 +106,189 @@ public static class ProtectionPathFamily
         }
 
         return string.Join('\\', segments);
+    }
+
+    private static bool IsUntrustedStagingPath(string[] segments)
+    {
+        // Check directory segments (exclude the executable file name itself).
+        var dirCount = segments.Length - 1;
+        if (dirCount <= 0)
+        {
+            return false;
+        }
+
+        // Unix /tmp, /var/tmp, /private/tmp, /dev/shm
+        if (string.Equals(segments[0], "tmp", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (dirCount >= 2 &&
+            ((string.Equals(segments[0], "var", StringComparison.OrdinalIgnoreCase) &&
+              string.Equals(segments[1], "tmp", StringComparison.OrdinalIgnoreCase)) ||
+             (string.Equals(segments[0], "private", StringComparison.OrdinalIgnoreCase) &&
+              string.Equals(segments[1], "tmp", StringComparison.OrdinalIgnoreCase)) ||
+             (string.Equals(segments[0], "dev", StringComparison.OrdinalIgnoreCase) &&
+              string.Equals(segments[1], "shm", StringComparison.OrdinalIgnoreCase))))
+        {
+            return true;
+        }
+
+        for (var i = 0; i < dirCount; i++)
+        {
+            var seg = segments[i];
+            if (string.Equals(seg, "Downloads", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (string.Equals(seg, "Temp", StringComparison.OrdinalIgnoreCase))
+            {
+                // C:\Temp, C:\Windows\Temp, C:\Users\<u\>\AppData\Local\Temp
+                if (i == 1 && segments[0].EndsWith(':'))
+                {
+                    return true;
+                }
+
+                if (i >= 1 &&
+                    (string.Equals(segments[i - 1], "Windows", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(segments[i - 1], "Local", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+            }
+
+            if (i + 1 < dirCount &&
+                string.Equals(seg, "Users", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(segments[i + 1], "Public", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsTrustedInstallRoot(string[] segments)
+    {
+        var dirCount = segments.Length - 1;
+        if (dirCount <= 0)
+        {
+            return false;
+        }
+
+        // macOS / Linux well-known install roots
+        if (string.Equals(segments[0], "Applications", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(segments[0], "opt", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (dirCount >= 2 &&
+            ((string.Equals(segments[0], "usr", StringComparison.OrdinalIgnoreCase) &&
+              (string.Equals(segments[1], "lib", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(segments[1], "local", StringComparison.OrdinalIgnoreCase))) ||
+             (string.Equals(segments[0], "Library", StringComparison.OrdinalIgnoreCase) &&
+              string.Equals(segments[1], "Java", StringComparison.OrdinalIgnoreCase))))
+        {
+            return true;
+        }
+
+        // Windows Program Files / ProgramData\chocolatey
+        if (dirCount >= 2 && segments[0].EndsWith(':'))
+        {
+            if (string.Equals(segments[1], "Program Files", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(segments[1], "Program Files (x86)", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (dirCount >= 3 &&
+                string.Equals(segments[1], "ProgramData", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(segments[2], "chocolatey", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        // Per-user trusted toolchain/IDE install roots (JetBrains, nvm, fnm, volta, sdkman, .jdks, scoop, Programs)
+        for (var i = 0; i < dirCount; i++)
+        {
+            var seg = segments[i];
+            if (string.Equals(seg, ".nvm", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(seg, ".fnm", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(seg, ".volta", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(seg, ".sdkman", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(seg, ".jdks", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(seg, "JetBrains", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (i + 1 < dirCount &&
+                ((string.Equals(seg, "Local", StringComparison.OrdinalIgnoreCase) &&
+                  string.Equals(segments[i + 1], "Programs", StringComparison.OrdinalIgnoreCase)) ||
+                 (string.Equals(seg, "Roaming", StringComparison.OrdinalIgnoreCase) &&
+                  string.Equals(segments[i + 1], "nvm", StringComparison.OrdinalIgnoreCase)) ||
+                 (string.Equals(seg, "scoop", StringComparison.OrdinalIgnoreCase) &&
+                  string.Equals(segments[i + 1], "apps", StringComparison.OrdinalIgnoreCase)) ||
+                 (string.Equals(seg, "Library", StringComparison.OrdinalIgnoreCase) &&
+                  string.Equals(segments[i + 1], "Java", StringComparison.OrdinalIgnoreCase))))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsUuidSegment(string segment) =>
+        Guid.TryParseExact(segment, "D", out _) ||
+        Guid.TryParseExact(segment, "N", out _);
+
+    private static bool TryNormalizeTrustedToolchainSegment(string segment, out string normalized)
+    {
+        normalized = segment;
+        if (string.IsNullOrWhiteSpace(segment))
+        {
+            return false;
+        }
+
+        try
+        {
+            var jb = JetBrainsIdeFolderRegex.Match(segment);
+            if (jb.Success)
+            {
+                normalized = $"{jb.Groups["prefix"].Value} *";
+                return true;
+            }
+
+            var javaOpenJdk = JavaOpenJdkFolderRegex.Match(segment);
+            if (javaOpenJdk.Success)
+            {
+                normalized = $"java-*-{javaOpenJdk.Groups["suffix"].Value}";
+                return true;
+            }
+
+            var jdk = JdkFolderRegex.Match(segment);
+            if (jdk.Success)
+            {
+                normalized = $"{jdk.Groups["prefix"].Value}*{jdk.Groups["suffix"].Value}";
+                return true;
+            }
+
+            var node = NodeFolderRegex.Match(segment);
+            if (node.Success)
+            {
+                normalized = $"node-*{node.Groups["suffix"].Value}";
+                return true;
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+        }
+
+        return false;
     }
 
     private static bool IsSnapRevisionSegment(string segment) =>

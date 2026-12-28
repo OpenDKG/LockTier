@@ -619,25 +619,32 @@ public sealed class DnsProxyServer : IAsyncDisposable
         var attemptTimeout = targets.Count > 1 ? MultiTargetAttemptTimeout : UpstreamTimeout;
 
         // Route private/LAN/corporate/VPN suffixes (e.g. *.local, *.lan, *.ts.net, *.corp,
-        // single-label hostnames, private reverse DNS) to preserved non-loopback system resolvers
-        // when outbound targets are public DoH, so EncryptDnsViaDoh does not break local/VPN DNS.
-        if (_dohHandler is null &&
-            DnsUpstream.IsLocalOrPrivateDomain(domain) &&
+        // *.mshome.net, *.box, *.private, *.ddev.site, *.test, single-label hostnames, private
+        // reverse DNS) to preserved non-loopback system resolvers when outbound targets use DoH,
+        // and NEVER fall through to public DoH when local resolvers are missing or fail.
+        if (DnsUpstream.IsLocalOrPrivateDomain(domain) &&
             targets.Any(target => target.IsDoh))
         {
             var localResolvers = DnsUpstream.PreservedSystemResolvers;
-            foreach (var localEndpoint in localResolvers)
+            if (_dohHandler is null)
             {
-                var localResponse = preferTcpForPlain
-                    ? await ForwardTcpEndpointAsync(localEndpoint, query, questionEnd, MultiTargetAttemptTimeout, cancellationToken)
-                        .ConfigureAwait(false)
-                    : await ForwardUdpEndpointAsync(localEndpoint, query, questionEnd, MultiTargetAttemptTimeout, cancellationToken)
-                        .ConfigureAwait(false);
-                if (localResponse is not null)
+                foreach (var localEndpoint in localResolvers)
                 {
-                    return localResponse;
+                    var localResponse = preferTcpForPlain
+                        ? await ForwardTcpEndpointAsync(localEndpoint, query, questionEnd, MultiTargetAttemptTimeout, cancellationToken)
+                            .ConfigureAwait(false)
+                        : await ForwardUdpEndpointAsync(localEndpoint, query, questionEnd, MultiTargetAttemptTimeout, cancellationToken)
+                            .ConfigureAwait(false);
+                    if (localResponse is not null)
+                    {
+                        return localResponse;
+                    }
                 }
             }
+
+            // Return NXDOMAIN when no local resolvers exist, or SERVFAIL when local resolvers failed
+            // to respond — never leak private names to public DoH upstreams.
+            return DnsProtocol.BuildResponse(query, questionEnd, localResolvers.Count == 0 ? (byte)3 : (byte)2);
         }
 
         foreach (var target in targets)

@@ -64,6 +64,8 @@ public sealed class AppCgroupManager : IAppCgroupResolver
     private readonly string _slice;
     private readonly Func<int, string?>? _readMountNamespace;
     private readonly Func<string?>? _readSelfMountNamespace;
+    private readonly Func<int, string?>? _readNetNamespace;
+    private readonly Func<string?>? _readSelfNetNamespace;
     private readonly object _gate = new();
     private readonly Dictionary<string, string> _apps = new(StringComparer.Ordinal);
     private readonly Dictionary<int, string> _origins = [];
@@ -72,12 +74,16 @@ public sealed class AppCgroupManager : IAppCgroupResolver
         ICgroupFs fs,
         string? slice = null,
         Func<int, string?>? readMountNamespace = null,
-        Func<string?>? readSelfMountNamespace = null)
+        Func<string?>? readSelfMountNamespace = null,
+        Func<int, string?>? readNetNamespace = null,
+        Func<string?>? readSelfNetNamespace = null)
     {
         _fs = fs ?? throw new ArgumentNullException(nameof(fs));
         _slice = string.IsNullOrWhiteSpace(slice) ? DefaultSlice : slice.Trim('/');
         _readMountNamespace = readMountNamespace;
         _readSelfMountNamespace = readSelfMountNamespace;
+        _readNetNamespace = readNetNamespace;
+        _readSelfNetNamespace = readSelfNetNamespace;
     }
 
     public string Slice => _slice;
@@ -111,7 +117,7 @@ public sealed class AppCgroupManager : IAppCgroupResolver
     {
         cgroupPath = string.Empty;
         reason = string.Empty;
-        var canonical = _fs.ResolveAppPath(appPath);
+        var canonical = ResolveEffectiveAppPath(appPath);
         if (canonical is null)
         {
             reason = $"appPath is not reachable on this system: {appPath}";
@@ -148,7 +154,7 @@ public sealed class AppCgroupManager : IAppCgroupResolver
         var keep = new HashSet<string>(StringComparer.Ordinal);
         foreach (var app in appPaths)
         {
-            if (_fs.ResolveAppPath(app) is { } canonical)
+            if (ResolveEffectiveAppPath(app) is { } canonical)
             {
                 keep.Add(canonical);
             }
@@ -162,6 +168,42 @@ public sealed class AppCgroupManager : IAppCgroupResolver
             }
         }
     }
+
+    /// <summary>
+    /// Resolves <paramref name="appPath"/> to its canonical path, handling <c>/snap/bin/&lt;name&gt;</c>
+    /// symlinks that point to the shared <c>/usr/bin/snap</c> launcher by keying on the snap's
+    /// dedicated <c>/snap/&lt;package&gt;</c> directory prefix instead of colliding all snaps on
+    /// <c>/usr/bin/snap</c>.
+    /// </summary>
+    private string? ResolveEffectiveAppPath(string appPath)
+    {
+        var trimmed = appPath?.Trim() ?? string.Empty;
+        var canonical = _fs.ResolveAppPath(trimmed);
+        if (canonical is null)
+        {
+            return null;
+        }
+
+        if (trimmed.StartsWith("/snap/bin/", StringComparison.Ordinal) &&
+            IsSnapLauncherPath(canonical))
+        {
+            var binaryName = trimmed["/snap/bin/".Length..].Trim('/');
+            if (binaryName.Length > 0 && !binaryName.Contains('/'))
+            {
+                var dot = binaryName.IndexOf('.');
+                var snapName = dot > 0 ? binaryName[..dot] : binaryName;
+                var snapRoot = "/snap/" + snapName;
+                return _fs.ResolveAppPath(snapRoot) ?? snapRoot;
+            }
+        }
+
+        return canonical;
+    }
+
+    private static bool IsSnapLauncherPath(string resolvedPath) =>
+        string.Equals(resolvedPath, "/usr/bin/snap", StringComparison.Ordinal) ||
+        string.Equals(resolvedPath, "/bin/snap", StringComparison.Ordinal) ||
+        resolvedPath.EndsWith("/usr/bin/snap", StringComparison.Ordinal);
 
     /// <summary>
     /// One pass: scans every pid, moves matching processes into their app cgroup and removes empty
@@ -179,6 +221,7 @@ public sealed class AppCgroupManager : IAppCgroupResolver
         if (apps.Count > 0)
         {
             var selfMountNs = ReadSelfMountNamespace();
+            var selfNetNs = ReadSelfNetNamespace();
             foreach (var pid in _fs.ListPids())
             {
                 var exe = _fs.ReadProcessExe(pid);
@@ -201,10 +244,14 @@ public sealed class AppCgroupManager : IAppCgroupResolver
                 }
 
                 var kind = Classify(source);
-                if (IsContainerCgroup(source) || IsInDifferentMountNamespace(pid, selfMountNs))
+                if (IsContainerCgroup(source) ||
+                    (IsInDifferentMountNamespace(pid, selfMountNs) &&
+                     (HasContainerOrSandboxCgroupMarker(source) || IsInDifferentNetNamespace(pid, selfNetNs))))
                 {
-                    // Never pull containerized/sandboxed processes (Docker/containerd/Podman/Flatpak/
-                    // Snap/Distrobox/Kubernetes/LXC) out of their container hierarchy into host locktier.slice.
+                    // Never pull genuine containerized/sandboxed processes (Docker/containerd/Podman/
+                    // Flatpak/Snap/Distrobox/Kubernetes/LXC) out of their container hierarchy into host
+                    // locktier.slice, while closing the `unshare -U -m -r` bypass where an unprivileged
+                    // host process enters a private mount namespace without a container cgroup or netns.
                     continue;
                 }
 
@@ -373,6 +420,68 @@ public sealed class AppCgroupManager : IAppCgroupResolver
 
         return !string.IsNullOrEmpty(pidMountNs) &&
                !string.Equals(pidMountNs, selfMountNs, StringComparison.Ordinal);
+    }
+
+    private string? ReadSelfNetNamespace()
+    {
+        if (_readSelfNetNamespace is not null)
+        {
+            return _readSelfNetNamespace();
+        }
+
+        if (!OperatingSystem.IsLinux() || _fs is not ProcCgroupFs)
+        {
+            return null;
+        }
+
+        return TryReadLinkTarget("/proc/self/ns/net");
+    }
+
+    private bool IsInDifferentNetNamespace(int pid, string? selfNetNs)
+    {
+        if (string.IsNullOrEmpty(selfNetNs))
+        {
+            return false;
+        }
+
+        var pidNetNs = _readNetNamespace is not null
+            ? _readNetNamespace(pid)
+            : (OperatingSystem.IsLinux() && _fs is ProcCgroupFs
+                ? TryReadLinkTarget(string.Create(CultureInfo.InvariantCulture, $"/proc/{pid}/ns/net"))
+                : null);
+
+        return !string.IsNullOrEmpty(pidNetNs) &&
+               !string.Equals(pidNetNs, selfNetNs, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// True when <paramref name="cgroupPath"/> contains a container or sandbox cgroup segment
+    /// (<c>app-flatpak-*</c>, <c>snap.*</c>, <c>libpod-*</c>, <c>docker-*</c>, <c>lxc.*</c>),
+    /// including under <c>user.slice/</c> for rootless sandboxes. Only honored alongside a
+    /// different mount namespace so host processes cannot spoof it without isolation.
+    /// </summary>
+    public static bool HasContainerOrSandboxCgroupMarker(string? cgroupPath)
+    {
+        if (string.IsNullOrWhiteSpace(cgroupPath))
+        {
+            return false;
+        }
+
+        foreach (var segment in cgroupPath.Trim().TrimStart('/').Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (segment.StartsWith("app-flatpak-", StringComparison.OrdinalIgnoreCase) ||
+                segment.StartsWith("snap.", StringComparison.OrdinalIgnoreCase) ||
+                segment.StartsWith("libpod-", StringComparison.OrdinalIgnoreCase) ||
+                segment.StartsWith("docker-", StringComparison.OrdinalIgnoreCase) ||
+                segment.StartsWith("lxc.", StringComparison.OrdinalIgnoreCase) ||
+                segment.StartsWith("cri-containerd-", StringComparison.OrdinalIgnoreCase) ||
+                segment.StartsWith("crio-", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static string? TryReadLinkTarget(string path)

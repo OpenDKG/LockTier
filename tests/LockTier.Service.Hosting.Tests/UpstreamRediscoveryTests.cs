@@ -10,6 +10,7 @@ using Xunit;
 namespace LockTier.Service.Hosting.Tests;
 
 /// <summary>Review #7: upstreams follow the system resolvers while the shield redirects DNS.</summary>
+[Collection("PreservedSystemResolvers")]
 public sealed class UpstreamRediscoveryTests
 {
     private static IPEndPoint Dns(string address) => new(IPAddress.Parse(address), 53);
@@ -253,10 +254,13 @@ public sealed class UpstreamRediscoveryTests
         var before = server.Upstream;
         var platform = new ScriptedPlatform { Upstreams = [Dns("192.168.1.1")] };
 
-        Assert.False(UpstreamRediscovery.ShouldWatch(platform, settings));
+        // Discovery still watches on redirecting platforms to refresh/clear PreservedSystemResolvers
+        // on network changes, while never replacing the user's explicit upstream targets.
+        Assert.True(UpstreamRediscovery.ShouldWatch(platform, settings));
         Assert.False(UpstreamRediscovery.Rediscover(server, platform, _ => { }, settings));
         Assert.Equal(before, server.Upstream);
-        Assert.Equal(0, platform.Calls);
+        Assert.Equal(1, platform.Calls);
+        Assert.Contains(Dns("192.168.1.1"), DnsUpstream.PreservedSystemResolvers);
     }
 
     [Fact]

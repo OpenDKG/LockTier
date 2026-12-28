@@ -356,11 +356,11 @@ struct CompiledRule {
         return true
     }
 
-    /// True when the rule matches the flow's direction, protocol and app, and was only prevented
-    /// from matching by a missing remote address on a broad non-loopback lockdown rule (never on
-    /// narrow IP-scoped rules, so unconnected UDP/QUIC/HTTP3 and `.name(...)` flows are not
-    /// fail-closed dropped) or a missing remote port on a port-scoped rule.
-    func matchesPendingEndpoint(_ flow: FlowKey) -> Bool {
+    /// True when the rule matches the flow's direction, protocol and app, and cannot be definitively
+    /// evaluated yet because `remoteAddress` or `remotePort` is missing. Returns true for ANY
+    /// matching block rule (including narrow IP-scoped rules) so `handleNewFlow` defers
+    /// `URLSession`/`NWConnection` flows to `handleOutboundData`/`handleInboundData` after resolution.
+    func needsDeferredInspection(_ flow: FlowKey) -> Bool {
         switch flow.direction {
         case .inbound where !inbound: return false
         case .outbound where !outbound: return false
@@ -375,14 +375,23 @@ struct CompiledRule {
         if let remote = flow.remoteAddress, remote.isLoopback, !coversLoopback { return false }
         let missingAddress = addresses != nil && flow.remoteAddress == nil
         let missingPort = ports != nil && flow.remotePort == nil
-        if missingAddress && !isBroadNonLoopbackScope {
-            return false
-        }
         guard missingAddress || missingPort else { return false }
         if let addresses, let remote = flow.remoteAddress, !addresses.contains(where: { $0.contains(remote) }) {
             return false
         }
         if let ports, let port = flow.remotePort, !ports.contains(port) {
+            return false
+        }
+        return true
+    }
+
+    /// True when an endpoint that is STILL unresolved at data transmission time should fail-closed
+    /// drop: only broad non-loopback lockdown rules (missing address) or port-scoped rules (missing
+    /// port) fail closed; narrow IP-scoped rules do not drop unresolved UDP/QUIC flows.
+    func shouldFailClosedWhenStillUnresolved(_ flow: FlowKey) -> Bool {
+        guard needsDeferredInspection(flow) else { return false }
+        let missingAddress = addresses != nil && flow.remoteAddress == nil
+        if missingAddress && !isBroadNonLoopbackScope {
             return false
         }
         return true
@@ -567,15 +576,23 @@ final class RuleTable: @unchecked Sendable {
             }
         }
 
-        // remoteAddresses: empty/absent or containing "*" = any.
+        // remoteAddresses: empty/absent or containing "*" = any. Any invalid CIDR/IP/range entry
+        // fails compilation rather than being silently dropped.
         var addresses: [AddressMatcher]? = nil
         if let list = dict["remoteAddresses"] as? [Any], !list.isEmpty {
             var matchers: [AddressMatcher] = []
             var anyToken = false
             for entry in list {
-                guard let text = (entry as? String)?.trimmingCharacters(in: .whitespaces) else { continue }
-                if text == "*" || text.lowercased() == "any" { anyToken = true; break }
-                if let m = AddressMatcher(text) { matchers.append(m) }
+                guard let rawText = entry as? String else {
+                    return .failure(RuleProblem(message: "invalid remoteAddress entry \(entry)"))
+                }
+                let text = rawText.trimmingCharacters(in: .whitespaces)
+                if text.isEmpty { continue }
+                if text == "*" || text.lowercased() == "any" { anyToken = true; continue }
+                guard let m = AddressMatcher(text) else {
+                    return .failure(RuleProblem(message: "invalid remoteAddress \(text)"))
+                }
+                matchers.append(m)
             }
             if !anyToken {
                 // A rule whose every address is invalid must not silently widen to "any".
@@ -587,9 +604,21 @@ final class RuleTable: @unchecked Sendable {
         } else if let single = dict["remoteAddresses"] as? String {
             let t = single.trimmingCharacters(in: .whitespaces)
             if !t.isEmpty, t != "*" {
-                let matchers = t.split(separator: ",").compactMap { AddressMatcher(String($0)) }
-                guard !matchers.isEmpty else { return .failure(RuleProblem(message: "invalid remoteAddresses \(t)")) }
-                addresses = matchers
+                var matchers: [AddressMatcher] = []
+                var anyToken = false
+                for rawToken in t.split(separator: ",") {
+                    let token = rawToken.trimmingCharacters(in: .whitespaces)
+                    if token.isEmpty { continue }
+                    if token == "*" || token.lowercased() == "any" { anyToken = true; continue }
+                    guard let m = AddressMatcher(token) else {
+                        return .failure(RuleProblem(message: "invalid remoteAddresses \(token)"))
+                    }
+                    matchers.append(m)
+                }
+                if !anyToken {
+                    guard !matchers.isEmpty else { return .failure(RuleProblem(message: "invalid remoteAddresses \(t)")) }
+                    addresses = matchers
+                }
             }
         }
 
@@ -682,16 +711,27 @@ extension RuleTable {
         return FlowDecision(action: asOwner.action, ruleId: asOwner.ruleId, resolverDelegated: true, exemptedRuleId: exempted)
     }
 
-    /// Returns the id of the first block rule that matches this flow's direction/protocol/app
-    /// but cannot be definitively evaluated yet because `remoteAddress` or `remotePort` is nil
-    /// (for example unconnected UDP or a hostname-only NWHostEndpoint). Preserves the
-    /// resolver-delegated DNS exemption so system DNS is never broken.
-    func pendingScopedBlockRuleId(_ flow: FlowKey, attributedPid: Int32, owner: SocketOwner?) -> String? {
+    /// Returns the id of the first block rule that needs deferred inspection at `handleNewFlow`
+    /// because `remoteAddress` or `remotePort` is missing (for example `URLSession`/`NWConnection`
+    /// hostname-only flows or unconnected UDP). Preserves the resolver-delegated DNS exemption.
+    func deferredInspectionBlockRuleId(_ flow: FlowKey, attributedPid: Int32, owner: SocketOwner?) -> String? {
         if let owner, ResolverDelegation.isDelegatedResolverDNS(flow, attributedPid: attributedPid, owner: owner) {
             let ownerKey = FlowKey(appPath: owner.path, direction: flow.direction, proto: flow.proto,
                                    remoteAddress: flow.remoteAddress, remotePort: flow.remotePort, responsiblePath: nil)
-            return blockRules.first(where: { $0.matchesPendingEndpoint(ownerKey) })?.id
+            return blockRules.first(where: { $0.needsDeferredInspection(ownerKey) })?.id
         }
-        return blockRules.first(where: { $0.matchesPendingEndpoint(flow) })?.id
+        return blockRules.first(where: { $0.needsDeferredInspection(flow) })?.id
+    }
+
+    /// Returns the id of the first block rule that should fail-closed drop when `remoteAddress` or
+    /// `remotePort` is STILL unresolved at data transmission time (only broad non-loopback lockdown
+    /// rules or port-missing rules). Preserves the resolver-delegated DNS exemption.
+    func unresolvedFailClosedBlockRuleId(_ flow: FlowKey, attributedPid: Int32, owner: SocketOwner?) -> String? {
+        if let owner, ResolverDelegation.isDelegatedResolverDNS(flow, attributedPid: attributedPid, owner: owner) {
+            let ownerKey = FlowKey(appPath: owner.path, direction: flow.direction, proto: flow.proto,
+                                   remoteAddress: flow.remoteAddress, remotePort: flow.remotePort, responsiblePath: nil)
+            return blockRules.first(where: { $0.shouldFailClosedWhenStillUnresolved(ownerKey) })?.id
+        }
+        return blockRules.first(where: { $0.shouldFailClosedWhenStillUnresolved(flow) })?.id
     }
 }
