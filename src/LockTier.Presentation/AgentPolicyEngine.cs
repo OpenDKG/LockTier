@@ -558,8 +558,8 @@ public static class AgentPolicyEngine
             : isRsyncEmbeddedSshIdentity
                 ? Regex.Replace(
                     slashNorm,
-                    @"(?:^|\s)(?:-e|--rsh)(?:=|\s+)[""']ssh\s+[^""']*\s-i\s+\S+[^""']*[""']",
-                    " ",
+                    @"((?:-e|--rsh)(?:=|\s+)[""']?ssh\b[^\r\n;|&]*?)\s+-i\s+[""']?[^\s;|&""']*/\.ssh/id_[a-z0-9_.-]+[""']?",
+                    "$1",
                     RegexOptions.IgnoreCase)
                 : slashNorm;
 
