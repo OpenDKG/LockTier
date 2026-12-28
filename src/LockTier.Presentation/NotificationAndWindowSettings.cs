@@ -200,10 +200,30 @@ public static class BackgroundWindowHider
         {
             int rootPid;
             DateTimeOffset until;
+            Timer? timerToDispose = null;
             lock (Gate)
             {
                 rootPid = _rootPid;
                 until = _until;
+                if (!BackgroundWindowSettingsStore.Enabled || DateTimeOffset.UtcNow >= until)
+                {
+                    timerToDispose = _timer;
+                    _timer = null;
+                }
+            }
+
+            if (timerToDispose is not null)
+            {
+                try
+                {
+                    timerToDispose.Change(Timeout.Infinite, Timeout.Infinite);
+                    timerToDispose.Dispose();
+                }
+                catch
+                {
+                }
+
+                return;
             }
 
             if (!BackgroundWindowSettingsStore.Enabled || DateTimeOffset.UtcNow >= until)

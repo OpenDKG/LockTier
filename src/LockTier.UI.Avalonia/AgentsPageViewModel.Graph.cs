@@ -75,7 +75,7 @@ public sealed partial class AgentsPageViewModel
                             Severity: item.Severity,
                             Ecosystems: item.IndicatorType,
                             Source: "OpenDKG Relay")).ToArray();
-                        var membridgeUp = LocalModuleRuntime.IsPortListening(LiteModuleRuntime.DefaultMembridgePort, timeoutMilliseconds: 200);
+                        var membridgeUp = await LocalModuleRuntime.IsPortListeningAsync(LiteModuleRuntime.DefaultMembridgePort, timeoutMilliseconds: 200, CancellationToken.None).ConfigureAwait(true);
                         ApplyLightweightVerifiedSync(
                             relayOk: true,
                             membridgeUp,
@@ -140,7 +140,7 @@ public sealed partial class AgentsPageViewModel
         }
 
         // Do not attempt loopback POSTs to 127.0.0.1:9700 when running in lightweight native mode without a local Blackbox node.
-        if (_useLightweightFallback && !LocalModuleRuntime.IsPortListening(LocalModuleRuntime.BlackboxPort, timeoutMilliseconds: 100))
+        if (_useLightweightFallback && !await LocalModuleRuntime.IsPortListeningAsync(LocalModuleRuntime.BlackboxPort, timeoutMilliseconds: 100, _lifetime.Token).ConfigureAwait(true))
         {
             return;
         }

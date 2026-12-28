@@ -254,6 +254,8 @@ public sealed class MiniDefenseRingControl : Control
         }
     }
 
+    private static readonly Cursor HandCursor = new(StandardCursorType.Hand);
+
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
@@ -266,7 +268,7 @@ public sealed class MiniDefenseRingControl : Control
             _hoveredShieldId = hitShield;
             _hoveredCenter = hitCenter;
             Cursor = hitShield is not null || (hitCenter && SelectedShieldId is not null)
-                ? new Cursor(StandardCursorType.Hand)
+                ? HandCursor
                 : Cursor.Default;
             InvalidateVisual();
         }

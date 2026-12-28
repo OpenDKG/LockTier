@@ -450,6 +450,15 @@ public static class LockTierAlertService
         }
     }
 
+    private static readonly Lazy<Bitmap> AlertIconBitmap = new(static () =>
+    {
+        using var stream = AssetLoader.Open(
+            new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-icon.png"));
+        return new Bitmap(stream);
+    });
+
+    private static readonly Lazy<Cursor> HandCursor = new(static () => new Cursor(StandardCursorType.Hand));
+
     private static Window BuildWindow(AlertRequest request)
     {
         var toast = new Window
@@ -468,8 +477,7 @@ public static class LockTierAlertService
 
         var icon = new Image
         {
-            Source = new Bitmap(AssetLoader.Open(
-                new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-icon.png"))),
+            Source = AlertIconBitmap.Value,
             Width = 22,
             Height = 22,
             Stretch = Stretch.Uniform,
@@ -552,7 +560,7 @@ public static class LockTierAlertService
             BorderThickness = new Thickness(request.Critical ? 1.5 : 1),
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(14),
-            Cursor = new Cursor(StandardCursorType.Hand),
+            Cursor = HandCursor.Value,
             Child = content,
         };
 

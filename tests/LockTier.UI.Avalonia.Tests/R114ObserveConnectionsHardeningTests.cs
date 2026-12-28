@@ -56,7 +56,7 @@ public sealed class R114ObserveConnectionsHardeningTests
 
         var vm = Uninit<LockTierNeuralDashboardPageViewModel>();
         SetField(vm, "_client", client);
-        SetField(vm, "_observedFlows", new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase));
+        SetField(vm, "_observedFlows", new System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase));
         SetField(vm, "_disposed", false);
         SetField(vm, "_neuralEnabled", true);
         SetField(vm, "_lastLiveHealthRefreshUtc", DateTimeOffset.UtcNow);

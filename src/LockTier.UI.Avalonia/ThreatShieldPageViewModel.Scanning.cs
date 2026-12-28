@@ -22,37 +22,60 @@ namespace LockTier.UI.Avalonia;
 
 public sealed partial class ThreatShieldPageViewModel
 {
-    private void ApplyEcosystemHeaders()
+    private int _cachedDetectedAgentCount;
+
+    private int GetDetectedAgentCountSafe()
     {
-        lock (_ecosystemHeaderGate)
+        if (_getDetectedAgentCount is null)
         {
-            _http.DefaultRequestHeaders.Remove("X-Client-App");
-            _http.DefaultRequestHeaders.Remove("X-Client-Users");
-            _http.DefaultRequestHeaders.Remove("X-Client-Agents");
+            return Volatile.Read(ref _cachedDetectedAgentCount);
+        }
 
-            // Privacy guarantee: only send anonymous station counts when opt-in Community Sharing is ON.
-            if (_modeStore.GetOfflineMode() || !ThreatSharingConsent.IsCommunitySharingEnabled(_isEnterpriseLicensed))
-            {
-                return;
-            }
-
-            _http.DefaultRequestHeaders.TryAddWithoutValidation("X-Client-App", "locktier");
-            _http.DefaultRequestHeaders.TryAddWithoutValidation("X-Client-Users", "1");
-            int rawAgents;
+        if (Dispatcher.UIThread.CheckAccess())
+        {
             try
             {
-                rawAgents = _getDetectedAgentCount?.Invoke() ?? 0;
+                var clamped = Math.Clamp(_getDetectedAgentCount(), 0, 500);
+                Interlocked.Exchange(ref _cachedDetectedAgentCount, clamped);
+                return clamped;
             }
             catch (InvalidOperationException)
             {
-                rawAgents = 0;
+                return Volatile.Read(ref _cachedDetectedAgentCount);
             }
-
-            var agentCount = Math.Clamp(rawAgents, 0, 500);
-            _http.DefaultRequestHeaders.TryAddWithoutValidation(
-                "X-Client-Agents",
-                agentCount.ToString(CultureInfo.InvariantCulture));
         }
+
+        return Volatile.Read(ref _cachedDetectedAgentCount);
+    }
+
+    private void ApplyEcosystemHeaders(HttpRequestMessage request)
+    {
+        // Privacy guarantee: only send anonymous station counts when opt-in Community Sharing is ON.
+        if (_modeStore.GetOfflineMode() || !ThreatSharingConsent.IsCommunitySharingEnabled(_isEnterpriseLicensed))
+        {
+            return;
+        }
+
+        request.Headers.TryAddWithoutValidation("X-Client-App", "locktier");
+        request.Headers.TryAddWithoutValidation("X-Client-Users", "1");
+        var agentCount = GetDetectedAgentCountSafe();
+        request.Headers.TryAddWithoutValidation(
+            "X-Client-Agents",
+            agentCount.ToString(CultureInfo.InvariantCulture));
+    }
+
+    private async Task<HttpResponseMessage> SendRelayGetAsync(string url, CancellationToken ct = default)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        ApplyEcosystemHeaders(request);
+        return await _http.SendAsync(request, ct).ConfigureAwait(false);
+    }
+
+    private async Task<HttpResponseMessage> SendRelayPostAsync(string url, HttpContent content, CancellationToken ct = default)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
+        ApplyEcosystemHeaders(request);
+        return await _http.SendAsync(request, ct).ConfigureAwait(false);
     }
 
     [RelayCommand]
@@ -67,13 +90,13 @@ public sealed partial class ThreatShieldPageViewModel
             return;
         }
 
-        ApplyEcosystemHeaders();
+        _ = GetDetectedAgentCountSafe();
         IsChecking = true;
         StatusBadge = "CHECKING";
         VerificationBadge = "SYNCING";
         try
         {
-            using var healthResp = await _http.GetAsync($"{_relayBaseUrl}/v1/health").ConfigureAwait(true);
+            using var healthResp = await SendRelayGetAsync($"{_relayBaseUrl}/v1/health").ConfigureAwait(true);
             if (!healthResp.IsSuccessStatusCode)
             {
                 IsConnected = false;
@@ -92,7 +115,7 @@ public sealed partial class ThreatShieldPageViewModel
 
             string? expectedSha256 = null;
             var bloomBytes = 0;
-            using (var idxResp = await _http.GetAsync($"{_relayBaseUrl}/v1/index/index.json").ConfigureAwait(true))
+            using (var idxResp = await SendRelayGetAsync($"{_relayBaseUrl}/v1/index/index.json").ConfigureAwait(true))
             {
                 if (idxResp.IsSuccessStatusCode)
                 {
@@ -123,7 +146,7 @@ public sealed partial class ThreatShieldPageViewModel
             string? trustRejectReason = null;
             try
             {
-                using var trustResp = await _http.GetAsync($"{_relayBaseUrl}/v1/trust/manifest.json").ConfigureAwait(true);
+                using var trustResp = await SendRelayGetAsync($"{_relayBaseUrl}/v1/trust/manifest.json").ConfigureAwait(true);
                 if (!trustResp.IsSuccessStatusCode)
                 {
                     trustRejected = true;
@@ -166,7 +189,7 @@ public sealed partial class ThreatShieldPageViewModel
                 var expected = expectedSha256;
                 var bloomResult = await Task.Run(async () =>
                 {
-                    using var binResp = await _http.GetAsync($"{_relayBaseUrl}/v1/index/bloom.bin").ConfigureAwait(false);
+                    using var binResp = await SendRelayGetAsync($"{_relayBaseUrl}/v1/index/bloom.bin").ConfigureAwait(false);
                     if (!binResp.IsSuccessStatusCode)
                     {
                         return (false, (string?)null, (LockTierGuardBloomFilter?)null);
@@ -222,7 +245,7 @@ public sealed partial class ThreatShieldPageViewModel
                     : $"Connected to {_relayBaseUrl}{shieldsNote}";
 
             // Load category totals for the native mini threat graph
-            using var ovResp = await _http.GetAsync($"{_relayBaseUrl}/v1/graph/overview").ConfigureAwait(true);
+            using var ovResp = await SendRelayGetAsync($"{_relayBaseUrl}/v1/graph/overview").ConfigureAwait(true);
             if (ovResp.IsSuccessStatusCode)
             {
                 var ovText = await ovResp.Content.ReadAsStringAsync().ConfigureAwait(true);
@@ -248,7 +271,7 @@ public sealed partial class ThreatShieldPageViewModel
             }
 
             // Pull fresh community FLAGs submitted by other LockTier nodes (instant cross-node sharing)
-            using var flagsResp = await _http.GetAsync($"{_relayBaseUrl}/v1/flags/recent").ConfigureAwait(true);
+            using var flagsResp = await SendRelayGetAsync($"{_relayBaseUrl}/v1/flags/recent").ConfigureAwait(true);
             if (flagsResp.IsSuccessStatusCode)
             {
                 var flagsText = await flagsResp.Content.ReadAsStringAsync().ConfigureAwait(true);
@@ -296,7 +319,7 @@ public sealed partial class ThreatShieldPageViewModel
         try
         {
             var url = $"{_relayBaseUrl}/v1/check?indicator={Uri.EscapeDataString(sampleThreat)}";
-            using var resp = await _http.GetAsync(url).ConfigureAwait(true);
+            using var resp = await SendRelayGetAsync(url).ConfigureAwait(true);
             if (resp.IsSuccessStatusCode)
             {
                 var text = await resp.Content.ReadAsStringAsync().ConfigureAwait(true);
@@ -362,7 +385,7 @@ public sealed partial class ThreatShieldPageViewModel
             try
             {
                 var url = $"{_relayBaseUrl}/v1/check?indicator={Uri.EscapeDataString(query)}";
-                using var resp = await _http.GetAsync(url).ConfigureAwait(true);
+                using var resp = await SendRelayGetAsync(url).ConfigureAwait(true);
                 if (resp.IsSuccessStatusCode)
                 {
                     var text = await resp.Content.ReadAsStringAsync().ConfigureAwait(true);
@@ -447,7 +470,7 @@ public sealed partial class ThreatShieldPageViewModel
         if (ThreatSharingConsent.TrySetCommunitySharing(true))
         {
             IsCommunitySharingEnabled = true;
-            ApplyEcosystemHeaders();
+            _ = GetDetectedAgentCountSafe();
             StatusSummary = "Collective LockTierGuard intelligence sharing enabled (anonymized non-PII indicators only).";
         }
     }
@@ -458,7 +481,7 @@ public sealed partial class ThreatShieldPageViewModel
         if (ThreatSharingConsent.TrySetCommunitySharing(false))
         {
             IsCommunitySharingEnabled = false;
-            ApplyEcosystemHeaders();
+            _ = GetDetectedAgentCountSafe();
             StatusSummary = "Collective LockTierGuard intelligence sharing disabled (receive-only mode).";
         }
     }
@@ -517,7 +540,7 @@ public sealed partial class ThreatShieldPageViewModel
             });
 
             using var content = new StringContent(payload, Encoding.UTF8, "application/json");
-            using var resp = await _http.PostAsync($"{_relayBaseUrl}/v1/submit", content).ConfigureAwait(true);
+            using var resp = await SendRelayPostAsync($"{_relayBaseUrl}/v1/submit", content).ConfigureAwait(true);
             if (resp.IsSuccessStatusCode)
             {
                 _liveCommunityFlags[match.Indicator] = match.PolicyCategory;

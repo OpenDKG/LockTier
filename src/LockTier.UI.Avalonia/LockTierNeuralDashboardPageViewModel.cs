@@ -161,13 +161,14 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     {
         Timeout = TimeSpan.FromSeconds(5),
     };
-    private readonly Dictionary<string, DateTimeOffset> _observedFlows = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _observedFlows = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, DateTimeOffset> _recentFindingDedupe = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, NeuralTrackedEntityRow> _trackedEntityMap = new(StringComparer.OrdinalIgnoreCase);
     // Strictly UI-local app-path & PID map for Findings and Tracked Entities display (never sent to neurald or cloud).
     private readonly ConcurrentDictionary<string, string> _entityAppPaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, int> _entityProcessIds = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, bool> AuthenticodeCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, byte> AuthenticodeInFlight = new(StringComparer.OrdinalIgnoreCase);
     internal static Func<string, bool>? SignatureVerifierForTests { get; set; }
     private readonly ConcurrentQueue<(NormalizedBehaviorEvent Ev, NeuralScoreResult Score, DateTimeOffset NowUtc)> _pendingScoredEvents = new();
     private int _scoredFlushScheduled;
@@ -748,39 +749,47 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         try
         {
             var trimmed = filePath.Trim();
-            string cacheKey;
-            if (File.Exists(trimmed))
-            {
-                var info = new FileInfo(trimmed);
-                cacheKey = $"{trimmed}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
-            }
-            else if (OperatingSystem.IsMacOS() &&
-                     Directory.Exists(trimmed) &&
-                     trimmed.EndsWith(".app", StringComparison.OrdinalIgnoreCase))
-            {
-                var dirInfo = new DirectoryInfo(trimmed);
-                cacheKey = $"{trimmed}|app|{dirInfo.LastWriteTimeUtc.Ticks}";
-            }
-            else
-            {
-                return false;
-            }
-
-            if (AuthenticodeCache.TryGetValue(cacheKey, out var cached))
+            if (AuthenticodeCache.TryGetValue(trimmed, out var cached))
             {
                 return cached;
             }
 
-            if (AuthenticodeCache.Count >= 512)
+            if (AuthenticodeInFlight.TryAdd(trimmed, 0))
             {
-                AuthenticodeCache.Clear();
+                _ = Task.Run(() =>
+                {
+                    try
+                    {
+                        var verified = false;
+                        if (File.Exists(trimmed) ||
+                            (OperatingSystem.IsMacOS() &&
+                             Directory.Exists(trimmed) &&
+                             trimmed.EndsWith(".app", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            verified = OperatingSystem.IsWindows()
+                                ? VerifyWindowsAuthenticode(trimmed)
+                                : VerifyMacOsCodeSignature(trimmed);
+                        }
+
+                        if (AuthenticodeCache.Count >= 512)
+                        {
+                            AuthenticodeCache.Clear();
+                        }
+
+                        AuthenticodeCache[trimmed] = verified;
+                    }
+                    catch
+                    {
+                        AuthenticodeCache[trimmed] = false;
+                    }
+                    finally
+                    {
+                        AuthenticodeInFlight.TryRemove(trimmed, out _);
+                    }
+                });
             }
 
-            var verified = OperatingSystem.IsWindows()
-                ? VerifyWindowsAuthenticode(trimmed)
-                : VerifyMacOsCodeSignature(trimmed);
-            AuthenticodeCache[cacheKey] = verified;
-            return verified;
+            return false;
         }
         catch
         {
@@ -1086,35 +1095,35 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
 
     private void PruneObservedFlows(DateTimeOffset now)
     {
-        if (_observedFlows.Count == 0)
+        if (_observedFlows.IsEmpty)
         {
             return;
         }
 
-        foreach (var key in _observedFlows.Where(kv => kv.Value <= now).Select(kv => kv.Key).Take(128).ToArray())
+        var expiredRemoved = 0;
+        foreach (var kv in _observedFlows)
         {
-            _observedFlows.Remove(key);
-        }
-
-        while (_observedFlows.Count >= 512)
-        {
-            string? oldestKey = null;
-            var oldestValue = DateTimeOffset.MaxValue;
-            foreach (var kv in _observedFlows)
+            if (kv.Value <= now)
             {
-                if (kv.Value < oldestValue)
+                if (_observedFlows.TryRemove(kv.Key, out _) && ++expiredRemoved >= 128)
                 {
-                    oldestValue = kv.Value;
-                    oldestKey = kv.Key;
+                    break;
                 }
             }
+        }
 
-            if (oldestKey is null)
+        if (_observedFlows.Count >= 512)
+        {
+            var excess = _observedFlows.Count - 511;
+            var toRemove = _observedFlows
+                .ToArray()
+                .OrderBy(kv => kv.Value)
+                .Take(Math.Max(excess, 64))
+                .Select(kv => kv.Key);
+            foreach (var key in toRemove)
             {
-                break;
+                _observedFlows.TryRemove(key, out _);
             }
-
-            _observedFlows.Remove(oldestKey);
         }
     }
 
@@ -2201,7 +2210,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
 
                 var license = LockTier.Core.LockTierLicenseVerifier.LoadFromMachineOrEnvironment();
                 var siemUri = EnterpriseAdminConfigStore.TryResolveSiemWebhookUri(license);
-                if (siemUri is null || !EnterpriseAdminConfigStore.IsSafeSiemWebhookUri(siemUri))
+                if (siemUri is null || !EnterpriseAdminConfigStore.IsSafeSiemWebhookUri(siemUri, allowLoopbackHttp: true))
                 {
                     return;
                 }

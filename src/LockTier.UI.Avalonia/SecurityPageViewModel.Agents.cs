@@ -372,7 +372,7 @@ public sealed partial class SecurityPageViewModel
             return;
         }
 
-        if (!LocalModuleRuntime.IsPortListening(LocalModuleRuntime.BlackboxPort, timeoutMilliseconds: 200))
+        if (!await LocalModuleRuntime.IsPortListeningAsync(LocalModuleRuntime.BlackboxPort, timeoutMilliseconds: 200, cancellationToken).ConfigureAwait(true))
         {
             var hooked = ProtectedAgents.Count(agent =>
                 agent.Status is "VERIFIED BLOCKING" or "HOOK LOADED" or "HOOK INSTALLED" or "AUDIT ONLY");

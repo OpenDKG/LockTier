@@ -117,8 +117,9 @@ public sealed partial class ThreatShieldPageViewModel
                 continue;
             }
 
-            // 2. Local heuristic check (lookalike phishing, DGA/Punycode, Temp/Downloads raw-IP outbound)
-            var heuristic = LocalThreatHeuristics.EvaluateIndicator(host, appPath);
+            // 2. Local heuristic check (lookalike phishing, DGA/Punycode on caller thread;
+            // Temp/Downloads raw-IP outbound Authenticode verification offloaded to background).
+            var heuristic = LocalThreatHeuristics.EvaluateIndicator(host, processPath: null);
             if (heuristic is not null)
             {
                 _auditStore.RecordHit(
@@ -129,6 +130,35 @@ public sealed partial class ThreatShieldPageViewModel
                     heuristic.Reason,
                     appPath);
                 continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(appPath) &&
+                IPAddress.TryParse(host, out var rawIp) &&
+                rawIp.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
+                !IsSignedBinaryCached(appPath))
+            {
+                var capturedHost = host;
+                var capturedAppPath = appPath;
+                var capturedAppName = appName;
+                _ = Task.Run(() =>
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
+
+                    var stagingHeuristic = LocalThreatHeuristics.EvaluateIndicator(capturedHost, capturedAppPath);
+                    if (stagingHeuristic is not null && !_disposed)
+                    {
+                        _auditStore.RecordHit(
+                            stagingHeuristic.Indicator,
+                            stagingHeuristic.PolicyCategory,
+                            "FLAGGED",
+                            $"Live Heuristic ({capturedAppName})",
+                            stagingHeuristic.Reason,
+                            capturedAppPath);
+                    }
+                });
             }
 
             // 3. Outbound binary launched from Temp / Downloads / AppData -> async SHA-256 Bloom check
@@ -272,7 +302,7 @@ public sealed partial class ThreatShieldPageViewModel
         try
         {
             var url = $"{_relayBaseUrl}/v1/check?indicator={Uri.EscapeDataString(indicator)}";
-            using var resp = await _http.GetAsync(url).ConfigureAwait(false);
+            using var resp = await SendRelayGetAsync(url).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 _auditStore.RecordCleanCheck();
@@ -419,6 +449,8 @@ public sealed partial class ThreatShieldPageViewModel
             critical: string.Equals(verdict.Severity, "critical", StringComparison.OrdinalIgnoreCase));
     }
 
+    private readonly ConcurrentDictionary<string, byte> _authenticodeInFlight = new(StringComparer.OrdinalIgnoreCase);
+
     private bool IsSignedBinaryCached(string appPath)
     {
         if (string.IsNullOrWhiteSpace(appPath))
@@ -426,19 +458,38 @@ public sealed partial class ThreatShieldPageViewModel
             return false;
         }
 
-        if (_authenticodeCache.TryGetValue(appPath, out var cached))
+        var trimmed = appPath.Trim();
+        if (_authenticodeCache.TryGetValue(trimmed, out var cached))
         {
             return cached;
         }
 
-        if (_authenticodeCache.Count > 1024)
+        if (!_disposed && _authenticodeInFlight.TryAdd(trimmed, 0))
         {
-            _authenticodeCache.Clear();
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    var signed = LocalThreatHeuristics.HasTrustedAuthenticodeSignature(trimmed);
+                    if (_authenticodeCache.Count > 1024)
+                    {
+                        _authenticodeCache.Clear();
+                    }
+
+                    _authenticodeCache[trimmed] = signed;
+                }
+                catch
+                {
+                    _authenticodeCache[trimmed] = false;
+                }
+                finally
+                {
+                    _authenticodeInFlight.TryRemove(trimmed, out _);
+                }
+            });
         }
 
-        var signed = LocalThreatHeuristics.HasTrustedAuthenticodeSignature(appPath);
-        _authenticodeCache[appPath] = signed;
-        return signed;
+        return false;
     }
 
     private static bool TryExtractRemoteHostAndPort(string? remoteEndpoint, out string host, out int port)
@@ -580,8 +631,7 @@ public sealed partial class ThreatShieldPageViewModel
                     // Every 60 minutes: lightweight community live flags refresh
                     try
                     {
-                        ApplyEcosystemHeaders();
-                        using var flagsResp = await _http.GetAsync($"{_relayBaseUrl}/v1/flags/recent", ct).ConfigureAwait(false);
+                        using var flagsResp = await SendRelayGetAsync($"{_relayBaseUrl}/v1/flags/recent", ct).ConfigureAwait(false);
                         if (flagsResp.IsSuccessStatusCode)
                         {
                             var flagsText = await flagsResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
