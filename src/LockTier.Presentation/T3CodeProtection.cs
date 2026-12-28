@@ -113,11 +113,22 @@ public sealed class T3CodeProtection
 
     public string AntigravityHookScriptPath => Path.Combine(HooksDirectory, AntigravityScriptStem + AgentPlatform.ScriptExtension(ActiveRuntimeKind));
 
+    public string AntigravityHookCmdPath => Path.Combine(HooksDirectory, AntigravityScriptStem + ".cmd");
+
+    private string RuntimeExecutablePath => HookRuntime?.ExecutablePath ?? AgentPlatform.ResolveHookPython(BlackboxAgentRoot, _allowSystemPython);
+
+    private bool RequiresAntigravityCmdWrapper =>
+        OperatingSystem.IsWindows() &&
+        (ActiveRuntimeKind == HookRuntimeKind.PowerShell ||
+         NeedsCmdEscaping(RuntimeExecutablePath) ||
+         NeedsCmdEscaping(AntigravityHookScriptPath));
+
     public IReadOnlyList<string> AllAllowedHookPaths =>
         [
             SettingsPath,
             .. DiscoverClaudeSettingsPaths(),
             .. DiscoverAntigravityHooksPaths(),
+            AntigravityHookCmdPath,
             .. AgentPlatform.ManagedScriptVariants(HooksDirectory, ScriptStem),
             .. AgentPlatform.ManagedScriptVariants(HooksDirectory, AntigravityScriptStem),
         ];
@@ -126,9 +137,31 @@ public sealed class T3CodeProtection
         ? AgentPlatform.BuildPosixCommandLine(rt, HookScriptPath, "--bridge-version", AgentHookScript.Version)
         : $"{AgentPlatform.QuotePosix(AgentPlatform.ResolveHookPython(BlackboxAgentRoot, _allowSystemPython))} {AgentPlatform.QuotePosix(HookScriptPath)} --bridge-version {AgentHookScript.Version}";
 
-    private string ManagedAntigravityCommand => HookRuntime is { } rt
-        ? AgentPlatform.BuildPosixCommandLine(rt, AntigravityHookScriptPath, "--bridge-version", AgentHookScript.Version)
-        : $"{AgentPlatform.QuotePosix(AgentPlatform.ResolveHookPython(BlackboxAgentRoot, _allowSystemPython))} {AgentPlatform.QuotePosix(AntigravityHookScriptPath)} --bridge-version {AgentHookScript.Version}";
+    private string ManagedAntigravityCommand
+    {
+        get
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return HookRuntime is { } rt
+                    ? AgentPlatform.BuildPosixCommandLine(rt, AntigravityHookScriptPath, "--bridge-version", AgentHookScript.Version)
+                    : $"{AgentPlatform.QuotePosix(RuntimeExecutablePath)} {AgentPlatform.QuotePosix(AntigravityHookScriptPath)} --bridge-version {AgentHookScript.Version}";
+            }
+
+            // Antigravity invokes hooks on Windows via Go's exec.Command("cmd", "/c", command).
+            // Go's syscall.EscapeArg escapes any embedded '"' as '\"', which cmd.exe rejects.
+            // Never wrap paths in double quotes inside the command string; use a local .cmd wrapper
+            // with caret escaping when paths contain spaces or cmd metacharacters.
+            if (RequiresAntigravityCmdWrapper)
+            {
+                return EscapeCmdPath(AntigravityHookCmdPath);
+            }
+
+            ValidateWindowsCmdPath(RuntimeExecutablePath);
+            ValidateWindowsCmdPath(AntigravityHookScriptPath);
+            return $"{RuntimeExecutablePath} {AntigravityHookScriptPath} --bridge-version {AgentHookScript.Version}";
+        }
+    }
 
     public bool IsT3CodeDetected =>
         Directory.Exists(T3Root) ||
@@ -158,7 +191,10 @@ public sealed class T3CodeProtection
                 return false;
             }
 
-            if (agPaths.Count > 0 && (!File.Exists(AntigravityHookScriptPath) || agPaths.Any(p => !HasAntigravityOwnedHook(p))))
+            if (agPaths.Count > 0 &&
+                (!File.Exists(AntigravityHookScriptPath) ||
+                 (RequiresAntigravityCmdWrapper && !File.Exists(AntigravityHookCmdPath)) ||
+                 agPaths.Any(p => !HasAntigravityOwnedHook(p))))
             {
                 return false;
             }
@@ -217,6 +253,7 @@ public sealed class T3CodeProtection
                 StorageSafety.IsReparsePointInPath(HooksDirectory) ||
                 StorageSafety.IsReparsePointInPath(HookScriptPath) ||
                 StorageSafety.IsReparsePointInPath(AntigravityHookScriptPath) ||
+                StorageSafety.IsReparsePointInPath(AntigravityHookCmdPath) ||
                 StorageSafety.IsReparsePointInPath(ProvidersDirectory) ||
                 claudePaths.Any(StorageSafety.IsReparsePointInPath) ||
                 agPaths.Any(StorageSafety.IsReparsePointInPath))
@@ -248,14 +285,6 @@ public sealed class T3CodeProtection
                 }
             }
 
-            foreach (var agPath in agPaths)
-            {
-                if (!MergeAntigravityHook(agPath))
-                {
-                    return false;
-                }
-            }
-
             if (agPaths.Count > 0)
             {
                 AgentPlatform.DeleteInactiveScriptVariants(HooksDirectory, AntigravityScriptStem, AntigravityHookScriptPath);
@@ -267,12 +296,36 @@ public sealed class T3CodeProtection
                         agScript,
                         new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
                 }
+
+                if (RequiresAntigravityCmdWrapper)
+                {
+                    var wrapper = BuildAntigravityCmdWrapper();
+                    if (!File.Exists(AntigravityHookCmdPath) || File.ReadAllText(AntigravityHookCmdPath) != wrapper)
+                    {
+                        File.WriteAllText(
+                            AntigravityHookCmdPath,
+                            wrapper,
+                            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                    }
+                }
+                else if (File.Exists(AntigravityHookCmdPath))
+                {
+                    File.Delete(AntigravityHookCmdPath);
+                }
+
+                foreach (var agPath in agPaths)
+                {
+                    if (!MergeAntigravityHook(agPath))
+                    {
+                        return false;
+                    }
+                }
             }
 
             return IsInstalled;
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException)
+                     IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
             return false;
         }
@@ -297,6 +350,11 @@ public sealed class T3CodeProtection
                 {
                     File.Delete(variant);
                 }
+            }
+
+            if (File.Exists(AntigravityHookCmdPath) && !StorageSafety.IsReparsePointInPath(AntigravityHookCmdPath))
+            {
+                File.Delete(AntigravityHookCmdPath);
             }
 
             RemoveClaudeStyleHooks(SettingsPath);
@@ -739,11 +797,84 @@ public sealed class T3CodeProtection
     private bool IsCurrentAntigravityHandler(JsonObject handler) =>
         handler["command"] is JsonValue commandValue &&
         commandValue.TryGetValue<string>(out var command) &&
+        (!OperatingSystem.IsWindows() || !command.Contains('"', StringComparison.Ordinal)) &&
         string.Equals(command, ManagedAntigravityCommand, StringComparison.OrdinalIgnoreCase) &&
         handler["args"] is null &&
         handler["timeout"] is JsonValue timeoutValue &&
         timeoutValue.TryGetValue<int>(out var timeout) &&
         timeout == 30;
+
+    private static void ValidateNoControlChars(string path)
+    {
+        foreach (var ch in path)
+        {
+            if (ch is '\r' or '\n' or '\0')
+            {
+                throw new InvalidOperationException("Hook path contains forbidden control characters.");
+            }
+        }
+    }
+
+    private static void ValidateWindowsCmdPath(string path)
+    {
+        ValidateNoControlChars(path);
+        foreach (var ch in path)
+        {
+            if (ch is '!' or '|' or '<' or '>' or '"')
+            {
+                throw new InvalidOperationException($"Hook path contains unsafe cmd metacharacter '{ch}'.");
+            }
+        }
+    }
+
+    private static bool NeedsCmdEscaping(string path)
+    {
+        foreach (var ch in path)
+        {
+            if (char.IsWhiteSpace(ch) ||
+                ch is '\r' or '\n' or '\0' or '&' or '(' or ')' or '^' or ',' or ';' or '=' or '[' or ']' or '%' or '!' or '|' or '<' or '>' or '"')
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string EscapeCmdPath(string path)
+    {
+        ValidateWindowsCmdPath(path);
+        var sb = new StringBuilder(path.Length + 8);
+        foreach (var ch in path)
+        {
+            if (ch is ' ' or '&' or '^' or '(' or ')' or ',' or ';' or '=' or '[' or ']')
+            {
+                sb.Append('^');
+            }
+
+            sb.Append(ch);
+        }
+
+        return sb.ToString();
+    }
+
+    private static string EscapeCmdBatchPercent(string value) =>
+        value.Replace("%", "%%", StringComparison.Ordinal);
+
+    private string BuildAntigravityCmdWrapper()
+    {
+        ValidateWindowsCmdPath(RuntimeExecutablePath);
+        var scriptFile = Path.GetFileName(AntigravityHookScriptPath);
+        ValidateWindowsCmdPath(scriptFile);
+        var escapedScriptFile = EscapeCmdBatchPercent(scriptFile);
+        var escapedRuntime = EscapeCmdBatchPercent(RuntimeExecutablePath);
+        if (ActiveRuntimeKind == HookRuntimeKind.PowerShell)
+        {
+            return $"@echo off\r\n\"{escapedRuntime}\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%~dp0{escapedScriptFile}\" --bridge-version {AgentHookScript.Version} %*\r\n";
+        }
+
+        return $"@echo off\r\n\"{escapedRuntime}\" \"%~dp0{escapedScriptFile}\" --bridge-version {AgentHookScript.Version} %*\r\n";
+    }
 
     private bool IsOwnedHandler(JsonObject handler) =>
         IsCurrentHandler(handler) ||

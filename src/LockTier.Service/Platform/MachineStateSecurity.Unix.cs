@@ -20,7 +20,8 @@ internal static class MachineStateSecurity
 
         try
         {
-            var current = Path.GetFullPath(path);
+            var fullPath = Path.GetFullPath(path);
+            var current = fullPath;
             while (!string.IsNullOrEmpty(current))
             {
                 if (Directory.Exists(current) || File.Exists(current))
@@ -28,7 +29,11 @@ internal static class MachineStateSecurity
                     var attributes = File.GetAttributes(current);
                     if ((attributes & FileAttributes.ReparsePoint) != 0)
                     {
-                        return true;
+                        var isParent = !string.Equals(current, fullPath, StringComparison.Ordinal);
+                        if (!isParent || !IsAllowedCanonicalOsSymlink(current))
+                        {
+                            return true;
+                        }
                     }
                 }
 
@@ -40,6 +45,56 @@ internal static class MachineStateSecurity
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             return true;
+        }
+    }
+
+    private static bool IsAllowedCanonicalOsSymlink(string path)
+    {
+        try
+        {
+            var linkTarget = new DirectoryInfo(path).LinkTarget;
+            if (string.IsNullOrWhiteSpace(linkTarget))
+            {
+                return false;
+            }
+
+            if (OperatingSystem.IsMacOS())
+            {
+                if (string.Equals(path, "/etc", StringComparison.Ordinal) &&
+                    (string.Equals(linkTarget, "private/etc", StringComparison.Ordinal) ||
+                     string.Equals(linkTarget, "/private/etc", StringComparison.Ordinal)))
+                {
+                    return true;
+                }
+
+                if (string.Equals(path, "/var", StringComparison.Ordinal) &&
+                    (string.Equals(linkTarget, "private/var", StringComparison.Ordinal) ||
+                     string.Equals(linkTarget, "/private/var", StringComparison.Ordinal)))
+                {
+                    return true;
+                }
+
+                if (string.Equals(path, "/tmp", StringComparison.Ordinal) &&
+                    (string.Equals(linkTarget, "private/tmp", StringComparison.Ordinal) ||
+                     string.Equals(linkTarget, "/private/tmp", StringComparison.Ordinal)))
+                {
+                    return true;
+                }
+            }
+
+            if (OperatingSystem.IsLinux() &&
+                string.Equals(path, "/home", StringComparison.Ordinal) &&
+                (string.Equals(linkTarget, "var/home", StringComparison.Ordinal) ||
+                 string.Equals(linkTarget, "/var/home", StringComparison.Ordinal)))
+            {
+                return true;
+            }
+
+            return false;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
         }
     }
 }

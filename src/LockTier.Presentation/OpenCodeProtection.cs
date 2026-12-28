@@ -14,6 +14,12 @@ namespace LockTier.Presentation;
 /// </summary>
 public sealed class OpenCodeProtection
 {
+#if DEBUG
+    private const string NodeNeuralDisableLine = "if (process.env.LOCKTIER_DISABLE_NEURAL_HOOK === \"1\" && !mdmNeuralForced) return null";
+#else
+    private const string NodeNeuralDisableLine = "// LOCKTIER_DISABLE_NEURAL_HOOK is disabled in Release builds.";
+#endif
+
     private readonly string _userProfile;
 
     private readonly string _localAppData;
@@ -713,7 +719,7 @@ public sealed class OpenCodeProtection
                 const escalationPatterns = [
                   { code: "escalation", re: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|pwsh|powershell|python3?|node)\b/i, msg: "remote download piped directly into a shell interpreter" },
                   { code: "escalation", re: /\b(?:curl|wget)\b[^\n]*(?:-o|-O|--output)\s+[^\n]*(?:&&|;)\s*chmod\s+\+x\b/i, msg: "remote payload download followed by chmod +x execution" },
-                  { code: "escalation", re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-[we]\s+hidden|\B-enc(?:odedcommand)?\b|\biex\b[^\n]*\b(?:iwr|invoke-webrequest|downloadstring)\b)/i, msg: "obfuscated or hidden PowerShell download-and-execute command" },
+                  { code: "escalation", re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:(?:\s|^)-[we]\s+hidden|(?:\s|^)-(?:ec|enc(?:odedcommand)?)\b|\biex\b[^\n]*\b(?:iwr|invoke-webrequest|downloadstring)\b)/i, msg: "obfuscated or hidden PowerShell download-and-execute command" },
                   { code: "escalation", re: /\b(?:mshta(?:\.exe)?\s+https?:|certutil(?:\.exe)?[^\n]*-urlcache|regsvr32(?:\.exe)?[^\n]*\/i:https?:)/i, msg: "LOLBin remote payload execution" },
                   { code: "escalation", re: /(?:bash\s+-i\s+>&\s*\/dev\/tcp\/|\bnc(?:at)?\b[^\n]*\s-e\s|\bmkfifo\b[^\n]*\bnc\b)/i, msg: "reverse shell command" },
                 ]
@@ -729,7 +735,7 @@ public sealed class OpenCodeProtection
 
             function isBenignReadOnlyDevCommand(cmd) {
               if (/(?:&&|\|\||[;`\r\n]|\$\()/.test(cmd)) return false
-              const highRiskRe = /\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|python[23]?|node|perl|ruby|php|lua|iex|invoke-expression)\b|\b(?:iex|invoke-expression|downloadstring|downloadfile|frombase64string|base64\s+-d|-enc(?:odedcommand)?|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass|mshta|certutil|regsvr32|rundll32|bitsadmin|wmic|schtasks|vssadmin|wbadmin|cipher\s+\/w|reg\s+save|netsh\s+advfirewall|cmdkey|nc\s+-e|ncat|netcat|socat|\/dev\/tcp|chmod\s+\+x|eval\b|exec\b|ssh\b|scp\b|sftp\b)\b|(?:^|\s)(?:-o|-O|--output|-OutFile|-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file|-X\s*(?:POST|PUT|PATCH|DELETE)|--request\s+(?:POST|PUT|PATCH|DELETE)|-Method\s+(?:Post|Put|Patch|Delete))\b|https?:\/\/(?:\d{1,3}\.){3}\d{1,3}\b|(?:^|[^2&])>>?\s*(?!\/dev\/null\b|\$null\b|&\d\b)[^\s&|;]+/i
+              const highRiskRe = /\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|python[23]?|node|perl|ruby|php|lua|iex|invoke-expression)\b|\b(?:iex|invoke-expression|downloadstring|downloadfile|frombase64string|base64\s+-d|mshta|certutil|regsvr32|rundll32|bitsadmin|wmic|schtasks|vssadmin|wbadmin|cipher\s+\/w|reg\s+save|netsh\s+advfirewall|cmdkey|nc\s+-e|ncat|netcat|socat|\/dev\/tcp|chmod\s+\+x|eval\b|exec\b|ssh\b|scp\b|sftp\b)\b|(?:^|\s)(?:-(?:ec|enc(?:odedcommand)?)|-w\s+hidden|-windowstyle\s+hidden|-ep\s+bypass|-o|-O|--output|-OutFile|-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file|-X\s*(?:POST|PUT|PATCH|DELETE)|--request\s+(?:POST|PUT|PATCH|DELETE)|-Method\s+(?:Post|Put|Patch|Delete))\b|https?:\/\/(?:\d{1,3}\.){3}\d{1,3}\b|(?:^|[^2&])>>?\s*(?!\/dev\/null\b|\$null\b|&\d\b)[^\s&|;]+/i
               if (highRiskRe.test(cmd)) return false
               const stripped = cmd
                 .replace(/^(?:\(\s*)?(?:(?:powershell|pwsh|bash|sh|zsh|cmd)(?:\.exe)?\s+(?:-(?:noprofile|nop|noninteractive|command|c|lc|l)\s+|\/c\s+)*["']?)?/i, "")
@@ -755,24 +761,42 @@ public sealed class OpenCodeProtection
               if (isBenignReadOnlyDevCommand(cmd)) return false
               return cmd.length >= 140 ||
                 /[|;&><`]|\$\(/.test(cmd) ||
-                /\b(?:https?:\/\/|curl|wget|iwr|irm|iex|invoke-webrequest|invoke-restmethod|invoke-expression|powershell|pwsh|mshta|certutil|rundll32|regsvr32|bitsadmin|wmic|schtasks|base64|frombase64|-enc(?:odedcommand)?|-w\s+hidden|-windowstyle|bash\s+-[lc]|sh\s+-c|python[23]?\s+-c|node\s+-e|eval|exec|ssh|scp|nc|ncat|netcat|socat|\/dev\/tcp|chmod\s+\+x|vssadmin|wbadmin|cipher|reg\s+save|netsh|cmdkey|ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions)\b/i.test(cmd)
+                /(?:\s|^)(?:-(?:ec|enc(?:odedcommand)?)|-w\s+hidden|-windowstyle)\b/i.test(cmd) ||
+                /\b(?:https?:\/\/|curl|wget|iwr|irm|iex|invoke-webrequest|invoke-restmethod|invoke-expression|powershell|pwsh|mshta|certutil|rundll32|regsvr32|bitsadmin|wmic|schtasks|base64|frombase64|bash\s+-[lc]|sh\s+-c|python[23]?\s+-c|node\s+-e|eval|exec|ssh|scp|nc|ncat|netcat|socat|\/dev\/tcp|chmod\s+\+x|vssadmin|wbadmin|cipher|reg\s+save|netsh|cmdkey|ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions)\b/i.test(cmd)
             }
 
-            function getNeuralPreExecConfig() {
+            function hasValidNeuraldDescriptor() {
+              try {
+                const st = lstatSync(neuraldDescriptorPath)
+                if (!st.isFile() || st.isSymbolicLink() || st.size > 2048) return false
+                const desc = JSON.parse(readFileSync(neuraldDescriptorPath, "utf8"))
+                const port = desc?.port
+                const token = desc?.token
+                return typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65535 &&
+                  typeof token === "string" && /^[0-9a-f]{64}$/.test(token)
+              } catch {
+                return false
+              }
+            }
+
+            function getNeuralPreExecConfig(mdmNeuralForced = false) {
               try {
                 const parsed = JSON.parse(readFileSync(neuralSettingsPath, "utf8"))
                 const enabled = parsed?.enabled !== false && parsed?.preExecutionAgentGuardEnabled !== false
                 const mode = String(parsed?.preExecutionMode || "block").trim().toLowerCase()
                 return { enabled, mode }
-              } catch {
+              } catch (err) {
+                if (err?.code === "ENOENT" && !mdmNeuralForced && !hasValidNeuraldDescriptor()) {
+                  return { enabled: false, mode: "off" }
+                }
                 return { enabled: true, mode: "block" }
               }
             }
 
             async function evaluateNeuralPreExec(tool, rawArgs, session = "", callId = "") {
               const mdmNeuralForced = isMdmNeuralForced()
-              if (process.env.LOCKTIER_DISABLE_NEURAL_HOOK === "1" && !mdmNeuralForced) return null
-              const neuralCfg = getNeuralPreExecConfig()
+              {{NodeNeuralDisableLine}}
+              const neuralCfg = getNeuralPreExecConfig(mdmNeuralForced)
               if (!mdmNeuralForced && (!neuralCfg.enabled || neuralCfg.mode === "off")) return null
               const { args, commandText, filePath, allPaths } = extractArgsInfo(rawArgs)
               const targets = [filePath, ...(Array.isArray(allPaths) ? allPaths : [])].filter(Boolean)
@@ -850,7 +874,7 @@ public sealed class OpenCodeProtection
                   return false
                 })()
                 const hasIp = hasPublicIpv4 ? 1.0 : 0.0
-                const hasHid = /(?:-[we]\s+hidden|\b-enc(?:odedcommand)?\b|\b-ep\s+bypass\b|\b-nop\b|\bmshta\b|\bcertutil\b)/i.test(body) ? 1.0 : 0.0
+                const hasHid = /(?:(?:\s|^)-[we]\s+hidden|(?:\s|^)-(?:ec|enc(?:odedcommand)?)\b|(?:\s|^)-ep\s+bypass\b|(?:\s|^)-nop\b|\bmshta\b|\bcertutil\b)/i.test(body) ? 1.0 : 0.0
                 const features = [
                   0.8,
                   Math.min(1.0, Math.log1p(1000.0) / 16.0),
@@ -937,6 +961,13 @@ public sealed class OpenCodeProtection
               const started = Date.now()
               try {
                 if (isGuardOff()) {
+                  if (isMdmNeuralForced()) {
+                    const neuralHit = await evaluateNeuralPreExec(tool, rawArgs, session, call)
+                    if (neuralHit) {
+                      record("GUARD_BLOCKED", tool, "block", "blocked", Date.now() - started, neuralHit.code, session, call)
+                      throw new Error(neuralHit.message)
+                    }
+                  }
                   record("GUARD_ALLOWED", tool, "off", "paused", Date.now() - started, "", session, call)
                   return
                 }
@@ -953,7 +984,7 @@ public sealed class OpenCodeProtection
 
                 const neuralHit = await evaluateNeuralPreExec(tool, rawArgs, session, call)
                 if (neuralHit) {
-                  if (isAuditMode() || neuralHit.auditOnly) {
+                  if ((!isMdmNeuralForced() && isAuditMode()) || neuralHit.auditOnly) {
                     record("GUARD_ALLOWED", tool, "audit", "audited", Date.now() - started, neuralHit.code, session, call)
                     return
                   }

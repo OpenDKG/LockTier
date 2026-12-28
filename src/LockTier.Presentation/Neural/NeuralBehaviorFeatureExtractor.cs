@@ -52,7 +52,7 @@ public static class NeuralBehaviorFeatureExtractor
     private static readonly Regex MultiSpaceRx = new(@"\s{2,}", RegexOptions.Compiled, RxTimeout);
     private static readonly Regex UrlRx = new(@"(?i)\b(?:https?|ftp|ssh)://[^\s""']+", RegexOptions.Compiled, RxTimeout);
     private static readonly Regex IpLiteralRx = new(@"\b(?:\d{1,3}\.){3}\d{1,3}\b", RegexOptions.Compiled, RxTimeout);
-    private static readonly Regex HiddenFlagRx = new(@"(?i)(?:-[we]\s+hidden|\b-enc(?:odedcommand)?\b|\b-ec\b|\b-ep\s+bypass\b|\b-nop\b|\bmshta\b|\bcertutil\b.*-urlcache)", RegexOptions.Compiled, RxTimeout);
+    private static readonly Regex HiddenFlagRx = new(@"(?i)(?:(?:\s|^)-[we]\s+hidden|(?:\s|^)-enc(?:odedcommand)?\b|(?:\s|^)-ec\b|(?:\s|^)-ep\s+bypass\b|(?:\s|^)-nop\b|\bmshta\b|\bcertutil\b.*-urlcache)", RegexOptions.Compiled, RxTimeout);
 
     private static bool IsZeroWidthOrBidi(int runeValue) =>
         runeValue is 0x200B or 0x200C or 0x200D or 0x200E or 0x200F

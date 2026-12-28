@@ -230,6 +230,11 @@ public sealed class LockTierGuardModeStore
             });
             tempPath = ConfigPath + $".{Guid.NewGuid():N}.tmp";
             File.WriteAllText(tempPath, json + "\n", new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(tempPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+
             File.Move(tempPath, ConfigPath, overwrite: true);
             tempPath = null;
             FileCache.TryRemove(ConfigPath, out _);

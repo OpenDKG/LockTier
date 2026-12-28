@@ -556,7 +556,8 @@ public sealed class NeuralGuardClient : IDisposable
                 : localScore;
 
             EventScored?.Invoke(ev, finalScore);
-            if (finalScore.Advisory || finalScore.HighConfidence)
+            if ((finalScore.Advisory || finalScore.HighConfidence) &&
+                !string.Equals(ev.EntityId, "neural-self-test-clickfix", StringComparison.OrdinalIgnoreCase))
             {
                 FindingRaised?.Invoke(ev, finalScore);
             }
@@ -2195,7 +2196,7 @@ public sealed class NeuralGuardClient : IDisposable
                         _ = TryShareAnonymousFindingAsync(
                             ev,
                             score,
-                            string.IsNullOrWhiteSpace(activeVer) ? "1.3.6" : activeVer,
+                            string.IsNullOrWhiteSpace(activeVer) ? "1.3.7" : activeVer,
                             ct: CancellationToken.None);
                     }
                 }

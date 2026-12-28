@@ -1028,7 +1028,7 @@ internal static class Program
         {
             if (license.HasSiemExportEntitlement && Uri.TryCreate(siemRaw, UriKind.Absolute, out var parsedSiem))
             {
-                if (!EnterpriseAdminConfigStore.IsSafeSiemWebhookUri(parsedSiem))
+                if (!EnterpriseAdminConfigStore.IsSafeSiemWebhookUri(parsedSiem, allowLoopbackHttp: true))
                 {
                     Console.Error.WriteLine("[ERROR] --siem-webhook must use HTTPS (or loopback for local collectors) and cannot target cloud metadata/link-local addresses. SIEM export disabled.");
                 }

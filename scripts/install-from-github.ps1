@@ -165,10 +165,12 @@ function Test-LockTierReleaseSignature {
     if ($der.Length -lt 8 -or $der[0] -ne 0x30) { throw 'Invalid DER ECDSA signature.' }
     $pos = 2
     if (($der[1] -band 0x80) -ne 0) { $pos += ($der[1] -band 0x7F) }
-    if ($der[$pos] -ne 0x02) { throw 'Invalid DER signature (missing R).' }
+    if ($pos + 2 -gt $der.Length -or $der[$pos] -ne 0x02) { throw 'Invalid DER signature (missing R).' }
     $rLen = $der[$pos + 1]; $rStart = $pos + 2; $pos = $rStart + $rLen
-    if ($der[$pos] -ne 0x02) { throw 'Invalid DER signature (missing S).' }
+    if ($pos -gt $der.Length) { throw 'Truncated DER ECDSA signature (R).' }
+    if ($pos + 2 -gt $der.Length -or $der[$pos] -ne 0x02) { throw 'Invalid DER signature (missing S).' }
     $sLen = $der[$pos + 1]; $sStart = $pos + 2
+    if ($sStart + $sLen -gt $der.Length) { throw 'Truncated DER ECDSA signature.' }
     $p1363 = New-Object byte[] 64
     function Copy-Int32($src, $start, $len, $dst, $dstOff) {
         while ($len -gt 0 -and $src[$start] -eq 0) { $start++; $len-- }
@@ -248,10 +250,12 @@ try {
     }
 
     Write-Host "Checksum verified." -ForegroundColor Green
-    Expand-ZipSafely -ZipPath $zipPath -DestinationDir $temp
+    $extractDir = Join-Path $temp "payload"
+    New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
+    Expand-ZipSafely -ZipPath $zipPath -DestinationDir $extractDir
 
-    $desktop = Join-Path $temp "LockTier.Desktop.exe"
-    $installer = Join-Path $temp "install-portable.ps1"
+    $desktop = Join-Path $extractDir "LockTier.Desktop.exe"
+    $installer = Join-Path $extractDir "install-portable.ps1"
     if (-not (Test-Path $desktop) -or -not (Test-Path $installer)) {
         throw "The archive is incomplete."
     }

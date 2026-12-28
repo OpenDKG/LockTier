@@ -82,8 +82,19 @@ ProtectionWriteConsent.Set(initialProtectionSettings.Enabled);
 
 // Ensure the background SYSTEM/root service honors both machine-wide service-offline-mode.json
 // and the interactive desktop owner's Strict Offline Mode toggle (locktierguard-mode.json).
+long cachedStrictOfflineTicks = 0;
+int cachedStrictOfflineState = -1; // -1 = uninitialized, 0 = false, 1 = true
 StrictOfflineGate.RegisterServiceOfflineCheck(() =>
 {
+    var nowTicks = Environment.TickCount64;
+    var cachedState = Volatile.Read(ref cachedStrictOfflineState);
+    if (cachedState >= 0 && unchecked(nowTicks - Volatile.Read(ref cachedStrictOfflineTicks)) < 3000)
+    {
+        return cachedState == 1;
+    }
+
+    static bool EvaluateStrictOffline()
+    {
     static bool TryReadFlag(string path)
     {
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || MachineStateSecurity.IsReparsePointInPath(path))
@@ -236,6 +247,12 @@ StrictOfflineGate.RegisterServiceOfflineCheck(() =>
 #endif
 
     return false;
+    }
+
+    var active = EvaluateStrictOffline();
+    Volatile.Write(ref cachedStrictOfflineTicks, Environment.TickCount64);
+    Volatile.Write(ref cachedStrictOfflineState, active ? 1 : 0);
+    return active;
 });
 
 var host = builder.Build();

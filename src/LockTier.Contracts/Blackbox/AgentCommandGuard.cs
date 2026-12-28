@@ -4494,15 +4494,16 @@ public static class AgentCommandGuard
                 else:
                     base = os.environ.get("XDG_DATA_HOME") or str(_Path.home() / ".local" / "share")
                 desc_dir = _Path(base) / "LockTier"
+                mdm_neural_forced = _is_mdm_neural_forced()
                 settings_path = desc_dir / "neural-guard-settings.json"
-                neural_explicitly_enabled = False
+                neural_explicitly_enabled = mdm_neural_forced
                 if settings_path.is_file() and not settings_path.is_symlink():
                     try:
                         _ns = _json.loads(settings_path.read_text(encoding="utf-8"))
                         if isinstance(_ns, dict):
-                            if _ns.get("enabled") is False or _ns.get("preExecutionAgentGuardEnabled") is False:
+                            if not mdm_neural_forced and (_ns.get("enabled") is False or _ns.get("preExecutionAgentGuardEnabled") is False):
                                 return None
-                            if str(_ns.get("preExecutionMode") or "").strip().lower() == "off":
+                            if not mdm_neural_forced and str(_ns.get("preExecutionMode") or "").strip().lower() == "off":
                                 return None
                             if _ns.get("enabled") is True:
                                 neural_explicitly_enabled = True
@@ -4662,7 +4663,7 @@ public static class AgentCommandGuard
                         return True
                     return False
                 has_ip = 1.0 if _has_public_ipv4(body) else 0.0
-                has_hid = 1.0 if _re.search(r"(?i)(?:-[we]\s+hidden|\B-(?:ec|enc(?:odedcommand)?)\b|\b-ep\s+bypass\b|\b-nop\b|\bmshta\b|\bcertutil\b)", body) else 0.0
+                has_hid = 1.0 if _re.search(r"(?i)(?:(?:\s|^)-[we]\s+hidden|(?:\s|^)-(?:ec|enc(?:odedcommand)?)\b|(?:\s|^)-ep\s+bypass\b|(?:\s|^)-nop\b|\bmshta\b|\bcertutil\b)", body) else 0.0
                 features = [
                     0.8,                                      # 0: surface_id_norm (mcp_agent_tool = 4/5)
                     min(1.0, _math.log1p(1000.0) / 16.0),     # 1: log_dt

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -132,6 +133,10 @@ public static class PeerAuthorization
     private const string UnverifiedBinaryPrivateReadReason =
         "Private telemetry and history queries on the LockTier daemon socket require a hash-verified installed LockTier client executable or root.";
 
+    private const int MaxCachedPeerBinaryHashes = 64;
+
+    private static readonly ConcurrentDictionary<(string Path, long LastWriteUtcTicks, long Length), byte[]> PeerBinaryHashCache = new();
+
     /// <summary>
     /// Enforces H1 parity on macOS and Linux: non-root peers must match a pinned SHA-256 hash in the
     /// root-owned <c>trusted-clients.json</c> manifest to retain write or private-read access; when
@@ -190,10 +195,21 @@ public static class PeerAuthorization
                 return false;
             }
 
-            byte[] actualBytes;
-            using (var stream = new FileStream(peerExecutablePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            var fileInfo = new FileInfo(peerExecutablePath);
+            var cacheKey = (fileInfo.FullName, fileInfo.LastWriteTimeUtc.Ticks, fileInfo.Length);
+            if (!PeerBinaryHashCache.TryGetValue(cacheKey, out var actualBytes))
             {
-                actualBytes = SHA256.HashData(stream);
+                using (var stream = new FileStream(peerExecutablePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    actualBytes = SHA256.HashData(stream);
+                }
+
+                if (PeerBinaryHashCache.Count >= MaxCachedPeerBinaryHashes)
+                {
+                    PeerBinaryHashCache.Clear();
+                }
+
+                PeerBinaryHashCache[cacheKey] = actualBytes;
             }
 
             foreach (var expectedHex in hashes.Values)

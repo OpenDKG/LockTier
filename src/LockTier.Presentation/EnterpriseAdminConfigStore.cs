@@ -322,7 +322,7 @@ public static class EnterpriseAdminConfigStore
         }
 
         if (Uri.TryCreate(cfg.SiemWebhookUrl, UriKind.Absolute, out var uri) &&
-            IsSafeSiemWebhookUri(uri))
+            IsSafeSiemWebhookUri(uri, allowLoopbackHttp: true))
         {
             return uri;
         }

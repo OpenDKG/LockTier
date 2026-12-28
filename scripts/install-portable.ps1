@@ -158,19 +158,32 @@ if ($RequireSignedRelease -or (Test-Path -LiteralPath $localSig -PathType Leaf))
             $sumMap[$Matches[2]] = $Matches[1].ToLowerInvariant()
         }
     }
-    $allBinariesToVerify = @($sourceItem.FullName)
-    if ($hasService) { $allBinariesToVerify += $ServiceSource }
-    foreach ($dll in $dllFiles) { $allBinariesToVerify += $dll.FullName }
-    foreach ($comp in $companionExes) { $allBinariesToVerify += $comp.FullName }
 
-    foreach ($binPath in $allBinariesToVerify) {
-        $binName = [IO.Path]::GetFileName($binPath)
-        if (-not $sumMap.ContainsKey($binName)) {
-            throw "SHA256SUMS.txt is missing a required checksum entry for ${binName}. Refusing unverified install."
-        }
-        $actualBinHash = (Get-FileHash -LiteralPath $binPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($actualBinHash -ne $sumMap[$binName]) {
-            throw "SHA-256 mismatch for ${binName}: expected $($sumMap[$binName]), got $actualBinHash."
+    # Distinguish an archive-level release SHA256SUMS.txt (entries ending in .zip / installer .exe /
+    # platform packages) from an inner per-binary portable manifest so running install-portable.ps1
+    # from an extracted portable ZIP alongside the release sums file does not fail-closed on missing
+    # inner binary entries unless -RequireSignedRelease was explicitly requested.
+    $isArchiveLevelSums = ($sumMap.Count -gt 0) -and
+        (-not $sumMap.ContainsKey("LockTier.Desktop.exe")) -and
+        (@($sumMap.Keys | Where-Object {
+            $_ -notmatch '(?i)(\.(zip|tar\.gz|tgz|dmg|pkg|deb|rpm|appimage|msi)$|(?:setup|installer)\.exe$)'
+        }).Count -eq 0)
+
+    if (-not ($isArchiveLevelSums -and -not $RequireSignedRelease)) {
+        $allBinariesToVerify = @($sourceItem.FullName)
+        if ($hasService) { $allBinariesToVerify += $ServiceSource }
+        foreach ($dll in $dllFiles) { $allBinariesToVerify += $dll.FullName }
+        foreach ($comp in $companionExes) { $allBinariesToVerify += $comp.FullName }
+
+        foreach ($binPath in $allBinariesToVerify) {
+            $binName = [IO.Path]::GetFileName($binPath)
+            if (-not $sumMap.ContainsKey($binName)) {
+                throw "SHA256SUMS.txt is missing a required checksum entry for ${binName}. Refusing unverified install."
+            }
+            $actualBinHash = (Get-FileHash -LiteralPath $binPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualBinHash -ne $sumMap[$binName]) {
+                throw "SHA-256 mismatch for ${binName}: expected $($sumMap[$binName]), got $actualBinHash."
+            }
         }
     }
 }

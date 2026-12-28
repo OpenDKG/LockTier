@@ -216,7 +216,8 @@ public sealed partial class TraderShieldSectionViewModel : ObservableObject
 
             if (!string.Equals(_nativeConfigPath, _configPath, StringComparison.OrdinalIgnoreCase))
             {
-                _ = _writeFile(_nativeConfigPath, updated);
+                var nativeOnly = TraderShieldProvisioner.Apply(string.Empty, IsEnabled, Addresses, selectedWallets);
+                _ = _writeFile(_nativeConfigPath, nativeOnly);
             }
 
             var verified = TraderShieldProvisioner.Read(updated);
@@ -331,6 +332,11 @@ public sealed partial class TraderShieldSectionViewModel : ObservableObject
             var parent = Path.GetDirectoryName(path);
             if (!string.IsNullOrWhiteSpace(parent))
             {
+                if (StorageSafety.IsReparsePointInPath(parent))
+                {
+                    return false;
+                }
+
                 Directory.CreateDirectory(parent);
             }
 

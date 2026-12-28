@@ -209,6 +209,7 @@ public sealed class PersistenceAndHostsGuard
         "python.exe", "pythonw.exe", "bash", "sh",
     };
 
+    private readonly object _sync = new();
     private readonly string _statePath;
     private readonly string _hostsPath;
     private readonly IReadOnlyList<string> _startupDirs;
@@ -254,6 +255,14 @@ public sealed class PersistenceAndHostsGuard
     }
 
     public IReadOnlyList<PersistenceOrHostsFinding> CheckForChanges()
+    {
+        lock (_sync)
+        {
+            return CheckForChangesCore();
+        }
+    }
+
+    private List<PersistenceOrHostsFinding> CheckForChangesCore()
     {
         var findings = new List<PersistenceOrHostsFinding>();
         var state = LoadState();
