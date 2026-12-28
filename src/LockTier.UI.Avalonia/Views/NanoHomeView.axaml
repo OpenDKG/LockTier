@@ -1,0 +1,70 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:LockTier.UI.Avalonia.Controls"
+             x:Class="LockTier.UI.Avalonia.Views.NanoHomeView"
+             Background="Transparent">
+  <Grid RowDefinitions="*,Auto" RowSpacing="8" Margin="10,6,10,10">
+    <controls:NanoRingWidget Grid.Row="0" IsCompact="False" />
+
+    <Border Grid.Row="1"
+            Background="{DynamicResource LockTier.Surface}"
+            BorderBrush="{DynamicResource LockTier.Border}"
+            BorderThickness="1"
+            CornerRadius="8"
+            Padding="6,5">
+      <Grid RowDefinitions="Auto,Auto" RowSpacing="6">
+        <Border Grid.Row="0" Classes="segmented-control" HorizontalAlignment="Stretch">
+          <UniformGrid Columns="4">
+            <Button Classes="segment primary"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Center"
+                    Padding="4,4"
+                    MinHeight="24">
+              <TextBlock Text="Nano" FontSize="10" FontWeight="SemiBold" />
+            </Button>
+            <Button Classes="segment"
+                    Command="{Binding SwitchToMiniCommand}"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Center"
+                    Padding="4,4"
+                    MinHeight="24">
+              <TextBlock Text="Mini" FontSize="10" />
+            </Button>
+            <Button Classes="segment"
+                    Command="{Binding SwitchToSimpleCommand}"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Center"
+                    Padding="4,4"
+                    MinHeight="24">
+              <TextBlock Text="Simple" FontSize="10" />
+            </Button>
+            <Button Classes="segment"
+                    Command="{Binding SwitchToAdvancedCommand}"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Center"
+                    Padding="4,4"
+                    MinHeight="24">
+              <TextBlock Text="Full" FontSize="10" />
+            </Button>
+          </UniformGrid>
+        </Border>
+
+        <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+          <TextBlock Grid.Column="0"
+                     Text="{Binding TotalBlockedText}"
+                     FontSize="10"
+                     Foreground="{DynamicResource LockTier.TextMuted}"
+                     VerticalAlignment="Center"
+                     Margin="4,0,0,0" />
+          <Button Grid.Column="1"
+                  Command="{Binding TogglePauseAllCommand}"
+                  IsEnabled="{Binding CanTogglePauseAll}"
+                  Padding="8,3"
+                  MinHeight="22">
+            <TextBlock Text="{Binding PauseAllButtonText}" FontSize="9.5" FontWeight="SemiBold" />
+          </Button>
+        </Grid>
+      </Grid>
+    </Border>
+  </Grid>
+</UserControl>

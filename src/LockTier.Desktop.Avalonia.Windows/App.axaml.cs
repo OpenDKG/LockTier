@@ -31,6 +31,7 @@ public partial class App : Application
     private ShellViewModel? _shell;
     private BundledServiceHost? _serviceHost;
     private MainWindow? _window;
+    private TrayNanoFlyoutWindow? _trayFlyout;
     private TrayIcon? _tray;
     private ModuleWindowHider? _moduleWindowHider;
     private IDisposable? _storageMaintenance;
@@ -252,7 +253,9 @@ public partial class App : Application
 
             window = new MainWindow { DataContext = _shell };
             _window = window;
+            _shell.RequestShowMainWindow = ShowWindow;
             desktop.MainWindow = window;
+            window.Activated += (_, _) => _trayFlyout?.HideFlyout();
             window.PropertyChanged += (_, change) =>
             {
                 if (change.Property == Visual.IsVisibleProperty || change.Property == Window.WindowStateProperty)
@@ -396,6 +399,8 @@ public partial class App : Application
             return;
         }
 
+        _trayFlyout?.HideFlyout();
+
         if (!_window.IsVisible)
         {
             _window.Show();
@@ -403,6 +408,17 @@ public partial class App : Application
 
         _window.WindowState = WindowState.Normal;
         _window.Activate();
+    });
+
+    private void ToggleTrayFlyout() => Dispatcher.UIThread.Post(() =>
+    {
+        if (_shell is null || _exiting)
+        {
+            return;
+        }
+
+        _trayFlyout ??= new TrayNanoFlyoutWindow(_shell, ShowWindow);
+        _trayFlyout.ToggleFromTrayClick();
     });
 
     private void CreateTrayIcon(IClassicDesktopStyleApplicationLifetime desktop)
@@ -437,6 +453,9 @@ public partial class App : Application
             };
 
             var menu = new NativeMenu();
+            var quickRingItem = new NativeMenuItem("Quick Status Ring (Nano)");
+            quickRingItem.Click += (_, _) => ToggleTrayFlyout();
+
             var openItem = new NativeMenuItem("Open LockTier");
             openItem.Click += (_, _) => ShowWindow();
 
@@ -450,12 +469,15 @@ public partial class App : Application
             toggleDnsItem.Click += (_, _) => _shell?.SimpleHome.TogglePrivacyCommand.Execute(null);
 
             var viewMenu = new NativeMenu();
+            var nanoModeItem = new NativeMenuItem("Nano Mode");
+            nanoModeItem.Click += (_, _) => { _shell?.SwitchToNanoModeCommand.Execute(null); ShowWindow(); };
             var miniModeItem = new NativeMenuItem("Mini Mode");
             miniModeItem.Click += (_, _) => { _shell?.SwitchToMiniModeCommand.Execute(null); ShowWindow(); };
             var simpleModeItem = new NativeMenuItem("Simple Mode");
             simpleModeItem.Click += (_, _) => { _shell?.SwitchToSimpleModeCommand.Execute(null); ShowWindow(); };
             var advancedModeItem = new NativeMenuItem("Advanced Mode");
             advancedModeItem.Click += (_, _) => { _shell?.SwitchToAdvancedModeCommand.Execute(null); ShowWindow(); };
+            viewMenu.Add(nanoModeItem);
             viewMenu.Add(miniModeItem);
             viewMenu.Add(simpleModeItem);
             viewMenu.Add(advancedModeItem);
@@ -486,6 +508,7 @@ public partial class App : Application
                 desktop.Shutdown();
             };
 
+            menu.Add(quickRingItem);
             menu.Add(openItem);
             menu.Add(new NativeMenuItemSeparator());
             menu.Add(toggleAllItem);
@@ -498,7 +521,7 @@ public partial class App : Application
             menu.Add(new NativeMenuItemSeparator());
             menu.Add(exitItem);
             tray.Menu = menu;
-            tray.Clicked += (_, _) => ShowWindow();
+            tray.Clicked += (_, _) => ToggleTrayFlyout();
 
             // A TrayIcon that is not part of the application's TrayIcons collection is never
             // registered with the shell: it stays invisible without raising an error. Attaching it
@@ -539,6 +562,9 @@ public partial class App : Application
     {
         _exiting = true;
         ReleaseSingleInstance();
+
+        _trayFlyout?.CloseForShutdown();
+        _trayFlyout = null;
 
         if (_tray is not null)
         {

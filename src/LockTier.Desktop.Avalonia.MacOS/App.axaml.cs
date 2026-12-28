@@ -18,6 +18,7 @@ public partial class App : Application
 {
     private ShellViewModel? _shell;
     private MainWindow? _window;
+    private TrayNanoFlyoutWindow? _trayFlyout;
     private TrayIcon? _tray;
     private MacSingleInstance? _singleInstance;
 
@@ -156,7 +157,9 @@ public partial class App : Application
 
         window = new MainWindow { DataContext = _shell };
         _window = window;
+        _shell.RequestShowMainWindow = ShowWindow;
         desktop.MainWindow = window;
+        window.Activated += (_, _) => _trayFlyout?.HideFlyout();
         // Upstream 1.3.1: pages and traffic sampling pause while the window is hidden or minimized.
         window.PropertyChanged += (_, change) =>
         {
@@ -286,9 +289,21 @@ public partial class App : Application
             return;
         }
 
+        _trayFlyout?.HideFlyout();
         _window.Show();
         _window.WindowState = WindowState.Normal;
         _window.Activate();
+    });
+
+    private void ToggleTrayFlyout() => Dispatcher.UIThread.Post(() =>
+    {
+        if (_shell is null)
+        {
+            return;
+        }
+
+        _trayFlyout ??= new TrayNanoFlyoutWindow(_shell, ShowWindow);
+        _trayFlyout.ToggleFromTrayClick();
     });
 
     private void ShowAbout()
@@ -432,8 +447,26 @@ public partial class App : Application
             };
 
             var menu = new NativeMenu();
+            var quickRingItem = new NativeMenuItem("Quick Status Ring (Nano)");
+            quickRingItem.Click += (_, _) => ToggleTrayFlyout();
+
             var openItem = new NativeMenuItem("Open LockTier");
             openItem.Click += (_, _) => ShowWindow();
+
+            var viewMenu = new NativeMenu();
+            var nanoModeItem = new NativeMenuItem("Nano Mode");
+            nanoModeItem.Click += (_, _) => { _shell?.SwitchToNanoModeCommand.Execute(null); ShowWindow(); };
+            var miniModeItem = new NativeMenuItem("Mini Mode");
+            miniModeItem.Click += (_, _) => { _shell?.SwitchToMiniModeCommand.Execute(null); ShowWindow(); };
+            var simpleModeItem = new NativeMenuItem("Simple Mode");
+            simpleModeItem.Click += (_, _) => { _shell?.SwitchToSimpleModeCommand.Execute(null); ShowWindow(); };
+            var advancedModeItem = new NativeMenuItem("Advanced Mode");
+            advancedModeItem.Click += (_, _) => { _shell?.SwitchToAdvancedModeCommand.Execute(null); ShowWindow(); };
+            viewMenu.Add(nanoModeItem);
+            viewMenu.Add(miniModeItem);
+            viewMenu.Add(simpleModeItem);
+            viewMenu.Add(advancedModeItem);
+            var viewItem = new NativeMenuItem("View Mode") { Menu = viewMenu };
 
             _daemonStatusItem = new NativeMenuItem("Background service: checking…") { IsEnabled = false };
             _filterStatusItem = new NativeMenuItem("Network filter: checking…") { IsEnabled = false };
@@ -459,7 +492,10 @@ public partial class App : Application
                 desktop.Shutdown();
             };
 
+            menu.Add(quickRingItem);
             menu.Add(openItem);
+            menu.Add(new NativeMenuItemSeparator());
+            menu.Add(viewItem);
             menu.Add(new NativeMenuItemSeparator());
             menu.Add(_daemonStatusItem);
             menu.Add(_filterStatusItem);
@@ -470,10 +506,11 @@ public partial class App : Application
             menu.Add(new NativeMenuItemSeparator());
             menu.Add(exitItem);
             tray.Menu = menu;
-            tray.Clicked += (_, _) => ShowWindow();
+            tray.Clicked += (_, _) => ToggleTrayFlyout();
 
             TrayIcon.SetIcons(this, new TrayIcons { tray });
             _tray = tray;
+            _window?.ForceSyncWindowAndTrayIcon();
         }
 #pragma warning disable CA1031 // A missing menu-bar icon must not prevent the monitor from opening.
         catch (Exception exception)
@@ -489,6 +526,9 @@ public partial class App : Application
         _cancellation.Cancel();
         _singleInstance?.Dispose();
         _singleInstance = null;
+
+        _trayFlyout?.CloseForShutdown();
+        _trayFlyout = null;
 
         if (_tray is not null)
         {

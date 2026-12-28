@@ -1,0 +1,49 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="using:LockTier.UI.Avalonia.Controls"
+        x:Class="LockTier.UI.Avalonia.TrayNanoFlyoutWindow"
+        Title="LockTier Quick Status"
+        Width="268" Height="316"
+        CanResize="False"
+        SizeToContent="Manual"
+        ShowInTaskbar="False"
+        Topmost="True"
+        WindowDecorations="None"
+        WindowStartupLocation="Manual"
+        Background="Transparent"
+        TransparencyBackgroundFallback="Transparent"
+        Foreground="{DynamicResource LockTier.TextPrimary}"
+        UseLayoutRounding="True">
+  <Border Background="{DynamicResource LockTier.Surface}"
+          BorderBrush="{DynamicResource LockTier.BorderStrong}"
+          BorderThickness="1"
+          CornerRadius="12"
+          Padding="10,10,10,9">
+    <Grid RowDefinitions="*,Auto" RowSpacing="8">
+      <controls:NanoRingWidget Grid.Row="0" IsCompact="True" />
+
+      <Border Grid.Row="1"
+              BorderBrush="{DynamicResource LockTier.Border}"
+              BorderThickness="0,1,0,0"
+              Padding="0,7,0,0">
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+          <Button Grid.Column="0"
+                  Command="{Binding TogglePauseAllCommand}"
+                  IsEnabled="{Binding CanTogglePauseAll}"
+                  HorizontalAlignment="Left"
+                  Padding="9,4"
+                  MinHeight="26">
+            <TextBlock Text="{Binding PauseAllButtonText}" FontSize="10" FontWeight="SemiBold" />
+          </Button>
+          <Button Grid.Column="1"
+                  Click="OnOpenLockTierClicked"
+                  Classes="primary"
+                  Padding="10,4"
+                  MinHeight="26">
+            <TextBlock Text="Open LockTier ↗" FontSize="10" FontWeight="SemiBold" />
+          </Button>
+        </Grid>
+      </Border>
+    </Grid>
+  </Border>
+</Window>

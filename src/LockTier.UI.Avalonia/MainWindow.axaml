@@ -62,6 +62,9 @@
     </Style>
   </Window.Styles>
   <Window.DataTemplates>
+    <DataTemplate DataType="local:NanoHomePageViewModel">
+      <views:NanoHomeView />
+    </DataTemplate>
     <DataTemplate DataType="local:MiniHomePageViewModel">
       <views:MiniHomeView />
     </DataTemplate>
@@ -158,7 +161,9 @@
            RenderOptions.BitmapInterpolationMode="MediumQuality" />
     <Border Grid.RowSpan="2" Grid.ColumnSpan="2" Background="{DynamicResource LockTier.AmbientGlow}" IsHitTestVisible="False" />
     <Border Grid.RowSpan="2" Grid.ColumnSpan="2" Background="{DynamicResource LockTier.AmbientWash}" IsHitTestVisible="False" />
-    <Border Classes="glass-chrome" Grid.Row="0" Grid.ColumnSpan="2" Background="{DynamicResource LockTier.Nav}" BorderBrush="{DynamicResource LockTier.Border}"
+    <Border Classes="glass-chrome" Grid.Row="0" Grid.ColumnSpan="2"
+            IsVisible="{Binding !IsNanoMode}"
+            Background="{DynamicResource LockTier.Nav}" BorderBrush="{DynamicResource LockTier.Border}"
             BorderThickness="0,0,0,1" chrome:WindowDecorationProperties.ElementRole="TitleBar">
       <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" Margin="16,0,4,0">
         <Grid x:Name="TitleContent" Grid.Column="0" ColumnDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="8" VerticalAlignment="Center" ClipToBounds="True">
@@ -262,8 +267,11 @@
           <Border Classes="segmented-control"
                   Margin="0,0,10,0" VerticalAlignment="Center"
                   chrome:WindowDecorationProperties.ElementRole="User"
-                  ToolTip.Tip="Switch between Mini (compact), Simple (everyday), and Advanced (full technical) views">
+                  ToolTip.Tip="Switch between Nano (ring), Mini (compact), Simple (everyday), and Advanced (full technical) views">
             <StackPanel Orientation="Horizontal" Spacing="2">
+              <Button x:Name="NanoModeButton" Content="Nano" Classes="segment"
+                      Command="{Binding SwitchToNanoModeCommand}"
+                      Classes.primary="{Binding IsNanoMode}" />
               <Button x:Name="MiniModeButton" Content="Mini" Classes="segment"
                       Command="{Binding SwitchToMiniModeCommand}"
                       Classes.primary="{Binding IsMiniMode}" />
@@ -338,6 +346,79 @@
                   chrome:WindowDecorationProperties.ElementRole="CloseButton"
                   Click="OnCloseClicked">
             <Path Data="M 1.5,1.5 L 8.5,8.5 M 8.5,1.5 L 1.5,8.5" Width="10" Height="10" Stretch="None"
+                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                  StrokeThickness="1.4" StrokeLineCap="Round"
+                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </Button>
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- Minimal Nano TitleBar (shown exclusively in UiMode.Nano so nothing overflows at 320 px width) -->
+    <Border x:Name="NanoTitleBar" Classes="glass-chrome" Grid.Row="0" Grid.ColumnSpan="2"
+            IsVisible="{Binding IsNanoMode}"
+            Background="{DynamicResource LockTier.Nav}" BorderBrush="{DynamicResource LockTier.Border}"
+            BorderThickness="0,0,0,1" chrome:WindowDecorationProperties.ElementRole="TitleBar">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4" Margin="10,0,4,0">
+        <StackPanel x:Name="NanoTitleContent" Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <Image Source="avares://LockTier.UI.Avalonia/Assets/locktier-icon.png"
+                 Width="18" Height="18" Stretch="Uniform"
+                 RenderOptions.BitmapInterpolationMode="HighQuality" />
+          <TextBlock Text="LockTier" Classes="brand-wordmark" FontSize="12" FontWeight="Bold" LetterSpacing="0.6"
+                     Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
+          <Border Background="{DynamicResource LockTier.AccentSoft}"
+                  BorderBrush="{DynamicResource LockTier.BorderStrong}"
+                  BorderThickness="1" CornerRadius="4" Padding="5,1" VerticalAlignment="Center">
+            <TextBlock Text="NANO" FontSize="8.5" FontWeight="Bold" LetterSpacing="0.8"
+                       Foreground="{DynamicResource LockTier.Accent}" VerticalAlignment="Center" />
+          </Border>
+        </StackPanel>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="0" VerticalAlignment="Center">
+          <Button x:Name="NanoPinButton" Classes="caption" Width="28" Height="26"
+                  Command="{Binding ToggleNanoPinnedTopmostCommand}"
+                  Classes.primary="{Binding IsNanoPinnedTopmost}"
+                  ToolTip.Tip="Pin Nano window always on top"
+                  AutomationProperties.Name="Pin Nano window on top"
+                  chrome:WindowDecorationProperties.ElementRole="User">
+            <TextBlock Text="&#x1F4CC;" FontSize="10.5" HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </Button>
+          <Button x:Name="NanoExpandButton" Classes="caption" Width="28" Height="26"
+                  Command="{Binding SwitchToMiniModeCommand}"
+                  ToolTip.Tip="Expand to Mini mode"
+                  AutomationProperties.Name="Expand to Mini mode"
+                  chrome:WindowDecorationProperties.ElementRole="User">
+            <TextBlock Text="&#x2197;" FontSize="12" FontWeight="SemiBold"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </Button>
+          <Button x:Name="NanoAlertsButton" Classes="caption" Width="28" Height="26"
+                  Click="OnAlertsClicked" ToolTip.Tip="Notifications"
+                  AutomationProperties.Name="Notifications"
+                  chrome:WindowDecorationProperties.ElementRole="User">
+            <Grid Width="28" Height="26">
+              <PathIcon Width="12.5" Height="12.5"
+                        Foreground="{DynamicResource LockTier.TextPrimary}"
+                        HorizontalAlignment="Center" VerticalAlignment="Center"
+                        Data="{DynamicResource LockTier.Icon.Bell}" />
+              <Border IsVisible="{Binding HasUnreadAlerts}" Background="{DynamicResource LockTier.Critical}" CornerRadius="6"
+                      MinWidth="12" Height="12" Padding="2,0" Margin="0,1,1,0"
+                      HorizontalAlignment="Right" VerticalAlignment="Top">
+                <TextBlock Text="{Binding UnreadAlertCount}" FontSize="7.5" FontWeight="Bold"
+                           Foreground="{DynamicResource LockTier.AccentContrast}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Border>
+            </Grid>
+          </Button>
+          <Button x:Name="NanoMinimizeButton" Classes="caption" Width="26" Height="26" ToolTip.Tip="Minimize"
+                  chrome:WindowDecorationProperties.ElementRole="MinimizeButton"
+                  Click="OnMinimizeClicked">
+            <Path Data="M 1,5.5 L 9,5.5" Width="9" Height="9" Stretch="None"
+                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                  StrokeThickness="1.35" StrokeLineCap="Round"
+                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </Button>
+          <Button x:Name="NanoCloseButton" Classes="caption close" Width="26" Height="26" Margin="1,0,2,0" ToolTip.Tip="Close"
+                  chrome:WindowDecorationProperties.ElementRole="CloseButton"
+                  Click="OnCloseClicked">
+            <Path Data="M 1.5,1.5 L 8.5,8.5 M 8.5,1.5 L 1.5,8.5" Width="9" Height="9" Stretch="None"
                   Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                   StrokeThickness="1.4" StrokeLineCap="Round"
                   HorizontalAlignment="Center" VerticalAlignment="Center" />
@@ -737,10 +818,10 @@
       </Border>
     </Popup>
 
-    <Border Classes="glass-chrome" Grid.Row="1" Grid.Column="0" IsVisible="{Binding !IsMiniMode}" Background="{DynamicResource LockTier.Nav}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="0,0,1,0">
+    <Border Classes="glass-chrome" Grid.Row="1" Grid.Column="0" IsVisible="{Binding !IsCompactShellMode}" Background="{DynamicResource LockTier.Nav}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="0,0,1,0">
       <Grid RowDefinitions="Auto,*,Auto">
         <!-- Sidebar Collapse Header (Simple & Advanced, collapsed by default; single GroupLabel lives in ListBox) -->
-        <Grid Grid.Row="0" Margin="8,8,8,2" ColumnDefinitions="*,Auto" IsVisible="{Binding !IsMiniMode}">
+        <Grid Grid.Row="0" Margin="8,8,8,2" ColumnDefinitions="*,Auto" IsVisible="{Binding !IsCompactShellMode}">
           <Button Grid.Column="1" Content="{Binding SidebarCollapseChevron}"
                   Command="{Binding ToggleSidebarCollapsedCommand}"
                   ToolTip.Tip="{Binding SidebarCollapseTooltip}"
@@ -841,7 +922,7 @@
     </Border>
 
     <Grid Grid.Row="1" Grid.Column="1" RowDefinitions="Auto,*,Auto">
-      <Border Classes="glass-chrome" Grid.Row="0" IsVisible="{Binding !IsMiniMode}" MinHeight="56" Background="{DynamicResource LockTier.Header}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="0,0,0,1">
+      <Border Classes="glass-chrome" Grid.Row="0" IsVisible="{Binding !IsCompactShellMode}" MinHeight="56" Background="{DynamicResource LockTier.Header}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="0,0,0,1">
         <Grid x:Name="HeaderGrid" Margin="20,8,18,8" RowDefinitions="Auto,Auto" ColumnDefinitions="*,Auto" ColumnSpacing="12">
           <StackPanel Grid.Row="0" Grid.Column="0" VerticalAlignment="Center" Spacing="2">
             <controls:LockTierSelectableTextBlock x:Name="HeaderPageTitle" Text="{Binding SelectedPage.Title}" Classes="page-title" TextTrimming="CharacterEllipsis" />
@@ -902,7 +983,7 @@
         <ContentControl x:Name="PageHost" Grid.Row="2" Content="{Binding SelectedPage}" />
       </Grid>
 
-      <Border Classes="glass-chrome" Grid.Row="2" IsVisible="{Binding !IsMiniMode}" MinHeight="30" Background="{DynamicResource LockTier.StatusBar}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="0,1,0,0" ClipToBounds="True">
+      <Border Classes="glass-chrome" Grid.Row="2" IsVisible="{Binding !IsCompactShellMode}" MinHeight="30" Background="{DynamicResource LockTier.StatusBar}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="0,1,0,0" ClipToBounds="True">
         <Grid Margin="20,4,18,4" ColumnDefinitions="*,Auto" ColumnSpacing="12">
           <WrapPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" ClipToBounds="True">
             <controls:LockTierSelectableTextBlock Text="{Binding StatusMonitoringText}" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="10" Margin="0,1,14,1" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding StatusMonitoringText}" />

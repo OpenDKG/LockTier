@@ -40,6 +40,7 @@ public enum UiMode
     Mini,
     Simple,
     Advanced,
+    Nano,
 }
 
 /// <summary>Host shell complexity preference and persistence.</summary>

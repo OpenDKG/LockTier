@@ -234,7 +234,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             timers: timers,
             openDeploymentKit: () =>
             {
-                if (IsMiniMode || IsSimpleMode)
+                if (IsNanoMode || IsMiniMode || IsSimpleMode)
                 {
                     _uiMode.Apply(UiMode.Advanced);
                 }
@@ -290,6 +290,29 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             deviceShield: DeviceShield,
             openDeviceShield: () => NavigateContextual(DeviceDashboard),
             openFirewall: () => NavigateContextual(Firewall));
+        NanoHome = new NanoHomePageViewModel(
+            MiniHome,
+            openFullApp: () =>
+            {
+                if (IsNanoMode)
+                {
+                    _uiMode.Apply(UiMode.Mini);
+                }
+
+                RequestShowMainWindow?.Invoke();
+            },
+            switchToMini: () => _uiMode.Apply(UiMode.Mini),
+            switchToSimple: () => _uiMode.Apply(UiMode.Simple),
+            switchToAdvanced: () => _uiMode.Apply(UiMode.Advanced),
+            prepareForInspect: () =>
+            {
+                if (IsNanoMode)
+                {
+                    _uiMode.Apply(UiMode.Mini);
+                }
+
+                RequestShowMainWindow?.Invoke();
+            });
         var allPages = new List<PageViewModel>
         {
             AgentDashboard,
@@ -468,7 +491,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void OpenLicenseTab()
     {
-        if (IsMiniMode || IsSimpleMode)
+        if (IsNanoMode || IsMiniMode || IsSimpleMode)
         {
             _uiMode.Apply(UiMode.Advanced);
         }
@@ -866,11 +889,36 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     public UiMode CurrentUiMode => _uiMode.Current;
 
+    public bool IsNanoMode => _uiMode.Current == UiMode.Nano;
+
     public bool IsMiniMode => _uiMode.Current == UiMode.Mini;
+
+    public bool IsCompactShellMode => IsNanoMode || IsMiniMode;
 
     public bool IsSimpleMode => _uiMode.Current == UiMode.Simple;
 
     public bool IsAdvancedMode => _uiMode.Current == UiMode.Advanced;
+
+    [ObservableProperty]
+    private bool _isNanoPinnedTopmost;
+
+    /// <summary>Optional host callback used by Nano / tray actions to restore and focus the main window.</summary>
+    public Action? RequestShowMainWindow { get; set; }
+
+    [RelayCommand]
+    private void ToggleNanoPinnedTopmost()
+    {
+        if (!IsNanoMode)
+        {
+            IsNanoPinnedTopmost = false;
+            return;
+        }
+
+        IsNanoPinnedTopmost = !IsNanoPinnedTopmost;
+    }
+
+    [RelayCommand]
+    private void SwitchToNanoMode() => _uiMode.Apply(UiMode.Nano);
 
     [RelayCommand]
     private void SwitchToMiniMode() => _uiMode.Apply(UiMode.Mini);
@@ -883,9 +931,16 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     private void OnUiModeChanged(object? sender, EventArgs e)
     {
+        if (_uiMode.Current != UiMode.Nano && IsNanoPinnedTopmost)
+        {
+            IsNanoPinnedTopmost = false;
+        }
+
         ApplyNavigationMode(_uiMode.Current, initialSetup: false);
         OnPropertyChanged(nameof(CurrentUiMode));
+        OnPropertyChanged(nameof(IsNanoMode));
         OnPropertyChanged(nameof(IsMiniMode));
+        OnPropertyChanged(nameof(IsCompactShellMode));
         OnPropertyChanged(nameof(IsSimpleMode));
         OnPropertyChanged(nameof(IsAdvancedMode));
         OnPropertyChanged(nameof(IsSidebarExpanded));
@@ -905,11 +960,17 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         SimpleHome.NavDisplayTitle = string.Empty;
         MiniHome.GroupLabel = null;
         MiniHome.NavDisplayTitle = string.Empty;
+        NanoHome.GroupLabel = null;
+        NanoHome.NavDisplayTitle = string.Empty;
 
         _contextualReturnStack.Clear();
         _explicitActiveSubTab = null;
         NavigationPages.Clear();
-        if (mode == UiMode.Mini)
+        if (mode == UiMode.Nano)
+        {
+            NavigationPages.Add(NanoHome);
+        }
+        else if (mode == UiMode.Mini)
         {
             NavigationPages.Add(MiniHome);
         }
@@ -983,7 +1044,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             }
         }
 
-        if (!initialSetup && (mode is UiMode.Mini or UiMode.Simple || previous is null || (ResolveDomainRootPage(previous) is null &&
+        if (!initialSetup && (mode is UiMode.Nano or UiMode.Mini or UiMode.Simple || previous is null || (ResolveDomainRootPage(previous) is null &&
             !ReferenceEquals(previous, Settings) && !ReferenceEquals(previous, Support) && !ReferenceEquals(previous, AboutLockTier))))
         {
             SelectedPage = NavigationPages[0];
@@ -1126,6 +1187,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         _ => "Dark",
     };
 
+    public NanoHomePageViewModel NanoHome { get; }
+
     public MiniHomePageViewModel MiniHome { get; }
 
     public SimpleHomePageViewModel SimpleHome { get; }
@@ -1225,6 +1288,9 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     private readonly Stack<PageViewModel> _contextualReturnStack = new();
     private PageViewModel? _lastNavigationPage;
     private bool _presentationVisible = true;
+    private bool _trayFlyoutVisible;
+
+    public bool IsTrayFlyoutVisible => _trayFlyoutVisible;
 
     /// <summary>True while a Simple/Mini surface shows a page outside its sidebar.</summary>
     public bool HasContextualReturn => _contextualReturnStack.Count > 0;
@@ -1302,7 +1368,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
 
         var previous = SelectedPage;
-        var fromHome = ReferenceEquals(previous, SimpleHome) || ReferenceEquals(previous, MiniHome);
+        var fromHome = ReferenceEquals(previous, SimpleHome) || ReferenceEquals(previous, MiniHome) || ReferenceEquals(previous, NanoHome);
         var shouldPushReturn = !ReferenceEquals(page, previous) &&
             (!NavigationPages.Contains(page) || fromHome);
         SelectedPage = page;
@@ -1357,14 +1423,55 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             Agents.SetTrayMonitoring(
                 ReferenceEquals(_activePage, Agents) ||
                 _activePage is AgentDashboardPageViewModel or AgentStatsPageViewModel or
-                    AgentHealthPageViewModel or SimpleHomePageViewModel or MiniHomePageViewModel);
-            (_activePage as IActivatablePage)?.Deactivate();
+                    AgentHealthPageViewModel or SimpleHomePageViewModel or MiniHomePageViewModel or NanoHomePageViewModel);
+            if (!_trayFlyoutVisible)
+            {
+                (_activePage as IActivatablePage)?.Deactivate();
+                _traffic.Stop();
+                _monitor.Stop();
+                _trayProtectionTimer.Start();
+            }
+        }
+
+        Security.SetPresentationVisible(visible);
+    }
+
+    /// <summary>
+    /// Wakes up <see cref="MiniHome"/> and live monitoring while the borderless system-tray Nano
+    /// popover is open over a hidden/minimized main window, then restores low-power mode on close.
+    /// </summary>
+    public void SetTrayFlyoutVisible(bool visible)
+    {
+        if (_trayFlyoutVisible == visible)
+        {
+            return;
+        }
+
+        _trayFlyoutVisible = visible;
+        OnPropertyChanged(nameof(IsTrayFlyoutVisible));
+
+        if (visible)
+        {
+            if (!_presentationVisible)
+            {
+                _trayProtectionTimer.StopTimer();
+                _monitor.Start();
+                MiniHome.Activate();
+                RefreshStatus();
+            }
+        }
+        else if (!_presentationVisible)
+        {
+            MiniHome.Deactivate();
+            if (!ReferenceEquals(_activePage, MiniHome) && !ReferenceEquals(_activePage, NanoHome))
+            {
+                (_activePage as IActivatablePage)?.Deactivate();
+            }
+
             _traffic.Stop();
             _monitor.Stop();
             _trayProtectionTimer.Start();
         }
-
-        Security.SetPresentationVisible(visible);
     }
 
     [ObservableProperty]
@@ -1431,7 +1538,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             (SimpleHome as IActivatablePage).Deactivate();
         }
 
-        if (!ReferenceEquals(MiniHome, SelectedPage))
+        if (!ReferenceEquals(MiniHome, SelectedPage) && !ReferenceEquals(NanoHome, SelectedPage))
         {
             (MiniHome as IActivatablePage).Deactivate();
         }
@@ -1507,6 +1614,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         {
             _updateChecker.Dispose();
         }
+        NanoHome.Dispose();
         MiniHome.Dispose();
         SimpleHome.Dispose();
         Overview.Dispose();
@@ -1808,6 +1916,12 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     public void NavigateToPage(Type pageViewModelType, IReadOnlyList<string>? focusApps = null)
     {
         ArgumentNullException.ThrowIfNull(pageViewModelType);
+        if (pageViewModelType == typeof(NanoHomePageViewModel))
+        {
+            SelectedPage = NanoHome;
+            return;
+        }
+
         if (pageViewModelType == typeof(MiniHomePageViewModel))
         {
             SelectedPage = MiniHome;

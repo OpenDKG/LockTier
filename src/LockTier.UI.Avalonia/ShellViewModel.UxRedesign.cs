@@ -60,7 +60,7 @@ public sealed partial class ShellViewModel
     [RelayCommand]
     private void ToggleSidebarCollapsed()
     {
-        if (IsMiniMode)
+        if (IsCompactShellMode)
         {
             return;
         }

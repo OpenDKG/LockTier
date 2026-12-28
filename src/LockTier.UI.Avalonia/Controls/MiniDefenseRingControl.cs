@@ -68,6 +68,15 @@ public sealed class MiniDefenseRingControl : Control
     public static readonly StyledProperty<double> ActivityPulseRatioProperty =
         AvaloniaProperty.Register<MiniDefenseRingControl, double>(nameof(ActivityPulseRatio), 0.25);
 
+    public static readonly StyledProperty<int> IssueCountProperty =
+        AvaloniaProperty.Register<MiniDefenseRingControl, int>(nameof(IssueCount), 0);
+
+    public static readonly StyledProperty<bool> HasCriticalIssueProperty =
+        AvaloniaProperty.Register<MiniDefenseRingControl, bool>(nameof(HasCriticalIssue), false);
+
+    public static readonly StyledProperty<bool> IsCompactProperty =
+        AvaloniaProperty.Register<MiniDefenseRingControl, bool>(nameof(IsCompact), false);
+
     public static readonly StyledProperty<IBrush?> SuccessBrushProperty =
         AvaloniaProperty.Register<MiniDefenseRingControl, IBrush?>(nameof(SuccessBrush));
 
@@ -104,6 +113,9 @@ public sealed class MiniDefenseRingControl : Control
             TotalCountProperty,
             TotalBlockedProperty,
             ActivityPulseRatioProperty,
+            IssueCountProperty,
+            HasCriticalIssueProperty,
+            IsCompactProperty,
             SuccessBrushProperty,
             WarningBrushProperty,
             CriticalBrushProperty,
@@ -149,6 +161,24 @@ public sealed class MiniDefenseRingControl : Control
     {
         get => GetValue(ActivityPulseRatioProperty);
         set => SetValue(ActivityPulseRatioProperty, value);
+    }
+
+    public int IssueCount
+    {
+        get => GetValue(IssueCountProperty);
+        set => SetValue(IssueCountProperty, value);
+    }
+
+    public bool HasCriticalIssue
+    {
+        get => GetValue(HasCriticalIssueProperty);
+        set => SetValue(HasCriticalIssueProperty, value);
+    }
+
+    public bool IsCompact
+    {
+        get => GetValue(IsCompactProperty);
+        set => SetValue(IsCompactProperty, value);
     }
 
     public IBrush? SuccessBrush
@@ -334,8 +364,8 @@ public sealed class MiniDefenseRingControl : Control
 
         var cx = w / 2.0;
         var cy = h / 2.0;
-        var outerRadius = ComputeOuterRadius(w, h);
-        var innerRadius = Math.Max(18.0, outerRadius - 14.0);
+        var outerRadius = ComputeOuterRadius(w, h, IsCompact);
+        var innerRadius = Math.Max(18.0, outerRadius - (IsCompact ? 12.0 : 14.0));
 
         var dx = point.X - cx;
         var dy = point.Y - cy;
@@ -378,8 +408,9 @@ public sealed class MiniDefenseRingControl : Control
         var cx = w / 2.0;
         var cy = h / 2.0;
         var center = new Point(cx, cy);
-        var outerRadius = ComputeOuterRadius(w, h);
-        var innerRadius = Math.Max(22.0, outerRadius - 15.0);
+        var isCompact = IsCompact;
+        var outerRadius = ComputeOuterRadius(w, h, isCompact);
+        var innerRadius = Math.Max(20.0, outerRadius - (isCompact ? 13.0 : 15.0));
 
         var successBrush = ResolveBrush(SuccessBrush, "LockTier.Success", Brushes.MediumSeaGreen);
         var warningBrush = ResolveBrush(WarningBrush, "LockTier.Warning", Brushes.Goldenrod);
@@ -477,25 +508,29 @@ public sealed class MiniDefenseRingControl : Control
 
             // Outer short label positioned at arc midpoint
             var midRad = (startDeg + sweepDeg / 2.0) * Math.PI / 180.0;
-            var labelRadius = outerRadius + (isSovereign ? 21.0 : 18.0);
+            var labelRadius = outerRadius + (isCompact ? 14.0 : isSovereign ? 21.0 : 18.0);
             var lx = cx + Math.Cos(midRad) * labelRadius;
             var ly = cy + Math.Sin(midRad) * labelRadius;
 
             var labelBrush = isSelected || isHovered ? textPrimaryBrush : textMutedBrush;
+            var labelFontSize = isCompact
+                ? (isSelected || isHovered ? 9.2 : 8.5)
+                : (isSelected || isHovered ? 10.0 : 9.2);
             var labelFt = new FormattedText(
                 seg.Label,
                 CultureInfo.InvariantCulture,
                 FlowDirection.LeftToRight,
                 labelFont,
-                isSelected || isHovered ? 10.0 : 9.2,
+                labelFontSize,
                 labelBrush);
 
-            // Shift horizontal alignment slightly by side of circle so labels never overlap the ring
+            // Shift horizontal alignment by side of circle so labels never overlap the colored arcs
             var cos = Math.Cos(midRad);
+            var sideInset = isCompact ? 1.0 : 4.0;
             var drawX = cos > 0.25
-                ? lx - 4.0
+                ? lx - sideInset
                 : cos < -0.25
-                    ? lx - labelFt.Width + 4.0
+                    ? lx - labelFt.Width + sideInset
                     : lx - labelFt.Width / 2.0;
             var drawY = ly - labelFt.Height / 2.0;
             drawX = Math.Clamp(drawX, 2.0, Math.Max(2.0, w - labelFt.Width - 2.0));
@@ -522,7 +557,9 @@ public sealed class MiniDefenseRingControl : Control
         if (selectedSeg is null)
         {
             var primaryText = $"{ActiveCount}/{Math.Max(1, TotalCount)}";
-            var primarySize = isSovereign ? 24.0 : 20.0;
+            var primarySize = isCompact
+                ? (isSovereign ? 20.0 : 17.5)
+                : (isSovereign ? 24.0 : 20.0);
             var primaryFt = new FormattedText(
                 primaryText,
                 CultureInfo.InvariantCulture,
@@ -531,19 +568,20 @@ public sealed class MiniDefenseRingControl : Control
                 primarySize,
                 textPrimaryBrush);
 
-            var totalSafe = Math.Max(1, TotalCount);
-            var (statusLabel, statusBrush) = ActiveCount <= 0
-                ? ("OFF", criticalBrush)
-                : ActiveCount < totalSafe
-                    ? ("PARTIAL", warningBrush)
-                    : ("ENFORCING", successBrush);
+            var (statusLabel, statusTone) = ResolveCenterStatus(
+                ActiveCount,
+                TotalCount,
+                segments,
+                IssueCount,
+                HasCriticalIssue);
+            var statusBrush = ResolveSegmentBrush(statusTone, successBrush, warningBrush, criticalBrush, textMutedBrush);
 
             var subFt = new FormattedText(
                 statusLabel,
                 CultureInfo.InvariantCulture,
                 FlowDirection.LeftToRight,
                 secondaryFace,
-                8.5,
+                isCompact ? 8.0 : 8.5,
                 statusBrush);
 
             var blockedFt = new FormattedText(
@@ -551,7 +589,7 @@ public sealed class MiniDefenseRingControl : Control
                 CultureInfo.InvariantCulture,
                 FlowDirection.LeftToRight,
                 captionFace,
-                9.5,
+                isCompact ? 8.5 : 9.5,
                 textMutedBrush);
 
             var totalH = primaryFt.Height + subFt.Height + blockedFt.Height - 2.0;
@@ -598,8 +636,65 @@ public sealed class MiniDefenseRingControl : Control
     private IReadOnlyList<MiniRingSegment> GetEffectiveSegments() =>
         Segments is { Count: > 0 } segs ? segs : DefaultSegments;
 
-    private static double ComputeOuterRadius(double width, double height) =>
-        Math.Max(28.0, Math.Min(width * 0.34, height * 0.37));
+    /// <summary>
+    /// Resolves the center status label and tone with strict priority so active issues are never
+    /// masked by a green "PROTECTED" state:
+    /// 1. PAUSED (0 active) -> fail
+    /// 2. ISSUE / N ISSUES (any fail segment, critical issue, or issueCount > 0) -> fail or warn
+    /// 3. PARTIAL (activeCount &lt; totalCount) -> warn
+    /// 4. PROTECTED -> ok
+    /// </summary>
+    public static (string Label, string Tone) ResolveCenterStatus(
+        int activeCount,
+        int totalCount,
+        IReadOnlyList<MiniRingSegment>? segments,
+        int issueCount,
+        bool hasCriticalIssue)
+    {
+        if (activeCount <= 0)
+        {
+            return ("PAUSED", "fail");
+        }
+
+        var hasFailSegment = false;
+        if (segments is not null)
+        {
+            for (var i = 0; i < segments.Count; i++)
+            {
+                if (string.Equals(segments[i].Tone, "fail", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasFailSegment = true;
+                    break;
+                }
+            }
+        }
+
+        if (hasFailSegment || hasCriticalIssue || issueCount > 0)
+        {
+            var label = issueCount > 1
+                ? $"{issueCount.ToString(CultureInfo.InvariantCulture)} ISSUES"
+                : "ISSUE";
+            var tone = hasFailSegment || hasCriticalIssue ? "fail" : "warn";
+            return (label, tone);
+        }
+
+        var totalSafe = Math.Max(1, totalCount);
+        if (activeCount < totalSafe)
+        {
+            return ("PARTIAL", "warn");
+        }
+
+        return ("PROTECTED", "ok");
+    }
+
+    internal static double ComputeOuterRadius(double width, double height, bool isCompact = false)
+    {
+        var horizontalLabelPad = isCompact ? 42.0 : 50.0;
+        var verticalLabelPad = isCompact ? 30.0 : 34.0;
+        var maxByWidth = Math.Min(width * 0.34, Math.Max(24.0, width / 2.0 - horizontalLabelPad));
+        var maxByHeight = Math.Min(height * 0.37, Math.Max(24.0, height / 2.0 - verticalLabelPad));
+        return Math.Max(26.0, Math.Min(maxByWidth, maxByHeight));
+    }
 
     private static IBrush ResolveSegmentBrush(
         string tone,

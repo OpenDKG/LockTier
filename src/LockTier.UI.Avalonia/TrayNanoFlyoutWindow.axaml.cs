@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+
+namespace LockTier.UI.Avalonia;
+
+/// <summary>
+/// Reusable borderless topmost tray popover showing the compact Nano defense ring,
+/// quick status bar, Pause/Resume all toggle, and "Open LockTier" launcher.
+/// </summary>
+public partial class TrayNanoFlyoutWindow : Window
+{
+    public const int DefaultDeactivateDebounceMs = 300;
+
+    private readonly ShellViewModel? _shell;
+    private readonly Action? _openMainWindow;
+    private DateTimeOffset _lastDeactivatedUtc = DateTimeOffset.MinValue;
+    private bool _allowClose;
+
+    public TrayNanoFlyoutWindow()
+    {
+        InitializeComponent();
+        Deactivated += OnFlyoutDeactivated;
+        Closing += OnFlyoutClosing;
+        AddHandler(KeyDownEvent, OnFlyoutKeyDown, RoutingStrategies.Tunnel, handledEventsToo: false);
+    }
+
+    public TrayNanoFlyoutWindow(ShellViewModel shell, Action openMainWindow)
+        : this()
+    {
+        _shell = shell ?? throw new ArgumentNullException(nameof(shell));
+        _openMainWindow = openMainWindow ?? throw new ArgumentNullException(nameof(openMainWindow));
+        DataContext = _shell.NanoHome;
+    }
+
+    /// <summary>
+    /// Pure helper preventing the Windows tray double-bounce: clicking the tray icon while the
+    /// flyout is open first triggers <see cref="Window.Deactivated"/> (hiding the flyout) and
+    /// immediately delivers <c>TrayIcon.Clicked</c>. Suppressing re-open for 300 ms keeps the
+    /// click a clean toggle-closed instead of flashing back open.
+    /// </summary>
+    public static bool ShouldSuppressToggleAfterDeactivate(
+        DateTimeOffset lastDeactivatedUtc,
+        DateTimeOffset nowUtc,
+        int debounceMs = DefaultDeactivateDebounceMs)
+    {
+        if (lastDeactivatedUtc == DateTimeOffset.MinValue)
+        {
+            return false;
+        }
+
+        var elapsed = nowUtc - lastDeactivatedUtc;
+        return elapsed >= TimeSpan.Zero && elapsed < TimeSpan.FromMilliseconds(Math.Max(0, debounceMs));
+    }
+
+    public void ToggleFromTrayClick()
+    {
+        if (IsVisible)
+        {
+            HideFlyout();
+            return;
+        }
+
+        if (ShouldSuppressToggleAfterDeactivate(_lastDeactivatedUtc, DateTimeOffset.UtcNow))
+        {
+            return;
+        }
+
+        ShowFlyout();
+    }
+
+    public void ShowFlyout()
+    {
+        LockTierAlertService.DismissPendingOnWindowShown();
+        PositionNearTray();
+        _shell?.SetTrayFlyoutVisible(true);
+        Show();
+        Activate();
+    }
+
+    public void HideFlyout()
+    {
+        if (IsVisible)
+        {
+            Hide();
+        }
+
+        _shell?.SetTrayFlyoutVisible(false);
+    }
+
+    public void CloseForShutdown()
+    {
+        _allowClose = true;
+        _shell?.SetTrayFlyoutVisible(false);
+        Close();
+    }
+
+    private void PositionNearTray()
+    {
+        try
+        {
+            var screen = Screens?.Primary;
+            if (screen is null)
+            {
+                return;
+            }
+
+            var scaling = RenderScaling > 0 ? RenderScaling : screen.Scaling;
+            if (!double.IsFinite(scaling) || scaling <= 0)
+            {
+                scaling = 1.0;
+            }
+
+            var pixelWidth = (int)Math.Ceiling(Width * scaling);
+            var pixelHeight = (int)Math.Ceiling(Height * scaling);
+            var edge = TrayFlyoutPositioner.DetectAnchorEdge(screen.Bounds, screen.WorkingArea);
+            Position = TrayFlyoutPositioner.ComputePosition(
+                screen.WorkingArea,
+                new PixelSize(pixelWidth, pixelHeight),
+                scaling,
+                edge);
+        }
+        catch (InvalidOperationException)
+        {
+            // Headless test host or unavailable screen bounds.
+        }
+    }
+
+    private void OnFlyoutDeactivated(object? sender, EventArgs e)
+    {
+        _lastDeactivatedUtc = DateTimeOffset.UtcNow;
+        HideFlyout();
+    }
+
+    private void OnFlyoutClosing(object? sender, WindowClosingEventArgs e)
+    {
+        if (_allowClose)
+        {
+            return;
+        }
+
+        e.Cancel = true;
+        HideFlyout();
+    }
+
+    private void OnFlyoutKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            HideFlyout();
+            e.Handled = true;
+        }
+    }
+
+    private void OnOpenLockTierClicked(object? sender, RoutedEventArgs e)
+    {
+        HideFlyout();
+        _openMainWindow?.Invoke();
+    }
+}

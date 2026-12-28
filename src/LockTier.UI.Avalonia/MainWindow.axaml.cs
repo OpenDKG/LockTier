@@ -22,6 +22,10 @@ public partial class MainWindow : Window
     private const string WindowBrushKey = "LockTier.Window";
     private const double SidebarExpandedWidth = 224;
     private const double SidebarCollapsedWidth = 56;
+    private const double NanoWindowMinWidth = 296;
+    private const double NanoWindowMinHeight = 336;
+    private const double NanoWindowDefaultWidth = 320;
+    private const double NanoWindowDefaultHeight = 384;
     private const double MiniWindowMinWidth = 760;
     private const double MiniWindowMinHeight = 540;
     private const double MiniWindowDefaultWidth = 840;
@@ -236,9 +240,18 @@ public partial class MainWindow : Window
             UpdateWindowDefenseIcon(_shell.DefenseVisualState);
         }
 
-        if (e.PropertyName is null or nameof(ShellViewModel.IsMiniMode) or nameof(ShellViewModel.CurrentUiMode) or nameof(ShellViewModel.IsSidebarCollapsed))
+        if (e.PropertyName is null
+            or nameof(ShellViewModel.IsNanoMode)
+            or nameof(ShellViewModel.IsMiniMode)
+            or nameof(ShellViewModel.CurrentUiMode)
+            or nameof(ShellViewModel.IsSidebarCollapsed))
         {
             ApplyWindowLayoutForMode(_shell.CurrentUiMode);
+        }
+
+        if (e.PropertyName is null or nameof(ShellViewModel.IsNanoPinnedTopmost))
+        {
+            Topmost = _shell.IsNanoMode && _shell.IsNanoPinnedTopmost;
         }
 
         if (e.PropertyName is null or nameof(ShellViewModel.UpdateAvailable) or nameof(ShellViewModel.LatestVersion))
@@ -419,15 +432,30 @@ public partial class MainWindow : Window
 
     private void ApplyWindowLayoutForMode(UiMode mode)
     {
+        var nano = mode == UiMode.Nano;
         var mini = mode == UiMode.Mini;
-        var collapsed = !mini && _shell?.IsSidebarCollapsed == true;
+        var compact = nano || mini;
+        var collapsed = !compact && _shell?.IsSidebarCollapsed == true;
         if (RootLayout?.ColumnDefinitions.Count >= 2)
         {
-            RootLayout.ColumnDefinitions[0].Width = mini
+            RootLayout.ColumnDefinitions[0].Width = compact
                 ? new GridLength(0)
                 : collapsed
                     ? new GridLength(SidebarCollapsedWidth)
                     : new GridLength(SidebarExpandedWidth);
+        }
+
+        if (!nano)
+        {
+            Topmost = false;
+            if (_shell is { IsNanoPinnedTopmost: true })
+            {
+                _shell.IsNanoPinnedTopmost = false;
+            }
+        }
+        else
+        {
+            Topmost = _shell?.IsNanoPinnedTopmost == true;
         }
 
         if (_appliedWindowMode == mode)
@@ -442,7 +470,19 @@ public partial class MainWindow : Window
         }
 
         _appliedWindowMode = mode;
-        if (mini)
+        if (nano)
+        {
+            if (WindowState == WindowState.Maximized)
+            {
+                WindowState = WindowState.Normal;
+            }
+
+            MinWidth = NanoWindowMinWidth;
+            MinHeight = NanoWindowMinHeight;
+            Width = NanoWindowDefaultWidth;
+            Height = NanoWindowDefaultHeight;
+        }
+        else if (mini)
         {
             if (WindowState == WindowState.Maximized)
             {
@@ -736,6 +776,16 @@ public partial class MainWindow : Window
         MinimizeButton.IsVisible = false;
         MaximizeButton.IsVisible = false;
         CloseButton.IsVisible = false;
+        if (NanoMinimizeButton is not null)
+        {
+            NanoMinimizeButton.IsVisible = false;
+        }
+
+        if (NanoCloseButton is not null)
+        {
+            NanoCloseButton.IsVisible = false;
+        }
+
         BellGlyph.IsVisible = false;
         BellIcon.IsVisible = true;
         UpdateGlyph.IsVisible = false;
@@ -743,6 +793,10 @@ public partial class MainWindow : Window
         if (OperatingSystem.IsMacOS())
         {
             TitleContent.Margin = new Thickness(70, 0, 0, 0);
+            if (NanoTitleContent is not null)
+            {
+                NanoTitleContent.Margin = new Thickness(62, 0, 0, 0);
+            }
         }
     }
 

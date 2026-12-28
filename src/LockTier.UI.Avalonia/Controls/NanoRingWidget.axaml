@@ -1,0 +1,68 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:LockTier.UI.Avalonia.Controls"
+             x:Class="LockTier.UI.Avalonia.Controls.NanoRingWidget"
+             x:Name="WidgetRoot">
+  <Grid RowDefinitions="*,Auto" RowSpacing="8">
+    <controls:MiniDefenseRingControl Grid.Row="0"
+                                     MinWidth="216" MinHeight="208"
+                                     HorizontalAlignment="Stretch"
+                                     VerticalAlignment="Stretch"
+                                     Segments="{Binding DefenseRingSegments}"
+                                     ActiveCount="{Binding ActiveShieldsCount}"
+                                     TotalCount="6"
+                                     TotalBlocked="{Binding TotalBlockedCount}"
+                                     ActivityPulseRatio="{Binding ActivityPulseRatio}"
+                                     SelectedShieldId="{Binding SelectedShieldId, Mode=TwoWay}"
+                                     IssueCount="{Binding IssueCount}"
+                                     HasCriticalIssue="{Binding HasCriticalIssue}"
+                                     IsCompact="{Binding IsCompact, ElementName=WidgetRoot}"
+                                     SuccessBrush="{DynamicResource LockTier.Success}"
+                                     WarningBrush="{DynamicResource LockTier.Warning}"
+                                     CriticalBrush="{DynamicResource LockTier.Critical}"
+                                     AccentBrush="{DynamicResource LockTier.Accent}"
+                                     BorderBrush="{DynamicResource LockTier.Border}"
+                                     BorderStrongBrush="{DynamicResource LockTier.BorderStrong}"
+                                     SurfaceAltBrush="{DynamicResource LockTier.SurfaceAlt}"
+                                     TextPrimaryBrush="{DynamicResource LockTier.TextPrimary}"
+                                     TextMutedBrush="{DynamicResource LockTier.TextMuted}" />
+
+    <Border Grid.Row="1"
+            Background="{DynamicResource LockTier.SurfaceAlt}"
+            BorderBrush="{DynamicResource LockTier.Border}"
+            BorderThickness="1"
+            CornerRadius="8"
+            Padding="9,6">
+      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+        <Grid Grid.Column="0" Width="8" Height="8" VerticalAlignment="Center">
+          <Ellipse Width="7" Height="7" Fill="{DynamicResource LockTier.Critical}"
+                   IsVisible="{Binding HasCriticalIssue}" />
+          <Ellipse Width="7" Height="7" Fill="{DynamicResource LockTier.Warning}"
+                   IsVisible="{Binding HasWarningIssue}" />
+          <Ellipse Width="7" Height="7" Fill="{DynamicResource LockTier.Success}"
+                   IsVisible="{Binding IsHealthy}" />
+        </Grid>
+
+        <TextBlock Grid.Column="1"
+                   Text="{Binding PrimaryStatusText}"
+                   FontSize="10.5"
+                   FontWeight="Medium"
+                   Foreground="{DynamicResource LockTier.TextPrimary}"
+                   TextTrimming="CharacterEllipsis"
+                   ToolTip.Tip="{Binding PrimaryStatusText}"
+                   VerticalAlignment="Center" />
+
+        <Button Grid.Column="2"
+                Command="{Binding PrimaryActionCommand}"
+                Classes="primary"
+                Padding="10,4"
+                MinHeight="24"
+                VerticalAlignment="Center">
+          <TextBlock Text="{Binding PrimaryActionLabel}"
+                     FontSize="10"
+                     FontWeight="SemiBold" />
+        </Button>
+      </Grid>
+    </Border>
+  </Grid>
+</UserControl>
