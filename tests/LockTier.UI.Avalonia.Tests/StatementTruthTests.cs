@@ -58,7 +58,9 @@ public sealed class StatementTruthTests
         Assert.Contains("Profile = PrivacyShieldProfile.Balanced,", provisioner, StringComparison.Ordinal);
         Assert.Contains("AutoPointAdapterDns = true,", provisioner, StringComparison.Ordinal);
         var options = Read("src", "LockTier.Setup", "SetupOptions.cs");
-        Assert.Contains("EffectiveMode == SetupInstallMode.Optional ? EnableFirewallShield : true;", options, StringComparison.Ordinal);
+        Assert.Contains("SetupInstallMode.AiOnly => false,", options, StringComparison.Ordinal);
+        Assert.Contains("SetupInstallMode.Optional => EnableFirewallShield,", options, StringComparison.Ordinal);
+        Assert.Contains("_ => true,", options, StringComparison.Ordinal);
         var sources = PrivacyShieldSourceCatalog.All.Count;
         Assert.Equal(8, sources);
 

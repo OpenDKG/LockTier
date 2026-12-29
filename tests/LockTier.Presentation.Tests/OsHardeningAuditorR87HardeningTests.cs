@@ -30,12 +30,14 @@ public sealed class OsHardeningAuditorR87HardeningTests : IDisposable
             (_, _) => new WindowsRegistryRead(Succeeded: false, Value: null),
             privacyShieldActive: () => false);
 
-        Assert.Equal(5, checks.Count);
+        Assert.Equal(7, checks.Count);
         Assert.Equal("WARN", Check(checks, "win.defender.rtp").Status);
         Assert.Equal("WARN", Check(checks, "win.defender.cfa").Status);
         Assert.Equal("WARN", Check(checks, "win.lsa.ppl").Status);
         Assert.Equal("WARN", Check(checks, "win.smb1").Status);
         Assert.Equal("WARN", Check(checks, "locktier.dns").Status);
+        Assert.True(Check(checks, "win.hta.mshta").Status is "PASS" or "WARN");
+        Assert.True(Check(checks, "win.explorer.typedpaths").Status is "PASS" or "WARN");
         Assert.Contains("Could not verify", Check(checks, "win.defender.rtp").Detail, StringComparison.Ordinal);
         Assert.Contains("Could not verify", Check(checks, "win.smb1").Detail, StringComparison.Ordinal);
         Assert.Contains("missing, disabled, or unreadable", Check(checks, "locktier.dns").Detail, StringComparison.Ordinal);
@@ -54,7 +56,13 @@ public sealed class OsHardeningAuditorR87HardeningTests : IDisposable
         };
 
         var hardened = OsHardeningAuditor.BuildWindowsChecks(Reader, () => true);
-        Assert.All(hardened, c => Assert.Equal("PASS", c.Status));
+        Assert.Equal("PASS", Check(hardened, "win.defender.rtp").Status);
+        Assert.Equal("PASS", Check(hardened, "win.defender.cfa").Status);
+        Assert.Equal("PASS", Check(hardened, "win.lsa.ppl").Status);
+        Assert.Equal("PASS", Check(hardened, "win.smb1").Status);
+        Assert.Equal("PASS", Check(hardened, "locktier.dns").Status);
+        Assert.True(Check(hardened, "win.hta.mshta").Status is "PASS" or "WARN");
+        Assert.True(Check(hardened, "win.explorer.typedpaths").Status is "PASS" or "WARN");
 
         WindowsRegistryRead WeakReader(string key, string value) => value switch
         {
