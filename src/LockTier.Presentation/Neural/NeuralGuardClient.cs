@@ -1599,10 +1599,31 @@ public sealed class NeuralGuardClient : IDisposable
     }
 
     public const string DefaultSignedBundleBaseUrl = "https://guard.opendkg.org/v1/neural/v1.1.0";
+    public const string DefaultLatestV2CatalogUrl = "https://guard.opendkg.org/v1/neural/v2/latest.json";
     public const string DefaultLatestCatalogUrl = "https://guard.opendkg.org/v1/neural/latest.json";
     public const string DefaultTelemetryEndpointUrl = "https://guard.opendkg.org/v1/neural/telemetry";
     public const string DefaultEdgeJudgeEndpointUrl = "https://guard.opendkg.org/v1/neural/judge";
     public const string DefaultObservatoryNeuralUrl = "https://guard.opendkg.org/?focus=neural";
+
+    /// <summary>
+    /// Open-source catalog provider abstraction for signed Neural Guard model bundles.
+    /// The default implementation always returns the free Community v2 catalog with
+    /// automatic fallback to the legacy v1 catalog.
+    /// </summary>
+    public interface INeuralBundleCatalogProvider
+    {
+        IReadOnlyList<string> GetCatalogUrls();
+    }
+
+    public sealed class CommunityNeuralBundleCatalogProvider : INeuralBundleCatalogProvider
+    {
+        public static readonly CommunityNeuralBundleCatalogProvider Instance = new();
+
+        public IReadOnlyList<string> GetCatalogUrls() =>
+            [DefaultLatestV2CatalogUrl, DefaultLatestCatalogUrl];
+    }
+
+    public INeuralBundleCatalogProvider CatalogProvider { get; set; } = CommunityNeuralBundleCatalogProvider.Instance;
 
     internal Func<HttpMessageHandler>? EdgeJudgeHandlerFactoryForTests { get; set; }
 
@@ -1858,36 +1879,64 @@ public sealed class NeuralGuardClient : IDisposable
             return (false, null, null);
         }
 
-        var url = string.IsNullOrWhiteSpace(catalogUrlOverride) ? DefaultLatestCatalogUrl : catalogUrlOverride.Trim();
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
-            !(string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
-              (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && uri.IsLoopback)))
-        {
-            return (false, null, null);
-        }
+        var candidateUrls = string.IsNullOrWhiteSpace(catalogUrlOverride)
+            ? (CatalogProvider ?? CommunityNeuralBundleCatalogProvider.Instance).GetCatalogUrls()
+            : [catalogUrlOverride.Trim()];
 
         try
         {
             using var handler = new SocketsHttpHandler { AllowAutoRedirect = false, ConnectTimeout = TimeSpan.FromSeconds(5) };
             using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("LockTier-NeuralGuard/1.3");
-            using var resp = await client.GetAsync(uri, ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode) return (false, null, null);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("LockTier-NeuralGuard/1.4");
 
-            var raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            if (raw.Length > 8192) return (false, null, null);
-
-            if (!TryParseLatestCatalogPayload(raw, uri, out var latest, out var baseUrl))
+            foreach (var candidateUrl in candidateUrls)
             {
-                return (false, null, null);
+                if (string.IsNullOrWhiteSpace(candidateUrl))
+                {
+                    continue;
+                }
+
+                var url = candidateUrl.Trim();
+                if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+                    !(string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+                      (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && uri.IsLoopback)))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    using var resp = await client.GetAsync(uri, ct).ConfigureAwait(false);
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        continue;
+                    }
+
+                    var raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    if (raw.Length > 8192)
+                    {
+                        continue;
+                    }
+
+                    if (!TryParseLatestCatalogPayload(raw, uri, out var latest, out var baseUrl))
+                    {
+                        continue;
+                    }
+
+                    var curClean = (currentVersion ?? string.Empty).Trim().Split('-', '+')[0];
+                    var latClean = latest.Split('-', '+')[0];
+                    var isNewer = Version.TryParse(latClean, out var latVer) && Version.TryParse(curClean, out var curVer)
+                        ? latVer > curVer
+                        : !string.Equals(latest, (currentVersion ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase);
+                    return (isNewer, latest, baseUrl);
+                }
+                catch when (!ct.IsCancellationRequested)
+                {
+                    // Fall through to the next catalog URL (e.g. v2 -> legacy v1 fallback).
+                }
             }
 
-            var curClean = (currentVersion ?? string.Empty).Trim().Split('-', '+')[0];
-            var latClean = latest.Split('-', '+')[0];
-            var isNewer = Version.TryParse(latClean, out var latVer) && Version.TryParse(curClean, out var curVer)
-                ? latVer > curVer
-                : !string.Equals(latest, (currentVersion ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase);
-            return (isNewer, latest, baseUrl);
+            return (false, null, null);
         }
         catch
         {
@@ -2178,18 +2227,18 @@ public sealed class NeuralGuardClient : IDisposable
             dlHttp.DefaultRequestHeaders.UserAgent.ParseAdd("LockTier-NeuralGuard/1.3");
 
             const long maxArtifactBytes = 16 * 1024 * 1024;
-            foreach (var fileName in SignedBundleArtifacts)
+            async Task<(bool Ok, string? Error)> DownloadArtifactAsync(string fileName)
             {
                 var url = $"{rawBase}/{fileName}";
                 using var resp = await dlHttp.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
                 if (!resp.IsSuccessStatusCode)
                 {
-                    return (false, $"Failed to download {fileName} (HTTP {(int)resp.StatusCode}).", null);
+                    return (false, $"Failed to download {fileName} (HTTP {(int)resp.StatusCode}).");
                 }
 
                 if (resp.Content.Headers.ContentLength is > maxArtifactBytes)
                 {
-                    return (false, $"Refused oversized artifact {fileName}.", null);
+                    return (false, $"Refused oversized artifact {fileName}.");
                 }
 
                 var outPath = Path.Combine(stagingDir, fileName);
@@ -2203,10 +2252,35 @@ public sealed class NeuralGuardClient : IDisposable
                     written += read;
                     if (written > maxArtifactBytes)
                     {
-                        return (false, $"Artifact {fileName} exceeded maximum size limit.", null);
+                        return (false, $"Artifact {fileName} exceeded maximum size limit.");
                     }
 
                     await fs.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                }
+
+                return (true, null);
+            }
+
+            // Manifest-first download & ECDSA P-256 verification BEFORE fetching ONNX binaries.
+            var (manifestOk, manifestErr) = await DownloadArtifactAsync("manifest.json").ConfigureAwait(false);
+            if (!manifestOk)
+            {
+                return (false, manifestErr!, null);
+            }
+
+            var manifestPath = Path.Combine(stagingDir, "manifest.json");
+            var manifestVerify = NeuralModelVerifier.VerifyManifestFile(manifestPath, out var requiredArtifacts);
+            if (!manifestVerify.IsValid || requiredArtifacts.Count == 0)
+            {
+                return (false, $"Downloaded manifest rejected: {manifestVerify.Summary}", null);
+            }
+
+            foreach (var fileName in requiredArtifacts)
+            {
+                var (ok, err) = await DownloadArtifactAsync(fileName).ConfigureAwait(false);
+                if (!ok)
+                {
+                    return (false, err!, null);
                 }
             }
 
@@ -2244,10 +2318,13 @@ public sealed class NeuralGuardClient : IDisposable
                 Stop();
             }
 
-            var promotedTemps = new List<(string TempPath, string DestPath)>(SignedBundleArtifacts.Length);
+            var filesToPromote = new List<string>(requiredArtifacts.Count + 1) { "manifest.json" };
+            filesToPromote.AddRange(requiredArtifacts);
+
+            var promotedTemps = new List<(string TempPath, string DestPath)>(filesToPromote.Count);
             try
             {
-                foreach (var fileName in SignedBundleArtifacts)
+                foreach (var fileName in filesToPromote)
                 {
                     var destPath = Path.Combine(targetDir, fileName);
                     var tmpPath = destPath + ".stage.tmp";
@@ -2258,6 +2335,25 @@ public sealed class NeuralGuardClient : IDisposable
                 foreach (var (tmpPath, destPath) in promotedTemps)
                 {
                     File.Move(tmpPath, destPath, overwrite: true);
+                }
+
+                // Clean up obsolete schema v1 ONNX files when upgrading to schema v2.
+                if (string.Equals(verify.SchemaVersion, "2", StringComparison.Ordinal))
+                {
+                    foreach (var obsolete in NeuralModelVerifier.ObsoleteV1OnnxFiles)
+                    {
+                        var obsoletePath = Path.Combine(targetDir, obsolete);
+                        try
+                        {
+                            if (File.Exists(obsoletePath))
+                            {
+                                File.Delete(obsoletePath);
+                            }
+                        }
+                        catch
+                        {
+                        }
+                    }
                 }
             }
             finally

@@ -53,6 +53,9 @@ const BENIGN_PRE_STEP_DECAY: f32 = 0.50;
 const BENIGN_HIDDEN_STATE_CLAMP: f32 = 2.0;
 const EDGE_MAX_HISTORY_STEPS: usize = 12;
 const EDGE_ESCALATION_THRESHOLD: f32 = 0.35;
+const CROSS_SURFACE_TAINT_CAPACITY: usize = 512;
+const MAX_CROSS_SURFACE_TAINT_BOOST: f32 = 0.15;
+const MIN_CROSS_SURFACE_BOOST_RISK: f32 = 0.35;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,18 +82,84 @@ struct ManifestFileEntry {
     bytes: u64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct SurfaceCalibration {
+    #[serde(default)]
+    temperature: Option<f32>,
+    #[serde(default)]
+    advisory_threshold: Option<f32>,
+    #[serde(default)]
+    high_confidence_threshold: Option<f32>,
+    #[serde(default)]
+    single_shot_rescue_threshold: Option<f32>,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+struct CrossSurfaceConfig {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default = "default_cross_surface_window_seconds")]
+    window_seconds: u64,
+    #[serde(default = "default_cross_surface_taint_boost")]
+    taint_risk_boost: f32,
+}
+
+fn default_cross_surface_window_seconds() -> u64 {
+    120
+}
+
+fn default_cross_surface_taint_boost() -> f32 {
+    0.10
+}
+
+impl Default for CrossSurfaceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            window_seconds: default_cross_surface_window_seconds(),
+            taint_risk_boost: default_cross_surface_taint_boost(),
+        }
+    }
+}
+
+#[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct CalibrationConfig {
     model_version: String,
     #[serde(default)]
     encoder_version: String,
+    #[serde(default)]
+    text_agent_version: String,
+    #[serde(default)]
+    endpoint_net_version: String,
     temperature: f32,
     advisory_threshold: f32,
     high_confidence_threshold: f32,
     max_entities: usize,
     max_text_tokens: usize,
     num_features: usize,
+    #[serde(default)]
+    per_surface: HashMap<String, SurfaceCalibration>,
+    #[serde(default)]
+    cross_surface: CrossSurfaceConfig,
+}
+
+impl CalibrationConfig {
+    fn effective_surface(&self, surface: &str) -> (f32, f32, f32, f32) {
+        let ov = self.per_surface.get(surface);
+        let temp = ov.and_then(|s| s.temperature).unwrap_or(self.temperature).max(0.05);
+        let adv = ov.and_then(|s| s.advisory_threshold).unwrap_or(self.advisory_threshold);
+        let high = ov
+            .and_then(|s| s.high_confidence_threshold)
+            .unwrap_or(self.high_confidence_threshold);
+        let rescue = ov
+            .and_then(|s| s.single_shot_rescue_threshold)
+            .unwrap_or(0.20)
+            .clamp(0.05, 0.50);
+        (temp, adv, high, rescue)
+    }
 }
 
 #[derive(Deserialize)]
@@ -129,6 +198,8 @@ struct ScoreResponse {
     concepts: Vec<String>,
     latency_ms: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
+    specialist: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     escalation_payload: Option<EscalationPayload>,
 }
 
@@ -144,6 +215,8 @@ struct GoldenStep {
     input_ids: Option<Vec<i64>>,
     #[serde(default)]
     canonical_text: String,
+    #[serde(default)]
+    surface: String,
     feats: Vec<f32>,
     dt: f32,
     prob: f32,
@@ -177,6 +250,7 @@ impl GoldenVector {
                     Some(self.first_step_input_ids.clone())
                 },
                 canonical_text: String::new(),
+                surface: String::new(),
                 feats: self.first_step_feats.clone(),
                 dt: self.first_step_dt,
                 prob: self.first_step_prob,
@@ -324,15 +398,174 @@ impl EntityHistory {
     }
 }
 
-struct Engine {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpecialistKind {
+    Legacy,
+    TextAgent,
+    EndpointNet,
+}
+
+impl SpecialistKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            SpecialistKind::Legacy => "legacy",
+            SpecialistKind::TextAgent => "text_agent",
+            SpecialistKind::EndpointNet => "endpoint_net",
+        }
+    }
+
+    fn for_surface(surface: &str) -> Self {
+        match surface {
+            "mcp_agent_tool" | "clipboard_event" | "gateway_dlp" => SpecialistKind::TextAgent,
+            _ => SpecialistKind::EndpointNet,
+        }
+    }
+}
+
+fn resolve_surface_name(req: &ScoreRequest) -> String {
+    let trimmed = req.surface.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_ascii_lowercase();
+    }
+    if let Some(rest) = req.canonical_text.strip_prefix("[SURF:") {
+        if let Some(end) = rest.find(']') {
+            let tag = rest[..end].trim();
+            if !tag.is_empty() {
+                return tag.to_ascii_lowercase();
+            }
+        }
+    }
+    if let Some(&s0) = req.features.first() {
+        if (s0 - 0.8).abs() < 0.05 {
+            return "mcp_agent_tool".to_string();
+        }
+        if (s0 - 0.6).abs() < 0.05 {
+            return "clipboard_event".to_string();
+        }
+        if (s0 - 1.0).abs() < 0.05 {
+            return "gateway_dlp".to_string();
+        }
+        if (s0 - 0.4).abs() < 0.05 {
+            return "dns_query".to_string();
+        }
+        if (s0 - 0.2).abs() < 0.05 {
+            return "network_flow".to_string();
+        }
+    }
+    "process_spawn".to_string()
+}
+
+struct CrossSurfaceTaintCache {
+    entries: LruCache<String, Instant>,
+}
+
+impl CrossSurfaceTaintCache {
+    fn new(cap: usize) -> Self {
+        Self {
+            entries: LruCache::new(NonZeroUsize::new(cap.max(1)).unwrap()),
+        }
+    }
+
+    fn record_at(&mut self, key: String, now: Instant) {
+        self.entries.put(key, now);
+    }
+
+    fn has_fresh_taint(&mut self, now: Instant, window_seconds: u64) -> bool {
+        let ttl = Duration::from_secs(window_seconds.clamp(1, 600));
+        let mut stale_keys = Vec::new();
+        let mut found = false;
+        for (k, &ts) in self.entries.iter() {
+            if now.saturating_duration_since(ts) <= ttl {
+                found = true;
+                break;
+            } else {
+                stale_keys.push(k.clone());
+            }
+        }
+        for k in stale_keys {
+            self.entries.pop(&k);
+        }
+        found
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+struct SpecialistRuntime {
+    kind: SpecialistKind,
     encoder: Session,
     state_step: Session,
     tokenizer: Tokenizer,
+    states: EntityStates,
+    emb_history: EntityHistory,
+}
+
+impl SpecialistRuntime {
+    fn load(
+        ort_env: &Environment,
+        kind: SpecialistKind,
+        encoder_onnx: &[u8],
+        state_onnx: &[u8],
+        tokenizer_bytes: &[u8],
+        cap: usize,
+        threads: usize,
+    ) -> Result<Self, String> {
+        let mut tokenizer = Tokenizer::from_bytes(tokenizer_bytes)
+            .map_err(|e| format!("load tokenizer ({}): {e}", kind.as_str()))?;
+        // Disable fixed padding so single-event inference uses real trimmed token length (~2 ms!).
+        tokenizer.with_padding(None);
+
+        let encoder = Session::builder(ort_env)
+            .map_err(|e| format!("ort builder: {e}"))?
+            .with_optimization_level(GraphOptimizationLevel::Level3)
+            .map_err(|e| format!("ort opt: {e}"))?
+            .with_intra_threads(threads)
+            .map_err(|e| format!("ort threads: {e}"))?
+            .with_inter_threads(1)
+            .map_err(|e| format!("ort inter threads: {e}"))?
+            .commit_from_memory(encoder_onnx)
+            .map_err(|e| format!("load encoder ({}): {e}", kind.as_str()))?;
+
+        let state_step = Session::builder(ort_env)
+            .map_err(|e| format!("ort builder: {e}"))?
+            .with_optimization_level(GraphOptimizationLevel::Level3)
+            .map_err(|e| format!("ort opt: {e}"))?
+            .with_intra_threads(threads)
+            .map_err(|e| format!("ort threads: {e}"))?
+            .with_inter_threads(1)
+            .map_err(|e| format!("ort inter threads: {e}"))?
+            .commit_from_memory(state_onnx)
+            .map_err(|e| format!("load state ({}): {e}", kind.as_str()))?;
+
+        Ok(Self {
+            kind,
+            encoder,
+            state_step,
+            tokenizer,
+            states: EntityStates::new(cap),
+            emb_history: EntityHistory::new(cap),
+        })
+    }
+}
+
+enum EngineMode {
+    Legacy(SpecialistRuntime),
+    Dual {
+        text_agent: SpecialistRuntime,
+        endpoint_net: SpecialistRuntime,
+    },
+}
+
+struct Engine {
+    schema_version: String,
+    mode: EngineMode,
     calibration: CalibrationConfig,
     families: Vec<String>,
     concepts: Vec<String>,
-    states: EntityStates,
-    emb_history: EntityHistory,
+    taint_cache: CrossSurfaceTaintCache,
     events_scored: u64,
     recent_latencies_ms: VecDeque<f32>,
 }
@@ -591,12 +824,26 @@ fn read_verified_file(bundle_dir: &Path, name: &str, entry: &ManifestFileEntry) 
     Ok(bytes)
 }
 
+enum VerifiedSpecialists {
+    Legacy {
+        tokenizer_bytes: Vec<u8>,
+        encoder_onnx: Vec<u8>,
+        state_onnx: Vec<u8>,
+    },
+    Dual {
+        text_agent_tokenizer: Vec<u8>,
+        text_agent_encoder: Vec<u8>,
+        text_agent_state: Vec<u8>,
+        endpoint_net_tokenizer: Vec<u8>,
+        endpoint_net_encoder: Vec<u8>,
+        endpoint_net_state: Vec<u8>,
+    },
+}
+
 struct VerifiedBundle {
     payload: ManifestPayload,
     calibration: CalibrationConfig,
-    tokenizer_bytes: Vec<u8>,
-    encoder_onnx: Vec<u8>,
-    state_onnx: Vec<u8>,
+    specialists: VerifiedSpecialists,
 }
 
 fn verify_bundle(bundle_dir: &Path) -> Result<VerifiedBundle, String> {
@@ -626,7 +873,7 @@ fn verify_bundle(bundle_dir: &Path) -> Result<VerifiedBundle, String> {
 
     let payload: ManifestPayload =
         serde_json::from_value(signed.payload).map_err(|e| format!("decode manifest payload: {e}"))?;
-    if payload.schema_version != "1" {
+    if payload.schema_version != "1" && payload.schema_version != "2" {
         return Err(format!("unsupported schemaVersion: {}", payload.schema_version));
     }
     if !is_supported_model_version(&payload.model_version) {
@@ -640,18 +887,67 @@ fn verify_bundle(bundle_dir: &Path) -> Result<VerifiedBundle, String> {
 
     // Read, hash, and parse the exact same in-memory bytes that are later loaded, so a
     // path swap between verification and model load cannot substitute unverified artifacts.
-    let encoder_onnx = read_verified_file(bundle_dir, "event_encoder_int8.onnx", required_file(&payload, "event_encoder_int8.onnx")?)?;
-    let state_onnx = read_verified_file(bundle_dir, "entity_state_int8.onnx", required_file(&payload, "entity_state_int8.onnx")?)?;
     let tokenizer_bytes = read_verified_file(bundle_dir, "tokenizer.json", required_file(&payload, "tokenizer.json")?)?;
     let calibration_bytes = read_verified_file(bundle_dir, "calibration.json", required_file(&payload, "calibration.json")?)?;
     let cal: CalibrationConfig =
         serde_json::from_slice(&calibration_bytes).map_err(|e| format!("parse calibration.json: {e}"))?;
+
+    let specialists = if payload.schema_version == "2" {
+        let text_agent_encoder = read_verified_file(
+            bundle_dir,
+            "text_agent_encoder_int8.onnx",
+            required_file(&payload, "text_agent_encoder_int8.onnx")?,
+        )?;
+        let text_agent_state = read_verified_file(
+            bundle_dir,
+            "text_agent_state_int8.onnx",
+            required_file(&payload, "text_agent_state_int8.onnx")?,
+        )?;
+        let endpoint_net_encoder = read_verified_file(
+            bundle_dir,
+            "endpoint_net_encoder_int8.onnx",
+            required_file(&payload, "endpoint_net_encoder_int8.onnx")?,
+        )?;
+        let endpoint_net_state = read_verified_file(
+            bundle_dir,
+            "endpoint_net_state_int8.onnx",
+            required_file(&payload, "endpoint_net_state_int8.onnx")?,
+        )?;
+        let endpoint_net_tokenizer = if let Some(ep_tok_entry) = payload.files.get("endpoint_net_tokenizer.json") {
+            read_verified_file(bundle_dir, "endpoint_net_tokenizer.json", ep_tok_entry)?
+        } else {
+            tokenizer_bytes.clone()
+        };
+        VerifiedSpecialists::Dual {
+            text_agent_tokenizer: tokenizer_bytes,
+            text_agent_encoder,
+            text_agent_state,
+            endpoint_net_tokenizer,
+            endpoint_net_encoder,
+            endpoint_net_state,
+        }
+    } else {
+        let encoder_onnx = read_verified_file(
+            bundle_dir,
+            "event_encoder_int8.onnx",
+            required_file(&payload, "event_encoder_int8.onnx")?,
+        )?;
+        let state_onnx = read_verified_file(
+            bundle_dir,
+            "entity_state_int8.onnx",
+            required_file(&payload, "entity_state_int8.onnx")?,
+        )?;
+        VerifiedSpecialists::Legacy {
+            tokenizer_bytes,
+            encoder_onnx,
+            state_onnx,
+        }
+    };
+
     Ok(VerifiedBundle {
         payload,
         calibration: cal,
-        tokenizer_bytes,
-        encoder_onnx,
-        state_onnx,
+        specialists,
     })
 }
 
@@ -722,67 +1018,129 @@ impl Engine {
         let VerifiedBundle {
             payload,
             calibration: cal,
-            tokenizer_bytes,
-            encoder_onnx,
-            state_onnx,
+            specialists,
         } = verified;
 
-        let mut tokenizer = Tokenizer::from_bytes(&tokenizer_bytes)
-            .map_err(|e| format!("load tokenizer.json: {e}"))?;
-        // Disable fixed padding so single-event inference uses real trimmed token length (~2 ms!).
-        tokenizer.with_padding(None);
-
-        let encoder = Session::builder(ort_env)
-            .map_err(|e| format!("ort builder: {e}"))?
-            .with_optimization_level(GraphOptimizationLevel::Level3)
-            .map_err(|e| format!("ort opt: {e}"))?
-            .with_intra_threads(threads)
-            .map_err(|e| format!("ort threads: {e}"))?
-            .with_inter_threads(1)
-            .map_err(|e| format!("ort inter threads: {e}"))?
-            .commit_from_memory(&encoder_onnx)
-            .map_err(|e| format!("load event_encoder_int8.onnx: {e}"))?;
-
-        let state_step = Session::builder(ort_env)
-            .map_err(|e| format!("ort builder: {e}"))?
-            .with_optimization_level(GraphOptimizationLevel::Level3)
-            .map_err(|e| format!("ort opt: {e}"))?
-            .with_intra_threads(threads)
-            .map_err(|e| format!("ort threads: {e}"))?
-            .with_inter_threads(1)
-            .map_err(|e| format!("ort inter threads: {e}"))?
-            .commit_from_memory(&state_onnx)
-            .map_err(|e| format!("load entity_state_int8.onnx: {e}"))?;
-
         let cap = cal.max_entities.clamp(64, 4096);
+        let mode = match specialists {
+            VerifiedSpecialists::Legacy {
+                tokenizer_bytes,
+                encoder_onnx,
+                state_onnx,
+            } => EngineMode::Legacy(SpecialistRuntime::load(
+                ort_env,
+                SpecialistKind::Legacy,
+                &encoder_onnx,
+                &state_onnx,
+                &tokenizer_bytes,
+                cap,
+                threads,
+            )?),
+            VerifiedSpecialists::Dual {
+                text_agent_tokenizer,
+                text_agent_encoder,
+                text_agent_state,
+                endpoint_net_tokenizer,
+                endpoint_net_encoder,
+                endpoint_net_state,
+            } => {
+                let half_cap = (cap / 2).max(64);
+                let text_agent = SpecialistRuntime::load(
+                    ort_env,
+                    SpecialistKind::TextAgent,
+                    &text_agent_encoder,
+                    &text_agent_state,
+                    &text_agent_tokenizer,
+                    half_cap,
+                    threads,
+                )?;
+                let endpoint_net = SpecialistRuntime::load(
+                    ort_env,
+                    SpecialistKind::EndpointNet,
+                    &endpoint_net_encoder,
+                    &endpoint_net_state,
+                    &endpoint_net_tokenizer,
+                    half_cap,
+                    threads,
+                )?;
+                EngineMode::Dual {
+                    text_agent,
+                    endpoint_net,
+                }
+            }
+        };
+
         Ok(Self {
-            encoder,
-            state_step,
-            tokenizer,
+            schema_version: payload.schema_version,
+            mode,
             calibration: cal,
             families: payload.families,
             concepts: payload.concepts,
-            states: EntityStates::new(cap),
-            emb_history: EntityHistory::new(cap),
+            taint_cache: CrossSurfaceTaintCache::new(CROSS_SURFACE_TAINT_CAPACITY),
             events_scored: 0,
             recent_latencies_ms: VecDeque::with_capacity(256),
         })
+    }
+
+    fn tracked_entities(&self) -> usize {
+        match &self.mode {
+            EngineMode::Legacy(rt) => rt.states.len(),
+            EngineMode::Dual {
+                text_agent,
+                endpoint_net,
+            } => text_agent.states.len() + endpoint_net.states.len(),
+        }
+    }
+
+    fn reset_entity(&mut self, key: &str) {
+        self.taint_cache.entries.pop(key);
+        match &mut self.mode {
+            EngineMode::Legacy(rt) => {
+                rt.states.remove(key);
+                rt.emb_history.remove(key);
+            }
+            EngineMode::Dual {
+                text_agent,
+                endpoint_net,
+            } => {
+                text_agent.states.remove(key);
+                text_agent.emb_history.remove(key);
+                endpoint_net.states.remove(key);
+                endpoint_net.emb_history.remove(key);
+            }
+        }
     }
 
     fn score(&mut self, req: ScoreRequest) -> Result<ScoreResponse, String> {
         validate_score_request(&req, self.calibration.num_features)?;
 
         let t0 = Instant::now();
+        let surface_name = resolve_surface_name(&req);
+        let (temp, adv_threshold, high_threshold, rescue_threshold) =
+            self.calibration.effective_surface(&surface_name);
+        let target_kind = SpecialistKind::for_surface(&surface_name);
+        let runtime = match &mut self.mode {
+            EngineMode::Legacy(rt) => rt,
+            EngineMode::Dual {
+                text_agent,
+                endpoint_net,
+            } => match target_kind {
+                SpecialistKind::TextAgent => text_agent,
+                SpecialistKind::EndpointNet | SpecialistKind::Legacy => endpoint_net,
+            },
+        };
+        let specialist_label = runtime.kind.as_str().to_string();
+
         let mut ids: Vec<i64> = if let Some(explicit) = req.input_ids {
             explicit
         } else {
-            let enc = self
+            let enc = runtime
                 .tokenizer
                 .encode(req.canonical_text.as_str(), false)
                 .map_err(|e| format!("tokenize: {e}"))?;
             enc.get_ids().iter().map(|&x| x as i64).collect()
         };
-        validate_input_ids(&ids, self.tokenizer.get_vocab_size(true))?;
+        validate_input_ids(&ids, runtime.tokenizer.get_vocab_size(true))?;
         if ids.len() > self.calibration.max_text_tokens {
             ids.truncate(self.calibration.max_text_tokens);
         }
@@ -791,9 +1149,7 @@ impl Engine {
         }
 
         let low_static_risk = is_low_static_risk(&req.features);
-        let is_mcp_agent_tool = req.surface.eq_ignore_ascii_case("mcp_agent_tool")
-            || req.canonical_text.starts_with("[SURF:mcp_agent_tool]")
-            || (req.features.first().copied().unwrap_or(0.0) - 0.8).abs() < 0.05;
+        let is_mcp_agent_tool = surface_name == "mcp_agent_tool";
         let stateless = req.stateless;
         let seq_len = ids.len();
         let ids_tensor = Tensor::from_array(([1usize, seq_len], ids)).map_err(|e| format!("ids tensor: {e}"))?;
@@ -801,7 +1157,7 @@ impl Engine {
             .map_err(|e| format!("feats tensor: {e}"))?;
 
         let emb_vec: Vec<f32> = {
-            let enc_out = self
+            let enc_out = runtime
                 .encoder
                 .run(ort::inputs!["input_ids" => ids_tensor, "feats" => feat_tensor])
                 .map_err(|e| format!("encoder run: {e}"))?;
@@ -813,11 +1169,12 @@ impl Engine {
 
         let entity_key = entity_key(&req.entity_id);
         let clean_dt = req.delta_t.clamp(0.0, 86_400.0);
-        let was_active = !stateless && self.states.is_active(&entity_key);
+        let was_active = !stateless && runtime.states.is_active(&entity_key);
         let mut h_in_vec = if stateless {
             vec![0.0f32; STATE_FLOATS]
         } else {
-            self.states
+            runtime
+                .states
                 .get(&entity_key)
                 .cloned()
                 .unwrap_or_else(|| vec![0.0f32; STATE_FLOATS])
@@ -836,7 +1193,7 @@ impl Engine {
             .map_err(|e| format!("h_in tensor: {e}"))?;
 
         let (risk_logit, mut fam_slice, mut conc_slice, mut h_out_vec) = {
-            let st_out = self
+            let st_out = runtime
                 .state_step
                 .run(ort::inputs!["embedding" => emb_tensor, "delta_t" => dt_tensor, "h_in" => h_tensor])
                 .map_err(|e| format!("state_step run: {e}"))?;
@@ -847,10 +1204,9 @@ impl Engine {
             (r[0], f.to_vec(), c.to_vec(), ho.to_vec())
         };
 
-        let temp = self.calibration.temperature.max(0.05);
         let mut risk_score = sigmoid(risk_logit / temp);
-        let mut advisory = risk_score >= self.calibration.advisory_threshold;
-        let mut high_confidence = risk_score >= self.calibration.high_confidence_threshold;
+        let mut advisory = risk_score >= adv_threshold;
+        let mut high_confidence = risk_score >= high_threshold;
 
         let mut rescued = false;
         if !stateless && is_mcp_agent_tool && advisory && low_static_risk && (was_active || h_in_l2 > 0.5) {
@@ -861,7 +1217,7 @@ impl Engine {
             let ss_h_tensor = Tensor::from_array(([GRU_LAYERS, 1usize, GRU_HIDDEN], vec![0.0f32; STATE_FLOATS]))
                 .map_err(|e| format!("single-shot h_in tensor: {e}"))?;
             let (ss_risk_logit, ss_fam_slice, ss_conc_slice) = {
-                let st_out = self
+                let st_out = runtime
                     .state_step
                     .run(ort::inputs!["embedding" => ss_emb_tensor, "delta_t" => ss_dt_tensor, "h_in" => ss_h_tensor])
                     .map_err(|e| format!("single-shot state_step run: {e}"))?;
@@ -871,13 +1227,40 @@ impl Engine {
                 (r[0], f.to_vec(), c.to_vec())
             };
             let single_shot_risk = sigmoid(ss_risk_logit / temp);
-            if single_shot_risk < 0.20 {
+            if single_shot_risk < rescue_threshold {
                 risk_score = single_shot_risk;
-                advisory = risk_score >= self.calibration.advisory_threshold;
-                high_confidence = risk_score >= self.calibration.high_confidence_threshold;
+                advisory = risk_score >= adv_threshold;
+                high_confidence = risk_score >= high_threshold;
                 fam_slice = ss_fam_slice;
                 conc_slice = ss_conc_slice;
                 rescued = true;
+            }
+        }
+
+        // Cross-surface taint correlation: never boost benign low_static_risk flows!
+        let mut cross_surface_correlated = false;
+        if self.calibration.cross_surface.enabled {
+            let now_inst = Instant::now();
+            if (surface_name == "clipboard_event" || surface_name == "mcp_agent_tool")
+                && (advisory || high_confidence)
+            {
+                self.taint_cache.record_at(entity_key.clone(), now_inst);
+            } else if (surface_name == "process_spawn" || surface_name == "network_flow")
+                && !low_static_risk
+                && risk_score >= MIN_CROSS_SURFACE_BOOST_RISK
+                && self.taint_cache.has_fresh_taint(now_inst, self.calibration.cross_surface.window_seconds)
+            {
+                let boost = self
+                    .calibration
+                    .cross_surface
+                    .taint_risk_boost
+                    .clamp(0.0, MAX_CROSS_SURFACE_TAINT_BOOST);
+                if boost > 0.0 {
+                    risk_score = (risk_score + boost).min(1.0);
+                    advisory = risk_score >= adv_threshold;
+                    high_confidence = risk_score >= high_threshold;
+                    cross_surface_correlated = true;
+                }
             }
         }
 
@@ -885,12 +1268,12 @@ impl Engine {
             if rescued || (!advisory && !high_confidence && low_static_risk) {
                 decay_hidden_state(&mut h_out_vec, BENIGN_HIDDEN_STATE_DECAY, BENIGN_HIDDEN_STATE_CLAMP);
             }
-            let demoted = self.states.insert(entity_key.clone(), h_out_vec, advisory || high_confidence);
+            let demoted = runtime.states.insert(entity_key.clone(), h_out_vec, advisory || high_confidence);
             if demoted {
-                self.emb_history.remove(&entity_key);
+                runtime.emb_history.remove(&entity_key);
             }
             let history_active = advisory || high_confidence || risk_score >= EDGE_ESCALATION_THRESHOLD;
-            self.emb_history.push_step(
+            runtime.emb_history.push_step(
                 entity_key.clone(),
                 q_emb,
                 q_scale,
@@ -922,6 +1305,9 @@ impl Engine {
                 }
             }
         }
+        if cross_surface_correlated && !active_concepts.iter().any(|c| c == "cross_surface_correlation") {
+            active_concepts.push("cross_surface_correlation".to_string());
+        }
 
         let latency_ms = t0.elapsed().as_secs_f32() * 1000.0;
         self.events_scored += 1;
@@ -931,7 +1317,7 @@ impl Engine {
         self.recent_latencies_ms.push_back(latency_ms);
 
         let escalation_payload = if !stateless && risk_score >= EDGE_ESCALATION_THRESHOLD {
-            self.emb_history.get(&entity_key).map(|hist| {
+            runtime.emb_history.get(&entity_key).map(|hist| {
                 let mut raw_bytes = Vec::with_capacity(hist.len() * 128);
                 let mut scales = Vec::with_capacity(hist.len());
                 let mut dts = Vec::with_capacity(hist.len());
@@ -963,6 +1349,7 @@ impl Engine {
             family,
             concepts: active_concepts,
             latency_ms,
+            specialist: Some(specialist_label),
             escalation_payload,
         })
     }
@@ -1350,8 +1737,7 @@ fn main() {
             let entity_id = format!("golden_{}", v.index);
             let steps = v.resolve_steps().expect("invalid golden vector");
             let key = entity_key(&entity_id);
-            eng.states.remove(&key);
-            eng.emb_history.remove(&key);
+            eng.reset_entity(&key);
             for (step_idx, step) in steps.iter().enumerate() {
                 let res = eng
                     .score(ScoreRequest {
@@ -1360,7 +1746,7 @@ fn main() {
                         features: step.feats.clone(),
                         delta_t: step.dt,
                         input_ids: step.input_ids.clone(),
-                        surface: String::new(),
+                        surface: step.surface.clone(),
                         stateless: false,
                     })
                     .unwrap_or_else(|e| {
@@ -1495,15 +1881,36 @@ fn handle_tcp_connection(
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/health") => {
             let eng = engine.lock().unwrap_or_else(|e| e.into_inner());
-            let body = serde_json::json!({
+            let mut body_val = serde_json::json!({
                 "status": "ok",
+                "schemaVersion": eng.schema_version,
                 "modelVersion": eng.calibration.model_version,
                 "eventsScored": eng.events_scored,
-                "trackedEntities": eng.states.len(),
+                "trackedEntities": eng.tracked_entities(),
                 "p50LatencyMs": eng.p50_latency_ms(),
-            })
-            .to_string();
-            write_http_response(stream, 200, &body);
+            });
+            if eng.schema_version == "2" {
+                let text_ver = if eng.calibration.text_agent_version.is_empty() {
+                    eng.calibration.model_version.clone()
+                } else {
+                    eng.calibration.text_agent_version.clone()
+                };
+                let net_ver = if eng.calibration.endpoint_net_version.is_empty() {
+                    eng.calibration.model_version.clone()
+                } else {
+                    eng.calibration.endpoint_net_version.clone()
+                };
+                if let Some(obj) = body_val.as_object_mut() {
+                    obj.insert(
+                        "specialists".to_string(),
+                        serde_json::json!({
+                            "textAgent": text_ver,
+                            "endpointNet": net_ver,
+                        }),
+                    );
+                }
+            }
+            write_http_response(stream, 200, &body_val.to_string());
         }
         ("POST", "/score") => match serde_json::from_slice::<ScoreRequest>(&req.body) {
             Ok(score_req) => {
@@ -1534,8 +1941,7 @@ fn handle_tcp_connection(
             if let Ok(rr) = serde_json::from_slice::<ResetRequest>(&req.body) {
                 let mut eng = engine.lock().unwrap_or_else(|e| e.into_inner());
                 let key = entity_key(&rr.entity_id);
-                eng.states.remove(&key);
-                eng.emb_history.remove(&key);
+                eng.reset_entity(&key);
                 write_http_response(stream, 200, r#"{"ok":true}"#);
             } else {
                 write_http_response(stream, 400, r#"{"error":"invalid json"}"#);
@@ -2042,5 +2448,69 @@ mod tests {
 
         let empty: GoldenVector = serde_json::from_str(r#"{"index": 2}"#).unwrap();
         assert!(empty.resolve_steps().is_err());
+    }
+
+    #[test]
+    fn specialist_routing_splits_text_agent_and_endpoint_net_cleanly() {
+        assert_eq!(SpecialistKind::for_surface("mcp_agent_tool"), SpecialistKind::TextAgent);
+        assert_eq!(SpecialistKind::for_surface("clipboard_event"), SpecialistKind::TextAgent);
+        assert_eq!(SpecialistKind::for_surface("gateway_dlp"), SpecialistKind::TextAgent);
+        assert_eq!(SpecialistKind::for_surface("process_spawn"), SpecialistKind::EndpointNet);
+        assert_eq!(SpecialistKind::for_surface("network_flow"), SpecialistKind::EndpointNet);
+        assert_eq!(SpecialistKind::for_surface("dns_query"), SpecialistKind::EndpointNet);
+
+        let mut req = score_request(vec![0.8, 0.0], 0.1);
+        assert_eq!(resolve_surface_name(&req), "mcp_agent_tool");
+        req.surface = "network_flow".to_string();
+        assert_eq!(resolve_surface_name(&req), "network_flow");
+    }
+
+    #[test]
+    fn per_surface_calibration_and_cross_surface_taint_cache_respect_bounds() {
+        let cal: CalibrationConfig = serde_json::from_str(
+            r#"{
+                "modelVersion": "2.0.0",
+                "temperature": 1.0,
+                "advisoryThreshold": 0.60,
+                "highConfidenceThreshold": 0.85,
+                "maxEntities": 512,
+                "maxTextTokens": 96,
+                "numFeatures": 32,
+                "perSurface": {
+                    "mcp_agent_tool": {
+                        "temperature": 1.25,
+                        "advisoryThreshold": 0.65,
+                        "highConfidenceThreshold": 0.88,
+                        "singleShotRescueThreshold": 0.30
+                    }
+                },
+                "crossSurface": {
+                    "enabled": true,
+                    "windowSeconds": 60,
+                    "taintRiskBoost": 0.12
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let (t, adv, hi, rescue) = cal.effective_surface("mcp_agent_tool");
+        assert!((t - 1.25).abs() < 1e-6);
+        assert!((adv - 0.65).abs() < 1e-6);
+        assert!((hi - 0.88).abs() < 1e-6);
+        assert!((rescue - 0.30).abs() < 1e-6);
+
+        let (t2, adv2, hi2, rescue2) = cal.effective_surface("network_flow");
+        assert!((t2 - 1.0).abs() < 1e-6);
+        assert!((adv2 - 0.60).abs() < 1e-6);
+        assert!((hi2 - 0.85).abs() < 1e-6);
+        assert!((rescue2 - 0.20).abs() < 1e-6);
+
+        let mut cache = CrossSurfaceTaintCache::new(4);
+        let now = Instant::now();
+        assert!(!cache.has_fresh_taint(now, 60));
+        cache.record_at("sess-1".to_string(), now);
+        assert!(cache.has_fresh_taint(now + Duration::from_secs(30), 60));
+        assert!(!cache.has_fresh_taint(now + Duration::from_secs(90), 60));
+        assert_eq!(cache.len(), 0);
     }
 }
