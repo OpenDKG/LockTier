@@ -103,6 +103,57 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
 
     public bool IsHealthy => !HasCriticalIssue && IssueCount == 0 && ActiveShieldsCount >= TotalShieldsCount;
 
+    /// <summary>
+    /// Per-shield status dot for the bottom status pill in Nano mode: when a specific shield segment
+    /// is selected, reflects that shield's own ON/degraded/OFF state (green = ON &amp; healthy,
+    /// amber = problem/degraded/audit, red = OFF/failed); otherwise reflects global health.
+    /// </summary>
+    public bool PrimaryStatusIsCritical
+    {
+        get
+        {
+            var selected = GetSelectedSegment();
+            if (selected is not null)
+            {
+                return !selected.IsActive ||
+                       string.Equals(selected.Tone, "fail", StringComparison.OrdinalIgnoreCase);
+            }
+
+            return HasCriticalIssue || IsAllPaused;
+        }
+    }
+
+    public bool PrimaryStatusIsWarning
+    {
+        get
+        {
+            var selected = GetSelectedSegment();
+            if (selected is not null)
+            {
+                return selected.IsActive &&
+                       string.Equals(selected.Tone, "warn", StringComparison.OrdinalIgnoreCase);
+            }
+
+            return !PrimaryStatusIsCritical && HasWarningIssue;
+        }
+    }
+
+    public bool PrimaryStatusIsHealthy
+    {
+        get
+        {
+            var selected = GetSelectedSegment();
+            if (selected is not null)
+            {
+                return selected.IsActive &&
+                       !string.Equals(selected.Tone, "fail", StringComparison.OrdinalIgnoreCase) &&
+                       !string.Equals(selected.Tone, "warn", StringComparison.OrdinalIgnoreCase);
+            }
+
+            return !PrimaryStatusIsCritical && !PrimaryStatusIsWarning && IsHealthy;
+        }
+    }
+
     public bool IsAllPaused => ActiveShieldsCount == 0;
 
     public string PauseAllButtonText => IsAllPaused ? "Resume all" : "Pause all";
@@ -431,6 +482,9 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
         OnPropertyChanged(nameof(HasCriticalIssue));
         OnPropertyChanged(nameof(HasWarningIssue));
         OnPropertyChanged(nameof(IsHealthy));
+        OnPropertyChanged(nameof(PrimaryStatusIsCritical));
+        OnPropertyChanged(nameof(PrimaryStatusIsWarning));
+        OnPropertyChanged(nameof(PrimaryStatusIsHealthy));
         OnPropertyChanged(nameof(IsAllPaused));
         OnPropertyChanged(nameof(PauseAllButtonText));
         OnPropertyChanged(nameof(PrimaryStatusText));

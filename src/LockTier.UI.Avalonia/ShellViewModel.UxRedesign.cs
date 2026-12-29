@@ -210,7 +210,7 @@ public sealed partial class ShellViewModel
 
         if (!IsSlimInstallProfile)
         {
-            _allQuickJumpItems.Add(new QuickJumpItem("Enterprise", "Overview", "Offline ECDSA license activation & fleet status", Enterprise, () => Enterprise.ShowLicenseOverview()));
+            _allQuickJumpItems.Add(new QuickJumpItem("Enterprise", "Overview", "Offline ECDSA license activation & fleet status", Enterprise));
             _allQuickJumpItems.Add(new QuickJumpItem("Enterprise", "Compliance", "2-Way PII DLP, industry packs and evidence export", EnterpriseCompliance));
             _allQuickJumpItems.Add(new QuickJumpItem("Enterprise", "Deployment Kit", "MDM policy generator (Intune/Jamf/GPO)", EnterpriseGuide));
             _allQuickJumpItems.Add(new QuickJumpItem("Enterprise", "Enterprise Guide", "Team walkthrough: licensing, SIEM and rollout", EnterpriseHowTo));
@@ -347,7 +347,7 @@ public sealed partial class ShellViewModel
         }
         else if (ReferenceEquals(root, Enterprise))
         {
-            ActiveDomainSubTabs.Add(new DomainSubTabItem("Overview", Enterprise, () => Enterprise.ShowLicenseOverview()));
+            ActiveDomainSubTabs.Add(new DomainSubTabItem("Overview", Enterprise));
             ActiveDomainSubTabs.Add(new DomainSubTabItem("Compliance", EnterpriseCompliance));
             ActiveDomainSubTabs.Add(new DomainSubTabItem("Deployment Kit", EnterpriseGuide));
             ActiveDomainSubTabs.Add(new DomainSubTabItem("Enterprise Guide", EnterpriseHowTo));

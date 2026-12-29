@@ -235,11 +235,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             openDeploymentKit: () => NavigatePreservingUiMode(EnterpriseGuide));
         PlansAndPricing = new PlansAndPricingPageViewModel(
             interaction,
-            openLicenseActivation: () =>
-            {
-                Enterprise.ShowLicenseOverview();
-                NavigatePreservingUiMode(Enterprise);
-            });
+            openLicenseActivation: () => NavigatePreservingUiMode(Enterprise));
         EnterpriseCompliance = new EnterpriseCompliancePageViewModel(
             interaction,
             Enterprise,
@@ -877,7 +873,12 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     public bool IsAdvancedMode => _uiMode.Current == UiMode.Advanced;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(NanoPinTooltip))]
     private bool _isNanoPinnedTopmost;
+
+    public string NanoPinTooltip => IsNanoPinnedTopmost
+        ? "Pinned on top (click to unpin)"
+        : "Pin Nano window always on top";
 
     /// <summary>Optional host callback used by Nano / tray actions to restore and focus the main window.</summary>
     public Action? RequestShowMainWindow { get; set; }
@@ -992,27 +993,28 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
         else if (mode == UiMode.Simple)
         {
-            // Clean 1:1 Simple sidebar under HOME (7 items in Full, 6 in Slim; Settings / Guide / About pinned in footer).
+            // Clean 1:1 Simple sidebar under HOME matching the exact Advanced domain icon order
+            // (7 items in Full, 6 in Slim; Settings / Guide / About / Plans pinned in footer).
             SimpleHome.GroupLabel = "HOME";
             SimpleHome.NavDisplayTitle = "Home";
-            Firewall.NavDisplayTitle = "Firewall & Network";
-            PrivacyOverview.NavDisplayTitle = "Privacy & DNS";
             ThreatShield.NavDisplayTitle = "Threats & Quarantine";
-            DeviceDashboard.NavDisplayTitle = "Device & Vault";
             LockTierNeural.NavDisplayTitle = "Neural AI";
+            DeviceDashboard.NavDisplayTitle = "Device & Vault";
+            PrivacyOverview.NavDisplayTitle = "Privacy & DNS";
+            Firewall.NavDisplayTitle = "Firewall & Network";
 
             NavigationPages.Add(SimpleHome);
-            NavigationPages.Add(Firewall);
-            NavigationPages.Add(PrivacyOverview);
-            NavigationPages.Add(ThreatShield);
-            NavigationPages.Add(DeviceDashboard);
             if (!IsSlimInstallProfile)
             {
                 AgentDashboard.NavDisplayTitle = "AI Agents";
                 NavigationPages.Add(AgentDashboard);
             }
 
+            NavigationPages.Add(ThreatShield);
             NavigationPages.Add(LockTierNeural);
+            NavigationPages.Add(DeviceDashboard);
+            NavigationPages.Add(PrivacyOverview);
+            NavigationPages.Add(Firewall);
         }
         else
         {
@@ -1055,10 +1057,41 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             }
         }
 
-        if (!initialSetup && (mode is UiMode.Nano or UiMode.Mini or UiMode.Simple || previous is null || (ResolveDomainRootPage(previous) is null &&
-            !ReferenceEquals(previous, Settings) && !ReferenceEquals(previous, Support) && !ReferenceEquals(previous, AboutLockTier))))
+        if (!initialSetup)
         {
-            SelectedPage = NavigationPages[0];
+            if (mode is UiMode.Nano or UiMode.Mini)
+            {
+                SelectedPage = NavigationPages[0];
+            }
+            else if (mode == UiMode.Simple)
+            {
+                var mappedSimple = MapPageToSimpleMode(previous);
+                if (mappedSimple is not null)
+                {
+                    if (!ReferenceEquals(SelectedPage, mappedSimple))
+                    {
+                        SelectedPage = mappedSimple;
+                    }
+                }
+                else
+                {
+                    SelectedPage = NavigationPages[0];
+                }
+            }
+            else
+            {
+                // Switching to Advanced: keep the active module/utility page when it maps cleanly.
+                var keepInAdvanced = previous is not null && (
+                    ResolveDomainRootPage(previous) is not null ||
+                    ReferenceEquals(previous, Settings) ||
+                    ReferenceEquals(previous, Support) ||
+                    ReferenceEquals(previous, AboutLockTier) ||
+                    ReferenceEquals(previous, PlansAndPricing));
+                if (!keepInAdvanced)
+                {
+                    SelectedPage = NavigationPages[0];
+                }
+            }
         }
 
         _lastNavigationPage = ResolveDomainRootPage(SelectedPage) ?? NavigationPages[0];
@@ -1070,6 +1103,53 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         RebuildQuickJumpCatalog();
         SyncActiveDomainSubTabs(SelectedPage);
         RaiseNavigationStateChanged();
+    }
+
+    private PageViewModel? MapPageToSimpleMode(PageViewModel? previous)
+    {
+        if (previous is null ||
+            ReferenceEquals(previous, SimpleHome) ||
+            ReferenceEquals(previous, MiniHome) ||
+            ReferenceEquals(previous, NanoHome))
+        {
+            return null;
+        }
+
+        if (NavigationPages.Contains(previous) ||
+            ReferenceEquals(previous, Settings) ||
+            ReferenceEquals(previous, Support) ||
+            ReferenceEquals(previous, AboutLockTier) ||
+            ReferenceEquals(previous, PlansAndPricing))
+        {
+            return previous;
+        }
+
+        if (ReferenceEquals(previous, Agents) ||
+            ReferenceEquals(previous, AgentHealth) ||
+            ReferenceEquals(previous, AiAnalyst))
+        {
+            return NavigationPages.Contains(AgentDashboard) ? AgentDashboard : null;
+        }
+
+        if (ReferenceEquals(previous, DeviceShield))
+        {
+            return NavigationPages.Contains(DeviceDashboard) ? DeviceDashboard : null;
+        }
+
+        if (ReferenceEquals(previous, PrivacyShield))
+        {
+            return NavigationPages.Contains(PrivacyOverview) ? PrivacyOverview : null;
+        }
+
+        if (ReferenceEquals(previous, Overview) ||
+            ReferenceEquals(previous, Connections) ||
+            ReferenceEquals(previous, Apps) ||
+            ReferenceEquals(previous, Events))
+        {
+            return NavigationPages.Contains(Firewall) ? Firewall : null;
+        }
+
+        return null;
     }
 
     private InstallProfileSnapshot _installProfileSnapshot = InstallProfileStore.Load();
