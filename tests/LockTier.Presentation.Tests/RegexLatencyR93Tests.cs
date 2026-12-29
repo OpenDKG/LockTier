@@ -5,6 +5,7 @@ using Xunit;
 
 namespace LockTier.Presentation.Tests;
 
+[Collection("R92ProcessMetrics")]
 public sealed class RegexLatencyR93Tests
 {
     private const int InputLength = 64 * 1024;
@@ -76,6 +77,9 @@ public sealed class RegexLatencyR93Tests
         var repeatedPgp = RepeatTo("-----BEGIN PGP PRIVATE KEY BLOCK-----");
         var repeatedA = new string('a', InputLength);
         var hexLike = "postgres://a:" + new string('b', InputLength - 13);
+
+        // Warm up JIT + static regex caches before measuring 64KB linear-time inspection budget.
+        _ = gateway.InspectOutboundPayload("warmup", "/v1/chat/completions");
 
         var sw = Stopwatch.StartNew();
         _ = gateway.InspectOutboundPayload(repeatedBegin, "/v1/chat/completions");
