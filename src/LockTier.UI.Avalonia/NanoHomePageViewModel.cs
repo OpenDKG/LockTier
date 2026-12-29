@@ -97,9 +97,11 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
         }
     }
 
-    public bool HasWarningIssue => !HasCriticalIssue && (IssueCount > 0 || (ActiveShieldsCount > 0 && ActiveShieldsCount < 6));
+    public int TotalShieldsCount => Math.Max(1, DefenseRingSegments.Count);
 
-    public bool IsHealthy => !HasCriticalIssue && IssueCount == 0 && ActiveShieldsCount >= 6;
+    public bool HasWarningIssue => !HasCriticalIssue && (IssueCount > 0 || (ActiveShieldsCount > 0 && ActiveShieldsCount < TotalShieldsCount));
+
+    public bool IsHealthy => !HasCriticalIssue && IssueCount == 0 && ActiveShieldsCount >= TotalShieldsCount;
 
     public bool IsAllPaused => ActiveShieldsCount == 0;
 
@@ -159,12 +161,12 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
                 return Mini.AttentionItems[0].Title;
             }
 
-            if (ActiveShieldsCount < 6)
+            if (ActiveShieldsCount < TotalShieldsCount)
             {
-                return $"{ActiveShieldsCount}/6 shields active";
+                return $"{ActiveShieldsCount}/{TotalShieldsCount} shields active";
             }
 
-            return "All 6 shields protected";
+            return $"All {TotalShieldsCount} shields protected";
         }
     }
 

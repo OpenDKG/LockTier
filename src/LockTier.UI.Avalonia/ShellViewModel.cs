@@ -1470,9 +1470,13 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             {
                 _trayProtectionTimer.StopTimer();
                 _monitor.Start();
-                MiniHome.Activate();
-                RefreshStatus();
             }
+
+            // Always activate & sync MiniHome when opening the tray Nano flyout — even when
+            // the main window is currently visible in Simple or Advanced mode (where MiniHome
+            // is inactive and would otherwise render stale shield states).
+            MiniHome.Activate();
+            RefreshStatus();
         }
         else if (!_presentationVisible)
         {
@@ -1485,6 +1489,10 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             _traffic.Stop();
             _monitor.Stop();
             _trayProtectionTimer.Start();
+        }
+        else if (!ReferenceEquals(_activePage, MiniHome) && !ReferenceEquals(_activePage, NanoHome))
+        {
+            MiniHome.Deactivate();
         }
     }
 
