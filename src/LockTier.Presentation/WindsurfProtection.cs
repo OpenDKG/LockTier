@@ -32,8 +32,14 @@ public sealed class WindsurfProtection
 
     public WindsurfProtection(string? userProfile = null, string? localAppData = null)
     {
-        _userProfile = userProfile ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        _localAppData = localAppData ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var fallbackHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        _userProfile = !string.IsNullOrWhiteSpace(userProfile)
+            ? userProfile
+            : (!string.IsNullOrWhiteSpace(fallbackHome) ? fallbackHome : Environment.GetEnvironmentVariable("HOME") ?? string.Empty);
+        var fallbackLocal = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        _localAppData = !string.IsNullOrWhiteSpace(localAppData)
+            ? localAppData
+            : (!string.IsNullOrWhiteSpace(fallbackLocal) ? fallbackLocal : Path.Combine(_userProfile, ".local", "share"));
         _allowSystemPython = localAppData is null;
     }
 
