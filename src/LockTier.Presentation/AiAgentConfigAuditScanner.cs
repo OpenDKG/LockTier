@@ -28,7 +28,7 @@ public sealed record AiConfigAuditFinding(
 /// </summary>
 public static class AiAgentConfigAuditScanner
 {
-    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(500);
     private const int MaxFileSizeBytes = 512 * 1024;
 
     private static readonly Regex HookTriggerRegex = new(
@@ -1953,7 +1953,7 @@ public static class AiAgentConfigAuditScanner
                 var seenJobsSection = false;
                 foreach (var rawLine in block.Split('\n'))
                 {
-                    if (rawLine.TrimStart().Equals("jobs:", StringComparison.OrdinalIgnoreCase) &&
+                    if (rawLine.Trim().Equals("jobs:", StringComparison.OrdinalIgnoreCase) &&
                         !rawLine.StartsWith(' '))
                     {
                         seenJobsSection = true;
