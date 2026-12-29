@@ -1797,6 +1797,9 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     [ObservableProperty]
     private string _selectedSpecialistFilter = "All";
 
+    [ObservableProperty]
+    private string _searchQuery = string.Empty;
+
     public IReadOnlyList<string> SpecialistFilters { get; } = ["All", "AI Agent & Text", "Endpoint & Network"];
 
     public string NeuralSpecialistRingSummary
@@ -1816,6 +1819,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     partial void OnEndpointNetEnabledChanged(bool value) => PersistSpecialistSettings();
     partial void OnAutoBlockUntrustedHighConfChanged(bool value) => PersistSpecialistSettings();
     partial void OnSelectedSpecialistFilterChanged(string value) => RebuildFilteredFindings();
+    partial void OnSearchQueryChanged(string value) => RebuildFilteredFindings();
 
     private void PersistSpecialistSettings()
     {
@@ -3337,6 +3341,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         HighConfCount = Findings.Count(f => f.HighConfidence);
         AdvisoryCount = Findings.Count(f => !f.HighConfidence);
 
+        var q = (SearchQuery ?? string.Empty).Trim();
         var desired = Findings.Where(f =>
             (SelectedFilter switch
             {
@@ -3349,7 +3354,12 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
                 "AI Agent & Text" => string.Equals(f.SpecialistTag, "text_agent", StringComparison.Ordinal),
                 "Endpoint & Network" => string.Equals(f.SpecialistTag, "endpoint_net", StringComparison.Ordinal),
                 _ => true,
-            })).ToList();
+            }) &&
+            (q.Length == 0 ||
+             f.AppFamily.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+             f.Family.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+             f.ConceptsSummary.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+             f.Detail.Contains(q, StringComparison.OrdinalIgnoreCase))).ToList();
 
         var prev = SelectedFinding;
         FilteredFindings.Clear();

@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="clr-namespace:LockTier.UI.Avalonia.Controls"
+             xmlns:presentation="using:LockTier.Presentation"
              x:Class="LockTier.UI.Avalonia.Views.LockTierNeuralDashboardView">
   <UserControl.Styles>
     <Style Selector=":is(TextBlock).tone-fail">
@@ -99,7 +100,7 @@
             <Button Content="Test Neural" Classes="primary" Command="{Binding TestNeuralCommand}" Padding="11,5" Margin="0,2,8,2" Cursor="Hand" />
             <Button Content="{Binding UpdateModelButtonText}" Classes.primary="{Binding IsModelUpdateAvailable}"
                     Command="{Binding DownloadSignedModelCommand}" Padding="10,5" Margin="0,2,8,2" Cursor="Hand"
-                    ToolTip.Tip="Sync the ECDSA P-256 signed LockTier Neural model package (~4.7 MB)" />
+                    ToolTip.Tip="Sync the ECDSA P-256 signed LockTier Neural model package (~6.2 MB Dual-Specialist v2)" />
             <Button Content="Open Full Observatory" Command="{Binding OpenObservatoryCommand}" Padding="10,5" Margin="0,2,0,2" Cursor="Hand"
                     ToolTip.Tip="Open the live LockTier Neural AI behavioral cluster in the Guard Observatory (guard.opendkg.org)" />
           </WrapPanel>
@@ -245,6 +246,8 @@
                         IsVisible="{Binding IsDetectionsTab}" />
               <ComboBox ItemsSource="{Binding SpecialistFilters}" SelectedItem="{Binding SelectedSpecialistFilter}" Width="148" Margin="0,2,8,2"
                         IsVisible="{Binding IsDetectionsTab}" />
+              <TextBox Text="{Binding SearchQuery, Mode=TwoWay}" PlaceholderText="Search detections…" Width="170" Margin="0,2,8,2"
+                       IsVisible="{Binding IsDetectionsTab}" />
               <Button Content="Refresh" Command="{Binding RefreshHealthCommand}" Padding="10,4" FontSize="11" Margin="0,2,8,2" />
               <Button Content="Clear" Command="{Binding ClearFindingsCommand}" Padding="10,4" FontSize="11" Margin="0,2,0,2" />
             </WrapPanel>
@@ -746,7 +749,7 @@
                                                     Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
             <controls:LockTierSelectableTextBlock Text="{Binding MdmStatusText}" FontSize="10.5"
                                                     Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
-            <CheckBox Content="Start Neural shield automatically with Windows"
+            <CheckBox Content="{x:Static presentation:PlatformText.StartNeuralWithOs}"
                       IsChecked="{Binding StartWithWindows, Mode=TwoWay}"
                       Foreground="{DynamicResource LockTier.TextPrimary}" />
             <CheckBox Content="Auto-sync signed model updates from guard.opendkg.org"

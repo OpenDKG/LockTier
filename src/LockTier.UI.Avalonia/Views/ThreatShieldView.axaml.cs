@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Platform.Storage;
 
 namespace LockTier.UI.Avalonia.Views;
 
@@ -16,6 +17,58 @@ public partial class ThreatShieldView : UserControl
         if (sender is Button { Tag: string filter } && DataContext is ThreatShieldPageViewModel vm)
         {
             vm.SelectedActionFilter = filter;
+        }
+    }
+
+    private async void OnBrowseDlpFolderClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not ThreatShieldPageViewModel vm)
+        {
+            return;
+        }
+
+        var top = TopLevel.GetTopLevel(this);
+        if (top?.StorageProvider is not { CanPickFolder: true } storage)
+        {
+            return;
+        }
+
+        var folders = await storage.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "Select folder to scan for exposed secrets",
+            AllowMultiple = false,
+        }).ConfigureAwait(true);
+
+        var picked = folders.Count > 0 ? folders[0].TryGetLocalPath() : null;
+        if (!string.IsNullOrWhiteSpace(picked))
+        {
+            vm.DlpFolderInput = picked;
+        }
+    }
+
+    private async void OnBrowseQuarantineFileClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not ThreatShieldPageViewModel vm)
+        {
+            return;
+        }
+
+        var top = TopLevel.GetTopLevel(this);
+        if (top?.StorageProvider is not { CanOpen: true } storage)
+        {
+            return;
+        }
+
+        var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Select file to isolate in Safe Quarantine",
+            AllowMultiple = false,
+        }).ConfigureAwait(true);
+
+        var picked = files.Count > 0 ? files[0].TryGetLocalPath() : null;
+        if (!string.IsNullOrWhiteSpace(picked))
+        {
+            vm.QuarantinePathInput = picked;
         }
     }
 }

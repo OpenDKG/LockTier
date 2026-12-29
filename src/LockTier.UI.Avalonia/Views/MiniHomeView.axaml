@@ -191,7 +191,7 @@
                                            Segments="{Binding DefenseRingSegments}"
                                            SelectedShieldId="{Binding SelectedShieldId, Mode=TwoWay}"
                                            ActiveCount="{Binding ActiveShieldsCount}"
-                                           TotalCount="6"
+                                           TotalCount="{Binding TotalShieldsCount}"
                                            TotalBlocked="{Binding TotalBlockedCount}"
                                            ActivityPulseRatio="{Binding ActivityPulseRatio}"
                                            SuccessBrush="{DynamicResource LockTier.Success}"

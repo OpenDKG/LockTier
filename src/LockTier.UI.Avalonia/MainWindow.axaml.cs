@@ -1054,7 +1054,8 @@ public partial class MainWindow : Window
 
     private void OnWindowKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Key == Key.K && e.KeyModifiers.HasFlag(KeyModifiers.Control) && _shell is { IsAdvancedMode: true })
+        var hasJumpModifier = e.KeyModifiers.HasFlag(KeyModifiers.Control) || e.KeyModifiers.HasFlag(KeyModifiers.Meta);
+        if (e.Key == Key.K && hasJumpModifier && _shell is { IsAdvancedMode: true } or { IsSimpleMode: true })
         {
             OpenQuickJumpPopup();
             e.Handled = true;

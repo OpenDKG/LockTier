@@ -218,6 +218,53 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
 
     public ObservableCollection<ShieldDecisionRow> Decisions { get; } = [];
 
+    private List<ProtectionDecision> _allDecisions = [];
+
+    [ObservableProperty]
+    private string _decisionSearchQuery = string.Empty;
+
+    [ObservableProperty]
+    private string _ruleSearchQuery = string.Empty;
+
+    partial void OnDecisionSearchQueryChanged(string value) => RebuildFilteredDecisions();
+
+    partial void OnRuleSearchQueryChanged(string value) => RebuildFilteredRules();
+
+    private void RebuildFilteredDecisions()
+    {
+        var q = (DecisionSearchQuery ?? string.Empty).Trim();
+        Decisions.Clear();
+        foreach (var decision in _allDecisions)
+        {
+            if (q.Length > 0 &&
+                !decision.AppName.Contains(q, StringComparison.OrdinalIgnoreCase) &&
+                !decision.AppPath.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            Decisions.Add(new ShieldDecisionRow(decision));
+        }
+    }
+
+    private void RebuildFilteredRules()
+    {
+        var q = (RuleSearchQuery ?? string.Empty).Trim();
+        Rules.Clear();
+        foreach (var rule in _ownedRules)
+        {
+            if (q.Length > 0 &&
+                !(rule.Spec.AppPath?.Contains(q, StringComparison.OrdinalIgnoreCase) == true ||
+                  rule.Spec.Description?.Contains(q, StringComparison.OrdinalIgnoreCase) == true ||
+                  rule.Spec.RemotePorts?.Contains(q, StringComparison.OrdinalIgnoreCase) == true))
+            {
+                continue;
+            }
+
+            Rules.Add(new FirewallRuleRow(rule));
+        }
+    }
+
     [ObservableProperty]
     private bool _hasDecisions;
 
@@ -1688,13 +1735,10 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
         IgnoredMicrosoftCount = ignoredMicrosoft;
         HasPending = PendingCount > 0;
 
-        Decisions.Clear();
-        foreach (var decision in status.Decisions.OrderByDescending(item => item.DecidedUtc))
-        {
-            Decisions.Add(new ShieldDecisionRow(decision));
-        }
+        _allDecisions = status.Decisions.OrderByDescending(item => item.DecidedUtc).ToList();
+        RebuildFilteredDecisions();
 
-        DecisionCount = Decisions.Count;
+        DecisionCount = _allDecisions.Count;
         HasDecisions = DecisionCount > 0;
         ApplyAlertFocus();
         AgentPathCount = status.AgentPaths.Count;
@@ -1993,7 +2037,6 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
                 .SendAsync<FirewallRulesSnapshot>(IpcCommandTypes.RulesQuery, null, CancellationToken.None)
                 .ConfigureAwait(true);
 
-            Rules.Clear();
             _ownedRules.Clear();
             foreach (var rule in snapshot.Rules)
             {
@@ -2003,9 +2046,10 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
                     continue;
                 }
 
-                Rules.Add(new FirewallRuleRow(rule));
                 _ownedRules.Add(rule);
             }
+
+            RebuildFilteredRules();
 
             CapabilityStatusText = snapshot.Capability.Status switch
             {

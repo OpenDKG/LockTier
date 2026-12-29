@@ -373,6 +373,8 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
     public int ActiveShieldsCount { get; private set; }
 
+    public int TotalShieldsCount { get; private set; } = 6;
+
     public int TotalBlockedCount { get; private set; }
 
     public double ActivityPulseRatio { get; private set; } = 0.25;
@@ -1898,6 +1900,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
         _defenseRingSegments = segments;
         ActiveShieldsCount = segments.Count(s => s.IsActive);
+        TotalShieldsCount = Math.Max(1, segments.Length);
 
         var networkBlocked = Math.Max(
             BlockedNetwork.Count,
@@ -1908,10 +1911,11 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         var privacyBlocked = ParseMetricCount(PrivacyShield.BlockedCountText);
 
         TotalBlockedCount = networkBlocked + agentBlocked + guardBlocked + deviceBlocked + privacyBlocked;
-        ActivityPulseRatio = Math.Clamp(ActiveShieldsCount / 6.0, 0.08, 1.0);
+        ActivityPulseRatio = Math.Clamp(ActiveShieldsCount / (double)Math.Max(1, TotalShieldsCount), 0.08, 1.0);
 
         OnPropertyChanged(nameof(DefenseRingSegments));
         OnPropertyChanged(nameof(ActiveShieldsCount));
+        OnPropertyChanged(nameof(TotalShieldsCount));
         OnPropertyChanged(nameof(TotalBlockedCount));
         OnPropertyChanged(nameof(ActivityPulseRatio));
         RaiseRightPanelProperties();

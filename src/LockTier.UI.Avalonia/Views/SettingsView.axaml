@@ -54,16 +54,24 @@
             </WrapPanel>
             <controls:LockTierSelectableTextBlock Text="{Binding CurrentVisualEffectsText}" FontSize="10"
                                                Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
-            <Button Content="Set up optional modules…" Click="OnRunOnboardingClick"
-                    Padding="12,6" Margin="0,0,8,8"
-                    ToolTip.Tip="Reopens the first-run component picker: DKG, Blackbox, community feed and sharing." />
-            <Button Content="Restore network settings" Command="{Binding RestoreNetworkSettingsCommand}"
-                    IsVisible="{Binding HasNetworkRecovery}" Padding="12,6" HorizontalAlignment="Left" Margin="0,2,0,0"
-                    ToolTip.Tip="Restores the DNS servers saved before the last protection change and removes only LockTier-owned firewall rules." />
+          </StackPanel>
+        </Border>
+
+        <Border Classes="card" Padding="16">
+          <StackPanel Spacing="8">
+            <controls:LockTierSelectableTextBlock Text="System, Modules &amp; Recovery" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
+            <WrapPanel Orientation="Horizontal">
+              <Button Content="Set up optional modules…" Click="OnRunOnboardingClick"
+                      Padding="12,6" Margin="0,0,8,6"
+                      ToolTip.Tip="Reopens the first-run component picker: DKG, Blackbox, Neural AI and optional sharing." />
+              <Button Content="Restore network settings" Command="{Binding RestoreNetworkSettingsCommand}"
+                      IsVisible="{Binding HasNetworkRecovery}" Padding="12,6" Margin="0,0,0,6"
+                      ToolTip.Tip="Restores the DNS servers saved before the last protection change and removes only LockTier-owned firewall rules." />
+            </WrapPanel>
             <controls:LockTierSelectableTextBlock Text="{Binding NetworkRecoveryStatusText}" IsVisible="{Binding HasNetworkRecovery}"
                                                FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
             <CheckBox Content="{x:Static presentation:PlatformText.HideConsoleWindowsLabel}" IsChecked="{Binding HideBackgroundWindows}"
-                      Foreground="{DynamicResource LockTier.TextPrimary}" Margin="0,4,0,0" />
+                      Foreground="{DynamicResource LockTier.TextPrimary}" Margin="0,2,0,0" />
           </StackPanel>
         </Border>
 

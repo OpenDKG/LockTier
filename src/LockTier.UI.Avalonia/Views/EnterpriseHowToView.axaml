@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="using:LockTier.UI.Avalonia.Controls"
+             xmlns:presentation="using:LockTier.Presentation"
              x:Class="LockTier.UI.Avalonia.Views.EnterpriseHowToView">
   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
     <StackPanel Margin="26,18,26,28" Spacing="14">
@@ -63,8 +64,8 @@
               <Border Background="{DynamicResource LockTier.Surface}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="6" Padding="10,8">
                 <StackPanel Spacing="2">
                   <TextBlock Text="Per-User vs Machine-Wide Paths" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
-                  <TextBlock Text="User: %LOCALAPPDATA%\LockTier\license.key" FontSize="9.5" FontFamily="Consolas, Cascadia Mono, monospace" Foreground="{DynamicResource LockTier.TextSecondary}" />
-                  <TextBlock Text="MDM:  C:\ProgramData\LockTier\license.key" FontSize="9.5" FontFamily="Consolas, Cascadia Mono, monospace" Foreground="{DynamicResource LockTier.TextSecondary}" />
+                  <TextBlock Text="{x:Static presentation:PlatformText.LicenseUserPath}" FontSize="9.5" FontFamily="Consolas, Cascadia Mono, monospace" Foreground="{DynamicResource LockTier.TextSecondary}" />
+                  <TextBlock Text="{x:Static presentation:PlatformText.LicenseMdmPath}" FontSize="9.5" FontFamily="Consolas, Cascadia Mono, monospace" Foreground="{DynamicResource LockTier.TextSecondary}" />
                 </StackPanel>
               </Border>
             </StackPanel>

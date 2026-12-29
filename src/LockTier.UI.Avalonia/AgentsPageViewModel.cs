@@ -432,6 +432,9 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
     [ObservableProperty]
     private bool _showSelfTests;
 
+    [ObservableProperty]
+    private string _activitySearchQuery = string.Empty;
+
     public string LastFalsePositiveIssueUrl { get; private set; } = string.Empty;
 
     [ObservableProperty]
