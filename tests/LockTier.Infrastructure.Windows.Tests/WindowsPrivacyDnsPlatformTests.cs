@@ -18,7 +18,7 @@ public sealed class WindowsPrivacyDnsPlatformTests
             "No non-loopback Windows DNS server was found; using encrypted DoH fallback upstream DNS. " +
             "Set an explicit upstream address if this network requires a local resolver.",
             platform.NoUpstreamWarning);
-        Assert.False(platform.RediscoversUpstreams);
+        Assert.True(platform.RediscoversUpstreams);
         Assert.Null(platform.OnResolverStarted(53));
     }
 

@@ -58,7 +58,8 @@ public static class ProtectedProcesses
         if ((IsUnder(path, WindowsRoot) && !IsWritableWindowsSubpath(path)) ||
             IsUnder(path, Path.Combine(ProgramFiles, "Microsoft")) ||
             IsUnder(path, Path.Combine(ProgramFilesX86, "Microsoft")) ||
-            (OperatingSystem.IsMacOS() && (IsMacSystemPath(path) || IsMacOwnPath(path, OwnBundleRoot))))
+            (OperatingSystem.IsMacOS() && (IsMacSystemPath(path) || IsMacOwnPath(path, OwnBundleRoot))) ||
+            (OperatingSystem.IsLinux() && IsLinuxSystemDaemonPath(path)))
         {
             return true;
         }
@@ -307,6 +308,62 @@ public static class ProtectedProcesses
 
     private static readonly string[] LinuxOwnRoots = [LinuxPackagePrefix, LinuxImageDirectory];
 
+    private static readonly string[] LinuxSystemDaemonRoots =
+        ["/usr/libexec/", "/usr/lib/systemd/", "/usr/lib/apt/", "/usr/sbin/"];
+
+    private static readonly HashSet<string> LinuxInteractiveOrLolBinNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "sh", "bash", "dash", "zsh", "ksh", "fish", "ash",
+        "curl", "wget", "python", "python2", "python3", "perl", "ruby", "php", "node",
+        "nc", "ncat", "netcat", "socat", "ssh", "scp", "sftp", "telnet", "ftp",
+    };
+
+    /// <summary>
+    /// True for root-owned Linux OS daemon paths under <c>/usr/libexec/</c>, <c>/usr/lib/systemd/</c>,
+    /// <c>/usr/lib/apt/</c>, and <c>/usr/sbin/</c>. Never matches interactive shells or LOLBins
+    /// (e.g. <c>/usr/bin/curl</c>, <c>/usr/bin/bash</c>, <c>/usr/bin/python3</c>, <c>/usr/bin/nc</c>)
+    /// or traversal paths.
+    /// </summary>
+    public static bool IsLinuxSystemDaemonPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        var trimmed = path.Trim();
+        if (!trimmed.StartsWith('/') ||
+            trimmed.Contains("/../", StringComparison.Ordinal) ||
+            trimmed.EndsWith("/..", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var matchedRoot = false;
+        foreach (var root in LinuxSystemDaemonRoots)
+        {
+            if (trimmed.StartsWith(root, StringComparison.Ordinal) && trimmed.Length > root.Length)
+            {
+                matchedRoot = true;
+                break;
+            }
+        }
+
+        if (!matchedRoot)
+        {
+            return false;
+        }
+
+        var lastSlash = trimmed.LastIndexOf('/');
+        var fileName = lastSlash >= 0 ? trimmed[(lastSlash + 1)..] : trimmed;
+        if (string.IsNullOrEmpty(fileName) || LinuxInteractiveOrLolBinNames.Contains(fileName))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
     private static readonly string[] MacSystemRoots =
         ["/System", "/usr/libexec", "/usr/sbin", "/usr/bin", "/sbin", "/bin"];
 
@@ -370,18 +427,33 @@ public static class ProtectedProcesses
 
     private static readonly HashSet<string> KnownLockTierModuleBinaries = new(StringComparer.OrdinalIgnoreCase)
     {
-        "LockTier.Service.exe",
         "LockTier.Desktop.exe",
+        "LockTier.Service.exe",
+        "LockTier.Cli.exe",
+        "locktier.exe",
+        "locktier-neurald.exe",
         "LockTier.McpServer.exe",
+        "LockTier.McpGuard.exe",
         "locktier-privacy-shield.exe",
         "locktier-agent-guard.exe",
         "locktier-dns-proxy.exe",
         "locktier-mcp-server.exe",
+        "LockTier.Setup.exe",
+        "LockTier-Setup.exe",
+        "membridged.exe",
+        "membridge-mcp.exe",
+        "LockTier.Desktop",
+        "LockTier.Service",
+        "locktier",
         "locktierd",
+        "locktier-neurald",
         "locktier-privacy-shield",
         "locktier-agent-guard",
         "locktier-dns-proxy",
         "locktier-mcp-server",
+        "locktier-mcp-guard",
+        "membridged",
+        "membridge-mcp",
     };
 
     private static bool IsKnownSignedLockTierModule(string normalizedPath)
@@ -401,6 +473,68 @@ public static class ProtectedProcesses
 
         return VerifyWindowsAuthenticode(normalizedPath);
     }
+
+    /// <summary>
+    /// True when the process or executable belongs to LockTier itself: current PID, canonical
+    /// OS install root (<see cref="IsOwnPath"/>), or an exact known LockTier binary located
+    /// directly inside <see cref="AppContext.BaseDirectory"/> (portable/Scoop/Homebrew/dev builds).
+    /// NEVER matches by bare filename alone so spoofed Temp/Downloads/user-data binaries stay flagged.
+    /// </summary>
+    public static bool IsOwnLockTierBinary(string? appPath, int processId = 0)
+    {
+        if (processId > 0 && processId == Environment.ProcessId)
+        {
+            return true;
+        }
+
+        if (string.IsNullOrWhiteSpace(appPath))
+        {
+            return false;
+        }
+
+        var trimmed = appPath.Trim();
+        if (!Path.IsPathRooted(trimmed))
+        {
+            return false;
+        }
+
+        string normalized;
+        try
+        {
+            normalized = Path.GetFullPath(trimmed);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+
+        if (IsOwnPath(normalized))
+        {
+            return true;
+        }
+
+        var baseDir = AppContext.BaseDirectory;
+        if (!string.IsNullOrWhiteSpace(baseDir))
+        {
+            var fileName = Path.GetFileName(normalized);
+            if (KnownLockTierModuleBinaries.Contains(fileName))
+            {
+                var parentDir = Path.GetDirectoryName(normalized);
+                if (!string.IsNullOrWhiteSpace(parentDir) &&
+                    string.Equals(
+                        parentDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                        baseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    public static bool IsOwnLockTierPath(string? appPath) => IsOwnLockTierBinary(appPath, 0);
 
     private static bool IsOwnPath(string normalizedPath) =>
         (OperatingSystem.IsMacOS() && IsMacOwnPath(normalizedPath, OwnBundleRoot)) ||

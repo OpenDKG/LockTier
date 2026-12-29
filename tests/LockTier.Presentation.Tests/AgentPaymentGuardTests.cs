@@ -29,10 +29,11 @@ public sealed class AgentPaymentGuardTests : IDisposable
     private AgentPaymentGuardEngine CreateEngine(
         AgentPaymentGuardPolicy? policy = null,
         LockTierGuardBloomFilter? bloom = null,
-        Func<DateTimeOffset>? clock = null)
+        Func<DateTimeOffset>? clock = null,
+        Func<string, bool>? bloomHitConfirmer = null)
     {
         var ledger = new PaymentSpendLedger(_tempDir, clock);
-        return new AgentPaymentGuardEngine(policy ?? new AgentPaymentGuardPolicy(), ledger, bloom);
+        return new AgentPaymentGuardEngine(policy ?? new AgentPaymentGuardPolicy(), ledger, bloom, bloomHitConfirmer: bloomHitConfirmer);
     }
 
     [Fact]
@@ -326,7 +327,7 @@ public sealed class AgentPaymentGuardTests : IDisposable
     {
         var drainer = "0xdead00000000000000000000000000000000beef";
         var bloom = BuildTestBloom([drainer]);
-        var engine = CreateEngine(bloom: bloom);
+        var engine = CreateEngine(bloom: bloom, bloomHitConfirmer: _ => true);
 
         // Inject invisible zero-width space U+200B inside the address to test homoglyph stripping
         var obfuscated = "0xdead\u200B00000000000000000000000000000000beef";

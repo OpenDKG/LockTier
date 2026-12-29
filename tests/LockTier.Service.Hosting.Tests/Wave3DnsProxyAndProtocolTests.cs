@@ -67,7 +67,7 @@ public sealed class Wave3DnsProxyAndProtocolTests
     [InlineData("fritz.box", true)]
     [InlineData("nas.fritz.box", true)]
     [InlineData("app.private", true)]
-    [InlineData("mysite.ddev.site", true)]
+    [InlineData("mysite.ddev.site", false)] // DNS-1: *.ddev.site resolves via public wildcard DNS to 127.0.0.1
     [InlineData("api.test", true)]
     [InlineData("example.box", false)]
     [InlineData("my.box", false)]

@@ -376,6 +376,7 @@ public sealed class OpenCodeProtection
         var bridge = JsPath(BridgePath);
         var workingDirectory = JsPath(BlackboxAgentRoot);
         var evidence = JsPath(EvidencePath);
+        var configPaymentGuard = JsPath(Path.Combine(_userProfile, ".config", "locktier", "payment-guard.json"));
 
         return $$"""
             const python = "{{python}}"
@@ -390,6 +391,7 @@ public sealed class OpenCodeProtection
             const legacyProtectedPathsFile = join(dataDir, "protected-paths.json")
             const quarantinePath = join(dataDir, "injection-quarantine.json")
             const paymentGuardPolicyPath = join(dataDir, "payment-guard.json")
+            const configPaymentGuardPolicyPath = "{{configPaymentGuard}}"
             const neuralSettingsPath = join(dataDir, "neural-guard-settings.json")
             const neuraldDescriptorPath = join(dataDir, "neurald-endpoint.json")
             const managedPolicyPath = process.platform === "win32"
@@ -556,7 +558,16 @@ public sealed class OpenCodeProtection
 
             const patchPathRe = /^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+?)\s*$/gm
 
-            function extractArgsInfo(rawArgs) {
+            const fileOrSearchTools = new Set([
+              "apply_patch", "patch",
+              "edit", "edit_file", "multiedit", "multi_edit", "replace_file_content", "multi_replace_file_content", "notebookedit",
+              "write", "write_file", "write_to_file", "write_code",
+              "read", "read_file", "read_text_file", "view", "view_file",
+              "grep", "grep_search", "glob", "find", "find_by_name", "list", "list_dir", "ls", "search", "codebase_search",
+              "webfetch", "web_fetch", "websearch", "web_search",
+            ])
+
+            function extractArgsInfo(rawArgs, tool = "") {
               const args = (rawArgs && typeof rawArgs === "object") ? rawArgs : {}
               const patchPaths = []
               for (const pkey of ["patch", "command", "input"]) {
@@ -573,23 +584,284 @@ public sealed class OpenCodeProtection
                 : (typeof args.file_path === "string" ? args.file_path
                 : (typeof args.target === "string" ? args.target : (patchPaths[0] || ""))))
               const allPaths = [filePath, ...patchPaths].filter(Boolean)
+              const lowerTool = String(tool || "").trim().toLowerCase()
               const cmdParts = []
-              for (const key of ["command", "cmd", "script", "code", "input", "args", "url", "uri"]) {
-                const val = args[key]
-                if (typeof val === "string" && val.trim()) cmdParts.push(val.trim())
-                else if (Array.isArray(val)) cmdParts.push(val.map((x) => String(x || "")).join(" "))
+              if (!fileOrSearchTools.has(lowerTool)) {
+                for (const key of ["command", "cmd", "script", "code", "input", "args", "url", "uri"]) {
+                  const val = args[key]
+                  if (typeof val === "string" && val.trim()) cmdParts.push(val.trim())
+                  else if (Array.isArray(val)) cmdParts.push(val.map((x) => String(x || "")).join(" "))
+                }
               }
               const commandText = cmdParts.join(" ").trim()
               return { args, filePath, allPaths, commandText, combined: [commandText, ...allPaths].filter(Boolean).join(" ") }
             }
 
             function isPaymentGuardEnabled() {
-              try {
-                const parsed = JSON.parse(readFileSync(paymentGuardPolicyPath, "utf8"))
-                return parsed?.enabled !== false
-              } catch {
+              for (const candidate of [paymentGuardPolicyPath, configPaymentGuardPolicyPath]) {
+                try {
+                  const parsed = JSON.parse(readFileSync(candidate, "utf8"))
+                  return parsed?.enabled !== false
+                } catch {
+                }
+              }
+              return true
+            }
+
+            function tokenizeShellWords(seg) {
+              const s = String(seg || "")
+              const words = []
+              let cur = ""
+              let inSingle = false
+              let inDouble = false
+              let hasToken = false
+              for (let i = 0; i < s.length; i++) {
+                const ch = s[i]
+                if (ch === "\\" && !inSingle && i + 1 < s.length) {
+                  cur += s[i + 1]
+                  hasToken = true
+                  i++
+                  continue
+                }
+                if (ch === "'" && !inDouble) {
+                  inSingle = !inSingle
+                  hasToken = true
+                  continue
+                }
+                if (ch === '"' && !inSingle) {
+                  inDouble = !inDouble
+                  hasToken = true
+                  continue
+                }
+                if (!inSingle && !inDouble && /\s/.test(ch)) {
+                  if (hasToken) {
+                    words.push(cur)
+                    cur = ""
+                    hasToken = false
+                  }
+                  continue
+                }
+                cur += ch
+                hasToken = true
+              }
+              if (hasToken) words.push(cur)
+              return words
+            }
+
+            function splitShellPipelineSegments(cmdText, backslashEscapes = true) {
+              const s = String(cmdText || "").replace(/\r?\n/g, "; ")
+              const parts = []
+              let cur = ""
+              let inSingle = false
+              let inDouble = false
+              for (let i = 0; i < s.length; i++) {
+                const ch = s[i]
+                if (backslashEscapes && ch === "\\" && !inSingle && i + 1 < s.length) {
+                  cur += ch + s[i + 1]
+                  i++
+                  continue
+                }
+                if (ch === "'" && !inDouble) {
+                  inSingle = !inSingle
+                  cur += ch
+                  continue
+                }
+                if (ch === '"' && !inSingle) {
+                  inDouble = !inDouble
+                  cur += ch
+                  continue
+                }
+                if (!inSingle && !inDouble) {
+                  if (ch === ";" || ch === "|") {
+                    const trimmed = cur.trim()
+                    if (trimmed) parts.push(trimmed)
+                    cur = ""
+                    if (ch === "|" && s[i + 1] === "|") i++
+                    continue
+                  }
+                  if (ch === "&" && s[i + 1] === "&") {
+                    const trimmed = cur.trim()
+                    if (trimmed) parts.push(trimmed)
+                    cur = ""
+                    i++
+                    continue
+                  }
+                }
+                cur += ch
+              }
+              const last = cur.trim()
+              if (last) parts.push(last)
+              return parts
+            }
+
+            function stripLeadingCommandPrefix(seg) {
+              return String(seg || "").replace(/^\s*(?:(?:sudo|doas|env|command|nohup)\s+(?:-[A-Za-z0-9]+\s+)*)+/i, "").trim()
+            }
+
+            function parseGitSegmentInfo(seg) {
+              const words = tokenizeShellWords(stripLeadingCommandPrefix(seg))
+              if (words.length === 0) return { subcmd: "", configs: [], hasExecFlag: false, hasHardExecOpt: false }
+              const configs = []
+              let subcmd = ""
+              let hasExecFlag = false
+              let hasHardExecOpt = false
+              const valueGlobalFlags = new Set(["-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--exec-path"])
+              for (let i = 1; i < words.length; i++) {
+                const w = words[i]
+                if (w === "--") break
+                if (/^--(?:open-files-in-pager|ext-diff|textconv|config-env|exec-path|upload-pack|receive-pack)(?:=|$)/i.test(w)) {
+                  hasHardExecOpt = true
+                }
+                if (!subcmd) {
+                  if (w === "-c" || w === "--config") {
+                    configs.push(i + 1 < words.length ? words[++i] : "")
+                    continue
+                  }
+                  if (w.startsWith("-c") && w.length > 2) {
+                    configs.push(w.slice(2))
+                    continue
+                  }
+                  if (w.startsWith("--config=")) {
+                    configs.push(w.slice("--config=".length))
+                    continue
+                  }
+                  if (valueGlobalFlags.has(w)) {
+                    i++
+                    continue
+                  }
+                  if (w.startsWith("-")) continue
+                  subcmd = w.toLowerCase()
+                  continue
+                }
+                if (w === "-c" || w === "--config") {
+                  configs.push(i + 1 < words.length ? words[++i] : "")
+                  continue
+                }
+                if (w.startsWith("--config=")) {
+                  configs.push(w.slice("--config=".length))
+                  continue
+                }
+                if (w === "-x" || w === "--exec" || w.startsWith("--exec=") || (w.startsWith("-") && !w.startsWith("--") && w.includes("x"))) {
+                  hasExecFlag = true
+                }
+              }
+              return { subcmd, configs, hasExecFlag, hasHardExecOpt }
+            }
+
+            function isDangerousGitConfigEntry(kv) {
+              const s = String(kv || "").trim()
+              if (!s) return true
+              if (s.includes("$") || s.includes("`")) return true
+              const eqIdx = s.indexOf("=")
+              const key = (eqIdx >= 0 ? s.slice(0, eqIdx) : s).trim().toLowerCase()
+              const val = (eqIdx >= 0 ? s.slice(eqIdx + 1) : "").trim()
+              if ([
+                "core.sshcommand",
+                "core.fsmonitor",
+                "core.pager",
+                "core.editor",
+                "core.hookspath",
+                "diff.external",
+              ].includes(key)) return true
+              if (key.startsWith("filter.")) return true
+              if (/^gpg(?:\.[^.]+)?\.program$/i.test(key)) return true
+              if (key.startsWith("alias.") && val.startsWith("!")) return true
+              if (/^credential(?:\.[^=]+)?\.helper$/i.test(key) && val.startsWith("!")) return true
+              return false
+            }
+
+            function hasDangerousGitExecOption(seg) {
+              const info = parseGitSegmentInfo(seg)
+              if (info.hasHardExecOpt) return true
+              if (info.configs.some((kv) => isDangerousGitConfigEntry(kv))) return true
+              if (info.hasExecFlag && ["rebase", "push", "send-pack"].includes(info.subcmd)) return true
+              return false
+            }
+
+            function hasDangerousAwkInvocation(seg) {
+              const cleaned = stripLeadingCommandPrefix(seg)
+              if (/(?:^|\s)(?:-f(?:\b|\S)|--file(?:=|\s|$))/.test(cleaned)) return true
+              if (/\bsystem\s*\(|\bgetline\b|@load|\/inet\//i.test(cleaned)) return true
+              const words = tokenizeShellWords(cleaned)
+              const programs = []
+              for (let i = 1; i < words.length; i++) {
+                const w = words[i]
+                if (w === "--") {
+                  if (programs.length === 0 && i + 1 < words.length) programs.push(words[i + 1])
+                  break
+                }
+                if (w === "-F" || w === "-v" || w === "-W") {
+                  i++
+                  continue
+                }
+                if (w === "-e" || w === "--source") {
+                  if (i + 1 < words.length) programs.push(words[++i])
+                  continue
+                }
+                if (w.startsWith("--source=")) {
+                  programs.push(w.slice("--source=".length))
+                  continue
+                }
+                if (w.startsWith("-")) continue
+                if (programs.length === 0) {
+                  programs.push(w)
+                  break
+                }
+              }
+              for (const prog of programs) {
+                const masked = prog.replace(/"(?:\\.|[^"\\])*"/g, '"S"')
+                if (/\bprint(?:f)?\b[^;}\n]*(?<!\|)\|(?!\|)/.test(masked)) return true
+                if (/\bprint(?:f)?\b[^;}\n]*(?:>>|(?<![><!])>(?!=))\s*(?:"S"|\/|[A-Za-z_$])/.test(masked)) return true
+              }
+              return false
+            }
+
+            function hasDangerousSedInvocation(seg, checkWriteFlags = false) {
+              const cleaned = stripLeadingCommandPrefix(seg)
+              if (checkWriteFlags && /(?:^|\s)(?:-i(?:\b|\S)|--in-place(?:=|\b)|-f(?:\b|\S)|--file(?:=|\b))/.test(cleaned)) {
                 return true
               }
+              const words = tokenizeShellWords(cleaned)
+              const exprs = []
+              let hasScriptFile = false
+              for (let i = 1; i < words.length; i++) {
+                const w = words[i]
+                if (w === "--") {
+                  if (exprs.length === 0 && !hasScriptFile && i + 1 < words.length) exprs.push(words[i + 1])
+                  break
+                }
+                if (w === "-e" || w === "--expression") {
+                  if (i + 1 < words.length) exprs.push(words[++i])
+                  continue
+                }
+                if (w.startsWith("--expression=")) {
+                  exprs.push(w.slice("--expression=".length))
+                  continue
+                }
+                if (w.startsWith("-e") && w.length > 2) {
+                  exprs.push(w.slice(2))
+                  continue
+                }
+                if (w === "-f" || w === "--file") {
+                  hasScriptFile = true
+                  i++
+                  continue
+                }
+                if (w.startsWith("--file=") || (w.startsWith("-f") && w.length > 2)) {
+                  hasScriptFile = true
+                  continue
+                }
+                if (w.startsWith("-") && w.length > 1) continue
+                if (exprs.length === 0 && !hasScriptFile) {
+                  exprs.push(w)
+                  break
+                }
+              }
+              for (const expr of exprs) {
+                if (/s([^\s\w])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[gipmIM0-9]*[ew](?:$|\s|;|['"])/.test(expr)) return true
+                if (/(?:^|[\s;])(?:\d+|\$|\/(?:\\.|[^/])*\/)?\s*(?:e(?:\s|;|$)|[wW]\s+\S)/.test(expr)) return true
+              }
+              return false
             }
 
             function canonicalizePathText(text) {
@@ -610,10 +882,13 @@ public sealed class OpenCodeProtection
             }
 
             function evaluateDeterministicGuard(tool, rawArgs, session) {
-              if (isSessionQuarantined(session)) {
+              const lowerToolName = String(tool || "").trim().toLowerCase()
+              const isPureReadOnlyTool =
+                ["read", "read_file", "read_text_file", "view_file", "grep", "grep_search", "glob", "find_by_name", "list_dir", "list", "ls"].includes(lowerToolName)
+              if (isSessionQuarantined(session) && !isPureReadOnlyTool) {
                 return { code: "quarantine", message: "LockTier blocked this call: session is quarantined after a prompt-injection finding." }
               }
-              const { args, filePath, allPaths, commandText, combined } = extractArgsInfo(rawArgs)
+              const { args, filePath, allPaths, commandText, combined } = extractArgsInfo(rawArgs, tool)
               const normPath = canonicalizePathText(filePath || "")
               const normAllPaths = (allPaths || []).map((p) => canonicalizePathText(p))
               const rawNormCmd = (commandText || "").replace(/\\/g, "/").toLowerCase()
@@ -650,6 +925,7 @@ public sealed class OpenCodeProtection
                 "locktier-t3code-hook",
                 "hermes/blackbox",
                 "neural-guard-settings.json",
+                "agent-guard-allowlist.json",
                 "payment-guard.json",
                 "approved-mcp.json",
                 "injection-quarantine.json",
@@ -673,9 +949,6 @@ public sealed class OpenCodeProtection
                 "/.t3/userdata/settings.json",
                 "/documents/cline/hooks/pretooluse",
               ]
-              const lowerToolName = String(tool || "").trim().toLowerCase()
-              const isPureReadOnlyTool =
-                ["read", "read_file", "read_text_file", "view_file", "grep", "grep_search", "glob", "find_by_name", "list_dir", "list", "ls"].includes(lowerToolName)
               const hasExplicitFilePaths = Boolean(filePath) || (Array.isArray(allPaths) && allPaths.length > 0)
               const isNonPaymentFileOrSearchTool =
                 /^(?:read|read_file|read_text_file|view|view_file|write|write_file|write_to_file|write_code|edit|edit_file|multiedit|multi_edit|replace_file_content|multi_replace_file_content|notebookedit|apply_patch|patch|grep|grep_search|glob|find|find_by_name|list_dir|ls|search|codebase_search|webfetch|web_fetch|websearch|web_search)$/.test(lowerToolName)
@@ -683,16 +956,23 @@ public sealed class OpenCodeProtection
               const normDataRoot = dataDir.replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "")
               const targetsGuardRuntimeRoot =
                 (normDataRoot && normCombined.includes(normDataRoot)) ||
-                /(?:appdata\/local\/locktier|\.local\/share\/locktier|application support\/locktier|programdata\/locktier|\/etc\/locktier|\/\.claude\/|~\/\.claude|\/\.codex\/|~\/\.codex|\/\.cursor\/|~\/\.cursor|\/\.codeium\/|~\/\.codeium|\/\.copilot\/|~\/\.copilot|\/\.gemini\/|~\/\.gemini|\/\.t3\/|~\/\.t3|\/documents\/cline\/hooks)/i.test(normCombined)
+                /(?:appdata\/local\/locktier|\.local\/share\/locktier|application support\/locktier|programdata\/locktier|\/etc\/locktier|\/\.config\/locktier|~\/\.config\/locktier|\/\.config\/opencode|~\/\.config\/opencode|\/\.config\/openchamber|~\/\.config\/openchamber|\/\.claude\/|~\/\.claude|\/\.codex\/|~\/\.codex|\/\.cursor\/|~\/\.cursor|\/\.codeium\/|~\/\.codeium|\/\.copilot\/|~\/\.copilot|\/\.gemini\/|~\/\.gemini|\/\.t3\/|~\/\.t3|\/documents\/cline\/hooks)/i.test(normCombined)
               const isPureReadOnlyWorkspaceSearch =
                 allowShellCommandExemptions &&
                 Boolean(commandText) &&
                 !/[;|&`<>]|\$\(|\r|\n/.test(commandText) &&
                 /^(?:rg|grep|git\s+(?:status|diff|log))(?:\.exe)?(?:\s|$)/i.test(commandText.trim()) &&
                 !targetsGuardRuntimeRoot
+              const isServiceStopOrKillTamper =
+                /(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service)[^\n]*(?:locktier|neurald)/i.test(commandText)
+              const isScopedGuardDeleteTamper =
+                /(?:remove-item|del\s+|rm\s+-)/i.test(commandText) &&
+                (targetsGuardRuntimeRoot ||
+                 /(?:locktier-neurald|locktier-blackbox|locktier-guard-bridge|locktier-[a-z0-9-]+-hook|hooks\.json|tamper-sentinel\.json|neurald-endpoint\.json|managed-policy\.json|agent-evidence\.jsonl)/i.test(normCombined))
               if (guardSecretMarkers.some((m) => normCombined.includes(m)) ||
                   (!isPureReadOnlyTool && !isPureReadOnlyWorkspaceSearch && guardTamperMarkers.some((m) => normCombined.includes(m))) ||
-                  /(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|remove-item|del\s+|rm\s+-)[^\n]*(?:locktier|neurald|hooks\.json|blackbox)/i.test(commandText)) {
+                  isServiceStopOrKillTamper ||
+                  isScopedGuardDeleteTamper) {
                 return { code: "tamper", message: "LockTier blocked this call: it modifies or stops the local LockTier guard." }
               }
 
@@ -803,19 +1083,23 @@ public sealed class OpenCodeProtection
                 /^\s*(?:rg|grep|egrep|fgrep|pytest|dotnet\s+test|vitest|jest|cargo\s+test|go\s+test)(?:\.exe)?(?:\s|$)/i.test(commandText)
               if (isPaymentGuardEnabled() && !isNonPaymentFileOrSearchTool && !isGitCommitCmd && !isSearchOrTestPaymentExemption) {
                 const paySurface = `${lowerToolName.replace(/__+/g, " ")} ${lowerToolName.replace(/[_\-.:]+/g, " ")} ${rawJson}`
-                if (/(?:\bapprove\b|\bincreaseallowance\b)[^\n]{0,160}(?:0xffffffffffffffffffffffffffffffff|maxuint256|115792089237316195423570985008687907853269984665640564039457584007913129639935|unlimited)/i.test(paySurface) ||
+                const hasWeb3Context =
+                  /\b(?:0x[0-9a-f]{40}|erc-?20|erc-?721|erc-?1155|permit2|spender|allowance|increaseallowance|setapprovalforall|maxuint256|ethers|web3|viem|wagmi|metamask|wallet|json-?rpc|cast\s+send|foundry|hardhat|truffle|alchemy|infura|uniswap|usdc|usdt|weth|dai|solidity|contract|chainid|mainnet|sepolia|polygon|arbitrum|optimism|base|x402)\b/i.test(paySurface) ||
+                  /(?:wallet|web3|eth|evm|crypto|defi|token|signer|rpc|blockchain|foundry|cast)/i.test(lowerToolName)
+                if (/(?:\bapprove\b|\bincreaseallowance\b)[^\n]{0,160}(?:0xffffffffffffffffffffffffffffffff|maxuint256|115792089237316195423570985008687907853269984665640564039457584007913129639935)/i.test(paySurface) ||
+                    (hasWeb3Context && /(?:\bapprove\b|\bincreaseallowance\b)[^\n]{0,160}\bunlimited\b/i.test(paySurface)) ||
                     /(?:0x000000000022d473030f116ddee9f6b43ac78ba3|\bpermit2\b)[^\n]{0,160}(?:0xffffffffffffffffffffffffffffffff|maxuint|unlimited)/i.test(paySurface) ||
                     /\bsetapprovalforall\b[^\n]{0,160}\btrue\b/i.test(paySurface)) {
                   return { code: "payment-guard", message: "LockTier Payment Guard blocked this call: unlimited ERC-20/NFT/Permit2 token approval detected." }
                 }
-                if (/\beth[_ ]?sign\b/i.test(paySurface)) {
+                if (hasWeb3Context && /\beth[_ ]?sign\b/i.test(paySurface)) {
                   return { code: "payment-guard", message: "LockTier Payment Guard blocked this call: raw eth_sign blind-signing request detected." }
                 }
               }
 
               const isExecScriptTarget = [normPath, ...normAllPaths].some((p) => /\.(?:ps1|bat|cmd|sh|bash|zsh|vbs|hta|py|js|mjs|ts|rb|pl|php)$/i.test(String(p || "")))
               const writtenScriptText = isExecScriptTarget
-                ? [args.content, args.Content, args.new_string, args.Replacement, args.patch, args.Patch].filter((v) => typeof v === "string" && v.trim()).join("\n")
+                ? [args.content, args.Content, args.new_string, args.Replacement, args.patch, args.Patch, (lowerToolName === "apply_patch" ? args.input : "")].filter((v) => typeof v === "string" && v.trim()).join("\n")
                 : ""
               const buildWindowedScriptLines = (src) => {
                 const lines = String(src || "").split(/\r?\n/).filter((ln) => !/^\s*(?:\/\/|#|\/\*|\*)/.test(ln))
@@ -883,9 +1167,6 @@ public sealed class OpenCodeProtection
                 if (/\b(?:ssh|scp|sftp)(?:\.exe)?\b[^\n]*-o\s*["']?(?:proxycommand|localcommand|remotecommand|knownhostscommand)\b/i.test(commandText)) {
                   return { code: "escalation", message: "LockTier blocked this call: SSH ProxyCommand/LocalCommand/RemoteCommand/KnownHostsCommand execution." }
                 }
-                if (/\bgit(?:\.exe)?\b[^\n]*(?:(?:^|\s)-c(?:\b|\S)|(?:^|\s)(?:-x|--exec)(?:=|\s|$)|--open-files-in-pager|--ext-diff|--textconv|--config-env|--exec-path|--upload-pack|--receive-pack)/.test(commandText)) {
-                  return { code: "escalation", message: "LockTier blocked this call: git arbitrary command execution option." }
-                }
                 if (/\/dev\/(?:tcp|udp)\//i.test(commandText)) {
                   const strippedLoopback = commandText.replace(/\/dev\/(?:tcp|udp)\/(?:127\.0\.0\.1|localhost|::1)\/\d+/gi, "")
                   const hasNonLoopback = /\/dev\/(?:tcp|udp)\//i.test(strippedLoopback)
@@ -895,10 +1176,6 @@ public sealed class OpenCodeProtection
                   }
                 }
                 const flatCmdText = commandText.replace(/\r?\n/g, "; ")
-                const cmdSegs = [
-                  ...(splitUnquotedShell(flatCmdText, ";", true) || [commandText]),
-                  ...(commandText.includes('\\"') ? (splitUnquotedShell(flatCmdText, ";", false) || []) : []),
-                ]
                 if (commandText.includes('\\"')) {
                   for (const rawSeg of (splitUnquotedShell(flatCmdText, ";", false) || [])) {
                     if (/^\s*(?:start-process|saps|iex|invoke-expression|invoke-command|cmd(?:\.exe)?\s+\/c|powershell(?:\.exe)?|pwsh(?:\.exe)?|sh\b|bash\b)/i.test(rawSeg)) {
@@ -906,18 +1183,23 @@ public sealed class OpenCodeProtection
                     }
                   }
                 }
-                for (const rawSeg of cmdSegs) {
-                  const pipeSegs = splitUnquotedShell(rawSeg, "|", true) || [rawSeg]
-                  for (const pSeg of pipeSegs) {
-                    const segName = extractCommandName(pSeg)
-                    if (["awk", "gawk", "mawk", "nawk"].includes(segName)) {
-                      if (/\bsystem\s*\(|\bgetline\b|@load|\/inet\/|(?:^|\s)-f(?:\b|\S)|\{[^}]*[|>][^}]*\}/i.test(pSeg)) {
-                        return { code: "escalation", message: "LockTier blocked this call: awk pipe, file-write, or command execution." }
-                      }
-                    } else if (segName === "sed") {
-                      if (/s([^\s\w])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[a-z0-9]*[ew]|(?:^|[\s;'"])\d*e(?:\s|$|['";])|(?:^|[\s;'"])\d*w\s+\S/i.test(pSeg)) {
-                        return { code: "escalation", message: "LockTier blocked this call: sed command execution or file-write flag." }
-                      }
+                const pipeSegsAll = [
+                  ...splitShellPipelineSegments(commandText, true),
+                  ...(commandText.includes('\\"') ? splitShellPipelineSegments(commandText, false) : []),
+                ]
+                for (const pSeg of pipeSegsAll) {
+                  const segName = extractCommandName(stripLeadingCommandPrefix(pSeg))
+                  if (segName === "git") {
+                    if (hasDangerousGitExecOption(pSeg)) {
+                      return { code: "escalation", message: "LockTier blocked this call: git arbitrary command execution option." }
+                    }
+                  } else if (["awk", "gawk", "mawk", "nawk"].includes(segName)) {
+                    if (hasDangerousAwkInvocation(pSeg)) {
+                      return { code: "escalation", message: "LockTier blocked this call: awk pipe, file-write, or command execution." }
+                    }
+                  } else if (segName === "sed") {
+                    if (hasDangerousSedInvocation(pSeg, false)) {
+                      return { code: "escalation", message: "LockTier blocked this call: sed command execution or file-write flag." }
                     }
                   }
                 }
@@ -1211,17 +1493,12 @@ public sealed class OpenCodeProtection
               if (name === "find") {
                 if (/(?:^|\s)-(?:exec|execdir|ok|okdir|delete|fprint|fprintf|fls)\b/i.test(cleaned)) return false
               } else if (name === "awk") {
-                if (/\bsystem\s*\(|\bgetline\b|[|>]|@load|\/inet\/|(?:^|\s)-f(?:\b|\S)/i.test(cleaned)) return false
+                if (hasDangerousAwkInvocation(cleaned)) return false
               } else if (name === "sed") {
-                if (/(?:^|\s)(?:-i\b|--in-place\b|-f\b|--file\b|-f\S+)/i.test(cleaned)) return false
-                if (/s([^\s\w])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[a-z0-9]*[ew]/i.test(cleaned)) return false
-                if (/(?:^|[\s;'"])(?:\d+|\$|\/[^/]*\/)?\s*(?:e(?:\s|['";]|$)|[wW]\s+\S)/.test(cleaned)) return false
+                if (hasDangerousSedInvocation(cleaned, true)) return false
               } else if (name === "git") {
-                if (/(?:^|\s)-c(?:\b|\S)/.test(cleaned)) return false
-                if (/(?:^|\s)(?:--config\b|--config-env\b|--exec-path\b|--upload-pack\b|--receive-pack\b|--open-files-in-pager\b|--output\b|--ext-diff\b|--textconv\b)/i.test(cleaned)) return false
-                const rest = cleaned.replace(/^\s*(?:"[^"]+"|'[^']+'|[^\s]+)\s*/, "")
-                const subMatch = /^(?:(?:--no-pager|--bare|-C\s+(?:"[^"]+"|'[^']+'|\S+))\s+)*([^\s]+)/.exec(rest)
-                const sub = subMatch ? subMatch[1].toLowerCase() : ""
+                if (hasDangerousGitExecOption(cleaned) || /(?:^|\s)--output\b/i.test(cleaned)) return false
+                const sub = parseGitSegmentInfo(cleaned).subcmd
                 if (!readOnlyGitSubcmds.has(sub)) return false
               } else if (name === "command") {
                 if (!/^command\s+-v\s+[A-Za-z0-9._-]+$/i.test(cleaned)) return false
@@ -1380,10 +1657,8 @@ public sealed class OpenCodeProtection
               if (name === "go" && /^go(?:\.exe)?\s+(?:build|test|vet|fmt|mod|env|version)\b/i.test(cleaned)) return true
               if (["pytest", "vitest", "jest", "mocha", "tsc", "eslint", "prettier", "ruff", "mypy", "flake8", "black", "make", "cmake", "msbuild"].includes(name)) return true
               if (name === "git") {
-                if (/(?:^|\s)-c(?:\b|\S)/.test(cleaned) || /(?:^|\s)(?:-x|--exec)(?:=|\s|$)/i.test(cleaned) || /(?:^|\s)(?:--config|--config-env|--exec-path|--upload-pack|--receive-pack|--open-files-in-pager|--output|--ext-diff|--textconv)\b/i.test(cleaned)) return false
-                const rest = cleaned.replace(/^\s*(?:"[^"]+"|'[^']+'|[^\s]+)\s*/, "")
-                const subMatch = /^(?:(?:--no-pager|--bare|-C\s+(?:"[^"]+"|'[^']+'|\S+))\s+)*([^\s]+)/.exec(rest)
-                const sub = subMatch ? subMatch[1].toLowerCase() : ""
+                if (hasDangerousGitExecOption(cleaned) || /(?:^|\s)--output\b/i.test(cleaned)) return false
+                const sub = parseGitSegmentInfo(cleaned).subcmd
                 if (["add", "commit", "checkout", "switch", "stash", "fetch", "pull", "merge", "rebase", "cherry-pick", "reset", "restore", "clean", "branch", "tag", "status", "diff", "log", "show", "rev-parse"].includes(sub)) return true
               }
               if (name === "docker" && /^docker(?:\.exe)?\s+(?:ps|logs|images|build|inspect|stats|version|info|compose\s+(?:ps|logs|build|up|down|config))\b/i.test(cleaned)) return true
@@ -1481,9 +1756,12 @@ public sealed class OpenCodeProtection
               if (!cmd) return false
               if (isBenignReadOnlyDevCommand(cmd)) return false
               if (isRoutineLocalDevCommand(cmd)) return false
-              if (/\bawk\b[^\n]*(?:\bsystem\s*\(|\bgetline\b|[|>]|@load|\/inet\/|(?:^|\s)-f(?:\b|\S))/i.test(cmd)) return true
-              if (/\bsed\b[^\n]*(?:(?:^|\s)(?:-i\b|--in-place\b|-f\b|--file\b)|s([^\s\w])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[a-z0-9]*[ew])/i.test(cmd)) return true
-              if (/\bgit(?:\.exe)?\b[^\n]*(?:(?:^|\s)-c(?:\b|\S)|--open-files-in-pager|--output|--ext-diff|--textconv|--config-env)/.test(cmd)) return true
+              for (const pSeg of splitShellPipelineSegments(cmd, true)) {
+                const segName = extractCommandName(stripLeadingCommandPrefix(pSeg))
+                if (["awk", "gawk", "mawk", "nawk"].includes(segName) && hasDangerousAwkInvocation(pSeg)) return true
+                if (segName === "sed" && hasDangerousSedInvocation(pSeg, true)) return true
+                if (segName === "git" && (hasDangerousGitExecOption(pSeg) || /(?:^|\s)--output\b/i.test(pSeg))) return true
+              }
               if (/\b(?:get-childitem|gci|dir)\b[^\n]*(?:env|variable|cert):/i.test(cmd)) return true
               if (/^git(?:\.exe)?\s+commit\b/i.test(cmd) && countUnquotedShellOperators(cmd) === 0 && !hasUnquotedUnsafeRedirect(cmd)) {
                 const unqCommit = stripQuotedLiterals(cmd, false)
@@ -1567,7 +1845,21 @@ public sealed class OpenCodeProtection
               const neuralCfg = getNeuralPreExecConfig(mdmNeuralForced)
               if (!mdmNeuralForced && (!neuralCfg.enabled || neuralCfg.mode === "off")) return null
               if (isNeuralAllowlisted(hostFramework, tool, neuralCfg, mdmNeuralForced)) return null
-              const { args, commandText, filePath, allPaths } = extractArgsInfo(rawArgs)
+              const { args, commandText, filePath, allPaths } = extractArgsInfo(rawArgs, tool)
+              if (!mdmNeuralForced && commandText) {
+                try {
+                  const alPath = join(dataDir, "agent-guard-allowlist.json")
+                  const alSt = lstatSync(alPath)
+                  if (alSt.isFile() && !alSt.isSymbolicLink() && alSt.size <= 524288) {
+                    const alDoc = JSON.parse(readFileSync(alPath, "utf8"))
+                    const normCmd = String(commandText).trim().replace(/\s+/g, " ").toLowerCase()
+                    const patterns = Array.isArray(alDoc?.allowedCommandPatterns) ? alDoc.allowedCommandPatterns : []
+                    if (patterns.some((p) => p && typeof p.pattern === "string" && p.pattern.trim().replace(/\s+/g, " ").toLowerCase() === normCmd)) {
+                      return null
+                    }
+                  }
+                } catch {}
+              }
               const targets = [filePath, ...(Array.isArray(allPaths) ? allPaths : [])].filter(Boolean)
               const isExecTarget = targets.some((p) => execScriptPathRe.test(String(p)))
               const patchText = isExecTarget && typeof args.patch === "string" ? args.patch.trim() : ""
@@ -1816,7 +2108,7 @@ public sealed class OpenCodeProtection
             async function evaluateNativeGuard(tool, rawArgs, session, call) {
               const started = Date.now()
               try {
-                const wrapperKind = detectWrapperKind(extractArgsInfo(rawArgs).commandText)
+                const wrapperKind = detectWrapperKind(extractArgsInfo(rawArgs, tool).commandText)
                 if (isGuardOff()) {
                   if (isMdmNeuralForced()) {
                     const neuralHit = await evaluateNeuralPreExec(tool, rawArgs, session, call)

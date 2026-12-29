@@ -101,6 +101,12 @@ public static class OsHardeningAuditor
                     "-NoProfile -NonInteractive -Command \"$ErrorActionPreference='Stop'; Set-SmbServerConfiguration -EnableSMB1Protocol $false -Force\"",
                     "Disabled legacy SMBv1 server protocol.",
                     "powershell -Command \"Set-SmbServerConfiguration -EnableSMB1Protocol $true -Force\""),
+                "win.hta.mshta" => RunRemediationCommand(
+                    id,
+                    regPath,
+                    @"add HKCU\Software\Classes\.hta /ve /t REG_SZ /d txtfile /f",
+                    "Hardened per-user .hta file association to open safely as plain text instead of mshta.exe.",
+                    @"reg delete HKCU\Software\Classes\.hta /f"),
                 _ => new HardeningRemediationResult(id, false, $"Check '{id}' requires manual remediation (not auto-applied for safety)."),
             };
         }
@@ -177,6 +183,12 @@ public static class OsHardeningAuditor
                     powershellPath,
                     "-NoProfile -NonInteractive -Command \"$ErrorActionPreference='Stop'; Set-SmbServerConfiguration -EnableSMB1Protocol $true -Force\"",
                     "Re-enabled legacy SMBv1 server protocol.",
+                    null),
+                "win.hta.mshta" => RunRemediationCommand(
+                    id,
+                    regPath,
+                    @"delete HKCU\Software\Classes\.hta /f",
+                    "Restored default Windows .hta file association.",
                     null),
                 _ => new HardeningRemediationResult(id, false, $"Rollback is not available for '{id}'."),
             };
@@ -365,7 +377,6 @@ public static class OsHardeningAuditor
     private static readonly (int Port, string Label)[] HighRiskAiDebugPorts =
     [
         (11434, "Ollama"),
-        (4000, "LiteLLM"),
         (8787, "LockTier Gateway"),
         (9222, "Chrome CDP"),
         (9229, "Node.js Inspector"),
@@ -379,6 +390,22 @@ public static class OsHardeningAuditor
         }
 
         return IPAddress.IsLoopback(address);
+    }
+
+    internal static bool IsTailscaleCgnatAddress(IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+
+        if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            var b = address.GetAddressBytes();
+            return b[0] == 100 && b[1] is >= 64 and <= 127;
+        }
+
+        return false;
     }
 
     internal static IReadOnlySet<int> GetAllowedExposedPortsFromEnv() =>
@@ -412,7 +439,8 @@ public static class OsHardeningAuditor
     /// </summary>
     public static HardeningCheckItem BuildExposedAiPortsCheck(
         IReadOnlyList<IPEndPoint> listeners,
-        IReadOnlySet<int>? allowedPorts = null)
+        IReadOnlySet<int>? allowedPorts = null,
+        Func<int, string?>? processNameForPort = null)
     {
         ArgumentNullException.ThrowIfNull(listeners);
 
@@ -426,7 +454,7 @@ public static class OsHardeningAuditor
                 continue;
             }
 
-            if (IsLoopbackListenAddress(ep.Address))
+            if (IsLoopbackListenAddress(ep.Address) || IsTailscaleCgnatAddress(ep.Address))
             {
                 continue;
             }
@@ -436,11 +464,24 @@ public static class OsHardeningAuditor
                 continue;
             }
 
+            var matched = false;
             foreach (var (port, label) in HighRiskAiDebugPorts)
             {
                 if (ep.Port == port && seenPorts.Add(port))
                 {
                     exposed.Add($"{port} ({label}) on {ep.Address}");
+                    matched = true;
+                }
+            }
+
+            if (!matched && ep.Port == 4000)
+            {
+                var procName = processNameForPort?.Invoke(4000);
+                if (!string.IsNullOrWhiteSpace(procName) &&
+                    procName.Contains("litellm", StringComparison.OrdinalIgnoreCase) &&
+                    seenPorts.Add(4000))
+                {
+                    exposed.Add($"4000 (LiteLLM) on {ep.Address}");
                 }
             }
         }
@@ -451,7 +492,7 @@ public static class OsHardeningAuditor
                 "ai.exposed.ports",
                 "Exposed AI / Dev Debug Ports (0.0.0.0)",
                 "PASS",
-                "No high-risk AI or debug ports (11434, 4000, 8787, 9222, 9229) are exposed on non-loopback interfaces.",
+                "No high-risk AI or debug ports (11434, 8787, 9222, 9229, or LiteLLM on 4000) are exposed on non-loopback interfaces.",
                 "None required.",
                 PlainExplanation: "Ensures local AI runtimes (Ollama, LiteLLM, LockTier Gateway) and debug ports (Chrome CDP, Node inspector) are not reachable from your LAN.");
         }
@@ -672,12 +713,24 @@ public static class OsHardeningAuditor
         Func<string?>? detectThirdPartyAv)
     {
         var items = new List<HardeningCheckItem>();
+        var thirdPartyAvChecked = false;
+        string? cachedThirdPartyAv = null;
+        string? GetThirdPartyAv()
+        {
+            if (!thirdPartyAvChecked)
+            {
+                thirdPartyAvChecked = true;
+                cachedThirdPartyAv = detectThirdPartyAv?.Invoke();
+            }
+
+            return cachedThirdPartyAv;
+        }
 
         // 1. Windows Defender Real-Time Protection (or active 3rd-party AV/EDR via SecurityCenter2)
         var rtp = readDword(@"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection", "DisableRealtimeMonitoring");
         if (!rtp.Succeeded || rtp.Value == 1)
         {
-            var thirdPartyAv = detectThirdPartyAv?.Invoke();
+            var thirdPartyAv = GetThirdPartyAv();
             if (!string.IsNullOrWhiteSpace(thirdPartyAv))
             {
                 items.Add(new HardeningCheckItem(
@@ -722,8 +775,9 @@ public static class OsHardeningAuditor
 
         // 2. Controlled Folder Access (Ransomware Protection)
         var cfa = ReadWindowsCfaEffectiveValue(readDword, readCfaFallback);
-        items.Add(cfa.Succeeded && cfa.Value == 1
-            ? new HardeningCheckItem(
+        if (cfa.Succeeded && cfa.Value == 1)
+        {
+            items.Add(new HardeningCheckItem(
                 "win.defender.cfa",
                 "Controlled Folder Access (Anti-Ransomware)",
                 "PASS",
@@ -731,8 +785,22 @@ public static class OsHardeningAuditor
                 "powershell -Command \"Set-MpPreference -EnableControlledFolderAccess Enabled\"",
                 CanAutoRemediate: true,
                 RollbackCommand: "powershell -Command \"Set-MpPreference -EnableControlledFolderAccess Disabled\"",
-                PlainExplanation: "Blocks untrusted apps and ransomware from modifying or encrypting files in Documents and Desktop.")
-            : new HardeningCheckItem(
+                PlainExplanation: "Blocks untrusted apps and ransomware from modifying or encrypting files in Documents and Desktop."));
+        }
+        else if (!string.IsNullOrWhiteSpace(GetThirdPartyAv()))
+        {
+            items.Add(new HardeningCheckItem(
+                "win.defender.cfa",
+                "Controlled Folder Access (Anti-Ransomware)",
+                "PASS",
+                $"Third-party antivirus/EDR is active ({GetThirdPartyAv()!.Trim()}); Windows Defender Controlled Folder Access is managed by it.",
+                "Manage ransomware folder protection in your active antivirus/EDR console.",
+                CanAutoRemediate: false,
+                PlainExplanation: "Blocks untrusted apps and ransomware from modifying or encrypting files in Documents and Desktop."));
+        }
+        else
+        {
+            items.Add(new HardeningCheckItem(
                 "win.defender.cfa",
                 "Controlled Folder Access (Anti-Ransomware)",
                 "WARN",
@@ -745,6 +813,7 @@ public static class OsHardeningAuditor
                 CanAutoRemediate: true,
                 RollbackCommand: "powershell -Command \"Set-MpPreference -EnableControlledFolderAccess Disabled\"",
                 PlainExplanation: "Blocks untrusted apps and ransomware from modifying or encrypting files in Documents and Desktop."));
+        }
 
         // 3. LSA Protection (RunAsPPL / RunAsPPLBoot)
         var ppl = readDword(@"SYSTEM\CurrentControlSet\Control\Lsa", "RunAsPPL");
@@ -806,6 +875,33 @@ public static class OsHardeningAuditor
                     CanAutoRemediate: true,
                     RollbackCommand: "powershell -Command \"Set-SmbServerConfiguration -EnableSMB1Protocol $true -Force\"",
                     PlainExplanation: "Disables an obsolete Windows file-sharing protocol commonly exploited by network worms and ransomware."));
+
+        // 4b. HTML Application (.hta / mshta.exe) FileFix hardening (reversible per-user association)
+        var htaHardened = IsWindowsHtaAssociationHardened();
+        items.Add(new HardeningCheckItem(
+            "win.hta.mshta",
+            "HTML Application (.hta / mshta.exe) Association",
+            htaHardened ? "PASS" : "WARN",
+            htaHardened
+                ? "Per-user .hta files are safely associated with plain text (txtfile) instead of mshta.exe."
+                : ".hta files are still associated with mshta.exe (common FileFix/ClickFix execution vector).",
+            @"reg add HKCU\Software\Classes\.hta /ve /t REG_SZ /d txtfile /f",
+            CanAutoRemediate: true,
+            RollbackCommand: @"reg delete HKCU\Software\Classes\.hta /f",
+            PlainExplanation: "Prevents double-clicked or File Explorer-launched .hta files from executing scripts via mshta.exe; reversible in 1 click."));
+
+        // 4c. Passive audit of File Explorer TypedPaths for ClickFix / FileFix command history
+        var suspiciousTypedPaths = AuditWindowsExplorerTypedPaths();
+        items.Add(new HardeningCheckItem(
+            "win.explorer.typedpaths",
+            "File Explorer Address Bar (TypedPaths) Audit",
+            suspiciousTypedPaths.Count == 0 ? "PASS" : "WARN",
+            suspiciousTypedPaths.Count == 0
+                ? "No suspicious shell, mshta, finger, or remote-script commands found in Explorer TypedPaths."
+                : $"Found {suspiciousTypedPaths.Count} suspicious command entry(ies) in Explorer TypedPaths history (passive audit).",
+            "Review HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\TypedPaths and clear unexpected command entries.",
+            CanAutoRemediate: false,
+            PlainExplanation: "Passively checks Windows File Explorer address-bar history for FileFix/ClickFix command lures."));
 
         // 5. Privacy Shield / LockTier Local DNS (must be a valid, enabled settings file at the
         // data directory actually used by the service/CLI, not merely any stale file existing).
@@ -1214,5 +1310,80 @@ public static class OsHardeningAuditor
         {
             return null;
         }
+    }
+
+    internal static bool IsSuspiciousTypedPathEntry(string? entry)
+    {
+        if (string.IsNullOrWhiteSpace(entry))
+        {
+            return false;
+        }
+
+        var trimmed = entry.Trim();
+        if (trimmed.Contains("mshta", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Contains(".hta", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Contains("powershell", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Contains("pwsh", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Contains("cmd /c", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Contains("cmd.exe", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Contains("finger ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Contains("curl ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Contains("http://", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Contains("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsWindowsHtaAssociationHardened()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return true;
+        }
+
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\.hta");
+            var val = key?.GetValue(null) as string;
+            return string.Equals(val?.Trim(), "txtfile", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static List<string> AuditWindowsExplorerTypedPaths()
+    {
+        var suspicious = new List<string>();
+        if (!OperatingSystem.IsWindows())
+        {
+            return suspicious;
+        }
+
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\TypedPaths");
+            if (key is null)
+            {
+                return suspicious;
+            }
+
+            foreach (var name in key.GetValueNames())
+            {
+                if (key.GetValue(name) is string val && IsSuspiciousTypedPathEntry(val))
+                {
+                    suspicious.Add(name);
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return suspicious;
     }
 }

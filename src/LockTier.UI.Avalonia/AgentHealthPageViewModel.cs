@@ -22,6 +22,8 @@ public sealed class AgentHealthPageViewModel : PageViewModel, IActivatablePage
 
     public SecurityPageViewModel Security { get; }
 
+    public AiHarnessPrivacySectionViewModel AiHarnessPrivacy { get; } = new();
+
     public void Activate() => AgentActivity.Activate();
 
     public void Deactivate() => AgentActivity.Deactivate();

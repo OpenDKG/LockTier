@@ -254,7 +254,7 @@ public sealed class OpenDkgRelayClient : IDisposable
                ?? new OpenDkgRelayFindingsResult { Ok = false };
     }
 
-    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(500);
 
     private static readonly (Regex Pattern, string Replacement)[] SummaryRedactionRules =
     [

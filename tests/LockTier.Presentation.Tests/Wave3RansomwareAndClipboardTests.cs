@@ -183,35 +183,76 @@ public sealed class Wave3RansomwareAndClipboardTests : IDisposable
     [Fact]
     public void TP_and_FP_ambiguous_dev_extensions_require_4kb_printable_text_low_entropy_and_never_exempt_royal_or_cactus()
     {
-        using var watcher = new AntiRansomwareWatcher(_ => { }, watchedPaths: Array.Empty<string>());
+        var t0 = DateTimeOffset.UtcNow;
 
-        // TP: .royal and .cactus are NEVER exempt even with benign plaintext
-        var royalFile = Path.Combine(_tempDir.FullName, "notes.royal");
-        var cactusFile = Path.Combine(_tempDir.FullName, "notes.cactus");
-        File.WriteAllText(royalFile, "benign plaintext content");
-        File.WriteAllText(cactusFile, "benign plaintext content");
-        Assert.NotNull(watcher.EvaluateFileEvent(royalFile, isRename: false));
-        Assert.NotNull(watcher.EvaluateFileEvent(cactusFile, isRename: false));
+        // TP: unambiguous ransomware extension (.lockbit) alerts immediately even on a single plaintext file
+        using (var singleWatcher = new AntiRansomwareWatcher(_ => { }, watchedPaths: Array.Empty<string>()))
+        {
+            var lockbitFile = Path.Combine(_tempDir.FullName, "notes.lockbit");
+            File.WriteAllText(lockbitFile, "benign plaintext content");
+            Assert.NotNull(singleWatcher.EvaluateFileEvent(lockbitFile, isRename: false, nowUtc: t0));
+        }
 
-        // TP: .inc with 256-byte ASCII prefix followed by high-entropy binary after byte 256 MUST alert
-        var polyglotInc = Path.Combine(_tempDir.FullName, "polyglot.inc");
-        var polyglotBytes = new byte[4096];
-        var asciiPrefix = Encoding.UTF8.GetBytes(new string('A', 300));
-        Buffer.BlockCopy(asciiPrefix, 0, polyglotBytes, 0, asciiPrefix.Length);
-        var tail = MakeRandomBytes(4096 - 300, 601);
-        Buffer.BlockCopy(tail, 0, polyglotBytes, 300, tail.Length);
-        File.WriteAllBytes(polyglotInc, polyglotBytes);
-        Assert.NotNull(watcher.EvaluateFileEvent(polyglotInc, isRename: false));
+        // AR-1: .royal and .cactus are burst-gated (>= 3 in <= 3s) and NEVER exempt even with benign plaintext
+        using (var royalWatcher = new AntiRansomwareWatcher(_ => { }, watchedPaths: Array.Empty<string>()))
+        {
+            RansomwareAlert? alert = null;
+            for (var i = 0; i < 3; i++)
+            {
+                var royalFile = Path.Combine(_tempDir.FullName, $"notes-{i}.royal");
+                File.WriteAllText(royalFile, "benign plaintext content");
+                alert = royalWatcher.EvaluateFileEvent(royalFile, isRename: false, nowUtc: t0.AddMilliseconds(i * 100));
+            }
 
-        // FP: .inc with valid UTF-8 printable text and entropy < 6.2 is benign
-        var utf8Inc = Path.Combine(_tempDir.FullName, "header.inc");
-        File.WriteAllText(utf8Inc, "<?php\n// Benign PHP include header\n$title = 'LockTier';\n?>\n", Encoding.UTF8);
-        Assert.Null(watcher.EvaluateFileEvent(utf8Inc, isRename: false));
+            Assert.NotNull(alert);
+            Assert.Equal("ioc:behavior:ransomware-ext:royal", alert!.Indicator);
+        }
 
-        // FP: .inc with UTF-16 LE BOM printable text and entropy < 6.2 is benign
-        var utf16Inc = Path.Combine(_tempDir.FullName, "strings_utf16.inc");
-        File.WriteAllText(utf16Inc, "key=value\r\napp=LockTier\r\n", Encoding.Unicode);
-        Assert.Null(watcher.EvaluateFileEvent(utf16Inc, isRename: false));
+        using (var cactusWatcher = new AntiRansomwareWatcher(_ => { }, watchedPaths: Array.Empty<string>()))
+        {
+            RansomwareAlert? alert = null;
+            for (var i = 0; i < 3; i++)
+            {
+                var cactusFile = Path.Combine(_tempDir.FullName, $"notes-{i}.cactus");
+                File.WriteAllText(cactusFile, "benign plaintext content");
+                alert = cactusWatcher.EvaluateFileEvent(cactusFile, isRename: false, nowUtc: t0.AddMilliseconds(i * 100));
+            }
+
+            Assert.NotNull(alert);
+            Assert.Equal("ioc:behavior:ransomware-ext:cactus", alert!.Indicator);
+        }
+
+        // TP: .inc burst with 256-byte ASCII prefix followed by high-entropy binary after byte 256 MUST alert
+        using (var incBurstWatcher = new AntiRansomwareWatcher(_ => { }, watchedPaths: Array.Empty<string>()))
+        {
+            RansomwareAlert? alert = null;
+            for (var i = 0; i < 3; i++)
+            {
+                var polyglotInc = Path.Combine(_tempDir.FullName, $"polyglot-{i}.inc");
+                var polyglotBytes = new byte[4096];
+                var asciiPrefix = Encoding.UTF8.GetBytes(new string('A', 300));
+                Buffer.BlockCopy(asciiPrefix, 0, polyglotBytes, 0, asciiPrefix.Length);
+                var tail = MakeRandomBytes(4096 - 300, 601 + i);
+                Buffer.BlockCopy(tail, 0, polyglotBytes, 300, tail.Length);
+                File.WriteAllBytes(polyglotInc, polyglotBytes);
+                alert = incBurstWatcher.EvaluateFileEvent(polyglotInc, isRename: false, nowUtc: t0.AddMilliseconds(i * 100));
+            }
+
+            Assert.NotNull(alert);
+            Assert.Equal("ioc:behavior:ransomware-ext:inc", alert!.Indicator);
+        }
+
+        // FP: single .inc with valid UTF-8 or UTF-16 LE BOM printable text and entropy < 6.2 is benign
+        using (var fpWatcher = new AntiRansomwareWatcher(_ => { }, watchedPaths: Array.Empty<string>()))
+        {
+            var utf8Inc = Path.Combine(_tempDir.FullName, "header.inc");
+            File.WriteAllText(utf8Inc, "<?php\n// Benign PHP include header\n$title = 'LockTier';\n?>\n", Encoding.UTF8);
+            Assert.Null(fpWatcher.EvaluateFileEvent(utf8Inc, isRename: false, nowUtc: t0));
+
+            var utf16Inc = Path.Combine(_tempDir.FullName, "strings_utf16.inc");
+            File.WriteAllText(utf16Inc, "key=value\r\napp=LockTier\r\n", Encoding.Unicode);
+            Assert.Null(fpWatcher.EvaluateFileEvent(utf16Inc, isRename: false, nowUtc: t0.AddSeconds(10)));
+        }
     }
 
     [Fact]
@@ -251,12 +292,14 @@ public sealed class Wave3RansomwareAndClipboardTests : IDisposable
             }
         }
 
-        // TP: 12 deletions correlated with recent creates/modifies DO alert
+        // TP: 12 deletions correlated with recent high-entropy creates/modifies DO alert (AR-4)
         using (var watcher = new AntiRansomwareWatcher(_ => { }, watchedPaths: Array.Empty<string>()))
         {
             for (var i = 0; i < 4; i++)
             {
-                watcher.EvaluateFileEvents($@"C:\Users\demo\Documents\new-{i}.dat", isRename: false, nowUtc: t0.AddMilliseconds(i * 20));
+                var encPath = Path.Combine(_tempDir.FullName, $"encrypted-{i}.dat");
+                File.WriteAllBytes(encPath, MakeRandomBytes(4096, 800 + i));
+                watcher.EvaluateFileEvents(encPath, isRename: false, nowUtc: t0.AddMilliseconds(i * 20));
             }
 
             RansomwareAlert? alert = null;
@@ -269,11 +312,11 @@ public sealed class Wave3RansomwareAndClipboardTests : IDisposable
             Assert.Equal("ioc:behavior:ransomware-mass-delete-burst", alert!.Indicator);
         }
 
-        // TP: 40 uncorroborated deletions across >= 2 folders DO alert
+        // TP: 60 uncorroborated deletions across >= 2 folders DO alert (AR-4 raised threshold from 40 to 60)
         using (var watcher = new AntiRansomwareWatcher(_ => { }, watchedPaths: Array.Empty<string>()))
         {
             RansomwareAlert? alert = null;
-            for (var i = 0; i < 40; i++)
+            for (var i = 0; i < 60; i++)
             {
                 var dir = i % 2 == 0 ? @"C:\Users\demo\Documents" : @"C:\Users\demo\Desktop";
                 alert = watcher.EvaluateFileDeleted(Path.Combine(dir, $"file-{i}.docx"), t0.AddMilliseconds(i * 30));
@@ -520,11 +563,15 @@ public sealed class Wave3RansomwareAndClipboardTests : IDisposable
         Assert.Equal(ClipboardVerdict.Block, fastSol.Verdict);
         Assert.True(fastSol.ShouldAutoClear);
 
-        // TP: Linux 3s clipper window catches EVM swap at 2.5s and ignores at 4.0s
+        // TP: Linux 3s clipper window hard-blocks instant EVM swap (<= 1.5s), warns at 2.5s (> 1.5s), and ignores at 4.0s
         const string evm1 = "0x1111111111111111111111111111111111111111";
         const string evm2 = "0x2222222222222222222222222222222222222222";
+        var linuxInstantEvm = ClipboardClickFixGuard.Inspect(evm2, evm1, TimeSpan.FromSeconds(0.8), cryptoClipperWindow: TimeSpan.FromSeconds(3));
+        Assert.Equal(ClipboardVerdict.Block, linuxInstantEvm.Verdict);
+        Assert.True(linuxInstantEvm.ShouldAutoClear);
         var linuxInWindow = ClipboardClickFixGuard.Inspect(evm2, evm1, TimeSpan.FromSeconds(2.5), cryptoClipperWindow: TimeSpan.FromSeconds(3));
-        Assert.Equal(ClipboardVerdict.Block, linuxInWindow.Verdict);
+        Assert.Equal(ClipboardVerdict.Warn, linuxInWindow.Verdict);
+        Assert.False(linuxInWindow.ShouldAutoClear);
         var linuxOutsideWindow = ClipboardClickFixGuard.Inspect(evm2, evm1, TimeSpan.FromSeconds(4.0), cryptoClipperWindow: TimeSpan.FromSeconds(3));
         Assert.Equal(ClipboardVerdict.Clean, linuxOutsideWindow.Verdict);
     }

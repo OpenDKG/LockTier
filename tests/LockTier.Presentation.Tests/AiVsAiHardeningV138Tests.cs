@@ -88,7 +88,9 @@ public sealed class AiVsAiHardeningV138Tests
             new IPEndPoint(IPAddress.IPv6Any, 9229),
         };
 
-        var check = OsHardeningAuditor.BuildExposedAiPortsCheck(listeners);
+        var check = OsHardeningAuditor.BuildExposedAiPortsCheck(
+            listeners,
+            processNameForPort: port => port == 4000 ? "litellm" : null);
         Assert.Equal("ai.exposed.ports", check.Id);
         Assert.Equal("WARN", check.Status);
         Assert.Contains("11434", check.Detail, StringComparison.Ordinal);
@@ -97,6 +99,12 @@ public sealed class AiVsAiHardeningV138Tests
         Assert.Contains("9222", check.Detail, StringComparison.Ordinal);
         Assert.Contains("9229", check.Detail, StringComparison.Ordinal);
         Assert.Contains("127.0.0.1", check.Remediation, StringComparison.Ordinal);
+
+        // OS-3: port 4000 without a LiteLLM process name must not false-positive on dev servers.
+        var devPort4000 = OsHardeningAuditor.BuildExposedAiPortsCheck(
+            [new IPEndPoint(IPAddress.Any, 4000)],
+            processNameForPort: _ => "node");
+        Assert.Equal("PASS", devPort4000.Status);
     }
 
     [Fact]

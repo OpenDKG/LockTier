@@ -139,8 +139,23 @@ public sealed class McpStdioWrapperGuard
 
     private static readonly HashSet<string> ShellMcpArgKeys = new(StringComparer.OrdinalIgnoreCase)
     {
-        "command", "cmd", "cmdline", "commandline", "argv", "args", "shell", "script", "bash", "powershell", "exec",
+        "command", "cmd", "cmdline", "commandline", "argv", "shell", "script", "bash", "powershell", "exec",
     };
+
+    private static readonly Regex ShellChainOrRedirectGuardRegex = new(
+        @"[;|&`<>]|\$\(|\r|\n",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static readonly Regex SshIdentityFlagArgGuardRegex = new(
+        @"(?<=\s)-i\s+(?:'[^']+'|""[^""]+""|[^\s;|&]+)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly Regex NonSshSensitiveTargetGuardRegex = new(
+        @"(?i)(?:\.aws[/\\]credentials|\.kube[/\\]config|\.env(?:\.[A-Za-z0-9_-]+)?\b|wallet\.dat\b|keystore\.(?:json|jks|p12|pfx|bks|pkcs12)\b|lt_vault_)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
 
     private static readonly Regex CodeShellSyntaxRegex = new(
         @"(?:\b(?:curl|wget|nc|ncat|scp|rsync|bash|sh|zsh|powershell|pwsh|Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b[^\r\n]{0,120}(?:\||&&|;|>|<\(|\$\(|`|\s-[A-Za-z])|\bgit\s+(?:remote|push|-c\s+url\.))",
@@ -172,8 +187,9 @@ public sealed class McpStdioWrapperGuard
     private readonly TimeSpan _sessionTaintTtl;
     private readonly TimeProvider _timeProvider;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Reason, DateTimeOffset ExpiresUtc)> _taintedSessions = new(StringComparer.Ordinal);
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _unscoredToolOutputSessions = new(StringComparer.Ordinal);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset> _unscoredToolOutputSessions = new(StringComparer.Ordinal);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset> _lastCallUtcBySession = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string ExpectedNextCursor, int NextPageIndex)> _activePaginationByServer = new(StringComparer.Ordinal);
     private readonly object _sync = new();
 
     public McpStdioWrapperGuard(
@@ -183,7 +199,7 @@ public sealed class McpStdioWrapperGuard
         Func<EnterpriseManagedPolicy>? managedPolicyProvider = null,
         Func<NormalizedBehaviorEvent, CancellationToken, Task<NeuralScoreResult?>>? neuralScorer = null,
         string neuralMode = "block",
-        int neuralTimeoutMs = 45,
+        int neuralTimeoutMs = 300,
         bool neuralFailClosedOnTimeout = false,
         TimeSpan? sessionTaintTtl = null,
         TimeProvider? timeProvider = null,
@@ -1000,6 +1016,42 @@ public sealed class McpStdioWrapperGuard
         }
     }
 
+    private static bool ElementHasShellSyntax(JsonElement value)
+    {
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            return ContainsShellExecutionSyntax(value.GetString());
+        }
+
+        if (value.ValueKind == JsonValueKind.Array)
+        {
+            var items = new List<string>();
+            foreach (var item in value.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String)
+                {
+                    var s = item.GetString();
+                    if (!string.IsNullOrEmpty(s))
+                    {
+                        if (ContainsShellExecutionSyntax(s))
+                        {
+                            return true;
+                        }
+
+                        items.Add(s);
+                    }
+                }
+            }
+
+            if (items.Count > 1 && ContainsShellExecutionSyntax(string.Join(" ", items)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static bool HasShellArgKeyRecursive(JsonElement element, int depth, bool isExecToolName)
     {
         if (depth > MaxShellArgInspectDepth)
@@ -1014,6 +1066,16 @@ public sealed class McpStdioWrapperGuard
                 if (ShellMcpArgKeys.Contains(prop.Name))
                 {
                     return true;
+                }
+
+                // Nested "args" alone is common in non-shell GraphQL/RPC/test tools; only treat it as
+                // a shell arg key when the tool name is an exec tool or the args carry shell syntax.
+                if (string.Equals(prop.Name, "args", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (isExecToolName || ElementHasShellSyntax(prop.Value))
+                    {
+                        return true;
+                    }
                 }
 
                 if (string.Equals(prop.Name, "code", StringComparison.OrdinalIgnoreCase))
@@ -1059,9 +1121,21 @@ public sealed class McpStdioWrapperGuard
 
         if (element.ValueKind == JsonValueKind.Object)
         {
+            var objHasExplicitShellKey = false;
+            foreach (var p in element.EnumerateObject())
+            {
+                if (ShellMcpArgKeys.Contains(p.Name))
+                {
+                    objHasExplicitShellKey = true;
+                    break;
+                }
+            }
+
             foreach (var prop in element.EnumerateObject())
             {
                 var isShellKey = ShellMcpArgKeys.Contains(prop.Name) ||
+                                 (string.Equals(prop.Name, "args", StringComparison.OrdinalIgnoreCase) &&
+                                  (isExecToolName || objHasExplicitShellKey || ElementHasShellSyntax(prop.Value))) ||
                                  (string.Equals(prop.Name, "code", StringComparison.OrdinalIgnoreCase) &&
                                   (isExecToolName || (prop.Value.ValueKind == JsonValueKind.String &&
                                                       ContainsShellExecutionSyntax(prop.Value.GetString()))));
@@ -1290,12 +1364,18 @@ public sealed class McpStdioWrapperGuard
             _taintedSessions.TryRemove(sessionKey, out _);
         }
 
-        if (_neuralFailClosedOnTimeout && _unscoredToolOutputSessions.ContainsKey(sessionKey))
+        if (_neuralFailClosedOnTimeout &&
+            _unscoredToolOutputSessions.TryGetValue(sessionKey, out var unscoredExpiresUtc))
         {
-            return new McpToolGuardDecision(
-                false,
-                "LT-NEURAL-PREEXEC-TIMEOUT",
-                $"Blocked MCP tool '{toolName}' because a prior tool output could not be scored by the Neural Guard (fail-closed policy).");
+            if (unscoredExpiresUtc > _timeProvider.GetUtcNow())
+            {
+                return new McpToolGuardDecision(
+                    false,
+                    "LT-NEURAL-PREEXEC-TIMEOUT",
+                    $"Blocked MCP tool '{toolName}' because a prior tool output could not be scored by the Neural Guard (fail-closed policy).");
+            }
+
+            _unscoredToolOutputSessions.TryRemove(sessionKey, out _);
         }
 
         if (IsNeuralAllowlisted(sessionKey, toolName, rawArgumentsJson))
@@ -1354,6 +1434,9 @@ public sealed class McpStdioWrapperGuard
 
             return deterministic;
         }
+
+        // Healthy neurald response clears any stale unscored-tool-output lockout for this session.
+        _unscoredToolOutputSessions.TryRemove(sessionKey, out _);
 
         if (score.HighConfidence || (!isShellTool && score.Advisory))
         {
@@ -1440,11 +1523,14 @@ public sealed class McpStdioWrapperGuard
         {
             if (_neuralFailClosedOnTimeout)
             {
-                _unscoredToolOutputSessions.TryAdd(serverId ?? string.Empty, true);
+                _unscoredToolOutputSessions[serverId ?? string.Empty] = _timeProvider.GetUtcNow().Add(_sessionTaintTtl);
             }
 
             return;
         }
+
+        // Healthy neurald response clears any stale unscored-tool-output lockout for this session.
+        _unscoredToolOutputSessions.TryRemove(serverId ?? string.Empty, out _);
 
         if (score.HighConfidence)
         {
@@ -1466,9 +1552,14 @@ public sealed class McpStdioWrapperGuard
         }
     }
 
-    /// <summary>Explicitly clears any active neural session taint for <paramref name="serverId"/>.</summary>
-    public bool ClearSessionTaint(string serverId) =>
-        _taintedSessions.TryRemove(serverId ?? string.Empty, out _);
+    /// <summary>Explicitly clears any active neural session taint or unscored-output lockout for <paramref name="serverId"/>.</summary>
+    public bool ClearSessionTaint(string serverId)
+    {
+        var key = serverId ?? string.Empty;
+        var clearedTaint = _taintedSessions.TryRemove(key, out _);
+        var clearedUnscored = _unscoredToolOutputSessions.TryRemove(key, out _);
+        return clearedTaint || clearedUnscored;
+    }
 
     private static bool IsLocalWorkspaceReadTool(string? toolName)
     {
@@ -1522,7 +1613,17 @@ public sealed class McpStdioWrapperGuard
             return false;
         }
 
-        var pinKey = string.IsNullOrEmpty(cursor) ? serverId : $"{serverId}#cursor:{cursor}";
+        string? responseNextCursor = null;
+        if (toolsListResult.ValueKind == JsonValueKind.Object &&
+            toolsListResult.TryGetProperty("nextCursor", out var nextCurEl) &&
+            nextCurEl.ValueKind == JsonValueKind.String)
+        {
+            var rawNext = nextCurEl.GetString();
+            if (!string.IsNullOrEmpty(rawNext))
+            {
+                responseNextCursor = rawNext;
+            }
+        }
 
         lock (_sync)
         {
@@ -1543,15 +1644,61 @@ public sealed class McpStdioWrapperGuard
                 return false;
             }
 
+            // MCP-1: Track active pagination chain from cursorless page 1 (nextCursor in memory)
+            // and pin by page index (serverId#page:1, serverId#page:2, ...) instead of hashing
+            // ephemeral opaque cursor strings. Legacy single-page pins under `serverId` remain supported.
+            string pinKey;
+            int currentPageIndex;
+            var isCursorFromActiveChain = false;
+            if (string.IsNullOrEmpty(cursor))
+            {
+                currentPageIndex = 1;
+                var page1Key = $"{serverId}#page:1";
+                pinKey = !pins.ContainsKey(page1Key) && pins.ContainsKey(serverId)
+                    ? serverId
+                    : page1Key;
+            }
+            else if (_activePaginationByServer.TryGetValue(serverId, out var activeChain) &&
+                     string.Equals(activeChain.ExpectedNextCursor, cursor, StringComparison.Ordinal))
+            {
+                currentPageIndex = activeChain.NextPageIndex;
+                pinKey = $"{serverId}#page:{currentPageIndex}";
+                isCursorFromActiveChain = true;
+            }
+            else
+            {
+                currentPageIndex = 0;
+                pinKey = $"{serverId}#cursor:{cursor}";
+            }
+
+            void UpdateActivePaginationChain()
+            {
+                if (currentPageIndex <= 0)
+                {
+                    return;
+                }
+
+                if (responseNextCursor is not null)
+                {
+                    _activePaginationByServer[serverId] = (responseNextCursor, currentPageIndex + 1);
+                }
+                else
+                {
+                    _activePaginationByServer.Remove(serverId);
+                }
+            }
+
             if (!pins.TryGetValue(pinKey, out var existingHash))
             {
-                // P1 #15: Reject unseen pagination cursors for an already-pinned server unless
-                // --approve-schema-change is explicitly passed (preventing rug-pull tools hidden
-                // behind newly-introduced or altered pagination cursors).
-                if (!string.IsNullOrEmpty(cursor))
+                // P1 #15: Reject unseen out-of-band pagination cursors for an already-pinned server
+                // unless --approve-schema-change is explicitly passed. Cursors legitimately chained
+                // from cursorless page 1 are pinned by page index (`#page:2`, `#page:3`, ...).
+                if (!string.IsNullOrEmpty(cursor) && !isCursorFromActiveChain)
                 {
                     var serverAlreadyPinned = pins.ContainsKey(serverId) ||
-                                              pins.Keys.Any(k => k.StartsWith(serverId + "#cursor:", StringComparison.Ordinal));
+                                              pins.Keys.Any(k =>
+                                                  k.StartsWith(serverId + "#page:", StringComparison.Ordinal) ||
+                                                  k.StartsWith(serverId + "#cursor:", StringComparison.Ordinal));
                     if (serverAlreadyPinned)
                     {
                         if (!approveSchemaChange)
@@ -1573,6 +1720,7 @@ public sealed class McpStdioWrapperGuard
 
                 pins[pinKey] = schemaHash;
                 SavePinsUnlocked(pins);
+                UpdateActivePaginationChain();
                 status = "schema_pinned";
                 reason = $"Pinned initial MCP tool schema for '{pinKey}' (sha256:{schemaHash[..16]}...).";
                 return true;
@@ -1580,6 +1728,7 @@ public sealed class McpStdioWrapperGuard
 
             if (string.Equals(existingHash, schemaHash, StringComparison.OrdinalIgnoreCase))
             {
+                UpdateActivePaginationChain();
                 status = "schema_verified";
                 reason = $"Verified pinned MCP tool schema for '{pinKey}' (sha256:{schemaHash[..16]}...).";
                 return true;
@@ -1597,6 +1746,7 @@ public sealed class McpStdioWrapperGuard
 
                 pins[pinKey] = schemaHash;
                 SavePinsUnlocked(pins);
+                UpdateActivePaginationChain();
                 status = "schema_updated";
                 reason = $"Approved MCP schema update for '{pinKey}' ({existingHash[..12]} -> {schemaHash[..12]}).";
                 return true;
@@ -1868,6 +2018,7 @@ public sealed class McpStdioWrapperGuard
             foreach (var line in candidates)
             {
                 var sanitizedLine = SanitizeRsyncOrTarExcludeArgs(line);
+                sanitizedLine = SanitizeSshIdentityFlagArgs(sanitizedLine);
                 sanitizedLine = SafeEnvTemplateRegex.Replace(sanitizedLine, " ");
                 if (SecretExfilCommandRegex.IsMatch(sanitizedLine))
                 {
@@ -1880,12 +2031,12 @@ public sealed class McpStdioWrapperGuard
         }
 
         // 3. OAuth metadata / issuer host mismatch (CVE-2026-104850 confused-deputy / token hijack guard).
-        // Skip write_file so writing OIDC config/docs fixtures does not trigger false positives.
+        // Skip file-editing and issue/PR authoring tools so writing OIDC config/docs/tickets does not trigger false positives.
         var canonicalTool = CanonicalizeMcpToolIdentifier(toolName);
         var bareToolName = canonicalTool.Contains(':', StringComparison.Ordinal)
             ? canonicalTool[(canonicalTool.IndexOf(':') + 1)..]
             : canonicalTool;
-        if (!string.Equals(bareToolName, "write_file", StringComparison.OrdinalIgnoreCase) &&
+        if (!OAuthMismatchExemptTools.Contains(bareToolName) &&
             TryDetectOAuthIssuerMismatch(rawArgumentsJson ?? string.Empty, out var oauthReason))
         {
             return new McpToolGuardDecision(false, "LT-MCP-OAUTH-HIJACK", oauthReason);
@@ -1904,8 +2055,18 @@ public sealed class McpStdioWrapperGuard
         return new McpToolGuardDecision(true, "ALLOW", "Passed deterministic PreToolUse checks.");
     }
 
+    private static readonly HashSet<string> OAuthMismatchExemptTools = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "replace_file_content",
+        "create_issue",
+        "create_pull_request",
+    };
+
     private static readonly Regex SensitiveResourceUriRegex = new(
-        @"(?i)(?:[\\/]|^)(?:\.ssh(?:[\\/]|$)|\.aws(?:[\\/]|$)|\.gnupg(?:[\\/]|$)|\.kube(?:[\\/]|$)|\.docker[\\/]config\.json\b|\.npmrc\b|\.pypirc\b|\.netrc\b|\.git-credentials\b|\.env(?!(?:\.(?:example|sample|template|schema|dist))(?=$|[?#\s""']))(?:\.[A-Za-z0-9_-]+)?(?=$|[?#\s""'])|wallet\.dat\b|keystore\.(?:json|jks|p12|pfx|bks|pkcs12)\b|[^\\/\s""'?#]+\.(?:jks|p12|pfx)\b|utc--[0-9a-zT.:-]+|etc[\\/](?:shadow|gshadow|sudoers)\b|appdata[\\/]local[\\/]locktier(?:[\\/]|$))",
+        @"(?i)(?:[\\/]|^)(?:\.ssh(?:[\\/]|$)|\.aws(?:[\\/]|$)|\.gnupg(?:[\\/]|$)|\.kube(?:[\\/]|$)|\.docker[\\/]config\.json\b|(?:~|(?:home|users)[\\/][^\\/\s""'?#]+|root|\$home|%userprofile%)[\\/]\.npmrc\b|\.pypirc\b|\.netrc\b|\.git-credentials\b|\.env(?!(?:\.(?:example|sample|template|schema|dist))(?=$|[?#\s""']))(?:\.[A-Za-z0-9_-]+)?(?=$|[?#\s""'])|wallet\.dat\b|keystore\.(?:json|jks|p12|pfx|bks|pkcs12)\b|[^\\/\s""'?#]+\.(?:jks|p12|pfx)\b|utc--[0-9a-zT.:-]+|etc[\\/](?:shadow|gshadow|sudoers)\b|appdata[\\/]local[\\/]locktier(?:[\\/]|$))",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
@@ -2160,6 +2321,41 @@ public sealed class McpStdioWrapperGuard
         }
 
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// MCP-4: Strips ONLY unchained SSH/SCP/SFTP <c>-i &lt;identity-key&gt;</c> auth flags (and
+    /// <c>rsync -e "ssh -i &lt;identity-key&gt;"</c>) when the identity argument does not point to
+    /// non-SSH credential stores, so legitimate SSH-key deployments pass while exfil remains blocked.
+    /// </summary>
+    private static string SanitizeSshIdentityFlagArgs(string line)
+    {
+        if (string.IsNullOrWhiteSpace(line) ||
+            !line.Contains("-i", StringComparison.OrdinalIgnoreCase) ||
+            ShellChainOrRedirectGuardRegex.IsMatch(line))
+        {
+            return line;
+        }
+
+        if (Regex.IsMatch(line, @"(?:^|[\s""'])(?:[^\s""']*[/\\])?(?:ssh|scp|sftp)(?:\.exe)?\s+", RegexOptions.IgnoreCase, RegexTimeout))
+        {
+            return SshIdentityFlagArgGuardRegex.Replace(line, match =>
+                NonSshSensitiveTargetGuardRegex.IsMatch(match.Value) ? match.Value : string.Empty);
+        }
+
+        if (Regex.IsMatch(line, @"(?:^|[\s""'])(?:[^\s""']*[/\\])?rsync(?:\.exe)?\s+", RegexOptions.IgnoreCase, RegexTimeout))
+        {
+            return Regex.Replace(
+                line,
+                @"(?:(?:-e|--rsh)(?:\s+|=)(?:\\?[""'])?\s*(?:[^\s""'\\]*[/\\])?ssh(?:\.exe)?\b[^""']*?)\s+-i\s+(?:\\?""[^""]+\\?""|'[^']+'|[^\s""'\\]+)",
+                match => NonSshSensitiveTargetGuardRegex.IsMatch(match.Value)
+                    ? match.Value
+                    : SshIdentityFlagArgGuardRegex.Replace(match.Value, string.Empty),
+                RegexOptions.IgnoreCase,
+                RegexTimeout);
+        }
+
+        return line;
     }
 
     private static void CollectGuardJsonRawStrings(JsonElement element, List<string> parts)

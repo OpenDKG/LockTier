@@ -264,6 +264,78 @@ jobs:
           if (-not [string]::IsNullOrWhiteSpace($env:TEARDOWN_SCRIPT) -and (Test-Path -LiteralPath $env:TEARDOWN_SCRIPT)) {
             & $env:TEARDOWN_SCRIPT
           }
+      - name: Generate Multi-Language CycloneDX 1.5 SBOMs & OpenVEX
+        run: |
+          dotnet tool install --tool-path "$env:RUNNER_TEMP/sbom-tools" CycloneDX --version 6.3.2
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to install CycloneDX tool' }
+          & "$env:RUNNER_TEMP/sbom-tools/dotnet-CycloneDX" LockTier.sln --json --exclude-dev --output "$PWD/release" --filename locktier-sbom.cdx.json
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to generate .NET CycloneDX SBOM' }
+
+          $pyScript = @'
+          import datetime, json, pathlib, re, uuid
+
+          lock_text = pathlib.Path("tools/locktier-neurald/Cargo.lock").read_text(encoding="utf-8")
+          blocks = re.split(r"\r?\n\[\[package\]\]\r?\n", lock_text)
+          components = []
+          for block in blocks[1:]:
+              name_m = re.search(r'^name\s*=\s*"([^"]+)"', block, re.M)
+              ver_m = re.search(r'^version\s*=\s*"([^"]+)"', block, re.M)
+              csum_m = re.search(r'^checksum\s*=\s*"([0-9a-fA-F]{64})"', block, re.M)
+              if not name_m or not ver_m:
+                  continue
+              name, ver = name_m.group(1), ver_m.group(1)
+              comp = {
+                  "type": "library",
+                  "name": name,
+                  "version": ver,
+                  "purl": f"pkg:cargo/{name}@{ver}",
+              }
+              if csum_m:
+                  comp["hashes"] = [{"alg": "SHA-256", "content": csum_m.group(1).lower()}]
+              components.append(comp)
+
+          now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          rust_sbom = {
+              "bomFormat": "CycloneDX",
+              "specVersion": "1.5",
+              "serialNumber": f"urn:uuid:{uuid.uuid4()}",
+              "version": 1,
+              "metadata": {
+                  "timestamp": now_iso,
+                  "component": {
+                      "type": "application",
+                      "name": "locktier-neurald",
+                      "version": "1.4.0",
+                  },
+              },
+              "components": components,
+          }
+          pathlib.Path("release/locktier-neurald-sbom.cdx.json").write_text(
+              json.dumps(rust_sbom, indent=2) + "\n", encoding="utf-8"
+          )
+
+          vex_doc = {
+              "bomFormat": "CycloneDX",
+              "specVersion": "1.5",
+              "serialNumber": f"urn:uuid:{uuid.uuid4()}",
+              "version": 1,
+              "metadata": {
+                  "timestamp": now_iso,
+                  "component": {
+                      "type": "application",
+                      "name": "LockTier",
+                      "version": "1.4.0",
+                  },
+              },
+              "vulnerabilities": [],
+          }
+          pathlib.Path("release/locktier-vex.cdx.json").write_text(
+              json.dumps(vex_doc, indent=2) + "\n", encoding="utf-8"
+          )
+          print(f"Generated locktier-neurald-sbom.cdx.json ({len(components)} crates) and locktier-vex.cdx.json")
+          '@
+          $pyScript | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to generate Rust SBOM / VEX' }
       - name: Refresh Windows SHA256SUMS.txt
         run: |
           $lines = Get-ChildItem -Path "$PWD/release" -File |
@@ -271,12 +343,6 @@ jobs:
             Sort-Object Name |
             ForEach-Object { "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" }
           $lines | Set-Content -LiteralPath "$PWD/release/SHA256SUMS.txt" -Encoding ascii
-      - name: Generate CycloneDX SBOM (locktier-sbom.cdx.json)
-        run: |
-          dotnet tool install --tool-path "$env:RUNNER_TEMP/sbom-tools" CycloneDX --version 6.3.2
-          if ($LASTEXITCODE -ne 0) { throw 'Failed to install CycloneDX tool' }
-          & "$env:RUNNER_TEMP/sbom-tools/dotnet-CycloneDX" LockTier.sln --json --exclude-dev --output "$PWD/release" --filename locktier-sbom.cdx.json
-          if ($LASTEXITCODE -ne 0) { throw 'Failed to generate CycloneDX SBOM' }
       - name: Attest Windows release artifacts (SLSA Build Provenance)
         if: ${{ github.repository == 'a-51-50/LockTier' || github.repository == 'OpenDKG/LockTier' }}
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
@@ -286,6 +352,8 @@ jobs:
             release/LockTier-*-win-x64.zip
             release/locktier-cli-win-x64.zip
             release/locktier-sbom.cdx.json
+            release/locktier-neurald-sbom.cdx.json
+            release/locktier-vex.cdx.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: locktier-windows-x64

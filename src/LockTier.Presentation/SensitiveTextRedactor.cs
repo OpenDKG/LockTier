@@ -13,7 +13,7 @@ namespace LockTier.Presentation;
 /// </summary>
 internal static class SensitiveTextRedactor
 {
-    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(500);
     private const int MaxInputRunes = 8192;
 
     private static readonly (Regex Pattern, string Replacement)[] Rules =

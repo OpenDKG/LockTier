@@ -56,10 +56,12 @@ public sealed class Wave2PaymentGuardTests : IDisposable
 
     private AgentPaymentGuardEngine CreateEngine(
         AgentPaymentGuardPolicy? policy = null,
-        LockTierGuardBloomFilter? bloom = null) =>
+        LockTierGuardBloomFilter? bloom = null,
+        Func<string, bool>? bloomHitConfirmer = null) =>
         new(policy ?? new AgentPaymentGuardPolicy(),
             new PaymentSpendLedger(Path.Combine(_stateDir, Guid.NewGuid().ToString("N"))),
-            bloom);
+            bloom,
+            bloomHitConfirmer: bloomHitConfirmer);
 
     private static string B64(string json) => Convert.ToBase64String(Encoding.UTF8.GetBytes(json));
 
@@ -299,7 +301,7 @@ public sealed class Wave2PaymentGuardTests : IDisposable
     public void TP_SpoofedBenignEip712_DangerousKeysOrSensitiveVerifyingContract_Blocked()
     {
         var bloom = BuildTestBloom([DrainerAddr]);
-        var engine = CreateEngine(bloom: bloom);
+        var engine = CreateEngine(bloom: bloom, bloomHitConfirmer: _ => true);
 
         // Benign primaryType "Login" smuggling dangerous message keys (spender/value/deadline/permitted)
         foreach (var dangerousPayload in new[]
@@ -350,7 +352,7 @@ public sealed class Wave2PaymentGuardTests : IDisposable
     public void TP_SiweSmugglingExtraFieldOrBadUri_Blocked()
     {
         var bloom = BuildTestBloom(["phish.evil.example"]);
-        var engine = CreateEngine(bloom: bloom);
+        var engine = CreateEngine(bloom: bloom, bloomHitConfirmer: _ => true);
 
         var validSiwe = "app.example.com wants you to sign in with your Ethereum account:\n" +
                         CleanAddr + "\n\nURI: https://app.example.com/login\nVersion: 1\nNonce: abc12345";
@@ -732,7 +734,7 @@ public sealed class Wave2PaymentGuardTests : IDisposable
     public void TP_MultiOption402Accepts_BlockedIfAnyOptionHitsBloomOrAllFailCap()
     {
         var bloom = BuildTestBloom([DrainerAddr]);
-        var engine = CreateEngine(bloom: bloom);
+        var engine = CreateEngine(bloom: bloom, bloomHitConfirmer: _ => true);
 
         // Option 1 passes cap, but Option 2 hits threat Bloom -> MUST BLOCK
         var bloomBody = JsonSerializer.Serialize(new

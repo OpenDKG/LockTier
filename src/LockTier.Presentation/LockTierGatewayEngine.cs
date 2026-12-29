@@ -28,7 +28,9 @@ public sealed record GatewayStatsSnapshot(
     long RequestsAudited,
     long SecretsRedacted,
     int ActiveRuntimeShields,
-    ulong BloomIndicatorCount);
+    ulong BloomIndicatorCount,
+    long TelemetrySinkholed = 0,
+    long DeviceChecksBlocked = 0);
 
 /// <summary>
 /// Headless AI Security Gateway engine that sits as an HTTP reverse proxy between an
@@ -40,7 +42,7 @@ public sealed record GatewayStatsSnapshot(
 public sealed class LockTierGatewayEngine : IDisposable
 {
     private const int MaxInspectedBodyBytes = 4 * 1024 * 1024; // 4 MiB safety cap to keep gateway RAM bounded
-    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(500);
 
     // K140: Capture full URL including RFC 3986 userinfo (https://@host, https://user:pass@host)
     // and parse real authority host via Uri.TryCreate; also detect scheme-less bare domain+path links.
@@ -56,9 +58,18 @@ public sealed class LockTierGatewayEngine : IDisposable
 
     private static readonly HashSet<string> CommonCodeOrAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".ts", ".tsx", ".js", ".jsx", ".py", ".sol", ".cs", ".go", ".rs",
-        ".json", ".md", ".yaml", ".yml", ".xml", ".html", ".css", ".svg",
-        ".png", ".jpg", ".zip", ".tar", ".gz", ".pdf", ".toml", ".lock",
+        ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts",
+        ".py", ".sol", ".cs", ".go", ".rs", ".java", ".kt", ".kts", ".rb", ".php", ".swift",
+        ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".scala", ".zig", ".lua", ".dart", ".r",
+        ".ex", ".exs", ".erl", ".hs", ".ml", ".nix",
+        ".vue", ".svelte", ".astro", ".html", ".htm", ".css", ".scss", ".sass", ".less",
+        ".json", ".jsonc", ".md", ".mdx", ".yaml", ".yml", ".xml", ".toml", ".ini", ".cfg", ".conf",
+        ".txt", ".csv", ".tsv", ".log", ".sql", ".graphql", ".gql", ".proto", ".tf", ".tfvars", ".hcl",
+        ".sh", ".bash", ".zsh", ".ps1", ".bat", ".cmd",
+        ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp",
+        ".woff", ".woff2", ".ttf", ".otf", ".mp3", ".mp4", ".mov", ".wav", ".wasm",
+        ".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".pdf", ".lock", ".map",
+        ".csproj", ".sln", ".slnx", ".props", ".targets", ".gradle", ".cmake", ".dockerfile",
     };
 
     internal static bool IsExcludedBareDomainPathExtension(string host)
@@ -172,6 +183,12 @@ public sealed class LockTierGatewayEngine : IDisposable
         "api.sambanova.ai",
         "integrate.api.nvidia.com",
         "api.voyageai.com",
+        "api.githubcopilot.com",
+        "api.individual.githubcopilot.com",
+        "api2.cursor.sh",
+        "api.moonshot.ai",
+        "api.z.ai",
+        "dashscope.aliyuncs.com",
     ];
 
     private static readonly string[] AuthorizationProviderSuffixes =
@@ -201,6 +218,9 @@ public sealed class LockTierGatewayEngine : IDisposable
         "router.huggingface.co",
         "api-inference.huggingface.co",
         "api.voyageai.com",
+        "api.moonshot.ai",
+        "api.z.ai",
+        "dashscope.aliyuncs.com",
     ];
 
     private static readonly string[] AzureApiKeyProviderSuffixes =
@@ -298,6 +318,31 @@ public sealed class LockTierGatewayEngine : IDisposable
         "JWT Token", "JWT-TOKEN",
     };
 
+    internal static bool IsAllowedUpstreamAuthSecret(
+        string secretType,
+        string headerName,
+        string headerValue,
+        Uri upstreamBaseUri)
+    {
+        if (AllowedUpstreamAuthSecretTypes.Contains(secretType))
+        {
+            return true;
+        }
+
+        // GW-4: Allow AWS Access Key ID strictly inside SigV4 Authorization headers targeting AWS Bedrock Runtime.
+        if ((string.Equals(secretType, "AWS Access Key ID", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(secretType, "AWS-ACCESS-KEY", StringComparison.OrdinalIgnoreCase)) &&
+            string.Equals(headerName, "Authorization", StringComparison.OrdinalIgnoreCase) &&
+            IsBedrockRuntimeHost(upstreamBaseUri.Host) &&
+            !string.IsNullOrWhiteSpace(headerValue) &&
+            headerValue.TrimStart().StartsWith("AWS4-HMAC-SHA256 ", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
     // K133 + K144 + K145: Remove hard 2048/512 per-candidate caps (bounded by total 1 MiB fail-closed
     // decode budget) and add MIME / line-wrapped Base64 detection (LF/CRLF/space/tab or JSON \n).
     private static readonly Regex Base64CandidateRegex = new(
@@ -326,6 +371,7 @@ public sealed class LockTierGatewayEngine : IDisposable
     private readonly bool _redactSecrets;
     private readonly RuntimeShieldsCatalog _runtimeShields;
     private readonly LockTierGuardBloomFilter? _bloom;
+    private readonly Func<string, bool>? _bloomHitConfirmer;
     private readonly LockTierLicenseInfo _license;
     private readonly bool _enableOutboundPiiDlp;
     private readonly bool _enableInboundPiiDlp;
@@ -350,7 +396,41 @@ public sealed class LockTierGatewayEngine : IDisposable
     private long _requestsAudited;
     private long _secretsRedacted;
     private long _vaultSecretsInjected;
+    private long _telemetrySinkholed;
+    private long _deviceChecksBlocked;
+    private readonly bool _sinkholeTelemetry;
+    private readonly bool _blockDeviceCheck;
+    private readonly bool _pseudonymizeTelemetryIds;
+    private readonly TimeSpan _sseKeepAliveInterval;
+    private readonly byte[] _pseudonymHmacKey = RandomNumberGenerator.GetBytes(32);
     private bool _disposed;
+
+    private static readonly string[] SameOriginTelemetryExactOrPrefixPaths =
+    [
+        "/api/event_logging/v2/batch",
+        "/api/event_logging/",
+        "/v1/rgstr",
+        "/api/v2/logs",
+        "/onecollector/1.0",
+        "/v1/traces",
+        "/v1/metrics",
+    ];
+
+    private static readonly Regex RemoteDeviceCheckPathRegex = new(
+        @"^(?:/api/organizations/[^/]+/device_check_token(?:/|$)|/api/v\d+/device_check(?:_token)?(?:/|$))",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly HashSet<string> PseudonymizableTelemetryHeaderNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "x-client-id",
+        "x-device-id",
+        "x-machine-id",
+        "x-session-id",
+        "x-stainless-instance-id",
+        "x-telemetry-id",
+        "x-install-id",
+    };
 
     public LockTierGatewayEngine(
         Uri upstreamBaseUri,
@@ -370,13 +450,19 @@ public sealed class LockTierGatewayEngine : IDisposable
         bool enableSemanticShield = true,
         bool allowUpstreamAuthPassthrough = false,
         int maxRequestsPerMinute = 0,
-        long maxTokensPerHour = 0)
+        long maxTokensPerHour = 0,
+        bool sinkholeTelemetry = true,
+        bool blockDeviceCheck = true,
+        bool pseudonymizeTelemetryIds = false,
+        int sseKeepAliveIntervalSeconds = 15,
+        Func<string, bool>? bloomHitConfirmer = null)
     {
         _upstreamBaseUri = upstreamBaseUri ?? throw new ArgumentNullException(nameof(upstreamBaseUri));
         _mode = string.Equals(mode, "audit", StringComparison.OrdinalIgnoreCase) ? "audit" : "block";
         _redactSecrets = redactSecrets;
         _runtimeShields = runtimeShields ?? new RuntimeShieldsCatalog();
         _bloom = bloom;
+        _bloomHitConfirmer = bloomHitConfirmer;
         _license = license ?? LockTierLicenseInfo.Community();
         _enableOutboundPiiDlp = enablePiiDlp && _license.HasFeature("pii-dlp");
         _enableInboundPiiDlp = (enableInboundPiiDlp ?? enablePiiDlp) && _license.HasFeature("pii-dlp");
@@ -384,6 +470,12 @@ public sealed class LockTierGatewayEngine : IDisposable
         _allowUpstreamAuthPassthrough = allowUpstreamAuthPassthrough;
         _maxRequestsPerMinute = Math.Max(0, maxRequestsPerMinute);
         _maxTokensPerHour = Math.Max(0L, maxTokensPerHour);
+        _sinkholeTelemetry = sinkholeTelemetry;
+        _blockDeviceCheck = blockDeviceCheck;
+        _pseudonymizeTelemetryIds = pseudonymizeTelemetryIds;
+        _sseKeepAliveInterval = sseKeepAliveIntervalSeconds > 0
+            ? TimeSpan.FromSeconds(sseKeepAliveIntervalSeconds)
+            : Timeout.InfiniteTimeSpan;
         _customDlpRules = _license.HasFeature("custom-rules") && customDlpRules is not null
             ? customDlpRules
             : Array.Empty<CustomDlpRule>();
@@ -428,6 +520,87 @@ public sealed class LockTierGatewayEngine : IDisposable
     public bool IsSecretVaultActive => _secretVault is not null;
 
     public long VaultSecretsInjected => Interlocked.Read(ref _vaultSecretsInjected);
+
+    public bool SinkholeTelemetry => _sinkholeTelemetry;
+
+    public bool BlockDeviceCheck => _blockDeviceCheck;
+
+    public bool PseudonymizeTelemetryIds => _pseudonymizeTelemetryIds;
+
+    public long TelemetrySinkholed => Interlocked.Read(ref _telemetrySinkholed);
+
+    public long DeviceChecksBlocked => Interlocked.Read(ref _deviceChecksBlocked);
+
+    internal static bool IsSameOriginTelemetryPath(string? rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            return false;
+        }
+
+        var qIdx = rawPath.IndexOf('?');
+        var path = (qIdx >= 0 ? rawPath[..qIdx] : rawPath).Trim();
+        if (path.Length == 0)
+        {
+            return false;
+        }
+
+        foreach (var candidate in SameOriginTelemetryExactOrPrefixPaths)
+        {
+            if (candidate.EndsWith('/'))
+            {
+                if (path.StartsWith(candidate, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            else if (string.Equals(path, candidate, StringComparison.OrdinalIgnoreCase) ||
+                     path.StartsWith(candidate + "/", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal static bool IsRemoteDeviceCheckPath(string? rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            return false;
+        }
+
+        var qIdx = rawPath.IndexOf('?');
+        var path = (qIdx >= 0 ? rawPath[..qIdx] : rawPath).Trim();
+        if (path.Length == 0)
+        {
+            return false;
+        }
+
+        if (RemoteDeviceCheckPathRegex.IsMatch(path))
+        {
+            return true;
+        }
+
+        return path.Contains("GetDebuggingDataUploadUrl", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private string PseudonymizeTelemetryHeaderValue(string headerName, string value)
+    {
+        if (!_pseudonymizeTelemetryIds ||
+            string.IsNullOrWhiteSpace(value) ||
+            UpstreamAuthHeaderNames.Contains(headerName) ||
+            string.Equals(headerName, "Cookie", StringComparison.OrdinalIgnoreCase) ||
+            !PseudonymizableTelemetryHeaderNames.Contains(headerName))
+        {
+            return value;
+        }
+
+        using var hmac = new HMACSHA256(_pseudonymHmacKey);
+        var hash = hmac.ComputeHash(Encoding.UTF8.GetBytes($"{headerName.ToLowerInvariant()}:{value}"));
+        return "lt-anon-" + Convert.ToHexStringLower(hash.AsSpan(0, 8));
+    }
 
     public int MaxRequestsPerMinute => _maxRequestsPerMinute;
 
@@ -916,7 +1089,9 @@ public sealed class LockTierGatewayEngine : IDisposable
         Interlocked.Read(ref _requestsAudited),
         Interlocked.Read(ref _secretsRedacted),
         _runtimeShields.ActiveCount,
-        _bloom?.Count ?? 0UL);
+        _bloom?.Count ?? 0UL,
+        Interlocked.Read(ref _telemetrySinkholed),
+        Interlocked.Read(ref _deviceChecksBlocked));
 
     private static readonly Regex JsonUnicodeEscapeRegex = new(
         @"\\u([0-9a-fA-F]{4})",
@@ -949,18 +1124,51 @@ public sealed class LockTierGatewayEngine : IDisposable
         });
     }
 
+    private static readonly Regex PrefixedStructuredSecretCompactRegex = new(
+        @"-----BEGIN(?:RSA|EC|OPENSSH|DSA|ENCRYPTED)?PRIVATEKEY-----|-----BEGINPGPPRIVATEKEYBLOCK-----|AKIA[0-9A-Z]{16}|(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})|(?:sk|rk)_live_[A-Za-z0-9]{20,}|whsec_[A-Za-z0-9]{32,}|sk-(?:proj-|ant-api\d{2}-)[A-Za-z0-9_-]{24,}|xox[baprs]-[0-9A-Za-z-]{12,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{40,}|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|opd_[A-Za-z0-9_-]{16,}",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
     private static string StripWhitespaceForDlp(string input)
     {
-        var sb = new StringBuilder(input.Length);
+        var compact = new StringBuilder(input.Length);
         foreach (var ch in input)
         {
             if (!char.IsWhiteSpace(ch))
             {
-                sb.Append(ch);
+                compact.Append(ch);
             }
         }
 
-        return sb.ToString();
+        if (compact.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        // GW-2: Emit ONLY prefixed/structured secrets reassembled across whitespace, NEVER generic
+        // key=value assignments (which otherwise falsely match Hardcoded Password / Secret when
+        // adjacent lines concatenate).
+        var compactStr = compact.ToString();
+        var extracted = new StringBuilder();
+        foreach (Match m in PrefixedStructuredSecretCompactRegex.Matches(compactStr))
+        {
+            if (!m.Success) continue;
+            var val = m.Value;
+            if (val.StartsWith("-----BEGINPGPPRIVATEKEYBLOCK-----", StringComparison.Ordinal))
+            {
+                extracted.Append('\n').Append("-----BEGIN PGP PRIVATE KEY BLOCK-----\nMIIEowIBAAKCAQEA");
+            }
+            else if (val.StartsWith("-----BEGIN", StringComparison.Ordinal))
+            {
+                extracted.Append('\n').Append("-----BEGIN PRIVATE KEY-----\nMIIEowIBAAKCAQEA");
+            }
+            else
+            {
+                extracted.Append('\n').Append(val);
+            }
+        }
+
+        return extracted.ToString();
     }
 
     private static string? TryCollectJsonStringLeaves(string rawJson, int maxChars)
@@ -1137,6 +1345,18 @@ public sealed class LockTierGatewayEngine : IDisposable
             return false;
         }
 
+        // GW-1: Validate application/pdf via real PDF structure (%PDF-1./%PDF-2. + obj/endobj/stream/%%EOF)
+        // because legitimate PDF headers are predominantly printable ASCII.
+        bool IsPdfHeader() => header.Length >= 7 &&
+            header[0] == (byte)'%' && header[1] == (byte)'P' && header[2] == (byte)'D' &&
+            header[3] == (byte)'F' && header[4] == (byte)'-' &&
+            (header[5] == (byte)'1' || header[5] == (byte)'2') && header[6] == (byte)'.';
+
+        if (mime == "application/pdf" || (string.IsNullOrEmpty(mime) && IsPdfHeader()))
+        {
+            return IsValidPdfBase64Structure(base64Payload);
+        }
+
         // Guard against polyglots (e.g., "%PDF-sk_live_..." or PNG header followed by plaintext secrets):
         // require the decoded body sample past the header (bytes 64..576) to be genuinely non-text binary
         // (< 70% printable ASCII and not UTF-16 text).
@@ -1187,9 +1407,6 @@ public sealed class LockTierGatewayEngine : IDisposable
             (header[0] == 0x4D && header[1] == 0x4D && header[2] == 0x00 && header[3] == 0x2A);
         bool IsFtyp() => header.Length >= 8 &&
             header[4] == (byte)'f' && header[5] == (byte)'t' && header[6] == (byte)'y' && header[7] == (byte)'p';
-        bool IsPdf() => header.Length >= 5 &&
-            header[0] == (byte)'%' && header[1] == (byte)'P' && header[2] == (byte)'D' &&
-            header[3] == (byte)'F' && header[4] == (byte)'-';
         bool IsWav() => header.Length >= 12 &&
             header[0] == (byte)'R' && header[1] == (byte)'I' && header[2] == (byte)'F' && header[3] == (byte)'F' &&
             header[8] == (byte)'W' && header[9] == (byte)'A' && header[10] == (byte)'V' && header[11] == (byte)'E';
@@ -1208,7 +1425,6 @@ public sealed class LockTierGatewayEngine : IDisposable
         if (mime is "image/x-icon" or "image/vnd.microsoft.icon") return IsIco();
         if (mime == "image/tiff") return IsTiff();
         if (mime is "image/avif" or "image/heic" or "image/heif") return IsFtyp();
-        if (mime == "application/pdf") return IsPdf();
         if (mime is "audio/wav" or "audio/x-wav" or "audio/wave") return IsWav();
         if (mime is "audio/mpeg" or "audio/mp3") return IsMp3();
         if (mime == "audio/ogg") return IsOgg();
@@ -1229,7 +1445,52 @@ public sealed class LockTierGatewayEngine : IDisposable
         // Unspecified mime type (e.g. OpenAI image_url/input_audio node without explicit media_type):
         // require a recognized binary media header so plain text/secrets can never masquerade as media.
         return IsPng() || IsJpeg() || IsGif() || IsWebp() || IsBmp() || IsIco() || IsTiff() ||
-               IsFtyp() || IsPdf() || IsWav() || IsMp3() || IsOgg() || IsFlac() || IsWebm();
+               IsFtyp() || IsWav() || IsMp3() || IsOgg() || IsFlac() || IsWebm();
+    }
+
+    private static bool IsValidPdfBase64Structure(string base64Payload)
+    {
+        if (!TryDecodeBase64Prefix(base64Payload, maxDecodedBytes: 4096, out var headBytes) || headBytes.Length < 16)
+        {
+            return false;
+        }
+
+        var headText = Encoding.Latin1.GetString(headBytes);
+        if (!headText.StartsWith("%PDF-1.", StringComparison.Ordinal) &&
+            !headText.StartsWith("%PDF-2.", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var tailText = string.Empty;
+        if (base64Payload.Length > 512)
+        {
+            var tailSlice = base64Payload[^512..];
+            var alignedStart = tailSlice.Length % 4;
+            if (alignedStart > 0)
+            {
+                tailSlice = tailSlice[alignedStart..];
+            }
+
+            if (TryDecodeBase64Prefix(tailSlice, maxDecodedBytes: 384, out var tailBytes))
+            {
+                tailText = Encoding.Latin1.GetString(tailBytes);
+            }
+        }
+
+        var combined = headText + "\n" + tailText;
+        var hasObj = combined.Contains(" obj", StringComparison.Ordinal) ||
+                     combined.Contains("\nobj", StringComparison.Ordinal);
+        var hasEndOrStreamOrEof = combined.Contains("endobj", StringComparison.Ordinal) ||
+                                  combined.Contains("stream", StringComparison.Ordinal) ||
+                                  combined.Contains("%%EOF", StringComparison.Ordinal);
+        if (!hasObj || !hasEndOrStreamOrEof)
+        {
+            return false;
+        }
+
+        // Reject polyglots smuggling raw secrets in the visible PDF header/trailer text.
+        return LocalDataProtectionGuard.ScanText(combined, "pdf-structure-check").Count == 0;
     }
 
     private static bool TryDecodeBase64Prefix(string input, int maxDecodedBytes, out byte[] bytes)
@@ -1393,7 +1654,7 @@ public sealed class LockTierGatewayEngine : IDisposable
         const int maxBase64Candidates = 512;
         const int maxHexCandidates = 256;
         const int maxDecodeDepth = 8;
-        const int maxDecodedOutputBytes = 1024 * 1024; // 1 MiB
+        var maxDecodedOutputBytes = Math.Max(1024 * 1024, input.Length * 4);
 
         var sb = new StringBuilder(Math.Min(input.Length + 256, 65536));
         var unicodeDecoded = DecodeJsonUnicodeEscapes(input);
@@ -1694,10 +1955,15 @@ public sealed class LockTierGatewayEngine : IDisposable
         return true;
     }
 
+    private static bool IsSriHashToken(string candidate) =>
+        candidate.StartsWith("sha256-", StringComparison.OrdinalIgnoreCase) ||
+        candidate.StartsWith("sha384-", StringComparison.OrdinalIgnoreCase) ||
+        candidate.StartsWith("sha512-", StringComparison.OrdinalIgnoreCase);
+
     private static bool TryDecodeBase64Text(string candidate, out string decoded)
     {
         decoded = string.Empty;
-        if (candidate.Length < 24 || candidate.Length > MaxInspectedBodyBytes)
+        if (candidate.Length < 24 || candidate.Length > MaxInspectedBodyBytes || IsSriHashToken(candidate))
         {
             return false;
         }
@@ -2028,12 +2294,18 @@ public sealed class LockTierGatewayEngine : IDisposable
             return new GatewayInspectionResult(false, "allowed", processed, 0, findings);
         }
 
+        var hasBlockingFinding = findings.Any(f => !IsUnconfirmedBloomAdvisoryFinding(f));
+        if (!hasBlockingFinding)
+        {
+            return new GatewayInspectionResult(false, "advisory", processed, redactedCount, findings);
+        }
+
         // K101: Re-scan decoded output after in-place redaction so mixed plain + \uXXXX-escaped secrets
         // cannot leak under HTTP 200 redacted — fail-closed to blocked (502) if any residual finding remains.
         if (redactedCount > 0 &&
             shieldHit is null &&
             !semanticRespFlagged &&
-            findings.Count == dlpHits.Count + enterpriseHitsCount &&
+            findings.Count(f => !IsUnconfirmedBloomAdvisoryFinding(f)) == dlpHits.Count + enterpriseHitsCount &&
             !HasResidualSecretOrPii(processed, $"response:{pathLabel}", _enableInboundPiiDlp))
         {
             return new GatewayInspectionResult(false, "redacted", processed, redactedCount, findings);
@@ -2042,6 +2314,9 @@ public sealed class LockTierGatewayEngine : IDisposable
         var blocked = string.Equals(_mode, "block", StringComparison.OrdinalIgnoreCase);
         return new GatewayInspectionResult(blocked, blocked ? "blocked" : "audited", processed, redactedCount, findings);
     }
+
+    private static bool IsUnconfirmedBloomAdvisoryFinding(string finding) =>
+        finding.Contains("LockTierGuard Bloom Advisory (unconfirmed):", StringComparison.Ordinal);
 
     private void InspectUrlsInText(
         string text,
@@ -2087,8 +2362,13 @@ public sealed class LockTierGatewayEngine : IDisposable
                 _bloom is not null &&
                 _bloom.MightContain(indicator))
             {
-                findings.Add($"{labelPrefix}LockTierGuard Bloom Match: {host}");
-                return;
+                if (_bloomHitConfirmer is not null && _bloomHitConfirmer(indicator))
+                {
+                    findings.Add($"{labelPrefix}LockTierGuard Bloom Match: {host}");
+                    return;
+                }
+
+                findings.Add($"{labelPrefix}LockTierGuard Bloom Advisory (unconfirmed): {host}");
             }
 
             var heuristic = LocalThreatHeuristics.EvaluateIndicator(host);
@@ -2289,7 +2569,7 @@ public sealed class LockTierGatewayEngine : IDisposable
 
             var originHeader = req.Headers["Origin"];
             if (!string.IsNullOrWhiteSpace(originHeader) &&
-                !IsVsCodeWebviewOrigin(originHeader) &&
+                !IsAllowedDesktopOrigin(originHeader) &&
                 (_gatewayAuthToken is null || !IsLoopbackOrigin(originHeader)))
             {
                 Interlocked.Increment(ref _requestsBlocked);
@@ -2369,6 +2649,52 @@ public sealed class LockTierGatewayEngine : IDisposable
                 });
                 await WriteJsonResponseAsync(resp, 503, offlineJson, "blocked", 1, ct).ConfigureAwait(false);
                 return;
+            }
+
+            // Layer 05 AI Harness Privacy Shield (Zero-Breakage, Open-for-Work):
+            // Surgically sinkhole known same-origin telemetry paths locally (HTTP 204, <1 ms, 0 bytes egress)
+            // and block remote device-check/unlock endpoints (HTTP 403), while keeping all LLM work routes open.
+            if (_sinkholeTelemetry && IsSameOriginTelemetryPath(rawPath))
+            {
+                if (string.Equals(_mode, "block", StringComparison.OrdinalIgnoreCase))
+                {
+                    Interlocked.Increment(ref _requestsInspected);
+                    Interlocked.Increment(ref _telemetrySinkholed);
+                    await logOutput.WriteLineAsync($"[SINKHOLED TELEMETRY] {req.HttpMethod} {safeLogPath} :: HTTP 204 No Content (0 bytes egress)").ConfigureAwait(false);
+                    resp.StatusCode = 204;
+                    resp.Headers["X-LockTier-Gateway"] = typeof(LockTierGatewayEngine).Assembly.GetName().Version?.ToString(3) ?? "1.4.0";
+                    resp.Headers["X-LockTier-Action"] = "sinkholed-telemetry";
+                    resp.ContentLength64 = 0;
+                    resp.Close();
+                    return;
+                }
+
+                Interlocked.Increment(ref _requestsAudited);
+                await logOutput.WriteLineAsync($"[AUDIT TELEMETRY] {req.HttpMethod} {safeLogPath} :: same-origin telemetry path observed (audit mode)").ConfigureAwait(false);
+            }
+
+            if (_blockDeviceCheck && IsRemoteDeviceCheckPath(rawPath))
+            {
+                if (string.Equals(_mode, "block", StringComparison.OrdinalIgnoreCase))
+                {
+                    Interlocked.Increment(ref _requestsInspected);
+                    Interlocked.Increment(ref _deviceChecksBlocked);
+                    Interlocked.Increment(ref _requestsBlocked);
+                    await logOutput.WriteLineAsync($"[BLOCKED DEVICE CHECK] {req.HttpMethod} {safeLogPath} :: HTTP 403 (remote device-check/debugging upload blocked)").ConfigureAwait(false);
+                    var devCheckJson = JsonSerializer.Serialize(new
+                    {
+                        error = new
+                        {
+                            code = "locktier_gateway_device_check_blocked",
+                            message = "Remote device-check / debugging upload endpoint blocked by LockTier AI Harness Privacy Shield.",
+                        },
+                    });
+                    await WriteJsonResponseAsync(resp, 403, devCheckJson, "blocked", 1, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                Interlocked.Increment(ref _requestsAudited);
+                await logOutput.WriteLineAsync($"[AUDIT DEVICE CHECK] {req.HttpMethod} {safeLogPath} :: remote device-check path observed (audit mode)").ConfigureAwait(false);
             }
 
             // Opt-in Layer 05 request velocity cap (--max-requests-min)
@@ -2510,7 +2836,7 @@ public sealed class LockTierGatewayEngine : IDisposable
 
                 var hdrHits = LocalDataProtectionGuard.ScanText(hdrNormalized, $"header:{headerName}");
                 var actionableHits = isUpstreamAuth
-                    ? hdrHits.Where(h => !AllowedUpstreamAuthSecretTypes.Contains(h.SecretType)).ToList()
+                    ? hdrHits.Where(h => !IsAllowedUpstreamAuthSecret(h.SecretType, headerName, val, _upstreamBaseUri)).ToList()
                     : hdrHits.ToList();
 
                 if (actionableHits.Count > 0)
@@ -2557,7 +2883,7 @@ public sealed class LockTierGatewayEngine : IDisposable
                     BuildNormalizedDlpView(val, out var residualBudgetExceeded),
                     $"header:{headerName}");
                 var residualActionable = isUpstreamAuth
-                    ? residualHits.Where(h => !AllowedUpstreamAuthSecretTypes.Contains(h.SecretType)).ToList()
+                    ? residualHits.Where(h => !IsAllowedUpstreamAuthSecret(h.SecretType, headerName, val, _upstreamBaseUri)).ToList()
                     : residualHits;
                 if (residualActionable.Count > 0 || hdrBudgetExceeded || residualBudgetExceeded)
                 {
@@ -2812,7 +3138,7 @@ public sealed class LockTierGatewayEngine : IDisposable
                     continue;
                 }
 
-                var wireVal = val;
+                var wireVal = PseudonymizeTelemetryHeaderValue(headerName, val);
                 if (_secretVault is not null && wireVal.Contains(AgentSecretVault.PlaceholderPrefix, StringComparison.OrdinalIgnoreCase))
                 {
                     if (canRehydrateOverHttps)
@@ -3247,8 +3573,22 @@ public sealed class LockTierGatewayEngine : IDisposable
                         var semanticParts = 0;
                         foreach (var (deltaField, deltaValue) in deltaParts)
                         {
+                            // GW-3: Skip ONLY known static metadata branches (response.tools[*], tools[*],
+                            // instructions, logprobs[*], usage, id, model, object, created, system_fingerprint)
+                            // while routing unlisted streaming delta fields into a single bounded "_unlisted_delta"
+                            // slot so Codex Responses API snapshot frames stay well under 64 slots AND cross-field /
+                            // unlisted vendor split secrets remain 100% blocked.
+                            if (IsExcludedStreamingMetadataField(deltaField))
+                            {
+                                continue;
+                            }
+
+                            var bufferKey = IsStreamingSemanticContentField(deltaField)
+                                ? deltaField
+                                : "_unlisted_delta";
+
                             if (semanticParts++ >= 128 ||
-                                (semanticBuffers.Count >= 64 && !semanticBuffers.ContainsKey(deltaField)))
+                                (semanticBuffers.Count >= 64 && !semanticBuffers.ContainsKey(bufferKey)))
                             {
                                 if (string.Equals(_mode, "block", StringComparison.OrdinalIgnoreCase))
                                 {
@@ -3264,13 +3604,13 @@ public sealed class LockTierGatewayEngine : IDisposable
                                 break;
                             }
 
-                            var buffered = (semanticBuffers.TryGetValue(deltaField, out var priorDelta) ? priorDelta : string.Empty) + deltaValue;
+                            var buffered = (semanticBuffers.TryGetValue(bufferKey, out var priorDelta) ? priorDelta : string.Empty) + deltaValue;
                             if (buffered.Length > 4096)
                             {
                                 buffered = buffered[^4096..];
                             }
 
-                            semanticBuffers[deltaField] = buffered;
+                            semanticBuffers[bufferKey] = buffered;
                             if (string.IsNullOrEmpty(buffered))
                             {
                                 continue;
@@ -3278,7 +3618,7 @@ public sealed class LockTierGatewayEngine : IDisposable
 
                             var semanticCheck = InspectInboundResponse(buffered, $"sse-semantic:{rawPath}:{deltaField}");
                             var semanticHit = semanticCheck.Blocked ||
-                                (_redactSecrets && !deltaRedactedInPlace && semanticCheck.Findings.Count > 0) ||
+                                (_redactSecrets && !deltaRedactedInPlace && semanticCheck.Findings.Any(f => !IsUnconfirmedBloomAdvisoryFinding(f))) ||
                                 ContainsInjectedSecret(buffered, injectedSecrets, decodeTransforms: true);
                             if (semanticHit)
                             {
@@ -3315,7 +3655,7 @@ public sealed class LockTierGatewayEngine : IDisposable
                             window = slidingTail + outDataPayload;
                             var recheck = InspectInboundResponse(window, $"sse-recheck:{rawPath}");
                             if (string.Equals(_mode, "block", StringComparison.OrdinalIgnoreCase) &&
-                                (recheck.Blocked || recheck.SecretsRedacted > 0 || recheck.Findings.Count > 0))
+                                (recheck.Blocked || recheck.SecretsRedacted > 0 || recheck.Findings.Any(f => !IsUnconfirmedBloomAdvisoryFinding(f))))
                             {
                                 Interlocked.Increment(ref _requestsBlocked);
                                 await logOutput.WriteLineAsync($"[BLOCKED SSE SPLIT] {req.HttpMethod} {safeLogPath} :: split secret cannot be safely redacted in place").ConfigureAwait(false);
@@ -3395,9 +3735,27 @@ public sealed class LockTierGatewayEngine : IDisposable
 
                 try
                 {
+                var keepAliveBytes = ": locktier-keepalive\n\n"u8.ToArray();
                 while (!ct.IsCancellationRequested)
                 {
-                    var (lineTooLong, line) = await boundedSseReader.ReadLineAsync(maxStreamingSseLineChars, ct).ConfigureAwait(false);
+                    var readTask = boundedSseReader.ReadLineAsync(maxStreamingSseLineChars, ct);
+                    while (!readTask.IsCompleted && _sseKeepAliveInterval != Timeout.InfiniteTimeSpan)
+                    {
+                        using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        var delayTask = Task.Delay(_sseKeepAliveInterval, delayCts.Token);
+                        var completed = await Task.WhenAny(readTask, delayTask).ConfigureAwait(false);
+                        if (completed == readTask)
+                        {
+                            delayCts.Cancel();
+                            break;
+                        }
+
+                        ct.ThrowIfCancellationRequested();
+                        await resp.OutputStream.WriteAsync(keepAliveBytes, ct).ConfigureAwait(false);
+                        await resp.OutputStream.FlushAsync(ct).ConfigureAwait(false);
+                    }
+
+                    var (lineTooLong, line) = await readTask.ConfigureAwait(false);
                     if (lineTooLong)
                     {
                         Interlocked.Increment(ref _requestsBlocked);
@@ -4332,6 +4690,76 @@ public sealed class LockTierGatewayEngine : IDisposable
 
     internal static bool IsVsCodeWebviewOrigin(string origin) =>
         origin.Trim().StartsWith("vscode-webview://", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsAllowedDesktopOrigin(string origin)
+    {
+        var trimmed = origin.Trim();
+        return trimmed.StartsWith("vscode-webview://", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.StartsWith("vscode-file://", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.StartsWith("app://", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(trimmed, "tauri://localhost", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.StartsWith("tauri://localhost:", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static readonly HashSet<string> StreamingSemanticContentSegments = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "delta", "content", "text", "reasoning", "reasoning_content",
+        "thinking", "arguments", "partial_json", "output_text", "parts",
+    };
+
+    private static readonly HashSet<string> ExcludedStreamingMetadataSegments = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "tools", "logprobs", "instructions", "usage", "system_fingerprint",
+    };
+
+    private static readonly HashSet<string> ExcludedStreamingMetadataLeafNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "id", "model", "object", "created", "created_at", "type", "status", "role",
+        "finish_reason", "stop_reason", "service_tier", "system_fingerprint",
+    };
+
+    internal static bool IsExcludedStreamingMetadataField(string fieldPath)
+    {
+        if (string.IsNullOrWhiteSpace(fieldPath))
+        {
+            return true;
+        }
+
+        string lastSegment = string.Empty;
+        foreach (var rawSegment in fieldPath.Split('.', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var bracketIdx = rawSegment.IndexOf('[');
+            var segment = bracketIdx >= 0 ? rawSegment[..bracketIdx] : rawSegment;
+            if (ExcludedStreamingMetadataSegments.Contains(segment))
+            {
+                return true;
+            }
+
+            lastSegment = segment;
+        }
+
+        return ExcludedStreamingMetadataLeafNames.Contains(lastSegment);
+    }
+
+    internal static bool IsStreamingSemanticContentField(string fieldPath)
+    {
+        if (IsExcludedStreamingMetadataField(fieldPath))
+        {
+            return false;
+        }
+
+        foreach (var rawSegment in fieldPath.Split('.', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var bracketIdx = rawSegment.IndexOf('[');
+            var segment = bracketIdx >= 0 ? rawSegment[..bracketIdx] : rawSegment;
+            if (StreamingSemanticContentSegments.Contains(segment))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private sealed record BoundedInboundReadResult(
         bool Success,

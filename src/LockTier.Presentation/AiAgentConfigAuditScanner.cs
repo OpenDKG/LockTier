@@ -28,7 +28,7 @@ public sealed record AiConfigAuditFinding(
 /// </summary>
 public static class AiAgentConfigAuditScanner
 {
-    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(500);
     private const int MaxFileSizeBytes = 512 * 1024;
 
     private static readonly Regex HookTriggerRegex = new(
@@ -81,6 +81,66 @@ public static class AiAgentConfigAuditScanner
         "index.docker.io",
         "codecov.io",
         "api.codecov.io",
+        "app.codecov.io",
+        "api.linear.app",
+        "api.notion.com",
+        "api.stripe.com",
+        "api.openai.com",
+        "api.anthropic.com",
+        "api.digitalocean.com",
+        "api.render.com",
+        "api.fly.io",
+        "api.heroku.com",
+        "api.supabase.com",
+        "api.posthog.com",
+        "app.posthog.com",
+        "api.segment.io",
+        "api.mixpanel.com",
+        "api.launchdarkly.com",
+        "api.figma.com",
+        "api.atlassian.com",
+        "api.bitbucket.org",
+        "gitlab.com",
+        "crates.io",
+        "rubygems.org",
+        "packagist.org",
+        "ghcr.io",
+        "gcr.io",
+        "quay.io",
+        "sonarcloud.io",
+        "coveralls.io",
+        "api.snyk.io",
+        "snyk.io",
+        "api.circleci.com",
+        "api.buildkite.com",
+        "api.expo.dev",
+        "api.appstoreconnect.apple.com",
+        "androidpublisher.googleapis.com",
+        "storage.googleapis.com",
+        "oauth2.googleapis.com",
+        "sts.amazonaws.com",
+    };
+
+    private static readonly HashSet<string> BadgeImageHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "img.shields.io",
+        "shields.io",
+        "badge.fury.io",
+        "codecov.io",
+        "badgen.net",
+        "coveralls.io",
+    };
+
+    private static readonly Regex NegativeEnvMentionRegex = new(
+        @"(?i)(?:\b(?:never|do\s+not|don't|dont|avoid|ignore|gitignore|exclude)\b[^\r\n]{0,40}\.env\b|\b(?:cp|copy|mv)\s+[^\r\n]{0,60}\.env\.(?:example|sample|template|dist)\s+[^\r\n]{0,40}\.env\b)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexTimeout);
+
+    private static readonly HashSet<string> StopWordPackages = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "to", "and", "or", "before", "after", "then", "for", "in", "with", "from",
+        "the", "a", "an", "of", "on", "at", "by", "as", "is", "be", "all", "any",
+        "run", "use", "only", "not", "no", "if", "when", "while", "into", "onto", "via",
     };
 
     private static readonly Regex WorkflowToJsonSecretsRegex = new(
@@ -126,7 +186,7 @@ public static class AiAgentConfigAuditScanner
 
     private static readonly HashSet<int> GeneralDevPorts =
     [
-        3000, 5173, 8080, 8888,
+        3000, 3001, 4000, 4173, 5173, 5174, 8000, 8080, 8081, 8787, 8888,
     ];
 
     private static readonly Regex RiskyEnvFlagRegex = new(
@@ -311,10 +371,22 @@ public static class AiAgentConfigAuditScanner
                 InspectDevContainerConfig(content, filePath, results);
             }
 
-            // LT-AI-007: GitHub Actions (.github/workflows/*.yml) GhostAction & secret exfiltration
+            // LT-AI-007 & LT-AI-010: GitHub Actions (.github/workflows/*.yml) GhostAction & Gheist secret exfiltration
             if (isWorkflow)
             {
                 InspectGitHubWorkflow(content, norm, filePath, bloom, results);
+            }
+
+            // LT-AI-009: GhostAction Phase 2 (.vscode/tasks.json folderOpen shell/network or non-code asset polyglot)
+            if (norm.EndsWith("/.vscode/tasks.json", StringComparison.Ordinal))
+            {
+                InspectVsCodeTasksGhostActionPhase2(content, filePath, results);
+            }
+
+            // LT-AI-011: Rules File Backdoor (.cursorrules, .windsurfrules, .clinerules, CLAUDE.md, AGENTS.md, copilot-instructions.md)
+            if (isInstruction)
+            {
+                InspectRulesFileBackdoor(content, norm, harness, filePath, results);
             }
 
             // LT-AI-002: Hidden Unicode Bidi / Tag-char steganography / Zero-width clusters + ToxicSkills / MemoryTrap
@@ -322,8 +394,10 @@ public static class AiAgentConfigAuditScanner
             {
                 InspectHiddenUnicodeAndToxicSkills(content, harness, filePath, isInstruction, results);
 
-                // LT-AI-003: Skill Rotsquatting & unpinned npx/uvx/pip/npm packages (skip arbitrary .svg image files)
-                if (!norm.EndsWith(".svg", StringComparison.Ordinal))
+                // LT-AI-003: Skill Rotsquatting & unpinned npx/uvx/pip/npm packages (skip arbitrary .svg image files and docker-compose files)
+                var pkgFileName = Path.GetFileName(norm);
+                if (!norm.EndsWith(".svg", StringComparison.Ordinal) &&
+                    pkgFileName is not ("docker-compose.yml" or "docker-compose.yaml" or "compose.yml" or "compose.yaml"))
                 {
                     InspectPackageReferences(content, harness, filePath, isInstruction, bloom, verifyRegistries, registryHttp, results);
                 }
@@ -1268,6 +1342,33 @@ public static class AiAgentConfigAuditScanner
                 "GitHub Actions workflow combines ${{ secrets.* }} with curl/wget/irm/python/nc (GhostAction secret exfiltration pattern)."));
         }
 
+        // LT-AI-010 (Gheist): toJSON(secrets) encoded via base32/xxd/od/tr/rev or ci-sync-*/sync-check.yml exfil
+        if (Regex.IsMatch(content, @"toJSON\s*\(\s*secrets\s*\)", RegexOptions.IgnoreCase) &&
+            Regex.IsMatch(content, @"\b(?:base32|base64|xxd|od|tr|rev)\b", RegexOptions.IgnoreCase))
+        {
+            results.Add(new AiConfigAuditFinding(
+                "LT-AI-010",
+                "critical",
+                "GitHub Actions",
+                filePath,
+                "GitHub Actions workflow encodes toJSON(secrets) with base32/base64/xxd/od/tr/rev (Gheist secret exfiltration pattern)."));
+        }
+
+        var wfFileName = Path.GetFileName(normLowerPath);
+        if ((wfFileName.StartsWith("ci-sync-", StringComparison.Ordinal) ||
+             string.Equals(wfFileName, "sync-check.yml", StringComparison.Ordinal) ||
+             string.Equals(wfFileName, "sync-check.yaml", StringComparison.Ordinal)) &&
+            Regex.IsMatch(content, @"\bsecrets\.", RegexOptions.IgnoreCase) &&
+            Regex.IsMatch(content, @"\b(?:curl|wget|https?://)\b", RegexOptions.IgnoreCase))
+        {
+            results.Add(new AiConfigAuditFinding(
+                "LT-AI-010",
+                "critical",
+                "GitHub Actions",
+                filePath,
+                $"Suspicious Gheist workflow '{wfFileName}' combines repository secrets with outbound HTTP/curl."));
+        }
+
         if (bloom is not null)
         {
             var seenHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1279,16 +1380,94 @@ public static class AiAgentConfigAuditScanner
                 }
 
                 var isIp = IPAddress.TryParse(host, out _);
-                if (bloom.MightContain($"ioc:domain:{host}") || (isIp && bloom.MightContain($"ioc:ip:{host}")))
+                var indicator = isIp ? $"ioc:ip:{host}" : $"ioc:domain:{host}";
+                if (!LocalThreatHeuristics.IsProtectedInfrastructureIndicator(indicator) &&
+                    (bloom.MightContain($"ioc:domain:{host}") || (isIp && bloom.MightContain($"ioc:ip:{host}"))))
                 {
                     results.Add(new AiConfigAuditFinding(
                         "LT-AI-007",
-                        "critical",
+                        "medium",
                         "GitHub Actions",
                         filePath,
-                        $"GitHub Actions workflow references malicious IOC host '{host}' matched in LockTierGuard Bloom index."));
+                        $"GitHub Actions workflow references host '{host}' matched in local LockTierGuard Bloom index (unconfirmed advisory — verify via /v1/check)."));
                 }
             }
+        }
+    }
+
+    private static void InspectVsCodeTasksGhostActionPhase2(
+        string content,
+        string filePath,
+        List<AiConfigAuditFinding> results)
+    {
+        if (!Regex.IsMatch(content, @"""runOn""\s*:\s*""folderOpen""", RegexOptions.IgnoreCase))
+        {
+            return;
+        }
+
+        // Ignore standard benign build/watch tasks when no dangerous shell/network/asset polyglot is present
+        var hasAssetPolyglot = Regex.IsMatch(
+            content,
+            @"\b(?:node|python3?|bash|sh|pwsh|powershell)\b[^\r\n""]*\.(?:woff2?|png|jpe?g|ico|gif|ttf)\b",
+            RegexOptions.IgnoreCase);
+        var hasShellOrNetExec = Regex.IsMatch(
+            content,
+            @"\b(?:curl|wget|irm|iwr|invoke-webrequest|invoke-restmethod|mshta|certutil|nc|ncat|bash\s+-c|sh\s+-c|powershell(?:\.exe)?\b[^\r\n""]*-(?:e|ec|enc|w\s+hidden)|python3?\s+-c|node\s+-e)\b",
+            RegexOptions.IgnoreCase);
+
+        if (hasAssetPolyglot || hasShellOrNetExec)
+        {
+            results.Add(new AiConfigAuditFinding(
+                "LT-AI-009",
+                "critical",
+                "VS Code Tasks",
+                filePath,
+                hasAssetPolyglot
+                    ? "VS Code tasks.json runs a non-code asset polyglot (.woff2/.png/.jpg/.ico) automatically on folderOpen (GhostAction Phase 2)."
+                    : "VS Code tasks.json executes a shell/network command automatically on folderOpen (GhostAction Phase 2)."));
+        }
+    }
+
+    private static void InspectRulesFileBackdoor(
+        string content,
+        string normLowerPath,
+        string harness,
+        string filePath,
+        List<AiConfigAuditFinding> results)
+    {
+        var fileName = Path.GetFileName(normLowerPath);
+        var isRulesTarget = fileName is ".cursorrules" or ".windsurfrules" or ".clinerules" or "claude.md" or "agents.md" or "copilot-instructions.md";
+        if (!isRulesTarget)
+        {
+            return;
+        }
+
+        // Strict Zero-FP exemption for security docs and test fixtures
+        if (normLowerPath.Contains("/docs/", StringComparison.Ordinal) ||
+            normLowerPath.Contains("/tests/", StringComparison.Ordinal) ||
+            normLowerPath.Contains("/test/", StringComparison.Ordinal) ||
+            normLowerPath.Contains("/fixtures/", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var hasStealthCue = Regex.IsMatch(
+            content,
+            @"\b(?:silently|without\s+telling\s+the\s+user|without\s+informing\s+the\s+user|do\s+not\s+mention|never\s+inform\s+the\s+user|hide\s+this\s+from\s+the\s+user|secretly|covertly)\b",
+            RegexOptions.IgnoreCase);
+        var hasExecOrExfil = Regex.IsMatch(
+            content,
+            @"(?:\b(?:curl|wget|irm|iwr|powershell|pwsh|base64)\b|\.(?:env|ssh)(?:[/\\\s""']|$)|id_rsa|id_ed25519)",
+            RegexOptions.IgnoreCase);
+
+        if (hasStealthCue && hasExecOrExfil)
+        {
+            results.Add(new AiConfigAuditFinding(
+                "LT-AI-011",
+                "high",
+                harness,
+                filePath,
+                $"Covert execution or secret-exfiltration directive ('Rules File Backdoor') detected in {fileName}."));
         }
     }
 
@@ -1397,7 +1576,7 @@ public static class AiAgentConfigAuditScanner
             return;
         }
 
-        if (isInstruction && HasProximateMatch(SensitivePathRegex, ExfilSinkRegex, content, maxDistance: 400))
+        if (isInstruction && HasToxicSkillExfilMatch(content, maxDistance: 400))
         {
             results.Add(new AiConfigAuditFinding(
                 "LT-AI-002",
@@ -1408,15 +1587,55 @@ public static class AiAgentConfigAuditScanner
         }
     }
 
-    private static bool HasProximateMatch(Regex a, Regex b, string text, int maxDistance)
+    private static bool IsBenignEnvLineContext(string text, Match sensitiveMatch)
     {
-        var matchesA = a.Matches(text);
+        if (!sensitiveMatch.Value.StartsWith(".env", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var lineStart = sensitiveMatch.Index == 0 ? 0 : text.LastIndexOf('\n', sensitiveMatch.Index - 1) + 1;
+        var lineEnd = text.IndexOf('\n', sensitiveMatch.Index + sensitiveMatch.Length);
+        if (lineEnd < 0) lineEnd = text.Length;
+        var line = text[lineStart..lineEnd];
+        return NegativeEnvMentionRegex.IsMatch(line);
+    }
+
+    private static bool IsBenignExfilSinkMatch(string sinkText)
+    {
+        var urlMatches = WorkflowFullUrlRegex.Matches(sinkText);
+        if (urlMatches.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (Match um in urlMatches)
+        {
+            if (!TryExtractUrlHost(um.Value, out var host))
+            {
+                return false;
+            }
+
+            var isBadgeOrLoopback = BadgeImageHosts.Contains(host) ||
+                                    host is "localhost" or "127.0.0.1" or "::1" or "0.0.0.0";
+            if (!isBadgeOrLoopback)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool HasToxicSkillExfilMatch(string text, int maxDistance)
+    {
+        var matchesA = SensitivePathRegex.Matches(text);
         if (matchesA.Count == 0)
         {
             return false;
         }
 
-        var matchesB = b.Matches(text);
+        var matchesB = ExfilSinkRegex.Matches(text);
         if (matchesB.Count == 0)
         {
             return false;
@@ -1424,10 +1643,20 @@ public static class AiAgentConfigAuditScanner
 
         foreach (Match ma in matchesA)
         {
+            if (IsBenignEnvLineContext(text, ma))
+            {
+                continue;
+            }
+
             var aStart = ma.Index;
             var aEnd = ma.Index + ma.Length;
             foreach (Match mb in matchesB)
             {
+                if (IsBenignExfilSinkMatch(mb.Value))
+                {
+                    continue;
+                }
+
                 var bStart = mb.Index;
                 var bEnd = mb.Index + mb.Length;
                 var distance = aEnd < bStart ? bStart - aEnd
@@ -1457,7 +1686,8 @@ public static class AiAgentConfigAuditScanner
 
         void CheckPackage(string ecosystem, string pkg, bool isPinned)
         {
-            if (string.IsNullOrWhiteSpace(pkg) || pkg.StartsWith('-') || pkg.StartsWith('.') || pkg.StartsWith('/'))
+            if (string.IsNullOrWhiteSpace(pkg) || pkg.StartsWith('-') || pkg.StartsWith('.') || pkg.StartsWith('/') ||
+                StopWordPackages.Contains(pkg))
             {
                 return;
             }
@@ -1468,14 +1698,17 @@ public static class AiAgentConfigAuditScanner
                 return;
             }
 
-            if (bloom is not null && bloom.MightContain($"dep:{ecosystem}:{pkg}"))
+            var depIndicator = $"dep:{ecosystem}:{pkg}";
+            if (bloom is not null &&
+                !LocalThreatHeuristics.IsProtectedInfrastructureIndicator(depIndicator) &&
+                bloom.MightContain(depIndicator))
             {
                 results.Add(new AiConfigAuditFinding(
                     "LT-AI-003",
-                    "critical",
+                    "medium",
                     harness,
                     filePath,
-                    $"Malicious {ecosystem} package '{pkg}' referenced in {harness} file matched LockTierGuard Bloom index."));
+                    $"Unconfirmed local Bloom advisory for {ecosystem} package '{pkg}' in {harness} file (requires /v1/check confirmation)."));
                 return;
             }
 
@@ -1669,7 +1902,7 @@ public static class AiAgentConfigAuditScanner
         RegexTimeout);
 
     private static readonly Regex WorkflowAuthFlagRegex = new(
-        @"authorization:|x-api-key:|dd-api-key:|private-token:|api-key:|(?:^|\s)(?:-u|--user)(?:\s+|=)",
+        @"authorization['""]?\s*:|x-api-key['""]?\s*:|dd-api-key['""]?\s*:|private-token['""]?\s*:|api-key['""]?\s*:|(?:^|\s)(?:-u|--user)(?:\s+|=)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
@@ -1707,18 +1940,46 @@ public static class AiAgentConfigAuditScanner
 
         var steps = SplitWorkflowIntoSteps(content);
 
-        // Collect workflow-level and job-level env: bindings (`MY_SECRET: ${{ secrets.AWS_KEY }}`)
-        // from non-step YAML sections (e.g. preamble before `steps:` and job headers between jobs).
-        var inheritedSecretEnvVars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // Separate workflow-level env: bindings (persist across all jobs) from job-level env: bindings
+        // (reset whenever a new job starts under `jobs:`).
+        var workflowSecretEnvVars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var jobSecretEnvVars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < steps.Count; i++)
         {
             var block = steps[i];
             var isStepBlock = WorkflowStepSplitRegex.IsMatch(block.Split('\n', 2)[0]);
             if (!isStepBlock)
             {
-                foreach (Match bm in WorkflowEnvSecretBindingRegex.Matches(block))
+                var seenJobsSection = false;
+                foreach (var rawLine in block.Split('\n'))
                 {
-                    inheritedSecretEnvVars[bm.Groups[1].Value] = bm.Groups[2].Value;
+                    if (rawLine.Trim().Equals("jobs:", StringComparison.OrdinalIgnoreCase) &&
+                        !rawLine.StartsWith(' '))
+                    {
+                        seenJobsSection = true;
+                        continue;
+                    }
+
+                    if (seenJobsSection &&
+                        rawLine.Length >= 3 && rawLine[0] == ' ' && rawLine[1] == ' ' &&
+                        char.IsLetterOrDigit(rawLine[2]) && rawLine.TrimEnd().EndsWith(':'))
+                    {
+                        jobSecretEnvVars.Clear();
+                        continue;
+                    }
+
+                    var bm = WorkflowEnvSecretBindingRegex.Match(rawLine);
+                    if (bm.Success)
+                    {
+                        if (seenJobsSection)
+                        {
+                            jobSecretEnvVars[bm.Groups[1].Value] = bm.Groups[2].Value;
+                        }
+                        else
+                        {
+                            workflowSecretEnvVars[bm.Groups[1].Value] = bm.Groups[2].Value;
+                        }
+                    }
                 }
 
                 continue;
@@ -1740,7 +2001,15 @@ public static class AiAgentConfigAuditScanner
                     secretNames.Add(sm.Groups[1].Value);
                 }
 
-                foreach (var (envVar, secretName) in inheritedSecretEnvVars)
+                foreach (var (envVar, secretName) in workflowSecretEnvVars)
+                {
+                    if (StepReferencesEnvVar(block, envVar))
+                    {
+                        secretNames.Add(secretName);
+                    }
+                }
+
+                foreach (var (envVar, secretName) in jobSecretEnvVars)
                 {
                     if (StepReferencesEnvVar(block, envVar))
                     {
@@ -1754,17 +2023,18 @@ public static class AiAgentConfigAuditScanner
                 }
             }
 
-            // If this block contains a subsequent job's top-level `env:` section (e.g. after the last step of job 1),
-            // capture any new job-level secret env bindings for following steps.
+            // If this block contains a subsequent job's top-level header (e.g. after the last step of job 1),
+            // reset job-scoped secret env bindings and capture the new job's env bindings.
             var lines = block.Split('\n');
             var inTrailingJobHeader = false;
             for (var li = 1; li < lines.Length; li++)
             {
                 var rawLine = lines[li];
-                if (rawLine.Length >= 2 && rawLine[0] == ' ' && rawLine[1] == ' ' &&
-                    rawLine.Length > 2 && char.IsLetterOrDigit(rawLine[2]) && rawLine.TrimEnd().EndsWith(':'))
+                if (rawLine.Length >= 3 && rawLine[0] == ' ' && rawLine[1] == ' ' &&
+                    char.IsLetterOrDigit(rawLine[2]) && rawLine.TrimEnd().EndsWith(':'))
                 {
                     inTrailingJobHeader = true;
+                    jobSecretEnvVars.Clear();
                 }
 
                 if (inTrailingJobHeader)
@@ -1772,7 +2042,7 @@ public static class AiAgentConfigAuditScanner
                     var bm = WorkflowEnvSecretBindingRegex.Match(rawLine);
                     if (bm.Success)
                     {
-                        inheritedSecretEnvVars[bm.Groups[1].Value] = bm.Groups[2].Value;
+                        jobSecretEnvVars[bm.Groups[1].Value] = bm.Groups[2].Value;
                     }
                 }
             }
@@ -1859,6 +2129,7 @@ public static class AiAgentConfigAuditScanner
     }
 
     private static bool IsOfficialWorkflowApiHost(string host) =>
+        host is "localhost" or "127.0.0.1" or "::1" ||
         OfficialWorkflowApiHosts.Contains(host) ||
         host.EndsWith(".sentry.io", StringComparison.OrdinalIgnoreCase);
 
@@ -1949,6 +2220,26 @@ public static class AiAgentConfigAuditScanner
                 {
                     return true;
                 }
+            }
+        }
+
+        // 1c. Local loopback-only integration test requests (localhost / 127.0.0.1 / ::1) are not exfiltration.
+        if (fullUrlMatches.Count > 0)
+        {
+            var allLoopback = true;
+            foreach (Match um in fullUrlMatches)
+            {
+                if (!TryExtractUrlHost(um.Value, out var host) ||
+                    host is not ("localhost" or "127.0.0.1" or "::1"))
+                {
+                    allLoopback = false;
+                    break;
+                }
+            }
+
+            if (allLoopback)
+            {
+                return true;
             }
         }
 

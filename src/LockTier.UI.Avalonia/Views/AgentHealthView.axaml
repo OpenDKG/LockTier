@@ -143,6 +143,71 @@
 
       <Border Classes="card" Padding="16">
         <StackPanel Spacing="8">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+            <StackPanel Grid.Column="0" Spacing="3">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <controls:LockTierSelectableTextBlock Text="AI Harness Privacy &amp; Supply-Chain Watch (Passive)" FontSize="14" FontWeight="SemiBold"
+                                                        Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
+                <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
+                  <controls:LockTierSelectableTextBlock Text="{Binding AiHarnessPrivacy.BinaryWatchBadgeText}" FontSize="9" FontWeight="Bold"
+                                                          Classes.tone-warn="{Binding AiHarnessPrivacy.HasBinaryAdvisory}"
+                                                          Classes.tone-ok="{Binding !AiHarnessPrivacy.HasBinaryAdvisory}" />
+                </Border>
+              </StackPanel>
+              <controls:LockTierSelectableTextBlock Text="Advisory-only SHA-256 watch on AI app .bin/.wasm/.node/.asar resources, plus reversible telemetry opt-out flags and passive canary audits. Never blocks IDE/CLI startup."
+                                                      FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+            </StackPanel>
+            <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+              <Button Content="{Binding AiHarnessPrivacy.HygieneToggleLabel}"
+                      Command="{Binding AiHarnessPrivacy.ToggleHygienePanelCommand}" Padding="9,4" FontSize="10" Margin="0,0,6,4" />
+              <Button Content="Canary Audit"
+                      Command="{Binding AiHarnessPrivacy.RunCanaryAuditCommand}"
+                      IsEnabled="{Binding !AiHarnessPrivacy.IsCanaryRunning}" Padding="9,4" FontSize="10" Margin="0,0,6,4" />
+              <Button Content="Scan Binaries"
+                      Command="{Binding AiHarnessPrivacy.ScanBinariesCommand}" Padding="9,4" FontSize="10" Margin="0,0,6,4" />
+              <Button Content="Accept Baseline"
+                      Command="{Binding AiHarnessPrivacy.AcceptBaselineCommand}" Padding="9,4" FontSize="10" Margin="0,0,0,4" />
+            </WrapPanel>
+          </Grid>
+          <controls:LockTierSelectableTextBlock Text="{Binding AiHarnessPrivacy.BinaryWatchSummaryText}" FontSize="10.5"
+                                                  Classes.tone-warn="{Binding AiHarnessPrivacy.HasBinaryAdvisory}"
+                                                  Classes.tone-idle="{Binding !AiHarnessPrivacy.HasBinaryAdvisory}"
+                                                  TextWrapping="Wrap" />
+          <controls:LockTierSelectableTextBlock Text="{Binding AiHarnessPrivacy.CanaryStatusText}" FontSize="10"
+                                                  Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+          <Border IsVisible="{Binding AiHarnessPrivacy.IsHygienePanelExpanded}"
+                  Background="{DynamicResource LockTier.SurfaceAlt}" BorderBrush="{DynamicResource LockTier.Border}"
+                  BorderThickness="1" CornerRadius="6" Padding="10,8">
+            <StackPanel Spacing="6">
+              <controls:LockTierSelectableTextBlock Text="{Binding AiHarnessPrivacy.HygieneStatusText}" FontSize="10"
+                                                      Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+              <ItemsControl ItemsSource="{Binding AiHarnessPrivacy.HygieneRows}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Grid ColumnDefinitions="104,*,Auto,Auto" ColumnSpacing="8" Margin="0,2">
+                      <controls:LockTierSelectableTextBlock Grid.Column="0" Text="{Binding DisplayName}" FontSize="10.5" FontWeight="SemiBold"
+                                                              Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
+                      <controls:LockTierSelectableTextBlock Grid.Column="1" Text="{Binding Summary}" FontSize="10"
+                                                              Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                      <Button Grid.Column="2" Content="Apply" Padding="8,2" FontSize="9.5"
+                              IsEnabled="{Binding CanApply}"
+                              Command="{Binding $parent[UserControl].DataContext.AiHarnessPrivacy.ApplyHarnessCommand}"
+                              CommandParameter="{Binding}" />
+                      <Button Grid.Column="3" Content="Restore" Padding="8,2" FontSize="9.5"
+                              IsEnabled="{Binding CanRestore}"
+                              Command="{Binding $parent[UserControl].DataContext.AiHarnessPrivacy.RestoreHarnessCommand}"
+                              CommandParameter="{Binding}" />
+                    </Grid>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </Border>
+
+      <Border Classes="card" Padding="16">
+        <StackPanel Spacing="8">
           <Grid ColumnDefinitions="*,Auto">
             <controls:LockTierSelectableTextBlock Text="Native Agent Guard &amp; Blackbox Relay health" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
             <Button Grid.Column="1" Content="View DKG log" Command="{Binding AgentActivity.ViewDkgLogCommand}" Padding="10,4" />

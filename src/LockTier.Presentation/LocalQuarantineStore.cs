@@ -254,6 +254,11 @@ public sealed class LocalQuarantineStore
         }
 
         var full = Path.GetFullPath(candidate).Replace('/', Path.DirectorySeparatorChar);
+        if (LockTier.Core.Protection.ProtectedProcesses.IsOwnLockTierBinary(full))
+        {
+            return true;
+        }
+
         var lower = full.ToLowerInvariant();
         if (ProtectedPrefixes.Any(p => lower.StartsWith(p.Replace('/', Path.DirectorySeparatorChar), StringComparison.Ordinal)))
         {
@@ -497,51 +502,79 @@ public sealed class LocalQuarantineStore
                 Directory.CreateDirectory(destDir);
             }
 
+            // Pre-allow the SHA-256 BEFORE moving the file back out of quarantine so realtime
+            // watchers (AntiRansomwareWatcher / DownloadsThreatWatcher) cannot immediately
+            // re-quarantine the restored file; roll back if the move fails.
+            var addedHashAllowBeforeMove = false;
+            if (trustHash && !IsAllowedHash(expectedSha))
+            {
+                AllowHash(expectedSha, entry.FileName);
+                addedHashAllowBeforeMove = true;
+            }
+
             // Never overwrite an existing file, and never fail just because the .restored
             // fallback name is already taken: walk to the first free non-reparse candidate.
             string? restoreDest = null;
-            for (var attempt = 0; attempt < 64; attempt++)
+            try
             {
-                var candidate = attempt switch
+                for (var attempt = 0; attempt < 64; attempt++)
                 {
-                    0 => dest,
-                    1 => dest + ".restored",
-                    _ => dest + ".restored." + (attempt - 1),
-                };
-                if (IsReparsePointInPath(candidate) ||
-                    IsProtectedSystemPath(candidate) ||
-                    IsInsideQuarantineDirectory(candidate))
+                    var candidate = attempt switch
+                    {
+                        0 => dest,
+                        1 => dest + ".restored",
+                        _ => dest + ".restored." + (attempt - 1),
+                    };
+                    if (IsReparsePointInPath(candidate) ||
+                        IsProtectedSystemPath(candidate) ||
+                        IsInsideQuarantineDirectory(candidate))
+                    {
+                        if (addedHashAllowBeforeMove)
+                        {
+                            RevokeAllowedHash(expectedSha);
+                        }
+
+                        return new QuarantineResult(false, "Refused: restore destination is not allowed.");
+                    }
+
+                    if (File.Exists(candidate) || Directory.Exists(candidate))
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        File.Move(quarPath, candidate, overwrite: false);
+                        restoreDest = candidate;
+                        break;
+                    }
+                    catch (IOException) when (attempt < 63)
+                    {
+                        // Another file appeared at this name; try the next suffix without overwriting.
+                    }
+                }
+            }
+            catch
+            {
+                if (addedHashAllowBeforeMove)
                 {
-                    return new QuarantineResult(false, "Refused: restore destination is not allowed.");
+                    RevokeAllowedHash(expectedSha);
                 }
 
-                if (File.Exists(candidate) || Directory.Exists(candidate))
-                {
-                    continue;
-                }
-
-                try
-                {
-                    File.Move(quarPath, candidate, overwrite: false);
-                    restoreDest = candidate;
-                    break;
-                }
-                catch (IOException) when (attempt < 63)
-                {
-                    // Another file appeared at this name; try the next suffix without overwriting.
-                }
+                throw;
             }
 
             if (restoreDest is null)
             {
+                if (addedHashAllowBeforeMove)
+                {
+                    RevokeAllowedHash(expectedSha);
+                }
+
                 return new QuarantineResult(false, "Restore failed: could not find an unused destination file name.");
             }
 
             dest = restoreDest;
-            if (trustHash)
-            {
-                AllowHash(expectedSha, entry.FileName);
-            }
 
             if (!OperatingSystem.IsWindows() && entry.OriginalUnixFileMode is { } savedMode)
             {

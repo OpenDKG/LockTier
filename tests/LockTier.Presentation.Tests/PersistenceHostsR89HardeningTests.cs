@@ -37,10 +37,11 @@ public sealed class PersistenceHostsR89HardeningTests : IDisposable
         var (guard, hosts, _) = NewGuard("127.0.0.1 localhost\n10.0.0.10 bank.example.com\n");
         Assert.Empty(guard.CheckForChanges());
 
-        // Redirect an already-known domain to a new IP, and add single-label hosts entries.
+        // Redirect an already-known domain to a new IP, add public-IP single-label hosts entries
+        // (must still be flagged!), and add a private-IP single-label LAN/Docker name (allowed per PH-3).
         File.WriteAllText(
             hosts,
-            "127.0.0.1 localhost\n10.0.0.66 bank.example.com\n10.0.0.77 wpad\n10.0.0.88 intranet\n",
+            "127.0.0.1 localhost\n10.0.0.66 bank.example.com\n203.0.113.77 wpad\n198.51.100.88 intranet\n10.0.0.99 dockerbox\n",
             new UTF8Encoding(false));
         var findings = guard.CheckForChanges();
 
@@ -49,14 +50,15 @@ public sealed class PersistenceHostsR89HardeningTests : IDisposable
             f.Indicator == "ioc:behavior:hosts-file-tampered" &&
             f.Summary.Contains("bank.example.com", StringComparison.Ordinal) &&
             f.Summary.Contains("10.0.0.66", StringComparison.Ordinal));
-        Assert.Contains(findings, f => f.Indicator == "ioc:domain:wpad");
-        Assert.Contains(findings, f => f.Indicator == "ioc:domain:intranet");
+        Assert.Contains(findings, f => f.Indicator == "ioc:domain:wpad" && f.Severity == "high");
+        Assert.Contains(findings, f => f.Indicator == "ioc:domain:intranet" && f.Severity == "high");
+        Assert.DoesNotContain(findings, f => f.Indicator == "ioc:domain:dockerbox");
 
         // Same state again: no repeat alerts. Comment-only edits and benign hosts entries are ignored.
         Assert.Empty(guard.CheckForChanges());
         File.WriteAllText(
             hosts,
-            "# managed by admin\n127.0.0.1 localhost\n10.0.0.66 bank.example.com\n10.0.0.77 wpad\n10.0.0.88 intranet\n192.168.1.5 host.docker.internal\n",
+            "# managed by admin\n127.0.0.1 localhost\n10.0.0.66 bank.example.com\n203.0.113.77 wpad\n198.51.100.88 intranet\n10.0.0.99 dockerbox\n192.168.1.5 host.docker.internal\n",
             new UTF8Encoding(false));
         Assert.Empty(guard.CheckForChanges());
     }

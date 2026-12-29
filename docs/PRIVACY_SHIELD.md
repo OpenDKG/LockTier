@@ -204,5 +204,6 @@ revocation, activation and enterprise connectivity after enabling a strict profi
 ## Verification
 
 - `PrivacyShieldPolicyTests` cover normalization, list parsing, allow precedence and profile rules.
+- `PrivacyShieldPolicyAiTelemetryTests` cover the curated `AI Telemetry` category (enabled in Balanced and Strict), essential AI work/auth domain protection, and user allowlist overrides (see [AI_HARNESS_PRIVACY.md](AI_HARNESS_PRIVACY.md)).
 - `DnsProxyTests` cover query parsing, NXDOMAIN construction and blocked-query forwarding behavior.
 - No test modifies the Windows DNS adapter.

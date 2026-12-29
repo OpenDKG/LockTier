@@ -170,6 +170,7 @@ install -m 0644 "$PKG/debian/copyright" "$STAGE/usr/share/doc/locktier-firewall/
 [[ -f "$ROOT/LICENSE-COMMERCIAL.md" ]] && install -m 0644 "$ROOT/LICENSE-COMMERCIAL.md" "$STAGE/usr/share/doc/locktier-firewall/LICENSE-COMMERCIAL.md"
 [[ -f "$ROOT/NOTICE" ]] && install -m 0644 "$ROOT/NOTICE" "$STAGE/usr/share/doc/locktier-firewall/NOTICE"
 [[ -f "$ROOT/THIRD_PARTY_NOTICES.md" ]] && install -m 0644 "$ROOT/THIRD_PARTY_NOTICES.md" "$STAGE/usr/share/doc/locktier-firewall/THIRD_PARTY_NOTICES.md"
+[[ -f "$ROOT/SECURITY.md" ]] && install -m 0644 "$ROOT/SECURITY.md" "$STAGE/usr/share/doc/locktier-firewall/SECURITY.md"
 install -m 0644 "$ROOT/README.md" "$STAGE/usr/share/doc/locktier-firewall/README.md"
 [[ -f "$ROOT/docs/LINUX_PACKAGING.md" ]] && install -m 0644 "$ROOT/docs/LINUX_PACKAGING.md" "$STAGE/usr/share/doc/locktier-firewall/"
 # Changelog entry in the package metadata.

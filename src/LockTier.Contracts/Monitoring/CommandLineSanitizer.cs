@@ -27,7 +27,7 @@ public static class CommandLineSanitizer
     /// <summary>Returned in place of a command line when a pattern runs out of time.</summary>
     public const string TimeoutPlaceholder = "[sanitiser timeout]";
 
-    private static readonly TimeSpan DefaultMatchTimeout = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan DefaultMatchTimeout = TimeSpan.FromMilliseconds(500);
 
     private static readonly ConcurrentDictionary<TimeSpan, Lazy<Rules>> RuleSets = new();
 

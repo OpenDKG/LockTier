@@ -244,6 +244,8 @@
         "windowsupdate.com",
         "virustotal.com",
         "opendkg.org",
+        "tracabot.com",
+        "opendkg.github.io",
         "locktierguard-thin-relay.opendkg.workers.dev"
       ]
     },

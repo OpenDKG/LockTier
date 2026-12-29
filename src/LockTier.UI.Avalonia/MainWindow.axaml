@@ -46,6 +46,22 @@
     <Style Selector="Button.caption:pressed /template/ ContentPresenter">
       <Setter Property="Background" Value="{DynamicResource LockTier.Border}" />
     </Style>
+    <Style Selector="Button.caption.pinned">
+      <Setter Property="Foreground" Value="{DynamicResource LockTier.Accent}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource LockTier.Accent}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="5" />
+    </Style>
+    <Style Selector="Button.caption.pinned /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource LockTier.AccentSoft}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource LockTier.Accent}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="5" />
+    </Style>
+    <Style Selector="Button.caption.pinned:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource LockTier.AccentSoft}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource LockTier.Accent}" />
+    </Style>
     <Style Selector="Button.caption.close:pointerover /template/ ContentPresenter">
       <Setter Property="Background" Value="#E5484D" />
       <Setter Property="TextElement.Foreground" Value="#FFFFFF" />
@@ -124,6 +140,9 @@
     </DataTemplate>
     <DataTemplate DataType="local:AboutLockTierPageViewModel">
       <views:AboutLockTierView />
+    </DataTemplate>
+    <DataTemplate DataType="local:PlansAndPricingPageViewModel">
+      <views:PlansAndPricingView />
     </DataTemplate>
     <DataTemplate DataType="local:EnterprisePageViewModel">
       <views:EnterpriseView />
@@ -376,8 +395,8 @@
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="0" VerticalAlignment="Center">
           <Button x:Name="NanoPinButton" Classes="caption" Width="28" Height="26"
                   Command="{Binding ToggleNanoPinnedTopmostCommand}"
-                  Classes.primary="{Binding IsNanoPinnedTopmost}"
-                  ToolTip.Tip="Pin Nano window always on top"
+                  Classes.pinned="{Binding IsNanoPinnedTopmost}"
+                  ToolTip.Tip="{Binding NanoPinTooltip}"
                   AutomationProperties.Name="Pin Nano window on top"
                   chrome:WindowDecorationProperties.ElementRole="User">
             <TextBlock Text="&#x1F4CC;" FontSize="10.5" HorizontalAlignment="Center" VerticalAlignment="Center" />
@@ -899,6 +918,15 @@
               <PathIcon Width="14" Height="14" Data="{DynamicResource LockTier.Icon.InfoCircle}"
                         Foreground="{DynamicResource LockTier.TextSecondary}" VerticalAlignment="Center" />
               <TextBlock Text="About LockTier" FontSize="12" VerticalAlignment="Center"
+                         IsVisible="{Binding IsSidebarExpanded}" />
+            </StackPanel>
+          </Button>
+          <Button Classes="sidebar-utility" Classes.active="{Binding IsPlansPricingPageSelected}"
+                  Command="{Binding OpenPlansPricingPageCommand}" ToolTip.Tip="Plans &amp; Pricing">
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+              <PathIcon Width="14" Height="14" Data="{DynamicResource LockTier.Icon.Pricing}"
+                        Foreground="{DynamicResource LockTier.Accent}" VerticalAlignment="Center" />
+              <TextBlock Text="Plans &amp; Pricing" FontSize="12" VerticalAlignment="Center"
                          IsVisible="{Binding IsSidebarExpanded}" />
             </StackPanel>
           </Button>

@@ -11,6 +11,7 @@ using Xunit;
 
 namespace LockTier.Presentation.Tests;
 
+[Collection("R95StrictOffline")]
 public sealed class Wave1HooksFpAndTpRetentionTests : IDisposable
 {
     private readonly string _root =
@@ -564,6 +565,9 @@ console.log("WAVE1_OC_OK")
         psi.Environment.Remove("LOCKTIER_DISABLE_NEURAL_HOOK");
         psi.Environment.Remove("LOCKTIER_GUARD_MODE");
         psi.Environment.Remove("LOCKTIER_GUARD_FAIL_CLOSED");
+        psi.Environment.Remove("LOCKTIER_STRICT_OFFLINE");
+        psi.Environment.Remove("LOCKTIER_TEST_MDM_PATH");
+        psi.Environment.Remove("LOCKTIER_MANAGED_POLICY_PATH");
 
         using var proc = Process.Start(psi)!;
         if (!string.IsNullOrEmpty(stdin))
@@ -571,9 +575,10 @@ console.log("WAVE1_OC_OK")
             proc.StandardInput.Write(stdin);
         }
         proc.StandardInput.Close();
+        var stderrTask = proc.StandardError.ReadToEndAsync();
         var stdout = proc.StandardOutput.ReadToEnd();
-        var stderr = proc.StandardError.ReadToEnd();
         proc.WaitForExit(15000);
+        var stderr = stderrTask.Wait(5000) ? stderrTask.Result : string.Empty;
         return (proc.ExitCode, stdout, stderr);
     }
 

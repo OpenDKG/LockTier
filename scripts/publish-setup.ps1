@@ -107,7 +107,7 @@ $payloadLicenses = Join-Path $payloadOut "licenses"
 & (Join-Path $PSScriptRoot "collect-dotnet-licenses.ps1") `
     -Program (Join-Path $payloadOut "LockTier.Desktop.exe"), (Join-Path $payloadOut "LockTier.Service.exe") `
     -OutputDir $payloadLicenses
-foreach ($document in "LICENSE", "LICENSE-COMMERCIAL.md", "NOTICE", "AUTHORS.md", "THIRD_PARTY_NOTICES.md") {
+foreach ($document in "LICENSE", "LICENSE-COMMERCIAL.md", "NOTICE", "AUTHORS.md", "THIRD_PARTY_NOTICES.md", "SECURITY.md") {
     Copy-Item (Join-Path $root $document) $payloadLicenses -Force
 }
 

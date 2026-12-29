@@ -66,8 +66,20 @@ public sealed partial class ThreatShieldPageViewModel
         return ClipboardClickFixGuard.IsGreyZoneShellCandidate(clipboardText, deterministicResult);
     }
 
+    /// <summary>
+    /// Marks a clipboard payload written by LockTier's own UI as single-use allowed so Layer 10
+    /// does not self-clear internal copy buttons (e.g. rollback commands or audit details).
+    /// </summary>
+    public static void AllowInternalUiCopyOnce(string? text) =>
+        ClipboardClickFixGuard.AllowInternalUiCopyOnce(text);
+
     internal static TimeSpan GetClipboardPollDelay(bool isWindows, bool isMacOs, bool isLinux)
     {
+        if (isWindows)
+        {
+            return TimeSpan.FromMilliseconds(350);
+        }
+
         if (isMacOs)
         {
             return TimeSpan.FromMilliseconds(750);
@@ -172,7 +184,8 @@ public sealed partial class ThreatShieldPageViewModel
                 }
 
                 lastText = current;
-                if (IsTemporarilyAllowedClipboardPayload(current))
+                if (ClipboardClickFixGuard.ConsumeInternalUiCopyOnce(current) ||
+                    IsTemporarilyAllowedClipboardPayload(current))
                 {
                     continue;
                 }

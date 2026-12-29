@@ -292,8 +292,8 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
         : "SHARING OFF (DEFAULT)";
 
     public string CommunitySharingDetailText => IsCommunitySharingEnabled
-        ? "Opt-in active — sharing anonymized non-PII threat indicators with LockTierGuard helps improve protection for all LockTier users (zero browsing history, IPs, or personal data ever leave your device)."
-        : "OFF by default (strict opt-in). Enable to share anonymized non-PII threat indicators that improve protection for all LockTier users — local DNS filtering and blocklist updates stay 100% active either way.";
+        ? "Opt-in active — sharing anonymized non-PII threat indicators with LockTierGuard strengthens and improves protection for every LockTier user faster against emerging threats (zero browsing history, IPs, or personal data ever leave your device)."
+        : "OFF by default (strict opt-in). Enable to share anonymized non-PII threat indicators that strengthen and improve protection for all LockTier users — local DNS filtering and automatic blocklist updates stay 100% active either way.";
 
     public void RefreshCommunitySharingState()
     {
@@ -326,6 +326,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
     private DateTimeOffset _lastAdapterScanUtc = DateTimeOffset.MinValue;
     private bool _dohScanRunning;
     private bool _adapterScanRunning;
+    private bool _autoTriggeredInitialUpdate;
     private bool _disposed;
 
     private static readonly TimeSpan DohScanInterval = TimeSpan.FromSeconds(30);
@@ -351,13 +352,15 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             new(PrivacyShieldProfile.Balanced, "Balanced · telemetry, ads, tracking"),
             new(PrivacyShieldProfile.Strict, "Strict · all categories"),
         ];
-        _selectedProfile = Profiles[2];
+        _selectedProfile = Profiles[1];
         _selectedResolverOption = ResolverOptions[0];
         RefreshCommunitySharingState();
-        ApplyProfileCategories(PrivacyShieldProfile.Strict);
+        ApplyProfileCategories(PrivacyShieldProfile.Balanced);
+        var defaultBalancedSet = PrivacyShieldProvisioner.DefaultBalancedSourceIds
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var source in Sources)
         {
-            source.Enabled = true;
+            source.Enabled = defaultBalancedSet.Contains(source.Id);
         }
         Adapters = new ObservableCollection<PrivacyShieldAdapterOption>();
         _selectedAdapter = null;
@@ -525,6 +528,39 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
 
     [ObservableProperty]
     private bool _phishing = true;
+
+    [ObservableProperty]
+    private bool _aiTelemetry = true;
+
+    [ObservableProperty]
+    private bool _blockEncryptedDnsBypass;
+
+    public AiHarnessPrivacySectionViewModel AiHarnessPrivacy { get; } = new();
+
+    public bool IsAiTelemetryOff => !AiTelemetry;
+
+    partial void OnAiTelemetryChanged(bool value) =>
+        OnPropertyChanged(nameof(IsAiTelemetryOff));
+
+    [RelayCommand]
+    private async Task SetAiTelemetryOnAsync()
+    {
+        if (!AiTelemetry)
+        {
+            AiTelemetry = true;
+            await ApplyAsync().ConfigureAwait(true);
+        }
+    }
+
+    [RelayCommand]
+    private async Task SetAiTelemetryOffAsync()
+    {
+        if (AiTelemetry)
+        {
+            AiTelemetry = false;
+            await ApplyAsync().ConfigureAwait(true);
+        }
+    }
 
     public bool IsProtectionOn => Enabled || _resolverActive;
 
@@ -921,7 +957,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             }
         }
 
-        if (!Telemetry && !Ads && !Tracking && !Analytics && !Malware && !Phishing)
+        if (!Telemetry && !Ads && !Tracking && !Analytics && !Malware && !Phishing && !AiTelemetry)
         {
             SelectedProfile = Profiles[2];
             ApplyProfileCategories(PrivacyShieldProfile.Strict);
@@ -1570,6 +1606,11 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             categories |= PrivacyCategory.Phishing;
         }
 
+        if (AiTelemetry)
+        {
+            categories |= PrivacyCategory.AiTelemetry;
+        }
+
         return new PrivacyShieldSettings
         {
             Enabled = Enabled,
@@ -1590,6 +1631,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
                 .ToArray(),
             PreferredAdapterAlias = _preferredAdapterAlias,
             AutoPointAdapterDns = AutoPointAdapterDns,
+            BlockEncryptedDnsBypass = BlockEncryptedDnsBypass,
             AutoUpdateSources = AutoUpdateSources,
             AutoUpdateIntervalHours = _autoUpdateIntervalHours,
         };
@@ -1625,10 +1667,10 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             var isUnconfigured = !settings.Enabled && settings.EnabledSourceIds.Count == 0;
             Enabled = settings.Enabled;
             SelectedProfile = isUnconfigured
-                ? Profiles[2]
-                : Profiles.FirstOrDefault(profile => profile.Value == settings.Profile) ?? Profiles[2];
+                ? Profiles[1]
+                : Profiles.FirstOrDefault(profile => profile.Value == settings.Profile) ?? Profiles[1];
             var effectiveCategories = isUnconfigured
-                ? PrivacyShieldCategories.ForProfile(PrivacyShieldProfile.Strict)
+                ? (PrivacyShieldCategories.ForProfile(PrivacyShieldProfile.Balanced) | PrivacyCategory.Malware | PrivacyCategory.Phishing | PrivacyCategory.Custom)
                 : settings.Categories;
             Telemetry = (effectiveCategories & PrivacyCategory.Telemetry) != 0;
             Ads = (effectiveCategories & PrivacyCategory.Ads) != 0;
@@ -1636,6 +1678,10 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             Analytics = (effectiveCategories & PrivacyCategory.Analytics) != 0;
             Malware = (effectiveCategories & PrivacyCategory.Malware) != 0;
             Phishing = (effectiveCategories & PrivacyCategory.Phishing) != 0;
+            AiTelemetry = (effectiveCategories & PrivacyCategory.AiTelemetry) != 0;
+            BlockEncryptedDnsBypass = isUnconfigured
+                ? PrivacyShieldCategories.DefaultBlockEncryptedDnsBypass(PrivacyShieldProfile.Balanced)
+                : settings.BlockEncryptedDnsBypass;
             PortText = settings.Port.ToString(CultureInfo.InvariantCulture);
             UpstreamText = settings.UpstreamDns;
             EncryptDnsViaDoh = settings.EncryptDnsViaDoh;
@@ -1660,13 +1706,17 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
                     SelectedAdapter = matchingAdapter;
                 }
             }
+            var defaultBalancedSet = PrivacyShieldProvisioner.DefaultBalancedSourceIds
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var source in Sources)
             {
                 var state = status.Sources.FirstOrDefault(item =>
                     string.Equals(item.Id, source.Id, StringComparison.OrdinalIgnoreCase));
-                source.Enabled = isUnconfigured || settings.EnabledSourceIds.Contains(
-                    source.Id,
-                    StringComparer.OrdinalIgnoreCase);
+                source.Enabled = isUnconfigured
+                    ? defaultBalancedSet.Contains(source.Id)
+                    : settings.EnabledSourceIds.Contains(
+                        source.Id,
+                        StringComparer.OrdinalIgnoreCase);
                 source.Entries = state?.Entries ?? 0;
                 source.UpdatedText = state?.UpdatedUtc is { } updated
                     ? $"updated {updated.ToLocalTime():MM-dd HH:mm} · {state.Entries:N0} entries"
@@ -1683,6 +1733,22 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
         OnPropertyChanged(nameof(ProtectionToggleText));
         OnPropertyChanged(nameof(ProtectionToggleShortText));
         ApplyStats(status);
+
+        // If Privacy Shield is enabled with blocklist sources selected but none have been downloaded yet,
+        // kick off an automatic source update once so the ~900k rules populate without requiring manual clicks.
+        if (status.Enabled &&
+            AutoUpdateSources &&
+            _client is not null &&
+            !_autoTriggeredInitialUpdate &&
+            !IsBusy &&
+            !LockTier.Contracts.StrictOfflineGate.IsActive() &&
+            !LockTierGuardModeStore.IsStrictOfflineActive() &&
+            Sources.Any(s => s.Enabled) &&
+            Sources.Where(s => s.Enabled).All(s => s.Entries == 0))
+        {
+            _autoTriggeredInitialUpdate = true;
+            _ = UpdateSourcesAsync();
+        }
     }
 
     private void ApplyStats(PrivacyShieldStatus status)
@@ -2182,6 +2248,8 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             Analytics = (categories & PrivacyCategory.Analytics) != 0;
             Malware = (categories & PrivacyCategory.Malware) != 0;
             Phishing = (categories & PrivacyCategory.Phishing) != 0;
+            AiTelemetry = (categories & PrivacyCategory.AiTelemetry) != 0;
+            BlockEncryptedDnsBypass = PrivacyShieldCategories.DefaultBlockEncryptedDnsBypass(profile);
         }
         finally
         {

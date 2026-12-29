@@ -314,12 +314,25 @@ public sealed class R110C_SetupPathAndReparseHardeningTests : IDisposable
     [Fact]
     public void R110C_Profile_flag_is_inert_and_does_not_enable_enterprise()
     {
+        // --profile enterprise is strictly rejected and never enables Enterprise provisioning.
         var options = SetupOptions.Parse(["--silent", "--accept-risk", "--profile", "enterprise"]);
 
-        Assert.Null(options.ParseError);
+        Assert.False(string.IsNullOrWhiteSpace(options.ParseError));
+        Assert.Contains("Unsupported --profile", options.ParseError, StringComparison.Ordinal);
         Assert.Equal(SetupInstallMode.Complete, options.EffectiveMode);
         Assert.False(options.HasEnterpriseProvisioning);
         Assert.Null(options.InlineLicenseKey);
+
+        // --profile ai-only is accepted, disables Firewall/Privacy Shield, keeps AI/Device/Neural
+        // shields enabled, and never enables Enterprise provisioning.
+        var aiOnly = SetupOptions.Parse(["--silent", "--accept-risk", "--profile", "ai-only"]);
+        Assert.Null(aiOnly.ParseError);
+        Assert.Equal(SetupInstallMode.AiOnly, aiOnly.EffectiveMode);
+        Assert.False(aiOnly.EffectiveFirewallShield);
+        Assert.False(aiOnly.EffectivePrivacyShield);
+        Assert.True(aiOnly.EffectiveDeviceShield);
+        Assert.True(aiOnly.EffectiveNeuralGuard);
+        Assert.False(aiOnly.HasEnterpriseProvisioning);
     }
 
     [Fact]

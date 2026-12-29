@@ -36,12 +36,71 @@ public sealed record ClipboardInspectionResult(
 /// </summary>
 public static class ClipboardClickFixGuard
 {
-    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(500);
     private const int MaxInspectLength = 16_384;
     private const int MaxDeepScanLength = 262_144;
     private const int DeepScanStride = 12_288;
     private static readonly TimeSpan DefaultCryptoClipperWindow = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan SolanaHardBlockClipperWindow = TimeSpan.FromMilliseconds(1500);
+    private static readonly TimeSpan HardBlockClipperWindow = TimeSpan.FromMilliseconds(1500);
+    private static readonly object InternalUiCopyGate = new();
+    private static string? _internalUiCopyText;
+    private static DateTimeOffset _internalUiCopyExpiresUtc = DateTimeOffset.MinValue;
+
+    /// <summary>
+    /// Marks a clipboard payload written by LockTier's own UI (e.g. Copy rollback command) as
+    /// single-use allowed for a short TTL so Layer 10 does not self-clear its own copy action.
+    /// </summary>
+    public static void AllowInternalUiCopyOnce(string? text, TimeSpan? ttl = null)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return;
+        }
+
+        var window = ttl is { TotalMilliseconds: > 0 } ? ttl.Value : TimeSpan.FromSeconds(15);
+        lock (InternalUiCopyGate)
+        {
+            _internalUiCopyText = text;
+            _internalUiCopyExpiresUtc = DateTimeOffset.UtcNow.Add(window);
+        }
+    }
+
+    /// <summary>
+    /// Returns true once when <paramref name="current"/> matches the unexpired payload registered
+    /// via <see cref="AllowInternalUiCopyOnce"/>, consuming the single-use allow token.
+    /// </summary>
+    public static bool ConsumeInternalUiCopyOnce(string? current, DateTimeOffset? nowUtc = null)
+    {
+        if (string.IsNullOrWhiteSpace(current))
+        {
+            return false;
+        }
+
+        var now = nowUtc ?? DateTimeOffset.UtcNow;
+        lock (InternalUiCopyGate)
+        {
+            if (string.IsNullOrEmpty(_internalUiCopyText))
+            {
+                return false;
+            }
+
+            if (now > _internalUiCopyExpiresUtc)
+            {
+                _internalUiCopyText = null;
+                _internalUiCopyExpiresUtc = DateTimeOffset.MinValue;
+                return false;
+            }
+
+            if (!string.Equals(_internalUiCopyText, current, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            _internalUiCopyText = null;
+            _internalUiCopyExpiresUtc = DateTimeOffset.MinValue;
+            return true;
+        }
+    }
 
     private static readonly HashSet<string> ProtectedInfraDomains = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -67,6 +126,142 @@ public static class ClipboardClickFixGuard
         @"https?://[^\s'""`<>()\[\]{}|;]+",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         RegexTimeout);
+
+    private static readonly HashSet<string> TrustedOAuthConsentHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "claude.ai",
+        "console.anthropic.com",
+        "auth.openai.com",
+        "chatgpt.com",
+        "platform.openai.com",
+        "github.com",
+        "login.microsoftonline.com",
+        "login.live.com",
+        "accounts.google.com",
+        "oauth2.googleapis.com",
+    };
+
+    private static readonly Regex FingerPipeExecRegex = new(
+        @"\bfinger(?:\.exe)?\b[^\r\n|]*@[^\s|]+\s*\|\s*(?:cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?|sh|bash|mshta(?:\.exe)?)\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex FileFixWhitespaceHtaOrCacheRegex = new(
+        @"(?:(?:[ \t]{10,})[^\r\n]*\.(?:hta|lnk|vbs|js|cmd|bat)\b|(?:Cache_Data|INetCache|Code Cache)[\\/][^\r\n]*(?:mshta|powershell|pwsh|cmd(?:\.exe)?|\.hta\b))",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static ClipboardInspectionResult? TryDetectFileFix20OrCrashFix(string trimmed)
+    {
+        if (SafeIsMatch(FingerPipeExecRegex, trimmed))
+        {
+            return new ClipboardInspectionResult(
+                ClipboardVerdict.Block,
+                "security:filefix-crashfix",
+                "clipboard.filefix20-finger-pipe",
+                "Blocked FileFix 2.0 / CrashFix finger.exe remote-command pipe in clipboard.",
+                ShouldAutoClear: true,
+                RecommendedClearSeconds: 0);
+        }
+
+        if (SafeIsMatch(FileFixWhitespaceHtaOrCacheRegex, trimmed))
+        {
+            return new ClipboardInspectionResult(
+                ClipboardVerdict.Block,
+                "security:filefix-crashfix",
+                "clipboard.filefix20-hta-cache-smuggling",
+                "Blocked FileFix 2.0 whitespace-padded .hta or browser-cache smuggling lure in clipboard.",
+                ShouldAutoClear: true,
+                RecommendedClearSeconds: 0);
+        }
+
+        return null;
+    }
+
+    private static ClipboardInspectionResult? TryDetectConsentFix(string trimmed)
+    {
+        // Warn-only by default: never auto-clear legitimate OAuth callbacks or sign-in URLs.
+        if (!trimmed.Contains("http://", StringComparison.OrdinalIgnoreCase) &&
+            !trimmed.Contains("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        try
+        {
+            foreach (Match m in UrlExtractionRegex.Matches(trimmed))
+            {
+                if (!m.Success) continue;
+                var rawUrl = m.Value.TrimEnd('.', ',', ';', ')', ']', '}', '"', '\'', '`');
+                if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri) || string.IsNullOrWhiteSpace(uri.Host))
+                {
+                    continue;
+                }
+
+                var host = uri.Host.ToLowerInvariant();
+                if (host is "localhost" or "127.0.0.1" or "::1" or "[::1]")
+                {
+                    continue;
+                }
+
+                var query = uri.Query;
+                if (string.IsNullOrWhiteSpace(query))
+                {
+                    continue;
+                }
+
+                var hasCode = query.Contains("code=", StringComparison.OrdinalIgnoreCase);
+                var hasStateAndClient = query.Contains("state=", StringComparison.OrdinalIgnoreCase) &&
+                                        query.Contains("client_id=", StringComparison.OrdinalIgnoreCase);
+                if (!hasCode && !hasStateAndClient)
+                {
+                    continue;
+                }
+
+                // Check redirect_uri parameter if present
+                var redirectMatch = Regex.Match(query, @"(?:^|[?&])redirect_uri=([^&]+)", RegexOptions.IgnoreCase, RegexTimeout);
+                if (redirectMatch.Success)
+                {
+                    var decodedRedirect = Uri.UnescapeDataString(redirectMatch.Groups[1].Value);
+                    if (Uri.TryCreate(decodedRedirect, UriKind.Absolute, out var redirUri) &&
+                        !string.IsNullOrWhiteSpace(redirUri.Host))
+                    {
+                        var redirHost = redirUri.Host.ToLowerInvariant();
+                        if (redirHost is "localhost" or "127.0.0.1" or "::1" or "[::1]" ||
+                            TrustedOAuthConsentHosts.Contains(redirHost))
+                        {
+                            continue;
+                        }
+
+                        return new ClipboardInspectionResult(
+                            ClipboardVerdict.Warn,
+                            "security:consentfix",
+                            "clipboard.consentfix-oauth-lure",
+                            $"Suspicious OAuth consent/code URL redirecting to external host '{redirHost}' (ConsentFix warning — verify before pasting).",
+                            ShouldAutoClear: false,
+                            RecommendedClearSeconds: 0);
+                    }
+                }
+
+                // Non-trusted host carrying an OAuth authorization code= directly in clipboard paste
+                if (hasCode && !TrustedOAuthConsentHosts.Contains(host))
+                {
+                    return new ClipboardInspectionResult(
+                        ClipboardVerdict.Warn,
+                        "security:consentfix",
+                        "clipboard.consentfix-oauth-code",
+                        $"OAuth authorization code URL targeting non-standard host '{host}' (ConsentFix warning — never paste OAuth callback URLs into untrusted sites).",
+                        ShouldAutoClear: false,
+                        RecommendedClearSeconds: 0);
+                }
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+        }
+
+        return null;
+    }
 
     public static bool IsProtectedInfraHost(string? host)
     {
@@ -226,7 +421,12 @@ public static class ClipboardClickFixGuard
         RegexTimeout);
 
     private static readonly Regex CommentLineStartRegex = new(
-        @"^(?:#|rem(?:\s|$))",
+        @"^(?:#|//|/\*|\*\s|<!--|>|rem(?:\s|$))",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex NonMethodPhpExecutionSinkRegex = new(
+        @"(?<!->)\b(?:eval|assert|system|exec|shell_exec|passthru|popen|proc_open|pcntl_exec|create_function)\s*\(",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         RegexTimeout);
 
@@ -236,7 +436,7 @@ public static class ClipboardClickFixGuard
         RegexTimeout);
 
     private static readonly Regex GreyRemoteChainRegex = new(
-        @"(?i)(?:\b(?:curl|wget)(?:\.exe)?\b[^\r\n]{0,260}?(?:\|\s*(?:(?:sudo|env)\s+)*(?:/[^\s|]*/)?(?:sh|bash|zsh|dash|ksh|fish|iex|invoke-expression|perl|ruby|php|python[23]?|node|base64|lua|deno|bun)\b|&&[^\r\n]{0,100}?(?:sudo\s+)?\b(?:bash|sh|chmod)\b|;\s*(?:sudo\s+)?(?:bash|sh|chmod)\b)|\b(?:irm|iwr)\b[^\r\n]{0,220}?\|\s*(?:iex|invoke-expression|sh|bash|python[23]?|node|perl|ruby|php)\b|\bbase64\s+(?:-d|--decode)\b[^\r\n]{0,120}?\|\s*(?:sh|bash|zsh|python[23]?|node|perl|ruby|php)\b)",
+        @"(?i)(?:\b(?:curl|wget)(?:\.exe)?\b[^\r\n]{0,260}?(?:\|\s*(?:(?:sudo|env)\s+)*(?:/[^\s|]*/)?(?:sh|bash|zsh|dash|ksh|fish|iex|invoke-expression|perl|ruby|php|python[23]?(?!\s+-m\s+json\.tool\b)|node|base64|lua|deno|bun)\b|&&[^\r\n]{0,100}?(?:sudo\s+)?\b(?:bash|sh|chmod)\b|;\s*(?:sudo\s+)?(?:bash|sh|chmod)\b)|\b(?:irm|iwr)\b[^\r\n]{0,220}?\|\s*(?:iex|invoke-expression|sh|bash|python[23]?(?!\s+-m\s+json\.tool\b)|node|perl|ruby|php)\b|\bbase64\s+(?:-d|--decode)\b[^\r\n]{0,120}?\|\s*(?:sh|bash|zsh|python[23]?|node|perl|ruby|php)\b)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         RegexTimeout);
 
@@ -355,8 +555,12 @@ public static class ClipboardClickFixGuard
     /// folds compatibility/fullwidth/confusable lookalikes, and folds typographic dashes so
     /// zero-width, fullwidth, mathematical, and homoglyph obfuscation cannot hide commands.
     /// </summary>
-    private static string NormalizeShellInspectionText(string input)
+    private static string NormalizeShellInspectionText(string input) =>
+        NormalizeShellInspectionText(input, out _);
+
+    private static string NormalizeShellInspectionText(string input, out bool strippedInvisibleFormatOrBidi)
     {
+        strippedInvisibleFormatOrBidi = false;
         if (string.IsNullOrEmpty(input))
         {
             return input;
@@ -371,6 +575,10 @@ public static class ClipboardClickFixGuard
                 if (rune.Value is '\t' or '\n' or '\r')
                 {
                     sb.Append((char)rune.Value);
+                }
+                else
+                {
+                    strippedInvisibleFormatOrBidi = true;
                 }
 
                 continue;
@@ -461,7 +669,7 @@ public static class ClipboardClickFixGuard
         }
 
         var raw = clipboardText.Trim();
-        if (raw.Length == 0 || IsMultiParagraphProseDocument(raw) || IsShortProseDiscussingInlineCommand(raw))
+        if (raw.Length == 0 || IsSinglePlainUrl(raw) || IsMultiParagraphProseDocument(raw) || IsShortProseDiscussingInlineCommand(raw))
         {
             return false;
         }
@@ -659,17 +867,16 @@ public static class ClipboardClickFixGuard
                 !string.Equals(StripInvisibleAddress(trimmed), StripInvisibleAddress(prevTrimmed), StringComparison.Ordinal) &&
                 (timeSincePrevious is null || timeSincePrevious.Value <= cryptoClipperWindow))
             {
-                // Downgrade SOL -> SOL swaps > 1.5s to Warn without auto-clearing to avoid false positives
-                // on manual back-to-back Solana address/token copies while keeping instant (<= 1.5s) clipper blocks.
-                if (string.Equals(currentChain, "SOL", StringComparison.Ordinal) &&
-                    timeSincePrevious.HasValue &&
-                    timeSincePrevious.Value > SolanaHardBlockClipperWindow)
+                // Apply <= 1.5s hard-block / 1.5s-5.0s warn-only split to all chains so manual
+                // back-to-back address copies never wipe the clipboard while instant clipper swaps still block.
+                if (timeSincePrevious.HasValue &&
+                    timeSincePrevious.Value > HardBlockClipperWindow)
                 {
                     return new ClipboardInspectionResult(
                         ClipboardVerdict.Warn,
                         "security:crypto-clipper",
                         "clipboard.crypto-clipper",
-                        $"Possible Solana address change observed in clipboard after {timeSincePrevious.Value.TotalSeconds:0.0}s. Verify destination address before sending.",
+                        $"Possible {currentChain} address change observed in clipboard after {timeSincePrevious.Value.TotalSeconds:0.0}s. Verify destination address before sending.",
                         ShouldAutoClear: false,
                         RecommendedClearSeconds: 0,
                         DetectedAddressType: currentChain);
@@ -687,22 +894,57 @@ public static class ClipboardClickFixGuard
         }
 
         // 2. ClickFix / Command-Injection detection via CommandDeobfuscator + lure heuristics.
-        // Multi-paragraph natural-language documents (chat transcripts, audit reports, docs) and
-        // short chat/Slack messages that mention an inline backticked command inside prose sentences
-        // are not Win+R / terminal ClickFix payloads and must never wipe the user's clipboard.
-        if (!IsMultiParagraphProseDocument(trimmed) && !IsShortProseDiscussingInlineCommand(trimmed))
+        // Skip plain single-URL clipboards, multi-paragraph natural-language documents (chat
+        // transcripts, audit reports, docs), and short chat/Slack messages that mention an inline
+        // backticked command inside prose sentences.
+        if (!IsSinglePlainUrl(trimmed) && !IsMultiParagraphProseDocument(trimmed) && !IsShortProseDiscussingInlineCommand(trimmed))
         {
             // Inspect an obfuscation-folded shell view so zero-width/format/combining characters,
             // fullwidth/mathematical compatibility forms, and Cyrillic/Greek homoglyphs cannot hide
             // a ClickFix payload from deterministic detection. The original text is still used for
             // crypto address and secret handling above/below.
-            var shellText = NormalizeShellInspectionText(trimmed);
-            var hasUnicodeObfuscation = !string.Equals(shellText, trimmed, StringComparison.Ordinal);
+            var shellText = NormalizeShellInspectionText(trimmed, out var strippedInvisibleFormatOrBidi);
             var normalized = CommandDeobfuscator.NormalizeAndDecode(shellText);
+            var deobfMatch = CommandDeobfuscator.EvaluateNormalized(normalized, rawCommandLine: shellText);
+            if (deobfMatch is not null &&
+                string.Equals(deobfMatch.Indicator, "ioc:script:artex-webshell-aof", StringComparison.Ordinal) &&
+                normalized.Contains("<?php", StringComparison.Ordinal) &&
+                !SafeIsMatch(NonMethodPhpExecutionSinkRegex, normalized))
+            {
+                // Exclude PHP method calls like $pdo->exec(...) when no standalone execution sink is present.
+                deobfMatch = null;
+            }
+
+            var isHardLure = IsHardClickFixLureCommand(shellText, normalized);
+            var isRemotePipe = IsRemoteInstallPipeCommand(normalized, out var usesInsecureHttp);
+
+            // Only treat Unicode differences as obfuscation when zero-width/BiDi format chars were
+            // stripped OR confusable folding turned a non-matching raw command into a matching folded
+            // command (never for ordinary \u00A0 NBSP or em-dash in comments).
+            var hasUnicodeObfuscation = strippedInvisibleFormatOrBidi;
+            if (!hasUnicodeObfuscation && !string.Equals(shellText, trimmed, StringComparison.Ordinal))
+            {
+                var rawNormalized = CommandDeobfuscator.NormalizeAndDecode(trimmed);
+                var rawDeobfMatch = CommandDeobfuscator.EvaluateNormalized(rawNormalized, rawCommandLine: trimmed);
+                if (rawDeobfMatch is not null &&
+                    string.Equals(rawDeobfMatch.Indicator, "ioc:script:artex-webshell-aof", StringComparison.Ordinal) &&
+                    rawNormalized.Contains("<?php", StringComparison.Ordinal) &&
+                    !SafeIsMatch(NonMethodPhpExecutionSinkRegex, rawNormalized))
+                {
+                    rawDeobfMatch = null;
+                }
+
+                var rawHardLure = IsHardClickFixLureCommand(trimmed, rawNormalized);
+                var rawRemotePipe = IsRemoteInstallPipeCommand(rawNormalized, out _);
+                hasUnicodeObfuscation =
+                    (deobfMatch is not null && rawDeobfMatch is null) ||
+                    (isHardLure && !rawHardLure) ||
+                    (isRemotePipe && !rawRemotePipe);
+            }
+
             var hasObfuscation = hasUnicodeObfuscation ||
                                  CommandDeobfuscator.HasShellObfuscation(trimmed) ||
                                  CommandDeobfuscator.HasShellObfuscation(shellText);
-            var deobfMatch = CommandDeobfuscator.EvaluateNormalized(normalized, rawCommandLine: shellText);
             if (deobfMatch is not null)
             {
                 // Non-privileged 2-command host diagnostics (e.g. `whoami && ipconfig`) should not wipe clipboard.
@@ -720,8 +962,8 @@ public static class ClipboardClickFixGuard
                 string.Equals(deobfMatch.Indicator, "ioc:script:powershell-deobfuscated-iex", StringComparison.Ordinal) &&
                 !hasObfuscation &&
                 !IsHiddenOrEncodedPowerShell(normalized) &&
-                IsRemoteInstallPipeCommand(normalized, out var insecurePowerShellPipe) &&
-                insecurePowerShellPipe)
+                isRemotePipe &&
+                usesInsecureHttp)
             {
                 deobfMatch = null;
             }
@@ -750,7 +992,7 @@ public static class ClipboardClickFixGuard
                     RecommendedClearSeconds: 0);
             }
 
-            if (IsHardClickFixLureCommand(shellText, normalized))
+            if (isHardLure)
             {
                 return new ClipboardInspectionResult(
                     ClipboardVerdict.Block,
@@ -761,7 +1003,7 @@ public static class ClipboardClickFixGuard
                     RecommendedClearSeconds: 0);
             }
 
-            if (IsRemoteInstallPipeCommand(normalized, out var usesInsecureHttp))
+            if (isRemotePipe)
             {
                 // Plain HTTP remote pipe, obfuscated pipe, or Strict mode -> hard BLOCK + auto-clear.
                 if (strictRemotePipeBlock || hasObfuscation || usesInsecureHttp)
@@ -799,6 +1041,18 @@ public static class ClipboardClickFixGuard
                 "Sensitive API token or private key detected in clipboard. Recommend auto-clearing after 45 seconds.",
                 ShouldAutoClear: true,
                 RecommendedClearSeconds: 45);
+        }
+
+        var fileFixHit = TryDetectFileFix20OrCrashFix(trimmed);
+        if (fileFixHit is not null)
+        {
+            return fileFixHit;
+        }
+
+        var consentFixHit = TryDetectConsentFix(trimmed);
+        if (consentFixHit is not null)
+        {
+            return consentFixHit;
         }
 
         return new ClipboardInspectionResult(
@@ -1136,21 +1390,73 @@ public static class ClipboardClickFixGuard
         return false;
     }
 
+    private static bool IsSinglePlainUrl(string trimmed)
+    {
+        if (string.IsNullOrWhiteSpace(trimmed))
+        {
+            return false;
+        }
+
+        if (!trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+            !trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        foreach (var ch in trimmed)
+        {
+            if (char.IsWhiteSpace(ch))
+            {
+                return false;
+            }
+        }
+
+        return Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) &&
+               (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) &&
+               !string.IsNullOrWhiteSpace(uri.Host);
+    }
+
+    private static bool HasCommandToken(string spaced, string name)
+    {
+        foreach (var candidate in new[] { name + ".exe", name })
+        {
+            var search = 0;
+            while ((search = spaced.IndexOf(candidate, search, StringComparison.Ordinal)) >= 0)
+            {
+                var beforeOk = search == 0 ||
+                               !(char.IsLetterOrDigit(spaced[search - 1]) || spaced[search - 1] is '_' or '-');
+                var end = search + candidate.Length;
+                var afterOk = end == spaced.Length ||
+                              char.IsWhiteSpace(spaced[end]) ||
+                              spaced[end] is '"' or '\'' or ')' or ';' or '|' or '&';
+                if (beforeOk && afterOk)
+                {
+                    return true;
+                }
+
+                search += candidate.Length;
+            }
+        }
+
+        return false;
+    }
+
     private static bool IsHardClickFixLureCommand(string raw, string normalizedLower)
     {
         var spaced = Regex.Replace(normalizedLower, @"\s+", " ", RegexOptions.None, RegexTimeout).Trim();
         var hasHttp = spaced.Contains("http://", StringComparison.Ordinal) || spaced.Contains("https://", StringComparison.Ordinal);
         var hasEncodedCommand = CommandDeobfuscator.HasEncodedCommandOption(spaced);
         var hasIexToken = Regex.IsMatch(spaced, @"(?:^|[;&|(\s'""])iex(?:\s|\(|\)|['"");|&]|$)", RegexOptions.None, RegexTimeout);
+        var hasPowerShell = HasCommandToken(spaced, "powershell") || HasCommandToken(spaced, "pwsh");
 
         // Classic ClickFix whitespace-padded CAPTCHA comment hiding the payload in Win+R
         if (HiddenWhitespaceLureRegex.IsMatch(raw) &&
-            (spaced.Contains("powershell", StringComparison.Ordinal) ||
-             spaced.Contains("pwsh", StringComparison.Ordinal) ||
-             spaced.Contains("mshta", StringComparison.Ordinal) ||
-             spaced.Contains("cmd ", StringComparison.Ordinal) ||
-             spaced.Contains("curl ", StringComparison.Ordinal) ||
-             spaced.Contains("wget ", StringComparison.Ordinal) ||
+            (hasPowerShell ||
+             HasCommandToken(spaced, "mshta") ||
+             HasCommandToken(spaced, "cmd") ||
+             HasCommandToken(spaced, "curl") ||
+             HasCommandToken(spaced, "wget") ||
              hasHttp))
         {
             return true;
@@ -1158,7 +1464,7 @@ public static class ClipboardClickFixGuard
 
         // Hidden PowerShell window + remote fetch, encoded command, or expression execution
         var isPowerShellHidden =
-            (spaced.Contains("powershell", StringComparison.Ordinal) || spaced.Contains("pwsh", StringComparison.Ordinal)) &&
+            hasPowerShell &&
             (spaced.Contains("-w hidden", StringComparison.Ordinal) ||
              spaced.Contains("-windowstyle hidden", StringComparison.Ordinal) ||
              spaced.Contains("-w 1", StringComparison.Ordinal) ||
@@ -1182,7 +1488,7 @@ public static class ClipboardClickFixGuard
         // Encoded PowerShell (any supported -e/-ec/-en/-enco/-EncodedCommand abbreviation)
         // whose decoded payload performs expression execution or downloads remote code.
         if (hasEncodedCommand &&
-            (spaced.Contains("powershell", StringComparison.Ordinal) || spaced.Contains("pwsh", StringComparison.Ordinal)) &&
+            hasPowerShell &&
             (hasIexToken ||
              spaced.Contains("invoke-expression", StringComparison.Ordinal) ||
              spaced.Contains("downloadstring", StringComparison.Ordinal) ||
@@ -1197,8 +1503,7 @@ public static class ClipboardClickFixGuard
 
         // PowerShell -EncodedCommand (any -e/-ec/-en/-enco/-EncodedCommand abbreviation) copied
         // to the clipboard is a high-risk ClickFix carrier regardless of hidden-window flags.
-        if (hasEncodedCommand &&
-            (spaced.Contains("powershell", StringComparison.Ordinal) || spaced.Contains("pwsh", StringComparison.Ordinal)))
+        if (hasEncodedCommand && hasPowerShell)
         {
             return true;
         }
@@ -1225,7 +1530,7 @@ public static class ClipboardClickFixGuard
         }
 
         // Direct mshta remote / script URL / local .hta execution (very common ClickFix payload)
-        if (spaced.Contains("mshta", StringComparison.Ordinal) &&
+        if (HasCommandToken(spaced, "mshta") &&
             (hasHttp ||
              spaced.Contains("vbscript:", StringComparison.Ordinal) ||
              spaced.Contains("javascript:", StringComparison.Ordinal) ||
@@ -1235,7 +1540,7 @@ public static class ClipboardClickFixGuard
         }
 
         // rundll32 high-risk script/URL/inf execution forms
-        if (spaced.Contains("rundll32", StringComparison.Ordinal) &&
+        if (HasCommandToken(spaced, "rundll32") &&
             (spaced.Contains("javascript:", StringComparison.Ordinal) ||
              spaced.Contains("advpack.dll,launchinfsection", StringComparison.Ordinal) ||
              spaced.Contains("shell32.dll,shellexec_rundll", StringComparison.Ordinal) ||
@@ -1245,7 +1550,7 @@ public static class ClipboardClickFixGuard
         }
 
         // certutil -urlcache -f http... (LOLBin downloader)
-        if (spaced.Contains("certutil", StringComparison.Ordinal) &&
+        if (HasCommandToken(spaced, "certutil") &&
             spaced.Contains("urlcache", StringComparison.Ordinal) &&
             hasHttp)
         {
@@ -1461,7 +1766,30 @@ public static class ClipboardClickFixGuard
                 continue;
             }
 
-            return Array.Exists(PipeTargetExecutableNames, shell => string.Equals(shell, baseName, StringComparison.OrdinalIgnoreCase));
+            if (!Array.Exists(PipeTargetExecutableNames, shell => string.Equals(shell, baseName, StringComparison.OrdinalIgnoreCase)))
+            {
+                return false;
+            }
+
+            // Exempt benign JSON pretty-printer pipes: `curl ... | python3 -m json.tool`
+            if (baseName is "python" or "python2" or "python3" or "py")
+            {
+                var rest = segment[pos..].TrimStart();
+                if (rest.StartsWith("-m ", StringComparison.OrdinalIgnoreCase) ||
+                    rest.StartsWith("-m\t", StringComparison.OrdinalIgnoreCase))
+                {
+                    var modulePart = rest[2..].TrimStart();
+                    if (modulePart.Equals("json.tool", StringComparison.OrdinalIgnoreCase) ||
+                        (modulePart.StartsWith("json.tool", StringComparison.OrdinalIgnoreCase) &&
+                         modulePart.Length > "json.tool".Length &&
+                         (char.IsWhiteSpace(modulePart["json.tool".Length]) || modulePart["json.tool".Length] is ';' or '|' or '&')))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
         }
 
         return false;

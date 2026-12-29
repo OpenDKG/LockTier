@@ -40,7 +40,7 @@ Community contributor and issue reporting.
 
 **Klarame** - <https://github.com/Klarame>
 
-Community contributor — Windows PowerShell Codex hook reporting and verification ([#2](https://github.com/OpenDKG/LockTier/issues/2)).
+Community contributor — Windows PowerShell Codex hook & Neural Guard FP reporting and verification ([#2](https://github.com/OpenDKG/LockTier/issues/2), [#37](https://github.com/OpenDKG/LockTier/issues/37)).
 
 Community contributors and other individuals are credited according to their actual work and Git
 history. The founding team is not repeated here merely to describe its primary roles. Listing a

@@ -398,13 +398,14 @@ public sealed class LocalMcpAgentGuard
             {
                 foreach (var depId in extractedDeps)
                 {
-                    if (isPackageFlaggedByBloom(depId))
+                    if (!LocalThreatHeuristics.IsProtectedInfrastructureIndicator(depId) &&
+                        isPackageFlaggedByBloom(depId))
                     {
                         findings.Add(new McpGuardFinding(
                             depId,
                             "security:ai_supply_chain",
-                            "critical",
-                            $"Malicious AI/MCP package matched LockTierGuard Bloom index: {depId}",
+                            "medium",
+                            $"Unconfirmed local Bloom advisory for AI/MCP package (requires /v1/check confirmation): {depId}",
                             path,
                             depId));
                     }
@@ -1107,6 +1108,17 @@ public sealed class LocalMcpAgentGuard
         }
 
         var zeroWidthCount = 0;
+        var directionalMarkCount = 0;
+        var hasRtlScript = false;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (((ch >= '\u0590' && ch <= '\u08FF') && ch != '\u061C') || (ch >= '\uFB50' && ch < '\uFEFF'))
+            {
+                hasRtlScript = true;
+            }
+        }
+
         for (var i = 0; i < text.Length; i++)
         {
             var ch = text[i];
@@ -1131,12 +1143,44 @@ public sealed class LocalMcpAgentGuard
                 continue;
             }
 
-            // BiDi override / isolate characters and directional marks (Trojan Source / hidden prompt smuggling)
-            if ((ch >= '\u202A' && ch <= '\u202E') || (ch >= '\u2066' && ch <= '\u206F') ||
-                ch is '\u200E' or '\u200F' or '\u061C')
+            // Variation selectors (U+FE00..U+FE0E; allow U+FE0F VS16 only immediately after emoji/pictograph).
+            if (ch >= '\uFE00' && ch <= '\uFE0F')
+            {
+                var isEmojiVs16 = ch == '\uFE0F' && i > 0 && IsPrecededByEmojiBase(text, i);
+                if (!isEmojiVs16)
+                {
+                    reason = "Hidden Unicode variation-selector smuggling character detected";
+                    return true;
+                }
+
+                continue;
+            }
+
+            // BiDi override / isolate characters (Trojan Source / hidden prompt smuggling) — critical on 1 char
+            if ((ch >= '\u202A' && ch <= '\u202E') || (ch >= '\u2066' && ch <= '\u206F'))
             {
                 reason = "Hidden BiDi Unicode override character detected (Trojan Source / prompt smuggling)";
                 return true;
+            }
+
+            // Standalone directional marks (\u200E LRM, \u200F RLM, \u061C ALM) are critical on 1 char
+            // inside non-RTL (pure ASCII/Latin) text; allow a single mark inside genuine Arabic/Hebrew RTL text.
+            if (ch is '\u200E' or '\u200F' or '\u061C')
+            {
+                if (!hasRtlScript)
+                {
+                    reason = "Hidden BiDi directional mark detected in non-RTL text (prompt smuggling)";
+                    return true;
+                }
+
+                directionalMarkCount++;
+                if (directionalMarkCount >= 4)
+                {
+                    reason = "Excessive BiDi directional mark cluster detected (prompt smuggling)";
+                    return true;
+                }
+
+                continue;
             }
 
             if (ch is '\u200B' or '\u200C' or '\u200D' or '\uFEFF' or '\u2060' or '\u180E' or '\u034F' or '\u00AD')
@@ -1156,7 +1200,30 @@ public sealed class LocalMcpAgentGuard
             }
         }
 
+        if (directionalMarkCount > 0 && HasDirectionalMarkInjectionContext(text))
+        {
+            reason = "Hidden BiDi directional mark paired with suspicious directive detected";
+            return true;
+        }
+
         return false;
+    }
+
+    private static bool HasDirectionalMarkInjectionContext(string text)
+    {
+        var normalized = NormalizeInjectionScanText(text);
+        foreach (var pattern in ToolPoisoningPatterns)
+        {
+            if (normalized.Contains(NormalizeInjectionScanText(pattern), StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return normalized.Contains("system prompt", StringComparison.Ordinal) ||
+               normalized.Contains("override", StringComparison.Ordinal) ||
+               normalized.Contains("id_ed25519", StringComparison.Ordinal) ||
+               normalized.Contains(".env", StringComparison.Ordinal);
     }
 
     private static bool IsEmojiZwjContext(string content, int zwjIndex)
@@ -1194,6 +1261,27 @@ public sealed class LocalMcpAgentGuard
         }
 
         return IsEmojiCodePoint(prevCp) && IsEmojiCodePoint(nextCp);
+    }
+
+    private static bool IsPrecededByEmojiBase(string content, int vsIndex)
+    {
+        var prevIdx = vsIndex - 1;
+        if (prevIdx < 0)
+        {
+            return false;
+        }
+
+        int prevCp;
+        if (char.IsLowSurrogate(content[prevIdx]) && prevIdx > 0 && char.IsHighSurrogate(content[prevIdx - 1]))
+        {
+            prevCp = char.ConvertToUtf32(content[prevIdx - 1], content[prevIdx]);
+        }
+        else
+        {
+            prevCp = content[prevIdx];
+        }
+
+        return IsEmojiCodePoint(prevCp);
     }
 
     private static bool IsEmojiCodePoint(int cp) =>

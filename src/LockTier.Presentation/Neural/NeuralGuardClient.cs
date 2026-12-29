@@ -59,6 +59,9 @@ public sealed class NeuralGuardClient : IDisposable
     private bool _disposed;
 
     private volatile string? _activeModelVersion;
+    private volatile string _activeSchemaVersion = "1";
+
+    public string ActiveSchemaVersion => _activeSchemaVersion;
 
     internal string? SidecarPathOverrideForTests { get; set; }
 
@@ -344,7 +347,8 @@ public sealed class NeuralGuardClient : IDisposable
             var health = await GetHealthAsync(ct).ConfigureAwait(false);
             if (health.Running)
             {
-                if (TryWriteEndpointDescriptor(port, token, proc.Id))
+                _activeSchemaVersion = string.Equals(health.SchemaVersion, "2", StringComparison.Ordinal) ? "2" : "1";
+                if (TryWriteEndpointDescriptor(port, token, proc.Id, _activeSchemaVersion))
                 {
                     lock (_sync)
                     {
@@ -517,13 +521,21 @@ public sealed class NeuralGuardClient : IDisposable
             var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
+            var schemaVersion = root.TryGetProperty("schemaVersion", out var sv) &&
+                                string.Equals(sv.GetString(), "2", StringComparison.Ordinal)
+                ? "2"
+                : "1";
+            _activeSchemaVersion = schemaVersion;
             return new NeuralGuardHealth(
                 Running: true,
                 ModelVersion: root.TryGetProperty("modelVersion", out var mv) ? (mv.GetString() ?? "1.0.0") : "1.0.0",
                 EventsScored: root.TryGetProperty("eventsScored", out var es) ? es.GetInt64() : 0,
                 TrackedEntities: root.TryGetProperty("trackedEntities", out var te) ? te.GetInt32() : 0,
                 P50LatencyMs: root.TryGetProperty("p50LatencyMs", out var lat) ? lat.GetSingle() : 0f,
-                StatusMessage: "Running (100% local CPU ONNX)");
+                StatusMessage: schemaVersion == "2"
+                    ? "Running (100% local CPU ONNX · Dual-Specialist v2)"
+                    : "Running (100% local CPU ONNX)",
+                SchemaVersion: schemaVersion);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
         {
@@ -536,17 +548,25 @@ public sealed class NeuralGuardClient : IDisposable
         if (!IsRunning) return null;
         if (IsAllowlisted(ev.AppFamily)) return null;
 
-        var payload = BuildScorePayloadJson(ev);
+        int port;
+        string token;
+        lock (_sync)
+        {
+            port = _port;
+            token = _sessionToken;
+        }
+        if (port <= 0 || string.IsNullOrEmpty(token)) return null;
 
         try
         {
-            using var req = CreateRequest(HttpMethod.Post, "/score", payload);
-            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode) return null;
-            if (resp.Content.Headers.ContentLength is > EndpointScoreResponseMaxBytes) return null;
-
-            var body = await ReadBoundedResponseTextAsync(resp.Content, EndpointScoreResponseMaxBytes, ct).ConfigureAwait(false);
-            if (body is null || !TryParseLocalScoreResult(body, out var localScore) || localScore is null) return null;
+            var localScore = await ScoreAgainstEndpointAsync(
+                _http,
+                new Uri($"http://127.0.0.1:{port}"),
+                token,
+                _activeSchemaVersion,
+                ev,
+                ct).ConfigureAwait(false);
+            if (localScore is null) return null;
 
             // Stage-2 Hybrid Bridge: only ~0.1% suspicious events include an anonymized numeric EscalationPayload.
             // Escalates strictly anonymized quantized behavioral signals (0 text, 0 paths, 0 PII) to
@@ -567,6 +587,52 @@ public sealed class NeuralGuardClient : IDisposable
         {
             return null;
         }
+    }
+
+    internal static async Task<NeuralScoreResult?> ScoreAgainstEndpointAsync(
+        HttpClient httpClient,
+        Uri baseUri,
+        string token,
+        string? schemaVersion,
+        NormalizedBehaviorEvent ev,
+        CancellationToken ct = default)
+    {
+        var preferV2 = string.Equals(schemaVersion, "2", StringComparison.Ordinal);
+        if (preferV2)
+        {
+            var v2Payload = BuildScoreV2PayloadJson(ev);
+            using var v2Req = new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, "/score-v2"))
+            {
+                Content = new StringContent(v2Payload, Encoding.UTF8, "application/json"),
+            };
+            v2Req.Headers.Add("X-LockTier-Neural-Token", token);
+            using var v2Resp = await httpClient.SendAsync(v2Req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (v2Resp.IsSuccessStatusCode)
+            {
+                if (v2Resp.Content.Headers.ContentLength is > EndpointScoreResponseMaxBytes) return null;
+                var v2Body = await ReadBoundedResponseTextAsync(v2Resp.Content, EndpointScoreResponseMaxBytes, ct).ConfigureAwait(false);
+                return v2Body is not null && TryParseLocalScoreResult(v2Body, out var v2Score) ? v2Score : null;
+            }
+
+            if (v2Resp.StatusCode != HttpStatusCode.NotFound)
+            {
+                return null;
+            }
+            // 404 on /score-v2 -> clean automatic fallback to legacy v1 /score endpoint.
+        }
+
+        var payload = BuildScorePayloadJson(ev);
+        using var req = new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, "/score"))
+        {
+            Content = new StringContent(payload, Encoding.UTF8, "application/json"),
+        };
+        req.Headers.Add("X-LockTier-Neural-Token", token);
+        using var resp = await httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode) return null;
+        if (resp.Content.Headers.ContentLength is > EndpointScoreResponseMaxBytes) return null;
+
+        var body = await ReadBoundedResponseTextAsync(resp.Content, EndpointScoreResponseMaxBytes, ct).ConfigureAwait(false);
+        return body is not null && TryParseLocalScoreResult(body, out var localScore) ? localScore : null;
     }
 
     /// <summary>
@@ -654,7 +720,6 @@ public sealed class NeuralGuardClient : IDisposable
             return null;
         }
 
-        var payload = BuildScorePayloadJson(ev);
         if (linked.IsCancellationRequested)
         {
             return null;
@@ -662,17 +727,14 @@ public sealed class NeuralGuardClient : IDisposable
 
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{desc.Port}/score")
-            {
-                Content = new StringContent(payload, Encoding.UTF8, "application/json"),
-            };
-            req.Headers.Add("X-LockTier-Neural-Token", desc.Token);
-            using var resp = await WarmSidecarHttpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, linked.Token).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode) return null;
-            if (resp.Content.Headers.ContentLength is > EndpointScoreResponseMaxBytes) return null;
-
-            var body = await ReadBoundedResponseTextAsync(resp.Content, EndpointScoreResponseMaxBytes, linked.Token).ConfigureAwait(false);
-            if (body is null || !TryParseLocalScoreResult(body, out var localScore) || localScore is null) return null;
+            var localScore = await ScoreAgainstEndpointAsync(
+                WarmSidecarHttpClient,
+                new Uri($"http://127.0.0.1:{desc.Port}"),
+                desc.Token,
+                desc.SchemaVersion,
+                ev,
+                linked.Token).ConfigureAwait(false);
+            if (localScore is null) return null;
 
             // In a tight local pre-execution budget (<= 150ms), return localScore directly rather than
             // allocating a cold client and blocking on a remote TLS handshake to guard.opendkg.org.
@@ -726,6 +788,78 @@ public sealed class NeuralGuardClient : IDisposable
 
     internal static string BuildResetEntityPayloadJson(string entityId) =>
         JsonSerializer.Serialize(new { entityId = BuildOpaqueEntityId(entityId) }, JsonOptions);
+
+    internal static string BuildScoreV2PayloadJson(NormalizedBehaviorEvent ev)
+    {
+        var safeEntityId = BuildOpaqueEntityId(ev.EntityId);
+        var safeSurface = NeuralBehaviorFeatureExtractor.RedactText(ev.Surface, MaxSurfaceRunes);
+        var boundedText = string.IsNullOrEmpty(ev.Text)
+            ? string.Empty
+            : (ev.Text.Length > 4096 ? ev.Text[..4096] : ev.Text);
+        var boundedDomain = string.IsNullOrEmpty(ev.Domain)
+            ? string.Empty
+            : (ev.Domain.Length > 128 ? ev.Domain[..128] : ev.Domain);
+
+        var parentLower = (ev.ParentClass ?? string.Empty).Trim().ToLowerInvariant();
+        var appLower = (ev.AppFamily ?? string.Empty).Trim().ToLowerInvariant();
+        var appCategory = parentLower switch
+        {
+            "system" => "system",
+            "ide" => "ide",
+            "browser" => "browser",
+            "ai_agent" => "ai_agent",
+            "shell" => "shell",
+            "web_server" => "web_server",
+            _ => appLower.Contains("locktier", StringComparison.Ordinal) ? "security_tool" : "unknown",
+        };
+
+        var signatureTier = ev.IsSignedBinary
+            ? (ev.IsSystemDir ? "os_trusted" : "signed")
+            : (ev.UserTrustedApp ? "adhoc" : "unsigned");
+
+        var pathTrustTier = ev.IsTempOrDownloads
+            ? "temp"
+            : (ev.IsSystemDir ? "system_dir" : (ev.UserTrustedApp ? "user_app" : "unknown"));
+
+        var hostResolutionSource = !string.IsNullOrWhiteSpace(boundedDomain)
+            ? "dns"
+            : (ev.DestIsPublic ? "raw_ip" : "none");
+
+        var isMcp = string.Equals(safeSurface, "mcp_agent_tool", StringComparison.OrdinalIgnoreCase);
+        var toolCapabilityTier = ev.PaymentIntentFlag
+            ? "admin"
+            : (isMcp && !ev.SuppressPipeChains ? "exec" : (isMcp ? "write" : "read_only"));
+
+        return JsonSerializer.Serialize(new
+        {
+            entityId = safeEntityId,
+            surface = safeSurface,
+            text = boundedText,
+            domain = boundedDomain,
+            appCategory,
+            signatureTier,
+            signatureChecked = true,
+            pathTrustTier,
+            isTempStaging = ev.IsTempOrDownloads,
+            realParentRisk = string.IsNullOrWhiteSpace(parentLower) ? "unknown" : parentLower,
+            isLolbin = ev.IsLolbin,
+            isElevated = ev.ElevatedFlag,
+            destIsPublic = ev.DestIsPublic,
+            hostResolutionSource,
+            destIsNewForApp = ev.DestIsNewEndpoint,
+            destPort = ev.DestPort,
+            isProtectedInfra = ev.IsProtectedInfraDomain,
+            dnsNxdomainOrTunnelRatio = 0.0f,
+            toolCapabilityTier,
+            isToolOutputUntrusted = string.Equals(safeSurface, "gateway_dlp", StringComparison.OrdinalIgnoreCase),
+            touchesSensitivePath = ev.TouchesSensitivePath,
+            dlpSecretHitCount = Math.Max(0, ev.DlpHitCount),
+            paymentIntentFlag = ev.PaymentIntentFlag,
+            mcpSchemaAnomaly = isMcp && !ev.McpSchemaPinned,
+            deltaTMs = double.IsFinite(ev.DeltaTMs) && ev.DeltaTMs >= 0 ? (float)ev.DeltaTMs : 1000.0f,
+            stateless = false,
+        }, JsonOptions);
+    }
 
     private static string BuildScorePayloadJson(NormalizedBehaviorEvent ev)
     {
@@ -1120,6 +1254,7 @@ public sealed class NeuralGuardClient : IDisposable
             string? token = null;
             int? processId = null;
             string? startedUtc = null;
+            string? schemaVersion = null;
             foreach (var property in root.EnumerateObject())
             {
                 if (!seen.Add(property.Name))
@@ -1164,6 +1299,22 @@ public sealed class NeuralGuardClient : IDisposable
 
                     startedUtc = value.GetString();
                 }
+                else if (string.Equals(property.Name, "schemaVersion", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (value.ValueKind != JsonValueKind.String)
+                    {
+                        return false;
+                    }
+
+                    var sv = value.GetString();
+                    if (!string.Equals(sv, "1", StringComparison.Ordinal) &&
+                        !string.Equals(sv, "2", StringComparison.Ordinal))
+                    {
+                        return false;
+                    }
+
+                    schemaVersion = sv;
+                }
                 else
                 {
                     return false;
@@ -1178,7 +1329,7 @@ public sealed class NeuralGuardClient : IDisposable
                 return false;
             }
 
-            descriptor = new NeuralEndpointDescriptor(port.Value, token!, processId.Value, startedUtc!);
+            descriptor = new NeuralEndpointDescriptor(port.Value, token!, processId.Value, startedUtc!, schemaVersion);
             return true;
         }
         catch (JsonException)
@@ -1338,7 +1489,7 @@ public sealed class NeuralGuardClient : IDisposable
                string.Equals(name, "locktier-neural", StringComparison.OrdinalIgnoreCase);
     }
 
-    private bool TryWriteEndpointDescriptor(int port, string token, int pid)
+    private bool TryWriteEndpointDescriptor(int port, string token, int pid, string schemaVersion = "1")
     {
         string? tmp = null;
         try
@@ -1356,9 +1507,19 @@ public sealed class NeuralGuardClient : IDisposable
                 return false;
             }
 
-            var json = JsonSerializer.Serialize(
-                new NeuralEndpointDescriptor(port, token, pid, DateTimeOffset.UtcNow.ToString("O")),
-                JsonOptions);
+            var json = string.Equals(schemaVersion, "2", StringComparison.Ordinal)
+                ? JsonSerializer.Serialize(
+                    new NeuralEndpointDescriptor(port, token, pid, DateTimeOffset.UtcNow.ToString("O"), "2"),
+                    JsonOptions)
+                : JsonSerializer.Serialize(
+                    new
+                    {
+                        port,
+                        token,
+                        processId = pid,
+                        startedUtc = DateTimeOffset.UtcNow.ToString("O"),
+                    },
+                    JsonOptions);
             var jsonBytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(json);
             var tmpFile = $"{path}.{Guid.NewGuid():N}.tmp";
             tmp = tmpFile;
@@ -1599,10 +1760,31 @@ public sealed class NeuralGuardClient : IDisposable
     }
 
     public const string DefaultSignedBundleBaseUrl = "https://guard.opendkg.org/v1/neural/v1.1.0";
+    public const string DefaultLatestV2CatalogUrl = "https://guard.opendkg.org/v1/neural/v2/latest.json";
     public const string DefaultLatestCatalogUrl = "https://guard.opendkg.org/v1/neural/latest.json";
     public const string DefaultTelemetryEndpointUrl = "https://guard.opendkg.org/v1/neural/telemetry";
     public const string DefaultEdgeJudgeEndpointUrl = "https://guard.opendkg.org/v1/neural/judge";
     public const string DefaultObservatoryNeuralUrl = "https://guard.opendkg.org/?focus=neural";
+
+    /// <summary>
+    /// Open-source catalog provider abstraction for signed Neural Guard model bundles.
+    /// The default implementation always returns the free Community v2 catalog with
+    /// automatic fallback to the legacy v1 catalog.
+    /// </summary>
+    public interface INeuralBundleCatalogProvider
+    {
+        IReadOnlyList<string> GetCatalogUrls();
+    }
+
+    public sealed class CommunityNeuralBundleCatalogProvider : INeuralBundleCatalogProvider
+    {
+        public static readonly CommunityNeuralBundleCatalogProvider Instance = new();
+
+        public IReadOnlyList<string> GetCatalogUrls() =>
+            [DefaultLatestV2CatalogUrl, DefaultLatestCatalogUrl];
+    }
+
+    public INeuralBundleCatalogProvider CatalogProvider { get; set; } = CommunityNeuralBundleCatalogProvider.Instance;
 
     internal Func<HttpMessageHandler>? EdgeJudgeHandlerFactoryForTests { get; set; }
 
@@ -1858,36 +2040,64 @@ public sealed class NeuralGuardClient : IDisposable
             return (false, null, null);
         }
 
-        var url = string.IsNullOrWhiteSpace(catalogUrlOverride) ? DefaultLatestCatalogUrl : catalogUrlOverride.Trim();
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
-            !(string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
-              (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && uri.IsLoopback)))
-        {
-            return (false, null, null);
-        }
+        var candidateUrls = string.IsNullOrWhiteSpace(catalogUrlOverride)
+            ? (CatalogProvider ?? CommunityNeuralBundleCatalogProvider.Instance).GetCatalogUrls()
+            : [catalogUrlOverride.Trim()];
 
         try
         {
             using var handler = new SocketsHttpHandler { AllowAutoRedirect = false, ConnectTimeout = TimeSpan.FromSeconds(5) };
             using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("LockTier-NeuralGuard/1.3");
-            using var resp = await client.GetAsync(uri, ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode) return (false, null, null);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("LockTier-NeuralGuard/1.4");
 
-            var raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            if (raw.Length > 8192) return (false, null, null);
-
-            if (!TryParseLatestCatalogPayload(raw, uri, out var latest, out var baseUrl))
+            foreach (var candidateUrl in candidateUrls)
             {
-                return (false, null, null);
+                if (string.IsNullOrWhiteSpace(candidateUrl))
+                {
+                    continue;
+                }
+
+                var url = candidateUrl.Trim();
+                if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+                    !(string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+                      (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && uri.IsLoopback)))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    using var resp = await client.GetAsync(uri, ct).ConfigureAwait(false);
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        continue;
+                    }
+
+                    var raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    if (raw.Length > 8192)
+                    {
+                        continue;
+                    }
+
+                    if (!TryParseLatestCatalogPayload(raw, uri, out var latest, out var baseUrl))
+                    {
+                        continue;
+                    }
+
+                    var curClean = (currentVersion ?? string.Empty).Trim().Split('-', '+')[0];
+                    var latClean = latest.Split('-', '+')[0];
+                    var isNewer = Version.TryParse(latClean, out var latVer) && Version.TryParse(curClean, out var curVer)
+                        ? latVer > curVer
+                        : !string.Equals(latest, (currentVersion ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase);
+                    return (isNewer, latest, baseUrl);
+                }
+                catch when (!ct.IsCancellationRequested)
+                {
+                    // Fall through to the next catalog URL (e.g. v2 -> legacy v1 fallback).
+                }
             }
 
-            var curClean = (currentVersion ?? string.Empty).Trim().Split('-', '+')[0];
-            var latClean = latest.Split('-', '+')[0];
-            var isNewer = Version.TryParse(latClean, out var latVer) && Version.TryParse(curClean, out var curVer)
-                ? latVer > curVer
-                : !string.Equals(latest, (currentVersion ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase);
-            return (isNewer, latest, baseUrl);
+            return (false, null, null);
         }
         catch
         {
@@ -2178,18 +2388,18 @@ public sealed class NeuralGuardClient : IDisposable
             dlHttp.DefaultRequestHeaders.UserAgent.ParseAdd("LockTier-NeuralGuard/1.3");
 
             const long maxArtifactBytes = 16 * 1024 * 1024;
-            foreach (var fileName in SignedBundleArtifacts)
+            async Task<(bool Ok, string? Error)> DownloadArtifactAsync(string fileName)
             {
                 var url = $"{rawBase}/{fileName}";
                 using var resp = await dlHttp.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
                 if (!resp.IsSuccessStatusCode)
                 {
-                    return (false, $"Failed to download {fileName} (HTTP {(int)resp.StatusCode}).", null);
+                    return (false, $"Failed to download {fileName} (HTTP {(int)resp.StatusCode}).");
                 }
 
                 if (resp.Content.Headers.ContentLength is > maxArtifactBytes)
                 {
-                    return (false, $"Refused oversized artifact {fileName}.", null);
+                    return (false, $"Refused oversized artifact {fileName}.");
                 }
 
                 var outPath = Path.Combine(stagingDir, fileName);
@@ -2203,10 +2413,35 @@ public sealed class NeuralGuardClient : IDisposable
                     written += read;
                     if (written > maxArtifactBytes)
                     {
-                        return (false, $"Artifact {fileName} exceeded maximum size limit.", null);
+                        return (false, $"Artifact {fileName} exceeded maximum size limit.");
                     }
 
                     await fs.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                }
+
+                return (true, null);
+            }
+
+            // Manifest-first download & ECDSA P-256 verification BEFORE fetching ONNX binaries.
+            var (manifestOk, manifestErr) = await DownloadArtifactAsync("manifest.json").ConfigureAwait(false);
+            if (!manifestOk)
+            {
+                return (false, manifestErr!, null);
+            }
+
+            var manifestPath = Path.Combine(stagingDir, "manifest.json");
+            var manifestVerify = NeuralModelVerifier.VerifyManifestFile(manifestPath, out var requiredArtifacts);
+            if (!manifestVerify.IsValid || requiredArtifacts.Count == 0)
+            {
+                return (false, $"Downloaded manifest rejected: {manifestVerify.Summary}", null);
+            }
+
+            foreach (var fileName in requiredArtifacts)
+            {
+                var (ok, err) = await DownloadArtifactAsync(fileName).ConfigureAwait(false);
+                if (!ok)
+                {
+                    return (false, err!, null);
                 }
             }
 
@@ -2244,10 +2479,13 @@ public sealed class NeuralGuardClient : IDisposable
                 Stop();
             }
 
-            var promotedTemps = new List<(string TempPath, string DestPath)>(SignedBundleArtifacts.Length);
+            var filesToPromote = new List<string>(requiredArtifacts.Count + 1) { "manifest.json" };
+            filesToPromote.AddRange(requiredArtifacts);
+
+            var promotedTemps = new List<(string TempPath, string DestPath)>(filesToPromote.Count);
             try
             {
-                foreach (var fileName in SignedBundleArtifacts)
+                foreach (var fileName in filesToPromote)
                 {
                     var destPath = Path.Combine(targetDir, fileName);
                     var tmpPath = destPath + ".stage.tmp";
@@ -2258,6 +2496,25 @@ public sealed class NeuralGuardClient : IDisposable
                 foreach (var (tmpPath, destPath) in promotedTemps)
                 {
                     File.Move(tmpPath, destPath, overwrite: true);
+                }
+
+                // Clean up obsolete schema v1 ONNX files when upgrading to schema v2.
+                if (string.Equals(verify.SchemaVersion, "2", StringComparison.Ordinal))
+                {
+                    foreach (var obsolete in NeuralModelVerifier.ObsoleteV1OnnxFiles)
+                    {
+                        var obsoletePath = Path.Combine(targetDir, obsolete);
+                        try
+                        {
+                            if (File.Exists(obsoletePath))
+                            {
+                                File.Delete(obsoletePath);
+                            }
+                        }
+                        catch
+                        {
+                        }
+                    }
                 }
             }
             finally

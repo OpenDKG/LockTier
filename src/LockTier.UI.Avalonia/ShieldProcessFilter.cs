@@ -217,6 +217,9 @@ internal static class ShieldProcessFilter
     public static bool IsCriticalSystemProcess(string? appName, string? appPath) =>
         ProtectedProcesses.IsCriticalSystemProcess(appName, appPath);
 
+    internal static bool IsOwnLockTierPath(string? appPath) =>
+        ProtectedProcesses.IsOwnLockTierPath(appPath);
+
     internal static bool IsMacSystemPath(string path) => ProtectedProcesses.IsMacSystemPath(path);
 
     internal static bool IsInOwnBundle(string path, string? bundleRoot) =>

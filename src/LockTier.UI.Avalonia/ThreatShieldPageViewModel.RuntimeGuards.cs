@@ -61,6 +61,11 @@ public sealed partial class ThreatShieldPageViewModel
         foreach (var row in connections)
         {
             var appPath = row.Source.AppPath ?? string.Empty;
+            if (LockTier.Core.Protection.ProtectedProcesses.IsOwnLockTierBinary(appPath, row.ProcessId))
+            {
+                continue;
+            }
+
             var appName = string.IsNullOrWhiteSpace(row.AppDisplayName) ? "Unknown process" : row.AppDisplayName;
 
             if (row.Source.Direction == ConnectionDirection.Outbound &&
@@ -72,7 +77,9 @@ public sealed partial class ThreatShieldPageViewModel
             }
 
             var host = ExtractRemoteHost(row.RemoteEndpoint);
-            if (string.IsNullOrWhiteSpace(host) || IsLocalOrPrivateHost(host))
+            if (string.IsNullOrWhiteSpace(host) ||
+                IsLocalOrPrivateHost(host) ||
+                LocalThreatHeuristics.IsFirstPartyOpenDkgDomain(host))
             {
                 continue;
             }
@@ -88,6 +95,12 @@ public sealed partial class ThreatShieldPageViewModel
             var indicator = IPAddress.TryParse(host, out _)
                 ? $"ioc:ip:{host}"
                 : $"ioc:domain:{host}";
+
+            if (_auditStore.IsTrusted(indicator))
+            {
+                cleanChecks++;
+                continue;
+            }
 
             var isProtectedInfra = LocalThreatHeuristics.IsProtectedInfrastructureIndicator(host) ||
                                    LocalThreatHeuristics.IsProtectedInfrastructureIndicator(indicator);
@@ -175,10 +188,17 @@ public sealed partial class ThreatShieldPageViewModel
                     var sha = await DownloadsThreatWatcher.ComputeSha256Async(capturedPath).ConfigureAwait(false);
                     if (string.IsNullOrWhiteSpace(sha)) return;
                     var hashInd = $"ioc:hash:{sha}";
+                    if (_auditStore.IsTrusted(hashInd)) return;
                     var b = _bloom;
                     if (b is not null && b.MightContain(hashInd))
                     {
-                        await VerifyBloomHitAsync(hashInd, $"Temp/Downloads Outbound ({capturedName})", capturedPath, capturedPath, capturedRemoteIp).ConfigureAwait(false);
+                        var quarantineFilePath =
+                            PersistenceAndHostsGuard.IsUntrustedTempOrDownloadsPath(capturedPath) &&
+                            !LockTier.Core.Protection.ProtectedProcesses.IsCriticalSystemProcess(capturedName, capturedPath) &&
+                            !LocalThreatHeuristics.HasTrustedAuthenticodeSignature(capturedPath)
+                                ? capturedPath
+                                : null;
+                        await VerifyBloomHitAsync(hashInd, $"Temp/Downloads Outbound ({capturedName})", quarantineFilePath, capturedPath, capturedRemoteIp).ConfigureAwait(false);
                     }
                 });
             }
@@ -291,6 +311,12 @@ public sealed partial class ThreatShieldPageViewModel
             return;
         }
 
+        if (_auditStore.IsTrusted(indicator))
+        {
+            _auditStore.RecordCleanCheck();
+            return;
+        }
+
         if (indicator.StartsWith("ioc:hash:", StringComparison.OrdinalIgnoreCase) &&
             _quarantineStore.IsAllowedHash(indicator))
         {
@@ -343,7 +369,8 @@ public sealed partial class ThreatShieldPageViewModel
                 }
             }
 
-            var decision = isBlockAction ? "BLOCKED" : "AUDITED";
+            var isFlagVerdict = string.Equals(verdict, "flag", StringComparison.OrdinalIgnoreCase);
+            var decision = isBlockAction ? "BLOCKED" : (isFlagVerdict ? "FLAGGED" : "AUDITED");
             _auditStore.RecordHit(
                 indicator,
                 category,
@@ -395,9 +422,75 @@ public sealed partial class ThreatShieldPageViewModel
             return;
         }
 
-        _seenLanAttempts[attemptKey] = now.AddSeconds(5);
+        _seenLanAttempts[attemptKey] = now.AddSeconds(30);
 
-        var isSigned = IsSignedBinaryCached(appPath);
+        var trimmedPath = (appPath ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(trimmedPath))
+        {
+            EvaluateLanLateralMovementAttempt(appName, appPath ?? string.Empty, destinationIp, destinationPort, now, isSigned: false, failedOrSynOnly);
+            return;
+        }
+
+        if (_authenticodeCache.TryGetValue(trimmedPath, out var cachedSigned))
+        {
+            EvaluateLanLateralMovementAttempt(appName, trimmedPath, destinationIp, destinationPort, now, cachedSigned, failedOrSynOnly);
+            return;
+        }
+
+        // F11: Cold signature cache — offload trust verification off the UI/caller thread before
+        // evaluating the worm guard so signed or trusted Linux binaries are never misclassified as unsigned.
+        var capturedAppName = appName;
+        var capturedPath = trimmedPath;
+        var capturedIp = destinationIp;
+        var capturedPort = destinationPort;
+        var capturedNow = now;
+        var capturedFailed = failedOrSynOnly;
+        _ = Task.Run(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            bool resolvedSigned;
+            try
+            {
+                resolvedSigned = ResolveTrustedBinarySignature(capturedPath);
+                if (_authenticodeCache.Count > 1024)
+                {
+                    _authenticodeCache.Clear();
+                }
+
+                _authenticodeCache[capturedPath] = resolvedSigned;
+            }
+            catch
+            {
+                resolvedSigned = false;
+            }
+
+            if (!_disposed)
+            {
+                EvaluateLanLateralMovementAttempt(
+                    capturedAppName,
+                    capturedPath,
+                    capturedIp,
+                    capturedPort,
+                    capturedNow,
+                    resolvedSigned,
+                    capturedFailed);
+            }
+        });
+    }
+
+    private void EvaluateLanLateralMovementAttempt(
+        string appName,
+        string appPath,
+        string destinationIp,
+        int destinationPort,
+        DateTimeOffset now,
+        bool isSigned,
+        bool failedOrSynOnly)
+    {
         var verdict = _wormLateralMovementGuard.RecordAttempt(new LanConnectionAttempt(
             appName,
             appPath,
@@ -448,6 +541,10 @@ public sealed partial class ThreatShieldPageViewModel
             critical: string.Equals(verdict.Severity, "critical", StringComparison.OrdinalIgnoreCase));
     }
 
+    private static bool ResolveTrustedBinarySignature(string trimmedPath) =>
+        LocalThreatHeuristics.HasTrustedAuthenticodeSignature(trimmedPath) ||
+        WormLateralMovementGuard.IsTrustedLinuxInstalledBinary(trimmedPath);
+
     private readonly ConcurrentDictionary<string, byte> _authenticodeInFlight = new(StringComparer.OrdinalIgnoreCase);
 
     private bool IsSignedBinaryCached(string appPath)
@@ -469,7 +566,7 @@ public sealed partial class ThreatShieldPageViewModel
             {
                 try
                 {
-                    var signed = LocalThreatHeuristics.HasTrustedAuthenticodeSignature(trimmed);
+                    var signed = ResolveTrustedBinarySignature(trimmed);
                     if (_authenticodeCache.Count > 1024)
                     {
                         _authenticodeCache.Clear();
@@ -809,11 +906,18 @@ public sealed partial class ThreatShieldPageViewModel
         }
     }
 
+    private const int MaxLiveCommunityFlags = 2000;
+
     private void ReplaceLiveCommunityFlags(JsonElement flagsEl)
     {
         var fresh = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in flagsEl.EnumerateArray())
         {
+            if (fresh.Count >= MaxLiveCommunityFlags)
+            {
+                break;
+            }
+
             var fid = item.TryGetProperty("identifier", out var idEl) ? idEl.GetString() : null;
             var fcat = item.TryGetProperty("policy_category", out var catEl) ? (catEl.GetString() ?? "security:malware") : "security:malware";
             if (!string.IsNullOrWhiteSpace(fid) && !LocalThreatHeuristics.IsProtectedInfrastructureIndicator(fid))
@@ -1053,6 +1157,12 @@ public sealed partial class ThreatShieldPageViewModel
                     var findings = await Task.Run(() => _persistenceAndHostsGuard.CheckForChanges(), ct).ConfigureAwait(false);
                     foreach (var f in findings)
                     {
+                        if (f.Category.StartsWith("info:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            _auditStore.RecordCleanCheck();
+                            continue;
+                        }
+
                         _auditStore.RecordHit(
                             f.Indicator,
                             f.Category,

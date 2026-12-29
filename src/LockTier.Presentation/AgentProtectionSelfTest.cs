@@ -50,7 +50,7 @@ public static class HermesConfigLocation
             @"^([ \t]*)mode:[ \t]*(audit|block|flag)[ \t]*\r?$",
             "${1}mode: " + mode,
             RegexOptions.NonBacktracking | RegexOptions.Multiline,
-            TimeSpan.FromMilliseconds(100));
+            TimeSpan.FromMilliseconds(500));
 
         if (!updated.Contains("mode:", StringComparison.Ordinal))
         {
@@ -70,7 +70,7 @@ public static class HermesConfigLocation
             yaml ?? string.Empty,
             @"^[ \t]*mode:[ \t]*block[ \t]*\r?$",
             RegexOptions.NonBacktracking | RegexOptions.Multiline,
-            TimeSpan.FromMilliseconds(100));
+            TimeSpan.FromMilliseconds(500));
 }
 
 /// <summary>One row of the post-install protection self-test.</summary>

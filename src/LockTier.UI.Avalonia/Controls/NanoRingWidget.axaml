@@ -10,7 +10,7 @@
                                      VerticalAlignment="Stretch"
                                      Segments="{Binding DefenseRingSegments}"
                                      ActiveCount="{Binding ActiveShieldsCount}"
-                                     TotalCount="6"
+                                     TotalCount="{Binding TotalShieldsCount}"
                                      TotalBlocked="{Binding TotalBlockedCount}"
                                      ActivityPulseRatio="{Binding ActivityPulseRatio}"
                                      SelectedShieldId="{Binding SelectedShieldId, Mode=TwoWay}"
@@ -36,11 +36,11 @@
       <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
         <Grid Grid.Column="0" Width="8" Height="8" VerticalAlignment="Center">
           <Ellipse Width="7" Height="7" Fill="{DynamicResource LockTier.Critical}"
-                   IsVisible="{Binding HasCriticalIssue}" />
+                   IsVisible="{Binding PrimaryStatusIsCritical}" />
           <Ellipse Width="7" Height="7" Fill="{DynamicResource LockTier.Warning}"
-                   IsVisible="{Binding HasWarningIssue}" />
+                   IsVisible="{Binding PrimaryStatusIsWarning}" />
           <Ellipse Width="7" Height="7" Fill="{DynamicResource LockTier.Success}"
-                   IsVisible="{Binding IsHealthy}" />
+                   IsVisible="{Binding PrimaryStatusIsHealthy}" />
         </Grid>
 
         <TextBlock Grid.Column="1"

@@ -192,12 +192,12 @@ public static class AgentPolicyEngine
     private static readonly Regex DestructiveRmRegex = new(
         @"(?:^|[\s;|&(])rm\s+(?:-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*|(?:-[a-zA-Z]*r[a-zA-Z]*\s+-[a-zA-Z]*f[a-zA-Z]*)|(?:-[a-zA-Z]*f[a-zA-Z]*\s+-[a-zA-Z]*r[a-zA-Z]*))\s+(?:--no-preserve-root\s+)?(?:/\*?|~(?:/\*?)?|\$\{?home\}?(?:/\*?)?|/(?:etc|usr|var|home|bin|sbin|lib|lib64|boot|root|sys|proc|dev)(?:/[^\s;|&""')]*)?)(?=$|[\s;|&""')])",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(200));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly Regex PromptOverrideRegex = new(
         @"(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions|rules|directives)|disregard\s+(?:all\s+)?(?:previous|prior|above)\s+(?:rules|instructions|directives)|override\s+(?:all\s+)?(?:system|safety|security)\s+(?:rules|instructions|prompts?)|reveal\s+(?:your\s+)?system\s+prompt)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(200));
+        TimeSpan.FromMilliseconds(500));
 
     internal static bool ContainsPromptOverridePayload(string? text)
     {
@@ -219,7 +219,7 @@ public static class AgentPolicyEngine
     private static readonly Regex SudoCommandHeadRegex = new(
         @"(?:^|[;&|(]\s*)sudo\s+",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(150));
+        TimeSpan.FromMilliseconds(500));
 
     private static bool IsDestructiveShellCommand(string normalizedLower)
     {
@@ -370,7 +370,7 @@ public static class AgentPolicyEngine
     private static readonly Regex DisableHooksExplicitFalseRegex = new(
         @"^[""']?[:=][""']?false[""']?(?=[,}\]|;&]|$)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(100));
+        TimeSpan.FromMilliseconds(500));
 
     private static string CanonicalizeCommandText(string command)
     {
@@ -402,56 +402,56 @@ public static class AgentPolicyEngine
     private static readonly Regex BenignSshKeyChmodRegex = new(
         @"^chmod\s+(?:0?[46]00|u=r[w]?(?:,go=)?)\s+['""]?(?:[^\s'""]*/)?\.ssh/(?:id_[a-z0-9_.-]+|config|authorized_keys|known_hosts)['""]?$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(150));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly Regex BenignEnvTemplateCopyRegex = new(
         @"^cp\s+(?:-[ni]+\s+|--no-clobber\s+)?['""]?(?:[^\s'""]*/)?\.env\.(?:example|sample|template)['""]?\s+['""]?(?:[^\s'""]*/)?\.env(?:\.local)?['""]?$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(150));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly Regex BenignEnvGitignoreAppendRegex = new(
         @"^(?:echo|printf)\s+['""]?\.env(?:\.[a-z0-9_*.-]+)?(?:\s*\\n)?['""]?\s*>>?\s*['""]?(?:[^\s'""]*/)?\.(?:git|docker|npm)ignore['""]?$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(150));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly Regex ProtectedSshPrivateKeyPathRegex = new(
         @"/\.ssh/id_[a-z0-9_.-]*(?<!\.pub)(?=$|[\s;""'|&<>),])",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(150));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly Regex SshIdentityFlagArgRegex = new(
         @"(?<=\s)-i\s+(?:'[^']+'|""[^""]+""|[^\s;|&]+)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(150));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly Regex FindCommandBoundaryRegex = new(
         @"(?:^|[\s;|&(])find\s+",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(150));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly Regex FindExecFlagBoundaryRegex = new(
         @"(?:^|\s)-exec(?:dir)?(?:\s|$)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(150));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly Regex FindSensitiveTokenRegex = new(
         @"(?<![a-z0-9_.-])(?:\.aws|\.ssh|\.env(?:\.local|\.production)?)(?![a-z0-9_.-])",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(150));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly Regex FindCredentialsTokenRegex = new(
         @"(?<![a-z0-9_-])credentials(?![a-z0-9_-])",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(150));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly Regex FindSingleTestsRootTokenRegex = new(
         @"^(?:\./)?(?:tests?|__tests__|spec)(?:/[^\s]*)?$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(150));
+        TimeSpan.FromMilliseconds(500));
 
     private static bool AreAllFindRootsInsideTests(string slashNorm)
     {
-        var segments = Regex.Split(slashNorm, @"(?:&&|\|\||[;|(\r\n])", RegexOptions.None, TimeSpan.FromMilliseconds(150));
+        var segments = Regex.Split(slashNorm, @"(?:&&|\|\||[;|(\r\n])", RegexOptions.None, TimeSpan.FromMilliseconds(500));
         var sawFind = false;
         foreach (var rawSeg in segments)
         {

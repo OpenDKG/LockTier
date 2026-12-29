@@ -147,7 +147,7 @@
             </StackPanel>
             <StackPanel Spacing="4" Margin="8,2,0,0" HorizontalAlignment="Right">
               <controls:LockTierSelectableTextBlock Text="COMMUNITY SHARING" FontSize="8.5" FontWeight="SemiBold" LetterSpacing="0.6" Foreground="{DynamicResource LockTier.TextMuted}" />
-              <Border Classes="segmented-control" HorizontalAlignment="Left" ToolTip.Tip="Optional (OFF by default — strict opt-in across Community and Enterprise). Share anonymized non-PII AI agent &amp; MCP threat indicators.">
+              <Border Classes="segmented-control" HorizontalAlignment="Left" ToolTip.Tip="Optional (OFF by default — strict opt-in across Community and Enterprise). Share anonymized non-PII AI agent &amp; MCP threat indicators to strengthen and improve protection for all LockTier users.">
                 <StackPanel Orientation="Horizontal" Spacing="2">
                   <Button Content="On" Classes="segment" Classes.primary="{Binding AgentActivity.IsCommunitySharingEnabled}"
                           Command="{Binding AgentActivity.SetCommunitySharingOnCommand}" Padding="10,3" FontSize="10.5" />
@@ -563,8 +563,18 @@
                           <controls:LockTierSelectableTextBlock Text="{Binding AgentActivity.SelectedFindingEventDetailText}" FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
                         </StackPanel>
 
-                        <Button Content="Copy Details" Padding="9,4" FontSize="10.5" HorizontalAlignment="Left"
-                                Command="{Binding AgentActivity.CopyFindingCommand}" />
+                        <WrapPanel Orientation="Horizontal" Margin="0,2,0,0">
+                          <Button Content="Allow (False Positive)" Classes="primary" Padding="9,4" Margin="0,0,6,6" FontSize="10.5"
+                                  IsVisible="{Binding AgentActivity.CanAllowSelectedFindingFalsePositive}"
+                                  ToolTip.Tip="Allow this scoped false positive and remove it from active findings (reversible in Agent Protection)"
+                                  Command="{Binding AgentActivity.AllowSelectedFindingFalsePositiveCommand}" />
+                          <Button Content="Dismiss" Padding="9,4" Margin="0,0,6,6" FontSize="10.5"
+                                  IsVisible="{Binding AgentActivity.CanDismissSelectedFinding}"
+                                  ToolTip.Tip="Clear this finding from the active report without loosening guard policy"
+                                  Command="{Binding AgentActivity.DismissSelectedFindingCommand}" />
+                          <Button Content="Copy Details" Padding="9,4" Margin="0,0,6,6" FontSize="10.5"
+                                  Command="{Binding AgentActivity.CopyFindingCommand}" />
+                        </WrapPanel>
                       </StackPanel>
                       <controls:LockTierSelectableTextBlock Text="Click any finding on the left to inspect its full details."
                                  FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap"

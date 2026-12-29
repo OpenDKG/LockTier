@@ -27,20 +27,20 @@ public static class LocalThreatHeuristics
 
     private static readonly (string Brand, string[] OfficialRoots)[] ProtectedBrands =
     [
-        ("metamask", ["metamask.io", "metamask.com"]),
+        ("metamask", ["metamask.io", "metamask.com", "metamask.github.io"]),
         ("phantom", ["phantom.app", "phantom.com", "phantomjs.org"]),
         ("ledger", ["ledger.com", "ledgerwallet.com", "ledger-cli.org", "ledgerlive.com"]),
         ("trezor", ["trezor.io"]),
-        ("rabby", ["rabby.io"]),
-        ("binance", ["binance.com", "binance.us", "binance.vision", "binance.tr", "binance.jp", "binance.org"]),
-        ("coinbase", ["coinbase.com", "coinbase.cloud"]),
+        ("rabby", ["rabby.io", "rabby.com"]),
+        ("binance", ["binance.com", "binance.us", "binance.vision", "binance.tr", "binance.jp", "binance.org", "binanceacademy.com"]),
+        ("coinbase", ["coinbase.com", "coinbase.cloud", "coinbaseassets.com"]),
         ("kraken", ["kraken.com", "kraken.io", "gitkraken.com"]),
         ("exodus", ["exodus.com", "exodusmovement.com"]),
         ("trustwallet", ["trustwallet.com"]),
-        ("uniswap", ["uniswap.org", "uniswapfoundation.org"]),
-        ("opensea", ["opensea.io", "openseauserdata.com"]),
-        ("paypal", ["paypal.com", "paypal.me"]),
-        ("microsoft", ["microsoft.com", "microsoft365.com", "microsoftonline.com", "microsoftonline.us", "partner.microsoftonline.cn", "microsoftonline.de", "live.com", "office.com", "azure.com", "sharepoint.com", "onedrive.com"]),
+        ("uniswap", ["uniswap.org", "uniswap.io", "uniswapfoundation.org"]),
+        ("opensea", ["opensea.io", "opensea.com", "openseauserdata.com"]),
+        ("paypal", ["paypal.com", "paypal.me", "paypalobjects.com"]),
+        ("microsoft", ["microsoft.com", "microsoft365.com", "microsoftonline.com", "microsoftonline.us", "partner.microsoftonline.cn", "microsoftonline.de", "microsoftonline-p.com", "microsoftonline-p.net", "live.com", "office.com", "azure.com", "sharepoint.com", "onedrive.com"]),
     ];
 
     // Generic/localized English or Czech words that also name crypto brands: require a phishing
@@ -63,6 +63,11 @@ public static class LocalThreatHeuristics
         "verify", "login", "wallet", "wallet-connect", "airdrop", "claim", "recover", "seed", "sync", "unlock", "support", "secure", "update", "bonus",
     ];
 
+    private static readonly string[] CryptoSpecificPhishKeywords =
+    [
+        "wallet", "wallet-connect", "airdrop", "claim", "recover", "seed", "mnemonic", "dapp", "crypto", "defi", "staking", "swap",
+    ];
+
     private static readonly string[] BenignDevDocsMarkers =
     [
         "-docs", "docs.", "-demo", "demo.", "-integration", "-sdk", "-example", "-examples",
@@ -79,6 +84,7 @@ public static class LocalThreatHeuristics
 
     internal static Func<string?>? MountInfoReaderForTests { get; set; }
     internal static Func<string, bool>? MacOsCodesignVerifierForTests { get; set; }
+    internal static Func<string, (bool Verified, bool TimedOut)>? MacOsCodesignVerifierWithTimeoutForTests { get; set; }
 
     internal static void ClearSignatureCacheForTests() => SignatureCache.Clear();
 
@@ -161,17 +167,19 @@ public static class LocalThreatHeuristics
         }
 
         // ClickFix / encoded PowerShell / LOLBins
-        if (lower.Contains("powershell", StringComparison.Ordinal) || proc.Contains("powershell", StringComparison.Ordinal) || proc is "pwsh" or "pwsh.exe")
+        var isPsProc = proc.Contains("powershell", StringComparison.Ordinal) || proc is "pwsh" or "pwsh.exe";
+        if (lower.Contains("powershell", StringComparison.Ordinal) || isPsProc)
         {
             var hasFromBase64OrDownloadIex =
-                lower.Contains("frombase64string", StringComparison.Ordinal) ||
+                (lower.Contains("frombase64string", StringComparison.Ordinal) &&
+                 RuntimeShieldsCatalog.HasCorroboratingPayloadExecutionIndicator(lower)) ||
                 (lower.Contains("downloadstring", StringComparison.Ordinal) && lower.Contains("iex", StringComparison.Ordinal));
             var hasEncodedFlag =
-                CommandDeobfuscator.HasEncodedCommandOption(cmd) ||
-                CommandDeobfuscator.HasEncodedCommandOption(lower);
+                CommandDeobfuscator.HasEncodedCommandOption(cmd, isPowerShellProcess: isPsProc) ||
+                CommandDeobfuscator.HasEncodedCommandOption(lower, isPowerShellProcess: isPsProc);
 
             if (hasFromBase64OrDownloadIex ||
-                (hasEncodedFlag && !CommandDeobfuscator.IsBenignDecodedEncodedCommand(cmd)))
+                (hasEncodedFlag && !CommandDeobfuscator.IsBenignDecodedEncodedCommand(cmd, isPowerShellProcess: isPsProc)))
             {
                 return new LocalHeuristicMatch(
                     "ioc:script:clickfix-powershell-encoded",
@@ -368,6 +376,13 @@ public static class LocalThreatHeuristics
 
     private static LocalHeuristicMatch? CheckBrandPhishing(string domain)
     {
+        if (IsProtectedInfrastructureIndicator(domain) || IsHeuristicExemptCdnHost(domain))
+        {
+            return null;
+        }
+
+        var labels = domain.Split('.');
+
         foreach (var (brand, officialRoots) in ProtectedBrands)
         {
             if (BoundaryMatchedBrands.Contains(brand))
@@ -390,11 +405,14 @@ public static class LocalThreatHeuristics
                 continue;
             }
 
-            var hasKeyword = PhishKeywords.Any(k => ContainsPhishKeywordToken(domain, brand, k));
+            var isAmbiguous = AmbiguousWordCryptoBrands.Contains(brand);
             var hasSuspiciousTld = SuspiciousTlds.Any(tld => domain.EndsWith(tld, StringComparison.Ordinal));
+            var hasKeyword = isAmbiguous
+                ? HasAmbiguousBrandPhishKeyword(domain, labels, brand)
+                : PhishKeywords.Any(k => ContainsPhishKeywordToken(domain, brand, k));
             var isBenignDevDocs = BenignDevDocsMarkers.Any(m => domain.Contains(m, StringComparison.Ordinal));
             var isStrictCryptoBrand = HighValueCryptoBrands.Contains(brand) &&
-                                      !AmbiguousWordCryptoBrands.Contains(brand) &&
+                                      !isAmbiguous &&
                                       !isBenignDevDocs;
             if (hasKeyword || hasSuspiciousTld || isStrictCryptoBrand)
             {
@@ -409,15 +427,33 @@ public static class LocalThreatHeuristics
         return null;
     }
 
+    private static bool HasAmbiguousBrandPhishKeyword(string domain, string[] labels, string brand)
+    {
+        // For ambiguous English/Czech words (trezor, ledger, kraken, exodus, phantom), a generic
+        // subdomain like support.trezor.cz or login.general-ledger.com is legitimate. Require
+        // either a phishing keyword in the SAME label as the brand (e.g. trezor-login.com)
+        // or a crypto-specific phishing keyword (wallet/airdrop/seed/recover/claim/etc.) anywhere.
+        foreach (var label in labels)
+        {
+            if (ContainsBrandToken(label, brand) &&
+                PhishKeywords.Any(k => ContainsPhishKeywordToken(label, brand, k)))
+            {
+                return true;
+            }
+        }
+
+        return CryptoSpecificPhishKeywords.Any(k => ContainsPhishKeywordToken(domain, brand, k));
+    }
+
     private static bool ContainsBrandToken(string domain, string brand)
     {
         var index = 0;
         while ((index = domain.IndexOf(brand, index, StringComparison.Ordinal)) >= 0)
         {
             var end = index + brand.Length;
-            var beforeOk = index == 0 || !char.IsAsciiLetter(domain[index - 1]) ||
+            var beforeOk = index == 0 || !char.IsAsciiLetterOrDigit(domain[index - 1]) ||
                            EndsWithPhishKeyword(domain.AsSpan(0, index));
-            var afterOk = end >= domain.Length || !char.IsAsciiLetter(domain[end]) ||
+            var afterOk = end >= domain.Length || !char.IsAsciiLetterOrDigit(domain[end]) ||
                           StartsWithPhishKeyword(domain.AsSpan(end));
             if (beforeOk && afterOk)
             {
@@ -478,9 +514,9 @@ public static class LocalThreatHeuristics
     }
 
     private static readonly Regex IpfsCidV1LabelRegex = new(
-        @"^baf[a-z2-7]{50,}$",
+        @"^(?:baf[a-z2-7]{50,}|k[0-9a-z]{50,}|f01[0-9a-f]{50,})$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
-        TimeSpan.FromMilliseconds(50));
+        TimeSpan.FromMilliseconds(500));
 
     private static bool IsIpfsCidV1Subdomain(string canonicalDomain)
     {
@@ -493,6 +529,7 @@ public static class LocalThreatHeuristics
         var firstLabel = canonicalDomain[..dot];
         var rest = canonicalDomain[dot..];
         var isIpfsGateway = rest.StartsWith(".ipfs.", StringComparison.Ordinal) ||
+                            rest.StartsWith(".ipns.", StringComparison.Ordinal) ||
                             string.Equals(rest, ".dweb.link", StringComparison.Ordinal) ||
                             rest.EndsWith(".dweb.link", StringComparison.Ordinal);
         return isIpfsGateway && IpfsCidV1LabelRegex.IsMatch(firstLabel);
@@ -955,7 +992,7 @@ public static class LocalThreatHeuristics
 
     private static readonly string[] ProtectedDomains =
     [
-        "opendkg.org", "github.com", "githubusercontent.com", "ghcr.io",
+        "opendkg.org", "tracabot.com", "github.com", "githubusercontent.com", "ghcr.io",
         "microsoft.com", "microsoft365.com", "microsoftonline.com", "microsoftonline.us", "partner.microsoftonline.cn", "windowsupdate.com", "windows.com", "msftncsi.com", "msedge.net",
         "live.com", "office.com", "office365.com", "visualstudio.com", "nuget.org", "azure.com",
         "apple.com", "icloud.com", "mzstatic.com", "cdn-apple.com",
@@ -1005,6 +1042,10 @@ public static class LocalThreatHeuristics
         "e5.sk", "sophosxl.net", "kaspersky-labs.com", "nimbus.bitdefender.net", "spamhaus.org", "cymru.com",
         "svc.cluster.local", "plex.direct", "ts.net", "mwbsys.com",
         "cfx.re", "eac-cdn.com", "rgpub.io",
+        // F7/F9: First-party developer, gaming, browser, and Apple CDN roots
+        "vivaldi.net", "github.dev", "githubassets.com", "pythonhosted.org",
+        "vscode-cdn.net", "vsassets.io", "steamusercontent.com", "discordcdn.com",
+        "jtvnw.net", "rbxcdn.com", "riotcdn.net", "aaplimg.com", "icloud-content.com",
     ];
 
     /// <summary>
@@ -1022,6 +1063,8 @@ public static class LocalThreatHeuristics
         "amazonaws.com", "cloudfront.net", "blob.core.windows.net", "a.run.app",
         "r2.cloudflarestorage.com", "digitaloceanspaces.com", "backblazeb2.com",
         "storage.googleapis.com", "azureedge.net", "googleusercontent.com",
+        "on.aws", "github.io", "gitlab.io", "firebaseapp.com", "web.app",
+        "ngrok-free.app", "herokuapp.com",
     };
 
     /// <summary>
@@ -1038,22 +1081,49 @@ public static class LocalThreatHeuristics
         "akamaized.net", "akamaihd.net", "a2z.com", "ssl-images-amazon.com", "media-amazon.com",
         "ggpht.com", "gvt1.com", "gvt2.com", "nflxvideo.net", "nflxso.net",
         "ttlivecdn.com", "tiktokcdn.com",
+        "cloudflarestream.com", "vercel-storage.com", "azurefd.net",
+        "trafficmanager.net", "akamaitechnologies.com", "ui.nabu.casa",
     };
 
     // Exact first-party/vendor-owned hosts on shared-hosting roots that are safe to treat as
     // protected infrastructure. Arbitrary sibling subdomains remain untrusted.
     private static readonly HashSet<string> ProtectedSharedHostingHosts = new(StringComparer.OrdinalIgnoreCase)
     {
-        "app.vercel.app", "render.com", "www.render.com", "pages.dev",
+        "opendkg.github.io", "app.vercel.app", "render.com", "www.render.com", "pages.dev",
     };
+
+    public static bool IsFirstPartyOpenDkgDomain(string? rawIndicator)
+    {
+        if (string.IsNullOrWhiteSpace(rawIndicator))
+        {
+            return false;
+        }
+
+        var s = rawIndicator.Trim().ToLowerInvariant();
+        if (s.StartsWith("ioc:domain:", StringComparison.Ordinal))
+        {
+            s = s["ioc:domain:".Length..];
+        }
+
+        var host = ExtractDomain(s);
+        return LockTier.Contracts.Privacy.PrivacyShieldPolicy.IsFirstPartyOpenDkgDomain(
+            string.IsNullOrWhiteSpace(host) ? s : host);
+    }
 
     private static readonly string[] ProtectedIpv6Prefixes =
     [
         "::1", "fe80:", "fc", "fd", "::ffff:127.", "::ffff:10.", "::ffff:192.168.",
-        "2606:4700:", "2803:f800:", "2400:cb00:", "2405:b500:", "2405:8100:", "2a06:98c0:",
-        "2001:4860:", "2a00:1450:", "2607:f8b0:", "2404:6800:",
+        // Cloudflare
+        "2606:4700:", "2803:f800:", "2400:cb00:", "2405:b500:", "2405:8100:", "2a06:98c0:", "2c0f:f248:",
+        // Google
+        "2001:4860:", "2a00:1450:", "2607:f8b0:", "2404:6800:", "2800:3f0:", "2c0f:fb50:",
+        // Telegram
         "2001:b28:", "2001:67c:4e8:", "2a0a:f280:",
-        "2a02:26f0:", "2600:1400:", "2a04:4e40:", "2a04:4e42:", "2603:10", "2620:1ec:", "2001:4c28:",
+        // Akamai / Fastly / CloudFront / Microsoft 365
+        "2a02:26f0:", "2600:140", "2600:141", "2a04:4e40:", "2a04:4e42:", "2600:9000:",
+        "2603:10", "2620:1ec:", "2a01:111:", "2001:4c28:",
+        // Quad9 / AdGuard / NextDNS
+        "2620:fe::", "2a10:50c0::", "2a07:a8c0:", "2a07:a8c1:",
     ];
 
     public static bool IsProtectedInfrastructureIndicator(string? rawIndicator)
@@ -1141,11 +1211,22 @@ public static class LocalThreatHeuristics
 
         // Descriptive deployment names (e.g. "my-site-<id>.pages.dev") stay zero-FP; random
         // high-entropy labels without a descriptive hyphen are treated as exfil/DGA candidates.
-        foreach (var label in subdomain.Split('.'))
+        var labels = subdomain.Split('.');
+        for (var i = 0; i < labels.Length; i++)
         {
+            var label = labels[i];
             if (label.Length == 0 || label.Length > 63)
             {
                 return false;
+            }
+
+            // F9: Cloudflare R2 endpoints use a single 32-hex account ID directly under r2.cloudflarestorage.com.
+            if (i == labels.Length - 1 &&
+                string.Equals(root, "r2.cloudflarestorage.com", StringComparison.OrdinalIgnoreCase) &&
+                label.Length == 32 &&
+                label.All(Uri.IsHexDigit))
+            {
+                continue;
             }
 
             if (label.Contains('-', StringComparison.Ordinal))
@@ -1207,40 +1288,75 @@ public static class LocalThreatHeuristics
         if (b[0] == 91 && b[1] == 105 && (b[2] == 192 || b[2] == 193)) return true;
         if (b[0] == 185 && b[1] == 76 && b[2] == 151) return true;
         if (b[0] == 95 && b[1] == 161 && b[2] >= 64 && b[2] <= 79) return true;
-        // Cloudflare & public DNS
-        if ((b[0] == 1 && ((b[1] == 1 && b[2] == 1 && b[3] == 1) || (b[1] == 0 && b[2] == 0 && b[3] == 1))) || (b[0] == 9 && b[1] == 9 && b[2] == 9)) return true;
+        // Cloudflare & public DNS (Cloudflare 1.1.1.1-3 / 1.0.0.1-3, Quad9, AdGuard, NextDNS)
+        if (b[0] == 1 && ((b[1] == 1 && b[2] == 1 && b[3] >= 1 && b[3] <= 3) || (b[1] == 0 && b[2] == 0 && b[3] >= 1 && b[3] <= 3))) return true;
+        if (b[0] == 9 && b[1] == 9 && b[2] == 9) return true;
+        if (b[0] == 149 && b[1] == 112 && b[2] == 112) return true; // Quad9 secondary
+        if (b[0] == 94 && b[1] == 140 && (b[2] == 14 || b[2] == 15)) return true; // AdGuard DNS
+        if (b[0] == 45 && b[1] == 90 && (b[2] == 28 || b[2] == 30)) return true; // NextDNS
         if (b[0] == 104 && b[1] >= 16 && b[1] <= 31) return true;
         if (b[0] == 172 && b[1] >= 64 && b[1] <= 71) return true;
         if (b[0] == 162 && (b[1] == 158 || b[1] == 159)) return true;
         if (b[0] == 198 && b[1] == 41 && b[2] >= 128) return true;
+        if (b[0] == 108 && b[1] == 162 && b[2] >= 192) return true;
+        if (b[0] == 131 && b[1] == 0 && b[2] >= 72 && b[2] <= 75) return true;
+        if (b[0] == 141 && b[1] == 101 && b[2] >= 64 && b[2] <= 127) return true;
+        if (b[0] == 173 && b[1] == 245 && b[2] >= 48 && b[2] <= 63) return true;
+        if (b[0] == 188 && b[1] == 114 && b[2] >= 96 && b[2] <= 111) return true;
+        if (b[0] == 190 && b[1] == 93 && b[2] >= 240) return true;
+        if (b[0] == 197 && b[1] == 234 && b[2] >= 240 && b[2] <= 243) return true;
+        if (b[0] == 103 && ((b[1] == 21 && b[2] >= 244 && b[2] <= 247) || (b[1] == 22 && b[2] >= 200 && b[2] <= 203) || (b[1] == 31 && b[2] >= 4 && b[2] <= 7))) return true;
         // Apple Inc. (17.0.0.0/8)
         if (b[0] == 17) return true;
-        // Microsoft / Azure / Windows Update core ranges (excluding broad rentable 20.0.0.0/8)
-        if (b[0] == 13 && b[1] >= 64 && b[1] <= 95) return true;
+        // Microsoft / M365 / Teams / Windows Update core ranges (excluding broad rentable 20.0.0.0/8)
+        if (b[0] == 13 && ((b[1] >= 64 && b[1] <= 95) || b[1] == 107)) return true;
         if (b[0] == 40 && b[1] >= 64 && b[1] <= 127) return true;
-        if (b[0] == 52 && b[1] >= 96 && b[1] <= 111) return true;
+        if (b[0] == 52 && ((b[1] >= 96 && b[1] <= 115) || (b[1] >= 120 && b[1] <= 123))) return true;
         if (b[0] == 131 && b[1] == 107) return true;
+        if (b[0] == 150 && b[1] == 171) return true;
         if (b[0] == 204 && b[1] == 79 && b[2] == 197) return true;
-        // Akamai CDN (Microsoft / Apple / Linux mirrors)
+        // Akamai CDN (Microsoft / Apple / Linux mirrors) — tightened 23/8 to exclude non-Akamai 23.16-31 and 23.80-95
         if (b[0] == 2 && b[1] >= 16 && b[1] <= 23) return true;
-        if (b[0] == 23 && ((b[1] <= 95) || (b[1] >= 192 && b[1] <= 223))) return true;
+        if (b[0] == 23 && (b[1] <= 15 || (b[1] >= 32 && b[1] <= 79) || (b[1] >= 192 && b[1] <= 223))) return true;
         if (b[0] == 92 && (b[1] == 122 || b[1] == 123)) return true;
+        if (b[0] == 96 && (b[1] == 6 || b[1] == 7 || b[1] == 16 || b[1] == 17)) return true;
         if (b[0] == 104 && b[1] >= 64 && b[1] <= 127) return true;
+        if (b[0] == 184 && ((b[1] >= 24 && b[1] <= 31) || b[1] == 50 || b[1] == 51 || (b[1] >= 84 && b[1] <= 87))) return true;
         // Fastly CDN (GitHub / PyPI / npm / RubyGems)
         if (b[0] == 151 && b[1] == 101) return true;
+        if (b[0] == 199 && b[1] == 232) return true;
+        if (b[0] == 146 && b[1] == 75) return true;
+        if (b[0] == 167 && b[1] == 82) return true;
         // Google DNS & core services
         if (b[0] == 8 && b[1] == 8 && (b[2] == 8 || b[2] == 4)) return true;
+        if (b[0] == 74 && b[1] == 125) return true;
         if (b[0] == 142 && (b[1] == 250 || b[1] == 251)) return true;
-        if (b[0] == 172 && b[1] == 217) return true;
+        if (b[0] == 172 && (b[1] == 217 || b[1] == 253)) return true;
+        if (b[0] == 209 && b[1] == 85 && b[2] >= 128) return true;
         if (b[0] == 216 && b[1] == 58 && b[2] >= 192 && b[2] <= 223) return true;
+        if (b[0] == 216 && b[1] == 239 && b[2] >= 32 && b[2] <= 63) return true;
         // GitHub
         if (b[0] == 140 && b[1] == 82 && b[2] >= 112 && b[2] <= 127) return true;
         if (b[0] == 185 && b[1] == 199 && b[2] >= 108 && b[2] <= 111) return true;
         // AWS CloudFront / S3 narrow CDN ranges (excluding broad rentable 3/8, 18/8, 54/8)
         if (b[0] == 13 && b[1] >= 224 && b[1] <= 239) return true;
-        if (b[0] == 52 && (b[1] == 216 || b[1] == 217)) return true;
-        if (b[0] == 13 && (b[1] == 32 || b[1] == 33)) return true;
-        if (b[0] == 99 && b[1] == 84) return true;
+        if (b[0] == 13 && (b[1] == 32 || b[1] == 33 || b[1] == 35)) return true;
+        if (b[0] == 18 && ((b[1] >= 64 && b[1] <= 67) || b[1] == 154 || b[1] == 155 || b[1] == 160 || b[1] == 161 || b[1] == 164 || b[1] == 165 || b[1] == 172 || b[1] == 173)) return true;
+        if (b[0] == 52 && (b[1] == 84 || b[1] == 85 || b[1] == 216 || b[1] == 217)) return true;
+        if (b[0] == 54 && (b[1] == 182 || b[1] == 192 || b[1] == 230 || (b[1] == 239 && b[2] >= 128 && b[2] <= 191))) return true;
+        if (b[0] == 65 && (b[1] == 8 || b[1] == 9)) return true;
+        if (b[0] == 99 && (b[1] == 84 || b[1] == 86)) return true;
+        if (b[0] == 108 && (b[1] == 138 || b[1] == 139 || (b[1] >= 156 && b[1] <= 159))) return true;
+        if (b[0] == 143 && b[1] == 204) return true;
+        if (b[0] == 205 && b[1] == 251 && b[2] >= 192) return true;
+        // Valve / Steam
+        if (b[0] == 155 && b[1] == 133 && b[2] >= 224) return true;
+        if (b[0] == 162 && b[1] == 254 && b[2] >= 192 && b[2] <= 199) return true;
+        if (b[0] == 205 && b[1] == 196 && b[2] == 6) return true;
+        if (b[0] == 208 && b[1] == 64 && b[2] >= 200 && b[2] <= 203) return true;
+        if (b[0] == 208 && b[1] == 78 && b[2] >= 164 && b[2] <= 167) return true;
+        // Discord Voice
+        if (b[0] == 66 && b[1] == 22 && b[2] >= 192) return true;
         // GCP narrow range (excluding broad rentable 34/8)
         if (b[0] == 35 && b[1] >= 184 && b[1] <= 191) return true;
         return false;
@@ -1271,27 +1387,66 @@ public static class LocalThreatHeuristics
             return true;
         }
 
+        var hasNonLatin = false;
         foreach (var label in decoded.Split('.'))
         {
             if (HasMixedScriptHomograph(label))
             {
                 return true;
             }
+
+            if (!hasNonLatin && ContainsNonLatinLetter(label))
+            {
+                hasNonLatin = true;
+            }
         }
 
-        // Also check whether the confusable-folded ASCII form targets any protected brand.
+        // F8: Delegate folded-ASCII brand check to CheckBrandPhishing(folded) so pure-Latin IDNs
+        // (e.g. crabby-café.fr, trezor-klíče.cz) obey boundary and ambiguous-word rules, while
+        // non-Latin homographs (e.g. Cyrillic раypal.com / раураӏ.com) are always caught.
         var folded = FoldDomainConfusablesToAscii(decoded);
-        foreach (var (brand, officialRoots) in ProtectedBrands)
+        if (CheckBrandPhishing(folded) is not null)
         {
-            if (!folded.Contains(brand, StringComparison.Ordinal))
+            return true;
+        }
+
+        if (hasNonLatin)
+        {
+            foreach (var (brand, officialRoots) in ProtectedBrands)
+            {
+                var matchesBrand = BoundaryMatchedBrands.Contains(brand)
+                    ? ContainsBrandToken(folded, brand)
+                    : folded.Contains(brand, StringComparison.Ordinal);
+                if (!matchesBrand)
+                {
+                    continue;
+                }
+
+                var isOfficial = officialRoots.Any(root =>
+                    string.Equals(canonicalAsciiDomain, root, StringComparison.Ordinal) ||
+                    canonicalAsciiDomain.EndsWith("." + root, StringComparison.Ordinal));
+                if (!isOfficial)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ContainsNonLatinLetter(string label)
+    {
+        foreach (var ch in label)
+        {
+            if (!char.IsLetter(ch))
             {
                 continue;
             }
 
-            var isOfficial = officialRoots.Any(root =>
-                string.Equals(canonicalAsciiDomain, root, StringComparison.Ordinal) ||
-                canonicalAsciiDomain.EndsWith("." + root, StringComparison.Ordinal));
-            if (!isOfficial)
+            var isLatin = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                          (ch >= '\u00C0' && ch <= '\u024F') || (ch >= '\u1E00' && ch <= '\u1EFF');
+            if (!isLatin)
             {
                 return true;
             }
@@ -1387,6 +1542,28 @@ public static class LocalThreatHeuristics
             path = path[4..];
         }
 
+        if (MacOsCodesignVerifierWithTimeoutForTests is not null)
+        {
+            var testCacheKey = $"test-codesign-to|{path}";
+            if (SignatureCache.TryGetValue(testCacheKey, out var cachedTest))
+            {
+                return cachedTest;
+            }
+
+            var (verifiedTest, timedOutTest) = MacOsCodesignVerifierWithTimeoutForTests(path);
+            if (!timedOutTest)
+            {
+                if (SignatureCache.Count >= 512)
+                {
+                    SignatureCache.Clear();
+                }
+
+                SignatureCache[testCacheKey] = verifiedTest;
+            }
+
+            return verifiedTest;
+        }
+
         if (MacOsCodesignVerifierForTests is not null)
         {
             var testCacheKey = $"test-codesign|{path}";
@@ -1438,21 +1615,27 @@ public static class LocalThreatHeuristics
             }
 
             bool verified;
+            var timedOut = false;
             if (OperatingSystem.IsWindows())
             {
                 verified = !isMacBundle && (VerifyEmbeddedAuthenticode(path) || VerifyCatalogAuthenticode(path));
             }
             else
             {
-                verified = VerifyMacOsCodeSignature(path);
+                verified = VerifyMacOsCodeSignature(path, out timedOut);
             }
 
-            if (SignatureCache.Count >= 512)
+            // F10: Never cache a transient timeout as an unsigned binary.
+            if (!timedOut)
             {
-                SignatureCache.Clear();
+                if (SignatureCache.Count >= 512)
+                {
+                    SignatureCache.Clear();
+                }
+
+                SignatureCache[cacheKey] = verified;
             }
 
-            SignatureCache[cacheKey] = verified;
             return verified;
         }
         catch
@@ -1471,8 +1654,9 @@ public static class LocalThreatHeuristics
         targetPath,
     ];
 
-    private static bool VerifyMacOsCodeSignature(string targetPath)
+    private static bool VerifyMacOsCodeSignature(string targetPath, out bool timedOut)
     {
+        timedOut = false;
         if (string.IsNullOrWhiteSpace(targetPath) || targetPath.StartsWith('-'))
         {
             return false;
@@ -1501,8 +1685,9 @@ public static class LocalThreatHeuristics
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
 
-            if (!process.WaitForExit(1500))
+            if (!process.WaitForExit(5000))
             {
+                timedOut = true;
                 try
                 {
                     process.Kill(entireProcessTree: true);

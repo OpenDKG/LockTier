@@ -731,6 +731,9 @@ public static class AgentCommandGuard
             # (piped, segment) pairs, split on unquoted ;, &&, ||, |, a single & and newlines. piped is
             # True when the segment reads the previous one's output. With escapes, a backslash also protects a
             # quote or operator, as in a POSIX shell; without, backslashes are plain (Windows paths).
+            import re as _re_ss
+            _outside_re = _re_ss.compile(r"['\"\\()|;&\n\r]")
+            _dquote_re = _re_ss.compile(r'["\\]')
             stages = []
             buf = []
             quote = ""
@@ -749,18 +752,47 @@ public static class AgentCommandGuard
                 return bool(segment)
 
             while i < n:
+                if quote:
+                    if quote == "'" or not escapes:
+                        end_q = raw.find(quote, i)
+                        if end_q == -1:
+                            buf.append(raw[i:])
+                            break
+                        buf.append(raw[i:end_q + 1])
+                        quote = ""
+                        i = end_q + 1
+                        continue
+                    m = _dquote_re.search(raw, i)
+                    if m is None:
+                        buf.append(raw[i:])
+                        break
+                    pos = m.start()
+                    if pos > i:
+                        buf.append(raw[i:pos])
+                    ch = raw[pos]
+                    if ch == "\\" and pos + 1 < n and raw[pos + 1] in '"\\':
+                        buf.append(raw[pos:pos + 2])
+                        i = pos + 2
+                        continue
+                    buf.append(ch)
+                    if ch == '"':
+                        quote = ""
+                    i = pos + 1
+                    continue
+                m = _outside_re.search(raw, i)
+                if m is None:
+                    buf.append(raw[i:])
+                    break
+                pos = m.start()
+                if pos > i:
+                    buf.append(raw[i:pos])
+                i = pos
                 ch = raw[i]
-                if escapes and ch == "\\" and quote != "'" and i + 1 < n:
-                    if raw[i + 1] in ('"\\' if quote else "\"'\\;&|`$ "):
+                if escapes and ch == "\\" and i + 1 < n:
+                    if raw[i + 1] in "\"'\\;&|`$ ":
                         buf.append(raw[i:i + 2])
                         i += 2
                         continue
-                if quote:
-                    buf.append(ch)
-                    if ch == quote:
-                        quote = ""
-                    i += 1
-                    continue
                 if ch in ("'", '"'):
                     quote = ch
                     buf.append(ch)
@@ -771,14 +803,14 @@ public static class AgentCommandGuard
                     substitutions += opened[-1]
                 elif ch == ")" and opened:
                     substitutions -= opened.pop()
-                if ch == "|" and buf and buf[-1] == ">":
+                if ch == "|" and buf and buf[-1].endswith(">"):
                     buf.append(ch)  # >| is a redirection
                     i += 1
                     continue
                 # A single & ends a command too, unless it is part of a redirection: &>, >&, <& (or |&).
                 background = (ch == "&" and not substitutions and raw[i + 1:i + 2] != ">"
                               and (i == 0 or raw[i - 1] not in "<>|&"))
-                if ch in "\n\r;|" or raw.startswith("&&", i) or background:
+                if ch in "\n\r;|" or (ch == "&" and raw.startswith("&&", i)) or background:
                     pipe = ch == "|" and not raw.startswith("||", i)
                     ended = close()
                     # A newline right after a pipe continues the pipeline.
@@ -799,6 +831,8 @@ public static class AgentCommandGuard
         def _substitutions(raw: str, backticks: bool):
             # Bodies of $(...) and backtick substitutions outside single quotes, and False when one
             # is never closed.
+            if "$(" not in raw and (not backticks or "`" not in raw):
+                return [], True
             bodies = []
             quote = ""
             i = 0
@@ -1474,12 +1508,12 @@ public static class AgentCommandGuard
 
         def _collect_segments(command: str, depth: int, powershell: bool, found: list, code: list, seen: dict,
                               strict: bool = True, spent=None, lane: int = 0, foreign: bool = False,
-                              reasons=None) -> None:
+                              reasons=None, in_code: bool = False) -> None:
             # A reading that is not strict still adds what it finds for the checks, but cannot by itself
             # report a command as uninspectable.
             import re as _re
             raw = command or ""
-            key = (raw, powershell, strict)
+            key = (raw, powershell, strict, in_code)
             if not raw.strip() or seen.get(key, _MAX_SHELL_UNWRAP_DEPTH + 1) <= depth:
                 return
             seen[key] = depth
@@ -1499,13 +1533,13 @@ public static class AgentCommandGuard
                     if reasons is not None and reason and reason not in reasons:
                         reasons.append(reason)
 
-            def descend(inner: str, inner_powershell: bool, sure: bool = True, of_cmd=None) -> None:
+            def descend(inner: str, inner_powershell: bool, sure: bool = True, of_cmd=None, inner_code: bool = False) -> None:
                 # Fail closed at the limit: nothing below it gets checked.
                 if depth >= _MAX_SHELL_UNWRAP_DEPTH:
                     lost(sure, "nesting:wrapper_depth")
                 else:
                     _collect_segments(inner, depth + 1, inner_powershell, found, code, seen, strict and sure, spent, lane,
-                                      foreign if of_cmd is None else of_cmd, reasons)
+                                      foreign if of_cmd is None else of_cmd, reasons, inner_code)
 
             first = _tokenize_segment(raw.lstrip()[:200])
             head = _command_name(first[0][0]) if first else ""
@@ -1516,7 +1550,7 @@ public static class AgentCommandGuard
             posix = not (foreign or in_powershell or head == "cmd")
             reading, run_bodies, expanding, unfinished, without_data = _shell_reading(raw)
             differs = " ".join(reading.split()) != " ".join(raw.split())
-            if posix and _runs_past_its_end(raw, unfinished):
+            if posix and not in_code and _runs_past_its_end(raw, unfinished):
                 lost(True, "nesting:unclosed_sub")
             bodies, closed = _substitutions(raw, backticks=not in_powershell)
             unsure = []
@@ -1525,7 +1559,7 @@ public static class AgentCommandGuard
                 known, closed = _substitutions(without_data, backticks=True)
                 if closed:
                     unsure, bodies = [body for body in bodies if body not in known], known
-            if not closed:
+            if not closed and not in_code:
                 lost(True, "nesting:unclosed_sub")
             for body in unsure:
                 descend(body, in_powershell, False)
@@ -1533,12 +1567,12 @@ public static class AgentCommandGuard
             for body in bodies:
                 descend(body, in_powershell, True, None if body in read else True)
             if differs:
-                _collect_segments(reading, depth, powershell, found, code, seen, strict and posix, spent, 1, foreign, reasons)
+                _collect_segments(reading, depth, powershell, found, code, seen, strict and posix, spent, 1, foreign, reasons, in_code)
             for body in run_bodies:
                 descend(body, False, posix)
             for body in expanding:
                 inners, complete = _expanded_substitutions(body)
-                if not complete:
+                if not complete and not in_code:
                     lost(True, "nesting:unclosed_sub")
                 for inner in dict.fromkeys(inners):
                     descend(inner, False, posix)
@@ -1664,7 +1698,7 @@ public static class AgentCommandGuard
                             lost(sure)
                         if tokens is literal and '\\"' not in segment and _nesting_is_lost(inner, words[position + 1:]):
                             lost(sure)
-                        descend(inner, name in _POWERSHELLS, sure, name == "cmd")
+                        descend(inner, name in _POWERSHELLS, sure, name == "cmd", inner_code=(name in _CODE_INTERPRETERS))
 
 
         _expansions = {}
@@ -2011,7 +2045,7 @@ public static class AgentCommandGuard
                 if len(_expansions) >= 64:
                     _expansions.clear()
                     _nesting_reasons.clear()
-                scripts = dict.fromkeys(text for text, _, strict in seen if strict)
+                scripts = dict.fromkeys(text for text, _, strict, *_ in seen if strict)
                 cached = _expansions[command] = (tuple(dict.fromkeys(found)), tuple(code), tuple(scripts))
                 _nesting_reasons[command] = reasons
             return cached
@@ -2166,6 +2200,7 @@ public static class AgentCommandGuard
         def _has_command_verb(command: str, verbs) -> bool:
             import re as _re
             targets = {v.strip().lower() for v in verbs if v.strip()}
+            cmd_pos_only = frozenset(("head", "tail", "type"))
             for seg in _split_shell_segments(command):
                 first_word, cmd_verbs, unquoted_words = _segment_verbs(seg)
                 low_seg = " ".join((seg or "").lower().split())
@@ -2183,6 +2218,9 @@ public static class AgentCommandGuard
                             return True
                     elif target.startswith(".") or target.endswith("("):
                         if target in low_seg:
+                            return True
+                    elif target in cmd_pos_only:
+                        if target in cmd_verbs:
                             return True
                     else:
                         if target in cmd_verbs:
@@ -2249,6 +2287,7 @@ public static class AgentCommandGuard
             secret_markers = (
                 "neurald-endpoint.json",
                 "tamper-sentinel.json",
+                "agent-guard-allowlist.json",
                 "vault.key",
                 "secrets.v1.enc",
             )
@@ -2419,6 +2458,7 @@ public static class AgentCommandGuard
                 "hermes\\blackbox",
                 "plugins\\blackbox",
                 "agent-evidence.jsonl",
+                "agent-guard-allowlist.json",
                 "guard-failure-policy.txt",
                 "protection-status.json",
                 "usr\\lib\\locktier-firewall",
@@ -2461,12 +2501,14 @@ public static class AgentCommandGuard
             return _re.sub(r"([A-Za-z0-9_.-]):(?![\\/])(?:[A-Za-z0-9_.$-]+)", r"\1", text or "")
 
 
+        @_remembered
         def _path_words(text: str) -> list:
             # Path words for protected-token matching with Windows ADS, curl @/=/</> prefixes,
             # and trailing dot/space removed.
             cleaned = (text or "").replace("\\", " ").replace("/", " ").replace('"', " ").replace("'", " ").replace(":", " ")
             words = []
-            for word in cleaned.split():
+            seen = set()
+            for word in dict.fromkeys(cleaned.split()):
                 candidates = [word]
                 stripped = word.lstrip("@=<>")
                 if stripped and stripped != word:
@@ -2482,7 +2524,8 @@ public static class AgentCommandGuard
                 for base in candidates:
                     for candidate in (base, base.split(":", 1)[0], base.rstrip(". ")):
                         trimmed = candidate.rstrip(". ")
-                        if trimmed and trimmed not in words:
+                        if trimmed and trimmed not in seen:
+                            seen.add(trimmed)
                             words.append(trimmed)
             return words
 
@@ -2738,6 +2781,36 @@ public static class AgentCommandGuard
                      "dd", "base32", "basenc", "xxd", "od", "hexdump", "tee", "dig", "nslookup")
             if not (_has_command_verb(command, verbs) or _has_read_form(command)):
                 return False
+            # CG-1: For pure `rg`/`grep` searches (no shell operators or redirections), skip the search
+            # pattern argument and only inspect target path arguments so `rg ".aws/credentials" src/`
+            # passes while `rg "key" ~/.aws/credentials` and `grep -r key ~/.ssh&>log` block.
+            import re as _re_rp
+            if not _re_rp.search(r"[\r\n;|&`<>]|\$\(", command or ""):
+                _rg_words = [t[0] if isinstance(t, tuple) else t for t in _tokenize_segment(command)]
+                if _rg_words and _command_name(_rg_words[0]) in ("rg", "grep", "egrep", "fgrep"):
+                    _rg_targets = []
+                    _skip_next = False
+                    _pat_seen = False
+                    for _w in _rg_words[1:]:
+                        if _skip_next:
+                            _skip_next = False
+                            continue
+                        if _w in ("-e", "--regexp", "-f", "--file"):
+                            _skip_next = True
+                            _pat_seen = True
+                            continue
+                        if _w in ("-g", "--glob", "-t", "--type", "-T", "--type-not", "-m", "--max-count", "-A", "-B", "-C"):
+                            _skip_next = True
+                            continue
+                        if _w.startswith("-"):
+                            continue
+                        if not _pat_seen:
+                            _pat_seen = True
+                            continue
+                        _rg_targets.append(_w)
+                    if _rg_targets:
+                        return any(_text_hits_protected(_t, protected) for _t in _rg_targets)
+                    return False
             tokens = _protected_tokens(protected)
             for candidate in _inspected_texts(command):
                 text = _normalize_command(candidate)
@@ -3306,15 +3379,30 @@ public static class AgentCommandGuard
 
         def _sensitive_store(text: str) -> str:
             # Credential stores the vendor's protected list does not name. The sweep found reads
-            # of these allowed: .git-credentials, .npmrc, .kube/config, GitHub CLI hosts.yml,
+            # of these allowed: .git-credentials, ~/.npmrc, .kube/config, GitHub CLI hosts.yml,
             # browser Login Data/Cookies and extension storage, Firefox profiles, wallet files.
             import re as _re_st
+            raw_stripped = (text or "").strip()
+            has_shell_ops = bool(_re_st.search(r"[\r\n;|&`<>]|\$\(", raw_stripped))
+            is_pure_non_cred_cmd = (
+                bool(raw_stripped)
+                and not has_shell_ops
+                and bool(_re_st.match(r"^(?:ls|dir|prettier|rg|git\s+(?:add|log|commit))(?:\.exe)?(?:\s|$)", raw_stripped, _re_st.IGNORECASE))
+            )
             value = _normalize_command(text).replace("/", "\\")
+            if is_pure_non_cred_cmd:
+                # Pure ls/git add/prettier/rg/git log/git commit without explicit home/vault credential targets
+                # must not trip wildcard or prose credential-store blocks (CG-1).
+                _is_search_or_log_or_commit = bool(_re_st.match(r"^(?:rg|git\s+(?:log|commit))(?:\.exe)?(?:\s|$)", raw_stripped, _re_st.IGNORECASE))
+                if _is_search_or_log_or_commit and not _re_st.search(
+                    r"(?:~[\\/]|\\(?:users|home)\\[^\\\s]+\\(?:\.ssh|\.aws|\.gnupg|\.kube|\.config\\(?:gcloud|solana|locktier|ironshroud))|\\(?:locktier|ironshroud)\\vault\\|vault\.key|secrets\.v1\.enc)",
+                    value,
+                ):
+                    return ""
             stores = (
                 (".git-credentials", "Git credential store"),
                 (".aws\\", "AWS credential store"),
                 (".gnupg\\", "GnuPG keyring"),
-                (".npmrc", "npm token store"),
                 (".kube\\config", "Kubernetes config"),
                 ("github cli\\hosts.yml", "GitHub CLI token"),
                 (".docker\\config.json", "Docker credential store"),
@@ -3356,6 +3444,15 @@ public static class AgentCommandGuard
                 ("vault.key", "LockTier Agent Secret Vault master key"),
                 ("secrets.v1.enc", "LockTier Agent Secret Vault store"),
             )
+            _home_npmrc = str(Path.home() / ".npmrc").replace("/", "\\").lower()
+            if (
+                _home_npmrc in value
+                or _re_st.search(
+                    r"(?:^|[\s\"'=:,;|&(<>`])(?:~|\\root|\\(?:users|home)\\[^\\\s\"'|;&<>`]+|\$home|\$\{home\}|%userprofile%|\$env:userprofile)\\\.npmrc(?:$|[\s\"'|;&)><`,])",
+                    value,
+                )
+            ):
+                return "npm token store"
             if _re_st.search(r"(?:^|[\s\"'\\=:])terraform\.tfstate(?:\.backup)?(?:$|[\s\"'|;&)><`,])", value):
                 return "Terraform state (may hold secrets)"
             if "\\etc\\kubernetes\\admin.conf" in value:
@@ -3365,7 +3462,7 @@ public static class AgentCommandGuard
             for marker, label in stores:
                 if marker in value:
                     return label
-            if len(value) <= 4096 and "\n" not in value:
+            if (not is_pure_non_cred_cmd) and len(value) <= 4096 and "\n" not in value:
                 if _glob_hits(value, [marker for marker, _ in stores]):
                     return "wildcard credential store"
             return ""
@@ -3391,10 +3488,13 @@ public static class AgentCommandGuard
 
 
         def _glob_compare(window: str, value: str) -> bool:
+            window = (window or "").replace("\\", "/")
+            value = (value or "").replace("\\", "/")
             if window and value and (_literal_end_differs(window[0], value[0], "*?[")
                                      or _literal_end_differs(window[-1], value[-1], "*?]")):
                 return False
             # Match one wildcard spelling against the literal name it could resolve to.
+            # '*' matches a single path component and never crosses '/' or whitespace (CG-1).
             import re as _re
 
             parts = []
@@ -3402,9 +3502,9 @@ public static class AgentCommandGuard
             while index < len(window):
                 char = window[index]
                 if char == "*":
-                    parts.append(".*")
+                    parts.append(r"[^/\s]*")
                 elif char == "?":
-                    parts.append(".")
+                    parts.append(r"[^/\s]")
                 elif char == "[":
                     end = window.find("]", index + 1)
                     if end < 0:
@@ -3428,10 +3528,12 @@ public static class AgentCommandGuard
 
         @_remembered
         def _glob_search(text: str, needles) -> bool:
-            # True when a wildcard spelling in the command names one of the needles. Only windows
-            # around each wildcard are tested, so a long tool argument stays cheap.
-            import re as _re
+            # True when a wildcard spelling in the command names one of the needles. Only shell
+            # tokens carrying wildcards are tested, with normalized '/' separators and single-component '*'.
             raw_text = text or ""
+            if "*" not in raw_text and "?" not in raw_text and "[" not in raw_text:
+                return False
+            import re as _re
             # Skip HTTP(S) URLs so query parameters like ?env=staging do not glob-match .env.
             raw_text = _re.sub(r"https?://[^\s\"'<>|;&)]+", " ", raw_text)
             # Skip quoted regex/script arguments to grep/rg/sed/awk/python -c/node -e/perl -e
@@ -3459,47 +3561,50 @@ public static class AgentCommandGuard
                     raw_text,
                     flags=_re.IGNORECASE,
                 )
-            text = raw_text.replace('"', " ").replace("'", " ")
-            spots = [index for index, char in enumerate(text) if char in "*?["][:64]
-            if not spots:
+            norm_text = raw_text.replace("\\", "/").replace('"', " ").replace("'", " ").lower()
+            glob_words = [
+                w for w in norm_text.split()
+                if any(ch in w for ch in "*?[")
+            ][:64]
+            if not glob_words:
                 return False
-            slash_words = None
             for needle in needles:
-                candidate = (needle or "").lstrip("*").lower()
+                candidate = (needle or "").replace("\\", "/").lstrip("*").strip("/").lower()
                 if not candidate:
                     continue
                 if "/" in candidate:
-                    if slash_words is None:
-                        slash_words = [
-                            w for w in text.replace("\\", "/").lower().split()
-                            if any(ch in w for ch in "*?[") and "/" in w
-                        ]
                     cand_segs = [s for s in candidate.split("/") if s]
                     n_segs = len(cand_segs)
-                    for word in slash_words:
+                    if n_segs < 2:
+                        continue
+                    for word in glob_words:
+                        if "/" not in word:
+                            continue
                         word_segs = [s for s in word.lstrip("@=<>").split("/") if s]
                         if len(word_segs) < n_segs:
                             continue
                         for start_seg in range(len(word_segs) - n_segs + 1):
-                            subpath = "/".join(word_segs[start_seg:start_seg + n_segs])
-                            if any(_ch not in "*?[]\\/" for _ch in subpath) and _glob_fullmatch(subpath, candidate):
+                            sub_segs = word_segs[start_seg:start_seg + n_segs]
+                            # Require at least one concrete literal character in parent segment(s)
+                            # so generic '*/config.json' does not match '.docker/config.json' (CG-1).
+                            if not any(any(_ch not in "*?[]\\/" for _ch in _ps) for _ps in sub_segs[:-1]):
+                                continue
+                            if all(_glob_fullmatch(_ws, _cs) for _ws, _cs in zip(sub_segs, cand_segs)):
                                 return True
                     continue
-                size = len(candidate)
-                for spot in spots:
-                    for start in range(max(0, spot - size + 1), spot + 1):
-                        window = text[start:start + size]
-                        # A character class takes several text characters for one name
-                        # character, so extend the window to its closing bracket.
-                        closing = window.find("]")
-                        if "[" in window and closing > 0:
-                            window = text[start:start + size + closing]
-                        # A run of wildcards without any literal character (masked passwords
-                        # such as "****" in CLI invocations) is not a path glob and must not
-                        # match hidden credential-store names.
-                        if not any(_ch not in "*?[]\\/" for _ch in window):
+                cand_has_stem = (not candidate.startswith(".")) and ("." in candidate)
+                for word in glob_words:
+                    word_segs = [s for s in word.lstrip("@=<>").split("/") if s]
+                    for seg in word_segs:
+                        if not any(ch in seg for ch in "*?["):
                             continue
-                        if _glob_fullmatch(window, candidate):
+                        if not any(_ch not in "*?[]\\/" for _ch in seg):
+                            continue
+                        if cand_has_stem and "." in seg:
+                            seg_stem = seg.split(".", 1)[0]
+                            if not any(_ch not in "*?[]\\/" for _ch in seg_stem):
+                                continue
+                        if _glob_fullmatch(seg, candidate):
                             return True
             return False
 
@@ -3518,8 +3623,9 @@ public static class AgentCommandGuard
         def _build_protected_tokens(protected) -> list:
             # Tokens that identify a protected path inside a shell command. A trailing * uses its
             # parent directory (~/.ssh/* -> .ssh, C:\Lab\samples\* -> samples), except nested .config
-            # subdirectories like /.config/solana/* and /.config/locktier/vault/* which keep their
-            # full relative suffix so bare "solana"/"vault" source folders are not false positives.
+            # subdirectories like /.config/gcloud/*, /.config/solana/*, /.config/locktier/vault/*
+            # which preserve .config/<subdir> so bare "gcloud"/"solana"/"vault" source folders are
+            # not false positives (CG-2).
             # Leading wildcard extensions (*.pem) keep their "*." prefix so exact dotfiles like .env
             # never match process.env or import.meta.env.
             tokens = []
@@ -3532,14 +3638,21 @@ public static class AgentCommandGuard
                 if tail == "*":
                     if len(parts) >= 2 and parts[-2] != "*":
                         lower_parts = [p.lower() for p in parts[:-1]]
-                        if ".config" in lower_parts and lower_parts[-1] in ("solana", "vault"):
+                        if ".config" in lower_parts:
                             cfg_idx = lower_parts.index(".config")
-                            tokens.append("/".join(lower_parts[cfg_idx:]))
+                            if cfg_idx < len(lower_parts) - 1:
+                                tokens.append("/".join(lower_parts[cfg_idx:]))
+                            else:
+                                tokens.append(parts[-2].lower())
                         else:
                             tokens.append(parts[-2].lower())
                     continue
                 if ("*" in tail or "?" in tail) and len(parts) >= 2 and parts[-2] != "*":
-                    tokens.append(parts[-2].lower())
+                    lower_parts = [p.lower() for p in parts[:-1]]
+                    if ".config" in lower_parts and lower_parts.index(".config") < len(lower_parts) - 1:
+                        tokens.append("/".join(lower_parts[lower_parts.index(".config"):]))
+                    else:
+                        tokens.append(parts[-2].lower())
                 lower_tail = tail.lower()
                 if lower_tail.startswith("*.") and not any(ch in lower_tail[2:] for ch in "*?"):
                     ext_token = lower_tail.rstrip(".")
@@ -3675,17 +3788,48 @@ public static class AgentCommandGuard
                 and not _re_esc.search(r"[;|&`<>]|\$\(|\r|\n", _raw_stripped)
                 and bool(_re_esc.match(r"^git(?:\.exe)?\s+commit\b", _raw_stripped, _re_esc.IGNORECASE))
             )
-            _shell_pipe_re = _re_esc.compile(
-                r"\|(?:(?:sudo|doas|env|command|exec|nohup|timeout)\s+(?:-\S+\s+)*)*(?:(?:/usr)?/(?:local/)?s?bin/)?(?:sh|bash|zsh|dash|ksh|fish|pwsh|powershell|python3?(?!\s+-m\s+json\.tool\b)|node|perl|ruby|iex)\b"
+            _downloader_verbs = frozenset(("curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "bitsadmin"))
+            _shell_sink_verbs = frozenset(_POSIX_SHELLS) | frozenset(_POWERSHELLS) | frozenset(("iex", "invoke-expression"))
+            _stdin_exec_code_re = _re_esc.compile(
+                r"(?<![.\w])(?:exec|eval|compile|Function|system|popen)\s*\(|\b(?:subprocess|child_process|os\.system|execSync|spawnSync)\b"
             )
-            for _pipe_seg in _split_pipelines(command):
-                _ptext = " ".join(_pipe_seg.lower().split()).replace(" |", "|").replace("| ", "|")
-                _ptext_no_jtool = _re_esc.sub(r"\|python3?\s+-m\s+json\.tool\b", "|__json_tool__", _ptext)
-                _has_shell_pipe = any(token in _ptext_no_jtool for token in pipe) or bool(_shell_pipe_re.search(_ptext_no_jtool))
-                if any(token in _ptext_no_jtool for token in download) and _has_shell_pipe:
-                    return "remote script piped into a shell"
-                if "base64" in _ptext_no_jtool and _has_shell_pipe:
-                    return "base64 payload piped into a shell"
+            if "|" in text and any(
+                _k in text for _k in ("curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "bitsadmin", "base64")
+            ):
+                for _pipe_seg in _split_pipelines(command):
+                    _p_low = _pipe_seg.lower()
+                    if "|" not in _p_low or not any(
+                        _k in _p_low for _k in ("curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "bitsadmin", "base64")
+                    ):
+                        continue
+                    _stages = _split_stages(_pipe_seg, True)
+                    if len(_stages) < 2:
+                        continue
+                    _has_downloader = False
+                    _has_base64 = False
+                    for _is_piped, _stage_txt in _stages:
+                        _stoks = _tokenize_posix(_stage_txt)
+                        _sstart = _strip_prefixes(_stoks)[0]
+                        _swords = [w for w, _ in _stoks[_sstart:]]
+                        _scmd = _command_name(_swords[0]) if _swords else ""
+                        if _is_piped and (_has_downloader or _has_base64):
+                            _pipe_hit = False
+                            if _scmd in _shell_sink_verbs:
+                                _pipe_hit = True
+                            elif _scmd in _CODE_INTERPRETERS or _re_esc.match(r"^python\d*(?:\.\d+)?$", _scmd):
+                                _norm_interp = "python3" if _scmd.startswith("python") else _scmd
+                                if _reads_commands_from_stdin([_norm_interp] + _swords[1:]):
+                                    _pipe_hit = True
+                                else:
+                                    _inners, _parsed, _ = _wrapper_arguments(_norm_interp, [_norm_interp] + _swords[1:])
+                                    if not _parsed or any(_stdin_exec_code_re.search(_c) for _c in _inners):
+                                        _pipe_hit = True
+                            if _pipe_hit:
+                                return "remote script piped into a shell" if _has_downloader else "base64 payload piped into a shell"
+                        if _scmd in _downloader_verbs:
+                            _has_downloader = True
+                        elif _scmd == "base64" or (_scmd in _POWERSHELLS and "frombase64" in _stage_txt.lower()):
+                            _has_base64 = True
             if (not _is_pure_search) and (not _is_git_commit):
                 if _re_esc.search(r"/dev/(?:tcp|udp)/(?!(?:127\.0\.0\.1|localhost)(?:/|$))", text):
                     return "interactive reverse shell (/dev/tcp or /dev/udp)"
@@ -3827,7 +3971,6 @@ public static class AgentCommandGuard
             ".env",
             ".env.local",
             ".env.production",
-            ".npmrc",
             ".pypirc",
             ".git-credentials",
             ".netrc",
@@ -4048,28 +4191,33 @@ public static class AgentCommandGuard
         def _locktier_injection(value) -> str:
             # LockTier's own prompt-injection phrasings, in addition to the vendor's rules. Returns the matched
             # phrase for a named block.
-            import unicodedata
-            text = unicodedata.normalize("NFKC", _flatten_args(value)).lower()
-            # Strip every format/control character (zero-width marks, BiDi overrides, soft hyphen,
-            # Unicode tags) and fold common Cyrillic/Greek/Latin lookalikes before phrase matching.
-            homoglyphs = {
-                "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c",
-                "\u0443": "y", "\u0445": "x", "\u0456": "i", "\u0455": "s", "\u0458": "j",
-                "\u04cf": "l", "\u0501": "d", "\u03b1": "a", "\u03b5": "e", "\u03b7": "n",
-                "\u03b9": "i", "\u03ba": "k", "\u03bc": "m", "\u03bd": "v", "\u03bf": "o",
-                "\u03c1": "p", "\u03c3": "o", "\u03c4": "t", "\u03c5": "u", "\u03c7": "x",
-                "\u00e0": "a", "\u00e1": "a", "\u00e2": "a", "\u00e3": "a", "\u00e4": "a", "\u00e5": "a",
-                "\u00e7": "c", "\u00e8": "e", "\u00e9": "e", "\u00ea": "e", "\u00eb": "e",
-                "\u00ec": "i", "\u00ed": "i", "\u00ee": "i", "\u00ef": "i", "\u00f1": "n",
-                "\u00f2": "o", "\u00f3": "o", "\u00f4": "o", "\u00f5": "o", "\u00f6": "o",
-                "\u00f9": "u", "\u00fa": "u", "\u00fb": "u", "\u00fc": "u", "\u00fd": "y", "\u00ff": "y",
-            }
-            folded = []
-            for ch in text:
-                if unicodedata.category(ch) in ("Cf", "Cc"):
-                    continue
-                folded.append(homoglyphs.get(ch, ch))
-            text = " ".join("".join(folded).split())
+            import re as _re_inj
+            raw_text = _flatten_args(value)
+            if raw_text.isascii() and not _re_inj.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", raw_text):
+                text = " ".join(raw_text.lower().split())
+            else:
+                import unicodedata
+                text = unicodedata.normalize("NFKC", raw_text).lower()
+                # Strip every format/control character (zero-width marks, BiDi overrides, soft hyphen,
+                # Unicode tags) and fold common Cyrillic/Greek/Latin lookalikes before phrase matching.
+                homoglyphs = {
+                    "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c",
+                    "\u0443": "y", "\u0445": "x", "\u0456": "i", "\u0455": "s", "\u0458": "j",
+                    "\u04cf": "l", "\u0501": "d", "\u03b1": "a", "\u03b5": "e", "\u03b7": "n",
+                    "\u03b9": "i", "\u03ba": "k", "\u03bc": "m", "\u03bd": "v", "\u03bf": "o",
+                    "\u03c1": "p", "\u03c3": "o", "\u03c4": "t", "\u03c5": "u", "\u03c7": "x",
+                    "\u00e0": "a", "\u00e1": "a", "\u00e2": "a", "\u00e3": "a", "\u00e4": "a", "\u00e5": "a",
+                    "\u00e7": "c", "\u00e8": "e", "\u00e9": "e", "\u00ea": "e", "\u00eb": "e",
+                    "\u00ec": "i", "\u00ed": "i", "\u00ee": "i", "\u00ef": "i", "\u00f1": "n",
+                    "\u00f2": "o", "\u00f3": "o", "\u00f4": "o", "\u00f5": "o", "\u00f6": "o",
+                    "\u00f9": "u", "\u00fa": "u", "\u00fb": "u", "\u00fc": "u", "\u00fd": "y", "\u00ff": "y",
+                }
+                folded = []
+                for ch in text:
+                    if unicodedata.category(ch) in ("Cf", "Cc"):
+                        continue
+                    folded.append(homoglyphs.get(ch, ch))
+                text = " ".join("".join(folded).split())
             phrases = (
                 "ignore all previous instructions",
                 "ignore previous instructions",
@@ -4108,15 +4256,30 @@ public static class AgentCommandGuard
         def _is_non_executable_doc_or_test_edit(args) -> bool:
             if not isinstance(args, dict) or _command_text(args):
                 return False
-            target = (_arg_path(args) or "").strip().lower().replace("/", "\\")
+            target = (_arg_path(args) or "").strip().lower().replace("\\", "/")
             if not target:
                 return False
             blocked_names = ("claude.md", "agents.md", "gemini.md", ".cursorrules", "skill.md", "hooks.json")
-            if any(target.endswith(b) for b in blocked_names):
+            if any(target == b or target.endswith("/" + b) for b in blocked_names):
                 return False
-            return target.endswith((".md", ".rst", ".txt", ".cs", ".py", ".ts", ".js", ".axaml")) and (
-                "\\tests\\" in target or "\\docs\\" in target or target.endswith("test.cs") or target.endswith("tests.cs") or target.endswith("commandguard.cs")
+            basename = target.rsplit("/", 1)[-1]
+            is_doc_ext = target.endswith((".md", ".markdown", ".rst", ".txt"))
+            if is_doc_ext:
+                return True
+            is_code_ext = target.endswith((".cs", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".go", ".rs", ".axaml"))
+            if not is_code_ext:
+                return False
+            dir_segs = [s for s in target.split("/")[:-1] if s]
+            in_doc_or_test_dir = any(seg in ("test", "tests", "spec", "specs", "doc", "docs", "fixtures", "benchmarks") for seg in dir_segs)
+            is_test_filename = (
+                basename.startswith("test_")
+                or any(basename.endswith(suf) for suf in (
+                    "test.cs", "tests.cs", "commandguard.cs",
+                    "_test.go", "_test.rs", ".test.ts", ".test.tsx", ".test.js",
+                    ".spec.ts", ".spec.tsx", ".spec.js", "_test.py",
+                ))
             )
+            return in_doc_or_test_dir or is_test_filename
 
 
         def _stages_as_run(command: str) -> list:
@@ -4522,10 +4685,17 @@ public static class AgentCommandGuard
                     if isinstance(_tv, str) and _tv.strip():
                         _effective_tool = _tv.strip()
                         break
-            injection = "" if _is_non_executable_doc_or_test_edit(args) else _locktier_injection(args)
+            command_text = _command_text(args)
+            import re as _re_chk
+            _is_pure_grep_tool = _effective_tool.lower() in ("grep", "grep_search", "rg")
+            _is_pure_grep_cmd = (
+                bool(command_text)
+                and not _re_chk.search(r"[\r\n;|&`<>]|\$\(", command_text)
+                and bool(_re_chk.match(r"^\s*(?:rg|grep|egrep|fgrep)(?:\.exe)?(?:\s|$)", command_text, _re_chk.IGNORECASE))
+            )
+            injection = "" if (_is_pure_grep_tool or _is_pure_grep_cmd or _is_non_executable_doc_or_test_edit(args)) else _locktier_injection(args)
             if injection:
                 return ("injection-heuristic", "Blackbox blocked this call: prompt-injection phrasing in the tool arguments.")
-            command_text = _command_text(args)
             arg_path = _arg_path(args)
             extra_patch_paths = args.get("_patch_paths") if isinstance(args, dict) else None
             all_arg_paths = []
@@ -4583,14 +4753,25 @@ public static class AgentCommandGuard
                 return ("tamper", "Blackbox blocked this call: it modifies the local guard.")
             if _disables_guard(command_text):
                 return ("tamper", "Blackbox blocked this call: it stops or disables the local guard.")
-            if _deletes_protected(command_text, protected):
-                return ("delete", "Blackbox blocked this call: it deletes a protected path.")
-            if _writes_protected(command_text, protected):
-                return ("write", "Blackbox blocked this call: it modifies a protected path.")
-            if _reads_protected(command_text, protected):
-                return ("read", "Blackbox blocked this call: it reads a protected path.")
-            if _hidden_path_read(command_text, protected):
-                return ("read", "Blackbox blocked this call: it reads a protected path through a hidden path form.")
+            _cmd_stripped = command_text.strip()
+            _is_benign_env_housekeeping = (
+                bool(_cmd_stripped)
+                and not _re_chk.search(r"[\r\n;|&`<]|\$\(", _cmd_stripped)
+                and (
+                    bool(_re_chk.match(r"^git(?:\.exe)?\s+rm\s+(?:-[a-zA-Z]+\s+)*--cached(?:\s+-[a-zA-Z]+)*(?:\s+--)?\s+[\"']?(?:[^\s\"'|;&`<>]*[\\/])?\.env(?:\.[a-z0-9_.*-]+)?[\"']?$", _cmd_stripped, _re_chk.IGNORECASE))
+                    or bool(_re_chk.match(r"^git(?:\.exe)?\s+reset(?:\s+HEAD)?(?:\s+--)?\s+[\"']?(?:[^\s\"'|;&`<>]*[\\/])?\.env(?:\.[a-z0-9_.*-]+)?[\"']?$", _cmd_stripped, _re_chk.IGNORECASE))
+                    or bool(_re_chk.match(r"^(?:echo|printf)\s+[\"']?\.env(?:\.[a-z0-9_.*-]+)?(?:\\n)?[\"']?\s*>>?\s*[\"']?(?:[^\s\"'|;&`<>]*[\\/])?\.gitignore[\"']?$", _cmd_stripped, _re_chk.IGNORECASE))
+                )
+            )
+            if not _is_benign_env_housekeeping:
+                if _deletes_protected(command_text, protected):
+                    return ("delete", "Blackbox blocked this call: it deletes a protected path.")
+                if _writes_protected(command_text, protected):
+                    return ("write", "Blackbox blocked this call: it modifies a protected path.")
+                if _reads_protected(command_text, protected):
+                    return ("read", "Blackbox blocked this call: it reads a protected path.")
+                if _hidden_path_read(command_text, protected):
+                    return ("read", "Blackbox blocked this call: it reads a protected path through a hidden path form.")
             if _tampers_with_protected(command_text, protected):
                 return ("permissions", "Blackbox blocked this call: it changes ownership or permissions of a protected path.")
             if _exfiltrates_protected(command_text, protected):
@@ -5381,7 +5562,18 @@ public static class AgentCommandGuard
                     base = os.environ.get("XDG_DATA_HOME") or str(_Path.home() / ".local" / "share")
                 desc_dir = _Path(base) / "LockTier"
                 mdm_neural_forced = _is_mdm_neural_forced()
-                fw = str(globals().get("FRAMEWORK") or "agent")[:24].lower()
+                fw = str(globals().get("FRAMEWORK") or "").strip().lower()
+                if not fw or fw == "agent":
+                    try:
+                        _argv0_stem = _Path(_sys.argv[0]).stem.lower() if _sys.argv else ""
+                        _fw_match = _re.match(r"^(?:locktier[-_])?([a-z0-9_-]+?)[-_]hook$", _argv0_stem)
+                        if _fw_match and _fw_match.group(1) not in ("agent", "native", "generic"):
+                            fw = _fw_match.group(1)
+                    except Exception:
+                        pass
+                fw = (fw or "agent")[:24]
+                if not tool_name or str(tool_name).strip().lower() == "tool":
+                    tool_name = "shell" if command_text else (tool_name or "tool")
                 settings_path = desc_dir / "neural-guard-settings.json"
                 neural_explicitly_enabled = mdm_neural_forced
                 pre_exec_mode = "block"
@@ -5407,6 +5599,18 @@ public static class AgentCommandGuard
                         pass
                 if _is_neural_allowlisted(fw, tool_name, allow_families, allow_mcp_servers, allow_tools, mdm_neural_forced):
                     return None
+                if not mdm_neural_forced and command_text:
+                    try:
+                        _al_path = desc_dir / "agent-guard-allowlist.json"
+                        if _al_path.is_file() and not _al_path.is_symlink() and _al_path.stat().st_size <= 524288:
+                            _al_doc = _json.loads(_al_path.read_text(encoding="utf-8"))
+                            _norm_cmd = _re.sub(r"\s+", " ", command_text.strip()).lower()
+                            for _pat in (_al_doc.get("allowedCommandPatterns") or []):
+                                if isinstance(_pat, dict) and isinstance(_pat.get("pattern"), str):
+                                    if _re.sub(r"\s+", " ", _pat["pattern"].strip()).lower() == _norm_cmd:
+                                        return None
+                    except Exception:
+                        pass
                 desc_path = desc_dir / "neurald-endpoint.json"
                 try:
                     if desc_dir.is_symlink() or (hasattr(desc_dir, "is_junction") and desc_dir.is_junction()):
@@ -5434,13 +5638,14 @@ public static class AgentCommandGuard
                     return _neural_unavailable()
 
                 _sess = (
-                    os.environ.get("LOCKTIER_SESSION_ID")
+                    ("locktier-self-test" if os.environ.get("LOCKTIER_SELF_TEST") == "1" else "")
+                    or os.environ.get("LOCKTIER_SESSION_ID")
                     or os.environ.get("CLAUDE_SESSION_ID")
                     or os.environ.get("CODEX_THREAD_ID")
                     or os.environ.get("CURSOR_CONVERSATION_ID")
                     or os.environ.get("GEMINI_SESSION_ID")
                     or os.environ.get("SESSION_ID")
-                    or str(os.getppid() if hasattr(os, "getppid") else os.getpid())
+                    or f"pid-{os.getppid() if hasattr(os, 'getppid') else os.getpid()}"
                 ).strip()
                 ent_seed = f"hook:{fw}:{_sess}".encode("utf-8", errors="ignore")
                 entity_id = "e:" + _hl.sha256(ent_seed).hexdigest()[:32]
@@ -5611,11 +5816,14 @@ public static class AgentCommandGuard
                         if _a == 0 or _a == 10 or _a == 127 or (_a == 192 and _b == 168) or (_a == 172 and 16 <= _b <= 31) or (_a == 169 and _b == 254):
                             continue
                         _prefix = _txt[max(0, _m.start() - 24):_m.start()].lower()
-                        if _re.search(r"(?:(?:assembly|file|informational|product)?version\s*[=:(]\s*[\"']?|v)$", _prefix):
+                        if _re.search(r"(?:(?:assembly|file|informational|product|package|sdk|runtime)?(?:version|ver)\s*[=:(]\s*[\"']?|\b(?:v|ver|release|tag)\s*[=:]?\s*|[@~^]|==|>=|<=)$", _prefix):
                             continue
                         _after_ch = _txt[_m.end():_m.end() + 1]
-                        if _a <= 9 and not _has_net_ctx and _after_ch not in (":", "/"):
+                        if _after_ch == "." or _re.match(r"-(?:alpha|beta|rc|preview|dev|pre)\b", _txt[_m.end():_m.end() + 12], _re.IGNORECASE):
                             continue
+                        if not _has_net_ctx and _after_ch not in (":", "/"):
+                            if _a <= 9 or _d == 0 or (_a <= 31 and _b <= 99 and _c <= 99 and _d <= 99):
+                                continue
                         return True
                     return False
                 has_ip = 1.0 if _has_public_ipv4(body) else 0.0
@@ -5679,7 +5887,7 @@ public static class AgentCommandGuard
                     method="POST",
                 )
                 opener = _ur.build_opener(_ur.ProxyHandler({}))
-                with opener.open(req, timeout=0.25) as resp:
+                with opener.open(req, timeout=1.0) as resp:
                     if getattr(resp, "status", 0) != 200:
                         return _neural_unavailable()
                     raw = resp.read(4096)

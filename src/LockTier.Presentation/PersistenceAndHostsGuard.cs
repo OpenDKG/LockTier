@@ -83,7 +83,73 @@ public sealed class PersistenceAndHostsGuard
         domain.EndsWith(".home.arpa", StringComparison.OrdinalIgnoreCase) ||
         domain.EndsWith(".dev.localhost", StringComparison.OrdinalIgnoreCase) ||
         domain.EndsWith(".ts.net", StringComparison.OrdinalIgnoreCase) ||
-        domain.EndsWith(".ddev.site", StringComparison.OrdinalIgnoreCase);
+        domain.EndsWith(".ddev.site", StringComparison.OrdinalIgnoreCase) ||
+        domain.EndsWith(".localtest.me", StringComparison.OrdinalIgnoreCase) ||
+        domain.EndsWith(".lvh.me", StringComparison.OrdinalIgnoreCase) ||
+        domain.EndsWith(".nip.io", StringComparison.OrdinalIgnoreCase) ||
+        domain.EndsWith(".sslip.io", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsPrivateLoopbackOrTailscaleAddress(IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6)
+        {
+            ip = ip.MapToIPv4();
+        }
+
+        if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any))
+        {
+            return true;
+        }
+
+        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            var b = ip.GetAddressBytes();
+            return b[0] == 127 ||
+                   b[0] == 10 ||
+                   (b[0] == 172 && b[1] is >= 16 and <= 31) ||
+                   (b[0] == 192 && b[1] == 168) ||
+                   (b[0] == 100 && b[1] is >= 64 and <= 127);
+        }
+
+        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+        {
+            if (ip.IsIPv6LinkLocal)
+            {
+                return true;
+            }
+
+            var b = ip.GetAddressBytes();
+            return (b[0] & 0xFE) == 0xFC;
+        }
+
+        return false;
+    }
+
+    internal static bool IsIgnoredSingleLabelLanEntry(string domain, string mapping)
+    {
+        if (string.IsNullOrWhiteSpace(domain) ||
+            domain.Contains('.', StringComparison.Ordinal) ||
+            string.IsNullOrWhiteSpace(mapping))
+        {
+            return false;
+        }
+
+        var parts = mapping.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0)
+        {
+            return false;
+        }
+
+        foreach (var part in parts)
+        {
+            if (!IPAddress.TryParse(part, out var ip) || !IsPrivateLoopbackOrTailscaleAddress(ip))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     private static bool IsLoopbackOrSinkholeMapping(string mapping)
     {
@@ -108,7 +174,7 @@ public sealed class PersistenceAndHostsGuard
         "windowsupdate", "microsoft", "microsoftonline", "microsoft365", "office365",
         "defender", "virustotal", "malwarebytes",
         "crowdstrike", "cloudflare", "github", "gitlab", "google", "apple",
-        "openai", "anthropic", "claude", "chatgpt", "opendkg", "locktier",
+        "openai", "anthropic", "claude", "chatgpt", "opendkg", "locktier", "tracabot",
         "security", "login.", "auth.", "ocsp.", "npmjs.org", "pypi.org",
     ];
 
@@ -218,6 +284,64 @@ public sealed class PersistenceAndHostsGuard
         "locktier",
         "microsoft",
         "apple",
+        "slack",
+        "zoom",
+        "teams",
+        "dropbox",
+        "icloud",
+        "googledrive",
+        "google drive",
+        "nextcloud",
+        "syncthing",
+        "1password",
+        "bitwarden",
+        "proton",
+        "tailscale",
+        "mullvad",
+        "nordvpn",
+        "wireguard",
+        "jetbrains",
+        "toolbox",
+        "cursor",
+        "windsurf",
+        "claude",
+        "chatgpt",
+        "ollama",
+        "obsidian",
+        "notion",
+        "figma",
+        "logitech",
+        "logioptions",
+        "razer",
+        "corsair",
+        "icue",
+        "steelseries",
+        "realtek",
+        "intel",
+        "dell",
+        "lenovo",
+        "asus",
+        "armoury",
+        "epicgames",
+        "battle.net",
+        "ubisoft",
+        "ea desktop",
+        "gog galaxy",
+        "brave",
+        "opera",
+        "vivaldi",
+        "arc",
+        "thunderbird",
+        "vlc",
+        "obs",
+        "sharex",
+        "powertoys",
+        "everything",
+        "handbrake",
+        "autohotkey",
+        "chocolatey",
+        "homebrew",
+        "rustup",
     ];
 
     private static readonly Regex ScriptLolBinStagerRegex = new(
@@ -231,17 +355,17 @@ public sealed class PersistenceAndHostsGuard
         @"|(\bregsvr32(?:\.exe)?\b[^\r\n]*/i\s*:\s*https?://)" +
         @"|(\brundll32(?:\.exe)?\b[^\r\n]*(?:javascript:|vbscript:|https?://|advpack\.dll|shell32\.dll|url\.dll))",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
-        TimeSpan.FromMilliseconds(250));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly Regex CmdOrScriptHostPrefixRegex = new(
         @"(?i)(?:^|[\s""'/\\])(?:(?:cmd(?:\.exe)?\s+/[ck]\b)|(?:(?:wscript|cscript)(?:\.exe)?\b))",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
-        TimeSpan.FromMilliseconds(250));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly Regex StagingUrlOrObfuscationCueRegex = new(
         @"(?i)(?:https?://|ftp://|\\\\[^\s\\]+\\|\^|\b(?:javascript:|vbscript:|base64|frombase64|downloadstring|invoke-expression|iex|powershell|pwsh|mshta|certutil|bitsadmin|regsvr32|rundll32|activexobject|wscript\.shell|shell32\.dll|url\.dll|advpack\.dll|chr\(|eval\()\b|\\appdata\\|\\programdata\\|/appdata/|/programdata/|%(?:temp|tmp|appdata|localappdata|public|userprofile)%)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
-        TimeSpan.FromMilliseconds(250));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly (string HiveLabel, bool IsLocalMachine, string SubKeyPath)[] WindowsRunRegistryKeys =
     [
@@ -345,7 +469,7 @@ public sealed class PersistenceAndHostsGuard
 
                     foreach (var (domain, mapping) in currentMappings)
                     {
-                        if (IsBenignHostsDomain(domain))
+                        if (IsBenignHostsDomain(domain) || IsIgnoredSingleLabelLanEntry(domain, mapping))
                         {
                             continue;
                         }
@@ -407,6 +531,10 @@ public sealed class PersistenceAndHostsGuard
                         }
 
                         knownMappings.TryGetValue(domain, out var previousMapping);
+                        if (IsIgnoredSingleLabelLanEntry(domain, previousMapping ?? string.Empty))
+                        {
+                            continue;
+                        }
                         var isDevInfo = IsInformationalDevHostsEntry(domain, previousMapping ?? string.Empty);
                         if (isDevInfo)
                         {
@@ -611,11 +739,15 @@ public sealed class PersistenceAndHostsGuard
         }
 
         var isLegitimateUpdater = MatchesLegitimateUpdater(safeName, safeTarget);
-        var isStandardTrustedPath = IsStandardTrustedPath(safeTarget);
-        var isUntrustedTempOrDownloads = IsUntrustedTempOrDownloadsPath(safeTarget);
+        var isHighRiskLolBin = IsHighRiskLolBinCommand(safeTarget);
+        var extractedExe = TryExtractExecutablePath(safeTarget);
+        var isStandardTrustedPath = IsStandardTrustedPath(!string.IsNullOrWhiteSpace(extractedExe) ? extractedExe : safeTarget);
+        var stagingCheckTarget = isHighRiskLolBin
+            ? safeTarget
+            : (!string.IsNullOrWhiteSpace(extractedExe) ? extractedExe : safeTarget);
+        var isUntrustedTempOrDownloads = IsUntrustedTempOrDownloadsPath(stagingCheckTarget);
         // 2. Unsigned binary (or LOLBin) targeting Temp / Downloads / AppData\Local\Temp / /tmp / /dev/shm / Users\Public,
         //    OR high-risk LOLBin executing a script/payload from ProgramData / AppData / URL / UNC.
-        var isHighRiskLolBin = IsHighRiskLolBinCommand(safeTarget);
         var effectiveSignedTrustedBinary = isSignedTrustedBinary && !isHighRiskLolBin;
         if (!effectiveSignedTrustedBinary &&
             (isUntrustedTempOrDownloads || (isHighRiskLolBin && StagingUrlOrObfuscationCueRegex.IsMatch(safeTarget))))
@@ -800,6 +932,11 @@ public sealed class PersistenceAndHostsGuard
     public static bool IsHighRiskTarget(string? path)
     {
         if (string.IsNullOrWhiteSpace(path)) return false;
+        if (LockTier.Core.Protection.ProtectedProcesses.IsOwnLockTierBinary(path))
+        {
+            return false;
+        }
+
         if (IsUntrustedTempOrDownloadsPath(path))
         {
             return true;

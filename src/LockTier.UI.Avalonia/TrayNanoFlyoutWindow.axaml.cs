@@ -6,6 +6,14 @@ using Avalonia.Interactivity;
 
 namespace LockTier.UI.Avalonia;
 
+public enum TrayClickOutcome
+{
+    ShowFlyout,
+    HideFlyout,
+    SuppressBounce,
+    OpenMainWindow,
+}
+
 /// <summary>
 /// Reusable borderless topmost tray popover showing the compact Nano defense ring,
 /// quick status bar, Pause/Resume all toggle, and "Open LockTier" launcher.
@@ -13,10 +21,12 @@ namespace LockTier.UI.Avalonia;
 public partial class TrayNanoFlyoutWindow : Window
 {
     public const int DefaultDeactivateDebounceMs = 300;
+    public const int DefaultDoubleClickMs = 450;
 
     private readonly ShellViewModel? _shell;
     private readonly Action? _openMainWindow;
     private DateTimeOffset _lastDeactivatedUtc = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastTrayClickUtc = DateTimeOffset.MinValue;
     private bool _allowClose;
 
     public TrayNanoFlyoutWindow()
@@ -38,8 +48,8 @@ public partial class TrayNanoFlyoutWindow : Window
     /// <summary>
     /// Pure helper preventing the Windows tray double-bounce: clicking the tray icon while the
     /// flyout is open first triggers <see cref="Window.Deactivated"/> (hiding the flyout) and
-    /// immediately delivers <c>TrayIcon.Clicked</c>. Suppressing re-open for 300 ms keeps the
-    /// click a clean toggle-closed instead of flashing back open.
+    /// immediately delivers <c>TrayIcon.Clicked</c>. Suppressing re-open for 300 ms keeps a
+    /// slow second click a clean toggle-closed instead of flashing back open.
     /// </summary>
     public static bool ShouldSuppressToggleAfterDeactivate(
         DateTimeOffset lastDeactivatedUtc,
@@ -55,20 +65,66 @@ public partial class TrayNanoFlyoutWindow : Window
         return elapsed >= TimeSpan.Zero && elapsed < TimeSpan.FromMilliseconds(Math.Max(0, debounceMs));
     }
 
+    /// <summary>
+    /// Classifies a tray icon left-click into single-click flyout toggle vs fast double-click
+    /// (<c>&lt;= 450 ms</c>) that closes the flyout and opens the main LockTier window.
+    /// </summary>
+    public static TrayClickOutcome ClassifyTrayClick(
+        bool isVisible,
+        DateTimeOffset lastTrayClickUtc,
+        DateTimeOffset lastDeactivatedUtc,
+        DateTimeOffset nowUtc,
+        int doubleClickMs = DefaultDoubleClickMs,
+        int deactivateDebounceMs = DefaultDeactivateDebounceMs)
+    {
+        if (lastTrayClickUtc != DateTimeOffset.MinValue)
+        {
+            var sinceLastClick = nowUtc - lastTrayClickUtc;
+            if (sinceLastClick >= TimeSpan.Zero && sinceLastClick <= TimeSpan.FromMilliseconds(Math.Max(0, doubleClickMs)))
+            {
+                return TrayClickOutcome.OpenMainWindow;
+            }
+        }
+
+        if (isVisible)
+        {
+            return TrayClickOutcome.HideFlyout;
+        }
+
+        if (ShouldSuppressToggleAfterDeactivate(lastDeactivatedUtc, nowUtc, deactivateDebounceMs))
+        {
+            return TrayClickOutcome.SuppressBounce;
+        }
+
+        return TrayClickOutcome.ShowFlyout;
+    }
+
     public void ToggleFromTrayClick()
     {
-        if (IsVisible)
+        var now = DateTimeOffset.UtcNow;
+        var outcome = ClassifyTrayClick(IsVisible, _lastTrayClickUtc, _lastDeactivatedUtc, now);
+        switch (outcome)
         {
-            HideFlyout();
-            return;
-        }
+            case TrayClickOutcome.OpenMainWindow:
+                _lastTrayClickUtc = DateTimeOffset.MinValue;
+                HideFlyout();
+                _openMainWindow?.Invoke();
+                return;
 
-        if (ShouldSuppressToggleAfterDeactivate(_lastDeactivatedUtc, DateTimeOffset.UtcNow))
-        {
-            return;
-        }
+            case TrayClickOutcome.HideFlyout:
+                _lastTrayClickUtc = now;
+                HideFlyout();
+                return;
 
-        ShowFlyout();
+            case TrayClickOutcome.SuppressBounce:
+                _lastTrayClickUtc = now;
+                return;
+
+            case TrayClickOutcome.ShowFlyout:
+                _lastTrayClickUtc = now;
+                ShowFlyout();
+                return;
+        }
     }
 
     public void ShowFlyout()

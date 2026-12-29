@@ -36,6 +36,8 @@ public sealed record EnterpriseManagedPolicy
     public string? AllowedRelayHost { get; init; }
     public string? FleetEndpoint { get; init; }
     public string? FleetToken { get; init; }
+    public string? DeploymentProfile { get; init; }
+    public bool IsAiOnlyDeployment => string.Equals(DeploymentProfile, "ai-only", StringComparison.OrdinalIgnoreCase);
     public string StatusMessage { get; init; } = "No Enterprise managed policy active.";
 
     public static EnterpriseManagedPolicy Inactive(string reason = "No Enterprise managed policy active.") =>
@@ -227,6 +229,7 @@ public sealed record EnterpriseManagedPolicy
                 !TryReadSafeString(props, "allowedRelayHost", out var allowedRelayHost) ||
                 !TryReadSafeString(props, "fleetEndpoint", out var fleetEndpoint) ||
                 !TryReadSafeString(props, "fleetToken", out var fleetToken) ||
+                !TryReadSafeString(props, "deploymentProfile", out var deploymentProfile) ||
                 !TryReadStringArray(props, "approvedMcpServers", out var approvedMcpServers) ||
                 !TryReadStringArray(props, "activeDlpPacks", out var activeDlpPacks))
             {
@@ -274,11 +277,22 @@ public sealed record EnterpriseManagedPolicy
                 }
             }
 
+            var normalizedDeploymentProfile = string.IsNullOrWhiteSpace(deploymentProfile)
+                ? null
+                : deploymentProfile.Trim().ToLowerInvariant();
+            if (normalizedDeploymentProfile is not null &&
+                normalizedDeploymentProfile is not ("standard" or "full" or "ai-only"))
+            {
+                return FailClosed("Managed policy field 'deploymentProfile' is invalid. Allowed values: standard, full, ai-only.");
+            }
+
+            var isAiOnlyDeployment = string.Equals(normalizedDeploymentProfile, "ai-only", StringComparison.Ordinal);
+
             return new EnterpriseManagedPolicy
             {
                 IsEnforced = true,
-                LockProtectionOn = lockProtection,
-                LockPrivacyShieldOn = lockPrivacy,
+                LockProtectionOn = !isAiOnlyDeployment && lockProtection,
+                LockPrivacyShieldOn = !isAiOnlyDeployment && lockPrivacy,
                 ForceStrictOffline = strictOffline,
                 ForceNeuralGuardOn = forceNeuralGuard,
                 SuppressUserPrompts = suppressUserPrompts,
@@ -293,6 +307,7 @@ public sealed record EnterpriseManagedPolicy
                 AllowedRelayHost = allowedRelayHost,
                 FleetEndpoint = fleetEndpoint,
                 FleetToken = fleetToken,
+                DeploymentProfile = normalizedDeploymentProfile,
                 StatusMessage = $"Enterprise managed policy enforced for {license.Organization}.",
             };
         }

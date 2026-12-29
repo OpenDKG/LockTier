@@ -69,6 +69,13 @@ public sealed class WormLateralMovementGuard
         "firefox",
         "brave",
         "vivaldi",
+        "opera",
+        "arc",
+        "zen",
+        "librewolf",
+        "waterfox",
+        "chromium",
+        "safari",
         // LAN sync / local sharing / gaming / media
         "localsend",
         "localsend_app",
@@ -96,15 +103,69 @@ public sealed class WormLateralMovementGuard
         "zerotier",
         "zerotier-one",
         "zerotier-cli",
-        // OS / native file sharing / SSH clients
+        // OS / native file sharing / printing / remote desktop / SSH / dev ops clients
         "svchost",
         "explorer",
         "system",
+        "mstsc",
+        "spoolsv",
+        "robocopy",
         "airdrop",
         "sharingd",
+        "Finder",
+        "NetAuthSysAgent",
+        "mount_smbfs",
+        "cupsd",
+        "gvfsd-smb",
+        "gvfsd-smb-browse",
+        "kio_smb",
+        "nautilus",
+        "dolphin",
+        "thunar",
+        "nemo",
+        "remmina",
+        "xfreerdp",
         "smbclient",
         "ssh",
+        "scp",
+        "sftp",
+        "rsync",
+        "putty",
+        "plink",
+        "winscp",
+        "filezilla",
+        "termius",
+        "code",
+        "cursor",
+        "windsurf",
+        "ansible",
+        "ansible-playbook",
+        "terraform",
+        "vagrant",
+        "kubectl",
+        "rclone",
+        "restic",
     };
+
+    private static readonly string[] TrustedLinuxSystemPrefixes =
+    [
+        "/usr/bin/",
+        "/usr/sbin/",
+        "/usr/libexec/",
+        "/usr/lib/",
+    ];
+
+    private static readonly HashSet<string> LinuxLolBinNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "sh", "bash", "dash", "zsh", "ash", "ksh", "fish", "csh", "tcsh",
+        "python", "python2", "python3", "perl", "ruby", "php", "node", "nodejs", "lua", "awk", "gawk", "mawk",
+        "nc", "ncat", "netcat", "socat", "curl", "wget", "telnet", "ftp", "tftp", "openssl",
+        "nmap", "masscan", "hydra", "medusa", "crackmapexec", "netexec", "nxc", "smbmap", "enum4linux",
+        "rpcclient", "evil-winrm", "chisel", "ligolo", "proxychains", "proxychains4", "sshpass", "expect",
+        "busybox", "env", "nohup", "setsid", "find", "xargs", "dd",
+    };
+
+    internal static Func<string, bool>? LinuxRootOwnedCheckForTests { get; set; }
 
     private static readonly string[] TempOrDownloadsMarkers =
     [
@@ -155,6 +216,130 @@ public sealed class WormLateralMovementGuard
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// F12: Returns true when <paramref name="processPath"/> is a root-owned, non-world/group-writable,
+    /// non-LOLBin system binary under <c>/usr/bin/</c>, <c>/usr/sbin/</c>, <c>/usr/libexec/</c>, or <c>/usr/lib/</c>
+    /// on Linux (since Linux ELF binaries do not carry Windows Authenticode or macOS codesign signatures).
+    /// </summary>
+    public static bool IsTrustedLinuxInstalledBinary(string? processPath)
+    {
+        if (string.IsNullOrWhiteSpace(processPath))
+        {
+            return false;
+        }
+
+        var normalized = processPath.Trim().Trim('"', '\'');
+        if (normalized.Contains('\\', StringComparison.Ordinal) ||
+            normalized.Contains("/../", StringComparison.Ordinal) ||
+            normalized.EndsWith("/..", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var underTrustedPrefix = false;
+        foreach (var prefix in TrustedLinuxSystemPrefixes)
+        {
+            if (normalized.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                underTrustedPrefix = true;
+                break;
+            }
+        }
+
+        if (!underTrustedPrefix)
+        {
+            return false;
+        }
+
+        var lastSlash = normalized.LastIndexOf('/');
+        var baseName = lastSlash >= 0 ? normalized[(lastSlash + 1)..] : normalized;
+        if (string.IsNullOrWhiteSpace(baseName) || IsLinuxLolBin(baseName))
+        {
+            return false;
+        }
+
+        if (LinuxRootOwnedCheckForTests is not null)
+        {
+            return LinuxRootOwnedCheckForTests(normalized);
+        }
+
+        if (!OperatingSystem.IsLinux())
+        {
+            return false;
+        }
+
+        try
+        {
+            if (!File.Exists(normalized))
+            {
+                return false;
+            }
+
+            var mode = File.GetUnixFileMode(normalized);
+            if ((mode & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0)
+            {
+                return false;
+            }
+
+            return IsRootOwnedLinuxFile(normalized);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool IsLinuxLolBin(string baseName)
+    {
+        if (LinuxLolBinNames.Contains(baseName))
+        {
+            return true;
+        }
+
+        return baseName.StartsWith("python3.", StringComparison.OrdinalIgnoreCase) ||
+               baseName.StartsWith("python2.", StringComparison.OrdinalIgnoreCase) ||
+               baseName.StartsWith("impacket-", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsRootOwnedLinuxFile(string path)
+    {
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo("/usr/bin/stat")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            psi.ArgumentList.Add("-c");
+            psi.ArgumentList.Add("%u");
+            psi.ArgumentList.Add("--");
+            psi.ArgumentList.Add(path);
+
+            using var proc = System.Diagnostics.Process.Start(psi);
+            if (proc is null)
+            {
+                return false;
+            }
+
+            var errTask = proc.StandardError.ReadToEndAsync();
+            var output = proc.StandardOutput.ReadToEnd();
+            if (!proc.WaitForExit(1500))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+
+            _ = errTask.Wait(250);
+            return proc.ExitCode == 0 && string.Equals(output.Trim(), "0", StringComparison.Ordinal);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public static bool IsExcludedProcess(string? processName, string? processPath, bool isSignedTrustedBinary)
@@ -226,8 +411,10 @@ public sealed class WormLateralMovementGuard
             return Allow(processName, processPath, "Destination IP is not an RFC1918 LAN address.");
         }
 
+        var isTrustedBinary = attempt.IsSignedTrustedBinary || IsTrustedLinuxInstalledBinary(processPath);
+
         // 3. Explicitly exclude signed/known system, browser, sync, and dev processes
-        if (IsExcludedProcess(processName, processPath, attempt.IsSignedTrustedBinary))
+        if (IsExcludedProcess(processName, processPath, isTrustedBinary))
         {
             return Allow(processName, processPath, $"Excluded trusted/known process '{processName}'.");
         }
@@ -300,7 +487,7 @@ public sealed class WormLateralMovementGuard
                 Reason: $"Below lateral host fan-out threshold ({distinctHostCount}/{_distinctHostThreshold} distinct LAN hosts).");
         }
 
-        var meetsRiskGate = !attempt.IsSignedTrustedBinary ||
+        var meetsRiskGate = !isTrustedBinary ||
                             isTempOrDownloads ||
                             failedRatio >= _failedOrSynRatioThreshold;
 
@@ -319,12 +506,12 @@ public sealed class WormLateralMovementGuard
         }
 
         var reasons = new List<string>(3);
-        if (!attempt.IsSignedTrustedBinary) reasons.Add("unsigned");
+        if (!isTrustedBinary) reasons.Add("unsigned");
         if (isTempOrDownloads) reasons.Add("temp/downloads path");
         if (failedRatio >= _failedOrSynRatioThreshold) reasons.Add($"failed/SYN ratio {failedRatio:P0}");
 
         var hasHighFailureRate = failedRatio >= _failedOrSynRatioThreshold;
-        var severity = !attempt.IsSignedTrustedBinary && (isTempOrDownloads || hasHighFailureRate)
+        var severity = !isTrustedBinary && (isTempOrDownloads || hasHighFailureRate)
             ? "critical"
             : "high";
 
@@ -385,7 +572,13 @@ public sealed class WormLateralMovementGuard
             return string.Empty;
         }
 
-        var trimmed = Path.GetFileName(processName.Trim());
+        var trimmed = processName.Trim();
+        var sep = trimmed.LastIndexOfAny(['\\', '/']);
+        if (sep >= 0)
+        {
+            trimmed = trimmed[(sep + 1)..];
+        }
+
         if (trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
         {
             trimmed = trimmed[..^4];

@@ -282,7 +282,6 @@ public static class DnsUpstream
         "mshome.net",
         "fritz.box",
         "private",
-        "ddev.site",
         "test",
     ];
 

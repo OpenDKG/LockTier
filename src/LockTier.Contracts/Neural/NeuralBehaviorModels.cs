@@ -71,7 +71,8 @@ public sealed record NeuralGuardHealth(
     long EventsScored,
     int TrackedEntities,
     float P50LatencyMs,
-    string StatusMessage);
+    string StatusMessage,
+    string SchemaVersion = "1");
 
 public sealed record NeuralGuardSettings(
     bool Enabled = false,
@@ -98,7 +99,8 @@ public sealed record NeuralEndpointDescriptor(
     int Port,
     string Token,
     int ProcessId,
-    string StartedUtc);
+    string StartedUtc,
+    string? SchemaVersion = null);
 
 /// <summary>
 /// Strict enum-only anonymous behavioral telemetry payload sent ONLY when the user
@@ -167,6 +169,7 @@ public static class NeuralTelemetrySanitizer
         "lolbin_chain",
         "temp_staging",
         "behavioral_sequence",
+        "cross_surface_correlation",
     };
 
     public static NeuralAnonymousSignal? TryCreateSanitized(
@@ -252,7 +255,8 @@ public sealed record NeuralBundleVerificationResult(
     bool IsValid,
     string ModelVersion,
     string Summary,
-    long TotalBytes = 0);
+    long TotalBytes = 0,
+    string SchemaVersion = "1");
 
 /// <summary>
 /// Fail-closed ECDSA P-256 + SHA-256 verifier for LockTier Neural Guard ONNX model bundles.
@@ -270,13 +274,157 @@ public static class NeuralModelVerifier
         "5cXqdqaBuz8NXfmde9nGtszBp7cY/CMjReeINjclzoL/p4djzAqivxDjIg==\n" +
         "-----END PUBLIC KEY-----";
 
-    private static readonly string[] RequiredFiles =
+    private static readonly string[] RequiredV1Files =
     [
         "event_encoder_int8.onnx",
         "entity_state_int8.onnx",
         "tokenizer.json",
         "calibration.json",
     ];
+
+    private static readonly string[] RequiredV2Files =
+    [
+        "text_agent_encoder_int8.onnx",
+        "text_agent_state_int8.onnx",
+        "endpoint_net_encoder_int8.onnx",
+        "endpoint_net_state_int8.onnx",
+        "tokenizer.json",
+        "calibration.json",
+    ];
+
+    public static readonly IReadOnlyList<string> ObsoleteV1OnnxFiles =
+    [
+        "event_encoder_int8.onnx",
+        "entity_state_int8.onnx",
+    ];
+
+    public static IReadOnlyList<string> GetRequiredFilesForSchema(string? schemaVersion) =>
+        schemaVersion switch
+        {
+            "1" => RequiredV1Files,
+            "2" => RequiredV2Files,
+            _ => Array.Empty<string>(),
+        };
+
+    public static NeuralBundleVerificationResult VerifyManifestFile(
+        string manifestPath,
+        out IReadOnlyList<string> requiredDownloadFiles,
+        string? publicKeyPemOverride = null,
+        DateTimeOffset? nowUtc = null)
+    {
+        requiredDownloadFiles = Array.Empty<string>();
+        if (string.IsNullOrWhiteSpace(manifestPath) || !File.Exists(manifestPath) || IsReparsePointInPath(manifestPath))
+        {
+            return new NeuralBundleVerificationResult(false, "", "Signed manifest.json is missing or unsafe.");
+        }
+
+        try
+        {
+            if (new FileInfo(manifestPath).Length > MaxManifestBytes)
+            {
+                return new NeuralBundleVerificationResult(false, "", "manifest.json exceeds maximum supported size.");
+            }
+
+            var raw = File.ReadAllText(manifestPath, Encoding.UTF8);
+            using var doc = JsonDocument.Parse(raw, new JsonDocumentOptions { MaxDepth = 32 });
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("payload", out var payloadEl) ||
+                payloadEl.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("signatureAlg", out var algEl) ||
+                algEl.ValueKind != JsonValueKind.String ||
+                !string.Equals(algEl.GetString(), "ECDSA-P256-SHA256", StringComparison.Ordinal) ||
+                !root.TryGetProperty("signatureBase64", out var sigEl) ||
+                sigEl.ValueKind != JsonValueKind.String)
+            {
+                return new NeuralBundleVerificationResult(false, "", "manifest.json is malformed or uses an unsupported signature algorithm.");
+            }
+
+            var sigB64 = sigEl.GetString();
+            if (string.IsNullOrWhiteSpace(sigB64))
+            {
+                return new NeuralBundleVerificationResult(false, "", "manifest.json signature is empty.");
+            }
+
+            var canonicalBytes = Encoding.UTF8.GetBytes(CanonicalizeJson(payloadEl));
+            var sigBytes = Convert.FromBase64String(sigB64.Trim());
+
+            using var ecdsa = ECDsa.Create();
+            ecdsa.ImportFromPem((publicKeyPemOverride ?? EmbeddedPublicKeyPem).AsSpan());
+            if (!ecdsa.VerifyData(canonicalBytes, sigBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence))
+            {
+                return new NeuralBundleVerificationResult(false, "", "ECDSA P-256 signature verification FAILED (tampered manifest).");
+            }
+
+            if (!payloadEl.TryGetProperty("schemaVersion", out var schemaEl) ||
+                schemaEl.ValueKind != JsonValueKind.String)
+            {
+                return new NeuralBundleVerificationResult(false, "", "Unsupported Neural Guard schemaVersion.");
+            }
+
+            var schemaVersion = schemaEl.GetString() ?? string.Empty;
+            var baseRequired = GetRequiredFilesForSchema(schemaVersion);
+            if (baseRequired.Count == 0)
+            {
+                return new NeuralBundleVerificationResult(false, "", "Unsupported Neural Guard schemaVersion.");
+            }
+
+            var modelVersion = payloadEl.TryGetProperty("modelVersion", out var verEl) &&
+                               verEl.ValueKind == JsonValueKind.String
+                ? (verEl.GetString() ?? "unknown")
+                : "unknown";
+
+            if (!IsSupportedModelVersion(modelVersion))
+            {
+                return new NeuralBundleVerificationResult(false, modelVersion, "Unsupported or downgraded modelVersion.", 0, schemaVersion);
+            }
+
+            if (!payloadEl.TryGetProperty("expiresUtc", out var expEl) ||
+                expEl.ValueKind != JsonValueKind.String ||
+                !DateTimeOffset.TryParse(
+                    expEl.GetString(),
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                    out var expiresUtc))
+            {
+                return new NeuralBundleVerificationResult(false, modelVersion, "manifest.json is missing a valid expiresUtc timestamp.", 0, schemaVersion);
+            }
+
+            var checkNow = nowUtc ?? DateTimeOffset.UtcNow;
+            if (checkNow > expiresUtc)
+            {
+                return new NeuralBundleVerificationResult(false, modelVersion, $"Model bundle manifest expired at {expiresUtc:O}.", 0, schemaVersion);
+            }
+
+            if (!payloadEl.TryGetProperty("files", out var filesEl) || filesEl.ValueKind != JsonValueKind.Object)
+            {
+                return new NeuralBundleVerificationResult(false, modelVersion, "manifest.json missing files inventory.", 0, schemaVersion);
+            }
+
+            var filesToVerify = ResolveFilesToVerify(schemaVersion, baseRequired, filesEl);
+
+            foreach (var fileName in filesToVerify)
+            {
+                if (!filesEl.TryGetProperty(fileName, out var entry) ||
+                    entry.ValueKind != JsonValueKind.Object ||
+                    !entry.TryGetProperty("sha256", out var hashEl) ||
+                    hashEl.ValueKind != JsonValueKind.String ||
+                    !entry.TryGetProperty("bytes", out var bytesEl) ||
+                    bytesEl.ValueKind != JsonValueKind.Number ||
+                    !bytesEl.TryGetInt64(out _))
+                {
+                    return new NeuralBundleVerificationResult(false, modelVersion, $"manifest.json missing or invalid entry for {fileName}.", 0, schemaVersion);
+                }
+            }
+
+            requiredDownloadFiles = filesToVerify;
+            return new NeuralBundleVerificationResult(true, modelVersion, $"Verified manifest v{modelVersion} (schema v{schemaVersion}).", 0, schemaVersion);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or FormatException or CryptographicException or InvalidOperationException or OverflowException)
+        {
+            return new NeuralBundleVerificationResult(false, "", $"Manifest verification failed: {ex.Message}");
+        }
+    }
 
     public static NeuralBundleVerificationResult VerifyBundle(
         string bundleDirectory,
@@ -353,7 +501,14 @@ public static class NeuralModelVerifier
             }
 
             if (!payloadEl.TryGetProperty("schemaVersion", out var schemaEl) ||
-                !string.Equals(schemaEl.GetString(), "1", StringComparison.Ordinal))
+                schemaEl.ValueKind != JsonValueKind.String)
+            {
+                return new NeuralBundleVerificationResult(false, "", "Unsupported Neural Guard schemaVersion.");
+            }
+
+            var schemaVersion = schemaEl.GetString() ?? string.Empty;
+            var requiredFiles = GetRequiredFilesForSchema(schemaVersion);
+            if (requiredFiles.Count == 0)
             {
                 return new NeuralBundleVerificationResult(false, "", "Unsupported Neural Guard schemaVersion.");
             }
@@ -365,7 +520,7 @@ public static class NeuralModelVerifier
 
             if (!IsSupportedModelVersion(modelVersion))
             {
-                return new NeuralBundleVerificationResult(false, modelVersion, "Unsupported or downgraded modelVersion.");
+                return new NeuralBundleVerificationResult(false, modelVersion, "Unsupported or downgraded modelVersion.", 0, schemaVersion);
             }
 
             if (!payloadEl.TryGetProperty("expiresUtc", out var expEl) ||
@@ -376,22 +531,24 @@ public static class NeuralModelVerifier
                     DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
                     out var expiresUtc))
             {
-                return new NeuralBundleVerificationResult(false, modelVersion, "manifest.json is missing a valid expiresUtc timestamp.");
+                return new NeuralBundleVerificationResult(false, modelVersion, "manifest.json is missing a valid expiresUtc timestamp.", 0, schemaVersion);
             }
 
             var checkNow = nowUtc ?? DateTimeOffset.UtcNow;
             if (checkNow > expiresUtc)
             {
-                return new NeuralBundleVerificationResult(false, modelVersion, $"Model bundle manifest expired at {expiresUtc:O}.");
+                return new NeuralBundleVerificationResult(false, modelVersion, $"Model bundle manifest expired at {expiresUtc:O}.", 0, schemaVersion);
             }
 
             if (!payloadEl.TryGetProperty("files", out var filesEl) || filesEl.ValueKind != JsonValueKind.Object)
             {
-                return new NeuralBundleVerificationResult(false, modelVersion, "manifest.json missing files inventory.");
+                return new NeuralBundleVerificationResult(false, modelVersion, "manifest.json missing files inventory.", 0, schemaVersion);
             }
 
+            var filesToVerify = ResolveFilesToVerify(schemaVersion, requiredFiles, filesEl);
+
             long totalBytes = 0;
-            foreach (var fileName in RequiredFiles)
+            foreach (var fileName in filesToVerify)
             {
                 if (!filesEl.TryGetProperty(fileName, out var entry) ||
                     entry.ValueKind != JsonValueKind.Object ||
@@ -401,20 +558,20 @@ public static class NeuralModelVerifier
                     bytesEl.ValueKind != JsonValueKind.Number ||
                     !bytesEl.TryGetInt64(out var expectedBytes))
                 {
-                    return new NeuralBundleVerificationResult(false, modelVersion, $"manifest.json missing or invalid entry for {fileName}.");
+                    return new NeuralBundleVerificationResult(false, modelVersion, $"manifest.json missing or invalid entry for {fileName}.", 0, schemaVersion);
                 }
 
                 var expectedHex = (hashEl.GetString() ?? string.Empty).Trim();
                 var targetPath = Path.Combine(fullDir, fileName);
                 if (!File.Exists(targetPath) || IsReparsePointInPath(targetPath))
                 {
-                    return new NeuralBundleVerificationResult(false, modelVersion, $"Missing or symlinked bundle file: {fileName}.");
+                    return new NeuralBundleVerificationResult(false, modelVersion, $"Missing or symlinked bundle file: {fileName}.", 0, schemaVersion);
                 }
 
                 var actualLen = new FileInfo(targetPath).Length;
                 if (actualLen != expectedBytes)
                 {
-                    return new NeuralBundleVerificationResult(false, modelVersion, $"Size mismatch for {fileName}.");
+                    return new NeuralBundleVerificationResult(false, modelVersion, $"Size mismatch for {fileName}.", 0, schemaVersion);
                 }
 
                 using var fs = new FileStream(targetPath, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -423,7 +580,7 @@ public static class NeuralModelVerifier
                 if (actualHash.Length != expectedHash.Length ||
                     !CryptographicOperations.FixedTimeEquals(actualHash, expectedHash))
                 {
-                    return new NeuralBundleVerificationResult(false, modelVersion, $"SHA-256 mismatch for {fileName} (corrupted or tampered).");
+                    return new NeuralBundleVerificationResult(false, modelVersion, $"SHA-256 mismatch for {fileName} (corrupted or tampered).", 0, schemaVersion);
                 }
 
                 totalBytes += actualLen;
@@ -432,8 +589,9 @@ public static class NeuralModelVerifier
             return new NeuralBundleVerificationResult(
                 true,
                 modelVersion,
-                $"Verified v{modelVersion} (ECDSA P-256 + SHA-256, {totalBytes / (1024.0 * 1024.0):F2} MB).",
-                totalBytes);
+                $"Verified v{modelVersion} (schema v{schemaVersion}, ECDSA P-256 + SHA-256, {totalBytes / (1024.0 * 1024.0):F2} MB).",
+                totalBytes,
+                schemaVersion);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or FormatException or CryptographicException or InvalidOperationException or OverflowException)
         {
@@ -509,6 +667,48 @@ public static class NeuralModelVerifier
             default:
                 return "null";
         }
+    }
+
+    private static List<string> ResolveFilesToVerify(
+        string schemaVersion,
+        IReadOnlyList<string> baseRequired,
+        JsonElement filesEl)
+    {
+        if (!string.Equals(schemaVersion, "2", StringComparison.Ordinal))
+        {
+            return new List<string>(baseRequired);
+        }
+
+        var hasTextTok = filesEl.TryGetProperty("text_agent_tokenizer.json", out var textTok) &&
+                         textTok.ValueKind == JsonValueKind.Object;
+        var hasEpTok = filesEl.TryGetProperty("endpoint_net_tokenizer.json", out var epTok) &&
+                       epTok.ValueKind == JsonValueKind.Object;
+        var hasSharedTok = filesEl.TryGetProperty("tokenizer.json", out var sharedTok) &&
+                           sharedTok.ValueKind == JsonValueKind.Object;
+
+        var filesToVerify = new List<string>(baseRequired.Count + 2);
+        foreach (var fileName in baseRequired)
+        {
+            if (string.Equals(fileName, "tokenizer.json", StringComparison.Ordinal) &&
+                hasTextTok && hasEpTok && !hasSharedTok)
+            {
+                continue;
+            }
+
+            filesToVerify.Add(fileName);
+        }
+
+        if (hasTextTok)
+        {
+            filesToVerify.Add("text_agent_tokenizer.json");
+        }
+
+        if (hasEpTok)
+        {
+            filesToVerify.Add("endpoint_net_tokenizer.json");
+        }
+
+        return filesToVerify;
     }
 
     private static bool IsReparsePointInPath(string path) =>

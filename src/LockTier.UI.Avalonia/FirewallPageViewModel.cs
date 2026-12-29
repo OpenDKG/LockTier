@@ -599,7 +599,9 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
         }
 
         var path = (appPath ?? string.Empty).Trim();
-        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
+        if (string.IsNullOrWhiteSpace(path) ||
+            !Path.IsPathFullyQualified(path) ||
+            LockTier.Core.Protection.ProtectedProcesses.IsCriticalSystemProcess(null, path))
         {
             return false;
         }
@@ -607,7 +609,8 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
         var trimmedRemoteIp = (remoteIp ?? string.Empty).Trim();
         if (string.IsNullOrWhiteSpace(trimmedRemoteIp) ||
             trimmedRemoteIp.Contains('%', StringComparison.Ordinal) ||
-            !System.Net.IPAddress.TryParse(trimmedRemoteIp, out var parsedIp))
+            !System.Net.IPAddress.TryParse(trimmedRemoteIp, out var parsedIp) ||
+            LocalThreatHeuristics.IsProtectedInfrastructureIndicator(trimmedRemoteIp))
         {
             return false;
         }

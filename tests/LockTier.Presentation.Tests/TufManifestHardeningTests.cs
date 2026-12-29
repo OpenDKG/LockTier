@@ -152,9 +152,8 @@ public sealed class TufManifestHardeningTests : IDisposable
         Assert.False(empty.MightContain("anything"));
         var allOnes = Build(1024, 4, 1, 128);
         for (var i = 20; i < allOnes.Length; i++) allOnes[i] = 0xFF;
-        var full = LockTierGuardBloomFilter.FromBytes(allOnes);
-        Assert.True(full.MightContain("anything"));
-        Assert.False(full.MightContain(""));
+        // F1: Saturated (>65% fill) Bloom filters are rejected fail-closed.
+        Assert.Throws<InvalidDataException>(() => LockTierGuardBloomFilter.FromBytes(allOnes));
         var oneByte = LockTierGuardBloomFilter.FromBytes(Build(1, 4, 0, 1));
         Assert.False(oneByte.MightContain("x"));
     }

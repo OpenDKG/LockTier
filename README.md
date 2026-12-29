@@ -221,7 +221,7 @@ Across **116 internal red-team, fuzzing, soak, and zero-FP hardening rounds (`R1
 
 - **Founder & Original Creator:** [@a-51-50](https://github.com/a-51-50) — original creator and developer of the initial Windows implementation.
 - **Co-Founders & Core Maintainers:** [@dreddster](https://github.com/dreddster), [@brxtrac](https://github.com/brxtrac) — founding development team expanding cross-platform development and maintenance across Windows, Linux, and macOS.
-- **Special Thanks:** [@hottogo](https://github.com/hottogo) (community contributor & issue reporting), [@Klarame](https://github.com/Klarame) (Windows Codex PowerShell hook reporting, [#2](https://github.com/OpenDKG/LockTier/issues/2)).
+- **Special Thanks:** [@hottogo](https://github.com/hottogo) (community contributor & issue reporting), [@Klarame](https://github.com/Klarame) (Windows Codex PowerShell hook & Neural Guard FP reporting, [#2](https://github.com/OpenDKG/LockTier/issues/2), [#37](https://github.com/OpenDKG/LockTier/issues/37)).
 
 See [AUTHORS.md](AUTHORS.md) and [docs/REPOSITORY_STEWARDSHIP.md](docs/REPOSITORY_STEWARDSHIP.md). Public credits do not replace applicable signed founder or contributor agreements.
 
@@ -236,4 +236,4 @@ Copyright (C) 2026 The LockTier contributors.
 - **Commercial / Enterprise Overlay:** Paid Pro/Team/Enterprise tiers and proprietary overlay modules are governed by [`LICENSE-COMMERCIAL.md`](LICENSE-COMMERCIAL.md).
 - **Third-Party Components & Trademarks:** Listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`TRADEMARKS.md`](TRADEMARKS.md), and embedded offline under **Settings → About LockTier**.
 
-Contributions require a Developer Certificate of Origin (`git commit -s`) and the repository CLA; see [`CONTRIBUTING.md`](CONTRIBUTING.md). Security disclosures follow [`SECURITY.md`](SECURITY.md). Support ongoing development at [opendkg.org/support](https://opendkg.org/support).
+Contributions require a Developer Certificate of Origin (`git commit -s`) and the repository CLA; see [`CONTRIBUTING.md`](CONTRIBUTING.md). Security disclosures follow [`SECURITY.md`](SECURITY.md). For AI coding-tool telemetry & canary privacy details, see [`docs/AI_HARNESS_PRIVACY.md`](docs/AI_HARNESS_PRIVACY.md). Support ongoing development at [opendkg.org/support](https://opendkg.org/support).

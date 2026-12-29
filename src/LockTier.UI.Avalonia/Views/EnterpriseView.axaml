@@ -6,7 +6,7 @@
     <StackPanel Margin="26,20,26,32" Spacing="16">
 
       <!-- Header & Offline ECDSA License Activation Card -->
-      <Border Classes="card" Padding="24" IsVisible="{Binding IsLicenseOverviewView}">
+      <Border Classes="card" Padding="24">
         <StackPanel Spacing="16">
           <StackPanel Spacing="10">
             <StackPanel Spacing="6">
@@ -35,12 +35,6 @@
             </StackPanel>
 
             <WrapPanel Orientation="Horizontal">
-              <Button Content="Upgrade / Buy ↗" Command="{Binding OpenPricingPageCommand}"
-                      IsVisible="{Binding IsCommunityMode}" Classes="primary" Padding="13,6" Margin="0,2,8,2" FontSize="11"
-                      ToolTip.Tip="Compare Free, Pro ($8/mo), Team ($15/seat/mo), and Enterprise plans on opendkg.org/locktier/enterprise" />
-              <Button Content="Renew / Upgrade ↗" Command="{Binding OpenPricingPageCommand}"
-                      IsVisible="{Binding IsEnterpriseUnlocked}" Padding="13,6" Margin="0,2,8,2" FontSize="11"
-                      ToolTip.Tip="Renew or upgrade your license on opendkg.org/locktier/enterprise" />
               <Button Content="Open Fleet Console" Command="{Binding OpenFleetConsoleCommand}"
                       IsEnabled="{Binding HasFleetAccess}" Padding="13,6" Margin="0,2,8,2" FontSize="11" />
               <Button Content="Refresh" Command="{Binding RefreshStatusCommand}" Padding="11,6" Margin="0,2,8,2" FontSize="11" />
@@ -116,55 +110,8 @@
         </StackPanel>
       </Border>
 
-      <!-- 4-Tier Plan Overview (Free · Pro · Team · Enterprise) — dedicated Plans & Pricing sub-tab -->
-      <Border IsVisible="{Binding IsPlansPricingView}"
-              Classes="card" Padding="20,18">
-        <StackPanel Spacing="12">
-          <StackPanel Spacing="8">
-            <StackPanel Spacing="3">
-              <controls:LockTierSelectableTextBlock Text="Free · Pro ($8/mo) · Team ($15/seat/mo) · Enterprise — Zero-Phone-Home Licensing"
-                                                      FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"
-                                                      Foreground="{DynamicResource LockTier.TextPrimary}" />
-              <controls:LockTierSelectableTextBlock Text="All 13 local layers (unlimited CPU Neural AI, Vault, 12-browser wallet &amp; x402/MPP guard + 60 cloud checks/hr) stay 100% free for personal use. Buy online on opendkg.org/locktier/enterprise → receive your signed islic1. key by email → paste above for offline activation."
-                                                      FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}"
-                                                      TextWrapping="Wrap" />
-            </StackPanel>
-            <WrapPanel Orientation="Horizontal">
-              <Button Content="Buy Pro / Team ↗" Command="{Binding OpenPricingPageCommand}" Classes="primary" Padding="13,6" Margin="0,2,8,2" FontSize="11" />
-              <Button Content="Enterprise SLA ↗" Command="{Binding OpenPricingPageCommand}" Padding="13,6" Margin="0,2,0,2" FontSize="11" />
-            </WrapPanel>
-          </StackPanel>
-          <Grid ColumnDefinitions="*,10,*,10,*,10,*">
-            <Border Grid.Column="0" Background="{DynamicResource LockTier.SurfaceAlt}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="4" Padding="11,9">
-              <StackPanel Spacing="3">
-                <controls:LockTierSelectableTextBlock Text="FREE ($0)" Classes="kpi-label" Foreground="{DynamicResource LockTier.Success}" />
-                <controls:LockTierSelectableTextBlock Text="All 13 local layers · Unlimited CPU Neural · Vault &amp; x402/MPP · 60 cloud checks/hr" FontSize="10.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
-              </StackPanel>
-            </Border>
-            <Border Grid.Column="2" Background="{DynamicResource LockTier.SurfaceAlt}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="4" Padding="11,9">
-              <StackPanel Spacing="3">
-                <controls:LockTierSelectableTextBlock Text="PRO ($8 / MO)" Classes="kpi-label" Foreground="{DynamicResource LockTier.Accent}" />
-                <controls:LockTierSelectableTextBlock Text="2-Way PII DLP · 1,000 cloud checks/hr · Commercial feed rights · Offline key" FontSize="10.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
-              </StackPanel>
-            </Border>
-            <Border Grid.Column="4" Background="{DynamicResource LockTier.SurfaceAlt}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="4" Padding="11,9">
-              <StackPanel Spacing="3">
-                <controls:LockTierSelectableTextBlock Text="TEAM ($15 / SEAT)" Classes="kpi-label" Foreground="{DynamicResource LockTier.Accent}" />
-                <controls:LockTierSelectableTextBlock Text="Custom org DLP packs · OCSF/CEF SIEM · Self-Hosted Fleet · 5,000 checks/hr" FontSize="10.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
-              </StackPanel>
-            </Border>
-            <Border Grid.Column="6" Background="{DynamicResource LockTier.SurfaceAlt}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="4" Padding="11,9">
-              <StackPanel Spacing="3">
-                <controls:LockTierSelectableTextBlock Text="ENTERPRISE (SLA)" Classes="kpi-label" Foreground="{DynamicResource LockTier.Warning}" />
-                <controls:LockTierSelectableTextBlock Text="MDM Policy Locks · Zero-Popup Mode · EU AI Act/NIS2/DORA/UAE PDPL bundles" FontSize="10.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
-              </StackPanel>
-            </Border>
-          </Grid>
-        </StackPanel>
-      </Border>
-
       <!-- Two-Column Workspace: Fleet/SIEM + Managed Policy Lock Status -->
-      <Grid ColumnDefinitions="*,16,*" IsVisible="{Binding IsLicenseOverviewView}">
+      <Grid ColumnDefinitions="*,16,*">
 
         <!-- Left Card: SIEM Webhook & Self-Hosted Fleet Console -->
         <Border Grid.Column="0" Classes="card" Padding="20" IsEnabled="{Binding HasFleetOrSiemAccess}">

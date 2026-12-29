@@ -79,7 +79,7 @@ public static class HermesPluginSettings
             yaml,
             @"^[ \t]+load_timeout_seconds:[ \t]*(\d+)[ \t]*\r?$",
             RegexOptions.NonBacktracking | RegexOptions.Multiline,
-            TimeSpan.FromMilliseconds(100));
+            TimeSpan.FromMilliseconds(500));
         return match.Success &&
                int.TryParse(match.Groups[1].Value, out var seconds) &&
                seconds >= minimum;

@@ -296,6 +296,74 @@
             </Border>
           </StackPanel>
         </Border>
+
+        <!-- Allowed Exceptions & False Positives (1-click revocable) -->
+        <Border Classes="card" Padding="14">
+          <StackPanel Spacing="8">
+            <StackPanel Spacing="2">
+              <controls:LockTierSelectableTextBlock Text="Allowed Exceptions &amp; False Positives" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
+              <controls:LockTierSelectableTextBlock Text="Scoped MCP servers, named tools, and command patterns you explicitly allowed from Activity or Findings. Hard self-defense and vault-exfiltration invariants can never be allowlisted."
+                         FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+            </StackPanel>
+
+            <TextBlock Text="No user-allowed Agent Guard exceptions configured."
+                       FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}"
+                       IsVisible="{Binding HasNoAllowlistedExceptions}" />
+
+            <StackPanel Spacing="6" IsVisible="{Binding HasAnyAllowlistedExceptions}">
+              <ItemsControl ItemsSource="{Binding AllowlistedMcpServers}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Border Background="{DynamicResource LockTier.SurfaceAlt}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="4" Padding="8,5" Margin="0,0,0,4">
+                      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                        <TextBlock Grid.Column="0" Text="MCP SERVER" FontSize="9" FontWeight="Bold" Foreground="{DynamicResource LockTier.Accent}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="{Binding}" Classes="mono" FontSize="10.5" Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        <Button Grid.Column="2" Content="Remove" Padding="8,2" FontSize="10"
+                                IsEnabled="{Binding $parent[ItemsControl].DataContext.CanModifyAgentAllowlists}"
+                                Command="{Binding $parent[ItemsControl].DataContext.RemoveAllowlistedMcpServerCommand}"
+                                CommandParameter="{Binding}" />
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+
+              <ItemsControl ItemsSource="{Binding AllowlistedNeuralTools}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Border Background="{DynamicResource LockTier.SurfaceAlt}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="4" Padding="8,5" Margin="0,0,0,4">
+                      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                        <TextBlock Grid.Column="0" Text="TOOL" FontSize="9" FontWeight="Bold" Foreground="{DynamicResource LockTier.Success}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="{Binding}" Classes="mono" FontSize="10.5" Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        <Button Grid.Column="2" Content="Remove" Padding="8,2" FontSize="10"
+                                IsEnabled="{Binding $parent[ItemsControl].DataContext.CanModifyAgentAllowlists}"
+                                Command="{Binding $parent[ItemsControl].DataContext.RemoveAllowlistedNeuralToolCommand}"
+                                CommandParameter="{Binding}" />
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+
+              <ItemsControl ItemsSource="{Binding AllowlistedGuardPatterns}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Border Background="{DynamicResource LockTier.SurfaceAlt}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="4" Padding="8,5" Margin="0,0,0,4">
+                      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                        <TextBlock Grid.Column="0" Text="COMMAND" FontSize="9" FontWeight="Bold" Foreground="{DynamicResource LockTier.Warning}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="{Binding Pattern}" Classes="mono" FontSize="10.5" Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        <Button Grid.Column="2" Content="Remove" Padding="8,2" FontSize="10"
+                                IsEnabled="{Binding $parent[ItemsControl].DataContext.CanModifyAgentAllowlists}"
+                                Command="{Binding $parent[ItemsControl].DataContext.RemoveAllowlistedGuardPatternCommand}"
+                                CommandParameter="{Binding}" />
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </StackPanel>
+        </Border>
       </StackPanel>
 
       <!-- ================================================================= -->
