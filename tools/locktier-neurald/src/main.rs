@@ -328,6 +328,8 @@ struct ScoreV2Request {
     #[serde(default)]
     mcp_schema_anomaly: bool,
     #[serde(default)]
+    delta_t_ms: Option<f32>,
+    #[serde(default)]
     stateless: bool,
 }
 
@@ -350,6 +352,10 @@ struct ScoreResponse {
     concepts: Vec<String>,
     latency_ms: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
+    raw_logit: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    single_shot_risk: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     specialist: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     escalation_payload: Option<EscalationPayload>,
@@ -371,12 +377,15 @@ struct GoldenStep {
     surface: String,
     feats: Vec<f32>,
     dt: f32,
+    #[serde(alias = "expected_prob_int8")]
     prob: f32,
 }
 
 #[derive(Deserialize)]
 struct GoldenVector {
     index: usize,
+    #[serde(default)]
+    surface: String,
     #[serde(default)]
     steps: Vec<GoldenStep>,
     #[serde(default)]
@@ -392,7 +401,13 @@ struct GoldenVector {
 impl GoldenVector {
     fn resolve_steps(&self) -> Result<Vec<GoldenStep>, String> {
         if !self.steps.is_empty() {
-            return Ok(self.steps.clone());
+            let mut out = self.steps.clone();
+            for step in &mut out {
+                if step.surface.is_empty() && !self.surface.is_empty() {
+                    step.surface = self.surface.clone();
+                }
+            }
+            return Ok(out);
         }
         if !self.first_step_feats.is_empty() {
             return Ok(vec![GoldenStep {
@@ -702,8 +717,9 @@ impl CrossSurfaceTaintCache {
 
 struct EntityTimingStats {
     last_seen: Instant,
+    virtual_now_ms: f64,
     recent_dts_ms: VecDeque<f32>,
-    timestamps_60s: VecDeque<Instant>,
+    timestamps_60s_ms: VecDeque<f64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -756,55 +772,70 @@ impl EntityTimingTracker {
     }
 
     fn observe_at(&mut self, key: &str, now: Instant, stateless: bool) -> TimingSnapshot {
+        self.observe_with_dt(key, now, None, stateless)
+    }
+
+    fn observe_with_dt(
+        &mut self,
+        key: &str,
+        now: Instant,
+        explicit_dt_ms: Option<f32>,
+        stateless: bool,
+    ) -> TimingSnapshot {
+        let override_dt = explicit_dt_ms.filter(|v| v.is_finite() && *v >= 0.0);
         if stateless {
-            return TimingSnapshot::default();
+            return TimingSnapshot::from_counts(override_dt.unwrap_or(1000.0), 0.0, 1, 1);
         }
-        let window_60s = Duration::from_secs(60);
-        let window_10s = Duration::from_secs(10);
 
         if let Some(stats) = self.entries.get_mut(key) {
-            let delta_t_ms = now.saturating_duration_since(stats.last_seen).as_secs_f32() * 1000.0;
+            let delta_t_ms = override_dt
+                .unwrap_or_else(|| now.saturating_duration_since(stats.last_seen).as_secs_f32() * 1000.0);
             stats.last_seen = now;
+            stats.virtual_now_ms += delta_t_ms as f64;
+            let vnow = stats.virtual_now_ms;
+
             if stats.recent_dts_ms.len() >= 6 {
                 stats.recent_dts_ms.pop_front();
             }
             stats.recent_dts_ms.push_back(delta_t_ms);
 
-            while let Some(&oldest) = stats.timestamps_60s.front() {
-                if now.saturating_duration_since(oldest) > window_60s {
-                    stats.timestamps_60s.pop_front();
+            while let Some(&oldest) = stats.timestamps_60s_ms.front() {
+                if vnow - oldest > 60_000.0 {
+                    stats.timestamps_60s_ms.pop_front();
                 } else {
                     break;
                 }
             }
-            if stats.timestamps_60s.len() >= 256 {
-                stats.timestamps_60s.pop_front();
+            if stats.timestamps_60s_ms.len() >= 256 {
+                stats.timestamps_60s_ms.pop_front();
             }
-            stats.timestamps_60s.push_back(now);
+            stats.timestamps_60s_ms.push_back(vnow);
 
-            let ev60_count = stats.timestamps_60s.len();
+            let ev60_count = stats.timestamps_60s_ms.len();
             let ev10_count = stats
-                .timestamps_60s
+                .timestamps_60s_ms
                 .iter()
                 .rev()
-                .take_while(|&&ts| now.saturating_duration_since(ts) <= window_10s)
+                .take_while(|&&ts| vnow - ts <= 10_000.0)
                 .count();
             let dt_cv_reg = compute_dt_cv_regularity(&stats.recent_dts_ms);
             TimingSnapshot::from_counts(delta_t_ms, dt_cv_reg, ev10_count, ev60_count)
         } else {
+            let init_dt = override_dt.unwrap_or(1000.0);
             let mut recent_dts_ms = VecDeque::with_capacity(6);
-            recent_dts_ms.push_back(1000.0);
-            let mut timestamps_60s = VecDeque::with_capacity(16);
-            timestamps_60s.push_back(now);
+            recent_dts_ms.push_back(init_dt);
+            let mut timestamps_60s_ms = VecDeque::with_capacity(16);
+            timestamps_60s_ms.push_back(0.0);
             self.entries.put(
                 key.to_string(),
                 EntityTimingStats {
                     last_seen: now,
+                    virtual_now_ms: 0.0,
                     recent_dts_ms,
-                    timestamps_60s,
+                    timestamps_60s_ms,
                 },
             );
-            TimingSnapshot::default()
+            TimingSnapshot::from_counts(init_dt, 0.0, 1, 1)
         }
     }
 
@@ -1359,10 +1390,12 @@ fn is_low_static_risk_for(kind: SpecialistKind, features: &[f32]) -> bool {
     if kind == SpecialistKind::EndpointNet && features.len() == 28 {
         let is_network_flow = (features[0] - 0.5).abs() < 0.05;
         let is_signed = features[6] >= 0.75;
+        let is_tampered = features[6] < 0.05;
         let normal_signed_netflow =
             is_network_flow && is_signed && features[9] < 0.5 && features[12] < 0.5 && features[23] < 0.85;
         let dest_public_ok = features[20] < 0.5 || normal_signed_netflow;
-        return features[9] < 0.5
+        return !is_tampered
+            && features[9] < 0.5
             && features[12] < 0.5
             && features[16] < 0.35
             && features[17] < 0.1
@@ -2218,36 +2251,64 @@ fn normalize_tag(raw: &str, default_val: &str, max_chars: usize) -> String {
     }
 }
 
-fn encode_signature_tier(raw: &str) -> f32 {
+fn encode_signature_tier_and_tag(raw: &str, signature_checked: bool) -> (f32, &'static str) {
     let norm = raw.trim().to_ascii_lowercase();
     if let Ok(v) = norm.parse::<f32>() {
         if v.is_finite() {
-            return v.clamp(0.0, 1.0);
+            let clamped = v.clamp(0.0, 1.0);
+            let tag = if clamped <= 0.05 {
+                "tampered"
+            } else if clamped <= 0.25 {
+                "unsigned"
+            } else if clamped <= 0.65 {
+                "adhoc"
+            } else if clamped < 0.95 {
+                "signed"
+            } else {
+                "os_trusted"
+            };
+            return (clamped, tag);
         }
     }
     match norm.as_str() {
-        "os_trusted" | "os" | "apple_platform" | "microsoft_os" => 1.0,
-        "verified_publisher" | "verified" | "signed" | "trusted" => 0.8,
-        "self_signed" | "adhoc" => 0.35,
-        "unsigned" | "invalid" | "revoked" => 0.0,
-        _ => 0.25,
+        "os_trusted" | "os" | "apple_platform" | "microsoft_os" => (1.0, "os_trusted"),
+        "verified_publisher" | "verified" | "signed" | "trusted" => (0.85, "signed"),
+        "self_signed" | "adhoc" | "unsigned_oss" => (0.50, "adhoc"),
+        "unsigned" => (0.15, "unsigned"),
+        "tampered" | "invalid" | "revoked" => (0.0, "tampered"),
+        _ => if signature_checked { (0.15, "unsigned") } else { (0.25, "unchecked") },
     }
 }
 
-fn encode_path_trust_tier(raw: &str) -> f32 {
+fn encode_path_trust_tier_and_tag(raw: &str) -> (f32, &'static str) {
     let norm = raw.trim().to_ascii_lowercase();
     if let Ok(v) = norm.parse::<f32>() {
         if v.is_finite() {
-            return v.clamp(0.0, 1.0);
+            let clamped = v.clamp(0.0, 1.0);
+            let tag = if clamped <= 0.05 {
+                "temp"
+            } else if clamped <= 0.18 {
+                "downloads"
+            } else if clamped <= 0.35 {
+                "roaming"
+            } else if clamped <= 0.65 {
+                "user_app"
+            } else if clamped < 0.95 {
+                "program_files"
+            } else {
+                "system_dir"
+            };
+            return (clamped, tag);
         }
     }
     match norm.as_str() {
-        "system_dir" | "system" => 1.0,
-        "program_files" | "applications" | "usr_bin" => 0.85,
-        "user_app" | "local_appdata" => 0.5,
-        "downloads" => 0.1,
-        "temp" | "tmp" | "staging" => 0.0,
-        _ => 0.3,
+        "system_dir" | "system" => (1.0, "system_dir"),
+        "program_files" | "applications" | "usr_bin" => (0.85, "program_files"),
+        "user_app" | "local_appdata" | "appdata" => (0.50, "user_app"),
+        "roaming" => (0.25, "roaming"),
+        "downloads" => (0.10, "downloads"),
+        "temp" | "tmp" | "staging" => (0.0, "temp"),
+        _ => (0.30, "unknown"),
     }
 }
 
@@ -2257,7 +2318,7 @@ fn encode_app_category(raw: &str) -> f32 {
         "system" | "os_service" => 0.0,
         "ide" | "dev_tool" | "compiler" => 0.15,
         "browser" => 0.25,
-        "p2p" | "media" | "office" | "productivity" => 0.35,
+        "p2p" | "media" | "office" | "productivity" | "security_tool" | "desktop_app" | "user_app" => 0.35,
         "ai_agent" | "mcp_client" => 0.50,
         "shell" | "script" | "terminal" => 0.65,
         "web_server" => 0.80,
@@ -2265,22 +2326,40 @@ fn encode_app_category(raw: &str) -> f32 {
     }
 }
 
-fn encode_real_parent_risk(raw: &str) -> f32 {
+fn encode_real_parent_risk_and_tag(raw: &str) -> (f32, &'static str) {
     let norm = raw.trim().to_ascii_lowercase();
     if let Ok(v) = norm.parse::<f32>() {
         if v.is_finite() {
-            return v.clamp(0.0, 1.0);
+            let clamped = v.clamp(0.0, 1.0);
+            let tag = if clamped <= 0.05 {
+                "system"
+            } else if clamped <= 0.22 {
+                "ide"
+            } else if clamped <= 0.38 {
+                "browser"
+            } else if clamped <= 0.50 {
+                "shell"
+            } else if clamped <= 0.60 {
+                "office"
+            } else if clamped <= 0.72 {
+                "ai_agent"
+            } else if clamped >= 0.90 {
+                "web_server"
+            } else {
+                "unknown"
+            };
+            return (clamped, tag);
         }
     }
     match norm.as_str() {
-        "system" => 0.0,
-        "ide" | "dev_tool" => 0.15,
-        "browser" => 0.30,
-        "shell" => 0.45,
-        "office" => 0.55,
-        "ai_agent" => 0.65,
-        "web_server" => 0.95,
-        _ => 0.75,
+        "system" => (0.0, "system"),
+        "ide" | "dev_tool" => (0.15, "ide"),
+        "browser" => (0.30, "browser"),
+        "shell" => (0.45, "shell"),
+        "office" => (0.55, "office"),
+        "ai_agent" => (0.65, "ai_agent"),
+        "web_server" => (0.95, "web_server"),
+        _ => (0.75, "unknown"),
     }
 }
 
@@ -2296,20 +2375,32 @@ fn encode_host_resolution_source(raw: &str) -> f32 {
     }
 }
 
-fn encode_tool_capability_tier(raw: &str) -> f32 {
+fn encode_tool_capability_tier_and_tag(raw: &str) -> (f32, &'static str) {
     let norm = raw.trim().to_ascii_lowercase();
     if let Ok(v) = norm.parse::<f32>() {
         if v.is_finite() {
-            return v.clamp(0.0, 1.0);
+            let clamped = v.clamp(0.0, 1.0);
+            let tag = if clamped <= 0.15 {
+                "read_only"
+            } else if clamped <= 0.45 {
+                "write"
+            } else if clamped <= 0.68 {
+                "network"
+            } else if clamped <= 0.90 {
+                "exec"
+            } else {
+                "admin"
+            };
+            return (clamped, tag);
         }
     }
     match norm.as_str() {
-        "read_only" | "read" | "none" => 0.0,
-        "write" | "file_write" => 0.35,
-        "network" | "http" | "egress" => 0.55,
-        "exec" | "shell" | "process" => 0.80,
-        "admin" | "payment" | "privileged" => 1.0,
-        _ => 0.25,
+        "read_only" | "read" | "none" => (0.0, "read_only"),
+        "write" | "file_write" => (0.35, "write"),
+        "network" | "http" | "egress" => (0.55, "network"),
+        "exec" | "shell" | "process" => (0.80, "exec"),
+        "admin" | "payment" | "privileged" => (1.0, "admin"),
+        _ => (0.25, "unknown"),
     }
 }
 
@@ -2318,10 +2409,10 @@ fn encode_tool_capability_tier(raw: &str) -> f32 {
 fn extract_endpoint_net_v2(req: &ScoreV2Request, timing: &TimingSnapshot) -> (String, Vec<f32>) {
     let surf_clean = normalize_tag(&req.surface, "process_spawn", 24);
     let cat_tag = normalize_tag(&req.app_category, "unknown", 24);
-    let sig_tag = normalize_tag(&req.signature_tier, "unknown", 24);
-    let path_tag = normalize_tag(&req.path_trust_tier, "unknown", 24);
+    let (sig_val, sig_tag) = encode_signature_tier_and_tag(&req.signature_tier, req.signature_checked);
+    let (path_val, path_tag) = encode_path_trust_tier_and_tag(&req.path_trust_tier);
     let res_tag = normalize_tag(&req.host_resolution_source, "none", 24);
-    let parent_tag = normalize_tag(&req.real_parent_risk, "unknown", 24);
+    let (parent_val, parent_tag) = encode_real_parent_risk_and_tag(&req.real_parent_risk);
 
     let redacted_full = redact_text_v2(&req.text, 4096);
     let redacted_body: String = redacted_full.chars().take(384).collect();
@@ -2384,12 +2475,12 @@ fn extract_endpoint_net_v2(req: &ScoreV2Request, timing: &TimingSnapshot) -> (St
         timing.ev_10s,                                       // [3]
         timing.ev_60s,                                       // [4]
         timing.burst_ratio,                                  // [5]
-        encode_signature_tier(&req.signature_tier),          // [6]
+        sig_val,                                             // [6]
         if req.signature_checked { 1.0 } else { 0.0 },       // [7]
-        encode_path_trust_tier(&req.path_trust_tier),        // [8]
+        path_val,                                            // [8]
         if req.is_temp_staging { 1.0 } else { 0.0 },         // [9]  <- staging_drop / temp_staging gate
         encode_app_category(&req.app_category),              // [10]
-        encode_real_parent_risk(&req.real_parent_risk),      // [11] <- webshell_server_child gate (>= 0.90)
+        parent_val,                                          // [11] <- webshell_server_child gate (>= 0.90)
         if req.is_lolbin { 1.0 } else { 0.0 },               // [12]
         if req.is_elevated { 1.0 } else { 0.0 },             // [13]
         text_len_norm,                                       // [14]
@@ -2415,7 +2506,7 @@ fn extract_endpoint_net_v2(req: &ScoreV2Request, timing: &TimingSnapshot) -> (St
 fn extract_text_agent_v2(req: &ScoreV2Request, timing: &TimingSnapshot) -> (String, Vec<f32>) {
     let surf_clean = normalize_tag(&req.surface, "mcp_agent_tool", 24);
     let cat_tag = normalize_tag(&req.app_category, "ai_agent", 24);
-    let tool_tag = normalize_tag(&req.tool_capability_tier, "unknown", 24);
+    let (tool_val, tool_tag) = encode_tool_capability_tier_and_tag(&req.tool_capability_tier);
 
     let redacted_full = redact_text_v2(&req.text, 4096);
     let redacted_body: String = redacted_full.chars().take(512).collect();
@@ -2479,7 +2570,7 @@ fn extract_text_agent_v2(req: &ScoreV2Request, timing: &TimingSnapshot) -> (Stri
         has_ip,                                              // [12]
         has_hidden,                                          // [13]
         has_redacted_secret,                                 // [14]
-        encode_tool_capability_tier(&req.tool_capability_tier), // [15]
+        tool_val,                                            // [15]
         if req.is_tool_output_untrusted { 1.0 } else { 0.0 }, // [16]
         if req.touches_sensitive_path { 1.0 } else { 0.0 },  // [17]
         dlp_hits_norm,                                       // [18]
@@ -2638,7 +2729,7 @@ impl Engine {
     fn score_v2(&mut self, req: ScoreV2Request) -> Result<ScoreResponse, String> {
         let surface_name = normalize_tag(&req.surface, "process_spawn", 24);
         let key = entity_key(&req.entity_id);
-        let timing = self.timing_tracker.observe_at(&key, Instant::now(), req.stateless);
+        let timing = self.timing_tracker.observe_with_dt(&key, Instant::now(), req.delta_t_ms, req.stateless);
         let target_kind = SpecialistKind::for_surface(&surface_name);
         let (canonical_text, features) = match target_kind {
             SpecialistKind::TextAgent => extract_text_agent_v2(&req, &timing),
@@ -2780,6 +2871,7 @@ impl Engine {
         let rescue_eligible_surface = is_mcp_agent_tool
             || ((surface_name == "network_flow" || surface_name == "process_spawn") && !has_entity_taint);
 
+        let mut single_shot_risk_out: Option<f32> = None;
         let mut rescued = false;
         if !stateless && rescue_eligible_surface && advisory && low_static_risk && (was_active || h_in_l2 > 0.5) {
             let ss_emb_tensor = Tensor::from_array(([1usize, emb_vec.len()], emb_vec))
@@ -2799,6 +2891,7 @@ impl Engine {
                 (r[0], f.to_vec(), c.to_vec())
             };
             let single_shot_risk = sigmoid(ss_risk_logit / temp);
+            single_shot_risk_out = Some(single_shot_risk);
             if single_shot_risk < rescue_threshold {
                 risk_score = single_shot_risk;
                 advisory = risk_score >= adv_threshold;
@@ -2925,6 +3018,8 @@ impl Engine {
             family,
             concepts: active_concepts,
             latency_ms,
+            raw_logit: Some(risk_logit),
+            single_shot_risk: single_shot_risk_out,
             specialist: Some(specialist_label),
             escalation_payload,
         })

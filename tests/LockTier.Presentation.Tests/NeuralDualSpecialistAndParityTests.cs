@@ -262,6 +262,100 @@ public sealed class NeuralDualSpecialistAndParityTests
         Assert.Equal(NeuralGuardClient.DefaultLatestCatalogUrl, urls[1]);
     }
 
+    private sealed class CapturingScoreHandler(Func<HttpRequestMessage, string, HttpResponseMessage> responder) : HttpMessageHandler
+    {
+        public List<(string Path, string Body)> Calls { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var body = request.Content is not null
+                ? await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false)
+                : string.Empty;
+            var path = request.RequestUri?.AbsolutePath ?? string.Empty;
+            Calls.Add((path, body));
+            return responder(request, body);
+        }
+    }
+
+    [Fact]
+    public async Task NeuralGuardClient_routes_v2_to_score_v2_and_falls_back_cleanly_to_v1_score()
+    {
+        var ev = new NormalizedBehaviorEvent(
+            EntityId: "app:vivaldi:test",
+            Surface: "network_flow",
+            AppFamily: "vivaldi",
+            ParentClass: "browser",
+            Text: @"C:\Users\Marko\AppData\Local\Vivaldi\Application\vivaldi.exe -> 31.209.137.8:443",
+            DeltaTMs: 2500.0,
+            IsSignedBinary: true,
+            IsSystemDir: false,
+            IsTempOrDownloads: false,
+            DestIsPublic: true,
+            DestIsNewEndpoint: true,
+            DestPort: 443,
+            UserTrustedApp: true);
+
+        const string okJson = """{"riskScore":0.02,"advisory":false,"highConfidence":false,"family":"benign","concepts":[],"latencyMs":1.4}""";
+        var baseUri = new Uri("http://127.0.0.1:18790");
+        const string token = "0123456789abcdef0123456789abcdef";
+
+        // 1. v2 sidecar receives POST /score-v2 with v2 schema fields (and NO v1 32-float features array)
+        using (var v2Handler = new CapturingScoreHandler((_, _) => new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new StringContent(okJson, Encoding.UTF8, "application/json"),
+        }))
+        using (var http = new HttpClient(v2Handler))
+        {
+            var res = await NeuralGuardClient.ScoreAgainstEndpointAsync(http, baseUri, token, "2", ev);
+            Assert.NotNull(res);
+            Assert.Single(v2Handler.Calls);
+            Assert.Equal("/score-v2", v2Handler.Calls[0].Path);
+            using var reqDoc = JsonDocument.Parse(v2Handler.Calls[0].Body);
+            Assert.Equal("network_flow", reqDoc.RootElement.GetProperty("surface").GetString());
+            Assert.Equal("signed", reqDoc.RootElement.GetProperty("signatureTier").GetString());
+            Assert.Equal(443, reqDoc.RootElement.GetProperty("destPort").GetInt32());
+            Assert.False(reqDoc.RootElement.TryGetProperty("features", out _));
+        }
+
+        // 2. v2 request against older sidecar returning 404 on /score-v2 falls back automatically to POST /score
+        using (var fallbackHandler = new CapturingScoreHandler((req, _) =>
+        {
+            if (req.RequestUri?.AbsolutePath == "/score-v2")
+            {
+                return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+            }
+
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(okJson, Encoding.UTF8, "application/json"),
+            };
+        }))
+        using (var http = new HttpClient(fallbackHandler))
+        {
+            var res = await NeuralGuardClient.ScoreAgainstEndpointAsync(http, baseUri, token, "2", ev);
+            Assert.NotNull(res);
+            Assert.Equal(2, fallbackHandler.Calls.Count);
+            Assert.Equal("/score-v2", fallbackHandler.Calls[0].Path);
+            Assert.Equal("/score", fallbackHandler.Calls[1].Path);
+            using var v1Doc = JsonDocument.Parse(fallbackHandler.Calls[1].Body);
+            Assert.True(v1Doc.RootElement.TryGetProperty("features", out var feats));
+            Assert.Equal(32, feats.GetArrayLength());
+        }
+
+        // 3. v1 sidecar goes directly to POST /score without probing /score-v2
+        using (var v1Handler = new CapturingScoreHandler((_, _) => new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new StringContent(okJson, Encoding.UTF8, "application/json"),
+        }))
+        using (var http = new HttpClient(v1Handler))
+        {
+            var res = await NeuralGuardClient.ScoreAgainstEndpointAsync(http, baseUri, token, "1", ev);
+            Assert.NotNull(res);
+            Assert.Single(v1Handler.Calls);
+            Assert.Equal("/score", v1Handler.Calls[0].Path);
+        }
+    }
+
     private static void WriteSignedBundle(
         string dir,
         ECDsa ecdsa,

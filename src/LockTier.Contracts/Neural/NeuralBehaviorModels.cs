@@ -71,7 +71,8 @@ public sealed record NeuralGuardHealth(
     long EventsScored,
     int TrackedEntities,
     float P50LatencyMs,
-    string StatusMessage);
+    string StatusMessage,
+    string SchemaVersion = "1");
 
 public sealed record NeuralGuardSettings(
     bool Enabled = false,
@@ -98,7 +99,8 @@ public sealed record NeuralEndpointDescriptor(
     int Port,
     string Token,
     int ProcessId,
-    string StartedUtc);
+    string StartedUtc,
+    string? SchemaVersion = null);
 
 /// <summary>
 /// Strict enum-only anonymous behavioral telemetry payload sent ONLY when the user
