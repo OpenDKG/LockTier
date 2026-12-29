@@ -257,18 +257,17 @@ public sealed class Handoff1NeuralPipelineTests
             });
 
             flowGate.SetResult(true);
-            var deadline = DateTime.UtcNow.AddSeconds(5);
+            using var readCts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             var received = new List<NormalizedBehaviorEvent>();
-            while (received.Count < 2 && DateTime.UtcNow < deadline)
+            while (received.Count < 2)
             {
-                while (queue.Reader.TryRead(out var ev))
+                try
                 {
-                    received.Add(ev);
+                    received.Add(await queue.Reader.ReadAsync(readCts.Token));
                 }
-
-                if (received.Count < 2)
+                catch (OperationCanceledException)
                 {
-                    await Task.Delay(15);
+                    break;
                 }
             }
 

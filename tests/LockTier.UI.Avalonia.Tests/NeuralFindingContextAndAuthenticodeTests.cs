@@ -4,6 +4,7 @@ using Xunit;
 
 namespace LockTier.UI.Avalonia.Tests;
 
+[Collection("LocalGuardMode")]
 public sealed class NeuralFindingContextAndAuthenticodeTests
 {
     [Fact]
