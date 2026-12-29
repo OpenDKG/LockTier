@@ -610,7 +610,7 @@ jobs:
           if [ "${{ runner.environment }}" = "self-hosted" ] && [ "${LOCKTIER_MACOS_SIGNED:-0}" != "1" ]; then
             echo "Skipping GUI smoke-start on SIP-enabled self-hosted macOS for ad-hoc signed bundle (AMFI blocks restricted com.apple.developer.* entitlements without Developer ID provisioning)."
             codesign --verify --deep --strict "$app"
-            "$app/Contents/Resources/companions/locktier-neurald" --version
+            ./artifacts/publish/companions/locktier-neurald --version
             exit 0
           fi
           "$app/Contents/MacOS/LockTier" > "$RUNNER_TEMP/locktier-app.log" 2>&1 &
