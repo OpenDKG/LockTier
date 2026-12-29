@@ -2166,7 +2166,7 @@ public static class AgentCommandGuard
         def _has_command_verb(command: str, verbs) -> bool:
             import re as _re
             targets = {v.strip().lower() for v in verbs if v.strip()}
-            cmd_pos_only = frozenset(("head", "tail", "rm", "cp", "mv", "type", "del"))
+            cmd_pos_only = frozenset(("head", "tail", "type"))
             for seg in _split_shell_segments(command):
                 first_word, cmd_verbs, unquoted_words = _segment_verbs(seg)
                 low_seg = " ".join((seg or "").lower().split())
@@ -2744,33 +2744,36 @@ public static class AgentCommandGuard
                      "dd", "base32", "basenc", "xxd", "od", "hexdump", "tee", "dig", "nslookup")
             if not (_has_command_verb(command, verbs) or _has_read_form(command)):
                 return False
-            # CG-1: For pure `rg`/`grep` searches, skip the search pattern argument and only inspect
-            # target path arguments so `rg ".aws/credentials" src/` passes while `rg "key" ~/.aws/credentials` blocks.
-            _rg_words = [t[0] if isinstance(t, tuple) else t for t in _tokenize_segment(command)]
-            if _rg_words and _command_name(_rg_words[0]) in ("rg", "grep", "egrep", "fgrep"):
-                _rg_targets = []
-                _skip_next = False
-                _pat_seen = False
-                for _w in _rg_words[1:]:
-                    if _skip_next:
-                        _skip_next = False
-                        continue
-                    if _w in ("-e", "--regexp", "-f", "--file"):
-                        _skip_next = True
-                        _pat_seen = True
-                        continue
-                    if _w in ("-g", "--glob", "-t", "--type", "-T", "--type-not", "-m", "--max-count", "-A", "-B", "-C"):
-                        _skip_next = True
-                        continue
-                    if _w.startswith("-"):
-                        continue
-                    if not _pat_seen:
-                        _pat_seen = True
-                        continue
-                    _rg_targets.append(_w)
-                if _rg_targets:
-                    return any(_text_hits_protected(_t, protected) for _t in _rg_targets)
-                return False
+            # CG-1: For pure `rg`/`grep` searches (no shell operators or redirections), skip the search
+            # pattern argument and only inspect target path arguments so `rg ".aws/credentials" src/`
+            # passes while `rg "key" ~/.aws/credentials` and `grep -r key ~/.ssh&>log` block.
+            import re as _re_rp
+            if not _re_rp.search(r"[\r\n;|&`<>]|\$\(", command or ""):
+                _rg_words = [t[0] if isinstance(t, tuple) else t for t in _tokenize_segment(command)]
+                if _rg_words and _command_name(_rg_words[0]) in ("rg", "grep", "egrep", "fgrep"):
+                    _rg_targets = []
+                    _skip_next = False
+                    _pat_seen = False
+                    for _w in _rg_words[1:]:
+                        if _skip_next:
+                            _skip_next = False
+                            continue
+                        if _w in ("-e", "--regexp", "-f", "--file"):
+                            _skip_next = True
+                            _pat_seen = True
+                            continue
+                        if _w in ("-g", "--glob", "-t", "--type", "-T", "--type-not", "-m", "--max-count", "-A", "-B", "-C"):
+                            _skip_next = True
+                            continue
+                        if _w.startswith("-"):
+                            continue
+                        if not _pat_seen:
+                            _pat_seen = True
+                            continue
+                        _rg_targets.append(_w)
+                    if _rg_targets:
+                        return any(_text_hits_protected(_t, protected) for _t in _rg_targets)
+                    return False
             tokens = _protected_tokens(protected)
             for candidate in _inspected_texts(command):
                 text = _normalize_command(candidate)
@@ -3752,6 +3755,11 @@ public static class AgentCommandGuard
                 r"(?<![.\w])(?:exec|eval|compile|Function|system|popen)\s*\(|\b(?:subprocess|child_process|os\.system|execSync|spawnSync)\b"
             )
             for _pipe_seg in _split_pipelines(command):
+                _p_low = _pipe_seg.lower()
+                if "|" not in _p_low or not any(
+                    _k in _p_low for _k in ("curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "bitsadmin", "base64")
+                ):
+                    continue
                 _stages = _split_stages(_pipe_seg, True)
                 if len(_stages) < 2:
                     continue
