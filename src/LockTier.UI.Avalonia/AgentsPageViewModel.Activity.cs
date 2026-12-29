@@ -1189,9 +1189,17 @@ public sealed partial class AgentsPageViewModel
     private void ApplyFindingsProjection()
     {
         var selected = SelectedFinding;
-        var visibleFindings = ShowSelfTests
-            ? _allFindings
-            : _allFindings.Where(finding => !IsSelfTestFinding(finding)).ToList();
+        var resolvedKeys = GuardAllowlistStore.Load().ResolvedEventKeys;
+        HashSet<string>? resolvedSet = resolvedKeys.Count > 0
+            ? new HashSet<string>(resolvedKeys, StringComparer.OrdinalIgnoreCase)
+            : null;
+
+        var visibleFindings = _allFindings
+            .Where(finding =>
+                (ShowSelfTests || !IsSelfTestFinding(finding)) &&
+                (resolvedSet is null || !resolvedSet.Contains(
+                    AgentGuardAllowlistStore.BuildEventKey(finding.Agent, finding.Identifier, finding.Tool, finding.Title))))
+            .ToList();
 
         // The audit refreshes every 15 seconds. Sync in place instead of calling Clear(), so row
         // containers stay attached across refreshes while preserving the active selection.

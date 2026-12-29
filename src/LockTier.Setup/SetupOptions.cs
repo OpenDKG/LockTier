@@ -10,6 +10,7 @@ public enum SetupInstallMode
     Optional = 2,
     Slim = 3,
     Enterprise = 4,
+    AiOnly = 5,
 }
 
 public sealed record SetupOptions(
@@ -46,10 +47,20 @@ public sealed record SetupOptions(
             : Mode;
 
     public bool EffectiveFirewallShield =>
-        EffectiveMode == SetupInstallMode.Optional ? EnableFirewallShield : true;
+        EffectiveMode switch
+        {
+            SetupInstallMode.AiOnly => false,
+            SetupInstallMode.Optional => EnableFirewallShield,
+            _ => true,
+        };
 
     public bool EffectivePrivacyShield =>
-        EffectiveMode == SetupInstallMode.Optional ? EnablePrivacyShield : true;
+        EffectiveMode switch
+        {
+            SetupInstallMode.AiOnly => false,
+            SetupInstallMode.Optional => EnablePrivacyShield,
+            _ => true,
+        };
 
     public bool EffectiveDeviceShield =>
         EffectiveMode == SetupInstallMode.Optional ? EnableDeviceShield : true;
@@ -280,6 +291,62 @@ public sealed record SetupOptions(
                     installBlackbox = false;
                     installDkg = false;
                     installAgentHooks = true;
+                    break;
+                case "--ai-only":
+                case "--profile=ai-only":
+                case "--profile=ai-devsecops":
+                    if (hasExplicitMode && mode != SetupInstallMode.AiOnly)
+                    {
+                        parseError ??= $"Conflicting install mode flags: cannot combine '{arg}' with '{mode}' mode.";
+                        break;
+                    }
+                    if (hasComponentOverride)
+                    {
+                        parseError ??= $"Conflicting flags: '{arg}' cannot be passed after component-level --with/--no flags.";
+                        break;
+                    }
+                    hasExplicitMode = true;
+                    mode = SetupInstallMode.AiOnly;
+                    enableFirewallShield = false;
+                    enablePrivacyShield = false;
+                    enableDeviceShield = true;
+                    enableNeuralGuard = true;
+                    enableAutostartAndFeed = true;
+                    installBlackbox = false;
+                    installDkg = false;
+                    installAgentHooks = true;
+                    break;
+                case "--profile":
+                    if (index + 1 < args.Length)
+                    {
+                        var profileVal = args[++index].Trim().ToLowerInvariant();
+                        if (profileVal is "ai-only" or "ai-devsecops")
+                        {
+                            if (hasExplicitMode && mode != SetupInstallMode.AiOnly)
+                            {
+                                parseError ??= $"Conflicting install mode flags: cannot combine '--profile {profileVal}' with '{mode}' mode.";
+                                break;
+                            }
+                            hasExplicitMode = true;
+                            mode = SetupInstallMode.AiOnly;
+                            enableFirewallShield = false;
+                            enablePrivacyShield = false;
+                            enableDeviceShield = true;
+                            enableNeuralGuard = true;
+                            enableAutostartAndFeed = true;
+                            installBlackbox = false;
+                            installDkg = false;
+                            installAgentHooks = true;
+                        }
+                        else if (profileVal is not ("full" or "standard"))
+                        {
+                            parseError ??= $"Unsupported --profile value '{profileVal}'. Allowed: standard, full, ai-only.";
+                        }
+                    }
+                    else
+                    {
+                        parseError ??= "--profile requires a value (standard, full, ai-only).";
+                    }
                     break;
                 case "--enterprise-hardened":
                     applyEnterpriseHardenedPreset = true;

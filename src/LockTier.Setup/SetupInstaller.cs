@@ -452,6 +452,7 @@ internal static class SetupInstaller
                     SetupInstallMode.Light => InstallProfileStore.PartialProfile,
                     SetupInstallMode.Slim => InstallProfileStore.SlimProfile,
                     SetupInstallMode.Enterprise => InstallProfileStore.EnterpriseProfile,
+                    SetupInstallMode.AiOnly => InstallProfileStore.AiOnlyProfile,
                     _ => InstallProfileStore.CustomProfile,
                 };
                 var manifest = new

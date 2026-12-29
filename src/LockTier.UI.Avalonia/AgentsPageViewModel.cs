@@ -167,6 +167,7 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
         IsCommunitySharingEnabled = ThreatSharingConsent.IsCommunitySharingEnabled(_isEnterpriseLicensed);
         OnPropertyChanged(nameof(CommunitySharingBadgeText));
         OnPropertyChanged(nameof(CommunitySharingDetailText));
+        RefreshAllowlistCollections();
     }
 
     [RelayCommand]
