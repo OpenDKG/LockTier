@@ -106,9 +106,9 @@ struct SurfaceCalibration {
 struct CrossSurfaceConfig {
     #[serde(default)]
     enabled: bool,
-    #[serde(default = "default_cross_surface_window_seconds")]
+    #[serde(default = "default_cross_surface_window_seconds", alias = "correlationWindowSeconds")]
     window_seconds: u64,
-    #[serde(default = "default_cross_surface_taint_boost")]
+    #[serde(default = "default_cross_surface_taint_boost", alias = "corroborationBoost")]
     taint_risk_boost: f32,
 }
 
@@ -118,6 +118,30 @@ fn default_cross_surface_window_seconds() -> u64 {
 
 fn default_cross_surface_taint_boost() -> f32 {
     0.10
+}
+
+fn default_cal_temperature() -> f32 {
+    1.0
+}
+
+fn default_cal_advisory_threshold() -> f32 {
+    0.55
+}
+
+fn default_cal_high_confidence_threshold() -> f32 {
+    0.78
+}
+
+fn default_cal_max_entities() -> usize {
+    4096
+}
+
+fn default_cal_max_text_tokens() -> usize {
+    192
+}
+
+fn default_cal_num_features() -> usize {
+    32
 }
 
 impl Default for CrossSurfaceConfig {
@@ -140,19 +164,25 @@ struct CalibrationConfig {
     text_agent_version: String,
     #[serde(default)]
     endpoint_net_version: String,
+    #[serde(default = "default_cal_temperature")]
     temperature: f32,
+    #[serde(default = "default_cal_advisory_threshold")]
     advisory_threshold: f32,
+    #[serde(default = "default_cal_high_confidence_threshold")]
     high_confidence_threshold: f32,
+    #[serde(default = "default_cal_max_entities")]
     max_entities: usize,
+    #[serde(default = "default_cal_max_text_tokens")]
     max_text_tokens: usize,
+    #[serde(default = "default_cal_num_features")]
     num_features: usize,
     #[serde(default)]
     text_agent_num_features: Option<usize>,
     #[serde(default)]
     endpoint_net_num_features: Option<usize>,
-    #[serde(default)]
+    #[serde(default, alias = "textAgentMaxTokens")]
     text_agent_max_text_tokens: Option<usize>,
-    #[serde(default)]
+    #[serde(default, alias = "endpointNetMaxTokens")]
     endpoint_net_max_text_tokens: Option<usize>,
     #[serde(default)]
     text_agent_gru_hidden: Option<usize>,
