@@ -21,6 +21,7 @@ namespace LockTier.Presentation.Tests;
 /// - Neural allowlists (AllowlistedMcpServers / AllowlistedTools) without weakening deterministic guards
 /// - Shell/exec MCP tools remain SuppressPipeChains=false and strictly BLOCKED
 /// </summary>
+[Collection("R95StrictOffline")]
 public sealed class NeuralHotfixV138Tests : IDisposable
 {
     private readonly string _root;

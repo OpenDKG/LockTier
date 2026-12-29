@@ -1109,6 +1109,16 @@ public sealed class LocalMcpAgentGuard
 
         var zeroWidthCount = 0;
         var directionalMarkCount = 0;
+        var hasRtlScript = false;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (((ch >= '\u0590' && ch <= '\u08FF') && ch != '\u061C') || (ch >= '\uFB50' && ch < '\uFEFF'))
+            {
+                hasRtlScript = true;
+            }
+        }
+
         for (var i = 0; i < text.Length; i++)
         {
             var ch = text[i];
@@ -1133,6 +1143,19 @@ public sealed class LocalMcpAgentGuard
                 continue;
             }
 
+            // Variation selectors (U+FE00..U+FE0E; allow U+FE0F VS16 only immediately after emoji/pictograph).
+            if (ch >= '\uFE00' && ch <= '\uFE0F')
+            {
+                var isEmojiVs16 = ch == '\uFE0F' && i > 0 && IsPrecededByEmojiBase(text, i);
+                if (!isEmojiVs16)
+                {
+                    reason = "Hidden Unicode variation-selector smuggling character detected";
+                    return true;
+                }
+
+                continue;
+            }
+
             // BiDi override / isolate characters (Trojan Source / hidden prompt smuggling) — critical on 1 char
             if ((ch >= '\u202A' && ch <= '\u202E') || (ch >= '\u2066' && ch <= '\u206F'))
             {
@@ -1140,10 +1163,16 @@ public sealed class LocalMcpAgentGuard
                 return true;
             }
 
-            // Standalone directional marks (\u200E LRM, \u200F RLM, \u061C ALM) legitimately appear in
-            // RTL/mixed-script UI strings; require a cluster >= 4 or injection context.
+            // Standalone directional marks (\u200E LRM, \u200F RLM, \u061C ALM) are critical on 1 char
+            // inside non-RTL (pure ASCII/Latin) text; allow a single mark inside genuine Arabic/Hebrew RTL text.
             if (ch is '\u200E' or '\u200F' or '\u061C')
             {
+                if (!hasRtlScript)
+                {
+                    reason = "Hidden BiDi directional mark detected in non-RTL text (prompt smuggling)";
+                    return true;
+                }
+
                 directionalMarkCount++;
                 if (directionalMarkCount >= 4)
                 {
@@ -1232,6 +1261,27 @@ public sealed class LocalMcpAgentGuard
         }
 
         return IsEmojiCodePoint(prevCp) && IsEmojiCodePoint(nextCp);
+    }
+
+    private static bool IsPrecededByEmojiBase(string content, int vsIndex)
+    {
+        var prevIdx = vsIndex - 1;
+        if (prevIdx < 0)
+        {
+            return false;
+        }
+
+        int prevCp;
+        if (char.IsLowSurrogate(content[prevIdx]) && prevIdx > 0 && char.IsHighSurrogate(content[prevIdx - 1]))
+        {
+            prevCp = char.ConvertToUtf32(content[prevIdx - 1], content[prevIdx]);
+        }
+        else
+        {
+            prevCp = content[prevIdx];
+        }
+
+        return IsEmojiCodePoint(prevCp);
     }
 
     private static bool IsEmojiCodePoint(int cp) =>

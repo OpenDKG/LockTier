@@ -3573,15 +3573,22 @@ public sealed class LockTierGatewayEngine : IDisposable
                         var semanticParts = 0;
                         foreach (var (deltaField, deltaValue) in deltaParts)
                         {
-                            // GW-3: Only accumulate semanticBuffers for actual streaming delta/output content fields,
-                            // NOT echoed metadata like response.tools[*], logprobs[*], or instructions.
-                            if (!IsStreamingSemanticContentField(deltaField))
+                            // GW-3: Skip ONLY known static metadata branches (response.tools[*], tools[*],
+                            // instructions, logprobs[*], usage, id, model, object, created, system_fingerprint)
+                            // while routing unlisted streaming delta fields into a single bounded "_unlisted_delta"
+                            // slot so Codex Responses API snapshot frames stay well under 64 slots AND cross-field /
+                            // unlisted vendor split secrets remain 100% blocked.
+                            if (IsExcludedStreamingMetadataField(deltaField))
                             {
                                 continue;
                             }
 
+                            var bufferKey = IsStreamingSemanticContentField(deltaField)
+                                ? deltaField
+                                : "_unlisted_delta";
+
                             if (semanticParts++ >= 128 ||
-                                (semanticBuffers.Count >= 64 && !semanticBuffers.ContainsKey(deltaField)))
+                                (semanticBuffers.Count >= 64 && !semanticBuffers.ContainsKey(bufferKey)))
                             {
                                 if (string.Equals(_mode, "block", StringComparison.OrdinalIgnoreCase))
                                 {
@@ -3597,13 +3604,13 @@ public sealed class LockTierGatewayEngine : IDisposable
                                 break;
                             }
 
-                            var buffered = (semanticBuffers.TryGetValue(deltaField, out var priorDelta) ? priorDelta : string.Empty) + deltaValue;
+                            var buffered = (semanticBuffers.TryGetValue(bufferKey, out var priorDelta) ? priorDelta : string.Empty) + deltaValue;
                             if (buffered.Length > 4096)
                             {
                                 buffered = buffered[^4096..];
                             }
 
-                            semanticBuffers[deltaField] = buffered;
+                            semanticBuffers[bufferKey] = buffered;
                             if (string.IsNullOrEmpty(buffered))
                             {
                                 continue;
@@ -4702,33 +4709,56 @@ public sealed class LockTierGatewayEngine : IDisposable
 
     private static readonly HashSet<string> ExcludedStreamingMetadataSegments = new(StringComparer.OrdinalIgnoreCase)
     {
-        "tools", "logprobs", "instructions",
+        "tools", "logprobs", "instructions", "usage", "system_fingerprint",
     };
 
-    internal static bool IsStreamingSemanticContentField(string fieldPath)
+    private static readonly HashSet<string> ExcludedStreamingMetadataLeafNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "id", "model", "object", "created", "created_at", "type", "status", "role",
+        "finish_reason", "stop_reason", "service_tier", "system_fingerprint",
+    };
+
+    internal static bool IsExcludedStreamingMetadataField(string fieldPath)
     {
         if (string.IsNullOrWhiteSpace(fieldPath))
         {
-            return false;
+            return true;
         }
 
-        var hasContentSegment = false;
+        string lastSegment = string.Empty;
         foreach (var rawSegment in fieldPath.Split('.', StringSplitOptions.RemoveEmptyEntries))
         {
             var bracketIdx = rawSegment.IndexOf('[');
             var segment = bracketIdx >= 0 ? rawSegment[..bracketIdx] : rawSegment;
             if (ExcludedStreamingMetadataSegments.Contains(segment))
             {
-                return false;
+                return true;
             }
 
+            lastSegment = segment;
+        }
+
+        return ExcludedStreamingMetadataLeafNames.Contains(lastSegment);
+    }
+
+    internal static bool IsStreamingSemanticContentField(string fieldPath)
+    {
+        if (IsExcludedStreamingMetadataField(fieldPath))
+        {
+            return false;
+        }
+
+        foreach (var rawSegment in fieldPath.Split('.', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var bracketIdx = rawSegment.IndexOf('[');
+            var segment = bracketIdx >= 0 ? rawSegment[..bracketIdx] : rawSegment;
             if (StreamingSemanticContentSegments.Contains(segment))
             {
-                hasContentSegment = true;
+                return true;
             }
         }
 
-        return hasContentSegment;
+        return false;
     }
 
     private sealed record BoundedInboundReadResult(
