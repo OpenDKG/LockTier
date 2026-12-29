@@ -24,8 +24,9 @@ public sealed class AntiRansomwareWatcher : IDisposable
 {
     private const int BurstRenameThreshold = 8;
     private const int InPlaceBurstThreshold = 12;
-    private const int MassDeleteUncorrelatedThreshold = 40;
+    private const int MassDeleteUncorrelatedThreshold = 60;
     private const int GenericExtensionBurstThreshold = 3;
+    private const double CorrelatedWriteEntropyFloor = 7.5;
     private const int EntropyProbeBytes = 4096;
     private const int MinEntropyFileBytes = 64;
     private const double HighEntropyThreshold = 7.6;
@@ -43,6 +44,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
     private static readonly HashSet<string> GenericBurstOnlyExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".enc", ".crypt", ".encrypted", ".play", ".hive",
+        ".inc", ".fog", ".locked", ".stop", ".vice", ".royal", ".lynx", ".cactus",
     };
 
     private static readonly string[] UnmistakableRansomNoteMarkers =
@@ -59,7 +61,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
     ];
 
     private static readonly Regex RansomNoteExtortionPaymentRegex = new(
-        @"(?i)(?:\b(?:ransom|bitcoin|btc|monero|xmr|tor\s+browser|extortion|pay\s+us|payment|wallet|deadline|leak\s+site)\b|\.onion\b)",
+        @"(?i)(?:\b(?:ransom|ransomware|extortion|pay\s+(?:us|the\s+ransom|within)|bitcoin|btc|monero|xmr|tor\s+browser|decryptor|decryption\s+(?:key|tool|software)|leak\s+site|data\s+will\s+be\s+(?:leaked|published))\b|\.onion\b)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         TimeSpan.FromMilliseconds(200));
 
@@ -284,7 +286,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
             var info = new FileInfo(fullPath);
             if (info.Length > 65_536)
             {
-                return false;
+                return true;
             }
 
             if (info.Length == 0)
@@ -311,7 +313,37 @@ public sealed class AntiRansomwareWatcher : IDisposable
         ".inc", ".play", ".fog", ".stop", ".vice", ".enc", ".locked",
     };
 
-    private bool IsLikelyBenignPlaintextDevFile(string fullPath, string ext)
+    private void PruneRenameTimestamps(DateTimeOffset now)
+    {
+        while (_renameTimestamps.TryPeek(out var oldest) && now - oldest > BurstWindow)
+        {
+            _renameTimestamps.TryDequeue(out _);
+        }
+    }
+
+    private static bool IsValidDjvuDocument(string fullPath)
+    {
+        try
+        {
+            if (!File.Exists(fullPath) || ShouldSkipUnsafeOrCloudPlaceholderFile(fullPath))
+            {
+                return false;
+            }
+
+            Span<byte> magic = stackalloc byte[8];
+            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var read = fs.Read(magic);
+            return read == 8 &&
+                   magic[0] == (byte)'A' && magic[1] == (byte)'T' && magic[2] == (byte)'&' && magic[3] == (byte)'T' &&
+                   magic[4] == (byte)'F' && magic[5] == (byte)'O' && magic[6] == (byte)'R' && magic[7] == (byte)'M';
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private bool IsLikelyBenignPlaintextDevFile(string fullPath, string ext, DateTimeOffset now)
     {
         if (!AmbiguousDevExtensions.Contains(ext))
         {
@@ -321,6 +353,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
         // Only suppress when it's a single-file create or atomic editor rename of an ambiguous
         // extension without an active rename burst, and up to 4 KB of the file is valid
         // printable UTF-8/UTF-16 text with Shannon entropy < 6.2.
+        PruneRenameTimestamps(now);
         if (_renameTimestamps.Count >= 3)
         {
             return false;
@@ -377,16 +410,34 @@ public sealed class AntiRansomwareWatcher : IDisposable
 
         var alerts = new List<RansomwareAlert>(2);
         var now = nowUtc ?? DateTimeOffset.UtcNow;
+        PruneRenameTimestamps(now);
 
-        if (!isRename && !IsBenignDevOrTempRename(fullPath))
+        var isAppendedExt = isRename && IsAppendedExtensionRename(oldFullPath, fullPath);
+        if (isAppendedExt && !IsBenignBuildOrVcsPath(fullPath))
         {
             RecordBurstAndCountDistinct(_recentCreateOrModifyEvents, fullPath, now);
+        }
+        else if (!isRename && !IsBenignDevOrTempRename(fullPath))
+        {
+            if (IsKnownRansomwareExtension(fullPath) ||
+                (TrySampleFileEntropy(fullPath, out var createEntropy, out var createHeader, out var createHeaderLen, out _) &&
+                 createEntropy >= CorrelatedWriteEntropyFloor &&
+                 !IsNaturallyCompressedWithValidHeader(fullPath, createHeader.AsSpan(0, createHeaderLen))))
+            {
+                RecordBurstAndCountDistinct(_recentCreateOrModifyEvents, fullPath, now);
+            }
         }
 
         if (IsKnownRansomwareExtension(fullPath))
         {
             var ext = Path.GetExtension(fullPath).ToLowerInvariant();
-            if (GenericBurstOnlyExtensions.Contains(ext))
+            if (string.Equals(ext, ".djvu", StringComparison.OrdinalIgnoreCase) &&
+                _renameTimestamps.Count < GenericExtensionBurstThreshold &&
+                IsValidDjvuDocument(fullPath))
+            {
+                // Legitimate DjVu document with valid AT&TFORM magic header and no active rename burst.
+            }
+            else if (GenericBurstOnlyExtensions.Contains(ext))
             {
                 _genericExtTimestamps.Enqueue(now);
                 while (_genericExtTimestamps.TryPeek(out var oldestGeneric) && now - oldestGeneric > BurstWindow)
@@ -403,7 +454,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
                         "Ransomware Extension Guard"));
                 }
             }
-            else if (!IsLikelyBenignPlaintextDevFile(fullPath, ext))
+            else if (!IsLikelyBenignPlaintextDevFile(fullPath, ext, now))
             {
                 alerts.Add(new RansomwareAlert(
                     $"ioc:behavior:ransomware-ext:{ext.TrimStart('.')}",
@@ -426,7 +477,6 @@ public sealed class AntiRansomwareWatcher : IDisposable
         // Skip benign developer build/VCS directories, atomic temp-to-target renames, and renames
         // that keep the same benign extension (e.g. .jpg -> .jpg, .ts -> .ts), EXCEPT never exempt
         // appended-extension renames (e.g. report.docx -> report.docx.txt/.zip/.tmp/.bak).
-        var isAppendedExt = isRename && IsAppendedExtensionRename(oldFullPath, fullPath);
         if (isRename &&
             !IsBenignBuildOrVcsPath(fullPath) &&
             (isAppendedExt || !IsBenignDevOrTempRename(fullPath)) &&
@@ -467,6 +517,15 @@ public sealed class AntiRansomwareWatcher : IDisposable
         @"\Monero\wallets\", "/Monero/wallets/",
         @"\artifacts\", "/artifacts/", @"\test-ledger\", "/test-ledger/",
         @"\chainstate\", "/chainstate/", @"\blocks\", "/blocks/",
+        @"\.obsidian\", "/.obsidian/", @"\.trash\", "/.trash/",
+        @"\.svelte-kit\", "/.svelte-kit/", @"\.vite\", "/.vite/",
+        @"\.parcel-cache\", "/.parcel-cache/", @"\.angular\", "/.angular/",
+        @"\.expo\", "/.expo/", @"\.dart_tool\", "/.dart_tool/",
+        @"\.pub-cache\", "/.pub-cache/", @"\.build\", "/.build/",
+        @"\_build\", "/_build/", @"\zig-cache\", "/zig-cache/",
+        @"\zig-out\", "/zig-out/", @"\Pods\", "/Pods/",
+        @"\DerivedData\", "/DerivedData/", @"\.mypy_cache\", "/.mypy_cache/",
+        @"\.ruff_cache\", "/.ruff_cache/", @"\coverage\", "/coverage/",
     ];
 
     private static readonly HashSet<string> BenignTempExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -509,6 +568,12 @@ public sealed class AntiRansomwareWatcher : IDisposable
         var oldFileName = Path.GetFileName(oldFullPath);
         var newFileName = Path.GetFileName(newFullPath);
 
+        // macOS iCloud Drive hydration/eviction renames (.report.pdf.icloud <-> report.pdf)
+        if (IsIcloudHydrationRename(oldFileName, newFileName))
+        {
+            return true;
+        }
+
         // Syncthing atomic temp renames: ~syncthing~report.pdf.tmp -> report.pdf or .syncthing.report.pdf.tmp -> report.pdf
         if (IsSyncthingTempName(oldFileName, newFileName))
         {
@@ -537,6 +602,33 @@ public sealed class AntiRansomwareWatcher : IDisposable
                string.Equals(oldWithoutExt, newWithoutExt, StringComparison.OrdinalIgnoreCase) ||
                oldFileName.StartsWith(newFileName + ".", StringComparison.OrdinalIgnoreCase) ||
                oldFileName.TrimStart('.').StartsWith(newFileName + ".", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsIcloudHydrationRename(string oldFileName, string newFileName)
+    {
+        if (oldFileName.StartsWith('.') &&
+            oldFileName.EndsWith(".icloud", StringComparison.OrdinalIgnoreCase) &&
+            oldFileName.Length > 8)
+        {
+            var target = oldFileName[1..^7];
+            if (string.Equals(target, newFileName, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        if (newFileName.StartsWith('.') &&
+            newFileName.EndsWith(".icloud", StringComparison.OrdinalIgnoreCase) &&
+            newFileName.Length > 8)
+        {
+            var source = newFileName[1..^7];
+            if (string.Equals(source, oldFileName, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsSyncthingTempName(string oldFileName, string newFileName)
@@ -571,7 +663,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
         }
 
         var suffix = candidate[(newFileName.Length + 1)..];
-        if (suffix.Length != 6)
+        if (suffix.Length is < 6 or > 16)
         {
             return false;
         }
@@ -702,6 +794,9 @@ public sealed class AntiRansomwareWatcher : IDisposable
         ".mp4", ".mkv", ".mov", ".avi", ".webm", ".mp3", ".flac", ".ogg", ".m4a",
         ".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".zst",
         ".pdf", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp",
+        ".epub", ".cbz", ".cbr", ".pages", ".numbers", ".key",
+        ".kdbx", ".hc", ".dmg", ".iso", ".parquet", ".whl", ".vsix",
+        ".opus", ".aac", ".mxf", ".glb", ".xcf", ".kra", ".lz4", ".br",
         ".woff", ".woff2", ".wasm", ".nupkg", ".jar", ".apk",
         ".exe", ".dll", ".so", ".db", ".sqlite", ".sqlite3", ".onnx", ".safetensors", ".gguf",
     };
@@ -745,7 +840,11 @@ public sealed class AntiRansomwareWatcher : IDisposable
 
         if (!isHighEntropyJump)
         {
-            RecordBurstAndCountDistinct(_recentCreateOrModifyEvents, fullPath, now);
+            if (entropy >= CorrelatedWriteEntropyFloor && !isNaturallyCompressed)
+            {
+                RecordBurstAndCountDistinct(_recentCreateOrModifyEvents, fullPath, now);
+            }
+
             return null;
         }
 
@@ -825,7 +924,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
         return false;
     }
 
-    private static (int DistinctFiles, int DistinctDirs) RecordBurstAndCountDistinctWithDirs(
+    private (int DistinctFiles, int DistinctDirs) RecordBurstAndCountDistinctWithDirs(
         ConcurrentQueue<(string Path, DateTimeOffset Timestamp)> queue,
         string fullPath,
         DateTimeOffset now)
@@ -843,16 +942,41 @@ public sealed class AntiRansomwareWatcher : IDisposable
             if (now - entry.Timestamp <= BurstWindow)
             {
                 distinct.Add(entry.Path);
-                var lastSep = entry.Path.LastIndexOfAny(['\\', '/']);
-                var dir = lastSep > 0 ? entry.Path[..lastSep] : Path.GetDirectoryName(entry.Path);
-                if (!string.IsNullOrEmpty(dir))
+                var topLevelDir = GetTopLevelSubdirectoryKey(entry.Path);
+                if (!string.IsNullOrEmpty(topLevelDir))
                 {
-                    dirs.Add(dir);
+                    dirs.Add(topLevelDir);
                 }
             }
         }
 
         return (distinct.Count, Math.Max(1, dirs.Count));
+    }
+
+    private string? GetTopLevelSubdirectoryKey(string fullPath)
+    {
+        var normalizedPath = fullPath.Replace('\\', '/');
+        foreach (var root in WatchedPaths)
+        {
+            if (string.IsNullOrWhiteSpace(root))
+            {
+                continue;
+            }
+
+            var normalizedRoot = root.Replace('\\', '/').TrimEnd('/');
+            var prefix = normalizedRoot + "/";
+            if (normalizedPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                var remainder = normalizedPath[prefix.Length..];
+                var firstSep = remainder.IndexOf('/');
+                return firstSep > 0
+                    ? prefix + remainder[..firstSep]
+                    : normalizedRoot;
+            }
+        }
+
+        var lastSep = fullPath.LastIndexOfAny(['\\', '/']);
+        return lastSep > 0 ? fullPath[..lastSep] : Path.GetDirectoryName(fullPath);
     }
 
     private static int RecordBurstAndCountDistinct(
@@ -909,6 +1033,21 @@ public sealed class AntiRansomwareWatcher : IDisposable
     internal static bool TrySampleFileEntropyForContainment(string fullPath, out double entropy)
     {
         return TrySampleFileEntropy(fullPath, out entropy, out _, out _, out _);
+    }
+
+    internal static bool TrySampleFileEntropyForContainment(
+        string fullPath,
+        out double entropy,
+        out bool isNaturallyCompressedWithValidHeader)
+    {
+        isNaturallyCompressedWithValidHeader = false;
+        if (!TrySampleFileEntropy(fullPath, out entropy, out var header, out var headerLen, out _))
+        {
+            return false;
+        }
+
+        isNaturallyCompressedWithValidHeader = IsNaturallyCompressedWithValidHeader(fullPath, header.AsSpan(0, headerLen));
+        return true;
     }
 
     private static double ComputeShannonEntropy(ReadOnlySpan<byte> buffer)
@@ -1082,8 +1221,23 @@ public sealed class AntiRansomwareWatcher : IDisposable
         return ext.ToLowerInvariant() switch
         {
             ".pdf" => header[0] == (byte)'%' && header[1] == (byte)'P' && header[2] == (byte)'D' && header[3] == (byte)'F',
-            ".zip" or ".docx" or ".xlsx" or ".pptx" or ".odt" or ".ods" or ".odp" or ".nupkg" or ".jar" or ".apk"
+            ".docx" or ".xlsx" or ".pptx"
+                => (header[0] == 0x50 && header[1] == 0x4B && (header[2] == 0x03 || header[2] == 0x05 || header[2] == 0x07)) ||
+                   (header.Length >= 8 &&
+                    header[0] == 0xD0 && header[1] == 0xCF && header[2] == 0x11 && header[3] == 0xE0 &&
+                    header[4] == 0xA1 && header[5] == 0xB1 && header[6] == 0x1A && header[7] == 0xE1),
+            ".zip" or ".odt" or ".ods" or ".odp" or ".nupkg" or ".jar" or ".apk" or ".epub" or ".cbz" or ".pages" or ".numbers" or ".key" or ".whl" or ".vsix" or ".kra"
                 => header[0] == 0x50 && header[1] == 0x4B && (header[2] == 0x03 || header[2] == 0x05 || header[2] == 0x07),
+            ".cbr" => (header[0] == (byte)'R' && header[1] == (byte)'a' && header[2] == (byte)'r' && header[3] == (byte)'!') ||
+                      (header[0] == 0x50 && header[1] == 0x4B && (header[2] == 0x03 || header[2] == 0x05 || header[2] == 0x07)),
+            ".kdbx" => header[0] == 0x03 && header[1] == 0xD9 && header[2] == 0xA2 && header[3] == 0x9A,
+            ".parquet" => header[0] == (byte)'P' && header[1] == (byte)'A' && header[2] == (byte)'R' && header[3] == (byte)'1',
+            ".glb" => header[0] == (byte)'g' && header[1] == (byte)'l' && header[2] == (byte)'T' && header[3] == (byte)'F',
+            ".lz4" => header[0] == 0x04 && header[1] == 0x22 && header[2] == 0x4D && header[3] == 0x18,
+            ".xcf" => header.Length >= 9 &&
+                header[0] == (byte)'g' && header[1] == (byte)'i' && header[2] == (byte)'m' && header[3] == (byte)'p' &&
+                header[4] == (byte)' ' && header[5] == (byte)'x' && header[6] == (byte)'c' && header[7] == (byte)'f' &&
+                header[8] == (byte)' ',
             ".png" => header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47,
             ".jpg" or ".jpeg" => header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF,
             ".gif" => header[0] == (byte)'G' && header[1] == (byte)'I' && header[2] == (byte)'F',

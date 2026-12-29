@@ -56,6 +56,10 @@ public static class RansomwareContainment
         "cmake", "ninja", "clang", "gcc", "docker", "dockerd", "wsl",
         "chrome", "msedge", "firefox", "brave", "opera", "vivaldi",
         "winword", "excel", "powerpnt", "outlook", "teams", "antigravity", "openchamber", "opencode",
+        "notepad", "onenote", "soffice", "acrobat", "calibre", "notion", "slack", "discord", "zoom",
+        "thunderbird", "keepass", "keepassxc", "1password", "bitwarden", "veracrypt", "cryptomator",
+        "freefilesync", "totalcmd", "teracopy", "peazip", "bandizip", "vlc",
+        "pcloud", "protondrive", "box", "backblaze", "icloud",
     };
 
     internal static Func<string, IReadOnlyList<(int Pid, string Name, string? ExecutablePath)>>? LockingProcessResolverForTests { get; set; }
@@ -604,20 +608,40 @@ public static class RansomwareContainment
                 DetailSuffix: " — Alert only (automatic process termination is reserved for corroborated ransomware extensions, ransom notes, or mass-rename encryption bursts).");
         }
 
-        // For mass-rename bursts on an existing file, verify high entropy (>= 7.5) before killing
-        // the locking process so benign batch renamers are never terminated.
+        // For mass-rename bursts on an existing file, verify high entropy (>= 7.5) and that the
+        // file is NOT a naturally compressed format with a valid magic header before killing the
+        // locking process so benign batch renamers and archive/media tools are never terminated.
         if (string.Equals(alert.Indicator, "ioc:behavior:ransomware-mass-rename-burst", StringComparison.OrdinalIgnoreCase) &&
             !string.IsNullOrWhiteSpace(alert.FilePath) &&
             File.Exists(alert.FilePath) &&
-            AntiRansomwareWatcher.TrySampleFileEntropyForContainment(alert.FilePath, out var sampleEntropy) &&
-            sampleEntropy < MassRenameKillEntropyThreshold)
+            AntiRansomwareWatcher.TrySampleFileEntropyForContainment(
+                alert.FilePath,
+                out var sampleEntropy,
+                out var isNaturallyCompressedWithValidHeader) &&
+            (isNaturallyCompressedWithValidHeader || sampleEntropy < MassRenameKillEntropyThreshold))
         {
             return new RansomwareContainmentResult(
                 Action: "DETECTED",
                 ProcessTerminated: false,
                 FileQuarantined: false,
                 TerminatedProcesses: [],
-                DetailSuffix: $" — Alert only (mass-rename burst file entropy {sampleEntropy:F2} < {MassRenameKillEntropyThreshold:F1}; skipping automatic process termination).");
+                DetailSuffix: isNaturallyCompressedWithValidHeader
+                    ? " — Alert only (mass-rename burst file is a naturally compressed format with a valid header; skipping automatic process termination)."
+                    : $" — Alert only (mass-rename burst file entropy {sampleEntropy:F2} < {MassRenameKillEntropyThreshold:F1}; skipping automatic process termination).");
+        }
+
+        // Skip automatic process termination and quarantine for ambiguous Office/PDF recovery
+        // document names (e.g. how_to_recover.pdf, restore_files.docx) BEFORE querying locking processes.
+        if (alert.Indicator.StartsWith("ioc:behavior:ransomware-note:", StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(alert.FilePath) &&
+            IsProtectedOfficeOrPdfAmbiguousNote(alert.FilePath))
+        {
+            return new RansomwareContainmentResult(
+                Action: "DETECTED",
+                ProcessTerminated: false,
+                FileQuarantined: false,
+                TerminatedProcesses: [],
+                DetailSuffix: " — Alert only (ambiguous Office/PDF recovery document name; skipping automatic process termination and quarantine).");
         }
 
         var terminated = new List<string>();

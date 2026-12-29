@@ -377,7 +377,6 @@ public static class OsHardeningAuditor
     private static readonly (int Port, string Label)[] HighRiskAiDebugPorts =
     [
         (11434, "Ollama"),
-        (4000, "LiteLLM"),
         (8787, "LockTier Gateway"),
         (9222, "Chrome CDP"),
         (9229, "Node.js Inspector"),
@@ -391,6 +390,22 @@ public static class OsHardeningAuditor
         }
 
         return IPAddress.IsLoopback(address);
+    }
+
+    internal static bool IsTailscaleCgnatAddress(IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+
+        if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            var b = address.GetAddressBytes();
+            return b[0] == 100 && b[1] is >= 64 and <= 127;
+        }
+
+        return false;
     }
 
     internal static IReadOnlySet<int> GetAllowedExposedPortsFromEnv() =>
@@ -424,7 +439,8 @@ public static class OsHardeningAuditor
     /// </summary>
     public static HardeningCheckItem BuildExposedAiPortsCheck(
         IReadOnlyList<IPEndPoint> listeners,
-        IReadOnlySet<int>? allowedPorts = null)
+        IReadOnlySet<int>? allowedPorts = null,
+        Func<int, string?>? processNameForPort = null)
     {
         ArgumentNullException.ThrowIfNull(listeners);
 
@@ -438,7 +454,7 @@ public static class OsHardeningAuditor
                 continue;
             }
 
-            if (IsLoopbackListenAddress(ep.Address))
+            if (IsLoopbackListenAddress(ep.Address) || IsTailscaleCgnatAddress(ep.Address))
             {
                 continue;
             }
@@ -448,11 +464,24 @@ public static class OsHardeningAuditor
                 continue;
             }
 
+            var matched = false;
             foreach (var (port, label) in HighRiskAiDebugPorts)
             {
                 if (ep.Port == port && seenPorts.Add(port))
                 {
                     exposed.Add($"{port} ({label}) on {ep.Address}");
+                    matched = true;
+                }
+            }
+
+            if (!matched && ep.Port == 4000)
+            {
+                var procName = processNameForPort?.Invoke(4000);
+                if (!string.IsNullOrWhiteSpace(procName) &&
+                    procName.Contains("litellm", StringComparison.OrdinalIgnoreCase) &&
+                    seenPorts.Add(4000))
+                {
+                    exposed.Add($"4000 (LiteLLM) on {ep.Address}");
                 }
             }
         }
@@ -463,7 +492,7 @@ public static class OsHardeningAuditor
                 "ai.exposed.ports",
                 "Exposed AI / Dev Debug Ports (0.0.0.0)",
                 "PASS",
-                "No high-risk AI or debug ports (11434, 4000, 8787, 9222, 9229) are exposed on non-loopback interfaces.",
+                "No high-risk AI or debug ports (11434, 8787, 9222, 9229, or LiteLLM on 4000) are exposed on non-loopback interfaces.",
                 "None required.",
                 PlainExplanation: "Ensures local AI runtimes (Ollama, LiteLLM, LockTier Gateway) and debug ports (Chrome CDP, Node inspector) are not reachable from your LAN.");
         }
@@ -684,12 +713,24 @@ public static class OsHardeningAuditor
         Func<string?>? detectThirdPartyAv)
     {
         var items = new List<HardeningCheckItem>();
+        var thirdPartyAvChecked = false;
+        string? cachedThirdPartyAv = null;
+        string? GetThirdPartyAv()
+        {
+            if (!thirdPartyAvChecked)
+            {
+                thirdPartyAvChecked = true;
+                cachedThirdPartyAv = detectThirdPartyAv?.Invoke();
+            }
+
+            return cachedThirdPartyAv;
+        }
 
         // 1. Windows Defender Real-Time Protection (or active 3rd-party AV/EDR via SecurityCenter2)
         var rtp = readDword(@"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection", "DisableRealtimeMonitoring");
         if (!rtp.Succeeded || rtp.Value == 1)
         {
-            var thirdPartyAv = detectThirdPartyAv?.Invoke();
+            var thirdPartyAv = GetThirdPartyAv();
             if (!string.IsNullOrWhiteSpace(thirdPartyAv))
             {
                 items.Add(new HardeningCheckItem(
@@ -734,8 +775,9 @@ public static class OsHardeningAuditor
 
         // 2. Controlled Folder Access (Ransomware Protection)
         var cfa = ReadWindowsCfaEffectiveValue(readDword, readCfaFallback);
-        items.Add(cfa.Succeeded && cfa.Value == 1
-            ? new HardeningCheckItem(
+        if (cfa.Succeeded && cfa.Value == 1)
+        {
+            items.Add(new HardeningCheckItem(
                 "win.defender.cfa",
                 "Controlled Folder Access (Anti-Ransomware)",
                 "PASS",
@@ -743,8 +785,22 @@ public static class OsHardeningAuditor
                 "powershell -Command \"Set-MpPreference -EnableControlledFolderAccess Enabled\"",
                 CanAutoRemediate: true,
                 RollbackCommand: "powershell -Command \"Set-MpPreference -EnableControlledFolderAccess Disabled\"",
-                PlainExplanation: "Blocks untrusted apps and ransomware from modifying or encrypting files in Documents and Desktop.")
-            : new HardeningCheckItem(
+                PlainExplanation: "Blocks untrusted apps and ransomware from modifying or encrypting files in Documents and Desktop."));
+        }
+        else if (!string.IsNullOrWhiteSpace(GetThirdPartyAv()))
+        {
+            items.Add(new HardeningCheckItem(
+                "win.defender.cfa",
+                "Controlled Folder Access (Anti-Ransomware)",
+                "PASS",
+                $"Third-party antivirus/EDR is active ({GetThirdPartyAv()!.Trim()}); Windows Defender Controlled Folder Access is managed by it.",
+                "Manage ransomware folder protection in your active antivirus/EDR console.",
+                CanAutoRemediate: false,
+                PlainExplanation: "Blocks untrusted apps and ransomware from modifying or encrypting files in Documents and Desktop."));
+        }
+        else
+        {
+            items.Add(new HardeningCheckItem(
                 "win.defender.cfa",
                 "Controlled Folder Access (Anti-Ransomware)",
                 "WARN",
@@ -757,6 +813,7 @@ public static class OsHardeningAuditor
                 CanAutoRemediate: true,
                 RollbackCommand: "powershell -Command \"Set-MpPreference -EnableControlledFolderAccess Disabled\"",
                 PlainExplanation: "Blocks untrusted apps and ransomware from modifying or encrypting files in Documents and Desktop."));
+        }
 
         // 3. LSA Protection (RunAsPPL / RunAsPPLBoot)
         var ppl = readDword(@"SYSTEM\CurrentControlSet\Control\Lsa", "RunAsPPL");

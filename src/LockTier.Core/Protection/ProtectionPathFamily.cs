@@ -83,6 +83,12 @@ public static class ProtectionPathFamily
             {
                 segments[index] = "*";
             }
+            else if (index >= 2 &&
+                string.Equals(segments[index - 2], "Cellar", StringComparison.OrdinalIgnoreCase) &&
+                TryNormalizeHomebrewCellarVersionSegment(segment, out var normalizedBrew))
+            {
+                segments[index] = normalizedBrew;
+            }
             else if (TryNormalizePackageSegment(segment, out var normalizedPkg))
             {
                 segments[index] = normalizedPkg;
@@ -293,6 +299,38 @@ public static class ProtectionPathFamily
 
     private static bool IsSnapRevisionSegment(string segment) =>
         segment.Length > 0 && segment.All(char.IsAsciiDigit);
+
+    private static bool TryNormalizeHomebrewCellarVersionSegment(string segment, out string normalized)
+    {
+        normalized = segment;
+        if (string.IsNullOrWhiteSpace(segment))
+        {
+            return false;
+        }
+
+        var candidate = segment;
+        var underscoreIdx = segment.LastIndexOf('_');
+        if (underscoreIdx > 0 && underscoreIdx < segment.Length - 1)
+        {
+            var revSpan = segment.AsSpan(underscoreIdx + 1);
+            var allDigits = true;
+            foreach (var ch in revSpan)
+            {
+                if (!char.IsAsciiDigit(ch))
+                {
+                    allDigits = false;
+                    break;
+                }
+            }
+
+            if (allDigits)
+            {
+                candidate = segment[..underscoreIdx];
+            }
+        }
+
+        return TryNormalizeVersionSegment(candidate, out normalized);
+    }
 
     private static bool TryNormalizeYearlyCreativeSegment(string segment, out string normalized)
     {

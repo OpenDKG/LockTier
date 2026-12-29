@@ -58,7 +58,8 @@ public static class ProtectedProcesses
         if ((IsUnder(path, WindowsRoot) && !IsWritableWindowsSubpath(path)) ||
             IsUnder(path, Path.Combine(ProgramFiles, "Microsoft")) ||
             IsUnder(path, Path.Combine(ProgramFilesX86, "Microsoft")) ||
-            (OperatingSystem.IsMacOS() && (IsMacSystemPath(path) || IsMacOwnPath(path, OwnBundleRoot))))
+            (OperatingSystem.IsMacOS() && (IsMacSystemPath(path) || IsMacOwnPath(path, OwnBundleRoot))) ||
+            (OperatingSystem.IsLinux() && IsLinuxSystemDaemonPath(path)))
         {
             return true;
         }
@@ -306,6 +307,62 @@ public static class ProtectedProcesses
     public const string LinuxImageDirectory = "/usr/libexec/locktier";
 
     private static readonly string[] LinuxOwnRoots = [LinuxPackagePrefix, LinuxImageDirectory];
+
+    private static readonly string[] LinuxSystemDaemonRoots =
+        ["/usr/libexec/", "/usr/lib/systemd/", "/usr/lib/apt/", "/usr/sbin/"];
+
+    private static readonly HashSet<string> LinuxInteractiveOrLolBinNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "sh", "bash", "dash", "zsh", "ksh", "fish", "ash",
+        "curl", "wget", "python", "python2", "python3", "perl", "ruby", "php", "node",
+        "nc", "ncat", "netcat", "socat", "ssh", "scp", "sftp", "telnet", "ftp",
+    };
+
+    /// <summary>
+    /// True for root-owned Linux OS daemon paths under <c>/usr/libexec/</c>, <c>/usr/lib/systemd/</c>,
+    /// <c>/usr/lib/apt/</c>, and <c>/usr/sbin/</c>. Never matches interactive shells or LOLBins
+    /// (e.g. <c>/usr/bin/curl</c>, <c>/usr/bin/bash</c>, <c>/usr/bin/python3</c>, <c>/usr/bin/nc</c>)
+    /// or traversal paths.
+    /// </summary>
+    public static bool IsLinuxSystemDaemonPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        var trimmed = path.Trim();
+        if (!trimmed.StartsWith('/') ||
+            trimmed.Contains("/../", StringComparison.Ordinal) ||
+            trimmed.EndsWith("/..", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var matchedRoot = false;
+        foreach (var root in LinuxSystemDaemonRoots)
+        {
+            if (trimmed.StartsWith(root, StringComparison.Ordinal) && trimmed.Length > root.Length)
+            {
+                matchedRoot = true;
+                break;
+            }
+        }
+
+        if (!matchedRoot)
+        {
+            return false;
+        }
+
+        var lastSlash = trimmed.LastIndexOf('/');
+        var fileName = lastSlash >= 0 ? trimmed[(lastSlash + 1)..] : trimmed;
+        if (string.IsNullOrEmpty(fileName) || LinuxInteractiveOrLolBinNames.Contains(fileName))
+        {
+            return false;
+        }
+
+        return true;
+    }
 
     private static readonly string[] MacSystemRoots =
         ["/System", "/usr/libexec", "/usr/sbin", "/usr/bin", "/sbin", "/bin"];

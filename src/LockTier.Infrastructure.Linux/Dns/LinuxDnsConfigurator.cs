@@ -130,7 +130,13 @@ public sealed class LinuxDnsConfigurator
             var failed = new List<string>();
             foreach (var entry in saved)
             {
-                var domains = _backend.Kind == LinuxDnsBackend.SystemdResolved && !IsVpnInterface(entry.Name)
+                if (IsVpnInterface(entry.Name))
+                {
+                    Log($"skipping VPN interface '{entry.Name}' to preserve split-DNS routing");
+                    continue;
+                }
+
+                var domains = _backend.Kind == LinuxDnsBackend.SystemdResolved
                     ? [ResolvedDnsBackend.RouteAllDomain]
                     : entry.Domains;
                 if (_backend.SetDns(entry.Name, [LoopbackResolver], domains))
