@@ -213,6 +213,7 @@ public static class ComplianceEvidencePackBuilder
                 },
                 eu_sovereign_compliance = new
                 {
+                    neural_provenance = BuildNeuralProvenance(),
                     eu_ai_act = new
                     {
                         art_9_risk_management = input.FirewallOn && (input.OutboundPiiDlp || input.ManagedPolicy.ForceOutboundPiiDlp),
@@ -1350,6 +1351,52 @@ public static class ComplianceEvidencePackBuilder
         catch
         {
         }
+    }
+
+    private static object BuildNeuralProvenance()
+    {
+        var schemaVersion = "2";
+        var textAgentModelVersion = "not-installed";
+        var endpointNetModelVersion = "not-installed";
+        try
+        {
+            var modelDir = NeuralGuardSettingsStore.DefaultModelDirectory();
+            var verify = LockTier.Contracts.Neural.NeuralModelVerifier.VerifyBundle(modelDir);
+            if (verify.IsValid)
+            {
+                schemaVersion = string.IsNullOrWhiteSpace(verify.SchemaVersion) ? "1" : verify.SchemaVersion;
+                textAgentModelVersion = verify.ModelVersion;
+                endpointNetModelVersion = verify.ModelVersion;
+                var calPath = Path.Combine(modelDir, "calibration.json");
+                if (File.Exists(calPath) && !StorageSafety.IsReparsePointInPath(calPath))
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllText(calPath, Encoding.UTF8));
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                    {
+                        if (doc.RootElement.TryGetProperty("textAgentVersion", out var tv) && tv.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(tv.GetString()))
+                        {
+                            textAgentModelVersion = tv.GetString()!.Trim();
+                        }
+
+                        if (doc.RootElement.TryGetProperty("endpointNetVersion", out var ev) && ev.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(ev.GetString()))
+                        {
+                            endpointNetModelVersion = ev.GetString()!.Trim();
+                        }
+                    }
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return new
+        {
+            schemaVersion,
+            textAgentModelVersion,
+            endpointNetModelVersion,
+            aiActClassification = "defensive-cybersecurity-anomaly-detector (non-high-risk)",
+        };
     }
 
     private static string Sha256Hex(byte[] data) =>

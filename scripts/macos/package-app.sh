@@ -155,7 +155,7 @@ if [[ -x "$ROOT/artifacts/publish/companions/locktier-neurald" ]]; then
 fi
 cp -R "$PUBLISH/service/." "$APP/Contents/Resources/service/"
 mkdir -p "$APP/Contents/Resources/licenses"
-for lic in LICENSE LICENSE-COMMERCIAL.md NOTICE AUTHORS.md THIRD_PARTY_NOTICES.md; do
+for lic in LICENSE LICENSE-COMMERCIAL.md NOTICE AUTHORS.md THIRD_PARTY_NOTICES.md SECURITY.md; do
   [[ -f "$ROOT/$lic" ]] && install -m 0644 "$ROOT/$lic" "$APP/Contents/Resources/licenses/$lic"
 done
 printf '1\n' > "$APP/Contents/Resources/locktier-unix-agent-setup"

@@ -17,6 +17,10 @@ public sealed record InstallProfileSnapshot(
 
     public bool IsFull => string.Equals(Profile, InstallProfileStore.FullProfile, StringComparison.OrdinalIgnoreCase);
 
+    public bool IsAiOnly => string.Equals(Profile, InstallProfileStore.AiOnlyProfile, StringComparison.OrdinalIgnoreCase);
+
+    public bool IsOsFirewallAndDnsDisabled => IsAiOnly;
+
     public bool CanUpgradeToFull => IsSlim || IsPartial ||
         (string.Equals(Profile, InstallProfileStore.CustomProfile, StringComparison.OrdinalIgnoreCase) && !AgentHooksInstalled);
 
@@ -24,6 +28,7 @@ public sealed record InstallProfileSnapshot(
     {
         InstallProfileStore.SlimProfile => "Slim (Personal Essentials)",
         InstallProfileStore.PartialProfile => "Partial (Core + Neural, No Agent Hooks)",
+        InstallProfileStore.AiOnlyProfile => "AI-Only (Zero OS Firewall/DNS Edits)",
         InstallProfileStore.CustomProfile => "Custom Selection",
         InstallProfileStore.EnterpriseProfile => "Enterprise (Managed Suite)",
         _ => "Full Protection (All 13 Layers)",
@@ -41,6 +46,7 @@ public static class InstallProfileStore
     public const string FullProfile = "full";
     public const string PartialProfile = "partial";
     public const string SlimProfile = "slim";
+    public const string AiOnlyProfile = "ai-only";
     public const string CustomProfile = "custom";
     public const string EnterpriseProfile = "enterprise";
 
@@ -58,6 +64,7 @@ public static class InstallProfileStore
     {
         "slim" => SlimProfile,
         "partial" or "light" => PartialProfile,
+        "ai-only" or "ai-devsecops" => AiOnlyProfile,
         "custom" or "optional" => CustomProfile,
         "enterprise" => EnterpriseProfile,
         _ => FullProfile,

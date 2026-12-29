@@ -893,9 +893,9 @@ internal static class Program
                 return 1;
             }
 
-            if (string.IsNullOrWhiteSpace(authToken))
+            if (!CliOutputSanitizer.IsHighEntropyAuthToken(authToken))
             {
-                Console.Error.WriteLine("[ERROR] Non-loopback gateway bind (--allow-remote) requires --auth-token <token> or LOCKTIER_GATEWAY_TOKEN.");
+                Console.Error.WriteLine("[ERROR] Non-loopback gateway bind (--allow-remote) requires a high-entropy --auth-token / LOCKTIER_GATEWAY_TOKEN (>= 32 chars with >= 12 distinct characters).");
                 return 1;
             }
 
@@ -2048,6 +2048,22 @@ public static class NeuralCliArguments
 /// <summary>Redacts URL credentials, paths, queries, and fragments before findings are printed by the CLI.</summary>
 public static class CliOutputSanitizer
 {
+    public static bool IsHighEntropyAuthToken(string? token)
+    {
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            return false;
+        }
+
+        var trimmed = token.Trim();
+        if (trimmed.Length < 32)
+        {
+            return false;
+        }
+
+        var distinct = new HashSet<char>(trimmed);
+        return distinct.Count >= 12;
+    }
     private static readonly Regex InlineUrlPattern = new(
         "\\bhttps?://[^\\s\"'<>()]+",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
