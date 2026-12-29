@@ -222,7 +222,7 @@ public static class NftRuleCompiler
             var line = string.Create(
                 CultureInfo.InvariantCulture,
                 $"meta skuid != 0 {proto} dport {LockTier.Core.Protection.EncryptedDnsBypassPolicy.EncryptedDnsPort} counter reject comment \"{CommentPrefix}{ruleId}:1\"");
-            compiled = new NftCompiledRule(spec.ManagedRuleId, spec.Direction, [line]);
+            compiled = new NftCompiledRule(spec.ManagedRuleId, "*", [line]);
             reason = string.Empty;
             return true;
         }
