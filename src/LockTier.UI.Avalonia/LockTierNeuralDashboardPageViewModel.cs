@@ -2150,7 +2150,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         HasActionStatus = true;
 
         var (_, resolvedLatest, resolvedBaseUrl) = await _client.CheckForModelUpdateAsync("0.0.0").ConfigureAwait(true);
-        ActionStatus = $"Downloading ECDSA P-256 signed LockTier Neural {(string.IsNullOrWhiteSpace(resolvedLatest) ? "latest" : "v" + resolvedLatest)} bundle (~4.7 MB) from guard.opendkg.org…";
+        ActionStatus = $"Downloading ECDSA P-256 signed LockTier Neural {(string.IsNullOrWhiteSpace(resolvedLatest) ? "latest" : "v" + resolvedLatest)} bundle (~6.2 MB) from guard.opendkg.org…";
 
         var (ok, message, _) = await _client.DownloadSignedBundleAsync(baseUrlOverride: resolvedBaseUrl).ConfigureAwait(true);
         ActionStatus = message;

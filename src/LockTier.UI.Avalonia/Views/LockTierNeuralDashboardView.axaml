@@ -697,7 +697,7 @@
             <CheckBox Content="Auto-sync signed model updates from guard.opendkg.org"
                       IsChecked="{Binding AutoSyncModel, Mode=TwoWay}"
                       Foreground="{DynamicResource LockTier.TextPrimary}"
-                      ToolTip.Tip="Automatically checks guard.opendkg.org/v1/neural/latest.json and downloads newer ECDSA P-256 signed model bundles (skipped in Strict Offline Mode)" />
+                      ToolTip.Tip="Automatically checks guard.opendkg.org/v1/neural/v2/latest.json (with v1 fallback) and downloads newer ECDSA P-256 signed model bundles (skipped in Strict Offline Mode)" />
           </StackPanel>
         </Border>
 

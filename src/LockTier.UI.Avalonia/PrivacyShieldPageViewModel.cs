@@ -1737,6 +1737,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
         // If Privacy Shield is enabled with blocklist sources selected but none have been downloaded yet,
         // kick off an automatic source update once so the ~900k rules populate without requiring manual clicks.
         if (status.Enabled &&
+            AutoUpdateSources &&
             _client is not null &&
             !_autoTriggeredInitialUpdate &&
             !IsBusy &&
