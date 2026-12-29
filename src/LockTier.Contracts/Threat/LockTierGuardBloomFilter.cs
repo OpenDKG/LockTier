@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -62,7 +63,33 @@ public sealed class LockTierGuardBloomFilter
             throw new InvalidDataException("LockTierGuard Bloom filter length does not match its header.");
         }
 
-        return new LockTierGuardBloomFilter(bits, hashes, count, raw[HeaderSize..].ToArray());
+        // F1: Reject degenerate or saturated Bloom filters that would trigger mass false positives.
+        if (count > 0 && (count > MaxBits / 8UL || bits < count * 8UL))
+        {
+            throw new InvalidDataException("LockTierGuard Bloom filter bit capacity is too small for its declared count.");
+        }
+
+        var payload = raw[HeaderSize..];
+        ulong setBits = 0;
+        var fullBytes = (int)(bits >> 3);
+        for (var i = 0; i < fullBytes; i++)
+        {
+            setBits += (ulong)BitOperations.PopCount(payload[i]);
+        }
+
+        var remBits = (int)(bits & 7);
+        if (remBits > 0 && fullBytes < payload.Length)
+        {
+            var mask = (byte)((1 << remBits) - 1);
+            setBits += (ulong)BitOperations.PopCount((byte)(payload[fullBytes] & mask));
+        }
+
+        if (setBits * 100UL > (ulong)bits * 65UL)
+        {
+            throw new InvalidDataException("LockTierGuard Bloom filter is saturated (>65% fill).");
+        }
+
+        return new LockTierGuardBloomFilter(bits, hashes, count, payload.ToArray());
     }
 
     public bool MightContain(string value)

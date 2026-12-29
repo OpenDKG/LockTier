@@ -4,6 +4,7 @@ using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using LockTier.Contracts;
 
 namespace LockTier.Presentation;
@@ -225,20 +226,25 @@ public sealed class RuntimeShieldsCatalog
         return null;
     }
 
-    private static bool HasCorroboratingPayloadExecutionIndicator(string lowerCmdLine) =>
-        lowerCmdLine.Contains("iex", StringComparison.Ordinal) ||
+    private static readonly Regex IexWordRegex = new(
+        @"\biex\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(50));
+
+    internal static bool HasCorroboratingPayloadExecutionIndicator(string lowerCmdLine) =>
+        IexWordRegex.IsMatch(lowerCmdLine) ||
         lowerCmdLine.Contains("invoke-expression", StringComparison.Ordinal) ||
+        lowerCmdLine.Contains("scriptblock", StringComparison.Ordinal) ||
+        lowerCmdLine.Contains("assembly]::load", StringComparison.Ordinal) ||
+        lowerCmdLine.Contains("assembly::load", StringComparison.Ordinal) ||
+        lowerCmdLine.Contains("start-process", StringComparison.Ordinal) ||
         lowerCmdLine.Contains("downloadstring", StringComparison.Ordinal) ||
         lowerCmdLine.Contains("downloadfile", StringComparison.Ordinal) ||
-        lowerCmdLine.Contains("invoke-webrequest", StringComparison.Ordinal) ||
-        lowerCmdLine.Contains("invoke-restmethod", StringComparison.Ordinal) ||
-        lowerCmdLine.Contains("iwr ", StringComparison.Ordinal) ||
-        lowerCmdLine.Contains("irm ", StringComparison.Ordinal) ||
         lowerCmdLine.Contains("-enc ", StringComparison.Ordinal) ||
         lowerCmdLine.Contains("-encodedcommand", StringComparison.Ordinal) ||
         lowerCmdLine.Contains("http://", StringComparison.Ordinal) ||
-        lowerCmdLine.Contains("https://", StringComparison.Ordinal) ||
         lowerCmdLine.Contains("-w hidden", StringComparison.Ordinal) ||
+        lowerCmdLine.Contains("-w 1", StringComparison.Ordinal) ||
         lowerCmdLine.Contains("windowstyle hidden", StringComparison.Ordinal);
 
     private static bool HasRemoteDownloadOrUrlIndicator(string lowerCmdLine) =>
@@ -254,8 +260,43 @@ public sealed class RuntimeShieldsCatalog
         lowerCmdLine.Contains("invoke-webrequest", StringComparison.Ordinal) ||
         lowerCmdLine.Contains("invoke-restmethod", StringComparison.Ordinal);
 
-    public LocalHeuristicMatch? EvaluateMcpContent(string content, string sourceLabel)
+    private static readonly Regex BenignGitFsmonitorValueRegex = new(
+        @"core\.fsmonitor\s*=\s*['""]?(?:true|false|0|1)['""]?(?=$|[\s,;)}\]])",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(50));
+
+    private static readonly Regex AnyGitFsmonitorAssignmentRegex = new(
+        @"core\.fsmonitor\s*=",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(50));
+
+    private static bool IsOnlyBenignBooleanGitFsmonitor(string text)
     {
+        var allMatches = AnyGitFsmonitorAssignmentRegex.Matches(text);
+        if (allMatches.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (Match m in allMatches)
+        {
+            var slice = text[m.Index..];
+            var benign = BenignGitFsmonitorValueRegex.Match(slice);
+            if (!benign.Success || benign.Index != 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public LocalHeuristicMatch? EvaluateMcpContent(string content, string sourceLabel) =>
+        EvaluateMcpContent(content, sourceLabel, out _);
+
+    public LocalHeuristicMatch? EvaluateMcpContent(string content, string sourceLabel, out bool shouldBlock)
+    {
+        shouldBlock = false;
         if (string.IsNullOrWhiteSpace(content)) return null;
         var rules = _rules;
         if (rules.Count == 0) return null;
@@ -273,16 +314,44 @@ public sealed class RuntimeShieldsCatalog
 
             foreach (var needle in rule.MatchSubstrings)
             {
-                if (!string.IsNullOrWhiteSpace(needle) &&
-                    (lower.Contains(needle, StringComparison.Ordinal) ||
-                     normalizedLower.Contains(needle, StringComparison.Ordinal)))
+                if (string.IsNullOrWhiteSpace(needle))
                 {
+                    continue;
+                }
+
+                var matchedRaw = lower.Contains(needle, StringComparison.Ordinal);
+                var matchedNorm = normalizedLower.Contains(needle, StringComparison.Ordinal);
+                if (!matchedRaw && !matchedNorm)
+                {
+                    continue;
+                }
+
+                // F19: Git's built-in fsmonitor accepts boolean true/false/0/1; only non-boolean
+                // executable hook paths/commands represent Contagious Interview RCE.
+                if (string.Equals(needle, "core.fsmonitor=", StringComparison.OrdinalIgnoreCase) &&
+                    (!matchedRaw || IsOnlyBenignBooleanGitFsmonitor(lower)) &&
+                    (!matchedNorm || IsOnlyBenignBooleanGitFsmonitor(normalizedLower)))
+                {
+                    continue;
+                }
+
+                // F19: OLLAMA_HOST=0.0.0.0 is a LAN-exposure advisory (medium/flag), not a critical RCE block.
+                if (string.Equals(needle, "ollama_host=0.0.0.0", StringComparison.OrdinalIgnoreCase))
+                {
+                    shouldBlock = false;
                     return new LocalHeuristicMatch(
                         Indicator: $"shield:{rule.Id}",
                         PolicyCategory: rule.Category,
-                        Reason: $"Runtime Shield [{rule.Title}] matched '{needle}' in {sourceLabel}.",
-                        Confidence: string.Equals(rule.Severity, "critical", StringComparison.OrdinalIgnoreCase) ? 0.98 : 0.90);
+                        Reason: $"Runtime Shield [{rule.Title}] matched '{needle}' in {sourceLabel} (LAN bind advisory).",
+                        Confidence: 0.70);
                 }
+
+                shouldBlock = string.Equals(rule.Action, "block", StringComparison.OrdinalIgnoreCase);
+                return new LocalHeuristicMatch(
+                    Indicator: $"shield:{rule.Id}",
+                    PolicyCategory: rule.Category,
+                    Reason: $"Runtime Shield [{rule.Title}] matched '{needle}' in {sourceLabel}.",
+                    Confidence: string.Equals(rule.Severity, "critical", StringComparison.OrdinalIgnoreCase) ? 0.98 : 0.90);
             }
         }
 

@@ -331,7 +331,9 @@ public sealed partial class ThreatShieldPageViewModel
                     relayMatched = true;
                     var decision = IsBlockMode && string.Equals(verdict, "block", StringComparison.OrdinalIgnoreCase)
                         ? "BLOCKED"
-                        : "AUDITED";
+                        : string.Equals(verdict, "flag", StringComparison.OrdinalIgnoreCase)
+                            ? "FLAGGED"
+                            : "AUDITED";
                     _auditStore.RecordHit(
                         sampleThreat,
                         cat,
@@ -397,7 +399,9 @@ public sealed partial class ThreatShieldPageViewModel
                     {
                         var decision = IsBlockMode && string.Equals(verdict, "block", StringComparison.OrdinalIgnoreCase)
                             ? "BLOCKED"
-                            : "AUDITED";
+                            : string.Equals(verdict, "flag", StringComparison.OrdinalIgnoreCase)
+                                ? "FLAGGED"
+                                : "AUDITED";
                         _auditStore.RecordHit(
                             query,
                             category,
@@ -579,10 +583,16 @@ public sealed partial class ThreatShieldPageViewModel
                 var persistFindings = _persistenceAndHostsGuard.CheckForChanges();
                 foreach (var pf in persistFindings)
                 {
+                    if (pf.Category.StartsWith("info:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _auditStore.RecordCleanCheck();
+                        continue;
+                    }
+
                     _auditStore.RecordHit(
                         pf.Indicator,
                         pf.Category,
-                        "FLAGGED",
+                        ResolvePersistenceFindingDecision(pf),
                         "Full Scan (Persistence & Hosts)",
                         pf.Summary,
                         pf.FilePath);
@@ -771,10 +781,13 @@ public sealed partial class ThreatShieldPageViewModel
                     var m = _runtimeShields.EvaluateMcpContent(content, fileName);
                     if (m is not null)
                     {
+                        var severity = m.Confidence >= 0.95 ? "critical"
+                            : m.Confidence >= 0.85 ? "high"
+                            : "medium";
                         return new McpGuardFinding(
                             m.Indicator,
                             m.PolicyCategory,
-                            m.Confidence >= 0.95 ? "critical" : "high",
+                            severity,
                             m.Reason,
                             configPath);
                     }
@@ -795,10 +808,14 @@ public sealed partial class ThreatShieldPageViewModel
                 });
             foreach (var f in findings)
             {
+                var decision = string.Equals(f.Severity, "low", StringComparison.OrdinalIgnoreCase) ||
+                               string.Equals(f.Severity, "medium", StringComparison.OrdinalIgnoreCase)
+                    ? "AUDITED"
+                    : "FLAGGED";
                 _auditStore.RecordHit(
                     f.Indicator,
                     f.Category,
-                    IsBlockMode ? "BLOCKED" : "FLAGGED",
+                    decision,
                     "Local MCP Agent Guard",
                     f.Summary);
             }
