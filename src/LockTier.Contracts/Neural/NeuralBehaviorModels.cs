@@ -399,13 +399,7 @@ public static class NeuralModelVerifier
                 return new NeuralBundleVerificationResult(false, modelVersion, "manifest.json missing files inventory.", 0, schemaVersion);
             }
 
-            var filesToVerify = new List<string>(baseRequired);
-            if (string.Equals(schemaVersion, "2", StringComparison.Ordinal) &&
-                filesEl.TryGetProperty("endpoint_net_tokenizer.json", out var optTok) &&
-                optTok.ValueKind == JsonValueKind.Object)
-            {
-                filesToVerify.Add("endpoint_net_tokenizer.json");
-            }
+            var filesToVerify = ResolveFilesToVerify(schemaVersion, baseRequired, filesEl);
 
             foreach (var fileName in filesToVerify)
             {
@@ -549,13 +543,7 @@ public static class NeuralModelVerifier
                 return new NeuralBundleVerificationResult(false, modelVersion, "manifest.json missing files inventory.", 0, schemaVersion);
             }
 
-            var filesToVerify = new List<string>(requiredFiles);
-            if (string.Equals(schemaVersion, "2", StringComparison.Ordinal) &&
-                filesEl.TryGetProperty("endpoint_net_tokenizer.json", out var optTok) &&
-                optTok.ValueKind == JsonValueKind.Object)
-            {
-                filesToVerify.Add("endpoint_net_tokenizer.json");
-            }
+            var filesToVerify = ResolveFilesToVerify(schemaVersion, requiredFiles, filesEl);
 
             long totalBytes = 0;
             foreach (var fileName in filesToVerify)
@@ -677,6 +665,48 @@ public static class NeuralModelVerifier
             default:
                 return "null";
         }
+    }
+
+    private static List<string> ResolveFilesToVerify(
+        string schemaVersion,
+        IReadOnlyList<string> baseRequired,
+        JsonElement filesEl)
+    {
+        if (!string.Equals(schemaVersion, "2", StringComparison.Ordinal))
+        {
+            return new List<string>(baseRequired);
+        }
+
+        var hasTextTok = filesEl.TryGetProperty("text_agent_tokenizer.json", out var textTok) &&
+                         textTok.ValueKind == JsonValueKind.Object;
+        var hasEpTok = filesEl.TryGetProperty("endpoint_net_tokenizer.json", out var epTok) &&
+                       epTok.ValueKind == JsonValueKind.Object;
+        var hasSharedTok = filesEl.TryGetProperty("tokenizer.json", out var sharedTok) &&
+                           sharedTok.ValueKind == JsonValueKind.Object;
+
+        var filesToVerify = new List<string>(baseRequired.Count + 2);
+        foreach (var fileName in baseRequired)
+        {
+            if (string.Equals(fileName, "tokenizer.json", StringComparison.Ordinal) &&
+                hasTextTok && hasEpTok && !hasSharedTok)
+            {
+                continue;
+            }
+
+            filesToVerify.Add(fileName);
+        }
+
+        if (hasTextTok)
+        {
+            filesToVerify.Add("text_agent_tokenizer.json");
+        }
+
+        if (hasEpTok)
+        {
+            filesToVerify.Add("endpoint_net_tokenizer.json");
+        }
+
+        return filesToVerify;
     }
 
     private static bool IsReparsePointInPath(string path) =>
