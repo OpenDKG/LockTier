@@ -482,7 +482,7 @@ jobs:
             rid: osx-x64
             expected_arch: x86_64
             artifact: locktier-macos-intel
-          - runner: macos-26
+          - runner: [self-hosted, macOS, ARM64, locktier-macos-release]
             rid: osx-arm64
             expected_arch: arm64
             artifact: locktier-macos-apple-silicon
@@ -590,7 +590,7 @@ jobs:
           ./artifacts/publish/companions/locktier-neurald --check-ort --ort-dylib artifacts/publish/companions/libonnxruntime.dylib
       - name: Package, sign and verify ${{ matrix.rid }}
         run: |
-          sudo sntp -sS time.apple.com || true
+          sudo -n sntp -sS time.apple.com || true
           version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props)
           test -n "$version"
           build=33
