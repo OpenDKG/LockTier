@@ -402,13 +402,16 @@ public static class NeuralBehaviorFeatureExtractor
                     continue;
                 }
 
-                // Exclude 0.0.0.0/8, loopback 127.0.0.0/8, RFC1918, and link-local 169.254.0.0/16.
+                // Exclude 0.0.0.0/8, loopback 127.0.0.0/8, RFC1918, link-local 169.254.0.0/16,
+                // Tailscale/CGNAT 100.64.0.0/10, and multicast 224.0.0.0/4.
                 if (a == 0
                     || a == 127
                     || a == 10
                     || (a == 192 && b == 168)
                     || (a == 172 && b is >= 16 and <= 31)
-                    || (a == 169 && b == 254))
+                    || (a == 169 && b == 254)
+                    || (a == 100 && b is >= 64 and <= 127)
+                    || a is >= 224 and <= 239)
                 {
                     continue;
                 }

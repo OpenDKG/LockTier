@@ -51,6 +51,8 @@ const STATE_FLOATS: usize = GRU_LAYERS * GRU_HIDDEN; // 512 f32 = 2,048 bytes pe
 const BENIGN_HIDDEN_STATE_DECAY: f32 = 0.45;
 const BENIGN_PRE_STEP_DECAY: f32 = 0.50;
 const BENIGN_HIDDEN_STATE_CLAMP: f32 = 2.0;
+const DEFAULT_TAU_ACTIVE_SECS: f32 = 300.0;
+const DEFAULT_TAU_PASSIVE_SECS: f32 = 60.0;
 const EDGE_MAX_HISTORY_STEPS: usize = 12;
 const EDGE_ESCALATION_THRESHOLD: f32 = 0.35;
 const CROSS_SURFACE_TAINT_CAPACITY: usize = 512;
@@ -93,6 +95,10 @@ struct SurfaceCalibration {
     high_confidence_threshold: Option<f32>,
     #[serde(default)]
     single_shot_rescue_threshold: Option<f32>,
+    #[serde(default)]
+    tau_active_seconds: Option<f32>,
+    #[serde(default)]
+    tau_passive_seconds: Option<f32>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -159,6 +165,19 @@ impl CalibrationConfig {
             .unwrap_or(0.20)
             .clamp(0.05, 0.50);
         (temp, adv, high, rescue)
+    }
+
+    fn effective_tau_seconds(&self, surface: &str) -> (f32, f32) {
+        let ov = self.per_surface.get(surface);
+        let tau_active = ov
+            .and_then(|s| s.tau_active_seconds)
+            .unwrap_or(DEFAULT_TAU_ACTIVE_SECS)
+            .clamp(5.0, 86_400.0);
+        let tau_passive = ov
+            .and_then(|s| s.tau_passive_seconds)
+            .unwrap_or(DEFAULT_TAU_PASSIVE_SECS)
+            .clamp(5.0, 86_400.0);
+        (tau_active, tau_passive)
     }
 }
 
@@ -267,6 +286,7 @@ struct EntityStates {
     active: LruCache<String, Vec<f32>>,
     passive: LruCache<String, Vec<f32>>,
     consecutive_benign: HashMap<String, u32>,
+    last_seen: HashMap<String, Instant>,
 }
 
 impl EntityStates {
@@ -278,6 +298,7 @@ impl EntityStates {
             active: LruCache::new(NonZeroUsize::new(active_cap).unwrap()),
             passive: LruCache::new(NonZeroUsize::new(passive_cap).unwrap()),
             consecutive_benign: HashMap::new(),
+            last_seen: HashMap::new(),
         }
     }
 
@@ -292,12 +313,28 @@ impl EntityStates {
         self.active.peek(key).is_some()
     }
 
+    fn elapsed_since_last_seen(&self, key: &str, now: Instant) -> Option<f32> {
+        self.last_seen
+            .get(key)
+            .map(|&ts| now.saturating_duration_since(ts).as_secs_f32())
+    }
+
+    #[cfg(test)]
     fn insert(&mut self, key: String, value: Vec<f32>, active: bool) -> bool {
-        if active {
+        self.insert_at(key, value, active, Instant::now())
+    }
+
+    fn insert_at(&mut self, key: String, value: Vec<f32>, active: bool, now: Instant) -> bool {
+        let demoted = if active {
             self.consecutive_benign.remove(&key);
             self.passive.pop(&key);
-            if let Some((evicted, _)) = self.active.push(key, value) {
-                self.consecutive_benign.remove(&evicted);
+            if let Some((evicted, _)) = self.active.push(key.clone(), value) {
+                if evicted != key {
+                    self.consecutive_benign.remove(&evicted);
+                    if self.passive.peek(&evicted).is_none() {
+                        self.last_seen.remove(&evicted);
+                    }
+                }
             }
             false
         } else if self.active.peek(&key).is_some() {
@@ -306,23 +343,34 @@ impl EntityStates {
             if *count >= 4 {
                 self.active.pop(&key);
                 self.consecutive_benign.remove(&key);
-                self.passive.put(key, value);
+                if let Some((evicted, _)) = self.passive.push(key.clone(), value) {
+                    if evicted != key && self.active.peek(&evicted).is_none() {
+                        self.last_seen.remove(&evicted);
+                    }
+                }
                 true
             } else {
-                self.active.put(key, value);
+                self.active.put(key.clone(), value);
                 false
             }
         } else {
             self.consecutive_benign.remove(&key);
-            self.passive.put(key, value);
+            if let Some((evicted, _)) = self.passive.push(key.clone(), value) {
+                if evicted != key && self.active.peek(&evicted).is_none() {
+                    self.last_seen.remove(&evicted);
+                }
+            }
             false
-        }
+        };
+        self.last_seen.insert(key, now);
+        demoted
     }
 
     fn remove(&mut self, key: &str) {
         self.active.pop(key);
         self.passive.pop(key);
         self.consecutive_benign.remove(key);
+        self.last_seen.remove(key);
     }
 
     fn len(&self) -> usize {
@@ -385,6 +433,20 @@ impl EntityHistory {
             return self.active.get(key);
         }
         self.passive.get(key)
+    }
+
+    fn demote(&mut self, key: &str) -> bool {
+        if let Some(hist) = self.active.pop(key) {
+            self.passive.put(key.to_string(), hist);
+            true
+        } else {
+            false
+        }
+    }
+
+    #[cfg(test)]
+    fn is_active(&self, key: &str) -> bool {
+        self.active.peek(key).is_some()
     }
 
     fn remove(&mut self, key: &str) {
@@ -468,6 +530,17 @@ impl CrossSurfaceTaintCache {
 
     fn record_at(&mut self, key: String, now: Instant) {
         self.entries.put(key, now);
+    }
+
+    fn has_fresh_taint_for_entity(&mut self, key: &str, now: Instant, window_seconds: u64) -> bool {
+        let ttl = Duration::from_secs(window_seconds.clamp(1, 600));
+        if let Some(&ts) = self.entries.peek(key) {
+            if now.saturating_duration_since(ts) <= ttl {
+                return true;
+            }
+            self.entries.pop(key);
+        }
+        false
     }
 
     fn has_fresh_taint(&mut self, now: Instant, window_seconds: u64) -> bool {
@@ -1007,6 +1080,20 @@ fn decay_hidden_state(state: &mut [f32], factor: f32, max_abs: f32) {
     }
 }
 
+fn apply_wall_clock_decay(state: &mut [f32], elapsed_secs: f32, tau_secs: f32) {
+    if !elapsed_secs.is_finite() || elapsed_secs <= 0.0 || !tau_secs.is_finite() || tau_secs <= 0.0 {
+        return;
+    }
+    let factor = (-elapsed_secs / tau_secs).exp().clamp(0.0, 1.0);
+    for v in state.iter_mut() {
+        if !v.is_finite() {
+            *v = 0.0;
+        } else {
+            *v *= factor;
+        }
+    }
+}
+
 impl Engine {
     #[allow(dead_code)]
     fn load(ort_env: &Environment, bundle_dir: &Path, threads: usize) -> Result<Self, String> {
@@ -1118,6 +1205,7 @@ impl Engine {
         let surface_name = resolve_surface_name(&req);
         let (temp, adv_threshold, high_threshold, rescue_threshold) =
             self.calibration.effective_surface(&surface_name);
+        let (tau_active, tau_passive) = self.calibration.effective_tau_seconds(&surface_name);
         let target_kind = SpecialistKind::for_surface(&surface_name);
         let runtime = match &mut self.mode {
             EngineMode::Legacy(rt) => rt,
@@ -1169,6 +1257,7 @@ impl Engine {
 
         let entity_key = entity_key(&req.entity_id);
         let clean_dt = req.delta_t.clamp(0.0, 86_400.0);
+        let now_inst = Instant::now();
         let was_active = !stateless && runtime.states.is_active(&entity_key);
         let mut h_in_vec = if stateless {
             vec![0.0f32; STATE_FLOATS]
@@ -1179,8 +1268,14 @@ impl Engine {
                 .cloned()
                 .unwrap_or_else(|| vec![0.0f32; STATE_FLOATS])
         };
-        if !stateless && !was_active && low_static_risk {
-            decay_hidden_state(&mut h_in_vec, BENIGN_PRE_STEP_DECAY, BENIGN_HIDDEN_STATE_CLAMP);
+        if !stateless {
+            if let Some(elapsed_secs) = runtime.states.elapsed_since_last_seen(&entity_key, now_inst) {
+                let tau = if was_active { tau_active } else { tau_passive };
+                apply_wall_clock_decay(&mut h_in_vec, elapsed_secs, tau);
+            }
+            if !was_active && low_static_risk {
+                decay_hidden_state(&mut h_in_vec, BENIGN_PRE_STEP_DECAY, BENIGN_HIDDEN_STATE_CLAMP);
+            }
         }
         let h_in_l2 = l2_norm(&h_in_vec);
 
@@ -1208,8 +1303,17 @@ impl Engine {
         let mut advisory = risk_score >= adv_threshold;
         let mut high_confidence = risk_score >= high_threshold;
 
+        let has_entity_taint = self.calibration.cross_surface.enabled
+            && self.taint_cache.has_fresh_taint_for_entity(
+                &entity_key,
+                now_inst,
+                self.calibration.cross_surface.window_seconds,
+            );
+        let rescue_eligible_surface = is_mcp_agent_tool
+            || ((surface_name == "network_flow" || surface_name == "process_spawn") && !has_entity_taint);
+
         let mut rescued = false;
-        if !stateless && is_mcp_agent_tool && advisory && low_static_risk && (was_active || h_in_l2 > 0.5) {
+        if !stateless && rescue_eligible_surface && advisory && low_static_risk && (was_active || h_in_l2 > 0.5) {
             let ss_emb_tensor = Tensor::from_array(([1usize, emb_vec.len()], emb_vec))
                 .map_err(|e| format!("single-shot emb tensor: {e}"))?;
             let ss_dt_tensor = Tensor::from_array(([1usize, 1usize], vec![clean_dt]))
@@ -1240,7 +1344,6 @@ impl Engine {
         // Cross-surface taint correlation: never boost benign low_static_risk flows!
         let mut cross_surface_correlated = false;
         if self.calibration.cross_surface.enabled {
-            let now_inst = Instant::now();
             if (surface_name == "clipboard_event" || surface_name == "mcp_agent_tool")
                 && (advisory || high_confidence)
             {
@@ -1268,11 +1371,15 @@ impl Engine {
             if rescued || (!advisory && !high_confidence && low_static_risk) {
                 decay_hidden_state(&mut h_out_vec, BENIGN_HIDDEN_STATE_DECAY, BENIGN_HIDDEN_STATE_CLAMP);
             }
-            let demoted = runtime.states.insert(entity_key.clone(), h_out_vec, advisory || high_confidence);
+            let demoted = runtime
+                .states
+                .insert_at(entity_key.clone(), h_out_vec, advisory || high_confidence, now_inst);
             if demoted {
                 runtime.emb_history.remove(&entity_key);
+            } else if rescued {
+                runtime.emb_history.demote(&entity_key);
             }
-            let history_active = advisory || high_confidence || risk_score >= EDGE_ESCALATION_THRESHOLD;
+            let history_active = !rescued && (advisory || high_confidence || risk_score >= EDGE_ESCALATION_THRESHOLD);
             runtime.emb_history.push_step(
                 entity_key.clone(),
                 q_emb,
@@ -2512,5 +2619,77 @@ mod tests {
         assert!(cache.has_fresh_taint(now + Duration::from_secs(30), 60));
         assert!(!cache.has_fresh_taint(now + Duration::from_secs(90), 60));
         assert_eq!(cache.len(), 0);
+    }
+
+    #[test]
+    fn wall_clock_decay_tracks_last_seen_and_respects_active_vs_passive_tau() {
+        let mut states = EntityStates::new(16);
+        let t0 = Instant::now();
+        states.insert_at("active-ent".to_string(), vec![1.0f32; STATE_FLOATS], true, t0);
+        states.insert_at("passive-ent".to_string(), vec![1.0f32; STATE_FLOATS], false, t0);
+
+        let t_later = t0 + Duration::from_secs(60);
+        let active_elapsed = states.elapsed_since_last_seen("active-ent", t_later).unwrap();
+        let passive_elapsed = states.elapsed_since_last_seen("passive-ent", t_later).unwrap();
+        assert!((active_elapsed - 60.0).abs() < 1e-3);
+        assert!((passive_elapsed - 60.0).abs() < 1e-3);
+
+        let mut h_active = vec![1.0f32; 8];
+        let mut h_passive = vec![1.0f32; 8];
+        apply_wall_clock_decay(&mut h_active, active_elapsed, DEFAULT_TAU_ACTIVE_SECS);
+        apply_wall_clock_decay(&mut h_passive, passive_elapsed, DEFAULT_TAU_PASSIVE_SECS);
+
+        // Active entity decays slower (tau=300s -> e^-0.2 ~ 0.8187) than passive (tau=60s -> e^-1 ~ 0.3679).
+        assert!((h_active[0] - (-60.0f32 / 300.0).exp()).abs() < 1e-4);
+        assert!((h_passive[0] - (-60.0f32 / 60.0).exp()).abs() < 1e-4);
+        assert!(h_active[0] > h_passive[0]);
+
+        // Configurable per-surface tau overrides in SurfaceCalibration.
+        let cal: CalibrationConfig = serde_json::from_str(
+            r#"{
+                "modelVersion": "2.0.0",
+                "temperature": 1.0,
+                "advisoryThreshold": 0.60,
+                "highConfidenceThreshold": 0.85,
+                "maxEntities": 512,
+                "maxTextTokens": 96,
+                "numFeatures": 32,
+                "perSurface": {
+                    "network_flow": {
+                        "tauActiveSeconds": 450.0,
+                        "tauPassiveSeconds": 90.0
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let (ta, tp) = cal.effective_tau_seconds("network_flow");
+        assert!((ta - 450.0).abs() < 1e-4);
+        assert!((tp - 90.0).abs() < 1e-4);
+        let (da, dp) = cal.effective_tau_seconds("process_spawn");
+        assert!((da - DEFAULT_TAU_ACTIVE_SECS).abs() < 1e-4);
+        assert!((dp - DEFAULT_TAU_PASSIVE_SECS).abs() < 1e-4);
+    }
+
+    #[test]
+    fn emb_history_demote_moves_entity_to_passive_and_entity_taint_check_is_scoped() {
+        let mut history = EntityHistory::new(20);
+        history.push_step("ent".to_string(), vec![1u8; 128], 0.5, 0.2, true, EDGE_MAX_HISTORY_STEPS);
+        assert!(history.is_active("ent"));
+        assert!(history.demote("ent"));
+        assert!(!history.is_active("ent"));
+        assert!(history.get("ent").is_some());
+
+        // Subsequent passive push keeps entity in passive tier rather than re-promoting to active.
+        history.push_step("ent".to_string(), vec![2u8; 128], 0.5, 0.2, false, EDGE_MAX_HISTORY_STEPS);
+        assert!(!history.is_active("ent"));
+        assert_eq!(history.get("ent").unwrap().len(), 2);
+
+        let mut cache = CrossSurfaceTaintCache::new(8);
+        let now = Instant::now();
+        cache.record_at("tainted-ent".to_string(), now);
+        assert!(cache.has_fresh_taint_for_entity("tainted-ent", now + Duration::from_secs(10), 60));
+        assert!(!cache.has_fresh_taint_for_entity("clean-ent", now + Duration::from_secs(10), 60));
+        assert!(!cache.has_fresh_taint_for_entity("tainted-ent", now + Duration::from_secs(90), 60));
     }
 }
