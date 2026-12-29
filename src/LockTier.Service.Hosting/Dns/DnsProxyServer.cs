@@ -590,7 +590,7 @@ public sealed class DnsProxyServer : IAsyncDisposable
                             client.Client.RemoteEndPoint as IPEndPoint,
                             tcp: true,
                             cancellationToken);
-                        response = DnsProtocol.BuildResponse(query, parsed.QuestionEnd, 3);
+                        response = DnsProtocol.BuildBlockedNxDomainWithSoa(query, parsed.QuestionEnd);
                     }
                     else
                     {
@@ -1248,7 +1248,7 @@ public sealed class DnsProxyServer : IAsyncDisposable
             RecordBlocked(parsed.Domain, decision, request.RemoteEndPoint, tcp: false, cancellationToken);
             await SendAsync(
                 client,
-                DnsProtocol.BuildResponse(query, parsed.QuestionEnd, 3),
+                DnsProtocol.BuildBlockedNxDomainWithSoa(query, parsed.QuestionEnd),
                 request.RemoteEndPoint).ConfigureAwait(false);
             return;
         }

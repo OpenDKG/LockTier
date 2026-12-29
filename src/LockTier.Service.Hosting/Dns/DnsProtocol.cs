@@ -104,6 +104,70 @@ internal static class DnsProtocol
         return response;
     }
 
+    public const uint BlockedNegativeCacheTtlSeconds = 60;
+
+    // Pre-encoded wire-format DNS names for RFC 2308 Authority SOA:
+    // MNAME = locktier.blocked. (18 bytes)
+    // RNAME = hostmaster.locktier.blocked. (29 bytes)
+    private static readonly byte[] BlockedSoaMname =
+    [
+        8, (byte)'l', (byte)'o', (byte)'c', (byte)'k', (byte)'t', (byte)'i', (byte)'e', (byte)'r',
+        7, (byte)'b', (byte)'l', (byte)'o', (byte)'c', (byte)'k', (byte)'e', (byte)'d',
+        0,
+    ];
+
+    private static readonly byte[] BlockedSoaRname =
+    [
+        10, (byte)'h', (byte)'o', (byte)'s', (byte)'t', (byte)'m', (byte)'a', (byte)'s', (byte)'t', (byte)'e', (byte)'r',
+        8, (byte)'l', (byte)'o', (byte)'c', (byte)'k', (byte)'t', (byte)'i', (byte)'e', (byte)'r',
+        7, (byte)'b', (byte)'l', (byte)'o', (byte)'c', (byte)'k', (byte)'e', (byte)'d',
+        0,
+    ];
+
+    /// <summary>
+    /// Builds an RFC 2308 compliant NXDOMAIN response with an Authority SOA record (NSCOUNT=1,
+    /// TTL=60s, MINIMUM=60s) so OS stub resolvers (such as Windows <c>dnscache</c>) negatively
+    /// cache blocked tracker domains for 60 seconds instead of re-querying 400+ times/minute.
+    /// </summary>
+    public static byte[] BuildBlockedNxDomainWithSoa(
+        ReadOnlySpan<byte> query,
+        int questionEnd,
+        uint negativeTtlSeconds = BlockedNegativeCacheTtlSeconds)
+    {
+        var baseLen = Math.Clamp(questionEnd, HeaderLength, query.Length);
+        var rdataLen = BlockedSoaMname.Length + BlockedSoaRname.Length + 20;
+        // Authority RR: NAME(1 byte root 0x00) + TYPE(2) + CLASS(2) + TTL(4) + RDLENGTH(2) + RDATA
+        var rrLen = 1 + 2 + 2 + 4 + 2 + rdataLen;
+        var response = new byte[baseLen + rrLen];
+        query[..baseLen].CopyTo(response);
+
+        var flags = BinaryPrimitives.ReadUInt16BigEndian(response.AsSpan(2, 2));
+        // Keep RD, set QR and RA, set RCODE = 3 (NXDOMAIN).
+        flags = (ushort)((flags & 0x0100) | 0x8080 | 3);
+        BinaryPrimitives.WriteUInt16BigEndian(response.AsSpan(2, 2), flags);
+
+        BinaryPrimitives.WriteUInt16BigEndian(response.AsSpan(6, 2), 0); // ANCOUNT = 0
+        BinaryPrimitives.WriteUInt16BigEndian(response.AsSpan(8, 2), 1); // NSCOUNT = 1 (Authority SOA)
+        BinaryPrimitives.WriteUInt16BigEndian(response.AsSpan(10, 2), 0); // ARCOUNT = 0
+
+        var pos = baseLen;
+        response[pos++] = 0x00; // NAME = "." (root)
+        BinaryPrimitives.WriteUInt16BigEndian(response.AsSpan(pos, 2), 6); pos += 2; // TYPE = SOA (6)
+        BinaryPrimitives.WriteUInt16BigEndian(response.AsSpan(pos, 2), 1); pos += 2; // CLASS = IN (1)
+        BinaryPrimitives.WriteUInt32BigEndian(response.AsSpan(pos, 4), negativeTtlSeconds); pos += 4; // TTL
+        BinaryPrimitives.WriteUInt16BigEndian(response.AsSpan(pos, 2), (ushort)rdataLen); pos += 2; // RDLENGTH
+
+        BlockedSoaMname.CopyTo(response.AsSpan(pos)); pos += BlockedSoaMname.Length;
+        BlockedSoaRname.CopyTo(response.AsSpan(pos)); pos += BlockedSoaRname.Length;
+        BinaryPrimitives.WriteUInt32BigEndian(response.AsSpan(pos, 4), 1); pos += 4; // SERIAL
+        BinaryPrimitives.WriteUInt32BigEndian(response.AsSpan(pos, 4), 3600); pos += 4; // REFRESH
+        BinaryPrimitives.WriteUInt32BigEndian(response.AsSpan(pos, 4), 600); pos += 4; // RETRY
+        BinaryPrimitives.WriteUInt32BigEndian(response.AsSpan(pos, 4), 86400); pos += 4; // EXPIRE
+        BinaryPrimitives.WriteUInt32BigEndian(response.AsSpan(pos, 4), negativeTtlSeconds); // MINIMUM
+
+        return response;
+    }
+
     public static byte[] BuildError(ReadOnlySpan<byte> query, byte responseCode)
     {
         if (query.Length < HeaderLength)

@@ -329,6 +329,11 @@ public sealed class PrivacyShieldController : IAsyncDisposable
                 }
 
                 running?.UpdatePolicy(updatedPolicy);
+                if (HasNewlyAllowedDomains(previous.AllowedDomains, normalized.AllowedDomains))
+                {
+                    // Flush OS stub resolver negative cache (RFC 2308 60s SOA) so explicit Allow takes effect immediately.
+                    _ = Task.Run(FlushLocalOsDnsCacheBestEffort, CancellationToken.None);
+                }
                 EnsureConfiguredAdapterDns();
                 await SyncEncryptedDnsBypassRulesLockedAsync(normalized, cancellationToken).ConfigureAwait(false);
                 if (ShouldAutoUpdateSources())
@@ -1153,6 +1158,65 @@ public sealed class PrivacyShieldController : IAsyncDisposable
             PreferredAdapterAlias = settings.PreferredAdapterAlias?.Trim() ?? string.Empty,
             AutoUpdateIntervalHours = Math.Clamp(settings.AutoUpdateIntervalHours, 1, 168),
         };
+    }
+
+    internal static bool HasNewlyAllowedDomains(
+        IReadOnlyList<string>? previousAllowed,
+        IReadOnlyList<string>? nextAllowed)
+    {
+        if (nextAllowed is null || nextAllowed.Count == 0)
+        {
+            return false;
+        }
+
+        if (previousAllowed is null || previousAllowed.Count == 0)
+        {
+            return true;
+        }
+
+        var prevSet = new HashSet<string>(previousAllowed, StringComparer.OrdinalIgnoreCase);
+        foreach (var domain in nextAllowed)
+        {
+            if (!prevSet.Contains(domain))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void FlushLocalOsDnsCacheBestEffort()
+    {
+        try
+        {
+            System.Diagnostics.ProcessStartInfo psi;
+            if (OperatingSystem.IsWindows())
+            {
+                var sysDir = Environment.GetFolderPath(Environment.SpecialFolder.System);
+                var ipconfig = string.IsNullOrWhiteSpace(sysDir) ? "ipconfig.exe" : Path.Combine(sysDir, "ipconfig.exe");
+                psi = new System.Diagnostics.ProcessStartInfo(ipconfig, "/flushdns");
+            }
+            else if (OperatingSystem.IsMacOS())
+            {
+                psi = new System.Diagnostics.ProcessStartInfo("/usr/bin/dscacheutil", "-flushcache");
+            }
+            else
+            {
+                psi = new System.Diagnostics.ProcessStartInfo("resolvectl", "flush-caches");
+            }
+
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            using var proc = System.Diagnostics.Process.Start(psi);
+            proc?.WaitForExit(3000);
+        }
+        catch
+        {
+            // Best-effort cache flush; never fail policy updates if the OS tool is unavailable.
+        }
     }
 
     private async Task SyncEncryptedDnsBypassRulesLockedAsync(
