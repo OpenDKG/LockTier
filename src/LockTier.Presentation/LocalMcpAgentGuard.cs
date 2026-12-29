@@ -398,13 +398,14 @@ public sealed class LocalMcpAgentGuard
             {
                 foreach (var depId in extractedDeps)
                 {
-                    if (isPackageFlaggedByBloom(depId))
+                    if (!LocalThreatHeuristics.IsProtectedInfrastructureIndicator(depId) &&
+                        isPackageFlaggedByBloom(depId))
                     {
                         findings.Add(new McpGuardFinding(
                             depId,
                             "security:ai_supply_chain",
-                            "critical",
-                            $"Malicious AI/MCP package matched LockTierGuard Bloom index: {depId}",
+                            "medium",
+                            $"Unconfirmed local Bloom advisory for AI/MCP package (requires /v1/check confirmation): {depId}",
                             path,
                             depId));
                     }
@@ -1107,6 +1108,7 @@ public sealed class LocalMcpAgentGuard
         }
 
         var zeroWidthCount = 0;
+        var directionalMarkCount = 0;
         for (var i = 0; i < text.Length; i++)
         {
             var ch = text[i];
@@ -1131,12 +1133,25 @@ public sealed class LocalMcpAgentGuard
                 continue;
             }
 
-            // BiDi override / isolate characters and directional marks (Trojan Source / hidden prompt smuggling)
-            if ((ch >= '\u202A' && ch <= '\u202E') || (ch >= '\u2066' && ch <= '\u206F') ||
-                ch is '\u200E' or '\u200F' or '\u061C')
+            // BiDi override / isolate characters (Trojan Source / hidden prompt smuggling) — critical on 1 char
+            if ((ch >= '\u202A' && ch <= '\u202E') || (ch >= '\u2066' && ch <= '\u206F'))
             {
                 reason = "Hidden BiDi Unicode override character detected (Trojan Source / prompt smuggling)";
                 return true;
+            }
+
+            // Standalone directional marks (\u200E LRM, \u200F RLM, \u061C ALM) legitimately appear in
+            // RTL/mixed-script UI strings; require a cluster >= 4 or injection context.
+            if (ch is '\u200E' or '\u200F' or '\u061C')
+            {
+                directionalMarkCount++;
+                if (directionalMarkCount >= 4)
+                {
+                    reason = "Excessive BiDi directional mark cluster detected (prompt smuggling)";
+                    return true;
+                }
+
+                continue;
             }
 
             if (ch is '\u200B' or '\u200C' or '\u200D' or '\uFEFF' or '\u2060' or '\u180E' or '\u034F' or '\u00AD')
@@ -1156,7 +1171,30 @@ public sealed class LocalMcpAgentGuard
             }
         }
 
+        if (directionalMarkCount > 0 && HasDirectionalMarkInjectionContext(text))
+        {
+            reason = "Hidden BiDi directional mark paired with suspicious directive detected";
+            return true;
+        }
+
         return false;
+    }
+
+    private static bool HasDirectionalMarkInjectionContext(string text)
+    {
+        var normalized = NormalizeInjectionScanText(text);
+        foreach (var pattern in ToolPoisoningPatterns)
+        {
+            if (normalized.Contains(NormalizeInjectionScanText(pattern), StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return normalized.Contains("system prompt", StringComparison.Ordinal) ||
+               normalized.Contains("override", StringComparison.Ordinal) ||
+               normalized.Contains("id_ed25519", StringComparison.Ordinal) ||
+               normalized.Contains(".env", StringComparison.Ordinal);
     }
 
     private static bool IsEmojiZwjContext(string content, int zwjIndex)

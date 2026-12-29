@@ -290,8 +290,14 @@ public static class LocalDataProtectionGuard
 
         if (string.Equals(secretType, "Hardcoded Password / Secret", StringComparison.Ordinal))
         {
+            if (IsTypeAnnotationOrEnvConfigCall(rawSecretValue))
+            {
+                return true;
+            }
+
             var fullLineRhs = ExtractFullLineRhs(fullContent, matchIndex, rawMatch);
-            if (fullLineRhs is not null && IsVaultOrTemplatePlaceholder(fullLineRhs))
+            if (fullLineRhs is not null &&
+                (IsVaultOrTemplatePlaceholder(fullLineRhs) || IsTypeAnnotationOrEnvConfigCall(fullLineRhs)))
             {
                 return true;
             }
@@ -546,6 +552,28 @@ public static class LocalDataProtectionGuard
         @"^(?:System\.)?Environment\.GetEnvironmentVariable\(\s*""[A-Za-z_][A-Za-z0-9_]*""(?:\s*,\s*EnvironmentVariableTarget\.[A-Za-z]+)?\s*\)$",
         RegexOptions.Compiled,
         RegexTimeout);
+
+    private static readonly Regex TypeAnnotationExactRegex = new(
+        @"^(?:string(?:\s*\|\s*(?:undefined|null))?\??|str(?:\s*\|\s*None)?|Optional\[\s*str\s*\]|SecretStr|z\.string\(\)(?:\.[A-Za-z_][A-Za-z0-9_]*\([^)]*\))*)$",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static readonly Regex EnvOrConfigLookupCallExactRegex = new(
+        @"^(?:os\.getenv|os\.Getenv|config\.get|cfg\.get|settings\.get|env\.get|viper\.GetString|System\.getenv|std::env::var|env::var)\(\s*(?:'[A-Za-z0-9_.:-]+'|""[A-Za-z0-9_.:-]+"")(?:\s*,\s*(?:None|null|undefined|''|""""))?\s*\)$|^process\.env\.[A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\?\?|\|\|)\s*(?:''|""""|undefined|null))?$",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    internal static bool IsTypeAnnotationOrEnvConfigCall(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        var trimmed = value.Trim().TrimEnd(',', ';').Trim();
+        return TypeAnnotationExactRegex.IsMatch(trimmed) ||
+               EnvOrConfigLookupCallExactRegex.IsMatch(trimmed);
+    }
 
     internal static bool IsSkUuidOrKebabSlug(string rawMatch)
     {

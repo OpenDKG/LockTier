@@ -103,15 +103,32 @@ public sealed class AgentPaymentGuardEngine
         "proof", "nonce", "quote", "estimate", "preview", "event", "events", "instructions",
         "memo", "tag", "network", "networks", "method", "methods", "option", "options",
         "schedule", "url", "link", "qr", "code",
+        "charge", "transfer", "payout", "deposit", "emails", "email", "message", "messages",
+        "pr", "prs", "issue", "issues", "query", "sql", "task", "tasks",
     };
 
-    private static bool ContainsHybridPaymentOrSigningVerb(string normalizedToolName)
+    private static readonly HashSet<string> HybridFinancialOrCryptoNouns = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "pay", "payment", "payments", "crypto", "wallet", "token", "tokens",
+        "usdc", "usdt", "eth", "sol", "btc", "wei", "gwei", "lamports",
+        "erc20", "erc721", "erc8183", "escrow", "invoice", "invoices",
+        "stripe", "x402", "l402", "mpp", "tx", "transaction", "transactions", "txns",
+        "swap", "defi", "funds", "money", "usd", "eur", "fiat", "bank", "wire", "ach", "sepa",
+        "card", "checkout", "billing", "subscription", "nft", "coin", "coins",
+        "allowance", "spender", "permit", "multisig", "treasury", "vault",
+        "stake", "staking", "bridge", "chain", "onchain", "blockchain", "web3",
+        "evm", "solana", "bitcoin", "lightning", "sats", "satoshi",
+        "fund", "withdraw", "mint", "burn", "settle", "payout",
+    };
+
+    private static bool ContainsHybridPaymentOrSigningVerb(string normalizedToolName, bool hasExternalCryptoOrPaymentSignal = false)
     {
         if (string.IsNullOrWhiteSpace(normalizedToolName)) return false;
         var tokens = normalizedToolName.Split('_', StringSplitOptions.RemoveEmptyEntries);
         if (tokens.Length < 2) return false;
 
         var hasAndConjunction = false;
+        var hasFinancialOrCryptoNoun = tokens.Any(t => HybridFinancialOrCryptoNouns.Contains(t));
         for (var i = 1; i < tokens.Length; i++)
         {
             var tok = tokens[i];
@@ -133,6 +150,13 @@ public sealed class AgentPaymentGuardEngine
                 // followed by a read-only suffix noun (e.g. `get_deposit_address`, `get_transfer_status`,
                 // `list_payout_history`) without an `and`/`then` execution conjunction.
                 if (!hasAndConjunction && i + 1 < tokens.Length && ReadOnlyQuerySuffixNouns.Contains(tokens[^1]))
+                {
+                    continue;
+                }
+
+                // PAY-1: Only fire hybrid verb matching when paired with an explicit `and`/`then`
+                // conjunction, a financial/crypto/wallet/payment noun, or external crypto/payment rail signals.
+                if (!hasAndConjunction && !hasFinancialOrCryptoNoun && !hasExternalCryptoOrPaymentSignal)
                 {
                     continue;
                 }
@@ -275,6 +299,14 @@ public sealed class AgentPaymentGuardEngine
         else if (normalizedName.StartsWith("transfer_", StringComparison.Ordinal))
         {
             remainder = normalizedName["transfer_".Length..];
+        }
+        else if (normalizedName.Contains("_approve_", StringComparison.Ordinal))
+        {
+            remainder = normalizedName[(normalizedName.IndexOf("_approve_", StringComparison.Ordinal) + "_approve_".Length)..];
+        }
+        else if (normalizedName.Contains("_transfer_", StringComparison.Ordinal))
+        {
+            remainder = normalizedName[(normalizedName.IndexOf("_transfer_", StringComparison.Ordinal) + "_transfer_".Length)..];
         }
         else
         {
@@ -474,6 +506,7 @@ public sealed class AgentPaymentGuardEngine
     private readonly AgentPaymentGuardPolicy _policy;
     private readonly PaymentSpendLedger _ledger;
     private readonly LockTierGuardBloomFilter? _bloom;
+    private readonly Func<string, bool>? _bloomHitConfirmer;
     private readonly string? _policyLoadError;
     private readonly HashSet<string> _allowlistAddresses;
     private readonly HashSet<string> _allowlistEvaluators;
@@ -483,11 +516,13 @@ public sealed class AgentPaymentGuardEngine
         AgentPaymentGuardPolicy? policy = null,
         PaymentSpendLedger? ledger = null,
         LockTierGuardBloomFilter? bloom = null,
-        string? policyLoadError = null)
+        string? policyLoadError = null,
+        Func<string, bool>? bloomHitConfirmer = null)
     {
         _policy = policy ?? new AgentPaymentGuardPolicy();
         _ledger = ledger ?? new PaymentSpendLedger();
         _bloom = bloom;
+        _bloomHitConfirmer = bloomHitConfirmer;
         _policyLoadError = policyLoadError;
         _allowlistAddresses = new HashSet<string>(
             (_policy.AllowlistAddresses ?? []).Select(NormalizeAddress).Where(s => s.Length > 0),
@@ -503,12 +538,13 @@ public sealed class AgentPaymentGuardEngine
     public static AgentPaymentGuardEngine CreateFromStore(
         string? policyPath = null,
         string? stateDirectory = null,
-        LockTierGuardBloomFilter? bloom = null)
+        LockTierGuardBloomFilter? bloom = null,
+        Func<string, bool>? bloomHitConfirmer = null)
     {
         var store = new AgentPaymentGuardPolicyStore(policyPath);
         var ok = store.TryLoad(out var policy, out var err);
         var ledger = new PaymentSpendLedger(stateDirectory);
-        return new AgentPaymentGuardEngine(policy, ledger, bloom, ok ? null : err);
+        return new AgentPaymentGuardEngine(policy, ledger, bloom, ok ? null : err, bloomHitConfirmer);
     }
 
     public AgentPaymentGuardPolicy Policy => _policy;
@@ -655,13 +691,6 @@ public sealed class AgentPaymentGuardEngine
                 try
                 {
                     doc = JsonDocument.Parse(raw);
-                    if (JsonGuardHelpers.HasDuplicatePropertyNames(doc.RootElement, StringComparer.OrdinalIgnoreCase))
-                    {
-                        return ApplyMode(new PaymentGuardDecision(
-                            false,
-                            "LT-PAY-DUPLICATE-JSON-KEY",
-                            $"Blocked ambiguous JSON arguments for '{cleanTool}' with duplicate property names (fail-closed)."));
-                    }
                 }
                 catch (JsonException)
                 {
@@ -760,6 +789,13 @@ public sealed class AgentPaymentGuardEngine
                     IsReadOnlyToolName(effectiveMethod) ? "Read-only RPC method." : "Read-only query tool.",
                     IsPaymentContext: false);
             }
+            var hasExternalCryptoSignal = HasCryptoOrPaymentRailContext(doc, serverId);
+            if (!isNamedPaymentTool && hasExternalCryptoSignal &&
+                ContainsHybridPaymentOrSigningVerb(normalizedTool, hasExternalCryptoOrPaymentSignal: true))
+            {
+                isNamedPaymentTool = true;
+            }
+
             var isPaymentContext = isNamedPaymentTool || isBlindSign || isStructuredTypedData || isAuthorityChange || isRawTransaction ||
                                    hasCalldata || IsPaymentOrSigningToolName(effectiveMethod) ||
                                    hasMethodOverrideSignal || isErcEscrowContext || isMppSessionContext;
@@ -767,6 +803,16 @@ public sealed class AgentPaymentGuardEngine
             if (!isPaymentContext)
             {
                 return new PaymentGuardDecision(true, "ALLOW", "Not a payment or signing tool call.", IsPaymentContext: false);
+            }
+
+            // PAY-4: Run case-insensitive duplicate property check ONLY for payment/signing contexts.
+            if (doc is not null &&
+                JsonGuardHelpers.HasDuplicatePropertyNames(doc.RootElement, StringComparer.OrdinalIgnoreCase))
+            {
+                return ApplyMode(new PaymentGuardDecision(
+                    false,
+                    "LT-PAY-DUPLICATE-JSON-KEY",
+                    $"Blocked ambiguous JSON arguments for '{cleanTool}' with duplicate property names (fail-closed)."));
             }
 
             if (!string.IsNullOrWhiteSpace(_policyLoadError))
@@ -2061,8 +2107,12 @@ public sealed class AgentPaymentGuardEngine
 
         if (forJobShapedName)
         {
-            return hasEvaluator || hasUsdBudget || hasRawBudgetField || hasExpiry || hasProviderAddress ||
-                   (hasHook && hasExplicitEscrow);
+            // PAY-2: Require genuine crypto/escrow context (not bare `deadline`/`expiry` on generic `create_job`).
+            return hasProviderAddress ||
+                   hasUsdBudget ||
+                   hasRawBudgetField ||
+                   (hasEvaluator && (hasAnyBudget || hasExpiry || hasExplicitEscrow || HasWeb3CalldataElement(root, 0))) ||
+                   (hasExplicitEscrow && (hasAnyBudget || hasExpiry || hasHook));
         }
 
         return (hasHook && hasExplicitEscrow) ||
@@ -3632,18 +3682,28 @@ public sealed class AgentPaymentGuardEngine
             return new PaymentGuardDecision(true, "ALLOW", "No address.");
         }
 
-        if (_policy.UseLockTierGuardBloom && _bloom is not null)
+        if (_policy.UseLockTierGuardBloom && _bloom is not null &&
+            !LocalThreatHeuristics.IsProtectedInfrastructureIndicator(normalizedAddress))
         {
-            var hit = _bloom.MightContain(normalizedAddress)
-                || _bloom.MightContain($"addr:{normalizedAddress}")
-                || _bloom.MightContain($"wallet:{normalizedAddress}")
-                || (!string.IsNullOrEmpty(chainId) && _bloom.MightContain($"eip155:{chainId}:{normalizedAddress}"));
-            if (hit)
+            var matchedIndicator = _bloom.MightContain(normalizedAddress) ? normalizedAddress
+                : _bloom.MightContain($"addr:{normalizedAddress}") ? $"addr:{normalizedAddress}"
+                : _bloom.MightContain($"wallet:{normalizedAddress}") ? $"wallet:{normalizedAddress}"
+                : (!string.IsNullOrEmpty(chainId) && _bloom.MightContain($"eip155:{chainId}:{normalizedAddress}")) ? $"eip155:{chainId}:{normalizedAddress}"
+                : null;
+            if (matchedIndicator is not null)
             {
+                if (_bloomHitConfirmer is not null && _bloomHitConfirmer(matchedIndicator))
+                {
+                    return new PaymentGuardDecision(
+                        false,
+                        "LT-PAY-BLOOM-ADDRESS",
+                        $"Blocked payment/approval to LockTierGuard confirmed blocklisted address '{MaskUntrustedValue(normalizedAddress)}'.");
+                }
+
                 return new PaymentGuardDecision(
-                    false,
-                    "LT-PAY-BLOOM-ADDRESS",
-                    $"Blocked payment/approval to LockTierGuard blocklisted address '{MaskUntrustedValue(normalizedAddress)}'.");
+                    true,
+                    "LT-PAY-BLOOM-ADDRESS-ADVISORY",
+                    $"Unconfirmed local Bloom advisory for address '{MaskUntrustedValue(normalizedAddress)}' (requires /v1/check confirmation).");
             }
         }
 
@@ -3657,19 +3717,10 @@ public sealed class AgentPaymentGuardEngine
             return new PaymentGuardDecision(true, "ALLOW", "No address.");
         }
 
-        if (_policy.UseLockTierGuardBloom && _bloom is not null)
+        var bloomDecision = CheckAddressBloomOnly(normalizedAddress, chainId);
+        if (!bloomDecision.Allowed)
         {
-            var hit = _bloom.MightContain(normalizedAddress)
-                || _bloom.MightContain($"addr:{normalizedAddress}")
-                || _bloom.MightContain($"wallet:{normalizedAddress}")
-                || (!string.IsNullOrEmpty(chainId) && _bloom.MightContain($"eip155:{chainId}:{normalizedAddress}"));
-            if (hit)
-            {
-                return new PaymentGuardDecision(
-                    false,
-                    "LT-PAY-BLOOM-ADDRESS",
-                    $"Blocked payment/approval to LockTierGuard blocklisted address '{MaskUntrustedValue(normalizedAddress)}'.");
-            }
+            return bloomDecision;
         }
 
         if (_allowlistAddresses.Count > 0 && !_allowlistAddresses.Contains(normalizedAddress))
@@ -3680,7 +3731,9 @@ public sealed class AgentPaymentGuardEngine
                 $"Destination address '{MaskUntrustedValue(normalizedAddress)}' is not in payment_guard.allowlist_addresses.");
         }
 
-        return new PaymentGuardDecision(true, "ALLOW", "Address passed policy.");
+        return bloomDecision.RuleId == "LT-PAY-BLOOM-ADDRESS-ADVISORY"
+            ? bloomDecision
+            : new PaymentGuardDecision(true, "ALLOW", "Address passed policy.");
     }
 
     private PaymentGuardDecision CheckDomainPolicy(string domain)
@@ -3695,14 +3748,28 @@ public sealed class AgentPaymentGuardEngine
         // match the same representation regardless of how the merchant host was written.
         var ascii = ToAsciiDomain(norm);
 
-        if (_policy.UseLockTierGuardBloom && _bloom is not null)
+        PaymentGuardDecision? bloomAdvisory = null;
+        if (_policy.UseLockTierGuardBloom && _bloom is not null &&
+            !LocalThreatHeuristics.IsProtectedInfrastructureIndicator($"ioc:domain:{norm}") &&
+            (ascii.Length == 0 || !LocalThreatHeuristics.IsProtectedInfrastructureIndicator($"ioc:domain:{ascii}")))
         {
-            if (BloomDomainHit(norm) || (ascii.Length > 0 && !string.Equals(ascii, norm, StringComparison.Ordinal) && BloomDomainHit(ascii)))
+            var matchedDomain = BloomDomainHit(norm) ? norm
+                : (ascii.Length > 0 && !string.Equals(ascii, norm, StringComparison.Ordinal) && BloomDomainHit(ascii)) ? ascii
+                : null;
+            if (matchedDomain is not null)
             {
-                return new PaymentGuardDecision(
-                    false,
-                    "LT-PAY-BLOOM-DOMAIN",
-                    $"Blocked payment flow to LockTierGuard blocklisted merchant domain '{norm}'.");
+                if (_bloomHitConfirmer is not null && _bloomHitConfirmer($"ioc:domain:{matchedDomain}"))
+                {
+                    return new PaymentGuardDecision(
+                        false,
+                        "LT-PAY-BLOOM-DOMAIN",
+                        $"Blocked payment flow to LockTierGuard confirmed blocklisted merchant domain '{norm}'.");
+                }
+
+                bloomAdvisory = new PaymentGuardDecision(
+                    true,
+                    "LT-PAY-BLOOM-DOMAIN-ADVISORY",
+                    $"Unconfirmed local Bloom advisory for merchant domain '{norm}' (requires /v1/check confirmation).");
             }
         }
 
@@ -3714,7 +3781,7 @@ public sealed class AgentPaymentGuardEngine
                 $"Merchant domain '{norm}' is not in payment_guard.allowlist_domains.");
         }
 
-        return new PaymentGuardDecision(true, "ALLOW", "Domain passed policy.");
+        return bloomAdvisory ?? new PaymentGuardDecision(true, "ALLOW", "Domain passed policy.");
     }
 
     private bool BloomDomainHit(string norm) =>
@@ -4709,7 +4776,7 @@ public sealed class AgentPaymentGuardEngine
     private static readonly string[] Web3CalldataServerTokens =
     [
         "eth", "evm", "web3", "wallet", "crypto", "blockchain", "rpc", "defi",
-        "erc", "nft", "alchemy", "infura", "foundry", "cast", "anvil", "hardhat",
+        "erc", "erc20", "erc721", "erc1155", "erc8183", "nft", "alchemy", "infura", "foundry", "cast", "anvil", "hardhat",
         "metamask", "coinbase", "safe", "uniswap", "aave", "base", "arbitrum", "polygon", "optimism",
     ];
 
@@ -4725,12 +4792,17 @@ public sealed class AgentPaymentGuardEngine
     {
         if (!string.IsNullOrWhiteSpace(serverId))
         {
-            var srv = serverId.ToLowerInvariant();
-            foreach (var tok in Web3CalldataServerTokens)
+            // PAY-2: Match strictly on token boundaries ([-_.:/]) so "base" never matches
+            // "supabase"/"firebase"/"database" and "erc" never matches "vercel".
+            var tokens = serverId.Split(['-', '_', '.', ':', '/', ' '], StringSplitOptions.RemoveEmptyEntries);
+            foreach (var srvTok in tokens)
             {
-                if (srv.Contains(tok, StringComparison.Ordinal))
+                foreach (var tok in Web3CalldataServerTokens)
                 {
-                    return true;
+                    if (string.Equals(srvTok, tok, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
                 }
             }
         }

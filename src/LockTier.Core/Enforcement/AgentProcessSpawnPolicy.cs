@@ -178,7 +178,7 @@ public static class AgentProcessSpawnPolicy
                 "ARTEX/AOF webshell guard: web server spawned a shell, recon, staging, broker, or arbitrary executable");
         }
 
-        if (fromAgent && staging && executable && !IsGoBuildChild(parent, image))
+        if (fromAgent && staging && executable && !IsLegitimateBuildOrTempToolChild(parent, image))
         {
             return new ProcessSpawnDecision(
                 ProcessSpawnVerdict.Block,
@@ -359,6 +359,11 @@ public static class AgentProcessSpawnPolicy
                    childName.Equals("javaw.exe", StringComparison.OrdinalIgnoreCase);
         }
 
+        if (MatchesVersionedPrefix(parentName, "php-fpm"))
+        {
+            return childName.StartsWith("php-fpm", StringComparison.OrdinalIgnoreCase);
+        }
+
         if (MatchesVersionedPrefix(parentName, "uvicorn") ||
             MatchesVersionedPrefix(parentName, "gunicorn"))
         {
@@ -366,28 +371,93 @@ public static class AgentProcessSpawnPolicy
                    childName.Equals("python.exe", StringComparison.OrdinalIgnoreCase) ||
                    childName.Equals("python3", StringComparison.OrdinalIgnoreCase) ||
                    childName.Equals("python3.exe", StringComparison.OrdinalIgnoreCase) ||
-                   childName.StartsWith("python3.", StringComparison.OrdinalIgnoreCase);
+                   childName.StartsWith("python3.", StringComparison.OrdinalIgnoreCase) ||
+                   MatchesVersionedPrefix(childName, "uvicorn") ||
+                   MatchesVersionedPrefix(childName, "gunicorn");
         }
 
         return false;
     }
 
-    private static bool IsGoBuildChild(string parent, string image)
+    private static readonly string[] TempOnlyBuildRoots =
+    [
+        "\\appdata\\local\\temp\\",
+        "\\windows\\temp\\",
+        "c:\\temp\\",
+        "/tmp/",
+        "/var/tmp/",
+        "/private/tmp/",
+    ];
+
+    private static readonly string[] NeverAllowedBuildRoots =
+    [
+        "\\downloads\\",
+        "/downloads/",
+        "\\users\\public\\",
+        "/dev/shm/",
+    ];
+
+    private static bool IsLegitimateBuildOrTempToolChild(string parent, string image)
     {
-        if (parent.Length == 0)
+        if (string.IsNullOrEmpty(image))
         {
             return false;
         }
 
-        var parentName = FileName(parent);
-        if (!parentName.Equals("go", StringComparison.OrdinalIgnoreCase) &&
-            !parentName.Equals("go.exe", StringComparison.OrdinalIgnoreCase))
+        // Never exempt Downloads, Public, or /dev/shm even if a build-like folder name is forged inside them.
+        if (Array.Exists(NeverAllowedBuildRoots, blocked => image.Contains(blocked, StringComparison.OrdinalIgnoreCase)))
         {
             return false;
         }
 
-        return image.Contains("\\go-build", StringComparison.OrdinalIgnoreCase) ||
-               image.Contains("/go-build", StringComparison.OrdinalIgnoreCase);
+        // Strictly require an OS temp directory root.
+        if (!Array.Exists(TempOnlyBuildRoots, tempRoot => image.Contains(tempRoot, StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        var parentName = parent.Length > 0 ? FileName(parent) : string.Empty;
+        var childName = FileName(image);
+
+        // 1. Go compiler temp build artifacts (`go-build*`)
+        if ((parentName.Equals("go", StringComparison.OrdinalIgnoreCase) ||
+             parentName.Equals("go.exe", StringComparison.OrdinalIgnoreCase)) &&
+            (image.Contains("\\go-build", StringComparison.OrdinalIgnoreCase) ||
+             image.Contains("/go-build", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        // 2. Python pip / uv isolated build environments (`pip-build-env-*`, `uv-*`)
+        if (image.Contains("\\pip-build-env-", StringComparison.OrdinalIgnoreCase) ||
+            image.Contains("/pip-build-env-", StringComparison.OrdinalIgnoreCase) ||
+            image.Contains("\\uv-", StringComparison.OrdinalIgnoreCase) ||
+            image.Contains("/uv-", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        // 3. .NET / MSBuild temp exec wrappers (`tmp*.exec.cmd`) and single-file extraction cache (`.net/*`)
+        if ((childName.StartsWith("tmp", StringComparison.OrdinalIgnoreCase) &&
+             childName.EndsWith(".exec.cmd", StringComparison.OrdinalIgnoreCase)) ||
+            image.Contains("\\.net\\", StringComparison.OrdinalIgnoreCase) ||
+            image.Contains("/.net/", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        // 4. CMake / Autoconf / Cargo temp compiler probes & build scripts (`CMakeTmp`, `conftest`, `cargo-*`)
+        if (image.Contains("\\cmaketmp\\", StringComparison.OrdinalIgnoreCase) ||
+            image.Contains("/cmaketmp/", StringComparison.OrdinalIgnoreCase) ||
+            image.Contains("\\conftest", StringComparison.OrdinalIgnoreCase) ||
+            image.Contains("/conftest", StringComparison.OrdinalIgnoreCase) ||
+            image.Contains("\\cargo-", StringComparison.OrdinalIgnoreCase) ||
+            image.Contains("/cargo-", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return false;
     }
 
     private static bool IsUnixRooted(string image) =>
