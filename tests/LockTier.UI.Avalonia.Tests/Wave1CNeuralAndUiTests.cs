@@ -76,11 +76,14 @@ public sealed class Wave1CNeuralAndUiTests
         Assert.True(observePs.CanAllowScriptSha256);
         Assert.Equal("Kill Process (PID 4242)", observePs.KillProcessButtonText);
 
-        // Critical OS process (lsass) can NEVER be killed or outbound-blocked from UI
+        // Critical OS process (lsass on Windows, systemd on Linux/macOS) can NEVER be killed or outbound-blocked from UI
+        var (critName, critPath) = OperatingSystem.IsWindows()
+            ? ("lsass.exe", @"C:\Windows\System32\lsass.exe")
+            : ("systemd", "/sbin/systemd");
         var criticalOs = new NeuralFindingRow(
-            DateTimeOffset.UtcNow, "ent-3", "lsass.exe", "credential_theft", 0.95f, true,
-            ["credential_target"], "credential_target", "lsass",
-            AppPath: @"C:\Windows\System32\lsass.exe", ProcessId: 600, Surface: "process_spawn", WasBlocked: false);
+            DateTimeOffset.UtcNow, "ent-3", critName, "credential_theft", 0.95f, true,
+            ["credential_target"], "credential_target", critName,
+            AppPath: critPath, ProcessId: 600, Surface: "process_spawn", WasBlocked: false);
         Assert.False(criticalOs.CanKillProcess);
         Assert.False(criticalOs.CanBlockOutbound);
     }

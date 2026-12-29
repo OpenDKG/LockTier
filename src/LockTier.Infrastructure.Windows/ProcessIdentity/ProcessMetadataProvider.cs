@@ -18,9 +18,13 @@ namespace LockTier.Infrastructure.Windows.ProcessIdentity;
 /// </summary>
 public sealed partial class ProcessMetadataProvider
 {
-    private static readonly TimeSpan MetadataLifetime = TimeSpan.FromSeconds(60);
-    private static readonly TimeSpan WmiLifetime = TimeSpan.FromSeconds(60);
-    private static readonly TimeSpan ParentLifetime = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan MetadataLifetime = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan ServiceWmiLifetime = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan ParentLifetime = TimeSpan.FromSeconds(10);
+    private long _serviceWmiQueryCount;
+
+    /// <summary>Total number of full Win32_Service WMI snapshots executed (for regression/perf testing).</summary>
+    internal long ServiceWmiQueryCount => Interlocked.Read(ref _serviceWmiQueryCount);
     private readonly ConcurrentDictionary<string, CachedMetadata> _metadataCache =
         new(StringComparer.OrdinalIgnoreCase);
 
@@ -65,7 +69,7 @@ public sealed partial class ProcessMetadataProvider
     private ProcessMetadata Query(int processId, string executablePath)
     {
         var parents = GetParents();
-        var wmi = GetWmi(processId);
+        var wmi = GetServiceWmi();
         var parentId = parents.TryGetValue(processId, out var node) && node.ParentProcessId > 4
             ? node.ParentProcessId
             : 0;
@@ -74,7 +78,8 @@ public sealed partial class ProcessMetadataProvider
             : string.Empty;
         var parentChain = BuildParentChain(processId, parents, wmi.Services);
 
-        var commandLine = wmi.CommandLines.TryGetValue(processId, out var rawCommandLine)
+        var rawCommandLine = QueryProcessCommandLineFast(processId);
+        var commandLine = !string.IsNullOrWhiteSpace(rawCommandLine)
             ? CommandLineSanitizer.Sanitize(
                 rawCommandLine, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))
             : string.Empty;
@@ -323,37 +328,118 @@ public sealed partial class ProcessMetadataProvider
         return nodes;
     }
 
-    private WmiSnapshot GetWmi(int processId)
+    private WmiSnapshot GetServiceWmi()
     {
         lock (_wmiGate)
         {
             var now = DateTimeOffset.UtcNow;
-            if (now - _wmiUtc >= WmiLifetime)
+            if (now - _wmiUtc >= ServiceWmiLifetime)
             {
-                _wmi = ReadWmi();
+                _wmi = ReadServicesWmi();
                 _wmiUtc = now;
-            }
-            else if (processId > 4 &&
-                     !_wmi.SeenProcessIds.Contains(processId) &&
-                     now - _wmiUtc >= TimeSpan.FromSeconds(5))
-            {
-                // A process may have started after the last snapshot. Refresh once for a genuinely
-                // unseen PID, then record it so processes with empty/protected command lines do not
-                // re-trigger WMI queries every 5 seconds.
-                _wmi = ReadWmi();
-                _wmiUtc = now;
-            }
-
-            if (processId > 4)
-            {
-                _wmi.SeenProcessIds.Add(processId);
+                Interlocked.Increment(ref _serviceWmiQueryCount);
             }
 
             return _wmi;
         }
     }
 
-    private static WmiSnapshot ReadWmi()
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+    private const int ProcessCommandLineInformation = 60;
+    private const int StatusBufferTooSmall = unchecked((int)0xC0000023);
+    private const int StatusInfoLengthMismatch = unchecked((int)0xC0000004);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint desiredAccess, [MarshalAs(UnmanagedType.Bool)] bool inheritHandle, uint processId);
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryInformationProcess(
+        IntPtr processHandle,
+        int processInformationClass,
+        IntPtr processInformation,
+        uint processInformationLength,
+        out uint returnLength);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct UnicodeString
+    {
+        public ushort Length;
+        public ushort MaximumLength;
+        public IntPtr Buffer;
+    }
+
+    /// <summary>
+    /// Reads a single process's command line via <c>NtQueryInformationProcess(ProcessCommandLineInformation)</c>
+    /// (~0.02 ms) without ever running a full-OS <c>Win32_Process</c> WMI table scan.
+    /// </summary>
+    internal static string QueryProcessCommandLineFast(int processId)
+    {
+        if (processId <= 4)
+        {
+            return string.Empty;
+        }
+
+        var handle = OpenProcess(ProcessQueryLimitedInformation, false, (uint)processId);
+        if (handle == IntPtr.Zero)
+        {
+            return string.Empty;
+        }
+
+        var buffer = IntPtr.Zero;
+        try
+        {
+            uint size = 1024;
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                buffer = Marshal.AllocHGlobal((int)size);
+                var status = NtQueryInformationProcess(
+                    handle,
+                    ProcessCommandLineInformation,
+                    buffer,
+                    size,
+                    out var needed);
+                if (status == 0)
+                {
+                    var us = Marshal.PtrToStructure<UnicodeString>(buffer);
+                    if (us.Length == 0 || us.Buffer == IntPtr.Zero)
+                    {
+                        return string.Empty;
+                    }
+
+                    var charCount = Math.Min(us.Length / 2, 4096);
+                    return Marshal.PtrToStringUni(us.Buffer, charCount) ?? string.Empty;
+                }
+
+                Marshal.FreeHGlobal(buffer);
+                buffer = IntPtr.Zero;
+                if ((status == StatusBufferTooSmall || status == StatusInfoLengthMismatch) &&
+                    needed > size && needed <= 65536)
+                {
+                    size = needed + 64;
+                    continue;
+                }
+
+                return string.Empty;
+            }
+
+            return string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+        finally
+        {
+            if (buffer != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+
+            _ = CloseHandle(handle);
+        }
+    }
+
+    private static WmiSnapshot ReadServicesWmi()
     {
         var seenProcessIds = new HashSet<int>();
         var commandLines = new Dictionary<int, string>();
@@ -361,38 +447,8 @@ public sealed partial class ProcessMetadataProvider
 
         try
         {
-            using var processSearcher = new ManagementObjectSearcher(
-                "SELECT ProcessId, CommandLine FROM Win32_Process");
-            using var processResults = processSearcher.Get();
-            foreach (ManagementObject item in processResults)
-            {
-                using (item)
-                {
-                    var processId = ToInt(item["ProcessId"]);
-                    if (processId <= 4)
-                    {
-                        continue;
-                    }
-
-                    seenProcessIds.Add(processId);
-                    if (item["CommandLine"] is string commandLine && !string.IsNullOrWhiteSpace(commandLine))
-                    {
-                        commandLines[processId] = commandLine;
-                    }
-                }
-            }
-        }
-        catch (Exception exception) when (exception is
-                     ManagementException or UnauthorizedAccessException or
-                     PlatformNotSupportedException or InvalidOperationException or COMException)
-        {
-            // WMI can be disabled or unavailable; the rest of the evidence remains valid.
-        }
-
-        try
-        {
             using var serviceSearcher = new ManagementObjectSearcher(
-                "SELECT Name, ProcessId FROM Win32_Service");
+                "SELECT Name, ProcessId FROM Win32_Service WHERE State = 'Running'");
             using var serviceResults = serviceSearcher.Get();
             foreach (ManagementObject item in serviceResults)
             {

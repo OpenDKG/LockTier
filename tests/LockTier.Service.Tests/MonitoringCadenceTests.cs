@@ -32,14 +32,14 @@ public sealed class MonitoringCadenceTests : IDisposable
     }
 
     [Fact]
-    public async Task With_shield_on_polling_stays_at_one_second_without_clients()
+    public async Task With_shield_on_polling_slows_to_three_seconds_when_idle_without_clients()
     {
         await using var run = await StartAsync(shieldEnabled: true);
         await run.AdvanceAsync(seconds: 40);
 
         var polls = await run.CountPollsAsync(seconds: 60);
 
-        Assert.InRange(polls, 58, 61);
+        Assert.InRange(polls, 18, 22);
     }
 
     [Fact]

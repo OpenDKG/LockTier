@@ -16,7 +16,7 @@ public sealed partial class ThroughputRecorderWorker(
     HistoryStore store,
     ILogger<ThroughputRecorderWorker> logger) : BackgroundService
 {
-    private static readonly TimeSpan SampleInterval = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan SampleInterval = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan FlushInterval = TimeSpan.FromMinutes(5);
     private const int MaxPendingBuckets = 1440;
 

@@ -259,13 +259,15 @@ public sealed class IpHelperConnectionSource : IConnectionSnapshotSource, IDispo
     {
         foreach (var row in NativeMethods.QueryTcpV4())
         {
-            var bytes = MeasureBytes(row.State, row.RemotePort, row.OwningPid)
+            var localAddr = EndpointFormatter.Ipv4Address(row.LocalAddress);
+            var remoteAddr = EndpointFormatter.Ipv4Address(row.RemoteAddress);
+            var bytes = MeasureBytes(row.State, row.RemotePort, row.OwningPid, localAddr, remoteAddr)
                 ? _byteReader.TryRead(row)
                 : null;
             yield return new TcpObservation(
-                EndpointFormatter.Ipv4Address(row.LocalAddress),
+                localAddr,
                 EndpointFormatter.HostPort(row.LocalPort),
-                EndpointFormatter.Ipv4Address(row.RemoteAddress),
+                remoteAddr,
                 EndpointFormatter.HostPort(row.RemotePort),
                 row.State,
                 (int)row.OwningPid,
@@ -277,13 +279,15 @@ public sealed class IpHelperConnectionSource : IConnectionSnapshotSource, IDispo
     {
         foreach (var row in NativeMethods.QueryTcpV6())
         {
-            var bytes = MeasureBytes(row.State, row.RemotePort, row.OwningPid)
+            var localAddr = EndpointFormatter.Ipv6Address(row.LocalAddress, row.LocalScopeId);
+            var remoteAddr = EndpointFormatter.Ipv6Address(row.RemoteAddress, row.RemoteScopeId);
+            var bytes = MeasureBytes(row.State, row.RemotePort, row.OwningPid, localAddr, remoteAddr)
                 ? _byteReader.TryRead(row)
                 : null;
             yield return new TcpObservation(
-                EndpointFormatter.Ipv6Address(row.LocalAddress, row.LocalScopeId),
+                localAddr,
                 EndpointFormatter.HostPort(row.LocalPort),
-                EndpointFormatter.Ipv6Address(row.RemoteAddress, row.RemoteScopeId),
+                remoteAddr,
                 EndpointFormatter.HostPort(row.RemotePort),
                 row.State,
                 (int)row.OwningPid,
@@ -291,9 +295,21 @@ public sealed class IpHelperConnectionSource : IConnectionSnapshotSource, IDispo
         }
     }
 
-    /// <summary>Listeners, kernel rows and rows without a remote peer cannot report data counters.</summary>
-    private static bool MeasureBytes(uint state, uint remotePort, uint processId) =>
-        processId > 4 && remotePort != 0 && !EndpointFormatter.IsListening(state);
+    /// <summary>
+    /// Skip kernel EStats calls for listeners (2), SYN_SENT (3), TIME_WAIT (11), CLOSED (1),
+    /// DELETE_TCB (12), kernel rows, and loopback sockets to cut steady-state CPU overhead.
+    /// </summary>
+    private static bool MeasureBytes(
+        uint state,
+        uint remotePort,
+        uint processId,
+        IPAddress localAddress,
+        IPAddress remoteAddress) =>
+        processId > 4 &&
+        remotePort != 0 &&
+        state is 5 or 6 or 7 or 8 or 9 or 10 &&
+        !EndpointFormatter.IsLoopback(localAddress) &&
+        !EndpointFormatter.IsLoopback(remoteAddress);
 
     private static IEnumerable<UdpObservation> ReadUdpV4()
     {

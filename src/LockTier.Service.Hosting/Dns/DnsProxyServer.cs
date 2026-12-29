@@ -159,11 +159,13 @@ public sealed class DnsProxyServer : IAsyncDisposable
         EnsureDohClient(targets);
 
         _udp4 = new UdpClient(new IPEndPoint(IPAddress.Loopback, port));
+        DisableWindowsUdpConnReset(_udp4);
         Port = ((IPEndPoint)_udp4.Client.LocalEndPoint!).Port;
 
         try
         {
             _udp6 = new UdpClient(new IPEndPoint(IPAddress.IPv6Loopback, Port));
+            DisableWindowsUdpConnReset(_udp6);
         }
         catch (SocketException exception)
         {
@@ -395,14 +397,34 @@ public sealed class DnsProxyServer : IAsyncDisposable
         _tcpInFlight.Dispose();
     }
 
+    private static void DisableWindowsUdpConnReset(UdpClient client)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        try
+        {
+            // SIO_UDP_CONNRESET (-1744830452): prevent ICMP Port Unreachable from causing
+            // WSAECONNRESET spin-loops on ReceiveAsync.
+            client.Client.IOControl((IOControlCode)(-1744830452), [0, 0, 0, 0], null);
+        }
+        catch
+        {
+        }
+    }
+
     private async Task ReceiveLoopAsync(UdpClient client, CancellationToken cancellationToken)
     {
+        var consecutiveSocketErrors = 0;
         while (!cancellationToken.IsCancellationRequested)
         {
             UdpReceiveResult request;
             try
             {
                 request = await client.ReceiveAsync(cancellationToken).ConfigureAwait(false);
+                consecutiveSocketErrors = 0;
             }
             catch (OperationCanceledException)
             {
@@ -415,6 +437,16 @@ public sealed class DnsProxyServer : IAsyncDisposable
             catch (SocketException)
             {
                 Interlocked.Increment(ref _errors);
+                consecutiveSocketErrors++;
+                var backoffMs = Math.Min(500, 50 * (1 << Math.Min(consecutiveSocketErrors - 1, 4)));
+                try
+                {
+                    await Task.Delay(backoffMs, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
                 continue;
             }
 
@@ -431,12 +463,14 @@ public sealed class DnsProxyServer : IAsyncDisposable
 
     private async Task AcceptLoopAsync(TcpListener listener, CancellationToken cancellationToken)
     {
+        var consecutiveSocketErrors = 0;
         while (!cancellationToken.IsCancellationRequested)
         {
             TcpClient client;
             try
             {
                 client = await listener.AcceptTcpClientAsync(cancellationToken).ConfigureAwait(false);
+                consecutiveSocketErrors = 0;
             }
             catch (OperationCanceledException)
             {
@@ -449,6 +483,16 @@ public sealed class DnsProxyServer : IAsyncDisposable
             catch (SocketException)
             {
                 Interlocked.Increment(ref _errors);
+                consecutiveSocketErrors++;
+                var backoffMs = Math.Min(500, 50 * (1 << Math.Min(consecutiveSocketErrors - 1, 4)));
+                try
+                {
+                    await Task.Delay(backoffMs, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
                 continue;
             }
 
