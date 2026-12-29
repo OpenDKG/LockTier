@@ -186,6 +186,12 @@ public sealed partial class AgentsPageViewModel
     public bool IsSelectedActivitySelfTest =>
         SelectedActivity is not null && IsSelfTestEntry(SelectedActivity);
 
+    private static readonly HashSet<string> GenericShellTools = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "bash", "sh", "zsh", "cmd", "powershell", "pwsh", "shell", "terminal",
+        "run_command", "execute_command", "exec", "tool",
+    };
+
     private static readonly HashSet<string> StandardNonMcpTools = new(StringComparer.OrdinalIgnoreCase)
     {
         "bash", "sh", "zsh", "cmd", "powershell", "pwsh", "shell", "terminal",
@@ -193,6 +199,74 @@ public sealed partial class AgentsPageViewModel
         "edit_file", "delete_file", "list_dir", "find_by_name", "grep_search",
         "glob", "grep", "apply_patch", "web_fetch", "web_search", "tool",
     };
+
+    internal AgentGuardAllowlistStore GuardAllowlistStore { get; set; } = new();
+
+    public ObservableCollection<string> AllowlistedMcpServers { get; } = [];
+
+    public ObservableCollection<string> AllowlistedNeuralTools { get; } = [];
+
+    public ObservableCollection<AllowedCommandPattern> AllowlistedGuardPatterns { get; } = [];
+
+    public bool HasAnyAllowlistedExceptions =>
+        AllowlistedMcpServers.Count > 0 ||
+        AllowlistedNeuralTools.Count > 0 ||
+        AllowlistedGuardPatterns.Count > 0;
+
+    public bool HasNoAllowlistedExceptions => !HasAnyAllowlistedExceptions;
+
+    public bool CanModifyAgentAllowlists =>
+        !NeuralGuardSettingsStore.IsMdmForceOnActive() &&
+        !LiteModuleRuntime.IsProtectionLockedByManagedPolicy();
+
+    public void RefreshAllowlistCollections()
+    {
+        var neural = NeuralGuardStore.Load();
+        var approved = ApprovedMcpAllowlistStore.Load();
+        var guard = GuardAllowlistStore.Load();
+
+        var mcpSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (neural.AllowlistedMcpServers is not null)
+        {
+            foreach (var s in neural.AllowlistedMcpServers.Where(x => !string.IsNullOrWhiteSpace(x)))
+            {
+                mcpSet.Add(s.Trim());
+            }
+        }
+
+        if (approved.ApprovedServers is not null)
+        {
+            foreach (var s in approved.ApprovedServers.Where(x => !string.IsNullOrWhiteSpace(x)))
+            {
+                mcpSet.Add(s.Trim());
+            }
+        }
+
+        AllowlistedMcpServers.Clear();
+        foreach (var s in mcpSet.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+        {
+            AllowlistedMcpServers.Add(s);
+        }
+
+        AllowlistedNeuralTools.Clear();
+        if (neural.AllowlistedTools is not null)
+        {
+            foreach (var t in neural.AllowlistedTools.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+            {
+                AllowlistedNeuralTools.Add(t);
+            }
+        }
+
+        AllowlistedGuardPatterns.Clear();
+        foreach (var p in guard.AllowedCommandPatterns)
+        {
+            AllowlistedGuardPatterns.Add(p);
+        }
+
+        OnPropertyChanged(nameof(HasAnyAllowlistedExceptions));
+        OnPropertyChanged(nameof(HasNoAllowlistedExceptions));
+        OnPropertyChanged(nameof(CanModifyAgentAllowlists));
+    }
 
     private static readonly Regex SafeIssueTokenPattern = new(
         @"[^A-Za-z0-9._:\-]",
@@ -204,7 +278,21 @@ public sealed partial class AgentsPageViewModel
         !string.IsNullOrWhiteSpace(entry.Tool) &&
         !NeuralGuardSettingsStore.IsMdmForceOnActive();
 
-    public string AllowSelectedActivityToolLabel => "Allow tool in Neural";
+    public string AllowSelectedActivityToolLabel =>
+        SelectedActivity is { } entry &&
+        (string.IsNullOrWhiteSpace(entry.Tool) || GenericShellTools.Contains(entry.Tool.Trim()))
+            ? "Allow command (False Positive)"
+            : "Allow tool in Neural";
+
+    public bool CanAllowSelectedFindingFalsePositive =>
+        SelectedFinding is { } f &&
+        CanModifyAgentAllowlists &&
+        !IsSelfTestFinding(f) &&
+        !AgentGuardAllowlistStore.IsHardInvariantRule(f.Identifier, $"{f.Title} {f.Tool} {f.Category}");
+
+    public bool CanDismissSelectedFinding => SelectedFinding is not null;
+
+    public bool CanDismissSelectedActivity => SelectedActivity is { } e && (e.IsBlocked || e.IsFlagged);
 
     public bool CanAllowSelectedActivityMcpTool =>
         SelectedActivity is { } entry &&
@@ -245,8 +333,37 @@ public sealed partial class AgentsPageViewModel
         }
 
         var tool = target.Tool?.Trim() ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(tool) || !IsNeuralPreExecEvent(target))
+        if (!IsNeuralPreExecEvent(target))
         {
+            return;
+        }
+
+        // Generic shell/exec tools must NEVER be globally added to AllowlistedTools (that would
+        // blind Neural for ALL shell commands). Save a scoped command pattern instead.
+        if (string.IsNullOrWhiteSpace(tool) || GenericShellTools.Contains(tool))
+        {
+            var rawCommand = !string.IsNullOrWhiteSpace(target.Detail?.Command)
+                ? target.Detail.Command
+                : !string.IsNullOrWhiteSpace(target.ActionSummary)
+                    ? target.ActionSummary
+                    : target.Details;
+            if (AgentGuardAllowlistStore.IsHardInvariantRule(target.Identifier, rawCommand))
+            {
+                ActivityStatusText = "Refused: self-defense, vault-exfiltration, and destructive wipe rules cannot be allowlisted.";
+                return;
+            }
+
+            if (!GuardAllowlistStore.TryAddCommandPattern("neural-preexec", rawCommand, target.Agent, "User allowed from Activity Inspector", out _))
+            {
+                ActivityStatusText = "Could not save scoped command allowlist entry.";
+                return;
+            }
+
+            ResolveActivityAndMatchingFindings(target);
+            RefreshAllowlistCollections();
+            ActivityStatusText = "Allowed scoped command pattern in Agent Guard (generic shell tool NOT globally exempted).";
+            OnPropertyChanged(nameof(CanAllowSelectedActivityToolInNeural));
+            OnPropertyChanged(nameof(AllowSelectedActivityToolLabel));
             return;
         }
 
@@ -266,6 +383,8 @@ public sealed partial class AgentsPageViewModel
             }
         }
 
+        ResolveActivityAndMatchingFindings(target);
+        RefreshAllowlistCollections();
         ActivityStatusText = $"Allowlisted '{tool}' in Neural Pre-Execution Guard.";
         OnPropertyChanged(nameof(CanAllowSelectedActivityToolInNeural));
         OnPropertyChanged(nameof(AllowSelectedActivityToolLabel));
@@ -329,11 +448,256 @@ public sealed partial class AgentsPageViewModel
             }
         }
 
+        if (!string.IsNullOrWhiteSpace(server))
+        {
+            var approvedCfg = ApprovedMcpAllowlistStore.Load();
+            if (approvedCfg.EnforceApprovedOnly &&
+                !approvedCfg.ApprovedServers.Any(s => string.Equals(s?.Trim(), server, StringComparison.OrdinalIgnoreCase)))
+            {
+                var nextApproved = approvedCfg.ApprovedServers.ToList();
+                nextApproved.Add(server);
+                ApprovedMcpAllowlistStore.Save(approvedCfg with { ApprovedServers = nextApproved });
+            }
+        }
+
+        ResolveActivityAndMatchingFindings(target);
+        RefreshAllowlistCollections();
         ActivityStatusText = !string.IsNullOrWhiteSpace(server)
             ? $"Allowlisted MCP tool '{tool}' and server '{server}' in Guard settings."
             : $"Allowlisted MCP tool '{tool}' in Guard settings.";
         OnPropertyChanged(nameof(CanAllowSelectedActivityMcpTool));
         OnPropertyChanged(nameof(AllowSelectedActivityMcpToolLabel));
+    }
+
+    [RelayCommand]
+    private void DismissSelectedActivity(BlackboxAuditEntry? entry = null)
+    {
+        if (ResolveCopyTarget(entry, SelectedActivity, value => SelectedActivity = value) is not { } target)
+        {
+            return;
+        }
+
+        ResolveActivityAndMatchingFindings(target);
+        ActivityStatusText = "Dismissed alert from active report (policy unchanged).";
+    }
+
+    [RelayCommand]
+    private async Task AllowSelectedFindingFalsePositiveAsync(BlackboxFinding? findingParam = null)
+    {
+        var finding = findingParam ?? SelectedFinding;
+        if (finding is null)
+        {
+            return;
+        }
+
+        if (!CanModifyAgentAllowlists)
+        {
+            ActivityStatusText = "Managed by Enterprise MDM policy — Agent Guard exceptions cannot be modified.";
+            return;
+        }
+
+        var detailText = finding.Title;
+        if (AgentGuardAllowlistStore.IsHardInvariantRule(finding.Identifier, $"{finding.Title} {finding.Tool} {finding.Category}"))
+        {
+            ActivityStatusText = "Refused: self-defense, vault-exfiltration, and destructive wipe rules cannot be allowlisted.";
+            return;
+        }
+
+        if (AgentGuardAllowlistStore.RequiresSensitiveCredentialConfirmation($"{finding.Title} {detailText}"))
+        {
+            var ok = await _ui.ConfirmAsync(
+                "Allow Exception Involving Sensitive Credentials?",
+                $"This alert references a sensitive credential path ({finding.Title}). Allowing it weakens credential protection for that specific pattern.\n\nAllow this exception anyway?",
+                "Allow Exception",
+                destructive: true,
+                CancellationToken.None).ConfigureAwait(true);
+            if (!ok)
+            {
+                ActivityStatusText = "Canceled allowlisting sensitive credential exception.";
+                return;
+            }
+        }
+
+        var tool = finding.Tool?.Trim() ?? string.Empty;
+        var mcpServer = TryExtractMcpServerName(tool);
+        if (!string.IsNullOrWhiteSpace(mcpServer) || (!string.IsNullOrWhiteSpace(tool) && !GenericShellTools.Contains(tool) && !StandardNonMcpTools.Contains(tool)))
+        {
+            var current = NeuralGuardStore.Load();
+            var tools = current.AllowlistedTools?.ToList() ?? [];
+            var servers = current.AllowlistedMcpServers?.ToList() ?? [];
+            if (!string.IsNullOrWhiteSpace(tool) && !tools.Contains(tool, StringComparer.OrdinalIgnoreCase))
+            {
+                tools.Add(tool);
+            }
+
+            if (!string.IsNullOrWhiteSpace(mcpServer) && !servers.Contains(mcpServer, StringComparer.OrdinalIgnoreCase))
+            {
+                servers.Add(mcpServer);
+            }
+
+            NeuralGuardStore.Save(current with { AllowlistedTools = tools, AllowlistedMcpServers = servers });
+            if (!string.IsNullOrWhiteSpace(mcpServer))
+            {
+                var approvedCfg = ApprovedMcpAllowlistStore.Load();
+                if (approvedCfg.EnforceApprovedOnly &&
+                    !approvedCfg.ApprovedServers.Contains(mcpServer, StringComparer.OrdinalIgnoreCase))
+                {
+                    var nextApproved = approvedCfg.ApprovedServers.ToList();
+                    nextApproved.Add(mcpServer);
+                    ApprovedMcpAllowlistStore.Save(approvedCfg with { ApprovedServers = nextApproved });
+                }
+            }
+        }
+        else
+        {
+            var pattern = !string.IsNullOrWhiteSpace(detailText) ? detailText : finding.Title;
+            if (!GuardAllowlistStore.TryAddCommandPattern(finding.Identifier, pattern, finding.Agent, "User allowed from Finding Inspector", out _))
+            {
+                ActivityStatusText = "Could not save scoped exception for this finding.";
+                return;
+            }
+        }
+
+        RemoveFindingAndMarkResolved(finding);
+        RefreshAllowlistCollections();
+        ActivityStatusText = $"Allowed false positive '{finding.Title}' and removed from active findings (reversible in Agent Protection).";
+    }
+
+    [RelayCommand]
+    private void DismissSelectedFinding(BlackboxFinding? findingParam = null)
+    {
+        var finding = findingParam ?? SelectedFinding;
+        if (finding is null)
+        {
+            return;
+        }
+
+        RemoveFindingAndMarkResolved(finding);
+        ActivityStatusText = $"Dismissed finding '{finding.Title}' from active report (policy unchanged).";
+    }
+
+    [RelayCommand]
+    private void RemoveAllowlistedMcpServer(string? server)
+    {
+        if (string.IsNullOrWhiteSpace(server) || !CanModifyAgentAllowlists)
+        {
+            return;
+        }
+
+        var trimmed = server.Trim();
+        var current = NeuralGuardStore.Load();
+        if (current.AllowlistedMcpServers is { Count: > 0 })
+        {
+            var next = current.AllowlistedMcpServers
+                .Where(s => !string.Equals(s?.Trim(), trimmed, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            NeuralGuardStore.Save(current with { AllowlistedMcpServers = next });
+        }
+
+        var approvedCfg = ApprovedMcpAllowlistStore.Load();
+        if (approvedCfg.ApprovedServers.Any(s => string.Equals(s?.Trim(), trimmed, StringComparison.OrdinalIgnoreCase)))
+        {
+            var nextApproved = approvedCfg.ApprovedServers
+                .Where(s => !string.Equals(s?.Trim(), trimmed, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            ApprovedMcpAllowlistStore.Save(approvedCfg with { ApprovedServers = nextApproved });
+        }
+
+        RefreshAllowlistCollections();
+        ActivityStatusText = $"Removed MCP server '{trimmed}' from allowlist.";
+    }
+
+    [RelayCommand]
+    private void RemoveAllowlistedNeuralTool(string? tool)
+    {
+        if (string.IsNullOrWhiteSpace(tool) || !CanModifyAgentAllowlists)
+        {
+            return;
+        }
+
+        var trimmed = tool.Trim();
+        var current = NeuralGuardStore.Load();
+        if (current.AllowlistedTools is { Count: > 0 })
+        {
+            var next = current.AllowlistedTools
+                .Where(t => !string.Equals(t?.Trim(), trimmed, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            NeuralGuardStore.Save(current with { AllowlistedTools = next });
+        }
+
+        RefreshAllowlistCollections();
+        ActivityStatusText = $"Removed tool '{trimmed}' from Neural allowlist.";
+    }
+
+    [RelayCommand]
+    private void RemoveAllowlistedGuardPattern(AllowedCommandPattern? pattern)
+    {
+        if (pattern is null || !CanModifyAgentAllowlists)
+        {
+            return;
+        }
+
+        GuardAllowlistStore.RemoveCommandPattern(pattern.Id);
+        RefreshAllowlistCollections();
+        ActivityStatusText = $"Removed command exception '{pattern.Pattern}'.";
+    }
+
+    private void ResolveActivityAndMatchingFindings(BlackboxAuditEntry target)
+    {
+        var key = AgentGuardAllowlistStore.BuildEventKey(
+            target.Agent,
+            target.Identifier,
+            target.Tool,
+            target.Detail?.Command ?? target.ActionSummary);
+        GuardAllowlistStore.MarkEventResolved(key);
+
+        for (var i = Findings.Count - 1; i >= 0; i--)
+        {
+            var f = Findings[i];
+            if (string.Equals(f.Agent, target.Agent, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(f.Tool, target.Tool, StringComparison.OrdinalIgnoreCase) &&
+                (string.Equals(f.Identifier, target.Identifier, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(f.Session, target.SessionFull, StringComparison.OrdinalIgnoreCase)))
+            {
+                Findings.RemoveAt(i);
+            }
+        }
+
+        if (SelectedFinding is not null && !Findings.Contains(SelectedFinding))
+        {
+            SelectedFinding = Findings.FirstOrDefault();
+        }
+
+        OnPropertyChanged(nameof(HasSelectedFinding));
+        OnPropertyChanged(nameof(CanAllowSelectedFindingFalsePositive));
+        OnPropertyChanged(nameof(CanDismissSelectedFinding));
+    }
+
+    private void RemoveFindingAndMarkResolved(BlackboxFinding finding)
+    {
+        var key = AgentGuardAllowlistStore.BuildEventKey(
+            finding.Agent,
+            finding.Identifier,
+            finding.Tool,
+            finding.Title);
+        GuardAllowlistStore.MarkEventResolved(key);
+
+        for (var i = Findings.Count - 1; i >= 0; i--)
+        {
+            var f = Findings[i];
+            if (ReferenceEquals(f, finding) ||
+                (string.Equals(f.Agent, finding.Agent, StringComparison.OrdinalIgnoreCase) &&
+                 string.Equals(f.Identifier, finding.Identifier, StringComparison.OrdinalIgnoreCase) &&
+                 string.Equals(f.Tool, finding.Tool, StringComparison.OrdinalIgnoreCase)))
+            {
+                Findings.RemoveAt(i);
+            }
+        }
+
+        SelectedFinding = Findings.FirstOrDefault();
+        OnPropertyChanged(nameof(HasSelectedFinding));
+        OnPropertyChanged(nameof(CanAllowSelectedFindingFalsePositive));
+        OnPropertyChanged(nameof(CanDismissSelectedFinding));
     }
 
     [RelayCommand]
@@ -950,6 +1314,8 @@ public sealed partial class AgentsPageViewModel
         HasSelectedFinding = value is not null;
         OnPropertyChanged(nameof(SelectedFindingExplanationText));
         OnPropertyChanged(nameof(SelectedFindingEventDetailText));
+        OnPropertyChanged(nameof(CanAllowSelectedFindingFalsePositive));
+        OnPropertyChanged(nameof(CanDismissSelectedFinding));
     }
 
     partial void OnSelectedActivityChanged(BlackboxAuditEntry? value)

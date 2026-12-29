@@ -2249,6 +2249,7 @@ public static class AgentCommandGuard
             secret_markers = (
                 "neurald-endpoint.json",
                 "tamper-sentinel.json",
+                "agent-guard-allowlist.json",
                 "vault.key",
                 "secrets.v1.enc",
             )
@@ -2419,6 +2420,7 @@ public static class AgentCommandGuard
                 "hermes\\blackbox",
                 "plugins\\blackbox",
                 "agent-evidence.jsonl",
+                "agent-guard-allowlist.json",
                 "guard-failure-policy.txt",
                 "protection-status.json",
                 "usr\\lib\\locktier-firewall",
@@ -5418,6 +5420,18 @@ public static class AgentCommandGuard
                         pass
                 if _is_neural_allowlisted(fw, tool_name, allow_families, allow_mcp_servers, allow_tools, mdm_neural_forced):
                     return None
+                if not mdm_neural_forced and command_text:
+                    try:
+                        _al_path = desc_dir / "agent-guard-allowlist.json"
+                        if _al_path.is_file() and not _al_path.is_symlink() and _al_path.stat().st_size <= 524288:
+                            _al_doc = _json.loads(_al_path.read_text(encoding="utf-8"))
+                            _norm_cmd = _re.sub(r"\s+", " ", command_text.strip()).lower()
+                            for _pat in (_al_doc.get("allowedCommandPatterns") or []):
+                                if isinstance(_pat, dict) and isinstance(_pat.get("pattern"), str):
+                                    if _re.sub(r"\s+", " ", _pat["pattern"].strip()).lower() == _norm_cmd:
+                                        return None
+                    except Exception:
+                        pass
                 desc_path = desc_dir / "neurald-endpoint.json"
                 try:
                     if desc_dir.is_symlink() or (hasattr(desc_dir, "is_junction") and desc_dir.is_junction()):

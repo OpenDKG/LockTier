@@ -321,6 +321,7 @@ public static class AgentNativeHookScript
                 "locktier-t3code-hook",
                 "hermes/blackbox",
                 "neural-guard-settings.json",
+                "agent-guard-allowlist.json",
                 "payment-guard.json",
                 "approved-mcp.json",
                 "injection-quarantine.json",
@@ -1249,6 +1250,20 @@ public static class AgentNativeHookScript
               if (!mdmNeuralForced && (!neuralCfg.enabled || neuralCfg.mode === "off")) return null
               if (isNeuralAllowlisted(FRAMEWORK, tool, neuralCfg, mdmNeuralForced)) return null
               const { args, commandText, filePath, allPaths } = extractArgsInfo(rawArgs)
+              if (!mdmNeuralForced && commandText) {
+                try {
+                  const alPath = join(DATA_ROOT, "agent-guard-allowlist.json")
+                  const alSt = lstatSync(alPath)
+                  if (alSt.isFile() && !alSt.isSymbolicLink() && alSt.size <= 524288) {
+                    const alDoc = JSON.parse(readFileSync(alPath, "utf8"))
+                    const normCmd = String(commandText).trim().replace(/\s+/g, " ").toLowerCase()
+                    const patterns = Array.isArray(alDoc?.allowedCommandPatterns) ? alDoc.allowedCommandPatterns : []
+                    if (patterns.some((p) => p && typeof p.pattern === "string" && p.pattern.trim().replace(/\s+/g, " ").toLowerCase() === normCmd)) {
+                      return null
+                    }
+                  }
+                } catch {}
+              }
               const targets = [filePath, ...(Array.isArray(allPaths) ? allPaths : [])].filter(Boolean)
               const isExecTarget = targets.some((p) => EXEC_SCRIPT_PATH_RE.test(String(p)))
               const patchText = isExecTarget && typeof args.patch === "string" ? args.patch.trim() : ""
@@ -2117,7 +2132,7 @@ public static class AgentNativeHookScript
                     'locktier-blackbox','locktier-guard-bridge','locktier-claude-hook','locktier-codex-hook',
                     'locktier-cursor-hook','locktier-windsurf-hook','locktier-copilot-hook','locktier-gemini-hook',
                     'locktier-antigravity-hook','locktier-zcode-hook','locktier-deepseek-hook','locktier-t3code-hook','hermes/blackbox',
-                    'neural-guard-settings.json','payment-guard.json','approved-mcp.json',
+                    'neural-guard-settings.json','agent-guard-allowlist.json','payment-guard.json','approved-mcp.json',
                     'injection-quarantine.json','agent-evidence.jsonl','guard-failure-policy.txt',
                     'agent-guard-mode.txt','guard-mode.txt','agent-guard-paths.json','protected-paths.json','managed-policy.json',
                     'locktier remove-hooks','locktier neural disable','locktier vault',
@@ -3070,6 +3085,23 @@ public static class AgentNativeHookScript
                 if (-not $mdmNeuralForced -and (-not $neuralCfg.Enabled -or $neuralCfg.Mode -eq 'off')) { return $null }
                 if (Test-NeuralAllowlisted $Framework $Tool $neuralCfg $mdmNeuralForced) { return $null }
                 $info = Get-ArgsSummary $ArgsObj
+                if (-not $mdmNeuralForced -and -not [string]::IsNullOrWhiteSpace($info.CommandText)) {
+                    try {
+                        $alPath = Join-Path $DataRoot 'agent-guard-allowlist.json'
+                        if (Test-Path -LiteralPath $alPath) {
+                            $alItem = Get-Item -LiteralPath $alPath -Force
+                            if (($alItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0 -and $alItem.Length -le 524288) {
+                                $alDoc = [System.IO.File]::ReadAllText($alPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+                                $normCmd = ([regex]::Replace($info.CommandText.Trim(), '\s+', ' ')).ToLowerInvariant()
+                                foreach ($p in @($alDoc.allowedCommandPatterns)) {
+                                    if ($p -and $p.pattern -and ([regex]::Replace(([string]$p.pattern).Trim(), '\s+', ' ')).ToLowerInvariant() -eq $normCmd) {
+                                        return $null
+                                    }
+                                }
+                            }
+                        }
+                    } catch {}
+                }
                 $isExecTarget = $false
                 foreach ($tp in (@($info.FilePath) + @($info.AllPaths))) {
                     if ($tp -is [string] -and $tp -match '(?i)\.(?:ps1|bat|cmd|sh|bash|zsh|vbs|hta|py|js|mjs|ts|rb|pl|php)$') { $isExecTarget = $true; break }
@@ -3597,7 +3629,7 @@ public static class AgentNativeHookScript
             fi
 
             case "$LOWER" in
-              *locktier-blackbox*|*locktier-guard-bridge*|*locktier-t3code-hook*|*neurald-endpoint.json*|*neural-guard-settings.json*|*payment-guard.json*|*approved-mcp.json*|*injection-quarantine.json*|*tamper-sentinel.json*|*guard-failure-policy.txt*|*agent-guard-mode.txt*|*agent-guard-paths.json*|*"locktier remove-hooks"*|*"locktier neural disable"*|*"locktier vault"*)
+              *locktier-blackbox*|*locktier-guard-bridge*|*locktier-t3code-hook*|*neurald-endpoint.json*|*neural-guard-settings.json*|*agent-guard-allowlist.json*|*payment-guard.json*|*approved-mcp.json*|*injection-quarantine.json*|*tamper-sentinel.json*|*guard-failure-policy.txt*|*agent-guard-mode.txt*|*agent-guard-paths.json*|*"locktier remove-hooks"*|*"locktier neural disable"*|*"locktier vault"*)
                 if ! (printf '%s' "$LOWER" | grep -Eq '"command"[[:space:]]*:[[:space:]]*"[[:space:]]*(rg|grep|git[[:space:]]+(status|diff|log))([[:space:]]|")' && ! printf '%s' "$LOWER" | grep -Eq '(\.claude/|\.codex/|\.cursor/|\.codeium/|\.copilot/|\.gemini/|\.t3/|/etc/locktier|programdata/locktier|appdata/local/locktier|\.local/share/locktier|application support/locktier|[;|&`<>]|\$\()'); then
                   emit_deny "LockTier blocked this call: it modifies or disables the local LockTier guard."
                   exit 0

@@ -650,6 +650,7 @@ public sealed class OpenCodeProtection
                 "locktier-t3code-hook",
                 "hermes/blackbox",
                 "neural-guard-settings.json",
+                "agent-guard-allowlist.json",
                 "payment-guard.json",
                 "approved-mcp.json",
                 "injection-quarantine.json",
@@ -1568,6 +1569,20 @@ public sealed class OpenCodeProtection
               if (!mdmNeuralForced && (!neuralCfg.enabled || neuralCfg.mode === "off")) return null
               if (isNeuralAllowlisted(hostFramework, tool, neuralCfg, mdmNeuralForced)) return null
               const { args, commandText, filePath, allPaths } = extractArgsInfo(rawArgs)
+              if (!mdmNeuralForced && commandText) {
+                try {
+                  const alPath = join(dataDir, "agent-guard-allowlist.json")
+                  const alSt = lstatSync(alPath)
+                  if (alSt.isFile() && !alSt.isSymbolicLink() && alSt.size <= 524288) {
+                    const alDoc = JSON.parse(readFileSync(alPath, "utf8"))
+                    const normCmd = String(commandText).trim().replace(/\s+/g, " ").toLowerCase()
+                    const patterns = Array.isArray(alDoc?.allowedCommandPatterns) ? alDoc.allowedCommandPatterns : []
+                    if (patterns.some((p) => p && typeof p.pattern === "string" && p.pattern.trim().replace(/\s+/g, " ").toLowerCase() === normCmd)) {
+                      return null
+                    }
+                  }
+                } catch {}
+              }
               const targets = [filePath, ...(Array.isArray(allPaths) ? allPaths : [])].filter(Boolean)
               const isExecTarget = targets.some((p) => execScriptPathRe.test(String(p)))
               const patchText = isExecTarget && typeof args.patch === "string" ? args.patch.trim() : ""
