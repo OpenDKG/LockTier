@@ -42,7 +42,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     private DateTimeOffset _lastProtectionProbeUtc = DateTimeOffset.MinValue;
     private const int TransientProbeFailureThreshold = 3;
     private bool _isProbing;
-    private bool _isProbingProtection;
+    private Task? _inFlightProtectionProbe;
     private int _consecutiveProtectionFailures;
     private int _consecutiveServiceFailures;
     private readonly ServiceReachabilityClient? _reachability;
@@ -1880,9 +1880,32 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     internal async Task ProbeProtectionAsync(bool force = false)
     {
-        if (_disposed || _serviceClient is null || _isProbingProtection)
+        if (_disposed || _serviceClient is null)
         {
             return;
+        }
+
+        while (_inFlightProtectionProbe is { IsCompleted: false } existing)
+        {
+            if (!force)
+            {
+                return;
+            }
+
+            try
+            {
+                await existing.ConfigureAwait(true);
+            }
+#pragma warning disable CA1031
+            catch (Exception)
+#pragma warning restore CA1031
+            {
+            }
+
+            if (_disposed)
+            {
+                return;
+            }
         }
 
         if (!force && DateTimeOffset.UtcNow - _lastProtectionProbeUtc < TimeSpan.FromSeconds(5))
@@ -1890,7 +1913,28 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             return;
         }
 
-        _isProbingProtection = true;
+        var probeTask = RunProtectionProbeCoreAsync(force);
+        _inFlightProtectionProbe = probeTask;
+        try
+        {
+            await probeTask.ConfigureAwait(true);
+        }
+        finally
+        {
+            if (ReferenceEquals(_inFlightProtectionProbe, probeTask))
+            {
+                _inFlightProtectionProbe = null;
+            }
+        }
+    }
+
+    private async Task RunProtectionProbeCoreAsync(bool force)
+    {
+        if (_disposed || _serviceClient is null)
+        {
+            return;
+        }
+
         _lastProtectionProbeUtc = DateTimeOffset.UtcNow;
         var token = _cancellation.Token;
 
@@ -1927,10 +1971,6 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 #pragma warning restore CA1031
         {
             HandleProtectionProbeFailure(force);
-        }
-        finally
-        {
-            _isProbingProtection = false;
         }
     }
 
