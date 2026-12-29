@@ -91,7 +91,7 @@
                                                           Foreground="{DynamicResource LockTier.Accent}" />
                 </Border>
               </StackPanel>
-              <controls:LockTierSelectableTextBlock Text="Blocks curated 3P AI telemetry hosts at DNS, applies reversible official opt-out flags on click, and runs passive canary audits. No system Root CA is installed; all LLM work/auth routes stay open."
+              <controls:LockTierSelectableTextBlock Text="Blocks curated 3P AI telemetry hosts at DNS, applies reversible official opt-out flags on click (timestamped SHA-256 backups for 1-click Restore), and runs passive 15s canary audits. Boundary Disclosure: no system MITM Root CA is installed; HTTPS payloads remain encrypted end-to-end and all LLM work/auth routes stay open."
                                                       FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
             </StackPanel>
             <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -107,13 +107,21 @@
               <Button Content="{Binding PrivacyShield.AiHarnessPrivacy.HygieneToggleLabel}"
                       Command="{Binding PrivacyShield.AiHarnessPrivacy.ToggleHygienePanelCommand}"
                       Padding="10,5" FontSize="10.5" Margin="0,2,8,2" />
+              <ComboBox ItemsSource="{Binding PrivacyShield.AiHarnessPrivacy.CanaryHarnessOptions}"
+                        SelectedItem="{Binding PrivacyShield.AiHarnessPrivacy.SelectedCanaryHarness}"
+                        FontSize="10.5" MinWidth="96" Margin="0,2,6,2" VerticalAlignment="Center" />
               <Button Content="Run Canary Audit"
                       Command="{Binding PrivacyShield.AiHarnessPrivacy.RunCanaryAuditCommand}"
                       IsEnabled="{Binding !PrivacyShield.AiHarnessPrivacy.IsCanaryRunning}"
+                      Padding="10,5" FontSize="10.5" Margin="0,2,8,2" />
+              <Button Content="Open Agent Health"
+                      Command="{Binding OpenAgentsCommand}"
                       Padding="10,5" FontSize="10.5" Margin="0,2,0,2" />
             </WrapPanel>
           </Grid>
 
+          <controls:LockTierSelectableTextBlock Text="{Binding PrivacyShield.AiHarnessPrivacy.GatewayPrivacyCountersText}"
+                                                  FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
           <controls:LockTierSelectableTextBlock Text="{Binding PrivacyShield.AiHarnessPrivacy.CanaryStatusText}"
                                                   FontSize="10.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
 

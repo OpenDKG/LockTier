@@ -66,7 +66,48 @@ public sealed partial class AiHarnessPrivacySectionViewModel : ObservableObject
         _hygiene = hygiene ?? new AiHarnessPrivacyHygieneService();
         _binaryWatcher = binaryWatcher ?? new AiHarnessBinaryWatcher();
         RefreshHygiene();
+        SelectedCanaryHarness = HygieneRows.FirstOrDefault(r => r.Detected && IsCanarySupportedHarness(r.HarnessId))?.HarnessId ?? "claude";
+        // Low-priority non-blocking passive binary baseline check on startup
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var scan = _binaryWatcher.Scan(initializeBaselineIfMissing: true);
+                HasBinaryAdvisory = scan.HasAdvisory;
+                BinaryWatchBadgeText = scan.HasAdvisory ? "ADVISORY" : "CLEAN";
+                BinaryWatchSummaryText = scan.Summary;
+            }
+            catch
+            {
+            }
+        });
     }
+
+    public IReadOnlyList<string> CanaryHarnessOptions { get; } = ["claude", "opencode", "codex", "gemini", "cursor"];
+
+    [ObservableProperty]
+    private string _selectedCanaryHarness = "claude";
+
+    [ObservableProperty]
+    private long _gatewayTelemetrySinkholed;
+
+    [ObservableProperty]
+    private long _gatewayDeviceChecksBlocked;
+
+    public string GatewayPrivacyCountersText =>
+        $"Gateway Shield: {GatewayTelemetrySinkholed} telemetry sinkholed (HTTP 204) · {GatewayDeviceChecksBlocked} device-check blocked (HTTP 403)";
+
+    partial void OnGatewayTelemetrySinkholedChanged(long value) => OnPropertyChanged(nameof(GatewayPrivacyCountersText));
+    partial void OnGatewayDeviceChecksBlockedChanged(long value) => OnPropertyChanged(nameof(GatewayPrivacyCountersText));
+
+    public void UpdateGatewayPrivacyCounters(long telemetrySinkholed, long deviceChecksBlocked)
+    {
+        GatewayTelemetrySinkholed = telemetrySinkholed;
+        GatewayDeviceChecksBlocked = deviceChecksBlocked;
+    }
+
+    private static bool IsCanarySupportedHarness(string harnessId) =>
+        harnessId is "claude" or "opencode" or "codex" or "gemini" or "cursor";
 
     public ObservableCollection<AiHarnessHygieneRow> HygieneRows { get; } = [];
 
@@ -178,22 +219,25 @@ public sealed partial class AiHarnessPrivacySectionViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private async Task RunCanaryAuditAsync()
+    private async Task RunCanaryAuditAsync(string? harnessOverride = null)
     {
         if (IsCanaryRunning)
         {
             return;
         }
 
+        var targetHarness = !string.IsNullOrWhiteSpace(harnessOverride)
+            ? harnessOverride.Trim().ToLowerInvariant()
+            : (string.IsNullOrWhiteSpace(SelectedCanaryHarness) ? "claude" : SelectedCanaryHarness.Trim().ToLowerInvariant());
+
         IsCanaryRunning = true;
-        CanaryStatusText = "Running passive canary audit (zero MITM Root CA)…";
+        CanaryStatusText = $"Running 15s passive canary audit for '{targetHarness}' (zero MITM Root CA)…";
         try
         {
             var report = await Task.Run(() => AiHarnessCanaryInspector.RunAsync(
-                "custom",
-                idleSeconds: 0,
-                viaGateway: false,
-                customCommand: "echo OK")).ConfigureAwait(true);
+                targetHarness,
+                idleSeconds: 15,
+                viaGateway: false)).ConfigureAwait(true);
             CanaryStatusText = report.Summary;
         }
         catch (Exception ex)

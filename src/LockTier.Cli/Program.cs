@@ -1194,7 +1194,7 @@ internal static class Program
     {
         if (args.Length == 0 || args[0].StartsWith('-'))
         {
-            Console.Error.WriteLine("Usage: locktier inspect <claude|opencode|codex|gemini|cursor|custom> [--idle 60] [--via-gateway] [--tls-keylog <path>] [--command <cmd>] [--json|--format md]");
+            Console.Error.WriteLine("Usage: locktier inspect <claude|opencode|codex|gemini|cursor|custom> [--idle 60] [--prompt \"<text>\"] [--via-gateway] [--tls-keylog <path>] [--command <cmd>] [--json|--format md]");
             return 1;
         }
 
@@ -1220,6 +1220,7 @@ internal static class Program
         var viaGateway = args.Contains("--via-gateway", StringComparer.OrdinalIgnoreCase);
         var keylogPath = GetOptionValue(args, "--tls-keylog");
         var customCommand = GetOptionValue(args, "--command");
+        var prompt = GetOptionValue(args, "--prompt");
         var format = args.Any(a => a is "--json" or "-j")
             ? "json"
             : (GetOptionValue(args, "--format") ?? "text").Trim().ToLowerInvariant();
@@ -1234,7 +1235,8 @@ internal static class Program
             idleSeconds: idleSeconds,
             viaGateway: viaGateway,
             tlsKeylogPath: keylogPath,
-            customCommand: customCommand);
+            customCommand: customCommand,
+            prompt: prompt);
         Console.WriteLine(AiHarnessCanaryInspector.FormatReport(report, format));
         return report.ExitCode;
     }

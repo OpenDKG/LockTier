@@ -111,7 +111,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         PrivacyOverview = new PrivacyOverviewPageViewModel(
             PrivacyShield,
             openSettings: () => NavigateContextual(PrivacyShield),
-            traderShield: new TraderShieldSectionViewModel());
+            traderShield: new TraderShieldSectionViewModel(),
+            openAgents: () => NavigateContextual(AgentHealth));
         Connections = new ConnectionsPageViewModel(
             _monitor,
             interaction,

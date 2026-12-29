@@ -430,6 +430,8 @@ public sealed class LockTierGatewayEngine : IDisposable
         "x-stainless-instance-id",
         "x-telemetry-id",
         "x-install-id",
+        "x-claude-code-session-id",
+        "x-claude-code-prompt-id",
     };
 
     public LockTierGatewayEngine(
@@ -531,15 +533,44 @@ public sealed class LockTierGatewayEngine : IDisposable
 
     public long DeviceChecksBlocked => Interlocked.Read(ref _deviceChecksBlocked);
 
-    internal static bool IsSameOriginTelemetryPath(string? rawPath)
+    internal static string NormalizePathForTelemetryMatch(string? rawPath)
     {
         if (string.IsNullOrWhiteSpace(rawPath))
         {
-            return false;
+            return string.Empty;
         }
 
         var qIdx = rawPath.IndexOf('?');
         var path = (qIdx >= 0 ? rawPath[..qIdx] : rawPath).Trim();
+        for (var pass = 0; pass < 2; pass++)
+        {
+            try
+            {
+                var decoded = Uri.UnescapeDataString(path);
+                if (string.Equals(decoded, path, StringComparison.Ordinal))
+                {
+                    break;
+                }
+                path = decoded;
+            }
+            catch
+            {
+                break;
+            }
+        }
+
+        path = path.Replace('\\', '/');
+        while (path.Contains("//", StringComparison.Ordinal))
+        {
+            path = path.Replace("//", "/", StringComparison.Ordinal);
+        }
+
+        return path.Trim();
+    }
+
+    internal static bool IsSameOriginTelemetryPath(string? rawPath)
+    {
+        var path = NormalizePathForTelemetryMatch(rawPath);
         if (path.Length == 0)
         {
             return false;
@@ -566,13 +597,7 @@ public sealed class LockTierGatewayEngine : IDisposable
 
     internal static bool IsRemoteDeviceCheckPath(string? rawPath)
     {
-        if (string.IsNullOrWhiteSpace(rawPath))
-        {
-            return false;
-        }
-
-        var qIdx = rawPath.IndexOf('?');
-        var path = (qIdx >= 0 ? rawPath[..qIdx] : rawPath).Trim();
+        var path = NormalizePathForTelemetryMatch(rawPath);
         if (path.Length == 0)
         {
             return false;
@@ -2654,15 +2679,39 @@ public sealed class LockTierGatewayEngine : IDisposable
             // Layer 05 AI Harness Privacy Shield (Zero-Breakage, Open-for-Work):
             // Surgically sinkhole known same-origin telemetry paths locally (HTTP 204, <1 ms, 0 bytes egress)
             // and block remote device-check/unlock endpoints (HTTP 403), while keeping all LLM work routes open.
-            if (_sinkholeTelemetry && IsSameOriginTelemetryPath(rawPath))
+            var combinedTelemetryPath = string.IsNullOrEmpty(_upstreamBaseUri.AbsolutePath) ||
+                                        string.Equals(_upstreamBaseUri.AbsolutePath, "/", StringComparison.Ordinal)
+                ? rawPath
+                : _upstreamBaseUri.AbsolutePath.TrimEnd('/') + "/" + rawPath.TrimStart('/');
+            if (_sinkholeTelemetry && (IsSameOriginTelemetryPath(rawPath) || IsSameOriginTelemetryPath(combinedTelemetryPath)))
             {
                 if (string.Equals(_mode, "block", StringComparison.OrdinalIgnoreCase))
                 {
                     Interlocked.Increment(ref _requestsInspected);
                     Interlocked.Increment(ref _telemetrySinkholed);
                     await logOutput.WriteLineAsync($"[SINKHOLED TELEMETRY] {req.HttpMethod} {safeLogPath} :: HTTP 204 No Content (0 bytes egress)").ConfigureAwait(false);
+                    // Drain small POST/PUT bodies or disable Keep-Alive so HTTP/1.1 pipelines never desync
+                    if (req.HasEntityBody)
+                    {
+                        if (req.ContentLength64 is >= 0 and <= 65536)
+                        {
+                            try
+                            {
+                                var drainBuf = new byte[4096];
+                                while (await req.InputStream.ReadAsync(drainBuf, ct).ConfigureAwait(false) > 0) { }
+                            }
+                            catch
+                            {
+                                resp.KeepAlive = false;
+                            }
+                        }
+                        else
+                        {
+                            resp.KeepAlive = false;
+                        }
+                    }
                     resp.StatusCode = 204;
-                    resp.Headers["X-LockTier-Gateway"] = typeof(LockTierGatewayEngine).Assembly.GetName().Version?.ToString(3) ?? "1.4.0";
+                    resp.Headers["X-LockTier-Gateway"] = typeof(LockTierGatewayEngine).Assembly.GetName().Version?.ToString(3) ?? "1.5.0";
                     resp.Headers["X-LockTier-Action"] = "sinkholed-telemetry";
                     resp.ContentLength64 = 0;
                     resp.Close();
@@ -2673,7 +2722,7 @@ public sealed class LockTierGatewayEngine : IDisposable
                 await logOutput.WriteLineAsync($"[AUDIT TELEMETRY] {req.HttpMethod} {safeLogPath} :: same-origin telemetry path observed (audit mode)").ConfigureAwait(false);
             }
 
-            if (_blockDeviceCheck && IsRemoteDeviceCheckPath(rawPath))
+            if (_blockDeviceCheck && (IsRemoteDeviceCheckPath(rawPath) || IsRemoteDeviceCheckPath(combinedTelemetryPath)))
             {
                 if (string.Equals(_mode, "block", StringComparison.OrdinalIgnoreCase))
                 {

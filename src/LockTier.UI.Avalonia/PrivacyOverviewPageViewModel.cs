@@ -12,16 +12,19 @@ namespace LockTier.UI.Avalonia;
 public sealed partial class PrivacyOverviewPageViewModel : PageViewModel, IActivatablePage
 {
     private readonly Action? _openSettings;
+    private readonly Action? _openAgents;
 
     public PrivacyOverviewPageViewModel(
         PrivacyShieldPageViewModel privacyShield,
         Action? openSettings = null,
-        TraderShieldSectionViewModel? traderShield = null)
+        TraderShieldSectionViewModel? traderShield = null,
+        Action? openAgents = null)
         : base("Privacy Dashboard", "Live DNS filtering metrics, blocked activity and resolver health", "\uE72E")
     {
         PrivacyShield = privacyShield ?? throw new ArgumentNullException(nameof(privacyShield));
         TraderShield = traderShield ?? new TraderShieldSectionViewModel();
         _openSettings = openSettings;
+        _openAgents = openAgents;
     }
 
     public PrivacyShieldPageViewModel PrivacyShield { get; }
@@ -34,4 +37,7 @@ public sealed partial class PrivacyOverviewPageViewModel : PageViewModel, IActiv
 
     [RelayCommand]
     private void OpenSettings() => _openSettings?.Invoke();
+
+    [RelayCommand]
+    private void OpenAgents() => _openAgents?.Invoke();
 }
