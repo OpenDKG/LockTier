@@ -112,7 +112,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             PrivacyShield,
             openSettings: () => NavigateContextual(PrivacyShield),
             traderShield: new TraderShieldSectionViewModel(),
-            openAgents: () => NavigateContextual(AgentHealth));
+            openAgents: () => { if (AgentHealth is not null) NavigateContextual(AgentHealth); });
         Connections = new ConnectionsPageViewModel(
             _monitor,
             interaction,
@@ -1401,7 +1401,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     public PageViewModel? SelectedNavigationPage
     {
         get => ResolveDomainRootPage(SelectedPage) ??
-               (ReferenceEquals(SelectedPage, Settings) || ReferenceEquals(SelectedPage, Support) || ReferenceEquals(SelectedPage, AboutLockTier)
+               (ReferenceEquals(SelectedPage, Settings) || ReferenceEquals(SelectedPage, Support) || ReferenceEquals(SelectedPage, AboutLockTier) || ReferenceEquals(SelectedPage, PlansAndPricing)
                    ? null
                    : _lastNavigationPage);
         set

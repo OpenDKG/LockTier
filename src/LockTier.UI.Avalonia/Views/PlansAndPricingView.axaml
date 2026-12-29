@@ -49,7 +49,7 @@
             </Grid>
             <Border Height="1" Background="{DynamicResource LockTier.Border}" />
             <StackPanel Spacing="6">
-              <controls:LockTierSelectableTextBlock Text="• All 13 local protection layers (OS Firewall, Privacy Shield DoH DNS + AI Telemetry, Threat Shield, Native 11-harness Agent Guard, mcp-wrap SHA-256 pinning)" FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+              <controls:LockTierSelectableTextBlock Text="• All 13 local protection layers (OS Firewall, Privacy Shield DoH DNS + AI Telemetry, Threat Shield, Native 12-harness Agent Guard, mcp-wrap SHA-256 pinning)" FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
               <controls:LockTierSelectableTextBlock Text="• Unlimited local CPU Neural AI (Layer 13) for personal, educational &amp; non-commercial use" FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
               <controls:LockTierSelectableTextBlock Text="• Layer 10 ClickFix / ConsentFix / FileFix 2.0 &amp; Crypto-Clipper Shield + Layer 11 Agent Secret Vault + Layer 12 OS Hardening" FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
               <controls:LockTierSelectableTextBlock Text="• 12-browser &amp; IDE extension audits + Multi-Rail x402 / ERC-8183 / Stripe MPP Payment Guard + locktier inspect canary CLI" FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />

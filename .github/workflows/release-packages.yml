@@ -294,6 +294,10 @@ jobs:
                   comp["hashes"] = [{"alg": "SHA-256", "content": csum_m.group(1).lower()}]
               components.append(comp)
 
+          props_text = pathlib.Path("Directory.Build.props").read_text(encoding="utf-8")
+          ver_m = re.search(r"<Version>([^<]+)</Version>", props_text)
+          app_version = ver_m.group(1).strip() if ver_m else "1.5.0"
+
           now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
           rust_sbom = {
               "bomFormat": "CycloneDX",
@@ -305,7 +309,7 @@ jobs:
                   "component": {
                       "type": "application",
                       "name": "locktier-neurald",
-                      "version": "1.4.0",
+                      "version": app_version,
                   },
               },
               "components": components,
@@ -324,7 +328,7 @@ jobs:
                   "component": {
                       "type": "application",
                       "name": "LockTier",
-                      "version": "1.4.0",
+                      "version": app_version,
                   },
               },
               "vulnerabilities": [],
@@ -524,11 +528,15 @@ jobs:
             ${{ runner.os }}-${{ matrix.rid }}-cargo-neurald-
       - name: Native Swift filter & macOS Enterprise tests
         run: |
-          mkdir -p /private/tmp/locktier-ci
-          export TMPDIR=/private/tmp/locktier-ci
+          CI_TMP="$(mktemp -d /private/tmp/locktier-ci.XXXXXX)"
+          CI_HOME="$RUNNER_TEMP/ci-home"
+          mkdir -p "$CI_HOME"
+          trap 'rm -rf "$CI_TMP"' EXIT
+          export TMPDIR="$CI_TMP"
           bash macos/build.sh test
           if [ "${{ matrix.rid }}" = "osx-arm64" ]; then
-            dotnet test tests/LockTier.UI.Avalonia.Tests -c Release -m:1
+            HOME="$CI_HOME" XDG_CONFIG_HOME="$CI_HOME/.config" XDG_DATA_HOME="$CI_HOME/.local/share" \
+              dotnet test tests/LockTier.UI.Avalonia.Tests -c Release -m:1 --blame-hang-timeout 3m
           fi
       - name: Import Apple Developer ID signing certificate (conditional)
         env:
@@ -610,7 +618,7 @@ jobs:
           if [ "${{ runner.environment }}" = "self-hosted" ] && [ "${LOCKTIER_MACOS_SIGNED:-0}" != "1" ]; then
             echo "Skipping GUI smoke-start on SIP-enabled self-hosted macOS for ad-hoc signed bundle (AMFI blocks restricted com.apple.developer.* entitlements without Developer ID provisioning)."
             codesign --verify --deep --strict "$app"
-            ./artifacts/publish/companions/locktier-neurald --version
+            "$app/Contents/MacOS/locktier-neurald" --check-ort --ort-dylib "$app/Contents/MacOS/libonnxruntime.dylib"
             exit 0
           fi
           "$app/Contents/MacOS/LockTier" > "$RUNNER_TEMP/locktier-app.log" 2>&1 &

@@ -35,7 +35,7 @@ public sealed partial class PlansAndPricingPageViewModel : PageViewModel
 
     [RelayCommand]
     private Task ContactEnterpriseSalesAsync() =>
-        _ui.OpenExternalAsync("mailto:contact@opendkg.org?subject=LockTier%20Enterprise%20License%20Inquiry", CancellationToken.None);
+        _ui.OpenExternalAsync("mailto:corporate@m3vc.org?subject=LockTier%20Enterprise%20License%20Inquiry", CancellationToken.None);
 
     [RelayCommand]
     private void OpenLicenseActivation() =>

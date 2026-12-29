@@ -15,7 +15,7 @@ public static class CefSiemFormatter
 {
     public const string DeviceVendor = "OpenDKG";
     public const string DeviceProduct = "LockTier";
-    public const string DeviceVersion = "1.3";
+    public const string DeviceVersion = "1.4";
 
     private const int MaxSignatureRunes = 128;
     private const int MaxTitleRunes = 256;

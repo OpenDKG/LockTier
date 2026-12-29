@@ -2234,7 +2234,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
     private void ApplyProfileCategories(PrivacyShieldProfile profile)
     {
         var categories = PrivacyShieldCategories.ForProfile(profile);
-        if (profile == PrivacyShieldProfile.Strict)
+        if (profile is PrivacyShieldProfile.Balanced or PrivacyShieldProfile.Strict)
         {
             categories |= PrivacyCategory.Malware | PrivacyCategory.Phishing;
         }

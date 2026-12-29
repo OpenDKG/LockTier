@@ -802,17 +802,9 @@ public sealed class NeuralGuardClient : IDisposable
 
         var parentLower = (ev.ParentClass ?? string.Empty).Trim().ToLowerInvariant();
         var appLower = (ev.AppFamily ?? string.Empty).Trim().ToLowerInvariant();
-        var appCategory = parentLower switch
-        {
-            "system" => "system",
-            "ide" => "ide",
-            "browser" => "browser",
-            "ai_agent" => "ai_agent",
-            "shell" => "shell",
-            "web_server" => "web_server",
-            _ => appLower.Contains("locktier", StringComparison.Ordinal) ? "security_tool" : "unknown",
-        };
+        var appCategory = ClassifyAppCategory(appLower, parentLower);
 
+        var signatureChecked = ev.IsSignedBinary || ev.IsSystemDir || ev.SignatureChecked;
         var signatureTier = ev.IsSignedBinary
             ? (ev.IsSystemDir ? "os_trusted" : "signed")
             : (ev.UserTrustedApp ? "adhoc" : "unsigned");
@@ -830,6 +822,8 @@ public sealed class NeuralGuardClient : IDisposable
             ? "admin"
             : (isMcp && !ev.SuppressPipeChains ? "exec" : (isMcp ? "write" : "read_only"));
 
+        float? deltaTMs = double.IsFinite(ev.DeltaTMs) && ev.DeltaTMs >= 0 ? (float)ev.DeltaTMs : null;
+
         return JsonSerializer.Serialize(new
         {
             entityId = safeEntityId,
@@ -838,7 +832,7 @@ public sealed class NeuralGuardClient : IDisposable
             domain = boundedDomain,
             appCategory,
             signatureTier,
-            signatureChecked = true,
+            signatureChecked,
             pathTrustTier,
             isTempStaging = ev.IsTempOrDownloads,
             realParentRisk = string.IsNullOrWhiteSpace(parentLower) ? "unknown" : parentLower,
@@ -856,9 +850,31 @@ public sealed class NeuralGuardClient : IDisposable
             dlpSecretHitCount = Math.Max(0, ev.DlpHitCount),
             paymentIntentFlag = ev.PaymentIntentFlag,
             mcpSchemaAnomaly = isMcp && !ev.McpSchemaPinned,
-            deltaTMs = double.IsFinite(ev.DeltaTMs) && ev.DeltaTMs >= 0 ? (float)ev.DeltaTMs : 1000.0f,
+            deltaTMs,
             stateless = false,
+            suppressPipeChains = ev.SuppressPipeChains,
         }, JsonOptions);
+    }
+
+    internal static string ClassifyAppCategory(string appLower, string parentLower)
+    {
+        if (appLower.Contains("locktier", StringComparison.Ordinal)) return "security_tool";
+        if (appLower is "chrome" or "msedge" or "firefox" or "brave" or "vivaldi" or "opera" or "arc" or "zen" or "safari") return "browser";
+        if (appLower is "code" or "cursor" or "windsurf" or "devin" or "rider" or "devenv" or "idea64" or "antigravity" or "language_server") return "ide";
+        if (appLower is "claude" or "codex" or "opencode" or "gemini" or "aider" or "openclaw") return "ai_agent";
+        if (appLower is "powershell" or "pwsh" or "cmd" or "bash" or "zsh" or "sh" or "wt") return "shell";
+        if (appLower is "discord" or "spotify" or "steam" or "telegram" or "zoom" or "teams" or "slack" or "obs64") return "comms_media";
+        if (appLower is "svchost" or "systemd" or "launchd" or "explorer" or "lsass") return "system";
+        return parentLower switch
+        {
+            "system" => "system",
+            "ide" => "ide",
+            "browser" => "browser",
+            "ai_agent" => "ai_agent",
+            "shell" => "shell",
+            "web_server" => "web_server",
+            _ => "unknown",
+        };
     }
 
     private static string BuildScorePayloadJson(NormalizedBehaviorEvent ev)
@@ -2488,8 +2504,12 @@ public sealed class NeuralGuardClient : IDisposable
                 foreach (var fileName in filesToPromote)
                 {
                     var destPath = Path.Combine(targetDir, fileName);
-                    var tmpPath = destPath + ".stage.tmp";
-                    File.Copy(Path.Combine(stagingDir, fileName), tmpPath, overwrite: true);
+                    var tmpPath = destPath + $".{Guid.NewGuid():N}.stage.tmp";
+                    using (var src = new FileStream(Path.Combine(stagingDir, fileName), FileMode.Open, FileAccess.Read, FileShare.Read))
+                    using (var dst = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        src.CopyTo(dst);
+                    }
                     promotedTemps.Add((tmpPath, destPath));
                 }
 

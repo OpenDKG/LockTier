@@ -30,14 +30,51 @@ public sealed record NeuralFindingRow(
     bool EdgeVerified = false,
     string? EdgeJudgeVersion = null,
     string? AppPath = null,
-    int? ProcessId = null)
+    int? ProcessId = null,
+    string Surface = "process_spawn",
+    bool WasBlocked = false)
 {
     public string DateTimeLabel => TimestampUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
     public string SeverityLabel => HighConfidence ? "HIGH CONF" : "ADVISORY";
+    public string ActionStatusLabel => WasBlocked ? "BLOCKED" : "ALERTED (OBSERVE)";
+    public bool IsBlockedAction => WasBlocked;
+    public bool IsObserveAlert => !WasBlocked;
+    public string SpecialistTag => IsTextAgentSurface(Surface) ? "text_agent" : "endpoint_net";
+    public string SpecialistLabel => IsTextAgentSurface(Surface) ? "AI Agent & Text" : "Endpoint & Network";
     public string ScoreText => $"{Math.Round(RiskScore * 100.0):0}%";
     public string ScoreBadge => EdgeVerified
-        ? $"{ScoreText} · {SeverityLabel} · EDGE"
-        : $"{ScoreText} · {SeverityLabel}";
+        ? $"{ScoreText} · {ActionStatusLabel} · EDGE"
+        : $"{ScoreText} · {ActionStatusLabel}";
+    public bool CanKillProcess => ProcessId is > 0 && !LockTier.Core.Protection.ProtectedProcesses.IsOwnLockTierBinary(AppPath, ProcessId.Value)
+                                  && !LockTier.Core.Protection.ProtectedProcesses.IsCriticalSystemProcess(AppFamily, AppPath);
+    public string KillProcessButtonText => ProcessId is > 0 ? $"Kill Process (PID {ProcessId})" : "Kill Process";
+    public bool CanBlockOutbound => !string.IsNullOrWhiteSpace(AppPath)
+                                    && !LockTier.Core.Protection.ProtectedProcesses.IsOwnLockTierBinary(AppPath, ProcessId ?? 0)
+                                    && !LockTier.Core.Protection.ProtectedProcesses.IsCriticalSystemProcess(AppFamily, AppPath);
+    public bool CanDeepScan => !string.IsNullOrWhiteSpace(FilePath ?? AppPath);
+    public bool CanAllowScriptSha256 => IsAllowableScriptPath(FilePath);
+
+    internal static bool IsAllowableScriptPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        var ext = Path.GetExtension(path.Trim());
+        return ext.Equals(".ps1", StringComparison.OrdinalIgnoreCase) ||
+               ext.Equals(".bat", StringComparison.OrdinalIgnoreCase) ||
+               ext.Equals(".cmd", StringComparison.OrdinalIgnoreCase) ||
+               ext.Equals(".sh", StringComparison.OrdinalIgnoreCase) ||
+               ext.Equals(".py", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsTextAgentSurface(string? surface) =>
+        surface is not null &&
+        (surface.Equals("mcp_agent_tool", StringComparison.OrdinalIgnoreCase) ||
+         surface.Equals("clipboard_event", StringComparison.OrdinalIgnoreCase) ||
+         surface.Equals("gateway_dlp", StringComparison.OrdinalIgnoreCase) ||
+         surface.Equals("agent_command", StringComparison.OrdinalIgnoreCase));
     public string VerificationSourceText => EdgeVerified
         ? $"Hybrid Edge Neural Judge ({EdgeJudgeVersion ?? "guard.opendkg.org"} · zero-PII embeddings)"
         : "Local Stage-1 CPU ONNX (100% on-device)";
@@ -795,7 +832,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     /// </summary>
     public void ObserveProcessSpawn(string processName, int processId, string? appPath, string commandLine)
     {
-        if (_disposed || !NeuralEnabled || !_client.IsRunning || string.IsNullOrWhiteSpace(commandLine))
+        if (_disposed || !NeuralEnabled || !EndpointNetEnabled || !_client.IsRunning || string.IsNullOrWhiteSpace(commandLine))
         {
             return;
         }
@@ -818,6 +855,11 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         }
 
         if (IsBenignTelemetryProcessSpawn(normalizedApp, trimmedCmd))
+        {
+            return;
+        }
+
+        if (IsAllowedScriptBySha256(trimmedCmd))
         {
             return;
         }
@@ -962,6 +1004,45 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             .Replace('\u2212', '-');
     }
 
+    private static readonly Regex BenignReadOnlyDevPowerShellRegex = new(
+        @"^(?:(?:""[^""\r\n]*[\\/])?(?:powershell|pwsh)(?:\.exe)?""?\s+)?(?:-(?:NoProfile|NonInteractive|NoLogo|ExecutionPolicy\s+(?:Bypass|RemoteSigned|Unrestricted))\s+)*(?:-(?:c|Command)\s+)?['""]?(?:Get-ChildItem|Get-Content|Select-String|Get-Date|Get-Location|Test-Path|Get-Item|Get-Process|Get-Service|Resolve-Path|Split-Path|Join-Path|Write-Output|git\s+(?:status|log|diff|rev-parse|branch|show|config\s+--get)|dotnet\s+(?:--info|--version|--list-sdks|build|test)|npm\s+(?:--version|ls)|node\s+(?:-v|--version)|python3?\s+(?:--version|-V))\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(250));
+
+    private static readonly Regex DangerousPowerShellSignalRegex = new(
+        @"(?:(?:^|\s)-(?:enc\w*|encodedcommand|e\s+[A-Za-z0-9+/=]{16,})|\b(?:iex|invoke-expression|downloadstring|downloadfile|webclient|frombase64string|start-process|lsass|sekurlsa|mimikatz|get-credential|cmdkey|dpapi|vaultcmd|keychain)\b|(?:^|[\s""'\\/])\.(?:ssh|aws|env|gnupg)\b|login\s+data|ntds\.dit|web\s+data)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(250));
+
+    internal static bool IsBenignReadOnlyDevPowerShell(string commandLine)
+    {
+        if (string.IsNullOrWhiteSpace(commandLine))
+        {
+            return false;
+        }
+
+        try
+        {
+            var trimmed = NormalizeUnicodeDashes(commandLine.Trim());
+            if (DangerousPowerShellSignalRegex.IsMatch(trimmed))
+            {
+                return false;
+            }
+
+            if (trimmed.Contains("http://", StringComparison.OrdinalIgnoreCase) ||
+                (trimmed.Contains("https://", StringComparison.OrdinalIgnoreCase) && !HasOnlyProtectedHttpsUrls(trimmed)))
+            {
+                return false;
+            }
+
+            return BenignReadOnlyDevPowerShellRegex.IsMatch(trimmed);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
+    }
+
     internal static bool IsBenignTelemetryProcessSpawn(string normalizedApp, string commandLine)
     {
         if (string.IsNullOrWhiteSpace(commandLine))
@@ -983,6 +1064,11 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         {
             if (isPowerShell)
             {
+                if (IsBenignReadOnlyDevPowerShell(trimmed))
+                {
+                    return true;
+                }
+
                 var match = BenignPidusageWmiRegex.Match(trimmed);
                 if (match.Success)
                 {
@@ -1687,6 +1773,352 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
 
     [RelayCommand]
     private void SetEdgeJudgeOff() => EdgeJudgeEnabled = false;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsTextAgentOff))]
+    [NotifyPropertyChangedFor(nameof(NeuralSpecialistRingSummary))]
+    private bool _textAgentEnabled = true;
+
+    public bool IsTextAgentOff => !TextAgentEnabled;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsEndpointNetOff))]
+    [NotifyPropertyChangedFor(nameof(NeuralSpecialistRingSummary))]
+    private bool _endpointNetEnabled = true;
+
+    public bool IsEndpointNetOff => !EndpointNetEnabled;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsObserveOnlyMode))]
+    private bool _autoBlockUntrustedHighConf;
+
+    public bool IsObserveOnlyMode => !AutoBlockUntrustedHighConf;
+
+    [ObservableProperty]
+    private string _selectedSpecialistFilter = "All";
+
+    public IReadOnlyList<string> SpecialistFilters { get; } = ["All", "AI Agent & Text", "Endpoint & Network"];
+
+    public string NeuralSpecialistRingSummary
+    {
+        get
+        {
+            if (!NeuralEnabled || (!TextAgentEnabled && !EndpointNetEnabled))
+            {
+                return "OFF";
+            }
+
+            return (TextAgentEnabled && EndpointNetEnabled) ? "Active (2/2)" : "Partial (1/2)";
+        }
+    }
+
+    partial void OnTextAgentEnabledChanged(bool value) => PersistSpecialistSettings();
+    partial void OnEndpointNetEnabledChanged(bool value) => PersistSpecialistSettings();
+    partial void OnAutoBlockUntrustedHighConfChanged(bool value) => PersistSpecialistSettings();
+    partial void OnSelectedSpecialistFilterChanged(string value) => RebuildFilteredFindings();
+
+    private void PersistSpecialistSettings()
+    {
+        try
+        {
+            var current = _settingsStore.Load();
+            _settingsStore.Save(current with
+            {
+                TextAgentEnabled = TextAgentEnabled,
+                EndpointNetEnabled = EndpointNetEnabled,
+                AutoBlockUntrustedHighConf = AutoBlockUntrustedHighConf,
+            });
+        }
+        catch
+        {
+        }
+    }
+
+    [RelayCommand]
+    private void SetTextAgentOn() => TextAgentEnabled = true;
+
+    [RelayCommand]
+    private void SetTextAgentOff() => TextAgentEnabled = false;
+
+    [RelayCommand]
+    private void SetEndpointNetOn() => EndpointNetEnabled = true;
+
+    [RelayCommand]
+    private void SetEndpointNetOff() => EndpointNetEnabled = false;
+
+    [RelayCommand]
+    private void SetObserveOnlyMode() => AutoBlockUntrustedHighConf = false;
+
+    [RelayCommand]
+    private void SetAutoBlockUntrustedMode() => AutoBlockUntrustedHighConf = true;
+
+    [RelayCommand]
+    private async Task AllowSelectedScriptSha256Async(NeuralFindingRow? rowParam)
+    {
+        var row = rowParam ?? SelectedFinding;
+        if (row is null || !row.CanAllowScriptSha256 || string.IsNullOrWhiteSpace(row.FilePath) || !File.Exists(row.FilePath))
+        {
+            ActionStatus = "This detection does not reference an existing local script (.ps1/.bat/.cmd/.sh/.py).";
+            HasActionStatus = true;
+            return;
+        }
+
+        var normalizedPath = NormalizeScriptAllowlistPath(row.FilePath);
+        string sha256;
+        try
+        {
+            sha256 = ComputeFileSha256Hex(normalizedPath);
+        }
+        catch (Exception ex)
+        {
+            ActionStatus = $"Could not hash script '{normalizedPath}': {ex.Message}";
+            HasActionStatus = true;
+            return;
+        }
+
+        var confirmed = await _ui.ConfirmAsync(
+            "Allow this exact script (SHA-256)?",
+            $"Allow ONLY this unmodified script without globally allowlisting {row.AppFamily}:\n{normalizedPath}\nSHA-256: {sha256[..16]}…\n\nIf the script is edited later (hash changes), LockTier will immediately alert again.",
+            confirmLabel: "Allow Script (SHA-256)",
+            destructive: false,
+            CancellationToken.None).ConfigureAwait(true);
+        if (!confirmed)
+        {
+            return;
+        }
+
+        SaveAllowedScriptSha256(normalizedPath, sha256);
+        Findings.Remove(row);
+        RebuildFilteredFindings();
+        ActionStatus = $"Scoped allowlist saved for '{Path.GetFileName(normalizedPath)}' (sha256:{sha256[..12]}…). Global '{row.AppFamily}' remains protected.";
+        HasActionStatus = true;
+    }
+
+    internal static string GetAllowedScriptsStorePath(string? localAppDataOverride = null)
+    {
+        var baseDir = !string.IsNullOrWhiteSpace(localAppDataOverride)
+            ? localAppDataOverride
+            : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrWhiteSpace(baseDir))
+        {
+            baseDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
+        }
+        return Path.Combine(baseDir, "LockTier", "neural-allowed-scripts.json");
+    }
+
+    internal static string NormalizeScriptAllowlistPath(string path) =>
+        Path.GetFullPath(path.Trim());
+
+    internal static string ComputeFileSha256Hex(string filePath)
+    {
+        using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(fs));
+    }
+
+    internal static void SaveAllowedScriptSha256(string scriptPath, string sha256, string? localAppDataOverride = null)
+    {
+        var storePath = GetAllowedScriptsStorePath(localAppDataOverride);
+        var dir = Path.GetDirectoryName(storePath);
+        if (string.IsNullOrWhiteSpace(dir)) return;
+        Directory.CreateDirectory(dir);
+        if (StorageSafety.IsReparsePointInPath(dir) || StorageSafety.IsReparsePointInPath(storePath)) return;
+
+        var map = LoadAllowedScriptsMap(localAppDataOverride);
+        map[NormalizeScriptAllowlistPath(scriptPath)] = sha256.ToLowerInvariant();
+        var tmp = storePath + $".{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(map, IndentedJson), new System.Text.UTF8Encoding(false));
+            File.Move(tmp, storePath, overwrite: true);
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+        }
+    }
+
+    internal static Dictionary<string, string> LoadAllowedScriptsMap(string? localAppDataOverride = null)
+    {
+        var storePath = GetAllowedScriptsStorePath(localAppDataOverride);
+        var cmp = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        if (!File.Exists(storePath) || StorageSafety.IsReparsePointInPath(storePath))
+        {
+            return new Dictionary<string, string>(cmp);
+        }
+
+        try
+        {
+            var raw = File.ReadAllText(storePath, System.Text.Encoding.UTF8);
+            var parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(raw);
+            return parsed is null ? new Dictionary<string, string>(cmp) : new Dictionary<string, string>(parsed, cmp);
+        }
+        catch
+        {
+            return new Dictionary<string, string>(cmp);
+        }
+    }
+
+    internal static bool IsAllowedScriptBySha256(string commandLine, string? localAppDataOverride = null)
+    {
+        if (string.IsNullOrWhiteSpace(commandLine)) return false;
+        var candidate = TryExtractSafeQuarantinePath(commandLine);
+        if (string.IsNullOrWhiteSpace(candidate) || !NeuralFindingRow.IsAllowableScriptPath(candidate) || !File.Exists(candidate))
+        {
+            return false;
+        }
+
+        var map = LoadAllowedScriptsMap(localAppDataOverride);
+        if (map.Count == 0) return false;
+
+        var normalized = NormalizeScriptAllowlistPath(candidate);
+        if (!map.TryGetValue(normalized, out var expectedSha) || string.IsNullOrWhiteSpace(expectedSha))
+        {
+            return false;
+        }
+
+        try
+        {
+            var liveSha = ComputeFileSha256Hex(normalized);
+            return string.Equals(liveSha, expectedSha, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task KillFindingProcessAsync(NeuralFindingRow? rowParam)
+    {
+        var row = rowParam ?? SelectedFinding;
+        if (row is null || row.ProcessId is not > 0)
+        {
+            ActionStatus = "No live PID is associated with this detection.";
+            HasActionStatus = true;
+            return;
+        }
+
+        if (!row.CanKillProcess)
+        {
+            ActionStatus = $"Refused to terminate protected system or LockTier process '{row.AppFamily}' (PID {row.ProcessId}).";
+            HasActionStatus = true;
+            return;
+        }
+
+        var confirmed = await _ui.ConfirmAsync(
+            "Terminate suspicious process?",
+            $"Terminate '{row.AppFamily}' (PID {row.ProcessId})?\nPath: {row.AppPath ?? "unknown"}\n\nThis stops the running process immediately without quarantining system binaries.",
+            confirmLabel: $"Kill PID {row.ProcessId}",
+            destructive: true,
+            CancellationToken.None).ConfigureAwait(true);
+        if (!confirmed)
+        {
+            return;
+        }
+
+        try
+        {
+            using var proc = System.Diagnostics.Process.GetProcessById(row.ProcessId.Value);
+            proc.Kill(entireProcessTree: true);
+            ActionStatus = $"Terminated '{row.AppFamily}' (PID {row.ProcessId}) and its child process tree.";
+            HasActionStatus = true;
+        }
+        catch (ArgumentException)
+        {
+            ActionStatus = $"Process PID {row.ProcessId} ({row.AppFamily}) has already exited.";
+            HasActionStatus = true;
+        }
+        catch (Exception ex)
+        {
+            ActionStatus = $"Could not terminate PID {row.ProcessId}: {ex.Message}";
+            HasActionStatus = true;
+        }
+    }
+
+    [RelayCommand]
+    private async Task BlockFindingOutboundAsync(NeuralFindingRow? rowParam)
+    {
+        var row = rowParam ?? SelectedFinding;
+        if (row is null || string.IsNullOrWhiteSpace(row.AppPath))
+        {
+            ActionStatus = "No executable path is associated with this detection for an outbound firewall rule.";
+            HasActionStatus = true;
+            return;
+        }
+
+        if (!row.CanBlockOutbound)
+        {
+            ActionStatus = $"Refused to block protected OS or LockTier binary '{row.AppFamily}'.";
+            HasActionStatus = true;
+            return;
+        }
+
+        var isInterpreter = row.AppFamily is "powershell" or "pwsh" or "cmd" or "python" or "python3" or "node" or "bash";
+        var extraWarn = isInterpreter
+            ? "\n\nWARNING: This is a system/developer interpreter. Blocking its outbound traffic may affect scripts and dev tools."
+            : string.Empty;
+
+        var confirmed = await _ui.ConfirmAsync(
+            "Block outbound network traffic?",
+            $"Create a Layer 01 outbound firewall BLOCK rule for:\n{row.AppPath}{extraWarn}",
+            confirmLabel: "Block Outbound",
+            destructive: true,
+            CancellationToken.None).ConfigureAwait(true);
+        if (!confirmed)
+        {
+            return;
+        }
+
+        if (_blockOutboundApp is not null)
+        {
+            var ok = await _blockOutboundApp(row.AppPath).ConfigureAwait(true);
+            ActionStatus = ok
+                ? $"Layer 01 outbound firewall BLOCK applied for '{row.AppFamily}' ({row.AppPath})."
+                : $"Firewall rule request for '{row.AppPath}' could not be applied (check service status).";
+        }
+        else
+        {
+            ActionStatus = $"Open Firewall -> Apps to apply an outbound block rule for '{row.AppPath}'.";
+        }
+        HasActionStatus = true;
+    }
+
+    [RelayCommand]
+    private async Task DeepScanFindingBinaryAsync(NeuralFindingRow? rowParam)
+    {
+        var row = rowParam ?? SelectedFinding;
+        var targetPath = row?.FilePath ?? row?.AppPath;
+        if (string.IsNullOrWhiteSpace(targetPath) || !File.Exists(targetPath))
+        {
+            ActionStatus = "No existing local binary path is available to deep-scan for this detection.";
+            HasActionStatus = true;
+            return;
+        }
+
+        var summary = await Task.Run(() =>
+        {
+            try
+            {
+                using var fs = new FileStream(targetPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                var sha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(fs));
+                var fi = new FileInfo(targetPath);
+                var signed = OperatingSystem.IsWindows() && LocalThreatHeuristics.HasTrustedAuthenticodeSignature(targetPath);
+                var protectedSys = LocalQuarantineStore.IsProtectedSystemPath(targetPath);
+                return $"Deep Scan ({Path.GetFileName(targetPath)}, {fi.Length / 1024:N0} KB): sha256={sha[..16]}… · Authenticode={(signed ? "VALID" : "UNSIGNED/UNKNOWN")} · SystemPath={(protectedSys ? "YES" : "NO")}.";
+            }
+            catch (Exception ex)
+            {
+                return $"Deep Scan failed for '{targetPath}': {ex.Message}";
+            }
+        }).ConfigureAwait(true);
+
+        ActionStatus = summary;
+        HasActionStatus = true;
+    }
+
+    private Func<string, Task<bool>>? _blockOutboundApp;
+
+    public void AttachOutboundBlockHandler(Func<string, Task<bool>> handler) => _blockOutboundApp = handler;
 
     [ObservableProperty]
     private bool _sharingEnabled;
@@ -2905,12 +3337,19 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         HighConfCount = Findings.Count(f => f.HighConfidence);
         AdvisoryCount = Findings.Count(f => !f.HighConfidence);
 
-        var desired = Findings.Where(f => SelectedFilter switch
-        {
-            "High-Conf" => f.HighConfidence,
-            "Advisory" => !f.HighConfidence,
-            _ => true,
-        }).ToList();
+        var desired = Findings.Where(f =>
+            (SelectedFilter switch
+            {
+                "High-Conf" => f.HighConfidence,
+                "Advisory" => !f.HighConfidence,
+                _ => true,
+            }) &&
+            (SelectedSpecialistFilter switch
+            {
+                "AI Agent & Text" => string.Equals(f.SpecialistTag, "text_agent", StringComparison.Ordinal),
+                "Endpoint & Network" => string.Equals(f.SpecialistTag, "endpoint_net", StringComparison.Ordinal),
+                _ => true,
+            })).ToList();
 
         var prev = SelectedFinding;
         FilteredFindings.Clear();
@@ -3016,6 +3455,8 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             extractedPath = entityAppPath;
         }
 
+        var wasBlocked = ev.Surface is "mcp_agent_tool" or "gateway_dlp" or "clipboard_event" or "agent_command";
+
         return new NeuralFindingRow(
             DateTimeOffset.UtcNow,
             ev.EntityId,
@@ -3030,7 +3471,9 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             score.EdgeVerified,
             score.EdgeJudgeVersion,
             entityAppPath,
-            entityPid);
+            entityPid,
+            ev.Surface,
+            wasBlocked);
     }
 
     private void OnFindingRaised(NormalizedBehaviorEvent ev, NeuralScoreResult score)
@@ -3076,13 +3519,34 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             if (score.HighConfidence)
             {
                 TryEmitOcsfToSiemWebhook(row);
-                var pct = Math.Round(score.RiskScore * 100.0);
-                LockTierAlertService.Show(
-                    $"Neural AI alert ({pct:0}% · {score.Family})",
-                    $"{ev.AppFamily}: suspicious behavior ({conceptsText}). Click to inspect, quarantine, or mark benign.",
-                    onOpen: () => OpenFindingFromAlert(row),
-                    page: typeof(LockTierNeuralDashboardPageViewModel),
-                    critical: true);
+
+                // Opt-in Auto-Block Untrusted (High-Conf >= 92%): only for unsigned non-system staging binaries
+                if (AutoBlockUntrustedHighConf &&
+                    score.RiskScore >= 0.92f &&
+                    !ev.IsSignedBinary &&
+                    !ev.IsSystemDir &&
+                    row.CanBlockOutbound &&
+                    !string.IsNullOrWhiteSpace(row.AppPath) &&
+                    _blockOutboundApp is not null)
+                {
+                    _ = _blockOutboundApp(row.AppPath);
+                }
+
+                // Avoid noisy popups for observe-only signed system process-spawn alerts; keep them visible in Neural AI tab
+                var suppressQuietObservePopup = !row.WasBlocked &&
+                                                string.Equals(ev.Surface, "process_spawn", StringComparison.OrdinalIgnoreCase) &&
+                                                ev.IsSignedBinary &&
+                                                ev.IsSystemDir;
+                if (!suppressQuietObservePopup)
+                {
+                    var pct = Math.Round(score.RiskScore * 100.0);
+                    LockTierAlertService.Show(
+                        $"Neural AI {(row.WasBlocked ? "blocked" : "alert")} ({pct:0}% · {score.Family})",
+                        $"{ev.AppFamily}: suspicious behavior ({conceptsText}). Click to inspect, kill/block, or mark benign.",
+                        onOpen: () => OpenFindingFromAlert(row),
+                        page: typeof(LockTierNeuralDashboardPageViewModel),
+                        critical: true);
+                }
             }
 
             if (nowUtc - _lastFindingHealthRefreshUtc >= TimeSpan.FromSeconds(5))

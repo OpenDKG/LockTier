@@ -19,7 +19,7 @@ public sealed record NormalizedBehaviorEvent(
     string AppFamily,
     string ParentClass,
     string Text,
-    double DeltaTMs = 1000.0,
+    double DeltaTMs = -1.0,
     int EventsInLast10s = 1,
     int EventsInLast60s = 2,
     bool IsSignedBinary = true,
@@ -40,7 +40,8 @@ public sealed record NormalizedBehaviorEvent(
     int DlpHitCount = 0,
     bool ClipboardClearedRecently = false,
     bool UserTrustedApp = false,
-    bool SuppressPipeChains = false);
+    bool SuppressPipeChains = false,
+    bool SignatureChecked = false);
 
 /// <summary>
 /// Strictly numeric, zero-PII quantized behavioral embedding sequence (1..12 steps x 128 int8)
@@ -88,7 +89,10 @@ public sealed record NeuralGuardSettings(
     string PreExecutionMode = "block",
     bool HybridClickFixEscalationEnabled = true,
     IReadOnlyList<string>? AllowlistedMcpServers = null,
-    IReadOnlyList<string>? AllowlistedTools = null);
+    IReadOnlyList<string>? AllowlistedTools = null,
+    bool TextAgentEnabled = true,
+    bool EndpointNetEnabled = true,
+    bool AutoBlockUntrustedHighConf = false);
 
 /// <summary>
 /// Loopback endpoint descriptor written atomically with user-only permissions so

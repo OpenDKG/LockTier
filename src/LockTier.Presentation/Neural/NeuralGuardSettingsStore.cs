@@ -292,6 +292,9 @@ public sealed class NeuralGuardSettingsStore
         var preExecEnabled = true;
         var preExecMode = "block";
         var hybridClickFix = true;
+        var textAgentEnabled = true;
+        var endpointNetEnabled = true;
+        var autoBlockUntrustedHighConf = false;
 
         foreach (var prop in doc.RootElement.EnumerateObject())
         {
@@ -387,6 +390,18 @@ public sealed class NeuralGuardSettingsStore
             {
                 hybridClickFix = val.GetBoolean();
             }
+            else if (name.Equals("textAgentEnabled", StringComparison.OrdinalIgnoreCase) && (val.ValueKind is JsonValueKind.True or JsonValueKind.False))
+            {
+                textAgentEnabled = val.GetBoolean();
+            }
+            else if (name.Equals("endpointNetEnabled", StringComparison.OrdinalIgnoreCase) && (val.ValueKind is JsonValueKind.True or JsonValueKind.False))
+            {
+                endpointNetEnabled = val.GetBoolean();
+            }
+            else if (name.Equals("autoBlockUntrustedHighConf", StringComparison.OrdinalIgnoreCase) && (val.ValueKind is JsonValueKind.True or JsonValueKind.False))
+            {
+                autoBlockUntrustedHighConf = val.GetBoolean();
+            }
         }
 
         settings = new NeuralGuardSettings(
@@ -403,7 +418,10 @@ public sealed class NeuralGuardSettingsStore
             PreExecutionMode: preExecMode,
             HybridClickFixEscalationEnabled: hybridClickFix,
             AllowlistedMcpServers: allowlistedMcpServers,
-            AllowlistedTools: allowlistedTools);
+            AllowlistedTools: allowlistedTools,
+            TextAgentEnabled: textAgentEnabled,
+            EndpointNetEnabled: endpointNetEnabled,
+            AutoBlockUntrustedHighConf: autoBlockUntrustedHighConf);
         return true;
     }
 
@@ -441,6 +459,9 @@ public sealed class NeuralGuardSettingsStore
             writer.WriteBoolean("preExecutionAgentGuardEnabled", settings.PreExecutionAgentGuardEnabled);
             writer.WriteString("preExecutionMode", string.IsNullOrWhiteSpace(settings.PreExecutionMode) ? "block" : settings.PreExecutionMode);
             writer.WriteBoolean("hybridClickFixEscalationEnabled", settings.HybridClickFixEscalationEnabled);
+            writer.WriteBoolean("textAgentEnabled", settings.TextAgentEnabled);
+            writer.WriteBoolean("endpointNetEnabled", settings.EndpointNetEnabled);
+            writer.WriteBoolean("autoBlockUntrustedHighConf", settings.AutoBlockUntrustedHighConf);
             if (settings.AllowlistedMcpServers is not null)
             {
                 writer.WriteStartArray("allowlistedMcpServers");

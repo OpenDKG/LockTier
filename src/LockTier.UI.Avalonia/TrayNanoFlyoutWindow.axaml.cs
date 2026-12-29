@@ -163,7 +163,8 @@ public partial class TrayNanoFlyoutWindow : Window
                 return;
             }
 
-            var scaling = RenderScaling > 0 ? RenderScaling : screen.Scaling;
+            // Before first Show(), RenderScaling can still be 1.0 even on 150%/200% displays; prefer screen.Scaling.
+            var scaling = screen.Scaling > 0 ? screen.Scaling : RenderScaling;
             if (!double.IsFinite(scaling) || scaling <= 0)
             {
                 scaling = 1.0;
