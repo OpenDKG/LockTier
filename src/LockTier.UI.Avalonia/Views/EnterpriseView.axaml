@@ -6,7 +6,7 @@
     <StackPanel Margin="26,20,26,32" Spacing="16">
 
       <!-- Header & Offline ECDSA License Activation Card -->
-      <Border Classes="card" Padding="24" IsVisible="{Binding IsLicenseOverviewView}">
+      <Border Classes="card" Padding="24">
         <StackPanel Spacing="16">
           <StackPanel Spacing="10">
             <StackPanel Spacing="6">
@@ -35,12 +35,6 @@
             </StackPanel>
 
             <WrapPanel Orientation="Horizontal">
-              <Button Content="Upgrade / Buy ↗" Command="{Binding OpenPricingPageCommand}"
-                      IsVisible="{Binding IsCommunityMode}" Classes="primary" Padding="13,6" Margin="0,2,8,2" FontSize="11"
-                      ToolTip.Tip="Compare Free, Pro ($8/mo), Team ($15/seat/mo), and Enterprise plans on opendkg.org/locktier/enterprise" />
-              <Button Content="Renew / Upgrade ↗" Command="{Binding OpenPricingPageCommand}"
-                      IsVisible="{Binding IsEnterpriseUnlocked}" Padding="13,6" Margin="0,2,8,2" FontSize="11"
-                      ToolTip.Tip="Renew or upgrade your license on opendkg.org/locktier/enterprise" />
               <Button Content="Open Fleet Console" Command="{Binding OpenFleetConsoleCommand}"
                       IsEnabled="{Binding HasFleetAccess}" Padding="13,6" Margin="0,2,8,2" FontSize="11" />
               <Button Content="Refresh" Command="{Binding RefreshStatusCommand}" Padding="11,6" Margin="0,2,8,2" FontSize="11" />

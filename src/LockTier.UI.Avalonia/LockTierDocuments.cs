@@ -65,6 +65,7 @@ public static class LockTierDocuments
     public static IReadOnlyList<ProjectRole> SpecialThanks { get; } =
     [
         new("hottogo", SpecialThanksRole, "https://github.com/hottogo"),
+        new("Klarame", SpecialThanksRole, "https://github.com/Klarame"),
     ];
 
     private static readonly Lazy<string> LicenseDocument = new(() => Read("LockTier.Documents.LICENSE.txt"));

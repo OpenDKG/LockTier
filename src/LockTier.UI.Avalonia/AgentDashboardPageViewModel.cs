@@ -59,7 +59,16 @@ public sealed class AgentDashboardPageViewModel : PageViewModel, IActivatablePag
     public string NativeNeuralAgentGuardTooltip =>
         "Layer 13 Native Neural Agent Guard evaluates multi-step MCP & agent tool behavior in ~2–3 ms before execution (zero Python/Node required), running first alongside lightweight Blackbox & OriginTrail DKG thin-relays.";
 
-    public void Activate() => AgentActivity.Activate();
+    public void Activate()
+    {
+        if (string.IsNullOrWhiteSpace(AgentActivity.SelectedActivityFilter) ||
+            !AgentActivity.ActivityFilters.Contains(AgentActivity.SelectedActivityFilter, StringComparer.Ordinal))
+        {
+            AgentActivity.SelectedActivityFilter = "All Activity";
+        }
+
+        AgentActivity.Activate();
+    }
 
     public void Deactivate() => AgentActivity.Deactivate();
 

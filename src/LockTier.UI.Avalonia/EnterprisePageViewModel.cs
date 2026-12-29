@@ -103,15 +103,7 @@ public sealed partial class EnterprisePageViewModel : PageViewModel, IDisposable
     public LockTierLicenseInfo CurrentLicense => _license;
     public EnterpriseManagedPolicy CurrentManagedPolicy => _managedPolicy;
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsLicenseOverviewView))]
-    private bool _isPlansPricingView;
-
-    public bool IsLicenseOverviewView => !IsPlansPricingView;
-
-    public void ShowLicenseOverview() => IsPlansPricingView = false;
-
-    public void ShowPlansPricing() => IsPlansPricingView = true;
+    // Pricing & tier comparisons live exclusively in the standalone Plans & Pricing page below About LockTier.
 
     public bool IsEnterpriseUnlocked => _license.IsValid;
     public bool IsCommunityMode => !_license.IsValid;

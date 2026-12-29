@@ -147,7 +147,7 @@
             </StackPanel>
             <StackPanel Spacing="4" Margin="8,2,0,0" HorizontalAlignment="Right">
               <controls:LockTierSelectableTextBlock Text="COMMUNITY SHARING" FontSize="8.5" FontWeight="SemiBold" LetterSpacing="0.6" Foreground="{DynamicResource LockTier.TextMuted}" />
-              <Border Classes="segmented-control" HorizontalAlignment="Left" ToolTip.Tip="Optional (OFF by default — strict opt-in across Community and Enterprise). Share anonymized non-PII AI agent &amp; MCP threat indicators.">
+              <Border Classes="segmented-control" HorizontalAlignment="Left" ToolTip.Tip="Optional (OFF by default — strict opt-in across Community and Enterprise). Share anonymized non-PII AI agent &amp; MCP threat indicators to strengthen and improve protection for all LockTier users.">
                 <StackPanel Orientation="Horizontal" Spacing="2">
                   <Button Content="On" Classes="segment" Classes.primary="{Binding AgentActivity.IsCommunitySharingEnabled}"
                           Command="{Binding AgentActivity.SetCommunitySharingOnCommand}" Padding="10,3" FontSize="10.5" />
