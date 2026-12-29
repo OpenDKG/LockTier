@@ -137,6 +137,53 @@ public sealed class PrivacyShieldPolicyTests
     }
 
     [Theory]
+    [InlineData("storeedgefd.dsx.mp.microsoft.com")]
+    [InlineData("displaycatalog.mp.microsoft.com")]
+    [InlineData("fe3cr.delivery.mp.microsoft.com")]
+    [InlineData("update.microsoft.com")]
+    [InlineData("licensing.mp.microsoft.com")]
+    [InlineData("activation.sls.microsoft.com")]
+    [InlineData("ols.officeapps.live.com")]
+    [InlineData("officeclient.microsoft.com")]
+    [InlineData("login.microsoftonline.com")]
+    [InlineData("accounts.google.com")]
+    [InlineData("okta.com")]
+    [InlineData("github.com")]
+    [InlineData("js.stripe.com")]
+    [InlineData("api.stripe.com")]
+    [InlineData("cardinalcommerce.com")]
+    [InlineData("api.openai.com")]
+    [InlineData("api.anthropic.com")]
+    [InlineData("registry.npmjs.org")]
+    [InlineData("pypi.org")]
+    [InlineData("crates.io")]
+    [InlineData("www.google.com")]
+    [InlineData("search.google.com")]
+    public void Protected_os_store_office_oauth_payments_ai_registries_and_search_override_all_8_catalog_lists(string domain)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var allRules = PrivacyShieldSourceCatalog.All
+            .Select(src => new PrivacyShieldStoredRule(domain, src.Id, src.Category, now))
+            .ToArray();
+
+        foreach (var profile in new[] { PrivacyShieldProfile.Balanced, PrivacyShieldProfile.Strict })
+        {
+            var policy = PrivacyShieldPolicy.Create(
+                new PrivacyShieldSettings
+                {
+                    Enabled = true,
+                    Profile = profile,
+                    Categories = PrivacyShieldCategories.ForProfile(profile) | PrivacyCategory.Malware | PrivacyCategory.Phishing,
+                    EnabledSourceIds = PrivacyShieldSourceCatalog.All.Select(s => s.Id).ToArray(),
+                },
+                allRules);
+
+            var decision = policy.Evaluate(domain);
+            Assert.False(decision.Blocked, $"Domain '{domain}' was unexpectedly blocked under {profile}: {decision.Reason}");
+        }
+    }
+
+    [Theory]
     [InlineData("evil-metamask.vercel.app")]
     [InlineData("phish.pages.dev")]
     [InlineData("stealer.github.io")]
