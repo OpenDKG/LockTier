@@ -15,7 +15,7 @@ namespace LockTier.Presentation;
 /// </summary>
 public static class CommandDeobfuscator
 {
-    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(500);
 
     private static readonly Regex PsEncodedCommandRegex = new(
         @"(?:^|\s)(?:[-/]{1,2}|[\u2013\u2014\u2015])(?:ec|e|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)[:\s]+[""']?([A-Za-z0-9+/=]{8,})[""']?",

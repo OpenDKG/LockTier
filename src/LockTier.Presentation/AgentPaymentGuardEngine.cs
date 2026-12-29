@@ -28,7 +28,7 @@ public sealed record CanonicalStablecoinInfo(
 /// </summary>
 public sealed class AgentPaymentGuardEngine
 {
-    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(150);
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(500);
 
     // 2^255 threshold: any uint256 approval >= 2^255 (including MAX_UINT256 = 2^256 - 1) is treated as unlimited.
     private static readonly BigInteger UnlimitedApprovalThreshold = BigInteger.One << 255;

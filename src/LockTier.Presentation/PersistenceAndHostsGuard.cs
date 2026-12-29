@@ -355,17 +355,17 @@ public sealed class PersistenceAndHostsGuard
         @"|(\bregsvr32(?:\.exe)?\b[^\r\n]*/i\s*:\s*https?://)" +
         @"|(\brundll32(?:\.exe)?\b[^\r\n]*(?:javascript:|vbscript:|https?://|advpack\.dll|shell32\.dll|url\.dll))",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
-        TimeSpan.FromMilliseconds(250));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly Regex CmdOrScriptHostPrefixRegex = new(
         @"(?i)(?:^|[\s""'/\\])(?:(?:cmd(?:\.exe)?\s+/[ck]\b)|(?:(?:wscript|cscript)(?:\.exe)?\b))",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
-        TimeSpan.FromMilliseconds(250));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly Regex StagingUrlOrObfuscationCueRegex = new(
         @"(?i)(?:https?://|ftp://|\\\\[^\s\\]+\\|\^|\b(?:javascript:|vbscript:|base64|frombase64|downloadstring|invoke-expression|iex|powershell|pwsh|mshta|certutil|bitsadmin|regsvr32|rundll32|activexobject|wscript\.shell|shell32\.dll|url\.dll|advpack\.dll|chr\(|eval\()\b|\\appdata\\|\\programdata\\|/appdata/|/programdata/|%(?:temp|tmp|appdata|localappdata|public|userprofile)%)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
-        TimeSpan.FromMilliseconds(250));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly (string HiveLabel, bool IsLocalMachine, string SubKeyPath)[] WindowsRunRegistryKeys =
     [

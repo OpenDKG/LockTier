@@ -14,7 +14,7 @@ public static class NeuralBehaviorFeatureExtractor
 {
     public const int NumFeatures = 32;
 
-    private static readonly TimeSpan RxTimeout = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan RxTimeout = TimeSpan.FromMilliseconds(500);
 
     private static readonly Dictionary<string, int> SurfaceToId = new(StringComparer.OrdinalIgnoreCase)
     {

@@ -29,7 +29,7 @@ public sealed record BreachExposureResult(
 /// </summary>
 public static class LocalDataProtectionGuard
 {
-    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(500);
 
     private static readonly (string Name, string Severity, Regex Pattern)[] SecretPatterns =
     [

@@ -229,7 +229,7 @@ public sealed class RuntimeShieldsCatalog
     private static readonly Regex IexWordRegex = new(
         @"\biex\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
-        TimeSpan.FromMilliseconds(50));
+        TimeSpan.FromMilliseconds(500));
 
     internal static bool HasCorroboratingPayloadExecutionIndicator(string lowerCmdLine) =>
         IexWordRegex.IsMatch(lowerCmdLine) ||
@@ -263,12 +263,12 @@ public sealed class RuntimeShieldsCatalog
     private static readonly Regex BenignGitFsmonitorValueRegex = new(
         @"core\.fsmonitor\s*=\s*['""]?(?:true|false|0|1)['""]?(?=$|[\s,;)}\]])",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(50));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly Regex AnyGitFsmonitorAssignmentRegex = new(
         @"core\.fsmonitor\s*=",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(50));
+        TimeSpan.FromMilliseconds(500));
 
     private static bool IsOnlyBenignBooleanGitFsmonitor(string text)
     {

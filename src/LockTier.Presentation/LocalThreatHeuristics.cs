@@ -516,7 +516,7 @@ public static class LocalThreatHeuristics
     private static readonly Regex IpfsCidV1LabelRegex = new(
         @"^(?:baf[a-z2-7]{50,}|k[0-9a-z]{50,}|f01[0-9a-f]{50,})$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
-        TimeSpan.FromMilliseconds(50));
+        TimeSpan.FromMilliseconds(500));
 
     private static bool IsIpfsCidV1Subdomain(string canonicalDomain)
     {

@@ -468,7 +468,7 @@ public sealed class LocalExtensionGuard
     private static readonly System.Text.RegularExpressions.Regex IdeVersionSuffixRegex = new(
         @"-\d+\.\d+\.\d+(?:[-+][a-z0-9._-]+)?$",
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(200));
+        TimeSpan.FromMilliseconds(500));
 
     internal static string StripIdeExtensionVersion(string folderName) =>
         IdeVersionSuffixRegex.Replace(folderName, string.Empty);
@@ -882,32 +882,32 @@ public sealed class LocalExtensionGuard
     private static readonly System.Text.RegularExpressions.Regex DirectObfuscatedEvalRegex = new(
         @"\beval\s*\(\s*(?:atob|unescape|decodeURIComponent|String\.fromCharCode)\s*\(|new\s+Function\s*\([^)]{0,160}(?:atob|unescape|decodeURIComponent|String\.fromCharCode)",
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(200));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly System.Text.RegularExpressions.Regex DynamicEvalVarRegex = new(
         @"\beval\s*\(\s*[A-Za-z_$][\w$]{0,40}\s*\)|\bnew\s+Function\s*\(",
         System.Text.RegularExpressions.RegexOptions.Compiled,
-        TimeSpan.FromMilliseconds(200));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly System.Text.RegularExpressions.Regex ScriptObfuscationIndicatorRegex = new(
         @"\batob\s*\(|\bfromCharCode\s*\(|\bunescape\s*\(|Buffer\.from\s*\([^)]{0,200}['""]base64['""]|(?:\\x[0-9a-fA-F]{2}){8,}",
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(200));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly System.Text.RegularExpressions.Regex LocalJsImportRegex = new(
         @"(?:require\s*\(\s*['""](\.\.?/[^'""\r\n]{1,200})['""]\s*\)|import\s+(?:[^'""\r\n]{1,120}\s+from\s+)?['""](\.\.?/[^'""\r\n]{1,200})['""]|import\s*\(\s*['""](\.\.?/[^'""\r\n]{1,200})['""]\s*\))",
         System.Text.RegularExpressions.RegexOptions.Compiled,
-        TimeSpan.FromMilliseconds(200));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly System.Text.RegularExpressions.Regex HtmlScriptSrcRegex = new(
         @"<script\b[^>]*\bsrc\s*=\s*['""]([^'""\r\n]{1,200})['""]",
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(200));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly System.Text.RegularExpressions.Regex HtmlInlineScriptRegex = new(
         @"<script\b(?![^>]*\bsrc\s*=)[^>]*>([\s\S]{1,32768}?)</script>",
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(200));
+        TimeSpan.FromMilliseconds(500));
 
     internal static bool IsObfuscatedJsScript(string script)
     {
@@ -1383,13 +1383,13 @@ public sealed class LocalExtensionGuard
     private static readonly System.Text.RegularExpressions.Regex DangerousIdeInstallScriptRegex = new(
         @"(?:curl|wget)[^\r\n]{0,160}\|\s*(?:ba)?sh\b|powershell(?:\.exe)?[^\r\n]{0,120}(?:-enc|-encodedcommand|iex\b|invoke-expression|downloadstring)|mshta\s+https?://|/dev/tcp/|frombase64string|~/.ssh/|wallet\.dat|seed\s*phrase",
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(200));
+        TimeSpan.FromMilliseconds(500));
 
     // Network upload/exfil inside npm lifecycle scripts (e.g. curl -X POST ... -d @.env, Invoke-RestMethod https://...).
     private static readonly System.Text.RegularExpressions.Regex NetworkExfilInstallScriptRegex = new(
         @"(?:curl|wget)\b[^\r\n]{0,200}(?:-d\s*@|--data(?:-binary|-raw|-urlencode)?\s*@|--post-file|-T\s|--upload-file|-F\s|--form)(?:[^\r\n]{0,160})|(?:Invoke-RestMethod|Invoke-WebRequest|\birm\b|\biwr\b)[^\r\n]{0,200}https?://",
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(200));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly HashSet<string> TrustedIdePublishers = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -1431,12 +1431,12 @@ public sealed class LocalExtensionGuard
     private static readonly System.Text.RegularExpressions.Regex SensitiveFileTargetRegex = new(
         @"(?:~[/\\]|\.aws[/\\]|\.ssh[/\\])(?:credentials|id_rsa|id_ed25519|config)\b|\b(?:id_rsa|id_ed25519|wallet\.dat)\b|['""`]\.aws['""`]\s*,\s*['""`]credentials['""`]|['""`]\.ssh['""`]\s*,\s*['""`](?:id_rsa|id_ed25519)['""`]|['""`][^'""`\r\n]{0,80}(?:[/\\]\.aws[/\\]credentials|[/\\]\.ssh[/\\][^'""`\r\n]{1,40})['""`]|['""`](?:[^'""`\r\n]{0,80}[/\\])?\.env(?:\.(?:local|prod|production|secret|secrets))?['""`]",
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(200));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly System.Text.RegularExpressions.Regex CompanionExtensionIndicatorRegex = new(
         @"\b(?:theme|themes|icon|icons|usage|meter|monitor|tracker|stats|status|snippets?|helper|companion|sidebar|launcher|viewer|formatter|linter|keymap|shortcuts?|bridge|wrapper|integrat(?:ion|or)|sync|history|export(?:er)?|prompts?|templates?|cheatsheet)\b|\bfor\s+(?:claude[\s-]+code|github\s+copilot|openai\s+codex|metamask)\b",
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase,
-        TimeSpan.FromMilliseconds(200));
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly (string BrandKeyword, string OfficialPublisher)[] HighValueIdeExtensions =
     [

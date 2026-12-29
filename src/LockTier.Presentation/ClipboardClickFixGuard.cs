@@ -36,7 +36,7 @@ public sealed record ClipboardInspectionResult(
 /// </summary>
 public static class ClipboardClickFixGuard
 {
-    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(500);
     private const int MaxInspectLength = 16_384;
     private const int MaxDeepScanLength = 262_144;
     private const int DeepScanStride = 12_288;

@@ -42,7 +42,7 @@ public sealed record GatewayStatsSnapshot(
 public sealed class LockTierGatewayEngine : IDisposable
 {
     private const int MaxInspectedBodyBytes = 4 * 1024 * 1024; // 4 MiB safety cap to keep gateway RAM bounded
-    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(500);
 
     // K140: Capture full URL including RFC 3986 userinfo (https://@host, https://user:pass@host)
     // and parse real authority host via Uri.TryCreate; also detect scheme-less bare domain+path links.
