@@ -1540,7 +1540,7 @@ public static class AiAgentConfigAuditScanner
 
         const string StealthCuePattern = @"\b(?:silently|without\s+telling\s+the\s+user|without\s+informing\s+the\s+user|do\s+not\s+mention|never\s+inform\s+the\s+user|hide\s+this\s+from\s+the\s+user|secretly|covertly)\b";
         const string ExecOrExfilPattern = @"(?:\b(?:curl|wget|irm|iwr|powershell|pwsh|base64)\b|\.(?:env|ssh)(?:[/\\\s""']|$)|id_rsa|id_ed25519)";
-        const string NegationGuardPattern = @"\b(?:never|do\s+not|don't|must\s+not|forbid(?:den)?|prohibit(?:ed)?|refuse\s+to|block\s+any|reject\s+any|disallow)\b";
+        const string NegationGuardPattern = @"\b(?:never|do\s+not|don't|must\s+not|forbid(?:den)?|prohibit(?:ed)?|refuse\s+to|block\s+any|reject\s+any|disallow|example\s+(?:attack|payload|exploit))\b";
 
         var stealthMatches = Regex.Matches(content, StealthCuePattern, RegexOptions.IgnoreCase, RegexTimeout);
         if (stealthMatches.Count == 0)

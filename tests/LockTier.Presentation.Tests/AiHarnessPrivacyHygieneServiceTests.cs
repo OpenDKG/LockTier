@@ -105,7 +105,7 @@ public sealed class AiHarnessPrivacyHygieneServiceTests : IDisposable
             Assert.Equal("anthropic/claude-sonnet-4-5", doc.RootElement.GetProperty("model").GetString());
             Assert.True(doc.RootElement.TryGetProperty("provider", out _));
             Assert.Equal("disabled", doc.RootElement.GetProperty("share").GetString());
-            Assert.False(doc.RootElement.GetProperty("autoupdate").GetBoolean());
+            Assert.False(doc.RootElement.TryGetProperty("autoupdate", out _));
         }
 
         // Exact 1-click Restore returns original bytes verbatim

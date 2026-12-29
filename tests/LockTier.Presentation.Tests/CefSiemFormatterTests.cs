@@ -19,7 +19,7 @@ public sealed class CefSiemFormatterTests
             detail: "Attempted exfil key=sk-secret12345678901234567890",
             timestampUtc: DateTimeOffset.FromUnixTimeMilliseconds(1766620800000));
 
-        Assert.StartsWith("CEF:0|OpenDKG|LockTier|1.3|LT-NEURAL\\|1|MCP Tool Abuse  Injected=1|9|", line, StringComparison.Ordinal);
+        Assert.StartsWith("CEF:0|OpenDKG|LockTier|1.4|LT-NEURAL\\|1|MCP Tool Abuse  Injected=1|9|", line, StringComparison.Ordinal);
         Assert.DoesNotContain("\r", line, StringComparison.Ordinal);
         Assert.DoesNotContain("\n", line, StringComparison.Ordinal);
         Assert.DoesNotContain("alice", line, StringComparison.OrdinalIgnoreCase);
