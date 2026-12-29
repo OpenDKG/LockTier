@@ -296,6 +296,19 @@ public sealed class AiHarnessCanaryInspector
                         try { proc.Kill(entireProcessTree: true); } catch { }
                     }
 
+                    // Drain redirected stdout/stderr pipes after process exit so buffered output
+                    // is never truncated on busy CPUs before ReadToEndAsync finishes.
+                    try
+                    {
+                        await Task.WhenAll(stdoutTask, stderrTask).WaitAsync(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+                    }
+                    catch (TimeoutException)
+                    {
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+
                     var stdout = stdoutTask.IsCompletedSuccessfully ? stdoutTask.Result : string.Empty;
                     var stderr = stderrTask.IsCompletedSuccessfully ? stderrTask.Result : string.Empty;
                     var combined = stdout + "\n" + stderr;
