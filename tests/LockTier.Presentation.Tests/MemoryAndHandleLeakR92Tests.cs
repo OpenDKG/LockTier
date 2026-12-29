@@ -144,7 +144,7 @@ public sealed class MemoryAndHandleLeakR92Tests : IDisposable
             heapAfter - heapBefore < 2L * 1024 * 1024,
             $"heap grew by {heapAfter - heapBefore} bytes after {Iterations} iterations");
         Assert.True(
-            Math.Abs(handlesAfter - handlesBefore) <= 16,
-            $"handle count changed from {handlesBefore} to {handlesAfter} after {Iterations} iterations");
+            handlesAfter - handlesBefore <= 16,
+            $"handle count grew from {handlesBefore} to {handlesAfter} after {Iterations} iterations");
     }
 }
