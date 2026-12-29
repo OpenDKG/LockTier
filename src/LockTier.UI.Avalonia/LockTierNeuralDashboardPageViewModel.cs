@@ -1533,6 +1533,8 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     {
         OnPropertyChanged(nameof(HasEnterpriseOcsf));
         OnPropertyChanged(nameof(IsMdmEnforced));
+        OnPropertyChanged(nameof(CanMarkBenign));
+        OnPropertyChanged(nameof(MarkBenignToolTip));
         OnPropertyChanged(nameof(MdmStatusText));
     }
 
@@ -1669,10 +1671,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             return;
         }
 
-        await _client.MarkBenignAsync(row.AppFamily, row.EntityId).ConfigureAwait(true);
-        SyncAllowlist();
-        ActionStatus = $"Added '{row.AppFamily}' to your local LockTier Neural benign allowlist.";
-        HasActionStatus = true;
+        await MarkAppBenignAndCleanUiAsync(row.AppFamily, row.EntityId).ConfigureAwait(true);
     }
 
     [ObservableProperty]
@@ -1901,6 +1900,12 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         : BuildPlainExplanation(SelectedFinding);
 
     public bool IsMdmEnforced => NeuralGuardSettingsStore.IsMdmForceOnActive();
+
+    public bool CanMarkBenign => !IsMdmEnforced;
+
+    public string MarkBenignToolTip => IsMdmEnforced
+        ? "Disabled by Enterprise Managed Policy (MDM)."
+        : "Mark this app benign, clear all its detections, and add it to your reversible Local Benign Allowlist.";
 
     public string MdmStatusText => IsMdmEnforced
         ? "LOCKED ON by IT Managed Policy (MDM)"
@@ -2389,11 +2394,139 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         var target = row ?? SelectedFinding;
         if (target is null) return;
 
-        await _client.MarkBenignAsync(target.AppFamily, target.EntityId).ConfigureAwait(true);
+        await MarkAppBenignAndCleanUiAsync(target.AppFamily, target.EntityId, target).ConfigureAwait(true);
+    }
+
+    [RelayCommand]
+    private void DismissFinding(NeuralFindingRow? row)
+    {
+        var target = row ?? SelectedFinding;
+        if (target is null) return;
+
         Findings.Remove(target);
+        RebuildFilteredFindings();
+        ActionStatus = $"Dismissed '{target.AppFamily}' alert for this session (not added to allowlist).";
+        HasActionStatus = true;
+    }
+
+    internal async Task MarkAppBenignAndCleanUiAsync(string appFamily, string? entityId, NeuralFindingRow? specificRow = null)
+    {
+        var normalizedFamily = (appFamily ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(normalizedFamily))
+        {
+            return;
+        }
+
+        if (IsMdmEnforced)
+        {
+            ActionStatus = "Local Benign Allowlist changes are disabled by Enterprise Managed Policy (MDM).";
+            HasActionStatus = true;
+            return;
+        }
+
+        var familyKey = NormalizeProcessFamily(normalizedFamily);
+        if (LolbinProcessNames.Contains(familyKey))
+        {
+            var confirmed = await _ui.ConfirmAsync(
+                "Allowlist System Interpreter / LOLBin?",
+                $"'{normalizedFamily}' is a system shell or living-off-the-land binary (LOLBin). Permanently allowlisting it suppresses future LockTier Neural alerts for this interpreter. For a one-off alert, use 'Dismiss' instead.\n\nAdd '{normalizedFamily}' to your Local Benign Allowlist anyway?",
+                "Allowlist Anyway",
+                destructive: true,
+                CancellationToken.None).ConfigureAwait(true);
+            if (!confirmed)
+            {
+                ActionStatus = $"Canceled allowlisting '{normalizedFamily}'. Use Dismiss to clear a single alert.";
+                HasActionStatus = true;
+                return;
+            }
+        }
+
+        await _client.MarkBenignAsync(normalizedFamily, entityId).ConfigureAwait(true);
+
+        var entityIdClean = (entityId ?? string.Empty).Trim();
+        bool MatchesAppOrEntity(string? candidateApp, string? candidateEntity) =>
+            (!string.IsNullOrWhiteSpace(candidateApp) &&
+             string.Equals(candidateApp.Trim(), normalizedFamily, StringComparison.OrdinalIgnoreCase)) ||
+            (!string.IsNullOrWhiteSpace(entityIdClean) &&
+             !string.IsNullOrWhiteSpace(candidateEntity) &&
+             string.Equals(candidateEntity.Trim(), entityIdClean, StringComparison.OrdinalIgnoreCase));
+
+        // 1. Remove ALL matching rows from Findings (not just the clicked row).
+        var removedCount = 0;
+        for (var i = Findings.Count - 1; i >= 0; i--)
+        {
+            var item = Findings[i];
+            if (ReferenceEquals(item, specificRow) || MatchesAppOrEntity(item.AppFamily, item.EntityId))
+            {
+                Findings.RemoveAt(i);
+                removedCount++;
+            }
+        }
+
+        // 2. Drain/filter in-flight scored events so no ghost row reappears on flush.
+        if (!_pendingScoredEvents.IsEmpty)
+        {
+            var keep = new List<(NormalizedBehaviorEvent Ev, NeuralScoreResult Score, DateTimeOffset NowUtc)>();
+            while (_pendingScoredEvents.TryDequeue(out var pending))
+            {
+                if (!MatchesAppOrEntity(pending.Ev.AppFamily, pending.Ev.EntityId))
+                {
+                    keep.Add(pending);
+                }
+            }
+
+            foreach (var item in keep)
+            {
+                _pendingScoredEvents.Enqueue(item);
+            }
+        }
+
+        // 3. Remove matching alert rows from RecentScoredEvents.
+        for (var i = RecentScoredEvents.Count - 1; i >= 0; i--)
+        {
+            var evRow = RecentScoredEvents[i];
+            if ((evRow.HighConfidence || evRow.IsAdvisory) && MatchesAppOrEntity(evRow.AppFamily, evRow.EntityId))
+            {
+                if (ReferenceEquals(SelectedScoredEvent, evRow))
+                {
+                    SelectedScoredEvent = null;
+                }
+
+                RecentScoredEvents.RemoveAt(i);
+            }
+        }
+
+        // 4. Remove/reset matching TrackedEntities rows so Tab 3 drops stale ALERT pills.
+        for (var i = TrackedEntities.Count - 1; i >= 0; i--)
+        {
+            var entRow = TrackedEntities[i];
+            if (MatchesAppOrEntity(entRow.AppFamily, entRow.EntityId))
+            {
+                if (ReferenceEquals(SelectedTrackedEntity, entRow))
+                {
+                    SelectedTrackedEntity = null;
+                }
+
+                _trackedEntityMap.Remove(entRow.EntityId);
+                TrackedEntities.RemoveAt(i);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(entityIdClean))
+        {
+            _trackedEntityMap.Remove(entityIdClean);
+        }
+
         SyncAllowlist();
         RebuildFilteredFindings();
-        ActionStatus = $"Added '{target.AppFamily}' to your local LockTier Neural benign allowlist.";
+        OnPropertyChanged(nameof(HasRecentScoredEvents));
+        OnPropertyChanged(nameof(HasNoRecentScoredEvents));
+        OnPropertyChanged(nameof(ScoredEventsTabLabel));
+        OnPropertyChanged(nameof(HasTrackedEntities));
+        OnPropertyChanged(nameof(HasNoTrackedEntities));
+        OnPropertyChanged(nameof(TrackedEntitiesTabLabel));
+        TrackedEntitiesText = $"{Math.Max(_lastHealthTrackedEntities, TrackedEntities.Count):N0} / 4,096";
+        ActionStatus = $"Marked '{normalizedFamily}' benign — removed {removedCount} detection(s) and added to Local Benign Allowlist (reversible below).";
         HasActionStatus = true;
     }
 
@@ -2550,10 +2683,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     {
         var row = rowParam ?? SelectedScoredEvent;
         if (row is null || string.IsNullOrWhiteSpace(row.AppFamily)) return;
-        await _client.MarkBenignAsync(row.AppFamily, row.EntityId).ConfigureAwait(true);
-        SyncAllowlist();
-        ActionStatus = $"Added '{row.AppFamily}' to your local LockTier Neural benign allowlist.";
-        HasActionStatus = true;
+        await MarkAppBenignAndCleanUiAsync(row.AppFamily, row.EntityId).ConfigureAwait(true);
     }
 
     [RelayCommand]
@@ -2826,6 +2956,8 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         OnPropertyChanged(nameof(CompactMetricsText));
         OnPropertyChanged(nameof(EnginePairText));
         OnPropertyChanged(nameof(IsMdmEnforced));
+        OnPropertyChanged(nameof(CanMarkBenign));
+        OnPropertyChanged(nameof(MarkBenignToolTip));
         OnPropertyChanged(nameof(MdmStatusText));
         RaiseSharingProperties();
     }

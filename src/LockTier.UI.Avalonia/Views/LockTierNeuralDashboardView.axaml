@@ -254,7 +254,11 @@
                                     Command="{Binding $parent[ContextMenu].PlacementTarget.Tag.CopyFindingJsonCommand}"
                                     CommandParameter="{Binding}" />
                           <MenuItem Header="Mark benign (Allowlist)"
+                                    IsEnabled="{Binding $parent[ContextMenu].PlacementTarget.Tag.CanMarkBenign}"
                                     Command="{Binding $parent[ContextMenu].PlacementTarget.Tag.MarkFindingBenignCommand}"
+                                    CommandParameter="{Binding}" />
+                          <MenuItem Header="Dismiss (this session)"
+                                    Command="{Binding $parent[ContextMenu].PlacementTarget.Tag.DismissFindingCommand}"
                                     CommandParameter="{Binding}" />
                         </ContextMenu>
                       </Border.ContextMenu>
@@ -364,7 +368,12 @@
 
                     <WrapPanel Orientation="Horizontal" Margin="0,4,0,0">
                       <Button Content="Mark Benign (Allowlist)" Classes="primary" Padding="9,4" Margin="0,0,6,6" FontSize="10.5"
+                              IsEnabled="{Binding CanMarkBenign}"
+                              ToolTip.Tip="{Binding MarkBenignToolTip}"
                               Command="{Binding MarkFindingBenignCommand}" CommandParameter="{Binding SelectedFinding}" />
+                      <Button Content="Dismiss" Padding="9,4" Margin="0,0,6,6" FontSize="10.5"
+                              ToolTip.Tip="Dismiss this alert for the current session without adding the app to the permanent allowlist"
+                              Command="{Binding DismissFindingCommand}" CommandParameter="{Binding SelectedFinding}" />
                       <Button Content="Quarantine File…" Classes="danger" Padding="9,4" Margin="0,0,6,6" FontSize="10.5"
                               IsVisible="{Binding SelectedFindingHasFilePath}"
                               Command="{Binding QuarantineSelectedFileCommand}" CommandParameter="{Binding SelectedFinding}"
