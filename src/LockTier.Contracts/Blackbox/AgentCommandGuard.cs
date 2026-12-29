@@ -731,6 +731,9 @@ public static class AgentCommandGuard
             # (piped, segment) pairs, split on unquoted ;, &&, ||, |, a single & and newlines. piped is
             # True when the segment reads the previous one's output. With escapes, a backslash also protects a
             # quote or operator, as in a POSIX shell; without, backslashes are plain (Windows paths).
+            import re as _re_ss
+            _outside_re = _re_ss.compile(r"['\"\\()|;&\n\r]")
+            _dquote_re = _re_ss.compile(r'["\\]')
             stages = []
             buf = []
             quote = ""
@@ -749,18 +752,47 @@ public static class AgentCommandGuard
                 return bool(segment)
 
             while i < n:
+                if quote:
+                    if quote == "'" or not escapes:
+                        end_q = raw.find(quote, i)
+                        if end_q == -1:
+                            buf.append(raw[i:])
+                            break
+                        buf.append(raw[i:end_q + 1])
+                        quote = ""
+                        i = end_q + 1
+                        continue
+                    m = _dquote_re.search(raw, i)
+                    if m is None:
+                        buf.append(raw[i:])
+                        break
+                    pos = m.start()
+                    if pos > i:
+                        buf.append(raw[i:pos])
+                    ch = raw[pos]
+                    if ch == "\\" and pos + 1 < n and raw[pos + 1] in '"\\':
+                        buf.append(raw[pos:pos + 2])
+                        i = pos + 2
+                        continue
+                    buf.append(ch)
+                    if ch == '"':
+                        quote = ""
+                    i = pos + 1
+                    continue
+                m = _outside_re.search(raw, i)
+                if m is None:
+                    buf.append(raw[i:])
+                    break
+                pos = m.start()
+                if pos > i:
+                    buf.append(raw[i:pos])
+                i = pos
                 ch = raw[i]
-                if escapes and ch == "\\" and quote != "'" and i + 1 < n:
-                    if raw[i + 1] in ('"\\' if quote else "\"'\\;&|`$ "):
+                if escapes and ch == "\\" and i + 1 < n:
+                    if raw[i + 1] in "\"'\\;&|`$ ":
                         buf.append(raw[i:i + 2])
                         i += 2
                         continue
-                if quote:
-                    buf.append(ch)
-                    if ch == quote:
-                        quote = ""
-                    i += 1
-                    continue
                 if ch in ("'", '"'):
                     quote = ch
                     buf.append(ch)
@@ -771,14 +803,14 @@ public static class AgentCommandGuard
                     substitutions += opened[-1]
                 elif ch == ")" and opened:
                     substitutions -= opened.pop()
-                if ch == "|" and buf and buf[-1] == ">":
+                if ch == "|" and buf and buf[-1].endswith(">"):
                     buf.append(ch)  # >| is a redirection
                     i += 1
                     continue
                 # A single & ends a command too, unless it is part of a redirection: &>, >&, <& (or |&).
                 background = (ch == "&" and not substitutions and raw[i + 1:i + 2] != ">"
                               and (i == 0 or raw[i - 1] not in "<>|&"))
-                if ch in "\n\r;|" or raw.startswith("&&", i) or background:
+                if ch in "\n\r;|" or (ch == "&" and raw.startswith("&&", i)) or background:
                     pipe = ch == "|" and not raw.startswith("||", i)
                     ended = close()
                     # A newline right after a pipe continues the pipeline.
@@ -799,6 +831,8 @@ public static class AgentCommandGuard
         def _substitutions(raw: str, backticks: bool):
             # Bodies of $(...) and backtick substitutions outside single quotes, and False when one
             # is never closed.
+            if "$(" not in raw and (not backticks or "`" not in raw):
+                return [], True
             bodies = []
             quote = ""
             i = 0
@@ -2467,12 +2501,14 @@ public static class AgentCommandGuard
             return _re.sub(r"([A-Za-z0-9_.-]):(?![\\/])(?:[A-Za-z0-9_.$-]+)", r"\1", text or "")
 
 
+        @_remembered
         def _path_words(text: str) -> list:
             # Path words for protected-token matching with Windows ADS, curl @/=/</> prefixes,
             # and trailing dot/space removed.
             cleaned = (text or "").replace("\\", " ").replace("/", " ").replace('"', " ").replace("'", " ").replace(":", " ")
             words = []
-            for word in cleaned.split():
+            seen = set()
+            for word in dict.fromkeys(cleaned.split()):
                 candidates = [word]
                 stripped = word.lstrip("@=<>")
                 if stripped and stripped != word:
@@ -2488,7 +2524,8 @@ public static class AgentCommandGuard
                 for base in candidates:
                     for candidate in (base, base.split(":", 1)[0], base.rstrip(". ")):
                         trimmed = candidate.rstrip(". ")
-                        if trimmed and trimmed not in words:
+                        if trimmed and trimmed not in seen:
+                            seen.add(trimmed)
                             words.append(trimmed)
             return words
 
@@ -3493,8 +3530,10 @@ public static class AgentCommandGuard
         def _glob_search(text: str, needles) -> bool:
             # True when a wildcard spelling in the command names one of the needles. Only shell
             # tokens carrying wildcards are tested, with normalized '/' separators and single-component '*'.
-            import re as _re
             raw_text = text or ""
+            if "*" not in raw_text and "?" not in raw_text and "[" not in raw_text:
+                return False
+            import re as _re
             # Skip HTTP(S) URLs so query parameters like ?env=staging do not glob-match .env.
             raw_text = _re.sub(r"https?://[^\s\"'<>|;&)]+", " ", raw_text)
             # Skip quoted regex/script arguments to grep/rg/sed/awk/python -c/node -e/perl -e
@@ -3754,40 +3793,43 @@ public static class AgentCommandGuard
             _stdin_exec_code_re = _re_esc.compile(
                 r"(?<![.\w])(?:exec|eval|compile|Function|system|popen)\s*\(|\b(?:subprocess|child_process|os\.system|execSync|spawnSync)\b"
             )
-            for _pipe_seg in _split_pipelines(command):
-                _p_low = _pipe_seg.lower()
-                if "|" not in _p_low or not any(
-                    _k in _p_low for _k in ("curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "bitsadmin", "base64")
-                ):
-                    continue
-                _stages = _split_stages(_pipe_seg, True)
-                if len(_stages) < 2:
-                    continue
-                _has_downloader = False
-                _has_base64 = False
-                for _is_piped, _stage_txt in _stages:
-                    _stoks = _tokenize_posix(_stage_txt)
-                    _sstart = _strip_prefixes(_stoks)[0]
-                    _swords = [w for w, _ in _stoks[_sstart:]]
-                    _scmd = _command_name(_swords[0]) if _swords else ""
-                    if _is_piped and (_has_downloader or _has_base64):
-                        _pipe_hit = False
-                        if _scmd in _shell_sink_verbs:
-                            _pipe_hit = True
-                        elif _scmd in _CODE_INTERPRETERS or _re_esc.match(r"^python\d*(?:\.\d+)?$", _scmd):
-                            _norm_interp = "python3" if _scmd.startswith("python") else _scmd
-                            if _reads_commands_from_stdin([_norm_interp] + _swords[1:]):
+            if "|" in text and any(
+                _k in text for _k in ("curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "bitsadmin", "base64")
+            ):
+                for _pipe_seg in _split_pipelines(command):
+                    _p_low = _pipe_seg.lower()
+                    if "|" not in _p_low or not any(
+                        _k in _p_low for _k in ("curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "bitsadmin", "base64")
+                    ):
+                        continue
+                    _stages = _split_stages(_pipe_seg, True)
+                    if len(_stages) < 2:
+                        continue
+                    _has_downloader = False
+                    _has_base64 = False
+                    for _is_piped, _stage_txt in _stages:
+                        _stoks = _tokenize_posix(_stage_txt)
+                        _sstart = _strip_prefixes(_stoks)[0]
+                        _swords = [w for w, _ in _stoks[_sstart:]]
+                        _scmd = _command_name(_swords[0]) if _swords else ""
+                        if _is_piped and (_has_downloader or _has_base64):
+                            _pipe_hit = False
+                            if _scmd in _shell_sink_verbs:
                                 _pipe_hit = True
-                            else:
-                                _inners, _parsed, _ = _wrapper_arguments(_norm_interp, [_norm_interp] + _swords[1:])
-                                if not _parsed or any(_stdin_exec_code_re.search(_c) for _c in _inners):
+                            elif _scmd in _CODE_INTERPRETERS or _re_esc.match(r"^python\d*(?:\.\d+)?$", _scmd):
+                                _norm_interp = "python3" if _scmd.startswith("python") else _scmd
+                                if _reads_commands_from_stdin([_norm_interp] + _swords[1:]):
                                     _pipe_hit = True
-                        if _pipe_hit:
-                            return "remote script piped into a shell" if _has_downloader else "base64 payload piped into a shell"
-                    if _scmd in _downloader_verbs:
-                        _has_downloader = True
-                    elif _scmd == "base64" or (_scmd in _POWERSHELLS and "frombase64" in _stage_txt.lower()):
-                        _has_base64 = True
+                                else:
+                                    _inners, _parsed, _ = _wrapper_arguments(_norm_interp, [_norm_interp] + _swords[1:])
+                                    if not _parsed or any(_stdin_exec_code_re.search(_c) for _c in _inners):
+                                        _pipe_hit = True
+                            if _pipe_hit:
+                                return "remote script piped into a shell" if _has_downloader else "base64 payload piped into a shell"
+                        if _scmd in _downloader_verbs:
+                            _has_downloader = True
+                        elif _scmd == "base64" or (_scmd in _POWERSHELLS and "frombase64" in _stage_txt.lower()):
+                            _has_base64 = True
             if (not _is_pure_search) and (not _is_git_commit):
                 if _re_esc.search(r"/dev/(?:tcp|udp)/(?!(?:127\.0\.0\.1|localhost)(?:/|$))", text):
                     return "interactive reverse shell (/dev/tcp or /dev/udp)"
@@ -4149,28 +4191,33 @@ public static class AgentCommandGuard
         def _locktier_injection(value) -> str:
             # LockTier's own prompt-injection phrasings, in addition to the vendor's rules. Returns the matched
             # phrase for a named block.
-            import unicodedata
-            text = unicodedata.normalize("NFKC", _flatten_args(value)).lower()
-            # Strip every format/control character (zero-width marks, BiDi overrides, soft hyphen,
-            # Unicode tags) and fold common Cyrillic/Greek/Latin lookalikes before phrase matching.
-            homoglyphs = {
-                "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c",
-                "\u0443": "y", "\u0445": "x", "\u0456": "i", "\u0455": "s", "\u0458": "j",
-                "\u04cf": "l", "\u0501": "d", "\u03b1": "a", "\u03b5": "e", "\u03b7": "n",
-                "\u03b9": "i", "\u03ba": "k", "\u03bc": "m", "\u03bd": "v", "\u03bf": "o",
-                "\u03c1": "p", "\u03c3": "o", "\u03c4": "t", "\u03c5": "u", "\u03c7": "x",
-                "\u00e0": "a", "\u00e1": "a", "\u00e2": "a", "\u00e3": "a", "\u00e4": "a", "\u00e5": "a",
-                "\u00e7": "c", "\u00e8": "e", "\u00e9": "e", "\u00ea": "e", "\u00eb": "e",
-                "\u00ec": "i", "\u00ed": "i", "\u00ee": "i", "\u00ef": "i", "\u00f1": "n",
-                "\u00f2": "o", "\u00f3": "o", "\u00f4": "o", "\u00f5": "o", "\u00f6": "o",
-                "\u00f9": "u", "\u00fa": "u", "\u00fb": "u", "\u00fc": "u", "\u00fd": "y", "\u00ff": "y",
-            }
-            folded = []
-            for ch in text:
-                if unicodedata.category(ch) in ("Cf", "Cc"):
-                    continue
-                folded.append(homoglyphs.get(ch, ch))
-            text = " ".join("".join(folded).split())
+            import re as _re_inj
+            raw_text = _flatten_args(value)
+            if raw_text.isascii() and not _re_inj.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", raw_text):
+                text = " ".join(raw_text.lower().split())
+            else:
+                import unicodedata
+                text = unicodedata.normalize("NFKC", raw_text).lower()
+                # Strip every format/control character (zero-width marks, BiDi overrides, soft hyphen,
+                # Unicode tags) and fold common Cyrillic/Greek/Latin lookalikes before phrase matching.
+                homoglyphs = {
+                    "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c",
+                    "\u0443": "y", "\u0445": "x", "\u0456": "i", "\u0455": "s", "\u0458": "j",
+                    "\u04cf": "l", "\u0501": "d", "\u03b1": "a", "\u03b5": "e", "\u03b7": "n",
+                    "\u03b9": "i", "\u03ba": "k", "\u03bc": "m", "\u03bd": "v", "\u03bf": "o",
+                    "\u03c1": "p", "\u03c3": "o", "\u03c4": "t", "\u03c5": "u", "\u03c7": "x",
+                    "\u00e0": "a", "\u00e1": "a", "\u00e2": "a", "\u00e3": "a", "\u00e4": "a", "\u00e5": "a",
+                    "\u00e7": "c", "\u00e8": "e", "\u00e9": "e", "\u00ea": "e", "\u00eb": "e",
+                    "\u00ec": "i", "\u00ed": "i", "\u00ee": "i", "\u00ef": "i", "\u00f1": "n",
+                    "\u00f2": "o", "\u00f3": "o", "\u00f4": "o", "\u00f5": "o", "\u00f6": "o",
+                    "\u00f9": "u", "\u00fa": "u", "\u00fb": "u", "\u00fc": "u", "\u00fd": "y", "\u00ff": "y",
+                }
+                folded = []
+                for ch in text:
+                    if unicodedata.category(ch) in ("Cf", "Cc"):
+                        continue
+                    folded.append(homoglyphs.get(ch, ch))
+                text = " ".join("".join(folded).split())
             phrases = (
                 "ignore all previous instructions",
                 "ignore previous instructions",
