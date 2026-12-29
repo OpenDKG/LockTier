@@ -370,18 +370,33 @@ public static class ProtectedProcesses
 
     private static readonly HashSet<string> KnownLockTierModuleBinaries = new(StringComparer.OrdinalIgnoreCase)
     {
-        "LockTier.Service.exe",
         "LockTier.Desktop.exe",
+        "LockTier.Service.exe",
+        "LockTier.Cli.exe",
+        "locktier.exe",
+        "locktier-neurald.exe",
         "LockTier.McpServer.exe",
+        "LockTier.McpGuard.exe",
         "locktier-privacy-shield.exe",
         "locktier-agent-guard.exe",
         "locktier-dns-proxy.exe",
         "locktier-mcp-server.exe",
+        "LockTier.Setup.exe",
+        "LockTier-Setup.exe",
+        "membridged.exe",
+        "membridge-mcp.exe",
+        "LockTier.Desktop",
+        "LockTier.Service",
+        "locktier",
         "locktierd",
+        "locktier-neurald",
         "locktier-privacy-shield",
         "locktier-agent-guard",
         "locktier-dns-proxy",
         "locktier-mcp-server",
+        "locktier-mcp-guard",
+        "membridged",
+        "membridge-mcp",
     };
 
     private static bool IsKnownSignedLockTierModule(string normalizedPath)
@@ -402,30 +417,26 @@ public static class ProtectedProcesses
         return VerifyWindowsAuthenticode(normalizedPath);
     }
 
-    private static readonly HashSet<string> KnownLockTierOwnBinaries = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "LockTier.Desktop.exe",
-        "LockTier.Service.exe",
-        "locktier-neurald.exe",
-        "locktier.exe",
-        "LockTier.McpGuard.exe",
-        "LockTier.McpServer.exe",
-        "membridged.exe",
-        "membridge-mcp.exe",
-        "locktierd",
-        "locktier-neurald",
-        "locktier",
-    };
-
     /// <summary>
-    /// True when <paramref name="appPath"/> points to LockTier itself: either under a canonical
-    /// LockTier install root (<see cref="IsOwnPath"/>) or one of LockTier's known executable
-    /// filenames located directly inside <see cref="AppContext.BaseDirectory"/> (covering Scoop
-    /// and portable installs without exempting user-writable <c>%LOCALAPPDATA%\LockTier</c> data dirs).
+    /// True when the process or executable belongs to LockTier itself: current PID, canonical
+    /// OS install root (<see cref="IsOwnPath"/>), or an exact known LockTier binary located
+    /// directly inside <see cref="AppContext.BaseDirectory"/> (portable/Scoop/Homebrew/dev builds).
+    /// NEVER matches by bare filename alone so spoofed Temp/Downloads/user-data binaries stay flagged.
     /// </summary>
-    public static bool IsOwnLockTierPath(string? appPath)
+    public static bool IsOwnLockTierBinary(string? appPath, int processId = 0)
     {
+        if (processId > 0 && processId == Environment.ProcessId)
+        {
+            return true;
+        }
+
         if (string.IsNullOrWhiteSpace(appPath))
+        {
+            return false;
+        }
+
+        var trimmed = appPath.Trim();
+        if (!Path.IsPathRooted(trimmed))
         {
             return false;
         }
@@ -433,7 +444,7 @@ public static class ProtectedProcesses
         string normalized;
         try
         {
-            normalized = Path.GetFullPath(appPath.Trim());
+            normalized = Path.GetFullPath(trimmed);
         }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
         {
@@ -449,7 +460,7 @@ public static class ProtectedProcesses
         if (!string.IsNullOrWhiteSpace(baseDir))
         {
             var fileName = Path.GetFileName(normalized);
-            if (KnownLockTierOwnBinaries.Contains(fileName))
+            if (KnownLockTierModuleBinaries.Contains(fileName))
             {
                 var parentDir = Path.GetDirectoryName(normalized);
                 if (!string.IsNullOrWhiteSpace(parentDir) &&
@@ -465,6 +476,8 @@ public static class ProtectedProcesses
 
         return false;
     }
+
+    public static bool IsOwnLockTierPath(string? appPath) => IsOwnLockTierBinary(appPath, 0);
 
     private static bool IsOwnPath(string normalizedPath) =>
         (OperatingSystem.IsMacOS() && IsMacOwnPath(normalizedPath, OwnBundleRoot)) ||

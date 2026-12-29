@@ -539,6 +539,11 @@ public static class RansomwareContainment
 
     private static bool IsCanonicalLockTierInstallPath(string executablePath)
     {
+        if (LockTier.Core.Protection.ProtectedProcesses.IsOwnLockTierBinary(executablePath))
+        {
+            return true;
+        }
+
         string full;
         try
         {

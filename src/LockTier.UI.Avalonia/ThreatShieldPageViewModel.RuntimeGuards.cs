@@ -61,6 +61,11 @@ public sealed partial class ThreatShieldPageViewModel
         foreach (var row in connections)
         {
             var appPath = row.Source.AppPath ?? string.Empty;
+            if (LockTier.Core.Protection.ProtectedProcesses.IsOwnLockTierBinary(appPath, row.ProcessId))
+            {
+                continue;
+            }
+
             var appName = string.IsNullOrWhiteSpace(row.AppDisplayName) ? "Unknown process" : row.AppDisplayName;
 
             if (row.Source.Direction == ConnectionDirection.Outbound &&
@@ -72,7 +77,9 @@ public sealed partial class ThreatShieldPageViewModel
             }
 
             var host = ExtractRemoteHost(row.RemoteEndpoint);
-            if (string.IsNullOrWhiteSpace(host) || IsLocalOrPrivateHost(host))
+            if (string.IsNullOrWhiteSpace(host) ||
+                IsLocalOrPrivateHost(host) ||
+                LocalThreatHeuristics.IsFirstPartyOpenDkgDomain(host))
             {
                 continue;
             }

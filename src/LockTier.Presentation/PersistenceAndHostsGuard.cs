@@ -108,7 +108,7 @@ public sealed class PersistenceAndHostsGuard
         "windowsupdate", "microsoft", "microsoftonline", "microsoft365", "office365",
         "defender", "virustotal", "malwarebytes",
         "crowdstrike", "cloudflare", "github", "gitlab", "google", "apple",
-        "openai", "anthropic", "claude", "chatgpt", "opendkg", "locktier",
+        "openai", "anthropic", "claude", "chatgpt", "opendkg", "locktier", "tracabot",
         "security", "login.", "auth.", "ocsp.", "npmjs.org", "pypi.org",
     ];
 
@@ -800,6 +800,11 @@ public sealed class PersistenceAndHostsGuard
     public static bool IsHighRiskTarget(string? path)
     {
         if (string.IsNullOrWhiteSpace(path)) return false;
+        if (LockTier.Core.Protection.ProtectedProcesses.IsOwnLockTierBinary(path))
+        {
+            return false;
+        }
+
         if (IsUntrustedTempOrDownloadsPath(path))
         {
             return true;

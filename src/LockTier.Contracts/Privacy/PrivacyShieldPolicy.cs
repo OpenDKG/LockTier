@@ -82,6 +82,10 @@ public sealed class PrivacyShieldPolicy
     /// </summary>
     private static readonly string[] ProtectedSecurityDomains =
     [
+        // First-party LockTier / OpenDKG / TracaBot infrastructure
+        "opendkg.org",
+        "tracabot.com",
+        "opendkg.github.io",
         // Google / Mozilla Safe Browsing (Chrome, Edge-on-Chromium fallbacks, Firefox)
         "safebrowsing.googleapis.com",
         "safebrowsing.google.com",
@@ -389,6 +393,8 @@ public sealed class PrivacyShieldPolicy
         "vimeo.com",
         // Developer, AI & Open-Source Ecosystems
         "opendkg.org",
+        "tracabot.com",
+        "opendkg.github.io",
         "github.com",
         "githubusercontent.com",
         "githubassets.com",
@@ -600,6 +606,31 @@ public sealed class PrivacyShieldPolicy
 
     private static readonly HashSet<string> ProtectedMultiTenantThreatSubdomainSet =
         new(ProtectedMultiTenantThreatSubdomainRoots, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Canonical first-party OpenDKG / TracaBot domain matcher (<c>opendkg.org</c>,
+    /// <c>*.opendkg.org</c>, <c>tracabot.com</c>, <c>*.tracabot.com</c>, and exact
+    /// <c>opendkg.github.io</c>). Never matches wildcard <c>*.github.io</c> or lookalikes.
+    /// </summary>
+    public static bool IsFirstPartyOpenDkgDomain(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            return false;
+        }
+
+        var norm = host.Trim().TrimEnd('.').ToLowerInvariant();
+        if (norm.Length == 0)
+        {
+            return false;
+        }
+
+        return string.Equals(norm, "opendkg.org", StringComparison.Ordinal) ||
+               norm.EndsWith(".opendkg.org", StringComparison.Ordinal) ||
+               string.Equals(norm, "tracabot.com", StringComparison.Ordinal) ||
+               norm.EndsWith(".tracabot.com", StringComparison.Ordinal) ||
+               string.Equals(norm, "opendkg.github.io", StringComparison.Ordinal);
+    }
 
     /// <summary>Security-critical domains that catalog blocklists cannot override.</summary>
     public static IReadOnlyList<string> ProtectedSecurityDomainsAll => ProtectedSecurityDomains;

@@ -254,6 +254,11 @@ public sealed class LocalQuarantineStore
         }
 
         var full = Path.GetFullPath(candidate).Replace('/', Path.DirectorySeparatorChar);
+        if (LockTier.Core.Protection.ProtectedProcesses.IsOwnLockTierBinary(full))
+        {
+            return true;
+        }
+
         var lower = full.ToLowerInvariant();
         if (ProtectedPrefixes.Any(p => lower.StartsWith(p.Replace('/', Path.DirectorySeparatorChar), StringComparison.Ordinal)))
         {

@@ -955,7 +955,7 @@ public static class LocalThreatHeuristics
 
     private static readonly string[] ProtectedDomains =
     [
-        "opendkg.org", "github.com", "githubusercontent.com", "ghcr.io",
+        "opendkg.org", "tracabot.com", "github.com", "githubusercontent.com", "ghcr.io",
         "microsoft.com", "microsoft365.com", "microsoftonline.com", "microsoftonline.us", "partner.microsoftonline.cn", "windowsupdate.com", "windows.com", "msftncsi.com", "msedge.net",
         "live.com", "office.com", "office365.com", "visualstudio.com", "nuget.org", "azure.com",
         "apple.com", "icloud.com", "mzstatic.com", "cdn-apple.com",
@@ -1044,8 +1044,26 @@ public static class LocalThreatHeuristics
     // protected infrastructure. Arbitrary sibling subdomains remain untrusted.
     private static readonly HashSet<string> ProtectedSharedHostingHosts = new(StringComparer.OrdinalIgnoreCase)
     {
-        "app.vercel.app", "render.com", "www.render.com", "pages.dev",
+        "opendkg.github.io", "app.vercel.app", "render.com", "www.render.com", "pages.dev",
     };
+
+    public static bool IsFirstPartyOpenDkgDomain(string? rawIndicator)
+    {
+        if (string.IsNullOrWhiteSpace(rawIndicator))
+        {
+            return false;
+        }
+
+        var s = rawIndicator.Trim().ToLowerInvariant();
+        if (s.StartsWith("ioc:domain:", StringComparison.Ordinal))
+        {
+            s = s["ioc:domain:".Length..];
+        }
+
+        var host = ExtractDomain(s);
+        return LockTier.Contracts.Privacy.PrivacyShieldPolicy.IsFirstPartyOpenDkgDomain(
+            string.IsNullOrWhiteSpace(host) ? s : host);
+    }
 
     private static readonly string[] ProtectedIpv6Prefixes =
     [

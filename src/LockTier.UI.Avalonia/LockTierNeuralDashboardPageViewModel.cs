@@ -342,7 +342,12 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             }
 
             var appPath = row.Source?.AppPath ?? string.Empty;
-            if (row.ProcessId == Environment.ProcessId || ShieldProcessFilter.IsOwnLockTierPath(appPath))
+            if (LockTier.Core.Protection.ProtectedProcesses.IsOwnLockTierBinary(appPath, row.ProcessId))
+            {
+                continue;
+            }
+
+            if ((port == 80 || port == 443) && LocalThreatHeuristics.IsFirstPartyOpenDkgDomain(host))
             {
                 continue;
             }
@@ -681,7 +686,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             return;
         }
 
-        if (processId == Environment.ProcessId || ShieldProcessFilter.IsOwnLockTierPath(appPath))
+        if (LockTier.Core.Protection.ProtectedProcesses.IsOwnLockTierBinary(appPath, processId))
         {
             return;
         }
