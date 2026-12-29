@@ -37,56 +37,87 @@ public sealed class ProtectionSettingsStore
 
     public ProtectionSettings Load()
     {
+        return TryLoad(out var settings, maxAttempts: 1, retryDelayMs: 0)
+            ? settings
+            : new ProtectionSettings();
+    }
+
+    /// <summary>
+    /// Loads persisted protection settings while distinguishing an absent file (returns <c>true</c>
+    /// with default settings) from a transient I/O, permission, or parse failure on an existing file
+    /// (retries then returns <c>false</c> so installers never overwrite saved Allow/Block decisions
+    /// with an empty list).
+    /// </summary>
+    public bool TryLoad(out ProtectionSettings settings, int maxAttempts = 5, int retryDelayMs = 150)
+    {
+        var attempts = Math.Max(1, maxAttempts);
         lock (_gate)
         {
-            try
+            for (var attempt = 1; attempt <= attempts; attempt++)
             {
-                var info = new FileInfo(_path);
-                if (!info.Exists)
+                try
                 {
-                    _cached = null;
-                    _cachedWriteTicks = -1;
-                    _cachedLength = -1;
-                    return new ProtectionSettings();
+                    var info = new FileInfo(_path);
+                    if (!info.Exists)
+                    {
+                        _cached = null;
+                        _cachedWriteTicks = -1;
+                        _cachedLength = -1;
+                        settings = new ProtectionSettings();
+                        return true;
+                    }
+
+                    var writeTicks = info.LastWriteTimeUtc.Ticks;
+                    var length = info.Length;
+                    if (_cached is not null &&
+                        writeTicks == _cachedWriteTicks &&
+                        length == _cachedLength)
+                    {
+                        settings = _cached;
+                        return true;
+                    }
+
+                    var parsed = JsonSerializer.Deserialize<ProtectionSettings>(File.ReadAllText(_path), JsonOptions);
+                    if (parsed is null || parsed.SchemaVersion != CurrentSchemaVersion)
+                    {
+                        settings = new ProtectionSettings();
+                        return false;
+                    }
+
+                    var normalized = parsed with
+                    {
+                        Decisions = (parsed.Decisions ?? [])
+                            .Where(decision => !string.IsNullOrWhiteSpace(decision.AppPath))
+                            .ToList(),
+                        Pending = (parsed.Pending ?? [])
+                            .Where(item => !string.IsNullOrWhiteSpace(item.AppPath))
+                            .ToList(),
+                        Dismissals = (parsed.Dismissals ?? [])
+                            .Where(item => !string.IsNullOrWhiteSpace(item.AppPath))
+                            .ToList(),
+                    };
+
+                    _cached = normalized;
+                    _cachedWriteTicks = writeTicks;
+                    _cachedLength = length;
+                    settings = normalized;
+                    return true;
                 }
-
-                var writeTicks = info.LastWriteTimeUtc.Ticks;
-                var length = info.Length;
-                if (_cached is not null &&
-                    writeTicks == _cachedWriteTicks &&
-                    length == _cachedLength)
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
                 {
-                    return _cached;
+                    if (attempt < attempts && retryDelayMs > 0)
+                    {
+                        Thread.Sleep(retryDelayMs);
+                        continue;
+                    }
+
+                    settings = new ProtectionSettings();
+                    return false;
                 }
-
-                var settings = JsonSerializer.Deserialize<ProtectionSettings>(File.ReadAllText(_path), JsonOptions);
-                if (settings is null || settings.SchemaVersion != CurrentSchemaVersion)
-                {
-                    return new ProtectionSettings();
-                }
-
-                var normalized = settings with
-                {
-                    Decisions = (settings.Decisions ?? [])
-                        .Where(decision => !string.IsNullOrWhiteSpace(decision.AppPath))
-                        .ToList(),
-                    Pending = (settings.Pending ?? [])
-                        .Where(item => !string.IsNullOrWhiteSpace(item.AppPath))
-                        .ToList(),
-                    Dismissals = (settings.Dismissals ?? [])
-                        .Where(item => !string.IsNullOrWhiteSpace(item.AppPath))
-                        .ToList(),
-                };
-
-                _cached = normalized;
-                _cachedWriteTicks = writeTicks;
-                _cachedLength = length;
-                return normalized;
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
-            {
-                return new ProtectionSettings();
-            }
+
+            settings = new ProtectionSettings();
+            return false;
         }
     }
 

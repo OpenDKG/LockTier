@@ -317,27 +317,60 @@ public sealed record EnterpriseManagedPolicy
         }
     }
 
-    private static EnterpriseManagedPolicy FailClosed(string reason) => new()
+    private static EnterpriseManagedPolicy FailClosed(string reason)
     {
-        IsEnforced = true,
-        LockProtectionOn = true,
-        LockPrivacyShieldOn = true,
-        ForceStrictOffline = true,
-        ForceNeuralGuardOn = true,
-        SuppressUserPrompts = true,
-        EnforceCircuitBreaker = true,
-        CircuitBreakerMaxDenials = 1,
-        ForceOutboundPiiDlp = true,
-        ForceInboundPiiDlp = true,
-        RequireGatewayAuth = true,
-        EnforceApprovedMcpOnly = true,
-        ApprovedMcpServers = Array.Empty<string>(),
-        ActiveDlpPacks = Array.Empty<string>(),
-        AllowedRelayHost = null,
-        FleetEndpoint = null,
-        FleetToken = null,
-        StatusMessage = reason,
-    };
+        var aiOnlyInstalled = IsLocalInstallProfileAiOnly();
+        return new EnterpriseManagedPolicy
+        {
+            IsEnforced = true,
+            LockProtectionOn = !aiOnlyInstalled,
+            LockPrivacyShieldOn = !aiOnlyInstalled,
+            ForceStrictOffline = true,
+            ForceNeuralGuardOn = true,
+            SuppressUserPrompts = true,
+            EnforceCircuitBreaker = true,
+            CircuitBreakerMaxDenials = 1,
+            ForceOutboundPiiDlp = true,
+            ForceInboundPiiDlp = true,
+            RequireGatewayAuth = true,
+            EnforceApprovedMcpOnly = true,
+            ApprovedMcpServers = Array.Empty<string>(),
+            ActiveDlpPacks = Array.Empty<string>(),
+            AllowedRelayHost = null,
+            FleetEndpoint = null,
+            FleetToken = null,
+            DeploymentProfile = aiOnlyInstalled ? "ai-only" : null,
+            StatusMessage = reason,
+        };
+    }
+
+    private static bool IsLocalInstallProfileAiOnly()
+    {
+        try
+        {
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrWhiteSpace(localAppData))
+            {
+                return false;
+            }
+
+            var path = Path.Combine(localAppData, "LockTier", "install-profile.json");
+            if (!File.Exists(path) || IsReparsePointInPath(path))
+            {
+                return false;
+            }
+
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            return doc.RootElement.ValueKind == JsonValueKind.Object &&
+                   doc.RootElement.TryGetProperty("profile", out var prop) &&
+                   prop.ValueKind == JsonValueKind.String &&
+                   string.Equals(prop.GetString()?.Trim(), "ai-only", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return false;
+        }
+    }
 
     private static bool TryReadProperties(JsonElement root, out Dictionary<string, JsonElement> properties)
     {

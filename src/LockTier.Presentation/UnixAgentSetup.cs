@@ -60,7 +60,7 @@ public static class UnixAgentSetup
         var normalized = InstallProfileStore.NormalizeProfileName(profile);
         var dir = Path.Combine(localData, "LockTier");
         Directory.CreateDirectory(dir);
-        var hasHooks = normalized is InstallProfileStore.FullProfile or InstallProfileStore.EnterpriseProfile;
+        var hasHooks = normalized is InstallProfileStore.FullProfile or InstallProfileStore.EnterpriseProfile or InstallProfileStore.AiOnlyProfile;
         var isEnterprise = normalized == InstallProfileStore.EnterpriseProfile;
 
         File.WriteAllText(
@@ -140,7 +140,7 @@ public static class UnixAgentSetup
             }
         }
 
-        if (normalized is InstallProfileStore.FullProfile or InstallProfileStore.PartialProfile or InstallProfileStore.SlimProfile or InstallProfileStore.EnterpriseProfile)
+        if (normalized is InstallProfileStore.FullProfile or InstallProfileStore.PartialProfile or InstallProfileStore.SlimProfile or InstallProfileStore.EnterpriseProfile or InstallProfileStore.AiOnlyProfile)
         {
             var notifPath = Path.Combine(dir, "notifications.txt");
             if (!File.Exists(notifPath)) File.WriteAllText(notifPath, "enabled");

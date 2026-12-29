@@ -195,6 +195,12 @@ public static extern IntPtr SendMessageTimeout(
     Write-Host "[LockTier CLI] Installed to $exePath (profile=$Profile)" -ForegroundColor Green
     & $exePath version
     if ($Profile -in @('ai-only', 'ai-devsecops')) {
+        $profileDir = Join-Path $env:LOCALAPPDATA 'LockTier'
+        New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
+        [System.IO.File]::WriteAllText(
+            (Join-Path $profileDir 'install-profile.json'),
+            '{"profile":"ai-only","agentHooksInstalled":true,"neuralEnabled":true,"enterpriseProvisioned":false}',
+            [System.Text.UTF8Encoding]::new($false))
         Write-Host "[LockTier AI DevSecOps] Zero-conflict AI-only profile ready (OS Firewall & DNS untouched)." -ForegroundColor Cyan
         Write-Host "Next steps: locktier scan-org .  |  locktier vault list  |  locktier gateway --redact --pii-dlp" -ForegroundColor Cyan
     } elseif ($Profile -in @('web3', 'web3-shield')) {

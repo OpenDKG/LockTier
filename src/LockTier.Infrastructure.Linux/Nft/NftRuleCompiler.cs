@@ -165,6 +165,11 @@ public static class NftRuleCompiler
             return "managed rule id is empty";
         }
 
+        if (LockTier.Core.Protection.EncryptedDnsBypassPolicy.IsEncryptedDnsBypassRule(spec))
+        {
+            return null;
+        }
+
         var appPath = spec.AppPath?.Trim() ?? string.Empty;
         if (appPath.Length == 0 || appPath == "*")
         {
@@ -208,6 +213,18 @@ public static class NftRuleCompiler
         {
             reason = validation;
             return false;
+        }
+
+        if (LockTier.Core.Protection.EncryptedDnsBypassPolicy.IsEncryptedDnsBypassRule(spec))
+        {
+            var proto = spec.Protocol == NetworkProtocol.Udp ? "udp" : "tcp";
+            var ruleId = spec.ManagedRuleId.ToString("D", CultureInfo.InvariantCulture);
+            var line = string.Create(
+                CultureInfo.InvariantCulture,
+                $"meta skuid != 0 {proto} dport {LockTier.Core.Protection.EncryptedDnsBypassPolicy.EncryptedDnsPort} counter reject comment \"{CommentPrefix}{ruleId}:1\"");
+            compiled = new NftCompiledRule(spec.ManagedRuleId, spec.Direction, [line]);
+            reason = string.Empty;
+            return true;
         }
 
         if (!cgroups.TryResolve(spec.AppPath.Trim(), out var cgroupPath, out reason))

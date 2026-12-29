@@ -45,6 +45,8 @@ param(
     [ValidatePattern('^$|^latest$|^v?[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$')]
     [string]$Version = "",
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "Programs\LockTier"),
+    [ValidateSet('', 'full', 'partial', 'slim', 'ai-only', 'enterprise')]
+    [string]$Profile = "",
     [switch]$NoLaunch,
     [string]$Token = "",
     [switch]$PublicRelease,
@@ -261,6 +263,23 @@ try {
     }
 
     & $installer -Source $desktop -InstallDir $InstallDir
+
+    if (-not [string]::IsNullOrWhiteSpace($Profile)) {
+        $normProfile = $Profile.Trim().ToLowerInvariant()
+        $profileDir = Join-Path $env:LOCALAPPDATA "LockTier"
+        New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
+        $profileJson = [ordered]@{
+            profile = $normProfile
+            appliedUtc = (Get-Date).ToUniversalTime().ToString("o")
+            firewallShieldEnabled = ($normProfile -ne "ai-only")
+            privacyShieldEnabled = ($normProfile -ne "ai-only")
+            agentHooksInstalled = ($normProfile -in @("full", "ai-only", "enterprise"))
+            neuralEnabled = $true
+            enterpriseProvisioned = ($normProfile -eq "enterprise")
+        } | ConvertTo-Json -Depth 3
+        [System.IO.File]::WriteAllText((Join-Path $profileDir "install-profile.json"), $profileJson, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "Recorded install profile: $normProfile" -ForegroundColor Green
+    }
 
     if (-not $NoLaunch) {
         $installed = Join-Path $InstallDir "LockTier.Desktop.exe"

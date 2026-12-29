@@ -516,7 +516,10 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
     {
         SetField(() => rule.Name = name, "Name");
         SetField(() => rule.Description = spec.Description ?? $"LockTier managed rule {spec.ManagedRuleId:D}", "Description");
-        SetField(() => rule.ApplicationName = spec.AppPath, "ApplicationName");
+        if (!LockTier.Core.Protection.EncryptedDnsBypassPolicy.IsEncryptedDnsBypassRule(spec))
+        {
+            SetField(() => rule.ApplicationName = spec.AppPath, "ApplicationName");
+        }
         SetField(
             () => rule.Direction = spec.Direction == FirewallDirection.Outbound ? NetFwDirectionOut : NetFwDirectionIn,
             "Direction");
@@ -586,11 +589,15 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
                 !HasExplicitRemoteAddresses(spec.RemoteAddresses) &&
                 AddressesMatch(actualRemoteAddresses, spec.RemoteAddresses));
 
+        var appMatches = LockTier.Core.Protection.EncryptedDnsBypassPolicy.IsEncryptedDnsBypassRule(spec)
+            ? string.IsNullOrEmpty((string?)rule.ApplicationName)
+            : string.Equals((string?)rule.ApplicationName, spec.AppPath, StringComparison.OrdinalIgnoreCase);
+
         return string.Equals(
                 OwnedRuleName.ToDisplayName((string?)rule.Name ?? string.Empty),
                 OwnedRuleName.Create(spec.ManagedRuleId, spec.Direction),
                 StringComparison.Ordinal)
-            && string.Equals((string?)rule.ApplicationName, spec.AppPath, StringComparison.OrdinalIgnoreCase)
+            && appMatches
             && (int)rule.Action == (spec.Action == FirewallAction.Block ? NetFwActionBlock : NetFwActionAllow)
             && (int)rule.Direction == expectedDirection
             && (int)rule.Protocol == expectedProtocol

@@ -147,6 +147,11 @@ public static class ProtectionProvisioner
         }
 
         var root = localAppData ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (InstallProfileStore.Load(Path.Combine(root, "LockTier", InstallProfileStore.FileName)).IsOsFirewallAndDnsDisabled)
+        {
+            return null;
+        }
+
         if (!IsCompleteProfile(root))
         {
             return null;

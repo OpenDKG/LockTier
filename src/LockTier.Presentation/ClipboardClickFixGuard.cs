@@ -142,18 +142,44 @@ public static class ClipboardClickFixGuard
     };
 
     private static readonly Regex FingerPipeExecRegex = new(
-        @"\bfinger(?:\.exe)?\b[^\r\n|]*@[^\s|]+\s*\|\s*(?:cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?|sh|bash|mshta(?:\.exe)?)\b",
+        @"\bfinger(?:\.exe)?\b[^\r\n|>]*@[^\s|>]+(?:\s*\|\s*[""']?(?:cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?|sh|bash|mshta(?:\.exe)?)[""']?\b|\s*>{1,2}\s*[""']?[^\r\n""']*\.(?:bat|cmd|ps1|vbs|hta)\b)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         RegexTimeout);
 
-    private static readonly Regex FileFixWhitespaceHtaOrCacheRegex = new(
-        @"(?:(?:[ \t]{10,})[^\r\n]*\.(?:hta|lnk|vbs|js|cmd|bat)\b|(?:Cache_Data|INetCache|Code Cache)[\\/][^\r\n]*(?:mshta|powershell|pwsh|cmd(?:\.exe)?|\.hta\b))",
+    private static readonly Regex FileFixBrowserCacheSmugglingRegex = new(
+        @"(?:Cache_Data|INetCache|Code Cache)[\\/][^\r\n]*(?:mshta|powershell|pwsh|cmd(?:\.exe)?|\.hta\b)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex FileFixWhitespacePaddingLureRegex = new(
+        @"(?:^|[^\s])[ \t]{20,}(?:[^\r\n]*\.(?:hta|lnk|vbs)\b|(?:mshta|powershell(?:\.exe)?|pwsh(?:\.exe)?|cmd(?:\.exe)?|\\\\[a-z0-9._-]+\\|https?://)[^\r\n]*\.(?:hta|lnk|vbs|bat|cmd|ps1)\b|(?:mshta|powershell(?:\.exe)?|pwsh(?:\.exe)?|cmd(?:\.exe)?)\s+[^\r\n]{4,})",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex CodeOrStackTraceLineRegex = new(
+        @"(?:^\s*at\s+[\w.$<>]+\s*\(|^\s*(?:import|export|const|let|var|function|class|interface|type|return)\s+|^\s*[-drwx]{10}\s+\d+\s+)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex OAuthTokenParamRegex = new(
+        @"(?:^|[?&#])(?:code|access_token|id_token)=([^&#\s]+)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex OAuthStateParamRegex = new(
+        @"(?:^|[?&#])(?:state|session_state)=",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex OAuthClientIdParamRegex = new(
+        @"(?:^|[?&#])client_id=",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         RegexTimeout);
 
     private static ClipboardInspectionResult? TryDetectFileFix20OrCrashFix(string trimmed)
     {
-        if (SafeIsMatch(FingerPipeExecRegex, trimmed))
+        var normalized = NormalizeShellInspectionText(trimmed);
+        if (SafeIsMatch(FingerPipeExecRegex, trimmed) || SafeIsMatch(FingerPipeExecRegex, normalized))
         {
             return new ClipboardInspectionResult(
                 ClipboardVerdict.Block,
@@ -164,13 +190,32 @@ public static class ClipboardClickFixGuard
                 RecommendedClearSeconds: 0);
         }
 
-        if (SafeIsMatch(FileFixWhitespaceHtaOrCacheRegex, trimmed))
+        if (SafeIsMatch(FileFixBrowserCacheSmugglingRegex, trimmed) ||
+            SafeIsMatch(FileFixBrowserCacheSmugglingRegex, normalized))
         {
             return new ClipboardInspectionResult(
                 ClipboardVerdict.Block,
                 "security:filefix-crashfix",
                 "clipboard.filefix20-hta-cache-smuggling",
-                "Blocked FileFix 2.0 whitespace-padded .hta or browser-cache smuggling lure in clipboard.",
+                "Blocked FileFix 2.0 browser-cache smuggling lure in clipboard.",
+                ShouldAutoClear: true,
+                RecommendedClearSeconds: 0);
+        }
+
+        // Guard against developer code, JS/TS imports, ls -la listings, and Node.js stack traces:
+        // whitespace-padded FileFix lures are single-line Explorer/Run-box padding payloads (>=20 spaces).
+        var isSingleLine = !trimmed.Contains('\n', StringComparison.Ordinal) &&
+                           !trimmed.Contains('\r', StringComparison.Ordinal);
+        if (isSingleLine &&
+            !SafeIsMatch(CodeOrStackTraceLineRegex, trimmed) &&
+            (SafeIsMatch(FileFixWhitespacePaddingLureRegex, trimmed) ||
+             SafeIsMatch(FileFixWhitespacePaddingLureRegex, normalized)))
+        {
+            return new ClipboardInspectionResult(
+                ClipboardVerdict.Block,
+                "security:filefix-crashfix",
+                "clipboard.filefix20-hta-cache-smuggling",
+                "Blocked FileFix 2.0 whitespace-padded .hta or command smuggling lure in clipboard.",
                 ShouldAutoClear: true,
                 RecommendedClearSeconds: 0);
         }
@@ -199,27 +244,25 @@ public static class ClipboardClickFixGuard
                 }
 
                 var host = uri.Host.ToLowerInvariant();
-                if (host is "localhost" or "127.0.0.1" or "::1" or "[::1]")
+                var queryAndFragment = string.Concat(uri.Query, uri.Fragment);
+                if (string.IsNullOrWhiteSpace(queryAndFragment))
                 {
                     continue;
                 }
 
-                var query = uri.Query;
-                if (string.IsNullOrWhiteSpace(query))
+                var tokenMatch = OAuthTokenParamRegex.Match(queryAndFragment);
+                var hasCodeOrToken = tokenMatch.Success && tokenMatch.Groups[1].Value.Length >= 8;
+                var hasStateAndClient = OAuthStateParamRegex.IsMatch(queryAndFragment) &&
+                                        OAuthClientIdParamRegex.IsMatch(queryAndFragment);
+                if (!hasCodeOrToken && !hasStateAndClient)
                 {
                     continue;
                 }
 
-                var hasCode = query.Contains("code=", StringComparison.OrdinalIgnoreCase);
-                var hasStateAndClient = query.Contains("state=", StringComparison.OrdinalIgnoreCase) &&
-                                        query.Contains("client_id=", StringComparison.OrdinalIgnoreCase);
-                if (!hasCode && !hasStateAndClient)
-                {
-                    continue;
-                }
+                var isLoopbackHost = host is "localhost" or "127.0.0.1" or "::1" or "[::1]";
 
                 // Check redirect_uri parameter if present
-                var redirectMatch = Regex.Match(query, @"(?:^|[?&])redirect_uri=([^&]+)", RegexOptions.IgnoreCase, RegexTimeout);
+                var redirectMatch = Regex.Match(queryAndFragment, @"(?:^|[?&#])redirect_uri=([^&#]+)", RegexOptions.IgnoreCase, RegexTimeout);
                 if (redirectMatch.Success)
                 {
                     var decodedRedirect = Uri.UnescapeDataString(redirectMatch.Groups[1].Value);
@@ -227,30 +270,36 @@ public static class ClipboardClickFixGuard
                         !string.IsNullOrWhiteSpace(redirUri.Host))
                     {
                         var redirHost = redirUri.Host.ToLowerInvariant();
-                        if (redirHost is "localhost" or "127.0.0.1" or "::1" or "[::1]" ||
-                            TrustedOAuthConsentHosts.Contains(redirHost))
+                        var redirIsLoopback = redirHost is "localhost" or "127.0.0.1" or "::1" or "[::1]";
+                        if (TrustedOAuthConsentHosts.Contains(redirHost))
                         {
                             continue;
                         }
 
-                        return new ClipboardInspectionResult(
-                            ClipboardVerdict.Warn,
-                            "security:consentfix",
-                            "clipboard.consentfix-oauth-lure",
-                            $"Suspicious OAuth consent/code URL redirecting to external host '{redirHost}' (ConsentFix warning — verify before pasting).",
-                            ShouldAutoClear: false,
-                            RecommendedClearSeconds: 0);
+                        if (!redirIsLoopback || hasCodeOrToken)
+                        {
+                            return new ClipboardInspectionResult(
+                                ClipboardVerdict.Warn,
+                                "security:consentfix",
+                                "clipboard.consentfix-oauth-lure",
+                                $"Suspicious OAuth consent/code URL redirecting to '{redirHost}' (ConsentFix warning — verify before pasting).",
+                                ShouldAutoClear: false,
+                                RecommendedClearSeconds: 0);
+                        }
                     }
                 }
 
-                // Non-trusted host carrying an OAuth authorization code= directly in clipboard paste
-                if (hasCode && !TrustedOAuthConsentHosts.Contains(host))
+                // Loopback OAuth callback URLs carrying code=/access_token=/id_token= are the primary
+                // Entra ID / Azure CLI ConsentFix phishing target (victim asked to copy localhost callback).
+                if (hasCodeOrToken && (isLoopbackHost || !TrustedOAuthConsentHosts.Contains(host)))
                 {
                     return new ClipboardInspectionResult(
                         ClipboardVerdict.Warn,
                         "security:consentfix",
                         "clipboard.consentfix-oauth-code",
-                        $"OAuth authorization code URL targeting non-standard host '{host}' (ConsentFix warning — never paste OAuth callback URLs into untrusted sites).",
+                        isLoopbackHost
+                            ? $"Loopback OAuth callback URL ({host}) containing authorization code/token in clipboard (ConsentFix warning — never paste localhost OAuth callbacks into untrusted websites)."
+                            : $"OAuth authorization code URL targeting non-standard host '{host}' (ConsentFix warning — never paste OAuth callback URLs into untrusted sites).",
                         ShouldAutoClear: false,
                         RecommendedClearSeconds: 0);
                 }

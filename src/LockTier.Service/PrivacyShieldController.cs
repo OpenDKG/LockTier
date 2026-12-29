@@ -28,6 +28,7 @@ public sealed class PrivacyShieldController : IAsyncDisposable
     private readonly IPrivacyDnsPlatform _dns;
 
     private readonly Func<LockTier.Core.EnterpriseManagedPolicy> _loadManagedPolicy;
+    private readonly FirewallRuleCoordinator? _firewallCoordinator;
 
     private readonly SemaphoreSlim _gate = new(1, 1);
 
@@ -68,7 +69,8 @@ public sealed class PrivacyShieldController : IAsyncDisposable
         PrivacyShieldRuleStore? ruleStore = null,
         PrivacyShieldSourceUpdater? sourceUpdater = null,
         IPrivacyDnsPlatform? dnsPlatform = null,
-        Func<LockTier.Core.EnterpriseManagedPolicy>? loadManagedPolicy = null)
+        Func<LockTier.Core.EnterpriseManagedPolicy>? loadManagedPolicy = null,
+        FirewallRuleCoordinator? firewallCoordinator = null)
     {
         _dns = dnsPlatform ?? ServicePlatform.CreateDefaultPrivacyDnsPlatform();
         _store = store ?? throw new ArgumentNullException(nameof(store));
@@ -76,6 +78,7 @@ public sealed class PrivacyShieldController : IAsyncDisposable
         _sourceUpdater = sourceUpdater ?? new PrivacyShieldSourceUpdater();
         _loadManagedPolicy = loadManagedPolicy ?? (() => LockTier.Core.EnterpriseManagedPolicy.Load(
             LockTier.Core.LockTierLicenseVerifier.LoadFromMachineOrEnvironment()));
+        _firewallCoordinator = firewallCoordinator;
         _settings = Normalize(store.Load());
     }
 
@@ -188,6 +191,16 @@ public sealed class PrivacyShieldController : IAsyncDisposable
         {
             var normalized = Normalize(requested);
             var managedPolicy = _loadManagedPolicy();
+            if (managedPolicy.IsEnforced && managedPolicy.IsAiOnlyDeployment && normalized.Enabled)
+            {
+                lock (_statusGate)
+                {
+                    _lastError = "Privacy Shield DNS is disabled by Enterprise Managed Policy (deploymentProfile=ai-only).";
+                }
+
+                return CreateStatus();
+            }
+
             if (managedPolicy.IsEnforced && managedPolicy.LockPrivacyShieldOn)
             {
                 string? mdmError = null;
@@ -280,6 +293,7 @@ public sealed class PrivacyShieldController : IAsyncDisposable
                 // The adapter may still send DNS to 127.0.0.1. With the resolver stopped that would
                 // take name resolution down, so restore the saved DNS without an extra prompt.
                 _ = Task.Run(_dns.RestoreIfNeeded);
+                await SyncEncryptedDnsBypassRulesLockedAsync(normalized, cancellationToken).ConfigureAwait(false);
                 return CreateStatus();
             }
 
@@ -316,6 +330,7 @@ public sealed class PrivacyShieldController : IAsyncDisposable
 
                 running?.UpdatePolicy(updatedPolicy);
                 EnsureConfiguredAdapterDns();
+                await SyncEncryptedDnsBypassRulesLockedAsync(normalized, cancellationToken).ConfigureAwait(false);
                 if (ShouldAutoUpdateSources())
                 {
                     SignalSourceSync();
@@ -393,6 +408,7 @@ public sealed class PrivacyShieldController : IAsyncDisposable
             }
 
             EnsureConfiguredAdapterDns();
+            await SyncEncryptedDnsBypassRulesLockedAsync(normalized, cancellationToken).ConfigureAwait(false);
             if (ShouldAutoUpdateSources())
             {
                 SignalSourceSync();
@@ -1113,7 +1129,8 @@ public sealed class PrivacyShieldController : IAsyncDisposable
                                                 PrivacyCategory.Analytics |
                                                 PrivacyCategory.Malware |
                                                 PrivacyCategory.Phishing |
-                                                PrivacyCategory.Custom);
+                                                PrivacyCategory.Custom |
+                                                PrivacyCategory.AiTelemetry);
 
         // H6: Never allow an enabled Privacy Shield with no custom domains to collapse to 0 rules (fail-open).
         if (settings.Enabled && categories == PrivacyCategory.None && settings.BlockedDomains.Count == 0)
@@ -1136,6 +1153,51 @@ public sealed class PrivacyShieldController : IAsyncDisposable
             PreferredAdapterAlias = settings.PreferredAdapterAlias?.Trim() ?? string.Empty,
             AutoUpdateIntervalHours = Math.Clamp(settings.AutoUpdateIntervalHours, 1, 168),
         };
+    }
+
+    private async Task SyncEncryptedDnsBypassRulesLockedAsync(
+        PrivacyShieldSettings settings,
+        CancellationToken cancellationToken)
+    {
+        if (_firewallCoordinator is null)
+        {
+            return;
+        }
+
+        var managedPolicy = _loadManagedPolicy();
+        var shouldBlock853 = settings.Enabled &&
+                             settings.BlockEncryptedDnsBypass &&
+                             !(managedPolicy.IsEnforced && managedPolicy.IsAiOnlyDeployment);
+        var specs = LockTier.Core.Protection.EncryptedDnsBypassPolicy.BuildPort853BlockSpecs("locktier-privacy-shield");
+        try
+        {
+            if (shouldBlock853)
+            {
+                var existing = new HashSet<Guid>(
+                    (await _firewallCoordinator.ListAsync(cancellationToken).ConfigureAwait(false))
+                    .Select(r => r.ManagedRuleId));
+                foreach (var spec in specs)
+                {
+                    if (!existing.Contains(spec.ManagedRuleId))
+                    {
+                        _ = await _firewallCoordinator.ApplyAsync(spec, "locktier-privacy-shield", cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                }
+            }
+            else
+            {
+                foreach (var spec in specs)
+                {
+                    _ = await _firewallCoordinator.RemoveAsync(spec.ManagedRuleId, "locktier-privacy-shield", cancellationToken)
+                        .ConfigureAwait(false);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Best-effort firewall rule sync; never fail DNS configuration if the platform adapter rejects port-only rules.
+        }
     }
 
     private static List<string> NormalizeDomains(IReadOnlyList<string> domains)

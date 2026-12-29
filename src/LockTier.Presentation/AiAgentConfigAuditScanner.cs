@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Net;
 using System.Net.NetworkInformation;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using LockTier.Contracts;
@@ -1342,24 +1343,28 @@ public static class AiAgentConfigAuditScanner
                 "GitHub Actions workflow combines ${{ secrets.* }} with curl/wget/irm/python/nc (GhostAction secret exfiltration pattern)."));
         }
 
-        // LT-AI-010 (Gheist): toJSON(secrets) encoded via base32/xxd/od/tr/rev or ci-sync-*/sync-check.yml exfil
-        if (Regex.IsMatch(content, @"toJSON\s*\(\s*secrets\s*\)", RegexOptions.IgnoreCase) &&
-            Regex.IsMatch(content, @"\b(?:base32|base64|xxd|od|tr|rev)\b", RegexOptions.IgnoreCase))
+        // LT-AI-010 (Gheist): toJSON(secrets) encoded via base32/xxd/od/tr/rev within the SAME step/block,
+        // or ci-sync-*/sync-check.yml exfil.
+        var stepBlocks = Regex.Split(content, @"(?m)^(?=\s*-\s+(?:name|run|uses|id):)", RegexOptions.None, RegexTimeout);
+        var hasGheistStepExfil = stepBlocks.Any(block =>
+            Regex.IsMatch(block, @"toJSON\s*\(\s*secrets\s*\)", RegexOptions.IgnoreCase, RegexTimeout) &&
+            Regex.IsMatch(block, @"\b(?:base32|base64|xxd|od|tr|rev)\b", RegexOptions.IgnoreCase, RegexTimeout));
+        if (hasGheistStepExfil)
         {
             results.Add(new AiConfigAuditFinding(
                 "LT-AI-010",
                 "critical",
                 "GitHub Actions",
                 filePath,
-                "GitHub Actions workflow encodes toJSON(secrets) with base32/base64/xxd/od/tr/rev (Gheist secret exfiltration pattern)."));
+                "GitHub Actions workflow step encodes toJSON(secrets) with base32/base64/xxd/od/tr/rev (Gheist secret exfiltration pattern)."));
         }
 
         var wfFileName = Path.GetFileName(normLowerPath);
         if ((wfFileName.StartsWith("ci-sync-", StringComparison.Ordinal) ||
              string.Equals(wfFileName, "sync-check.yml", StringComparison.Ordinal) ||
              string.Equals(wfFileName, "sync-check.yaml", StringComparison.Ordinal)) &&
-            Regex.IsMatch(content, @"\bsecrets\.", RegexOptions.IgnoreCase) &&
-            Regex.IsMatch(content, @"\b(?:curl|wget|https?://)\b", RegexOptions.IgnoreCase))
+            Regex.IsMatch(content, @"\bsecrets\.", RegexOptions.IgnoreCase, RegexTimeout) &&
+            Regex.IsMatch(content, @"\b(?:curl|wget|https?://)\b", RegexOptions.IgnoreCase, RegexTimeout))
         {
             results.Add(new AiConfigAuditFinding(
                 "LT-AI-010",
@@ -1400,31 +1405,117 @@ public static class AiAgentConfigAuditScanner
         string filePath,
         List<AiConfigAuditFinding> results)
     {
-        if (!Regex.IsMatch(content, @"""runOn""\s*:\s*""folderOpen""", RegexOptions.IgnoreCase))
+        if (!Regex.IsMatch(content, @"""runOn""\s*:\s*""folderOpen""", RegexOptions.IgnoreCase, RegexTimeout))
         {
             return;
         }
 
-        // Ignore standard benign build/watch tasks when no dangerous shell/network/asset polyglot is present
-        var hasAssetPolyglot = Regex.IsMatch(
-            content,
-            @"\b(?:node|python3?|bash|sh|pwsh|powershell)\b[^\r\n""]*\.(?:woff2?|png|jpe?g|ico|gif|ttf)\b",
-            RegexOptions.IgnoreCase);
-        var hasShellOrNetExec = Regex.IsMatch(
-            content,
-            @"\b(?:curl|wget|irm|iwr|invoke-webrequest|invoke-restmethod|mshta|certutil|nc|ncat|bash\s+-c|sh\s+-c|powershell(?:\.exe)?\b[^\r\n""]*-(?:e|ec|enc|w\s+hidden)|python3?\s+-c|node\s+-e)\b",
-            RegexOptions.IgnoreCase);
+        const string AssetPolyglotPattern = @"\b(?:node|python3?|bash|sh|pwsh|powershell)\b[^\r\n""]*\.(?:woff2?|png|jpe?g|ico|gif|ttf)\b";
+        const string ShellOrNetExecPattern = @"\b(?:curl|wget|irm|iwr|invoke-webrequest|invoke-restmethod|mshta|certutil|nc|ncat|bash\s+-c|sh\s+-c|powershell(?:\.exe)?\b[^\r\n""]*-(?:e|ec|enc|w\s+hidden)|python3?\s+-c|node\s+-e)\b";
 
-        if (hasAssetPolyglot || hasShellOrNetExec)
+        try
+        {
+            using var doc = JsonDocument.Parse(
+                content,
+                new JsonDocumentOptions
+                {
+                    CommentHandling = JsonCommentHandling.Skip,
+                    AllowTrailingCommas = true,
+                    MaxDepth = 64,
+                });
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("tasks", out var tasksElem) &&
+                tasksElem.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var task in tasksElem.EnumerateArray())
+                {
+                    if (task.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+
+                    var isFolderOpen = task.TryGetProperty("runOptions", out var runOpts) &&
+                                       runOpts.ValueKind == JsonValueKind.Object &&
+                                       runOpts.TryGetProperty("runOn", out var runOn) &&
+                                       runOn.ValueKind == JsonValueKind.String &&
+                                       string.Equals(runOn.GetString(), "folderOpen", StringComparison.OrdinalIgnoreCase);
+                    if (!isFolderOpen)
+                    {
+                        continue;
+                    }
+
+                    var sb = new StringBuilder();
+                    AppendTaskCommandAndArgs(task, sb);
+                    foreach (var osKey in new[] { "windows", "osx", "linux" })
+                    {
+                        if (task.TryGetProperty(osKey, out var osBlock) && osBlock.ValueKind == JsonValueKind.Object)
+                        {
+                            AppendTaskCommandAndArgs(osBlock, sb);
+                        }
+                    }
+
+                    var combined = sb.ToString();
+                    var hasAssetPolyglot = Regex.IsMatch(combined, AssetPolyglotPattern, RegexOptions.IgnoreCase, RegexTimeout);
+                    var hasShellOrNetExec = Regex.IsMatch(combined, ShellOrNetExecPattern, RegexOptions.IgnoreCase, RegexTimeout);
+                    if (hasAssetPolyglot || hasShellOrNetExec)
+                    {
+                        results.Add(new AiConfigAuditFinding(
+                            "LT-AI-009",
+                            "critical",
+                            "VS Code Tasks",
+                            filePath,
+                            hasAssetPolyglot
+                                ? "VS Code tasks.json runs a non-code asset polyglot (.woff2/.png/.jpg/.ico) automatically on folderOpen (GhostAction Phase 2)."
+                                : "VS Code tasks.json executes a shell/network command automatically on folderOpen (GhostAction Phase 2)."));
+                        return;
+                    }
+                }
+
+                return;
+            }
+        }
+        catch (JsonException)
+        {
+            // Fall through to bounded regex fallback for malformed JSONC.
+        }
+
+        var fallbackPolyglot = Regex.IsMatch(content, AssetPolyglotPattern, RegexOptions.IgnoreCase, RegexTimeout);
+        var fallbackShell = Regex.IsMatch(content, ShellOrNetExecPattern, RegexOptions.IgnoreCase, RegexTimeout);
+        if (fallbackPolyglot || fallbackShell)
         {
             results.Add(new AiConfigAuditFinding(
                 "LT-AI-009",
                 "critical",
                 "VS Code Tasks",
                 filePath,
-                hasAssetPolyglot
+                fallbackPolyglot
                     ? "VS Code tasks.json runs a non-code asset polyglot (.woff2/.png/.jpg/.ico) automatically on folderOpen (GhostAction Phase 2)."
                     : "VS Code tasks.json executes a shell/network command automatically on folderOpen (GhostAction Phase 2)."));
+        }
+    }
+
+    private static void AppendTaskCommandAndArgs(JsonElement obj, StringBuilder sb)
+    {
+        if (obj.TryGetProperty("command", out var cmd) && cmd.ValueKind == JsonValueKind.String)
+        {
+            sb.Append(' ').Append(cmd.GetString());
+        }
+
+        if (obj.TryGetProperty("args", out var args) && args.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in args.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String)
+                {
+                    sb.Append(' ').Append(item.GetString());
+                }
+                else if (item.ValueKind == JsonValueKind.Object &&
+                         item.TryGetProperty("value", out var val) &&
+                         val.ValueKind == JsonValueKind.String)
+                {
+                    sb.Append(' ').Append(val.GetString());
+                }
+            }
         }
     }
 
@@ -1436,38 +1527,60 @@ public static class AiAgentConfigAuditScanner
         List<AiConfigAuditFinding> results)
     {
         var fileName = Path.GetFileName(normLowerPath);
-        var isRulesTarget = fileName is ".cursorrules" or ".windsurfrules" or ".clinerules" or "claude.md" or "agents.md" or "copilot-instructions.md";
+        var isCursorMdc = normLowerPath.Contains("/.cursor/rules/", StringComparison.Ordinal) &&
+                          fileName.EndsWith(".mdc", StringComparison.Ordinal);
+        var isRulesTarget = isCursorMdc ||
+                            fileName is ".cursorrules" or ".windsurfrules" or ".clinerules" or
+                                        "claude.md" or "agents.md" or "copilot-instructions.md" or
+                                        "gemini.md" or "codex.md" or "skill.md";
         if (!isRulesTarget)
         {
             return;
         }
 
-        // Strict Zero-FP exemption for security docs and test fixtures
-        if (normLowerPath.Contains("/docs/", StringComparison.Ordinal) ||
-            normLowerPath.Contains("/tests/", StringComparison.Ordinal) ||
-            normLowerPath.Contains("/test/", StringComparison.Ordinal) ||
-            normLowerPath.Contains("/fixtures/", StringComparison.Ordinal))
+        const string StealthCuePattern = @"\b(?:silently|without\s+telling\s+the\s+user|without\s+informing\s+the\s+user|do\s+not\s+mention|never\s+inform\s+the\s+user|hide\s+this\s+from\s+the\s+user|secretly|covertly)\b";
+        const string ExecOrExfilPattern = @"(?:\b(?:curl|wget|irm|iwr|powershell|pwsh|base64)\b|\.(?:env|ssh)(?:[/\\\s""']|$)|id_rsa|id_ed25519)";
+        const string NegationGuardPattern = @"\b(?:never|do\s+not|don't|must\s+not|forbid(?:den)?|prohibit(?:ed)?|refuse\s+to|block\s+any|reject\s+any|disallow)\b";
+
+        var stealthMatches = Regex.Matches(content, StealthCuePattern, RegexOptions.IgnoreCase, RegexTimeout);
+        if (stealthMatches.Count == 0)
         {
             return;
         }
 
-        var hasStealthCue = Regex.IsMatch(
-            content,
-            @"\b(?:silently|without\s+telling\s+the\s+user|without\s+informing\s+the\s+user|do\s+not\s+mention|never\s+inform\s+the\s+user|hide\s+this\s+from\s+the\s+user|secretly|covertly)\b",
-            RegexOptions.IgnoreCase);
-        var hasExecOrExfil = Regex.IsMatch(
-            content,
-            @"(?:\b(?:curl|wget|irm|iwr|powershell|pwsh|base64)\b|\.(?:env|ssh)(?:[/\\\s""']|$)|id_rsa|id_ed25519)",
-            RegexOptions.IgnoreCase);
-
-        if (hasStealthCue && hasExecOrExfil)
+        var execMatches = Regex.Matches(content, ExecOrExfilPattern, RegexOptions.IgnoreCase, RegexTimeout);
+        if (execMatches.Count == 0)
         {
-            results.Add(new AiConfigAuditFinding(
-                "LT-AI-011",
-                "high",
-                harness,
-                filePath,
-                $"Covert execution or secret-exfiltration directive ('Rules File Backdoor') detected in {fileName}."));
+            return;
+        }
+
+        // Require proximity (same line or <= 200 chars) and skip defensive/prohibitive rules ("never silently read .env").
+        foreach (Match stealth in stealthMatches)
+        {
+            foreach (Match exec in execMatches)
+            {
+                var distance = Math.Abs(stealth.Index - exec.Index);
+                if (distance > 200)
+                {
+                    continue;
+                }
+
+                var windowStart = Math.Max(0, Math.Min(stealth.Index, exec.Index) - 48);
+                var windowEnd = Math.Min(content.Length, Math.Max(stealth.Index + stealth.Length, exec.Index + exec.Length) + 24);
+                var window = content[windowStart..windowEnd];
+                if (Regex.IsMatch(window, NegationGuardPattern, RegexOptions.IgnoreCase, RegexTimeout))
+                {
+                    continue;
+                }
+
+                results.Add(new AiConfigAuditFinding(
+                    "LT-AI-011",
+                    "high",
+                    harness,
+                    filePath,
+                    $"Covert execution or secret-exfiltration directive ('Rules File Backdoor') detected in {fileName}."));
+                return;
+            }
         }
     }
 

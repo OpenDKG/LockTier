@@ -30,6 +30,12 @@ internal static class ServiceInstaller
             return 5;
         }
 
+        // Stop any running LockTier.Service BEFORE hardening ProgramData or reading/writing
+        // protection.json so an older LocalSystem service cannot hold a sharing lock or overwrite
+        // saved Allow/Block decisions during an in-place upgrade.
+        ClearRecoveryActions();
+        StopExisting(TimeSpan.FromSeconds(45));
+
         // Harden ProgramData before writing the allowed SID, so a planted directory or a
         // pre-created protection.json.tmp cannot decide who may connect to the pipe.
         MachineStateSecurity.HardenProgramData();
@@ -62,7 +68,13 @@ internal static class ServiceInstaller
 
         if (!string.IsNullOrWhiteSpace(sid) || enableShield)
         {
-            var current = store.Load();
+            if (!store.TryLoad(out var current))
+            {
+                Console.Error.WriteLine("Existing shield settings could not be read safely; refusing to overwrite saved Allow/Block decisions.");
+                ServiceInstallLog.Write("install failed: TryLoad(protection.json) failed on existing file; aborting to preserve saved decisions.");
+                return 6;
+            }
+
             // H19: Preserve an existing pipe owner SID on reinstall unless an explicit --allow-sid
             // override was passed by the caller, so running setup under another admin does not
             // silently lock out the original desktop owner.

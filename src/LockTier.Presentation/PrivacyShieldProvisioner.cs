@@ -178,6 +178,19 @@ public static class PrivacyShieldProvisioner
         string locktierDataDirectory,
         CancellationToken cancellationToken)
     {
+        var profileSnapshot = InstallProfileStore.Load(Path.Combine(locktierDataDirectory, InstallProfileStore.FileName));
+        if (profileSnapshot.IsOsFirewallAndDnsDisabled)
+        {
+            return false;
+        }
+
+        var managedPolicy = LockTier.Core.EnterpriseManagedPolicy.Load(
+            LockTier.Core.LockTierLicenseVerifier.LoadFromMachineOrEnvironment());
+        if (managedPolicy.IsEnforced && managedPolicy.IsAiOnlyDeployment)
+        {
+            return false;
+        }
+
         var privacyConfigPath = Path.Combine(locktierDataDirectory, "privacy-shield.json");
         if (!File.Exists(privacyConfigPath))
         {

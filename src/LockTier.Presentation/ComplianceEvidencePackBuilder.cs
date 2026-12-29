@@ -213,10 +213,14 @@ public static class ComplianceEvidencePackBuilder
                 },
                 eu_sovereign_compliance = new
                 {
+                    deployment_profile = input.ManagedPolicy.IsAiOnlyDeployment || InstallProfileStore.Load().IsAiOnly
+                        ? "ai-only"
+                        : (input.ManagedPolicy.DeploymentProfile ?? InstallProfileStore.Load().Profile),
                     neural_provenance = BuildNeuralProvenance(),
                     eu_ai_act = new
                     {
-                        art_9_risk_management = input.FirewallOn && (input.OutboundPiiDlp || input.ManagedPolicy.ForceOutboundPiiDlp),
+                        art_9_risk_management = (input.FirewallOn || input.ManagedPolicy.IsAiOnlyDeployment || InstallProfileStore.Load().IsAiOnly)
+                            && (input.OutboundPiiDlp || input.ManagedPolicy.ForceOutboundPiiDlp),
                         art_12_record_keeping = hasReceipts || input.Blocks24h > 0 || input.ManagedPolicy.IsEnforced || neuralGuardActive,
                         art_15_accuracy_robustness_cybersecurity = neuralGuardActive || input.ThreatBlockOn,
                     },
@@ -226,7 +230,9 @@ public static class ComplianceEvidencePackBuilder
                     },
                     dora = new
                     {
-                        art_6_9_17_ict_risk_and_incident_logging = input.ManagedPolicy.IsEnforced && input.FirewallOn && (hasReceipts || input.Blocks24h > 0 || input.ThreatBlockOn),
+                        art_6_9_17_ict_risk_and_incident_logging = input.ManagedPolicy.IsEnforced
+                            && (input.FirewallOn || input.ManagedPolicy.IsAiOnlyDeployment || InstallProfileStore.Load().IsAiOnly)
+                            && (hasReceipts || input.Blocks24h > 0 || input.ThreatBlockOn),
                     },
                 },
                 frameworks = SupportedFrameworks,

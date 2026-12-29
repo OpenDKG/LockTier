@@ -127,6 +127,13 @@ public sealed partial class ProtectionController(
 
             var effectivePolicy = string.IsNullOrWhiteSpace(defaultPolicy) ? "ask" : defaultPolicy;
             var managedPolicy = _loadManagedPolicy();
+            if (managedPolicy.IsEnforced && managedPolicy.IsAiOnlyDeployment)
+            {
+                return await GetStatusLockedAsync(
+                    "LockTier OS Firewall Shield is disabled by Enterprise Managed Policy (deploymentProfile=ai-only).",
+                    cancellationToken).ConfigureAwait(false);
+            }
+
             if (managedPolicy.IsEnforced &&
                 managedPolicy.LockProtectionOn &&
                 string.Equals(effectivePolicy, "allow", StringComparison.OrdinalIgnoreCase))

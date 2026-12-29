@@ -61,7 +61,9 @@ builder.Services.AddSingleton<McpPinStore>();
 builder.Services.AddSingleton<LockTierGuardRelayClient>();
 builder.Services.AddSingleton<LockTierGuardPushClient>();
 builder.Services.AddSingleton<ThreatShareController>();
-builder.Services.AddSingleton<PrivacyShieldController>();
+builder.Services.AddSingleton(provider => new PrivacyShieldController(
+    provider.GetRequiredService<PrivacyShieldSettingsStore>(),
+    firewallCoordinator: provider.GetRequiredService<FirewallRuleCoordinator>()));
 builder.Services.AddHostedService<PrivacyShieldWorker>();
 builder.Services.AddHostedService<ThreatShareWorker>();
 

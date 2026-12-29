@@ -534,6 +534,12 @@ apply_profile() {
             install_dkg=false
             install_hooks=false
             ;;
+        ai-only|ai-devsecops)
+            mode='ai-only'
+            install_blackbox=false
+            install_dkg=false
+            install_hooks=true
+            ;;
         custom|optional)
             mode='custom'
             ;;
@@ -544,7 +550,7 @@ apply_profile() {
             install_hooks=true
             ;;
         *)
-            fail "Unknown profile: $1 (expected full, partial, slim, custom, or enterprise)."
+            fail "Unknown profile: $1 (expected full, partial, slim, ai-only, custom, or enterprise)."
             ;;
     esac
 }
@@ -578,6 +584,12 @@ while [[ $# -gt 0 ]]; do
             install_blackbox=false
             install_dkg=false
             install_hooks=false
+            ;;
+        --ai-only)
+            mode='ai-only'
+            install_blackbox=false
+            install_dkg=false
+            install_hooks=true
             ;;
         --enterprise)
             mode='enterprise'

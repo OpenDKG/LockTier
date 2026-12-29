@@ -740,6 +740,8 @@ public sealed partial class SettingsPageViewModel : PageViewModel, IDisposable
             "Slim Personal Essentials active: Firewall, Privacy DNS, Guard Block, Device Shield, and zero-config LockTier Neural AI. AI Agent Guard, MCP Firewall, and Enterprise consoles are hidden to keep the app ultra-clean.",
         InstallProfileStore.PartialProfile =>
             "Partial mode active: All device, network, Guard, and LockTier Neural AI shields are active without modifying AI coding agent hooks.",
+        InstallProfileStore.AiOnlyProfile =>
+            "AI-Only mode active: AI Gateway, 2-Way DLP, Native AI Agent Guard, MCP Firewall, Secret Vault, and Dual-Specialist Neural AI are active. OS Firewall and system DNS changes remain disabled for zero EDR conflict.",
         InstallProfileStore.CustomProfile =>
             "Custom component selection active. Upgrade to Full anytime to enable all 13 layers including AI Agent Guard hooks.",
         InstallProfileStore.EnterpriseProfile =>
