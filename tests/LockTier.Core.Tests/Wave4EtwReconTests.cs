@@ -311,6 +311,20 @@ public sealed class Wave4EtwReconTests
     }
 
     [Theory]
+    [InlineData(2101, "svchost.exe", @"C:\Windows\System32\..\Temp\svchost.exe")]
+    [InlineData(2102, "svchost.exe", @"C:\Windows\System32\..\..\Users\evil\svchost.exe")]
+    [InlineData(2103, "svchost.exe", @"C:/Windows/System32/../Temp/svchost.exe")]
+    [InlineData(2104, "MsMpEng.exe", @"C:\ProgramData\Microsoft\Windows Defender\Platform\..\evil\MsMpEng.exe")]
+    [InlineData(2105, "LockTier.Service.exe", @"C:\Program Files\LockTier\..\Temp\LockTier.Service.exe")]
+    public void Dotdot_path_traversal_segments_are_never_excluded(
+        int pid,
+        string processName,
+        string processPath)
+    {
+        Assert.False(LocalReconBurstDetector.IsExcludedProcess(pid, processName, processPath));
+    }
+
+    [Theory]
     [InlineData(@"\REGISTRY\MACHINE\SOFTWARE\Microsoft\Cryptography")]
     [InlineData(@"\REGISTRY\MACHINE\SOFTWARE\Microsoft\SQMClient")]
     [InlineData(@"\REGISTRY\MACHINE\HARDWARE\DESCRIPTION\System\BIOS")]

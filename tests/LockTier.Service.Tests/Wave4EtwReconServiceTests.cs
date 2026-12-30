@@ -308,6 +308,98 @@ public sealed class Wave4EtwReconServiceTests : IDisposable
         Assert.Equal(0, cache.Count);
     }
 
+    [Theory]
+    [InlineData(8)]
+    [InlineData(4)]
+    public void KernelRegistry_resolves_BaseObject_parent_handle_for_relative_OpenKey_and_CreateKey(int pointerSize)
+    {
+        var cache = new WindowsEtwReconSentinel.RegistryKeyObjectCache(capacity: 64);
+        ulong parentKeyObj = pointerSize == 4 ? 0x9100_1000UL : 0xFFFF_A200_1111_0000UL;
+        ulong childKeyObj = pointerSize == 4 ? 0x9100_2000UL : 0xFFFF_A200_2222_0000UL;
+
+        byte[] BuildOpenOrCreateKey(ulong baseObject, ulong keyObject, string baseName, string relativeName)
+        {
+            using var ms = new MemoryStream();
+            var hdr = new byte[(pointerSize * 2) + 8];
+            if (pointerSize == 4)
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(0, 4), unchecked((uint)baseObject));
+                BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(4, 4), unchecked((uint)keyObject));
+                BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(8, 4), 0);
+                BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(12, 4), 2);
+            }
+            else
+            {
+                BinaryPrimitives.WriteUInt64LittleEndian(hdr.AsSpan(0, 8), baseObject);
+                BinaryPrimitives.WriteUInt64LittleEndian(hdr.AsSpan(8, 8), keyObject);
+                BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(16, 4), 0);
+                BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(20, 4), 2);
+            }
+
+            ms.Write(hdr);
+            ms.Write(Encoding.Unicode.GetBytes(baseName));
+            ms.Write(stackalloc byte[2]);
+            ms.Write(Encoding.Unicode.GetBytes(relativeName));
+            ms.Write(stackalloc byte[2]);
+            return ms.ToArray();
+        }
+
+        byte[] BuildQueryValueKey(ulong keyObject, string valueName)
+        {
+            using var ms = new MemoryStream();
+            var hdr = new byte[pointerSize + 12];
+            if (pointerSize == 4)
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(0, 4), unchecked((uint)keyObject));
+                BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(4, 4), 0);
+                BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(8, 4), 1);
+                BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(12, 4), 72);
+            }
+            else
+            {
+                BinaryPrimitives.WriteUInt64LittleEndian(hdr.AsSpan(0, 8), keyObject);
+                BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(8, 4), 0);
+                BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(12, 4), 1);
+                BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(16, 4), 72);
+            }
+
+            ms.Write(hdr);
+            ms.Write(Encoding.Unicode.GetBytes(valueName));
+            ms.Write(stackalloc byte[2]);
+            return ms.ToArray();
+        }
+
+        // 1. Open non-sensitive parent key: cached under parentKeyObj, returns null.
+        var parentTarget = WindowsEtwReconSentinel.ProcessKernelRegistryEvent(
+            cache,
+            WindowsEtwReconSentinel.KernelRegistryOpenKeyEventId,
+            BuildOpenOrCreateKey(0, parentKeyObj, @"\REGISTRY\MACHINE\SOFTWARE\Microsoft", string.Empty),
+            pointerSize);
+        Assert.Null(parentTarget);
+        Assert.Equal(@"\REGISTRY\MACHINE\SOFTWARE\Microsoft", WindowsEtwReconSentinel.ResolveRegistryBaseName(cache, parentKeyObj, string.Empty));
+
+        // 2. Relative OpenKey(hParent, "Cryptography") with empty BaseName resolves parent handle via BaseObject.
+        var childTarget = WindowsEtwReconSentinel.ProcessKernelRegistryEvent(
+            cache,
+            WindowsEtwReconSentinel.KernelRegistryOpenKeyEventId,
+            BuildOpenOrCreateKey(parentKeyObj, childKeyObj, string.Empty, "Cryptography"),
+            pointerSize);
+        Assert.Equal(@"\REGISTRY\MACHINE\SOFTWARE\Microsoft\Cryptography", childTarget);
+
+        // 3. Subsequent QueryValueKey on childKeyObj correlates to full path + MachineGuid.
+        var queryTarget = WindowsEtwReconSentinel.ProcessKernelRegistryEvent(
+            cache,
+            WindowsEtwReconSentinel.KernelRegistryQueryValueKeyEventId,
+            BuildQueryValueKey(childKeyObj, "MachineGuid"),
+            pointerSize);
+        Assert.Equal(@"\REGISTRY\MACHINE\SOFTWARE\Microsoft\Cryptography\MachineGuid", queryTarget);
+
+        // 4. Clear empties cache cleanly.
+        cache.Clear();
+        Assert.Equal(0, cache.Count);
+        Assert.Equal(string.Empty, WindowsEtwReconSentinel.ResolveRegistryBaseName(cache, parentKeyObj, string.Empty));
+    }
+
     [Fact]
     public void DnsClient_rejected_local_query_does_not_fall_through_to_trailing_fields()
     {

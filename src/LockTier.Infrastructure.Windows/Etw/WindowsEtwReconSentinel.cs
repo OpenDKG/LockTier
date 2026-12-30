@@ -90,7 +90,6 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
     private readonly int _ownPid = Environment.ProcessId;
     private readonly Dictionary<int, CachedProcessIdentity> _pidCache = new();
     private readonly RegistryKeyObjectCache _registryKeyCache = new(MaxRegistryKeyObjectCacheEntries);
-    private readonly byte[] _userDataScratch = new byte[MaxUserDataScanBytes];
 
     private Channel<RawReconTelemetry>? _channel;
     private CancellationTokenSource? _cts;
@@ -173,7 +172,9 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
                     return;
                 }
 
-                EventRecordCallbackDelegate eventCallback = OnNativeEventRecord;
+                _registryKeyCache.Clear();
+                var userDataScratch = new byte[MaxUserDataScanBytes];
+                EventRecordCallbackDelegate eventCallback = ptr => OnNativeEventRecord(ptr, userDataScratch);
                 EventTraceBufferCallbackDelegate bufferCallback = OnNativeBufferCallback;
                 loggerNamePtr = Marshal.StringToHGlobalUni(SessionName);
 
@@ -348,25 +349,53 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
                 Marshal.FreeHGlobal(loggerNamePtr);
             }
 
-            // If the ETW session was stopped externally while we were running, reflect the stopped state.
+            // If the ETW session was stopped externally while we were running, reflect the stopped state
+            // and release the trace handle, channel, and CTS so nothing leaks.
+            var handleToClose = InvalidProcessTraceHandle;
+            Channel<RawReconTelemetry>? channelToComplete = null;
+            CancellationTokenSource? ctsToCancel = null;
+
             lock (_sync)
             {
                 if (_traceHandle == traceHandle)
                 {
+                    handleToClose = _traceHandle;
                     _traceHandle = InvalidProcessTraceHandle;
                     _isRunning = false;
                     if (_isAvailable)
                     {
                         _statusText = "Stopped";
                     }
+
+                    channelToComplete = _channel;
+                    _channel = null;
+
+                    ctsToCancel = _cts;
+                    _cts = null;
+
+                    _processTraceThread = null;
+                    _consumerTask = null;
                 }
+            }
+
+            if (!IsInvalidTraceHandle(handleToClose))
+            {
+                try { _ = CloseTrace(handleToClose); } catch { }
+            }
+
+            channelToComplete?.Writer.TryComplete();
+
+            if (ctsToCancel is not null)
+            {
+                try { ctsToCancel.Cancel(); } catch { }
+                try { ctsToCancel.Dispose(); } catch { }
             }
         }
     }
 
     private uint OnNativeBufferCallback(IntPtr logFile) => _isRunning ? 1u : 0u;
 
-    private void OnNativeEventRecord(IntPtr eventRecordPtr)
+    private void OnNativeEventRecord(IntPtr eventRecordPtr, byte[] userDataScratch)
     {
         if (eventRecordPtr == IntPtr.Zero || !_isRunning)
         {
@@ -387,9 +416,9 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
                 return;
             }
 
-            var copyLen = Math.Min((int)record.UserDataLength, MaxUserDataScanBytes);
-            Marshal.Copy(record.UserData, _userDataScratch, 0, copyLen);
-            var userDataSpan = new ReadOnlySpan<byte>(_userDataScratch, 0, copyLen);
+            var copyLen = Math.Min((int)record.UserDataLength, userDataScratch.Length);
+            Marshal.Copy(record.UserData, userDataScratch, 0, copyLen);
+            var userDataSpan = new ReadOnlySpan<byte>(userDataScratch, 0, copyLen);
 
             var providerId = record.EventHeader.ProviderId;
             var eventId = record.EventHeader.EventDescriptor.Id;
@@ -416,9 +445,13 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
             }
             else if (providerId == WmiActivityProviderId)
             {
+                if (eventId != WmiOperationNewEventId)
+                {
+                    return;
+                }
+
                 string? parsedOperation = null;
-                if (eventId == WmiOperationNewEventId &&
-                    TryParseWmiActivityEvent11(userDataSpan, out var clientPid, out parsedOperation) &&
+                if (TryParseWmiActivityEvent11(userDataSpan, out var clientPid, out parsedOperation) &&
                     clientPid != 0)
                 {
                     pid = unchecked((int)clientPid);
@@ -676,6 +709,25 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
     }
 
     /// <summary>
+    /// Resolves a Kernel-Registry <c>OpenKey</c>/<c>CreateKey</c> base path from its <c>BaseObject</c>
+    /// parent handle when <paramref name="baseName"/> is empty (e.g. relative <c>RegOpenKeyEx(hParent, "SubKey")</c>).
+    /// </summary>
+    internal static string ResolveRegistryBaseName(
+        RegistryKeyObjectCache keyCache,
+        ulong baseObject,
+        string baseName)
+    {
+        if (string.IsNullOrEmpty(baseName) &&
+            baseObject != 0 &&
+            keyCache.TryGet(baseObject, out var parentPath))
+        {
+            return parentPath;
+        }
+
+        return baseName;
+    }
+
+    /// <summary>
     /// Correlates <c>Microsoft-Windows-Kernel-Registry</c> <c>OpenKey</c>/<c>CreateKey</c>,
     /// <c>CloseKey</c>, and <c>QueryValueKey</c> events via a bounded <c>KeyObject -&gt; KeyPath</c> LRU cache.
     /// </summary>
@@ -705,6 +757,7 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
             // Layout: BaseObject (ptr), KeyObject (ptr), Status (u32), Disposition (u32), BaseName (UTF-16Z), RelativeName (UTF-16Z)
             var minHeaderBytes = (pointerSize * 2) + 8;
             if (userData.Length >= minHeaderBytes + 2 &&
+                TryReadPointerValue(userData, 0, pointerSize, out var baseObject) &&
                 TryReadPointerValue(userData, pointerSize, pointerSize, out var keyObject))
             {
                 var offset = minHeaderBytes;
@@ -716,6 +769,7 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
                         _ = TryReadUtf16Z(userData, ref offset, out relativeName);
                     }
 
+                    baseName = ResolveRegistryBaseName(keyCache, baseObject, baseName);
                     var keyPath = CombineRegistryKeyPath(baseName, relativeName);
                     if (keyObject != 0 && !string.IsNullOrEmpty(keyPath))
                     {
@@ -1109,10 +1163,11 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
     }
 
     /// <summary>
-    /// Bounded LRU cache mapping kernel registry <c>KeyObject</c> pointers to full key paths.
+    /// Thread-safe bounded LRU cache mapping kernel registry <c>KeyObject</c> pointers to full key paths.
     /// </summary>
     internal sealed class RegistryKeyObjectCache
     {
+        private readonly object _sync = new();
         private readonly int _capacity;
         private readonly Dictionary<ulong, LinkedListNode<(ulong KeyObject, string KeyPath)>> _map;
         private readonly LinkedList<(ulong KeyObject, string KeyPath)> _lru = new();
@@ -1123,49 +1178,76 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
             _map = new Dictionary<ulong, LinkedListNode<(ulong KeyObject, string KeyPath)>>(Math.Min(_capacity, 256));
         }
 
-        public int Count => _map.Count;
+        public int Count
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _map.Count;
+                }
+            }
+        }
 
         public void Set(ulong keyObject, string keyPath)
         {
-            if (_map.TryGetValue(keyObject, out var existing))
+            lock (_sync)
             {
-                existing.Value = (keyObject, keyPath);
-                _lru.Remove(existing);
-                _lru.AddFirst(existing);
-                return;
-            }
+                if (_map.TryGetValue(keyObject, out var existing))
+                {
+                    existing.Value = (keyObject, keyPath);
+                    _lru.Remove(existing);
+                    _lru.AddFirst(existing);
+                    return;
+                }
 
-            var node = new LinkedListNode<(ulong KeyObject, string KeyPath)>((keyObject, keyPath));
-            _lru.AddFirst(node);
-            _map[keyObject] = node;
+                var node = new LinkedListNode<(ulong KeyObject, string KeyPath)>((keyObject, keyPath));
+                _lru.AddFirst(node);
+                _map[keyObject] = node;
 
-            while (_map.Count > _capacity && _lru.Last is { } oldest)
-            {
-                _lru.RemoveLast();
-                _map.Remove(oldest.Value.KeyObject);
+                while (_map.Count > _capacity && _lru.Last is { } oldest)
+                {
+                    _lru.RemoveLast();
+                    _map.Remove(oldest.Value.KeyObject);
+                }
             }
         }
 
         public bool TryGet(ulong keyObject, out string keyPath)
         {
-            if (_map.TryGetValue(keyObject, out var node))
+            lock (_sync)
             {
-                _lru.Remove(node);
-                _lru.AddFirst(node);
-                keyPath = node.Value.KeyPath;
-                return true;
-            }
+                if (_map.TryGetValue(keyObject, out var node))
+                {
+                    _lru.Remove(node);
+                    _lru.AddFirst(node);
+                    keyPath = node.Value.KeyPath;
+                    return true;
+                }
 
-            keyPath = string.Empty;
-            return false;
+                keyPath = string.Empty;
+                return false;
+            }
         }
 
         public void Remove(ulong keyObject)
         {
-            if (_map.TryGetValue(keyObject, out var node))
+            lock (_sync)
             {
-                _lru.Remove(node);
-                _map.Remove(keyObject);
+                if (_map.TryGetValue(keyObject, out var node))
+                {
+                    _lru.Remove(node);
+                    _map.Remove(keyObject);
+                }
+            }
+        }
+
+        public void Clear()
+        {
+            lock (_sync)
+            {
+                _map.Clear();
+                _lru.Clear();
             }
         }
     }

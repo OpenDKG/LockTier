@@ -532,6 +532,11 @@ public sealed class LocalReconBurstDetector
             normalizedPath = normalizedPath[4..];
         }
 
+        if (ContainsParentDirectoryTraversalSegment(normalizedPath))
+        {
+            return false;
+        }
+
         var lastSlash = normalizedPath.LastIndexOf('\\');
         if (lastSlash < 0 || lastSlash + 1 >= normalizedPath.Length)
         {
@@ -800,6 +805,31 @@ public sealed class LocalReconBurstDetector
 
     private static string NormalizePathForComparison(string path) =>
         path.Trim().Replace('/', '\\').ToLowerInvariant();
+
+    private static bool ContainsParentDirectoryTraversalSegment(string normalizedPath)
+    {
+        var start = 0;
+        while (start < normalizedPath.Length)
+        {
+            var nextSlash = normalizedPath.IndexOf('\\', start);
+            var end = nextSlash < 0 ? normalizedPath.Length : nextSlash;
+            if (end - start == 2 &&
+                normalizedPath[start] == '.' &&
+                normalizedPath[start + 1] == '.')
+            {
+                return true;
+            }
+
+            if (nextSlash < 0)
+            {
+                break;
+            }
+
+            start = nextSlash + 1;
+        }
+
+        return false;
+    }
 
     private static bool ContainsRegistrySegment(string normalizedPath, string segmentWithLeadingBackslash)
     {
