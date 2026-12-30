@@ -160,6 +160,10 @@
             <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
               <Button Content="{Binding AiHarnessPrivacy.HygieneToggleLabel}"
                       Command="{Binding AiHarnessPrivacy.ToggleHygienePanelCommand}" Padding="9,4" FontSize="10" Margin="0,0,6,4" />
+              <ComboBox ItemsSource="{Binding AiHarnessPrivacy.CanaryHarnessOptions}"
+                        SelectedItem="{Binding AiHarnessPrivacy.SelectedCanaryHarness}"
+                        FontSize="10" MinWidth="92" Margin="0,0,6,4" VerticalAlignment="Center"
+                        ToolTip.Tip="Select AI harness for passive canary audit" />
               <Button Content="Canary Audit"
                       Command="{Binding AiHarnessPrivacy.RunCanaryAuditCommand}"
                       IsEnabled="{Binding !AiHarnessPrivacy.IsCanaryRunning}" Padding="9,4" FontSize="10" Margin="0,0,6,4" />

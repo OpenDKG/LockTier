@@ -401,7 +401,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (!_shell.UpdateAvailable)
+        if (!_shell.UpdateAvailable || _shell.IsNanoMode)
         {
             UpdatePopup.IsOpen = false;
             return;
@@ -420,7 +420,7 @@ public partial class MainWindow : Window
         _autoShownUpdateVersion = _shell.LatestVersion;
         Dispatcher.UIThread.Post(() =>
         {
-            if (_shell is { UpdateAvailable: true } &&
+            if (_shell is { UpdateAvailable: true, IsNanoMode: false } &&
                 IsVisible &&
                 WindowState != WindowState.Minimized &&
                 !AlertsPopup.IsOpen)
@@ -863,6 +863,9 @@ public partial class MainWindow : Window
     {
         var wasOpen = AlertsPopup.IsOpen;
         CloseAllPopups();
+        AlertsPopup.PlacementTarget = _shell is { IsNanoMode: true } && NanoAlertsButton is not null
+            ? NanoAlertsButton
+            : AlertsButton;
         AlertsPopup.IsOpen = !wasOpen;
     }
 
@@ -1036,12 +1039,15 @@ public partial class MainWindow : Window
 
     private void OpenQuickJumpPopup()
     {
-        if (QuickJumpPopup is null || _shell is null || !_shell.IsAdvancedMode)
+        if (QuickJumpPopup is null || _shell is null || !(_shell.IsAdvancedMode || _shell.IsSimpleMode))
         {
             return;
         }
 
         CloseAllPopups();
+        QuickJumpPopup.PlacementTarget = QuickJumpButton is { IsVisible: true }
+            ? QuickJumpButton
+            : (Control?)AppearanceButton ?? HeaderSelectorsPanel;
         _shell.QuickJumpQuery = string.Empty;
         if (QuickJumpList is not null)
         {

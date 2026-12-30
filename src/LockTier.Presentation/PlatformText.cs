@@ -69,14 +69,12 @@ public static class PlatformText
     public static string LicenseUserPath => Mac
         ? "User: ~/Library/Application Support/LockTier/license.key"
         : Linux
-            ? "User: ~/.config/locktier/license.key"
+            ? "User: ~/.local/share/LockTier/license.key"
             : @"User: %LOCALAPPDATA%\LockTier\license.key";
 
-    public static string LicenseMdmPath => Mac
-        ? "MDM:  /Library/Application Support/LockTier/license.key"
-        : Linux
-            ? "MDM:  /etc/locktier/license.key"
-            : @"MDM:  C:\ProgramData\LockTier\license.key";
+    public static string LicenseMdmPath => Mac || Linux
+        ? "MDM:  /etc/locktier/license.key"
+        : @"MDM:  C:\ProgramData\LockTier\license.key";
 
     public static string StartupScopeNote => Mac
         ? "Only a per-user LaunchAgent (~/Library/LaunchAgents) is written. No machine-wide entry is created."

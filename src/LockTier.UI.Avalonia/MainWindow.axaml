@@ -801,7 +801,7 @@
     </Popup>
 
     <Popup x:Name="QuickJumpPopup"
-           PlacementTarget="{Binding #QuickJumpButton}"
+           PlacementTarget="{Binding #HeaderSelectorsPanel}"
            Placement="BottomEdgeAlignedRight"
            IsLightDismissEnabled="True"
            HorizontalOffset="0" VerticalOffset="4">
@@ -831,7 +831,7 @@
               </DataTemplate>
             </ListBox.ItemTemplate>
           </ListBox>
-          <TextBlock Grid.Row="2" Text="Enter to jump · Esc to close · Ctrl+K anywhere in Advanced"
+          <TextBlock Grid.Row="2" Text="Enter to jump · Esc to close · Ctrl+K"
                      FontSize="9.5" Foreground="{DynamicResource LockTier.TextMuted}" />
         </Grid>
       </Border>

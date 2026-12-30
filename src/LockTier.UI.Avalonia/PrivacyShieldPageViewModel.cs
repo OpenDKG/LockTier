@@ -705,7 +705,10 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             UpdateProfileSummaryText();
             if (_client is not null && IsProtectionOn)
             {
-                _pendingSelectionSyncTask = SyncSelectionAndUpdateAsync(triggerSourceUpdate: true);
+                var shouldUpdateSources = AutoUpdateSources &&
+                    !LockTier.Contracts.StrictOfflineGate.IsActive() &&
+                    !LockTierGuardModeStore.IsStrictOfflineActive();
+                _pendingSelectionSyncTask = SyncSelectionAndUpdateAsync(triggerSourceUpdate: shouldUpdateSources);
             }
         }
         else if (value.Value == PrivacyShieldProfile.Balanced)

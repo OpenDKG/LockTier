@@ -13,25 +13,34 @@ public sealed partial class PrivacyOverviewPageViewModel : PageViewModel, IActiv
 {
     private readonly Action? _openSettings;
     private readonly Action? _openAgents;
+    private readonly Func<string?>? _gatewayBaseUrlProvider;
 
     public PrivacyOverviewPageViewModel(
         PrivacyShieldPageViewModel privacyShield,
         Action? openSettings = null,
         TraderShieldSectionViewModel? traderShield = null,
-        Action? openAgents = null)
+        Action? openAgents = null,
+        Func<string?>? gatewayBaseUrlProvider = null)
         : base("Privacy Dashboard", "Live DNS filtering metrics, blocked activity and resolver health", "\uE72E")
     {
         PrivacyShield = privacyShield ?? throw new ArgumentNullException(nameof(privacyShield));
         TraderShield = traderShield ?? new TraderShieldSectionViewModel();
         _openSettings = openSettings;
         _openAgents = openAgents;
+        _gatewayBaseUrlProvider = gatewayBaseUrlProvider;
     }
 
     public PrivacyShieldPageViewModel PrivacyShield { get; }
 
+    public AiHarnessPrivacySectionViewModel AiHarnessPrivacy => PrivacyShield.AiHarnessPrivacy;
+
     public TraderShieldSectionViewModel TraderShield { get; }
 
-    public void Activate() => PrivacyShield.Activate();
+    public void Activate()
+    {
+        PrivacyShield.Activate();
+        _ = AiHarnessPrivacy.RefreshGatewayPrivacyCountersAsync(_gatewayBaseUrlProvider?.Invoke());
+    }
 
     public void Deactivate() => PrivacyShield.Deactivate();
 

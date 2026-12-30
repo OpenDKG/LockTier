@@ -112,7 +112,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             PrivacyShield,
             openSettings: () => NavigateContextual(PrivacyShield),
             traderShield: new TraderShieldSectionViewModel(),
-            openAgents: () => { if (AgentHealth is not null) NavigateContextual(AgentHealth); });
+            openAgents: () => { if (AgentHealth is not null) NavigateContextual(AgentHealth); },
+            gatewayBaseUrlProvider: () => DeviceShield?.GatewayListenUrl);
         Connections = new ConnectionsPageViewModel(
             _monitor,
             interaction,
@@ -191,6 +192,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             openQuarantine: () => NavigateToTarget(ThreatShield));
         ThreatShield.OnClipboardAlertSelected = ruleId => DeviceDashboard.SelectLatestMatchingClipboardEvent(ruleId);
         LockTierNeural = new LockTierNeuralDashboardPageViewModel(interaction);
+        LockTierNeural.AttachOutboundBlockHandler(appPath =>
+            Firewall.TryBlockOutboundAppAsync(appPath, "LockTier Neural behavioral shield"));
         Agents = new AgentsPageViewModel(
             Security,
             agentSessions,
@@ -220,7 +223,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         Settings.AttachUpgradeToFull(UpgradeInstallProfileToFullAsync);
         AgentStats = new AgentStatsPageViewModel(Agents);
         AgentDashboard = new AgentDashboardPageViewModel(Agents, LockTierNeural);
-        AgentHealth = new AgentHealthPageViewModel(Agents, Security);
+        AgentHealth = new AgentHealthPageViewModel(Agents, Security, PrivacyShield.AiHarnessPrivacy);
         AboutLockTier = new AboutLockTierPageViewModel(VersionText);
         EnterpriseGuide = new EnterpriseGuidePageViewModel(interaction);
         EnterpriseHowTo = new EnterpriseHowToPageViewModel();
@@ -359,6 +362,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         _trayProtectionTimer.Tick += OnTrayProtectionTimerTick;
         PrivacyShield.PropertyChanged += OnDefenseLayerPropertyChanged;
         ThreatShield.PropertyChanged += OnDefenseLayerPropertyChanged;
+        DeviceShield.PropertyChanged += OnDeviceShieldGatewayStateChanged;
         Enterprise.PropertyChanged += OnEnterpriseStateChanged;
     }
 
@@ -454,6 +458,14 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         {
             IsTogglingMasterDefense = false;
             NotifyDefenseVisualStateChanged();
+        }
+    }
+
+    private void OnDeviceShieldGatewayStateChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is null or nameof(DeviceShieldPageViewModel.IsGatewayRunning))
+        {
+            _ = PrivacyShield.AiHarnessPrivacy.RefreshGatewayPrivacyCountersAsync(DeviceShield.GatewayListenUrl);
         }
     }
 
@@ -1162,6 +1174,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         _installProfileSnapshot = snapshot ?? InstallProfileStore.Load();
         OnPropertyChanged(nameof(IsSlimInstallProfile));
         Settings.RefreshInstallProfile(_installProfileSnapshot);
+        MiniHome.RefreshInstallProfile(_installProfileSnapshot);
         ApplyNavigationMode(_uiMode.Current, initialSetup: false);
     }
 
@@ -1704,6 +1717,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         Firewall.PropertyChanged -= OnFirewallStateChanged;
         PrivacyShield.PropertyChanged -= OnDefenseLayerPropertyChanged;
         ThreatShield.PropertyChanged -= OnDefenseLayerPropertyChanged;
+        DeviceShield.PropertyChanged -= OnDeviceShieldGatewayStateChanged;
         Enterprise.PropertyChanged -= OnEnterpriseStateChanged;
         Settings.UiScaleChanged -= OnSettingsUiScaleChanged;
         FontPresetStore.Changed -= OnFontPresetStoreChanged;

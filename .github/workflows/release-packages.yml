@@ -535,6 +535,7 @@ jobs:
           export TMPDIR="$CI_TMP"
           bash macos/build.sh test
           if [ "${{ matrix.rid }}" = "osx-arm64" ]; then
+            export NUGET_PACKAGES="${NUGET_PACKAGES:-$HOME/.nuget/packages}"
             HOME="$CI_HOME" XDG_CONFIG_HOME="$CI_HOME/.config" XDG_DATA_HOME="$CI_HOME/.local/share" \
               dotnet test tests/LockTier.UI.Avalonia.Tests -c Release -m:1 --blame-hang-timeout 3m
           fi

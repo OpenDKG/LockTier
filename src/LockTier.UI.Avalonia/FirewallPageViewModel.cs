@@ -207,7 +207,11 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
 
     public ObservableCollection<FirewallRuleRow> Rules { get; } = [];
 
+    /// <summary>Search-filtered view of <see cref="Rules"/> for the Firewall page list; never mutates <see cref="Rules"/>.</summary>
+    public ObservableCollection<FirewallRuleRow> FilteredRules { get; } = [];
+
     private readonly List<ManagedRule> _ownedRules = [];
+    private bool _rulesAreLastKnown;
 
     /// <summary>Local time of the last successful rules read; shown with last-known rows.</summary>
     private DateTimeOffset? _rulesReadLocal;
@@ -217,6 +221,9 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
     public ObservableCollection<PendingAppRow> Pending { get; } = [];
 
     public ObservableCollection<ShieldDecisionRow> Decisions { get; } = [];
+
+    /// <summary>Search-filtered view of <see cref="Decisions"/> for the Firewall page list; never mutates <see cref="Decisions"/>.</summary>
+    public ObservableCollection<ShieldDecisionRow> FilteredDecisions { get; } = [];
 
     private List<ProtectionDecision> _allDecisions = [];
 
@@ -233,35 +240,45 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
     private void RebuildFilteredDecisions()
     {
         var q = (DecisionSearchQuery ?? string.Empty).Trim();
-        Decisions.Clear();
+        FilteredDecisions.Clear();
         foreach (var decision in _allDecisions)
         {
-            if (q.Length > 0 &&
-                !decision.AppName.Contains(q, StringComparison.OrdinalIgnoreCase) &&
-                !decision.AppPath.Contains(q, StringComparison.OrdinalIgnoreCase))
+            if (decision is null)
             {
                 continue;
             }
 
-            Decisions.Add(new ShieldDecisionRow(decision));
+            if (q.Length > 0 &&
+                decision.AppName?.Contains(q, StringComparison.OrdinalIgnoreCase) != true &&
+                decision.AppPath?.Contains(q, StringComparison.OrdinalIgnoreCase) != true)
+            {
+                continue;
+            }
+
+            FilteredDecisions.Add(new ShieldDecisionRow(decision));
         }
     }
 
     private void RebuildFilteredRules()
     {
         var q = (RuleSearchQuery ?? string.Empty).Trim();
-        Rules.Clear();
+        FilteredRules.Clear();
         foreach (var rule in _ownedRules)
         {
-            if (q.Length > 0 &&
-                !(rule.Spec.AppPath?.Contains(q, StringComparison.OrdinalIgnoreCase) == true ||
-                  rule.Spec.Description?.Contains(q, StringComparison.OrdinalIgnoreCase) == true ||
-                  rule.Spec.RemotePorts?.Contains(q, StringComparison.OrdinalIgnoreCase) == true))
+            if (rule?.Spec is null)
             {
                 continue;
             }
 
-            Rules.Add(new FirewallRuleRow(rule));
+            if (q.Length > 0 &&
+                rule.Spec.AppPath?.Contains(q, StringComparison.OrdinalIgnoreCase) != true &&
+                rule.Spec.Description?.Contains(q, StringComparison.OrdinalIgnoreCase) != true &&
+                rule.Spec.RemotePorts?.Contains(q, StringComparison.OrdinalIgnoreCase) != true)
+            {
+                continue;
+            }
+
+            FilteredRules.Add(new FirewallRuleRow(rule, lastKnown: _rulesAreLastKnown));
         }
     }
 
@@ -689,6 +706,57 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
             var result = await _client
                 .SendAsync<RuleApplyResult>(IpcCommandTypes.RuleApply, spec, CancellationToken.None)
                 .ConfigureAwait(false);
+            return result.Success;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Applies a real OS firewall outbound block rule for an executable path (e.g. from LockTier Neural
+    /// manual "Block Outbound (Firewall)" or "Auto-Block Untrusted (&gt;= 92%)").
+    /// Refuses relative paths and critical OS system processes.
+    /// </summary>
+    public async Task<bool> TryBlockOutboundAppAsync(string? appPath, string reason = "LockTier Neural behavioral shield")
+    {
+        if (_client is null)
+        {
+            return false;
+        }
+
+        var path = (appPath ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(path) ||
+            !Path.IsPathFullyQualified(path) ||
+            LockTier.Core.Protection.ProtectedProcesses.IsCriticalSystemProcess(null, path))
+        {
+            return false;
+        }
+
+        try
+        {
+            var spec = new RuleSpec
+            {
+                ManagedRuleId = RuleIdentity.ForApp(path, FirewallDirection.Outbound),
+                AppPath = path,
+                Direction = FirewallDirection.Outbound,
+                Action = FirewallAction.Block,
+                Profiles = FirewallProfile.Domain | FirewallProfile.Private | FirewallProfile.Public,
+                Protocol = ParseProtocol("Any"),
+                Enabled = true,
+                CreatedBy = "LockTier Neural",
+                Description = $"LockTier Neural outbound block: {reason}",
+            };
+
+            var result = await _client
+                .SendAsync<RuleApplyResult>(IpcCommandTypes.RuleApply, spec, CancellationToken.None)
+                .ConfigureAwait(false);
+            if (result.Success)
+            {
+                _ = RefreshAsync();
+            }
+
             return result.Success;
         }
         catch
@@ -1736,6 +1804,15 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
         HasPending = PendingCount > 0;
 
         _allDecisions = status.Decisions.OrderByDescending(item => item.DecidedUtc).ToList();
+        Decisions.Clear();
+        foreach (var decision in _allDecisions)
+        {
+            if (decision is not null)
+            {
+                Decisions.Add(new ShieldDecisionRow(decision));
+            }
+        }
+
         RebuildFilteredDecisions();
 
         DecisionCount = _allDecisions.Count;
@@ -2038,6 +2115,8 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
                 .ConfigureAwait(true);
 
             _ownedRules.Clear();
+            _rulesAreLastKnown = false;
+            Rules.Clear();
             foreach (var rule in snapshot.Rules)
             {
                 // A malformed service snapshot (JSON null / missing spec) must not crash the UI.
@@ -2047,6 +2126,7 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
                 }
 
                 _ownedRules.Add(rule);
+                Rules.Add(new FirewallRuleRow(rule));
             }
 
             RebuildFilteredRules();
@@ -2146,17 +2226,25 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
         if (_ownedRules.Count == 0)
         {
             // Nothing read yet (or an earlier empty read): that is not "no rules exist".
+            _rulesAreLastKnown = false;
             Rules.Clear();
+            FilteredRules.Clear();
             EmptyRulesText = RulesUnreadableText;
             StatusText = RulesUnreadableText;
             return;
         }
 
+        _rulesAreLastKnown = true;
         Rules.Clear();
         foreach (var rule in _ownedRules)
         {
-            Rules.Add(new FirewallRuleRow(rule, lastKnown: true));
+            if (rule?.Spec is not null)
+            {
+                Rules.Add(new FirewallRuleRow(rule, lastKnown: true));
+            }
         }
+
+        RebuildFilteredRules();
 
         OwnedRuleCountText = "—";
         var readAt = _rulesReadLocal is { } at
@@ -2186,7 +2274,9 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
             return;
         }
 
+        _rulesAreLastKnown = false;
         Rules.Clear();
+        FilteredRules.Clear();
         QueriedRuleCount = null;
         Enforcement = FilterEnforcementSummary.None;
         CapabilityStatusText = capabilityStatus;

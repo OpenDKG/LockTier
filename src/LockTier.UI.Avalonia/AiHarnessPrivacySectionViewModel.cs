@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Collections.ObjectModel;
+using System.Net.Http;
+using System.Text.Json;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using LockTier.Presentation;
@@ -56,6 +59,11 @@ public sealed partial class AiHarnessHygieneRow : ObservableObject
 /// </summary>
 public sealed partial class AiHarnessPrivacySectionViewModel : ObservableObject
 {
+    private static readonly HttpClient SharedGatewayStatsHttpClient = new()
+    {
+        Timeout = TimeSpan.FromSeconds(2),
+    };
+
     private readonly AiHarnessPrivacyHygieneService _hygiene;
     private readonly AiHarnessBinaryWatcher _binaryWatcher;
 
@@ -73,14 +81,29 @@ public sealed partial class AiHarnessPrivacySectionViewModel : ObservableObject
             try
             {
                 var scan = _binaryWatcher.Scan(initializeBaselineIfMissing: true);
-                HasBinaryAdvisory = scan.HasAdvisory;
-                BinaryWatchBadgeText = scan.HasAdvisory ? "ADVISORY" : "CLEAN";
-                BinaryWatchSummaryText = scan.Summary;
+                PostToUi(() =>
+                {
+                    HasBinaryAdvisory = scan.HasAdvisory;
+                    BinaryWatchBadgeText = scan.HasAdvisory ? "ADVISORY" : "CLEAN";
+                    BinaryWatchSummaryText = scan.Summary;
+                });
             }
             catch
             {
             }
         });
+    }
+
+    private static void PostToUi(Action action)
+    {
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            action();
+        }
+        else
+        {
+            Dispatcher.UIThread.Post(action);
+        }
     }
 
     public IReadOnlyList<string> CanaryHarnessOptions { get; } = ["claude", "opencode", "codex", "gemini", "cursor"];
@@ -102,8 +125,72 @@ public sealed partial class AiHarnessPrivacySectionViewModel : ObservableObject
 
     public void UpdateGatewayPrivacyCounters(long telemetrySinkholed, long deviceChecksBlocked)
     {
-        GatewayTelemetrySinkholed = telemetrySinkholed;
-        GatewayDeviceChecksBlocked = deviceChecksBlocked;
+        PostToUi(() =>
+        {
+            GatewayTelemetrySinkholed = telemetrySinkholed;
+            GatewayDeviceChecksBlocked = deviceChecksBlocked;
+        });
+    }
+
+    /// <summary>
+    /// Reads live telemetry-sinkhole and device-check-block counters from the local loopback
+    /// LockTier AI Security Gateway <c>/_locktier/health</c> endpoint and updates the UI counters.
+    /// </summary>
+    public async Task<bool> RefreshGatewayPrivacyCountersAsync(
+        string? gatewayBaseUrl = null,
+        HttpClient? httpClient = null,
+        CancellationToken cancellationToken = default)
+    {
+        var baseText = string.IsNullOrWhiteSpace(gatewayBaseUrl)
+            ? "http://127.0.0.1:8787/"
+            : gatewayBaseUrl.Trim();
+        if (!Uri.TryCreate(baseText, UriKind.Absolute, out var baseUri) ||
+            !baseUri.IsLoopback ||
+            !string.Equals(baseUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var healthUri = new Uri(baseUri, "/_locktier/health");
+        try
+        {
+            var client = httpClient ?? SharedGatewayStatsHttpClient;
+            using var response = await client.GetAsync(healthUri, cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                return false;
+            }
+
+            var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("stats", out var stats) ||
+                stats.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            var telemetry = ReadCounter(stats, "TelemetrySinkholed", "telemetrySinkholed", "telemetry_sinkholed");
+            var deviceChecks = ReadCounter(stats, "DeviceChecksBlocked", "deviceChecksBlocked", "device_checks_blocked");
+            UpdateGatewayPrivacyCounters(telemetry, deviceChecks);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static long ReadCounter(JsonElement obj, params string[] names)
+    {
+        foreach (var name in names)
+        {
+            if (obj.TryGetProperty(name, out var prop) && prop.TryGetInt64(out var val))
+            {
+                return Math.Max(0, val);
+            }
+        }
+
+        return 0;
     }
 
     private static bool IsCanarySupportedHarness(string harnessId) =>

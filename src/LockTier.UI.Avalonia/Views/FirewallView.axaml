@@ -153,7 +153,7 @@
                        Text="Use Block or Unblock on any remembered decision. Block creates an LockTier outbound rule; Unblock removes that rule and records an allow decision. Only LockTier-owned rules are changed. Agent-lockdown decisions are managed by the lockdown button."
                        FontSize="10.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
             <TextBox Text="{Binding DecisionSearchQuery, Mode=TwoWay}" PlaceholderText="Filter remembered decisions by app or path…" />
-            <ListBox Classes="flat-list" MaxHeight="170" ItemsSource="{Binding Decisions}">
+            <ListBox Classes="flat-list" MaxHeight="170" ItemsSource="{Binding FilteredDecisions}">
               <ListBox.ItemTemplate>
                   <DataTemplate>
                     <Grid ColumnDefinitions="2*,80,96,Auto" Margin="0,3"
@@ -294,7 +294,7 @@
                 <controls:LockTierSelectableTextBlock Grid.Column="6" Text="STATE" Classes="table-header" />
               </Grid>
 
-              <ListBox Grid.Row="2" Classes="data-list" ItemsSource="{Binding Rules}" Background="Transparent" MaxHeight="520"
+              <ListBox Grid.Row="2" Classes="data-list" ItemsSource="{Binding FilteredRules}" Background="Transparent" MaxHeight="520"
                        BorderThickness="0" Padding="8,0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
             <ListBox.ItemTemplate>
               <DataTemplate>

@@ -11,18 +11,22 @@ namespace LockTier.UI.Avalonia;
 /// </summary>
 public sealed class AgentHealthPageViewModel : PageViewModel, IActivatablePage
 {
-    public AgentHealthPageViewModel(AgentsPageViewModel agents, SecurityPageViewModel security)
+    public AgentHealthPageViewModel(
+        AgentsPageViewModel agents,
+        SecurityPageViewModel security,
+        AiHarnessPrivacySectionViewModel? aiHarnessPrivacy = null)
         : base("Agent Health", "Protected workspaces, hook state, Blackbox and module health", "\uE95E")
     {
         AgentActivity = agents;
         Security = security;
+        AiHarnessPrivacy = aiHarnessPrivacy ?? new AiHarnessPrivacySectionViewModel();
     }
 
     public AgentsPageViewModel AgentActivity { get; }
 
     public SecurityPageViewModel Security { get; }
 
-    public AiHarnessPrivacySectionViewModel AiHarnessPrivacy { get; } = new();
+    public AiHarnessPrivacySectionViewModel AiHarnessPrivacy { get; }
 
     public void Activate() => AgentActivity.Activate();
 
