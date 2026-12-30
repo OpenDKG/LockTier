@@ -111,7 +111,9 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         PrivacyOverview = new PrivacyOverviewPageViewModel(
             PrivacyShield,
             openSettings: () => NavigateContextual(PrivacyShield),
-            traderShield: new TraderShieldSectionViewModel());
+            traderShield: new TraderShieldSectionViewModel(),
+            openAgents: () => { if (AgentHealth is not null) NavigateContextual(AgentHealth); },
+            gatewayBaseUrlProvider: () => DeviceShield?.GatewayListenUrl);
         Connections = new ConnectionsPageViewModel(
             _monitor,
             interaction,
@@ -190,6 +192,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             openQuarantine: () => NavigateToTarget(ThreatShield));
         ThreatShield.OnClipboardAlertSelected = ruleId => DeviceDashboard.SelectLatestMatchingClipboardEvent(ruleId);
         LockTierNeural = new LockTierNeuralDashboardPageViewModel(interaction);
+        LockTierNeural.AttachOutboundBlockHandler(appPath =>
+            Firewall.TryBlockOutboundAppAsync(appPath, "LockTier Neural behavioral shield"));
         Agents = new AgentsPageViewModel(
             Security,
             agentSessions,
@@ -219,7 +223,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         Settings.AttachUpgradeToFull(UpgradeInstallProfileToFullAsync);
         AgentStats = new AgentStatsPageViewModel(Agents);
         AgentDashboard = new AgentDashboardPageViewModel(Agents, LockTierNeural);
-        AgentHealth = new AgentHealthPageViewModel(Agents, Security);
+        AgentHealth = new AgentHealthPageViewModel(Agents, Security, PrivacyShield.AiHarnessPrivacy);
         AboutLockTier = new AboutLockTierPageViewModel(VersionText);
         EnterpriseGuide = new EnterpriseGuidePageViewModel(interaction);
         EnterpriseHowTo = new EnterpriseHowToPageViewModel();
@@ -358,17 +362,24 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         _trayProtectionTimer.Tick += OnTrayProtectionTimerTick;
         PrivacyShield.PropertyChanged += OnDefenseLayerPropertyChanged;
         ThreatShield.PropertyChanged += OnDefenseLayerPropertyChanged;
+        Agents.Security.PropertyChanged += OnDefenseLayerPropertyChanged;
+        LockTierNeural.PropertyChanged += OnDefenseLayerPropertyChanged;
+        DeviceShield.PropertyChanged += OnDeviceShieldGatewayStateChanged;
         Enterprise.PropertyChanged += OnEnterpriseStateChanged;
     }
 
     /// <summary>
-    /// True only when ALL active defense layers (Firewall Shield, Privacy Shield, and Threat Shield Block mode)
-    /// are enabled. Turns false (red icon &amp; switch) immediately if any layer is turned off.
+    /// Active defense layers for the current install profile. In <c>ai-only</c> mode, OS Firewall and
+    /// system Privacy DNS are intentionally omitted (zero EDR conflict), so the defense indicator tracks
+    /// AI Agent Guard, Threat Shield, and LockTier Neural AI instead.
     /// </summary>
-    public int ActiveDefenseLayerCount =>
-        (Firewall.ShieldEnabled ? 1 : 0)
-        + (PrivacyShield.IsProtectionOn ? 1 : 0)
-        + (ThreatShield.IsBlockMode ? 1 : 0);
+    public int ActiveDefenseLayerCount => IsAiOnlyInstallProfile
+        ? (Agents.Security.BlackboxModeIsBlock ? 1 : 0)
+          + (ThreatShield.IsBlockMode ? 1 : 0)
+          + (LockTierNeural.IsNeuralOn ? 1 : 0)
+        : (Firewall.ShieldEnabled ? 1 : 0)
+          + (PrivacyShield.IsProtectionOn ? 1 : 0)
+          + (ThreatShield.IsBlockMode ? 1 : 0);
 
     /// <summary>
     /// Three-state visual indicator for taskbar and system tray icons:
@@ -394,10 +405,13 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         _ => "DEFENSE OFF",
     };
 
-    public string MasterDefenseTooltip =>
-        IsAllDefensesActive
+    public string MasterDefenseTooltip => IsAiOnlyInstallProfile
+        ? (IsAllDefensesActive
+            ? "All AI-Only defenses are active (AI Agent Guard, Threat Shield, Neural AI; OS Firewall & DNS intentionally omitted). Click to turn all OFF."
+            : $"One or more AI-Only defenses are off (Agent Guard: {(Agents.Security.BlackboxModeIsBlock ? "BLOCK" : "OFF/AUDIT")}, Threat Shield: {(ThreatShield.IsBlockMode ? "BLOCK" : "AUDIT")}, Neural AI: {(LockTierNeural.IsNeuralOn ? "ON" : "OFF")}). Click to turn all ON.")
+        : (IsAllDefensesActive
             ? "All LockTier defenses are active (Firewall Shield, Privacy Shield, Threat Shield). Click to turn all OFF."
-            : $"One or more defenses are off (Firewall: {(Firewall.ShieldEnabled ? "ON" : "OFF")}, Privacy: {(PrivacyShield.IsProtectionOn ? "ON" : "OFF")}, Threat Shield: {(ThreatShield.IsBlockMode ? "BLOCK" : "AUDIT")}). Click to turn all ON.";
+            : $"One or more defenses are off (Firewall: {(Firewall.ShieldEnabled ? "ON" : "OFF")}, Privacy: {(PrivacyShield.IsProtectionOn ? "ON" : "OFF")}, Threat Shield: {(ThreatShield.IsBlockMode ? "BLOCK" : "AUDIT")}). Click to turn all ON.");
 
     [ObservableProperty]
     private bool _isTogglingMasterDefense;
@@ -414,6 +428,46 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         try
         {
             var turnOn = !IsAllDefensesActive;
+            if (IsAiOnlyInstallProfile)
+            {
+                if (turnOn)
+                {
+                    if (!Agents.Security.BlackboxModeIsBlock && Agents.Security.SetBlackboxModeCommand.CanExecute("block"))
+                    {
+                        await Agents.Security.SetBlackboxModeCommand.ExecuteAsync("block");
+                    }
+
+                    if (!ThreatShield.IsBlockMode && ThreatShield.SetBlockModeCommand.CanExecute(null))
+                    {
+                        ThreatShield.SetBlockModeCommand.Execute(null);
+                    }
+
+                    if (!LockTierNeural.IsNeuralOn && LockTierNeural.SetNeuralOnCommand.CanExecute(null))
+                    {
+                        LockTierNeural.SetNeuralOnCommand.Execute(null);
+                    }
+                }
+                else
+                {
+                    if (!Agents.Security.BlackboxModeIsOff && Agents.Security.SetBlackboxModeCommand.CanExecute("off"))
+                    {
+                        await Agents.Security.SetBlackboxModeCommand.ExecuteAsync("off");
+                    }
+
+                    if (ThreatShield.IsBlockMode && ThreatShield.SetAuditModeCommand.CanExecute(null))
+                    {
+                        ThreatShield.SetAuditModeCommand.Execute(null);
+                    }
+
+                    if (LockTierNeural.IsNeuralOn && LockTierNeural.SetNeuralOffCommand.CanExecute(null))
+                    {
+                        LockTierNeural.SetNeuralOffCommand.Execute(null);
+                    }
+                }
+
+                return;
+            }
+
             if (turnOn)
             {
                 if (!Firewall.ShieldEnabled && Firewall.ToggleShieldCommand.CanExecute(null))
@@ -456,13 +510,24 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
     }
 
+    private void OnDeviceShieldGatewayStateChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is null or nameof(DeviceShieldPageViewModel.IsGatewayRunning))
+        {
+            _ = PrivacyShield.AiHarnessPrivacy.RefreshGatewayPrivacyCountersAsync(DeviceShield.GatewayListenUrl);
+        }
+    }
+
     private void OnDefenseLayerPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName is null
             or nameof(PrivacyShieldPageViewModel.IsProtectionOn)
             or nameof(PrivacyShieldPageViewModel.Enabled)
             or nameof(PrivacyShieldPageViewModel.IsResolverActive)
-            or nameof(ThreatShieldPageViewModel.IsBlockMode))
+            or nameof(ThreatShieldPageViewModel.IsBlockMode)
+            or nameof(SecurityPageViewModel.BlackboxModeIsBlock)
+            or nameof(SecurityPageViewModel.BlackboxModeIsOff)
+            or nameof(LockTierNeuralDashboardPageViewModel.IsNeuralOn))
         {
             NotifyDefenseVisualStateChanged();
         }
@@ -1156,11 +1221,17 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     public bool IsSlimInstallProfile => _installProfileSnapshot.IsSlim;
 
+    public bool IsAiOnlyInstallProfile => _installProfileSnapshot.IsAiOnly;
+
     internal void RefreshInstallProfile(InstallProfileSnapshot? snapshot = null)
     {
         _installProfileSnapshot = snapshot ?? InstallProfileStore.Load();
         OnPropertyChanged(nameof(IsSlimInstallProfile));
+        OnPropertyChanged(nameof(IsAiOnlyInstallProfile));
         Settings.RefreshInstallProfile(_installProfileSnapshot);
+        MiniHome.RefreshInstallProfile(_installProfileSnapshot);
+        SimpleHome.RefreshInstallProfile(_installProfileSnapshot);
+        NotifyDefenseVisualStateChanged();
         ApplyNavigationMode(_uiMode.Current, initialSetup: false);
     }
 
@@ -1400,7 +1471,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     public PageViewModel? SelectedNavigationPage
     {
         get => ResolveDomainRootPage(SelectedPage) ??
-               (ReferenceEquals(SelectedPage, Settings) || ReferenceEquals(SelectedPage, Support) || ReferenceEquals(SelectedPage, AboutLockTier)
+               (ReferenceEquals(SelectedPage, Settings) || ReferenceEquals(SelectedPage, Support) || ReferenceEquals(SelectedPage, AboutLockTier) || ReferenceEquals(SelectedPage, PlansAndPricing)
                    ? null
                    : _lastNavigationPage);
         set
@@ -1528,6 +1599,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
 
         Security.SetPresentationVisible(visible);
+        ThreatShield.SetDesktopWindowVisible(visible);
     }
 
     /// <summary>
@@ -1691,6 +1763,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         _updateChecker.Changed -= OnUpdateCheckerChanged;
         _monitor.Updated -= OnMonitorUpdated;
         LockTierNeural.PropertyChanged -= OnNeuralPropertyChanged;
+        LockTierNeural.PropertyChanged -= OnDefenseLayerPropertyChanged;
+        Agents.Security.PropertyChanged -= OnDefenseLayerPropertyChanged;
         LockTierNeural.Dispose();
         DisposeExtensionPages();
         if (_reachability is not null)
@@ -1703,6 +1777,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         Firewall.PropertyChanged -= OnFirewallStateChanged;
         PrivacyShield.PropertyChanged -= OnDefenseLayerPropertyChanged;
         ThreatShield.PropertyChanged -= OnDefenseLayerPropertyChanged;
+        DeviceShield.PropertyChanged -= OnDeviceShieldGatewayStateChanged;
         Enterprise.PropertyChanged -= OnEnterpriseStateChanged;
         Settings.UiScaleChanged -= OnSettingsUiScaleChanged;
         FontPresetStore.Changed -= OnFontPresetStoreChanged;

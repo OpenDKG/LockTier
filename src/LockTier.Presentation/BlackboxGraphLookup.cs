@@ -113,6 +113,8 @@ public sealed class BlackboxGraphLookup : IDisposable
 
     private readonly Func<DateTimeOffset> _clock;
 
+    private readonly Func<string, CancellationToken, Task<GraphLookupResult?>>? _relayFallback;
+
     private readonly Dictionary<string, (DateTimeOffset ExpiresUtc, GraphLookupResult Result)> _cache =
         new(StringComparer.Ordinal);
 
@@ -124,6 +126,17 @@ public sealed class BlackboxGraphLookup : IDisposable
         TimeSpan? cacheTtl = null,
         int cacheEntries = DefaultCacheEntries,
         Func<DateTimeOffset>? clock = null)
+        : this(httpClient, baseUrl, cacheTtl, cacheEntries, clock, relayFallback: null)
+    {
+    }
+
+    internal BlackboxGraphLookup(
+        HttpClient? httpClient,
+        string? baseUrl,
+        TimeSpan? cacheTtl,
+        int cacheEntries,
+        Func<DateTimeOffset>? clock,
+        Func<string, CancellationToken, Task<GraphLookupResult?>>? relayFallback)
     {
         _http = httpClient ?? new HttpClient { Timeout = QueryTimeout };
         _ownsHttpClient = httpClient is null;
@@ -131,6 +144,7 @@ public sealed class BlackboxGraphLookup : IDisposable
         _cacheTtl = cacheTtl ?? DefaultCacheTtl;
         _cacheEntries = Math.Clamp(cacheEntries, 1, 2_048);
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
+        _relayFallback = relayFallback;
     }
 
     public async Task<GraphLookupResult> LookupDomainAsync(
@@ -172,7 +186,16 @@ public sealed class BlackboxGraphLookup : IDisposable
             var result = await QueryTierAsync(id, tier, cancellationToken).ConfigureAwait(false);
             if (result.Kind == GraphLookupKind.Unknown)
             {
-                if (_ownsHttpClient)
+                if (_relayFallback is not null)
+                {
+                    var relayResult = await _relayFallback(id, cancellationToken).ConfigureAwait(false);
+                    if (relayResult is not null)
+                    {
+                        Cache(id, relayResult, now);
+                        return relayResult;
+                    }
+                }
+                else if (_ownsHttpClient)
                 {
                     var relayResult = await TryLookupViaOpenDkgRelayAsync(id, cancellationToken).ConfigureAwait(false);
                     if (relayResult is not null)
@@ -286,6 +309,13 @@ public sealed class BlackboxGraphLookup : IDisposable
                 .ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
+                if (response.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+                {
+                    return Unknown(
+                        identifier,
+                        $"The dashboard API is locked by session_gate (HTTP {(int)response.StatusCode}).");
+                }
+
                 return Unknown(identifier, $"The dashboard answered HTTP {(int)response.StatusCode}.");
             }
 

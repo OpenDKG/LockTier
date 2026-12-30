@@ -1,3 +1,28 @@
+## What's in 1.4.1
+
+- **Security, Privacy Shield & Enterprise Hardening:**
+  - Enforced `PrivacyCategory.AiTelemetry` in live `PrivacyShieldController` (`Normalize()`), wired real OS-level **Port 853 (DoT/DoQ) Encrypted DNS Bypass** blocking with canonical-path exemptions for LockTier, OS resolvers, and active VPNs across Windows WFP (`FWP_BYTE_BLOB_TYPE = 12`, 200B `FWPM_FILTER0`), macOS `LockTierFilter`, and Linux `nftables`, and added reboot-resilient `VerifySpecAsync` orphan cleanup.
+  - Hardened `EnterpriseManagedPolicy.FailClosed()` to trust only admin/root-owned machine-wide deployment profiles (`%ProgramData%\LockTier` / `/etc/locktier`), fixed 0-byte/oversized Strict Offline fail-closed handling in `LockTier.Service`, and enforced `--profile ai-only` end-to-end across installers, daemon startup, and compliance reports.
+  - Aligned `agent-guard-allowlist.json` to `LockTierPaths.UserDataDirectory` on macOS/Linux (with symlink-safe legacy migration), tightened `ClipboardClickFixGuard` (`FileFix 2.0`, `ConsentFix`, prose/backtick & redirect guards), hardened `LT-AI-009..011` clause/negation boundaries, and completed the AI Harness Privacy & Telemetry Shield (6 Claude Code flags, JSONC/TOML hygiene, real Canary `--via-gateway` POST/GET exfil inspection, and Binary Watch dedup).
+- **Neural Behavioral AI v2.1, Active Containment & Blackbox v1.10 Compatibility:**
+  - Added independent **Dual-Specialist (`text_agent` / `endpoint_net`)** toggles with MDM `ForceNeuralGuardOn` locking, **BLOCKED** vs **ALERTED (OBSERVE)** badges, 1-click **Kill Process (PID)** (with PID-reuse verification), **Block Outbound (Firewall)** (UI-thread marshaled), **Auto-Block Untrusted (≥92%)** (5-min cooldown), scoped **Allow Script (SHA-256)** (strict `-File` parser + reparse-point checks), **OCSF v1.1 / CEF** SIEM selector, Defender-clean `locktier-neurald` test literals, and bounded crash-restart backoff (eliminating missing-binary restart loops).
+  - Pinned Windows optional Blackbox installer to `blackbox-v1.5.0` (`6df9193f`) and added graceful `LOCKED_API` detection + 5-min backoff for standalone Blackbox v1.10+ (`session_gate`) without 401/403 spam.
+- **Zero-Flash Boot, Performance, Sleep/Wake Resilience & Clean Uninstall:**
+  - Eliminated Start-Minimized window flash across Windows, macOS, and Linux (lazy `MainWindow`, `OnExplicitShutdown`, 60s bounded tray retry backoff, and silent-boot critical toast delivery), added `depend= BFE/mpssvc` and `PublishReadyToRun=true` on Windows, and fixed tray `"Show problem notifications"` toggle binding (`NotificationSettingsStore`) on all 3 OSes.
+  - Cut idle `LockTier.Service` CPU (`~30% → <1.5%` via RFC 2308 60s Authority SOA NXDOMAIN, `SIO_UDP_CONNRESET`, `NtQueryInformationProcess`, 5m `(Pid, CreationTime)` cache, 3s idle Shield cadence, and EStats skip), added Sleep/Wake & network-change DoH pool recycling + VPN port-853 refresh, atomic `.corrupt-<utc>` disk stores, and clean Windows/Linux/macOS uninstall (WFP sublayer removal, safe DNS restore, JSONC hook cleanup, and `scripts/macos/uninstall.sh`).
+- **UX, Dialogs, Profile Parity & Multi-Monitor / DPI Polish:**
+  - Synced `SettingsPageViewModel` live with both `TraySettingsStore.Changed` and `NotificationSettingsStore.Changed` so tray menu toggles stay in sync with Settings UI.
+  - Hardened `FirstRunDialog`: Cancel no longer overwrites `OnboardingStore`, `logoBitmap` is disposed cleanly on close, and body content scrolls independently of pinned footer action buttons on short screens.
+  - Fixed `FirewallView` empty-state overlap with the rules search/header row, removed Windows-only `.exe` file-picker and profile-checkbox gaps on macOS/Linux, and kept `TotalScanPopup` open/restored cleanly across quarantine confirmation modals.
+  - Wired `Slim` and `--profile ai-only` parity into `SimpleHomeView` / `SimpleHomePageViewModel` and `ShellViewModel` master defense state so `ai-only` endpoints never show permanent warnings for intentionally omitted OS Firewall/Privacy layers.
+  - Fixed `NanoHomePageViewModel.PauseAll` to pause dependent monitors cleanly, anchored `TrayNanoFlyoutWindow` to the active/cursor monitor, enabled horizontal scrolling for grouped rows in `ConnectionsView`, hid the orphan titlebar caption divider on macOS/Linux, and capped popup `MaxHeight` dynamically for 960px / 150% DPI screens.
+- **Release Packaging, ReadyToRun, Legal Notices & EU CRA SBOM:**
+  - Enabled `<PublishReadyToRun>true</PublishReadyToRun>` (`-p:PublishReadyToRun=true`) for Windows Service and Desktop release builds.
+  - Included `SECURITY.md`, `LockTier.McpGuard.exe`, `membridged.exe`, and `membridge-mcp.exe` (when present) in Windows Portable ZIPs, and bundled `.NET` runtime `LICENSE.TXT` and `THIRD-PARTY-NOTICES.TXT` in Linux and macOS packages.
+  - Extended CycloneDX SBOM generation with `membridge` (`Cargo.lock`), `LockTier.McpGuard`, and pinned `onnxruntime` versions (`1.32.0` / `osx-x64` `1.23.2`).
+- **In-App Copy, Docs & StatementTruth Guardrails:**
+  - Corrected `AboutLockTierView`, `PlansAndPricing`, `SupportView` / `SupportPageViewModel`, `SettingsView`, `shields-manifest.json`, `EnterpriseDeploymentKitGenerator`, `README.md`, and `docs/*.md` (`LockTierFilter / NetworkExtension`, `328,900+` Bloom IOCs, 12 AI harnesses, Dual-Specialist 6 surfaces, `--enterprise`, `system/com.locktier.service`, `C:\Program Files\LockTier\Service\LockTier.Service.exe`, and dynamic macOS archive lookup).
+
 ## What's in 1.4.0
 
 - **Single-Process Dual-Specialist Layer 13 Neural Behavioral AI (`schemaVersion: "2"` + `"1"` Fallback):**

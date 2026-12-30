@@ -36,7 +36,7 @@ From **Privacy Overview** or **Agent Health**, click **Apply Privacy Flags…** 
 When a harness shares the same inference domain for both chat completions and telemetry/device-check calls, route that tool through loopback `locktier gateway`:
 
 ```bash
-locktier gateway --profile ai-only --upstream https://api.anthropic.com --listen http://127.0.0.1:8787/ --mode block --redact
+locktier gateway --upstream https://api.anthropic.com --listen http://127.0.0.1:8787/ --mode block --redact
 ```
 
 - **Instant Local `HTTP 204` Telemetry Sinkhole (default ON; disable with `--no-telemetry-sinkhole`):** Known same-origin telemetry paths (`/api/event_logging/v2/batch`, `/api/event_logging/`, `/v1/rgstr`, `/api/v2/logs`, `/OneCollector/1.0`, `/v1/traces`, `/v1/metrics`) receive an immediate local `204 No Content` (<1 ms, 0 bytes egress) so clients never stall or retry in a loop. In `--mode audit`, requests are logged and forwarded.

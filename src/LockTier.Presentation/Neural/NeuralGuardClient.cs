@@ -60,8 +60,39 @@ public sealed class NeuralGuardClient : IDisposable
 
     private volatile string? _activeModelVersion;
     private volatile string _activeSchemaVersion = "1";
+    private volatile bool _textAgentEnabled = true;
+    private volatile bool _endpointNetEnabled = true;
 
     public string ActiveSchemaVersion => _activeSchemaVersion;
+
+    public bool TextAgentEnabled
+    {
+        get => _textAgentEnabled;
+        set => _textAgentEnabled = value;
+    }
+
+    public bool EndpointNetEnabled
+    {
+        get => _endpointNetEnabled;
+        set => _endpointNetEnabled = value;
+    }
+
+    public static bool IsTextAgentSurface(string? surface) =>
+        surface is not null &&
+        (surface.Equals("mcp_agent_tool", StringComparison.OrdinalIgnoreCase) ||
+         surface.Equals("clipboard_event", StringComparison.OrdinalIgnoreCase) ||
+         surface.Equals("gateway_dlp", StringComparison.OrdinalIgnoreCase) ||
+         surface.Equals("agent_command", StringComparison.OrdinalIgnoreCase));
+
+    public bool IsSurfaceEnabled(string? surface)
+    {
+        if (NeuralGuardSettingsStore.IsMdmForceOnActive())
+        {
+            return true;
+        }
+
+        return IsTextAgentSurface(surface) ? _textAgentEnabled : _endpointNetEnabled;
+    }
 
     internal string? SidecarPathOverrideForTests { get; set; }
 
@@ -83,6 +114,8 @@ public sealed class NeuralGuardClient : IDisposable
         });
 
         var saved = _settingsStore.Load();
+        _textAgentEnabled = saved.TextAgentEnabled;
+        _endpointNetEnabled = saved.EndpointNetEnabled;
         if (saved.AllowlistedAppFamilies is not null)
         {
             foreach (var app in saved.AllowlistedAppFamilies.Where(a => !string.IsNullOrWhiteSpace(a)))
@@ -245,128 +278,200 @@ public sealed class NeuralGuardClient : IDisposable
         // Remove any stale endpoint descriptor left behind by a previous boot or crash before starting.
         TryDeleteStaleEndpointDescriptor();
 
-        var port = AllocateLoopbackPort();
-        var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        var adminToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        const int maxPortAttempts = 3;
+        var lastFailureMessage = "locktier-neurald did not become ready in time.";
 
-        var psi = new ProcessStartInfo
+        for (var attempt = 0; attempt < maxPortAttempts; attempt++)
         {
-            FileName = sidecarPath,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            WindowStyle = ProcessWindowStyle.Hidden,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
-        psi.ArgumentList.Add("--bundle");
-        psi.ArgumentList.Add(modelDir);
-        psi.ArgumentList.Add("--port");
-        psi.ArgumentList.Add(port.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        psi.ArgumentList.Add("--threads");
-        psi.ArgumentList.Add("2");
-        ScrubSidecarEnvironment(psi.Environment);
-        psi.Environment["LOCKTIER_NEURAL_TOKEN"] = token;
-        psi.Environment["LOCKTIER_NEURAL_ADMIN_TOKEN"] = adminToken;
+            var port = AllocateLoopbackPort();
+            var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+            var adminToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
 
-        Process? proc;
-        nint jobHandle = 0;
-        try
-        {
-            proc = Process.Start(psi);
-            if (proc is null)
+            var psi = new ProcessStartInfo
             {
-                return (false, "Failed to start locktier-neurald process.");
-            }
+                FileName = sidecarPath,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            psi.ArgumentList.Add("--bundle");
+            psi.ArgumentList.Add(modelDir);
+            psi.ArgumentList.Add("--port");
+            psi.ArgumentList.Add(port.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            psi.ArgumentList.Add("--threads");
+            psi.ArgumentList.Add("2");
+            ScrubSidecarEnvironment(psi.Environment);
+            psi.Environment["LOCKTIER_NEURAL_TOKEN"] = token;
+            psi.Environment["LOCKTIER_NEURAL_ADMIN_TOKEN"] = adminToken;
 
+            Process? proc;
+            nint jobHandle = 0;
+            var startupStderr = new StringBuilder();
             try
             {
-                proc.PriorityClass = ProcessPriorityClass.BelowNormal;
-            }
-            catch
-            {
-            }
-
-            // Drain stdout/stderr asynchronously from launch so OS pipe buffers (~4 KB on Windows)
-            // can never stall locktier-neurald while keeping the last stderr lines for startup diagnostics.
-            var startupStderr = new StringBuilder();
-            proc.OutputDataReceived += (_, _) => { };
-            proc.ErrorDataReceived += (_, e) =>
-            {
-                if (e.Data is not null)
+                proc = Process.Start(psi);
+                if (proc is null)
                 {
-                    lock (startupStderr)
-                    {
-                        if (startupStderr.Length < 2048)
-                        {
-                            startupStderr.AppendLine(e.Data);
-                        }
-                    }
+                    return (false, "Failed to start locktier-neurald process.");
                 }
-            };
-            proc.BeginOutputReadLine();
-            proc.BeginErrorReadLine();
 
-            jobHandle = TryBindWindowsKillOnCloseJob(proc);
-        }
-        catch (Exception ex)
-        {
-            return (false, $"Could not start locktier-neurald: {ex.Message}");
-        }
-
-        lock (_sync)
-        {
-            CloseWindowsJobHandle(_windowsJobHandle);
-            _windowsJobHandle = jobHandle;
-            _sidecar = proc;
-            _port = port;
-            _sessionToken = token;
-            _adminToken = adminToken;
-            _workerCts?.Cancel();
-            _workerCts?.Dispose();
-            _workerCts = new CancellationTokenSource();
-        }
-
-        // Wait up to 20s for loopback /health readiness (cold boot + AV scan of onnxruntime.dll can exceed 4s).
-        for (var i = 0; i < 100; i++)
-        {
-            if (proc.HasExited)
-            {
-                var exitCode = -1;
                 try
                 {
-                    exitCode = proc.ExitCode;
+                    proc.PriorityClass = ProcessPriorityClass.BelowNormal;
                 }
                 catch
                 {
                 }
 
-                Stop();
-                return (false, $"locktier-neurald exited ({exitCode}).");
-            }
-
-            var health = await GetHealthAsync(ct).ConfigureAwait(false);
-            if (health.Running)
-            {
-                _activeSchemaVersion = string.Equals(health.SchemaVersion, "2", StringComparison.Ordinal) ? "2" : "1";
-                if (TryWriteEndpointDescriptor(port, token, proc.Id, _activeSchemaVersion))
+                // Drain stdout/stderr asynchronously from launch so OS pipe buffers (~4 KB on Windows)
+                // can never stall locktier-neurald while keeping the last stderr lines for startup diagnostics.
+                proc.OutputDataReceived += (_, _) => { };
+                proc.ErrorDataReceived += (_, e) =>
                 {
-                    lock (_sync)
+                    if (e.Data is not null)
                     {
-                        _ownedEndpointPid = proc.Id;
+                        lock (startupStderr)
+                        {
+                            if (startupStderr.Length < 2048)
+                            {
+                                startupStderr.AppendLine(e.Data);
+                            }
+                        }
                     }
-                }
-                _ = Task.Run(() => DrainQueueAsync(_workerCts!.Token), CancellationToken.None);
-                var edgeLabel = settings.EdgeJudgeEnabled
-                    ? "local CPU + opt-in zero-PII Edge Judge"
-                    : "100% local CPU · Edge Judge OFF";
-                return (true, $"LockTier Neural running (model v{health.ModelVersion}, {edgeLabel}).");
+                };
+                proc.BeginOutputReadLine();
+                proc.BeginErrorReadLine();
+
+                jobHandle = TryBindWindowsKillOnCloseJob(proc);
+            }
+            catch (Exception ex)
+            {
+                return (false, $"Could not start locktier-neurald: {ex.Message}");
             }
 
-            await Task.Delay(200, ct).ConfigureAwait(false);
+            lock (_sync)
+            {
+                CloseWindowsJobHandle(_windowsJobHandle);
+                _windowsJobHandle = jobHandle;
+                _sidecar = proc;
+                _port = port;
+                _sessionToken = token;
+                _adminToken = adminToken;
+                _workerCts?.Cancel();
+                _workerCts?.Dispose();
+                _workerCts = new CancellationTokenSource();
+            }
+
+            // Wait up to 20s for loopback /health readiness (cold boot + AV scan of onnxruntime.dll can exceed 4s).
+            var exitedEarly = false;
+            var exitCode = -1;
+            for (var i = 0; i < 100; i++)
+            {
+                if (proc.HasExited)
+                {
+                    exitedEarly = true;
+                    try
+                    {
+                        exitCode = proc.ExitCode;
+                    }
+                    catch
+                    {
+                    }
+
+                    break;
+                }
+
+                var health = await GetHealthAsync(ct).ConfigureAwait(false);
+                if (health.Running)
+                {
+                    _activeSchemaVersion = string.Equals(health.SchemaVersion, "2", StringComparison.Ordinal) ? "2" : "1";
+                    if (TryWriteEndpointDescriptor(port, token, proc.Id, _activeSchemaVersion))
+                    {
+                        lock (_sync)
+                        {
+                            _ownedEndpointPid = proc.Id;
+                        }
+                    }
+                    _ = Task.Run(() => DrainQueueAsync(_workerCts!.Token), CancellationToken.None);
+                    var edgeLabel = settings.EdgeJudgeEnabled
+                        ? "local CPU + opt-in zero-PII Edge Judge"
+                        : "100% local CPU · Edge Judge OFF";
+                    return (true, $"LockTier Neural running (model v{health.ModelVersion}, {edgeLabel}).");
+                }
+
+                await Task.Delay(200, ct).ConfigureAwait(false);
+            }
+
+            if (exitedEarly)
+            {
+                try
+                {
+                    proc.WaitForExit();
+                }
+                catch
+                {
+                }
+            }
+
+            var stderrSnippet = FormatTruncatedStartupStderr(startupStderr);
+            Stop();
+
+            if (exitedEarly)
+            {
+                lastFailureMessage = string.IsNullOrEmpty(stderrSnippet)
+                    ? $"locktier-neurald exited ({exitCode})."
+                    : $"locktier-neurald exited ({exitCode}): {stderrSnippet}";
+
+                if (attempt + 1 < maxPortAttempts && IsBindCollisionStderr(stderrSnippet))
+                {
+                    continue;
+                }
+
+                return (false, lastFailureMessage);
+            }
+
+            lastFailureMessage = string.IsNullOrEmpty(stderrSnippet)
+                ? "locktier-neurald did not become ready in time."
+                : $"locktier-neurald did not become ready in time: {stderrSnippet}";
+            return (false, lastFailureMessage);
         }
 
-        Stop();
-        return (false, "locktier-neurald did not become ready in time.");
+        return (false, lastFailureMessage);
+    }
+
+    private static string FormatTruncatedStartupStderr(StringBuilder startupStderr)
+    {
+        string raw;
+        lock (startupStderr)
+        {
+            raw = startupStderr.ToString();
+        }
+
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return string.Empty;
+        }
+
+        var singleLine = raw.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        return singleLine.Length <= 320 ? singleLine : singleLine[..320] + "...";
+    }
+
+    private static bool IsBindCollisionStderr(string stderrSnippet)
+    {
+        if (string.IsNullOrWhiteSpace(stderrSnippet))
+        {
+            return false;
+        }
+
+        return stderrSnippet.Contains("address already in use", StringComparison.OrdinalIgnoreCase) ||
+               stderrSnippet.Contains("EADDRINUSE", StringComparison.OrdinalIgnoreCase) ||
+               stderrSnippet.Contains("only one usage of each socket address", StringComparison.OrdinalIgnoreCase) ||
+               stderrSnippet.Contains("10048", StringComparison.OrdinalIgnoreCase) ||
+               (stderrSnippet.Contains("bind", StringComparison.OrdinalIgnoreCase) &&
+                (stderrSnippet.Contains("port", StringComparison.OrdinalIgnoreCase) ||
+                 stderrSnippet.Contains("127.0.0.1", StringComparison.OrdinalIgnoreCase)));
     }
 
     public void Stop()
@@ -420,6 +525,11 @@ public sealed class NeuralGuardClient : IDisposable
     public bool TryEnqueue(NormalizedBehaviorEvent ev)
     {
         if (_disposed || !IsRunning || ev is null)
+        {
+            return false;
+        }
+
+        if (!IsSurfaceEnabled(ev.Surface))
         {
             return false;
         }
@@ -546,6 +656,11 @@ public sealed class NeuralGuardClient : IDisposable
     public async Task<NeuralScoreResult?> ScoreAsync(NormalizedBehaviorEvent ev, CancellationToken ct = default)
     {
         if (!IsRunning) return null;
+        if (!ev.EntityId.StartsWith("neural-self-test-", StringComparison.OrdinalIgnoreCase) &&
+            !IsSurfaceEnabled(ev.Surface))
+        {
+            return null;
+        }
         if (IsAllowlisted(ev.AppFamily)) return null;
 
         int port;
@@ -672,18 +787,63 @@ public sealed class NeuralGuardClient : IDisposable
         return Path.Combine(baseDir, "LockTier", "neurald-endpoint.json");
     }
 
+    private static readonly NeuralGuardSettingsStore DefaultSidecarSettingsStore = new();
+    private static long _sidecarSettingsLoadedAtMs = -1;
+    private static bool _cachedSidecarTextAgentEnabled = true;
+    private static bool _cachedSidecarEndpointNetEnabled = true;
+
+    internal static bool IsSidecarSurfaceEnabled(string? surface, NeuralGuardSettingsStore? settingsStore = null)
+    {
+        if (NeuralGuardSettingsStore.IsMdmForceOnActive())
+        {
+            return true;
+        }
+
+        if (settingsStore is not null)
+        {
+            var settings = settingsStore.Load();
+            return IsTextAgentSurface(surface) ? settings.TextAgentEnabled : settings.EndpointNetEnabled;
+        }
+
+        var nowMs = Environment.TickCount64;
+        var loadedAt = Volatile.Read(ref _sidecarSettingsLoadedAtMs);
+        if (loadedAt < 0 || nowMs - loadedAt >= 5000)
+        {
+            var settings = DefaultSidecarSettingsStore.Load();
+            Volatile.Write(ref _cachedSidecarTextAgentEnabled, settings.TextAgentEnabled);
+            Volatile.Write(ref _cachedSidecarEndpointNetEnabled, settings.EndpointNetEnabled);
+            Volatile.Write(ref _sidecarSettingsLoadedAtMs, nowMs);
+        }
+
+        return IsTextAgentSurface(surface)
+            ? Volatile.Read(ref _cachedSidecarTextAgentEnabled)
+            : Volatile.Read(ref _cachedSidecarEndpointNetEnabled);
+    }
+
     /// <summary>
     /// Connects to an already-warm <c>locktier-neurald</c> loopback sidecar discovered via
     /// <c>neurald-endpoint.json</c> (verifying symlink safety and live PID) so headless
     /// <c>locktier mcp-wrap</c> and agent hooks share one warm ONNX runtime in ~2 ms.
     /// </summary>
-    public static async Task<NeuralScoreResult?> TryScoreViaRunningSidecarAsync(
+    public static Task<NeuralScoreResult?> TryScoreViaRunningSidecarAsync(
         NormalizedBehaviorEvent ev,
         int timeoutMs = 45,
         string? descriptorPath = null,
+        CancellationToken ct = default) =>
+        TryScoreViaRunningSidecarAsync(ev, timeoutMs, descriptorPath, settingsStore: null, ct);
+
+    public static async Task<NeuralScoreResult?> TryScoreViaRunningSidecarAsync(
+        NormalizedBehaviorEvent ev,
+        int timeoutMs,
+        string? descriptorPath,
+        NeuralGuardSettingsStore? settingsStore,
         CancellationToken ct = default)
     {
         if (ev is null) return null;
+        if (!IsSidecarSurfaceEnabled(ev.Surface, settingsStore))
+        {
+            return null;
+        }
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
         linked.CancelAfter(Math.Clamp(timeoutMs, 10, 2000));
         if (linked.IsCancellationRequested)
@@ -802,20 +962,14 @@ public sealed class NeuralGuardClient : IDisposable
 
         var parentLower = (ev.ParentClass ?? string.Empty).Trim().ToLowerInvariant();
         var appLower = (ev.AppFamily ?? string.Empty).Trim().ToLowerInvariant();
-        var appCategory = parentLower switch
-        {
-            "system" => "system",
-            "ide" => "ide",
-            "browser" => "browser",
-            "ai_agent" => "ai_agent",
-            "shell" => "shell",
-            "web_server" => "web_server",
-            _ => appLower.Contains("locktier", StringComparison.Ordinal) ? "security_tool" : "unknown",
-        };
+        var appCategory = ClassifyAppCategory(appLower, parentLower);
 
-        var signatureTier = ev.IsSignedBinary
-            ? (ev.IsSystemDir ? "os_trusted" : "signed")
-            : (ev.UserTrustedApp ? "adhoc" : "unsigned");
+        var signatureChecked = ev.IsSignedBinary || ev.IsSystemDir || ev.SignatureChecked;
+        var signatureTier = !signatureChecked
+            ? "unchecked"
+            : ev.IsSignedBinary
+                ? (ev.IsSystemDir ? "os_trusted" : "signed")
+                : (ev.UserTrustedApp ? "adhoc" : "unsigned");
 
         var pathTrustTier = ev.IsTempOrDownloads
             ? "temp"
@@ -830,6 +984,8 @@ public sealed class NeuralGuardClient : IDisposable
             ? "admin"
             : (isMcp && !ev.SuppressPipeChains ? "exec" : (isMcp ? "write" : "read_only"));
 
+        float? deltaTMs = double.IsFinite(ev.DeltaTMs) && ev.DeltaTMs >= 0 ? (float)ev.DeltaTMs : null;
+
         return JsonSerializer.Serialize(new
         {
             entityId = safeEntityId,
@@ -838,7 +994,7 @@ public sealed class NeuralGuardClient : IDisposable
             domain = boundedDomain,
             appCategory,
             signatureTier,
-            signatureChecked = true,
+            signatureChecked,
             pathTrustTier,
             isTempStaging = ev.IsTempOrDownloads,
             realParentRisk = string.IsNullOrWhiteSpace(parentLower) ? "unknown" : parentLower,
@@ -856,9 +1012,31 @@ public sealed class NeuralGuardClient : IDisposable
             dlpSecretHitCount = Math.Max(0, ev.DlpHitCount),
             paymentIntentFlag = ev.PaymentIntentFlag,
             mcpSchemaAnomaly = isMcp && !ev.McpSchemaPinned,
-            deltaTMs = double.IsFinite(ev.DeltaTMs) && ev.DeltaTMs >= 0 ? (float)ev.DeltaTMs : 1000.0f,
+            deltaTMs,
             stateless = false,
+            suppressPipeChains = ev.SuppressPipeChains,
         }, JsonOptions);
+    }
+
+    internal static string ClassifyAppCategory(string appLower, string parentLower)
+    {
+        if (appLower.Contains("locktier", StringComparison.Ordinal)) return "security_tool";
+        if (appLower is "chrome" or "msedge" or "firefox" or "brave" or "vivaldi" or "opera" or "arc" or "zen" or "safari") return "browser";
+        if (appLower is "code" or "cursor" or "windsurf" or "devin" or "rider" or "devenv" or "idea64" or "antigravity" or "language_server") return "ide";
+        if (appLower is "claude" or "codex" or "opencode" or "gemini" or "aider" or "openclaw") return "ai_agent";
+        if (appLower is "powershell" or "pwsh" or "cmd" or "bash" or "zsh" or "sh" or "wt") return "shell";
+        if (appLower is "discord" or "spotify" or "steam" or "telegram" or "zoom" or "teams" or "slack" or "obs64") return "comms_media";
+        if (appLower is "svchost" or "systemd" or "launchd" or "explorer" or "lsass") return "system";
+        return parentLower switch
+        {
+            "system" => "system",
+            "ide" => "ide",
+            "browser" => "browser",
+            "ai_agent" => "ai_agent",
+            "shell" => "shell",
+            "web_server" => "web_server",
+            _ => "unknown",
+        };
     }
 
     private static string BuildScorePayloadJson(NormalizedBehaviorEvent ev)
@@ -1866,7 +2044,7 @@ public sealed class NeuralGuardClient : IDisposable
             {
                 Timeout = EdgeJudgeTimeout,
             };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("LockTier-NeuralGuard/1.3");
+            client.DefaultRequestHeaders.UserAgent.ParseAdd($"LockTier-NeuralGuard/{typeof(NeuralGuardClient).Assembly.GetName().Version?.ToString(3) ?? "1.4.0"}");
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeoutCts.CancelAfter(EdgeJudgeTimeout);
 
@@ -2048,7 +2226,7 @@ public sealed class NeuralGuardClient : IDisposable
         {
             using var handler = new SocketsHttpHandler { AllowAutoRedirect = false, ConnectTimeout = TimeSpan.FromSeconds(5) };
             using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("LockTier-NeuralGuard/1.4");
+            client.DefaultRequestHeaders.UserAgent.ParseAdd($"LockTier-NeuralGuard/{typeof(NeuralGuardClient).Assembly.GetName().Version?.ToString(3) ?? "1.4.0"}");
 
             foreach (var candidateUrl in candidateUrls)
             {
@@ -2298,7 +2476,7 @@ public sealed class NeuralGuardClient : IDisposable
                 ConnectTimeout = TimeSpan.FromSeconds(4),
             };
             using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(5) };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("LockTier-NeuralGuard/1.3");
+            client.DefaultRequestHeaders.UserAgent.ParseAdd($"LockTier-NeuralGuard/{typeof(NeuralGuardClient).Assembly.GetName().Version?.ToString(3) ?? "1.4.0"}");
             var json = JsonSerializer.Serialize(new
             {
                 family = signal.Family,
@@ -2385,7 +2563,7 @@ public sealed class NeuralGuardClient : IDisposable
                 ConnectTimeout = TimeSpan.FromSeconds(10),
             };
             using var dlHttp = new HttpClient(dlHandler) { Timeout = TimeSpan.FromSeconds(60) };
-            dlHttp.DefaultRequestHeaders.UserAgent.ParseAdd("LockTier-NeuralGuard/1.3");
+            dlHttp.DefaultRequestHeaders.UserAgent.ParseAdd($"LockTier-NeuralGuard/{typeof(NeuralGuardClient).Assembly.GetName().Version?.ToString(3) ?? "1.4.0"}");
 
             const long maxArtifactBytes = 16 * 1024 * 1024;
             async Task<(bool Ok, string? Error)> DownloadArtifactAsync(string fileName)
@@ -2488,8 +2666,12 @@ public sealed class NeuralGuardClient : IDisposable
                 foreach (var fileName in filesToPromote)
                 {
                     var destPath = Path.Combine(targetDir, fileName);
-                    var tmpPath = destPath + ".stage.tmp";
-                    File.Copy(Path.Combine(stagingDir, fileName), tmpPath, overwrite: true);
+                    var tmpPath = destPath + $".{Guid.NewGuid():N}.stage.tmp";
+                    using (var src = new FileStream(Path.Combine(stagingDir, fileName), FileMode.Open, FileAccess.Read, FileShare.Read))
+                    using (var dst = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        src.CopyTo(dst);
+                    }
                     promotedTemps.Add((tmpPath, destPath));
                 }
 

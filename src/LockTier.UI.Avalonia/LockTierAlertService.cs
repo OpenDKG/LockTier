@@ -37,6 +37,7 @@ public static class LockTierAlertService
     private static Func<Window?>? _windowProvider;
     private static Action? _showWindow;
     private static Action<Type, IReadOnlyList<string>>? _navigate;
+    private static bool _allowWhenWindowNull;
     private static Window? _current;
     private static bool _currentIsForced;
     private static long _currentShownAtTicks;
@@ -114,11 +115,13 @@ public static class LockTierAlertService
     public static void Configure(
         Func<Window?> windowProvider,
         Action showWindow,
-        Action<Type, IReadOnlyList<string>>? navigate = null)
+        Action<Type, IReadOnlyList<string>>? navigate = null,
+        bool allowWhenWindowNull = false)
     {
         _windowProvider = windowProvider ?? throw new ArgumentNullException(nameof(windowProvider));
         _showWindow = showWindow ?? throw new ArgumentNullException(nameof(showWindow));
         _navigate = navigate;
+        _allowWhenWindowNull = allowWhenWindowNull;
     }
 
     public static void Show(
@@ -257,7 +260,7 @@ public static class LockTierAlertService
         var window = _windowProvider?.Invoke();
         if (window is null)
         {
-            return false;
+            return _allowWhenWindowNull;
         }
 
         // Critical threats (malware, ransomware, ClickFix, Crypto-Clipper, High-Conf Neural) still
@@ -421,7 +424,7 @@ public static class LockTierAlertService
             };
         }
 
-        var toast = BuildWindow(next);
+        var (toast, startTimers) = BuildWindow(next);
         _current = toast;
         _currentIsForced = next.Force;
         _currentShownAtTicks = Environment.TickCount64;
@@ -439,6 +442,7 @@ public static class LockTierAlertService
         try
         {
             toast.Show();
+            startTimers();
         }
         catch
         {
@@ -459,7 +463,7 @@ public static class LockTierAlertService
 
     private static readonly Lazy<Cursor> HandCursor = new(static () => new Cursor(StandardCursorType.Hand));
 
-    private static Window BuildWindow(AlertRequest request)
+    private static (Window Toast, Action StartTimers) BuildWindow(AlertRequest request)
     {
         var toast = new Window
         {
@@ -621,8 +625,16 @@ public static class LockTierAlertService
             timer.Stop();
             toast.Close();
         };
-        timer.Start();
-        maxWatchdog.Start();
+        // Start timers only after toast.Show() succeeds so a failed Show() never leaks active DispatcherTimers.
+        void StartTimers()
+        {
+            if (!closed)
+            {
+                timer.Start();
+                maxWatchdog.Start();
+            }
+        }
+
         toast.PointerEntered += (_, _) => timer.Stop();
         toast.PointerExited += (_, _) =>
         {
@@ -637,7 +649,7 @@ public static class LockTierAlertService
             timer.Stop();
             maxWatchdog.Stop();
         };
-        return toast;
+        return (toast, StartTimers);
     }
 
     private static void Position(Window toast)

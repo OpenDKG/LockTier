@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Net;
+using System.Net.NetworkInformation;
 using LockTier.Contracts.Privacy;
 
 namespace LockTier.Service.Hosting.Dns;
@@ -113,6 +114,11 @@ public static class UpstreamRediscovery
 
         if (!string.IsNullOrWhiteSpace(settings.UpstreamDns))
         {
+            if (streak >= FailureStreakThreshold)
+            {
+                server.RecycleDohConnections(force: false);
+            }
+
             return false;
         }
 
@@ -123,6 +129,7 @@ public static class UpstreamRediscovery
         {
             if (streak >= FailureStreakThreshold)
             {
+                server.RecycleDohConnections(force: false);
                 log($"upstreams unchanged ({server.Upstream}) after {streak} consecutive failures");
             }
 
@@ -136,10 +143,17 @@ public static class UpstreamRediscovery
         return true;
     }
 
+    internal static bool IsStaticDohConfigured(DnsProxyServer server, PrivacyShieldSettings settings) =>
+        !string.IsNullOrWhiteSpace(settings.UpstreamDns) &&
+        server.Targets.Count > 0 &&
+        server.Targets.All(target => target.IsDoh);
+
     /// <summary>
     /// Watches <paramref name="server"/> until <paramref name="cancellationToken"/> fires: ticks
     /// every <see cref="FailingPollInterval"/>, runs <see cref="Rediscover"/> when
-    /// <see cref="IsDue"/>. Only platforms that redirect system DNS start this.
+    /// <see cref="IsDue"/> or when <see cref="NetworkChange.NetworkAddressChanged"/> fires.
+    /// When static DoH upstreams are configured, avoids spawning OS DNS inspection subprocesses
+    /// every 10s idle / 2s offline and only refreshes preserved system resolvers on network changes.
     /// </summary>
     public static async Task WatchAsync(
         DnsProxyServer server,
@@ -153,27 +167,68 @@ public static class UpstreamRediscovery
         ArgumentNullException.ThrowIfNull(log);
         ArgumentNullException.ThrowIfNull(settings);
 
-        log($"upstream rediscovery active: every {PollInterval.TotalSeconds:0} s, every {FailingPollInterval.TotalSeconds:0} s after {FailureStreakThreshold} consecutive upstream failures");
-        var last = DateTimeOffset.UtcNow;
-        while (!cancellationToken.IsCancellationRequested)
+        var staticDoh = IsStaticDohConfigured(server, settings);
+        log(staticDoh
+            ? "upstream rediscovery active: event-driven on network changes (static DoH upstream configured; idle polling disabled)"
+            : $"upstream rediscovery active: every {PollInterval.TotalSeconds:0} s, every {FailingPollInterval.TotalSeconds:0} s after {FailureStreakThreshold} consecutive upstream failures");
+
+        using var networkChangedSignal = new SemaphoreSlim(0, 1);
+        void OnNetworkChanged(object? sender, EventArgs e)
         {
-            try
+            if (networkChangedSignal.CurrentCount == 0)
             {
-                await Task.Delay(FailingPollInterval, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    networkChangedSignal.Release();
+                }
+                catch (SemaphoreFullException)
+                {
+                }
+                catch (ObjectDisposedException)
+                {
+                }
             }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
+        }
 
-            var now = DateTimeOffset.UtcNow;
-            if (!IsDue(last, now, server.UpstreamFailureStreak))
+        NetworkChange.NetworkAddressChanged += OnNetworkChanged;
+        try
+        {
+            var last = DateTimeOffset.UtcNow;
+            while (!cancellationToken.IsCancellationRequested)
             {
-                continue;
-            }
+                bool signaled;
+                try
+                {
+                    if (staticDoh)
+                    {
+                        await networkChangedSignal.WaitAsync(cancellationToken).ConfigureAwait(false);
+                        signaled = true;
+                    }
+                    else
+                    {
+                        signaled = await networkChangedSignal
+                            .WaitAsync(FailingPollInterval, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
 
-            last = now;
-            Rediscover(server, platform, log, settings);
+                var now = DateTimeOffset.UtcNow;
+                if (!signaled && !IsDue(last, now, server.UpstreamFailureStreak))
+                {
+                    continue;
+                }
+
+                last = now;
+                Rediscover(server, platform, log, settings);
+            }
+        }
+        finally
+        {
+            NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
         }
     }
 }

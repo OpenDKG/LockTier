@@ -30,6 +30,12 @@ internal static class ServiceInstaller
             return 5;
         }
 
+        // Stop any running LockTier.Service BEFORE hardening ProgramData or reading/writing
+        // protection.json so an older LocalSystem service cannot hold a sharing lock or overwrite
+        // saved Allow/Block decisions during an in-place upgrade.
+        ClearRecoveryActions();
+        StopExisting(TimeSpan.FromSeconds(45));
+
         // Harden ProgramData before writing the allowed SID, so a planted directory or a
         // pre-created protection.json.tmp cannot decide who may connect to the pipe.
         MachineStateSecurity.HardenProgramData();
@@ -62,7 +68,13 @@ internal static class ServiceInstaller
 
         if (!string.IsNullOrWhiteSpace(sid) || enableShield)
         {
-            var current = store.Load();
+            if (!store.TryLoad(out var current))
+            {
+                Console.Error.WriteLine("Existing shield settings could not be read safely; refusing to overwrite saved Allow/Block decisions.");
+                ServiceInstallLog.Write("install failed: TryLoad(protection.json) failed on existing file; aborting to preserve saved decisions.");
+                return 6;
+            }
+
             // H19: Preserve an existing pipe owner SID on reinstall unless an explicit --allow-sid
             // override was passed by the caller, so running setup under another admin does not
             // silently lock out the original desktop owner.
@@ -98,7 +110,20 @@ internal static class ServiceInstaller
             // H19: Never overwrite an existing hardened Privacy Shield configuration on reinstall/upgrade.
             // Merge/preserve custom blockedDomains, upstreamDns, DoH, and adapter settings instead.
             var hasExistingPrivacy = File.Exists(privacyStore.SettingsPath);
-            var existingPrivacy = hasExistingPrivacy ? privacyStore.Load() : null;
+            PrivacyShieldSettings? existingPrivacy = null;
+            if (hasExistingPrivacy)
+            {
+                if (privacyStore.TryLoad(out var parsedPrivacy))
+                {
+                    existingPrivacy = parsedPrivacy;
+                }
+                else
+                {
+                    var backupPath = privacyStore.BackupCorruptFile();
+                    ServiceInstallLog.Write(
+                        $"install warning: corrupt or empty privacy-shield.json backed up to '{backupPath ?? "failed"}'; restoring Balanced defaults");
+                }
+            }
             var privacySettings = existingPrivacy is not null
                 ? existingPrivacy with
                 {
@@ -185,7 +210,7 @@ internal static class ServiceInstaller
         {
             var create = RunSc(
                 $"create {ServiceInfo.ServiceName} binPath= \"\\\"{target}\\\"\" start= auto " +
-                $"DisplayName= \"LockTier Service\"");
+                $"depend= BFE/mpssvc DisplayName= \"LockTier Service\"");
 
             if (create is not 0 and not 1073)
             {
@@ -196,8 +221,8 @@ internal static class ServiceInstaller
             }
         }
 
-        // Existing installs keep their old binPath after sc create returns 1073.
-        _ = RunSc($"config {ServiceInfo.ServiceName} binPath= \"\\\"{target}\\\"\"");
+        // Existing installs keep their old binPath/dependencies after sc create returns 1073.
+        _ = RunSc($"config {ServiceInfo.ServiceName} binPath= \"\\\"{target}\\\"\" depend= BFE/mpssvc");
         _ = RunSc($"description {ServiceInfo.ServiceName} \"LockTier - Free Open-Source Network & AI Agent Security\"");
         _ = RunSc($"failure {ServiceInfo.ServiceName} reset= 86400 actions= restart/1000/restart/2000/restart/5000");
         _ = RunSc($"failureflag {ServiceInfo.ServiceName} 1");
@@ -264,35 +289,57 @@ internal static class ServiceInstaller
         ClearRecoveryActions();
 
         var cleanupFailed = false;
-        try
+        using (var firewall = new Infrastructure.Windows.Firewall.WindowsFirewallPolicyAdapter())
         {
-            using var firewall = new Infrastructure.Windows.Firewall.WindowsFirewallPolicyAdapter();
-            var ownedRules = firewall.ListOwnedRulesAsync(CancellationToken.None).GetAwaiter().GetResult();
-            foreach (var rule in ownedRules)
+            try
             {
-                try
+                var ownedRules = firewall.ListOwnedRulesAsync(CancellationToken.None).GetAwaiter().GetResult();
+                foreach (var rule in ownedRules)
                 {
-                    var removed = firewall
-                        .RemoveCapturedOwnedRuleAsync(rule.ManagedRuleId, rule.Spec.Direction, CancellationToken.None)
-                        .GetAwaiter()
-                        .GetResult();
-                    if (!removed.Success)
+                    try
+                    {
+                        var removed = firewall
+                            .RemoveCapturedOwnedRuleAsync(rule.ManagedRuleId, rule.Spec.Direction, CancellationToken.None)
+                            .GetAwaiter()
+                            .GetResult();
+                        if (!removed.Success)
+                        {
+                            cleanupFailed = true;
+                            ServiceInstallLog.Write($"uninstall: could not remove firewall rule {rule.OsRuleName}: {removed.ErrorMessage}");
+                        }
+                    }
+                    catch (Exception exception)
                     {
                         cleanupFailed = true;
-                        ServiceInstallLog.Write($"uninstall: could not remove firewall rule {rule.OsRuleName}: {removed.ErrorMessage}");
+                        ServiceInstallLog.Write($"uninstall: failed removing firewall rule {rule.OsRuleName}: {exception.Message}");
                     }
                 }
-                catch (Exception exception)
+            }
+            catch (Exception exception)
+            {
+                cleanupFailed = true;
+                ServiceInstallLog.Write($"uninstall: firewall rule cleanup failed: {exception.Message}");
+            }
+
+            // Explicitly remove WFP port-853 TCP/UDP filters and delete LockTier's WFP sublayer
+            // in an isolated try/catch so COM firewall errors never block kernel WFP cleanup.
+            try
+            {
+                var wfpCleanup = firewall
+                    .CleanupPort853WfpStateAsync(CancellationToken.None)
+                    .GetAwaiter()
+                    .GetResult();
+                if (!wfpCleanup.Success)
                 {
                     cleanupFailed = true;
-                    ServiceInstallLog.Write($"uninstall: failed removing firewall rule {rule.OsRuleName}: {exception.Message}");
+                    ServiceInstallLog.Write($"uninstall: could not remove WFP port-853 filters/sublayer: {wfpCleanup.ErrorMessage}");
                 }
             }
-        }
-        catch (Exception exception)
-        {
-            cleanupFailed = true;
-            ServiceInstallLog.Write($"uninstall: firewall rule cleanup failed: {exception.Message}");
+            catch (Exception exception)
+            {
+                cleanupFailed = true;
+                ServiceInstallLog.Write($"uninstall: WFP port-853 cleanup failed: {exception.Message}");
+            }
         }
 
         try

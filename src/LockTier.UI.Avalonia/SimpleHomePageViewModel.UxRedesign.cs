@@ -77,21 +77,30 @@ public sealed partial class SimpleHomePageViewModel
         var dnsOn = PrivacyShield.Enabled;
         var deviceOn = DeviceShield?.ClipboardShieldEnabled == true;
 
-        return
-        [
-            new("agent", "Agent", agentBlock ? "BLK" : agentAudit ? "AUD" : "OFF",
-                agentBlock ? "ok" : agentAudit ? "warn" : "idle", agentBlock),
-            new("guard", "Guard", guardBlock ? "BLK" : guardAudit ? "AUD" : "OFF",
-                guardBlock ? "ok" : guardAudit ? "warn" : "idle", guardBlock),
-            new("neural", "Neural", neuralOn ? "ON" : "OFF",
-                neuralOn ? "ok" : "idle", neuralOn),
-            new("firewall", "Firewall", fwOn ? "ON" : "OFF",
-                fwOn ? "ok" : "idle", fwOn),
-            new("privacy", "Privacy", dnsOn ? "ON" : "OFF",
-                dnsOn ? "ok" : "idle", dnsOn),
-            new("device", "Device", deviceOn ? "ON" : "OFF",
-                deviceOn ? "ok" : "idle", deviceOn),
-        ];
+        var segments = new List<MiniRingSegment>(6);
+        if (!IsSlimInstallProfile)
+        {
+            segments.Add(new("agent", "Agent", agentBlock ? "BLK" : agentAudit ? "AUD" : "OFF",
+                agentBlock ? "ok" : agentAudit ? "warn" : "idle", agentBlock));
+        }
+
+        segments.Add(new("guard", "Guard", guardBlock ? "BLK" : guardAudit ? "AUD" : "OFF",
+            guardBlock ? "ok" : guardAudit ? "warn" : "idle", guardBlock));
+        segments.Add(new("neural", "Neural", neuralOn ? "ON" : "OFF",
+            neuralOn ? "ok" : "idle", neuralOn));
+
+        if (!IsAiOnlyInstallProfile)
+        {
+            segments.Add(new("firewall", "Firewall", fwOn ? "ON" : "OFF",
+                fwOn ? "ok" : "idle", fwOn));
+            segments.Add(new("privacy", "Privacy", dnsOn ? "ON" : "OFF",
+                dnsOn ? "ok" : "idle", dnsOn));
+        }
+
+        segments.Add(new("device", "Device", deviceOn ? "ON" : "OFF",
+            deviceOn ? "ok" : "idle", deviceOn));
+
+        return segments.ToArray();
     }
 
     private void InvalidateRingCache()
@@ -99,15 +108,16 @@ public sealed partial class SimpleHomePageViewModel
         _cachedRingSegments = null;
         OnPropertyChanged(nameof(RingSegments));
         OnPropertyChanged(nameof(RingActiveCount));
+        OnPropertyChanged(nameof(RingTotalCount));
         OnPropertyChanged(nameof(RingActivityPulseRatio));
         OnPropertyChanged(nameof(RingTotalBlocked));
     }
 
     public int RingActiveCount => RingSegments.Count(s => s.IsActive);
 
-    public double RingActivityPulseRatio => Math.Clamp(RingActiveCount / 6.0, 0.08, 1.0);
+    public double RingActivityPulseRatio => Math.Clamp(RingActiveCount / (double)Math.Max(1, RingTotalCount), 0.08, 1.0);
 
-    public int RingTotalCount => 6;
+    public int RingTotalCount => Math.Max(1, RingSegments.Count);
 
     public int RingTotalBlocked =>
         Agents.BlockedFindingCount + (ThreatShield?.BlockedHitCount ?? 0);
@@ -149,32 +159,40 @@ public sealed partial class SimpleHomePageViewModel
 
     public bool HasNoPendingDecisions => !Firewall.HasPending;
 
-    public bool IsHeroToneCritical =>
-        !Firewall.ProtectionKnown || (!Firewall.ShieldEnabled && RingActiveCount == 0);
+    public bool IsHeroToneCritical => IsAiOnlyInstallProfile
+        ? RingActiveCount == 0
+        : !Firewall.ProtectionKnown || (!Firewall.ShieldEnabled && RingActiveCount == 0);
 
-    public bool IsHeroToneSuccess =>
-        !IsHeroToneCritical &&
-        Firewall.ProtectionKnown &&
-        Firewall.ShieldEnabled &&
-        !IsShieldUnverified &&
-        !Firewall.HasPending &&
-        PrivacyShield.Enabled &&
-        (ThreatShield is null || ThreatShield.IsBlockMode) &&
-        (DeviceShield is null || DeviceShield.ClipboardShieldEnabled) &&
-        (Neural is null || Neural.IsNeuralOn);
+    public bool IsHeroToneSuccess => IsAiOnlyInstallProfile
+        ? !IsHeroToneCritical &&
+          Agents.Security.BlackboxModeIsBlock &&
+          (ThreatShield is null || ThreatShield.IsBlockMode) &&
+          (DeviceShield is null || DeviceShield.ClipboardShieldEnabled) &&
+          (Neural is null || Neural.IsNeuralOn)
+        : !IsHeroToneCritical &&
+          Firewall.ProtectionKnown &&
+          Firewall.ShieldEnabled &&
+          !IsShieldUnverified &&
+          !Firewall.HasPending &&
+          PrivacyShield.Enabled &&
+          (ThreatShield is null || ThreatShield.IsBlockMode) &&
+          (DeviceShield is null || DeviceShield.ClipboardShieldEnabled) &&
+          (Neural is null || Neural.IsNeuralOn);
 
     public bool IsHeroToneWarning => !IsHeroToneSuccess && !IsHeroToneCritical;
 
-    public bool IsPendingSectionAllClear =>
-        HasNoPendingDecisions &&
-        Firewall.ProtectionKnown &&
-        Firewall.ShieldEnabled &&
-        !IsShieldUnverified;
+    public bool IsPendingSectionAllClear => IsAiOnlyInstallProfile
+        ? true
+        : HasNoPendingDecisions &&
+          Firewall.ProtectionKnown &&
+          Firewall.ShieldEnabled &&
+          !IsShieldUnverified;
 
-    public bool IsPendingSectionWarning => HasNoPendingDecisions && !IsPendingSectionAllClear;
+    public bool IsPendingSectionWarning => !IsAiOnlyInstallProfile && HasNoPendingDecisions && !IsPendingSectionAllClear;
 
-    public string PendingEmptyHeadlineText =>
-        !Firewall.ProtectionKnown
+    public string PendingEmptyHeadlineText => IsAiOnlyInstallProfile
+        ? "AI-Only mode — OS Firewall prompts are intentionally disabled"
+        : !Firewall.ProtectionKnown
             ? "Firewall status unknown — unable to monitor app approvals"
             : !Firewall.ShieldEnabled
                 ? "Firewall is off — outbound app approvals are paused"
@@ -182,8 +200,9 @@ public sealed partial class SimpleHomePageViewModel
                     ? "Firewall enforcement not verified — open Firewall to check"
                     : "All clear — no apps waiting for approval";
 
-    public string PendingEmptyDetailText =>
-        !Firewall.ProtectionKnown
+    public string PendingEmptyDetailText => IsAiOnlyInstallProfile
+        ? "Your existing corporate EDR/firewall handles OS sockets while LockTier protects AI agents, MCP servers, and Neural AI."
+        : !Firewall.ProtectionKnown
             ? "Open Firewall to reconnect the local service and verify protection."
             : !Firewall.ShieldEnabled
                 ? "Turn on Firewall Shield above to review and control outbound app connections."
@@ -259,6 +278,7 @@ public sealed partial class SimpleHomePageViewModel
         _cachedRingSegments = null;
         OnPropertyChanged(nameof(RingSegments));
         OnPropertyChanged(nameof(RingActiveCount));
+        OnPropertyChanged(nameof(RingTotalCount));
         OnPropertyChanged(nameof(RingActivityPulseRatio));
         OnPropertyChanged(nameof(RingTotalBlocked));
         OnPropertyChanged(nameof(IsAgentGuardOn));

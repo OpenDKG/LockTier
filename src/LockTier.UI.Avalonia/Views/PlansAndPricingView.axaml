@@ -49,7 +49,7 @@
             </Grid>
             <Border Height="1" Background="{DynamicResource LockTier.Border}" />
             <StackPanel Spacing="6">
-              <controls:LockTierSelectableTextBlock Text="• All 13 local protection layers (OS Firewall, Privacy Shield DoH DNS + AI Telemetry, Threat Shield, Native 11-harness Agent Guard, mcp-wrap SHA-256 pinning)" FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+              <controls:LockTierSelectableTextBlock Text="• All 13 local protection layers (OS Firewall, Privacy Shield DoH DNS + AI Telemetry, Threat Shield, Native 12-harness Agent Guard, mcp-wrap SHA-256 pinning)" FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
               <controls:LockTierSelectableTextBlock Text="• Unlimited local CPU Neural AI (Layer 13) for personal, educational &amp; non-commercial use" FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
               <controls:LockTierSelectableTextBlock Text="• Layer 10 ClickFix / ConsentFix / FileFix 2.0 &amp; Crypto-Clipper Shield + Layer 11 Agent Secret Vault + Layer 12 OS Hardening" FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
               <controls:LockTierSelectableTextBlock Text="• 12-browser &amp; IDE extension audits + Multi-Rail x402 / ERC-8183 / Stripe MPP Payment Guard + locktier inspect canary CLI" FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
@@ -143,13 +143,13 @@
         <StackPanel Spacing="10">
           <controls:LockTierSelectableTextBlock Text="How Offline License Activation Works" FontSize="14" FontWeight="SemiBold"
                                                   Foreground="{DynamicResource LockTier.TextPrimary}" />
-          <controls:LockTierSelectableTextBlock Text="1. Purchase Pro or Team online at opendkg.org/locktier/enterprise (or request an Enterprise invoice).   2. Receive your ECDSA P-256 signed islic1. key by email.   3. Paste the key in Enterprise → Overview (or set LOCKTIER_LICENSE_KEY for headless CLI / Gateway) — verification happens 100% locally with zero phone-home."
+          <controls:LockTierSelectableTextBlock Text="1. Purchase Pro or Team online at opendkg.org/locktier/enterprise.html#plans (or request an Enterprise invoice).   2. Receive your ECDSA P-256 signed islic1. key by email.   3. Paste the key in Enterprise → License &amp; Fleet (or set LOCKTIER_LICENSE_KEY for headless CLI / Gateway) — verification happens 100% locally with zero phone-home."
                                                   FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
           <WrapPanel Orientation="Horizontal" Margin="0,2,0,0">
             <Button Content="Open Full Pricing Page ↗" Command="{Binding OpenWebsitePricingCommand}" Padding="12,5" FontSize="11" Margin="0,2,8,2" />
             <Button Content="Activate Key in Enterprise →" Command="{Binding OpenLicenseActivationCommand}" Padding="12,5" FontSize="11" Margin="0,2,8,2" />
             <Button Content="Neural Model License ↗" Command="{Binding OpenNeuralModelLicenseCommand}" Padding="12,5" FontSize="11" Margin="0,2,8,2" />
-            <Button Content="contact@opendkg.org ↗" Command="{Binding ContactEnterpriseSalesCommand}" Padding="12,5" FontSize="11" Margin="0,2,0,2" />
+            <Button Content="corporate@m3vc.org ↗" Command="{Binding ContactEnterpriseSalesCommand}" Padding="12,5" FontSize="11" Margin="0,2,0,2" />
           </WrapPanel>
         </StackPanel>
       </Border>

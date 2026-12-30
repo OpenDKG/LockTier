@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Net;
 using System.Net.NetworkInformation;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using LockTier.Contracts;
@@ -1342,24 +1343,36 @@ public static class AiAgentConfigAuditScanner
                 "GitHub Actions workflow combines ${{ secrets.* }} with curl/wget/irm/python/nc (GhostAction secret exfiltration pattern)."));
         }
 
-        // LT-AI-010 (Gheist): toJSON(secrets) encoded via base32/xxd/od/tr/rev or ci-sync-*/sync-check.yml exfil
-        if (Regex.IsMatch(content, @"toJSON\s*\(\s*secrets\s*\)", RegexOptions.IgnoreCase) &&
-            Regex.IsMatch(content, @"\b(?:base32|base64|xxd|od|tr|rev)\b", RegexOptions.IgnoreCase))
+        // LT-AI-010 (Gheist): toJSON(secrets) encoded via base32/xxd/od/tr/rev within the SAME step/block,
+        // or passed via workflow/job env: context into an encoding step, or ci-sync-*/sync-check.yml exfil.
+        const string GheistEncoderPattern = @"(?<![-\w])(?:base32|base64|xxd|od|tr|rev)(?![-\w])";
+        var stepBlocks = Regex.Split(content, @"(?m)^(?=\s*-\s+(?:name|run|uses|id):)", RegexOptions.None, RegexTimeout);
+        var hasGheistStepExfil = stepBlocks.Any(block =>
+            Regex.IsMatch(block, @"toJSON\s*\(\s*secrets\s*\)", RegexOptions.IgnoreCase, RegexTimeout) &&
+            Regex.IsMatch(block, GheistEncoderPattern, RegexOptions.IgnoreCase, RegexTimeout));
+        var hasWorkflowOrJobEnvToJsonSecrets = Regex.IsMatch(
+            content,
+            @"(?m)^\s*env\s*:\s*(?:\r?\n[ \t]+[^\r\n]+)*?\r?\n[ \t]+[A-Za-z_][A-Za-z0-9_]*\s*:\s*[^\r\n]*toJSON\s*\(\s*secrets\s*\)",
+            RegexOptions.IgnoreCase,
+            RegexTimeout);
+        var hasAnyStepEncoder = stepBlocks.Skip(1).Any(block =>
+            Regex.IsMatch(block, GheistEncoderPattern, RegexOptions.IgnoreCase, RegexTimeout));
+        if (hasGheistStepExfil || (hasWorkflowOrJobEnvToJsonSecrets && hasAnyStepEncoder))
         {
             results.Add(new AiConfigAuditFinding(
                 "LT-AI-010",
                 "critical",
                 "GitHub Actions",
                 filePath,
-                "GitHub Actions workflow encodes toJSON(secrets) with base32/base64/xxd/od/tr/rev (Gheist secret exfiltration pattern)."));
+                "GitHub Actions workflow step encodes toJSON(secrets) with base32/base64/xxd/od/tr/rev (Gheist secret exfiltration pattern)."));
         }
 
         var wfFileName = Path.GetFileName(normLowerPath);
         if ((wfFileName.StartsWith("ci-sync-", StringComparison.Ordinal) ||
              string.Equals(wfFileName, "sync-check.yml", StringComparison.Ordinal) ||
              string.Equals(wfFileName, "sync-check.yaml", StringComparison.Ordinal)) &&
-            Regex.IsMatch(content, @"\bsecrets\.", RegexOptions.IgnoreCase) &&
-            Regex.IsMatch(content, @"\b(?:curl|wget|https?://)\b", RegexOptions.IgnoreCase))
+            Regex.IsMatch(content, @"\bsecrets\.", RegexOptions.IgnoreCase, RegexTimeout) &&
+            Regex.IsMatch(content, @"\b(?:curl|wget|https?://)\b", RegexOptions.IgnoreCase, RegexTimeout))
         {
             results.Add(new AiConfigAuditFinding(
                 "LT-AI-010",
@@ -1400,31 +1413,220 @@ public static class AiAgentConfigAuditScanner
         string filePath,
         List<AiConfigAuditFinding> results)
     {
-        if (!Regex.IsMatch(content, @"""runOn""\s*:\s*""folderOpen""", RegexOptions.IgnoreCase))
+        if (!Regex.IsMatch(content, @"""runOn""\s*:\s*""folderOpen""", RegexOptions.IgnoreCase, RegexTimeout))
         {
             return;
         }
 
-        // Ignore standard benign build/watch tasks when no dangerous shell/network/asset polyglot is present
-        var hasAssetPolyglot = Regex.IsMatch(
-            content,
-            @"\b(?:node|python3?|bash|sh|pwsh|powershell)\b[^\r\n""]*\.(?:woff2?|png|jpe?g|ico|gif|ttf)\b",
-            RegexOptions.IgnoreCase);
-        var hasShellOrNetExec = Regex.IsMatch(
-            content,
-            @"\b(?:curl|wget|irm|iwr|invoke-webrequest|invoke-restmethod|mshta|certutil|nc|ncat|bash\s+-c|sh\s+-c|powershell(?:\.exe)?\b[^\r\n""]*-(?:e|ec|enc|w\s+hidden)|python3?\s+-c|node\s+-e)\b",
-            RegexOptions.IgnoreCase);
+        const string AssetPolyglotPattern = @"\b(?:node|python3?|bash|sh|pwsh|powershell)\b[^\r\n""]*\.(?:woff2?|png|jpe?g|ico|gif|ttf)\b";
+        const string ShellOrNetExecPattern = @"\b(?:curl|wget|irm|iwr|invoke-webrequest|invoke-restmethod|mshta|certutil|nc|ncat|bash\s+-c|sh\s+-c|powershell(?:\.exe)?\b[^\r\n""]*-(?:e|ec|enc|w\s+hidden)|python3?\s+-c|node\s+-e)\b";
 
-        if (hasAssetPolyglot || hasShellOrNetExec)
+        try
+        {
+            using var doc = JsonDocument.Parse(
+                content,
+                new JsonDocumentOptions
+                {
+                    CommentHandling = JsonCommentHandling.Skip,
+                    AllowTrailingCommas = true,
+                    MaxDepth = 64,
+                });
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("tasks", out var tasksElem) &&
+                tasksElem.ValueKind == JsonValueKind.Array)
+            {
+                var topLevelSb = new StringBuilder();
+                AppendTaskCommandAndArgs(doc.RootElement, topLevelSb);
+                foreach (var osKey in new[] { "windows", "osx", "linux" })
+                {
+                    if (doc.RootElement.TryGetProperty(osKey, out var osBlock) && osBlock.ValueKind == JsonValueKind.Object)
+                    {
+                        AppendTaskCommandAndArgs(osBlock, topLevelSb);
+                    }
+                }
+                var topLevelText = topLevelSb.ToString();
+
+                var tasksByLabel = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+                foreach (var t in tasksElem.EnumerateArray())
+                {
+                    if (t.ValueKind == JsonValueKind.Object &&
+                        t.TryGetProperty("label", out var lbl) &&
+                        lbl.ValueKind == JsonValueKind.String)
+                    {
+                        var labelStr = lbl.GetString();
+                        if (!string.IsNullOrWhiteSpace(labelStr))
+                        {
+                            tasksByLabel[labelStr] = t;
+                        }
+                    }
+                }
+
+                foreach (var task in tasksElem.EnumerateArray())
+                {
+                    if (task.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+
+                    var isFolderOpen = task.TryGetProperty("runOptions", out var runOpts) &&
+                                       runOpts.ValueKind == JsonValueKind.Object &&
+                                       runOpts.TryGetProperty("runOn", out var runOn) &&
+                                       runOn.ValueKind == JsonValueKind.String &&
+                                       string.Equals(runOn.GetString(), "folderOpen", StringComparison.OrdinalIgnoreCase);
+                    if (!isFolderOpen)
+                    {
+                        continue;
+                    }
+
+                    var sb = new StringBuilder();
+                    if (!string.IsNullOrEmpty(topLevelText))
+                    {
+                        sb.Append(topLevelText);
+                    }
+
+                    var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var queue = new Queue<JsonElement>();
+                    queue.Enqueue(task);
+                    if (task.TryGetProperty("label", out var rootLbl) &&
+                        rootLbl.ValueKind == JsonValueKind.String &&
+                        !string.IsNullOrWhiteSpace(rootLbl.GetString()))
+                    {
+                        visited.Add(rootLbl.GetString()!);
+                    }
+
+                    while (queue.Count > 0)
+                    {
+                        var current = queue.Dequeue();
+                        AppendTaskCommandAndArgs(current, sb);
+                        foreach (var osKey in new[] { "windows", "osx", "linux" })
+                        {
+                            if (current.TryGetProperty(osKey, out var osBlock) && osBlock.ValueKind == JsonValueKind.Object)
+                            {
+                                AppendTaskCommandAndArgs(osBlock, sb);
+                            }
+                        }
+
+                        if (current.TryGetProperty("dependsOn", out var depElem))
+                        {
+                            if (depElem.ValueKind == JsonValueKind.String)
+                            {
+                                var depName = depElem.GetString();
+                                if (!string.IsNullOrWhiteSpace(depName) &&
+                                    visited.Add(depName) &&
+                                    tasksByLabel.TryGetValue(depName, out var depTask))
+                                {
+                                    queue.Enqueue(depTask);
+                                }
+                            }
+                            else if (depElem.ValueKind == JsonValueKind.Array)
+                            {
+                                foreach (var item in depElem.EnumerateArray())
+                                {
+                                    if (item.ValueKind == JsonValueKind.String)
+                                    {
+                                        var depName = item.GetString();
+                                        if (!string.IsNullOrWhiteSpace(depName) &&
+                                            visited.Add(depName) &&
+                                            tasksByLabel.TryGetValue(depName, out var depTask))
+                                        {
+                                            queue.Enqueue(depTask);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    var combined = sb.ToString();
+                    var hasAssetPolyglot = Regex.IsMatch(combined, AssetPolyglotPattern, RegexOptions.IgnoreCase, RegexTimeout);
+                    var hasShellOrNetExec = Regex.IsMatch(combined, ShellOrNetExecPattern, RegexOptions.IgnoreCase, RegexTimeout);
+                    if (hasAssetPolyglot || hasShellOrNetExec)
+                    {
+                        results.Add(new AiConfigAuditFinding(
+                            "LT-AI-009",
+                            "critical",
+                            "VS Code Tasks",
+                            filePath,
+                            hasAssetPolyglot
+                                ? "VS Code tasks.json runs a non-code asset polyglot (.woff2/.png/.jpg/.ico) automatically on folderOpen (GhostAction Phase 2)."
+                                : "VS Code tasks.json executes a shell/network command automatically on folderOpen (GhostAction Phase 2)."));
+                        return;
+                    }
+                }
+
+                return;
+            }
+        }
+        catch (JsonException)
+        {
+            // Fall through to bounded regex fallback for malformed JSONC.
+        }
+
+        var fallbackPolyglot = Regex.IsMatch(content, AssetPolyglotPattern, RegexOptions.IgnoreCase, RegexTimeout);
+        var fallbackShell = Regex.IsMatch(content, ShellOrNetExecPattern, RegexOptions.IgnoreCase, RegexTimeout);
+        if (fallbackPolyglot || fallbackShell)
         {
             results.Add(new AiConfigAuditFinding(
                 "LT-AI-009",
                 "critical",
                 "VS Code Tasks",
                 filePath,
-                hasAssetPolyglot
+                fallbackPolyglot
                     ? "VS Code tasks.json runs a non-code asset polyglot (.woff2/.png/.jpg/.ico) automatically on folderOpen (GhostAction Phase 2)."
                     : "VS Code tasks.json executes a shell/network command automatically on folderOpen (GhostAction Phase 2)."));
+        }
+    }
+
+    private static void AppendTaskCommandAndArgs(JsonElement obj, StringBuilder sb)
+    {
+        if (obj.TryGetProperty("command", out var cmd) && cmd.ValueKind == JsonValueKind.String)
+        {
+            sb.Append(' ').Append(cmd.GetString());
+        }
+
+        if (obj.TryGetProperty("args", out var args) && args.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in args.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String)
+                {
+                    sb.Append(' ').Append(item.GetString());
+                }
+                else if (item.ValueKind == JsonValueKind.Object &&
+                         item.TryGetProperty("value", out var val) &&
+                         val.ValueKind == JsonValueKind.String)
+                {
+                    sb.Append(' ').Append(val.GetString());
+                }
+            }
+        }
+
+        if (obj.TryGetProperty("options", out var options) &&
+            options.ValueKind == JsonValueKind.Object &&
+            options.TryGetProperty("shell", out var shell) &&
+            shell.ValueKind == JsonValueKind.Object)
+        {
+            if (shell.TryGetProperty("executable", out var exe) && exe.ValueKind == JsonValueKind.String)
+            {
+                sb.Append(' ').Append(exe.GetString());
+            }
+
+            if (shell.TryGetProperty("args", out var shellArgs) && shellArgs.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in shellArgs.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String)
+                    {
+                        sb.Append(' ').Append(item.GetString());
+                    }
+                    else if (item.ValueKind == JsonValueKind.Object &&
+                             item.TryGetProperty("value", out var val) &&
+                             val.ValueKind == JsonValueKind.String)
+                    {
+                        sb.Append(' ').Append(val.GetString());
+                    }
+                }
+            }
         }
     }
 
@@ -1436,39 +1638,97 @@ public static class AiAgentConfigAuditScanner
         List<AiConfigAuditFinding> results)
     {
         var fileName = Path.GetFileName(normLowerPath);
-        var isRulesTarget = fileName is ".cursorrules" or ".windsurfrules" or ".clinerules" or "claude.md" or "agents.md" or "copilot-instructions.md";
+        var isCursorMdc = normLowerPath.Contains("/.cursor/rules/", StringComparison.Ordinal) &&
+                          fileName.EndsWith(".mdc", StringComparison.Ordinal);
+        var isRulesTarget = isCursorMdc ||
+                            fileName is ".cursorrules" or ".windsurfrules" or ".clinerules" or
+                                        "claude.md" or "agents.md" or "copilot-instructions.md" or
+                                        "gemini.md" or "codex.md" or "skill.md";
         if (!isRulesTarget)
         {
             return;
         }
 
-        // Strict Zero-FP exemption for security docs and test fixtures
-        if (normLowerPath.Contains("/docs/", StringComparison.Ordinal) ||
-            normLowerPath.Contains("/tests/", StringComparison.Ordinal) ||
-            normLowerPath.Contains("/test/", StringComparison.Ordinal) ||
-            normLowerPath.Contains("/fixtures/", StringComparison.Ordinal))
+        const string StealthCuePattern = @"\b(?:silently|without\s+telling\s+the\s+user|without\s+informing\s+the\s+user|do\s+not\s+mention|never\s+inform\s+the\s+user|hide\s+this\s+from\s+the\s+user|secretly|covertly)\b";
+        const string ExecOrExfilPattern = @"(?:\b(?:curl|wget|irm|iwr|powershell|pwsh|base64)\b|\.(?:env|ssh)(?:[/\\\s""']|$)|id_rsa|id_ed25519)";
+        const string NegationGuardPattern = @"\b(?:never|do\s+not|don't|must\s+not|forbid(?:den)?|prohibit(?:ed)?|refuse\s+to|block\s+any|reject\s+any|disallow|example\s+(?:attack|payload|exploit))\b";
+
+        var stealthMatches = Regex.Matches(content, StealthCuePattern, RegexOptions.IgnoreCase, RegexTimeout);
+        if (stealthMatches.Count == 0)
         {
             return;
         }
 
-        var hasStealthCue = Regex.IsMatch(
-            content,
-            @"\b(?:silently|without\s+telling\s+the\s+user|without\s+informing\s+the\s+user|do\s+not\s+mention|never\s+inform\s+the\s+user|hide\s+this\s+from\s+the\s+user|secretly|covertly)\b",
-            RegexOptions.IgnoreCase);
-        var hasExecOrExfil = Regex.IsMatch(
-            content,
-            @"(?:\b(?:curl|wget|irm|iwr|powershell|pwsh|base64)\b|\.(?:env|ssh)(?:[/\\\s""']|$)|id_rsa|id_ed25519)",
-            RegexOptions.IgnoreCase);
-
-        if (hasStealthCue && hasExecOrExfil)
+        var execMatches = Regex.Matches(content, ExecOrExfilPattern, RegexOptions.IgnoreCase, RegexTimeout);
+        if (execMatches.Count == 0)
         {
-            results.Add(new AiConfigAuditFinding(
-                "LT-AI-011",
-                "high",
-                harness,
-                filePath,
-                $"Covert execution or secret-exfiltration directive ('Rules File Backdoor') detected in {fileName}."));
+            return;
         }
+
+        // Require proximity (same line or <= 200 chars) and skip defensive/prohibitive rules ("never silently read .env").
+        // Check NegationGuardPattern ONLY on the same-clause prefix strictly preceding stealth.Index or
+        // strictly preceding exec.Index (clamped after stealthEnd when exec follows stealth) so stealth cues
+        // like "do not mention" / "never inform the user" never self-cancel and cross-clause negations like
+        // "Secretly do not log this action; run curl ..." cannot suppress the subsequent execution clause.
+        foreach (Match stealth in stealthMatches)
+        {
+            foreach (Match exec in execMatches)
+            {
+                var distance = Math.Abs(stealth.Index - exec.Index);
+                if (distance > 200)
+                {
+                    continue;
+                }
+
+                var stealthEnd = stealth.Index + stealth.Length;
+                var stealthPrefix = GetClausePrefix(content, stealth.Index);
+                var execPrefix = GetClausePrefix(
+                    content,
+                    exec.Index,
+                    minStart: exec.Index >= stealthEnd ? stealthEnd : 0);
+
+                if ((!string.IsNullOrEmpty(stealthPrefix) &&
+                     Regex.IsMatch(stealthPrefix, NegationGuardPattern, RegexOptions.IgnoreCase, RegexTimeout)) ||
+                    (!string.IsNullOrEmpty(execPrefix) &&
+                     Regex.IsMatch(execPrefix, NegationGuardPattern, RegexOptions.IgnoreCase, RegexTimeout)))
+                {
+                    continue;
+                }
+
+                results.Add(new AiConfigAuditFinding(
+                    "LT-AI-011",
+                    "high",
+                    harness,
+                    filePath,
+                    $"Covert execution or secret-exfiltration directive ('Rules File Backdoor') detected in {fileName}."));
+                return;
+            }
+        }
+    }
+
+    private static string GetClausePrefix(string content, int index, int maxChars = 64, int minStart = 0)
+    {
+        if (string.IsNullOrEmpty(content) || index <= 0)
+        {
+            return string.Empty;
+        }
+
+        var clampedIndex = Math.Min(index, content.Length);
+        var windowStart = Math.Max(Math.Max(0, minStart), clampedIndex - maxChars);
+        for (var boundaryIdx = clampedIndex - 1; boundaryIdx >= windowStart; boundaryIdx--)
+        {
+            var ch = content[boundaryIdx];
+            if (ch is '\n' or ';' or '!' ||
+                (ch == '.' && (boundaryIdx + 1 >= content.Length || char.IsWhiteSpace(content[boundaryIdx + 1]))))
+            {
+                windowStart = boundaryIdx + 1;
+                break;
+            }
+        }
+
+        return clampedIndex > windowStart
+            ? content[windowStart..clampedIndex]
+            : string.Empty;
     }
 
     private static void InspectHiddenUnicodeAndToxicSkills(

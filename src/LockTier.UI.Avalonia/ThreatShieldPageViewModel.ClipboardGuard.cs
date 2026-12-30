@@ -37,7 +37,10 @@ public sealed partial class ThreatShieldPageViewModel
         var nowMs = Environment.TickCount64;
         if (_hybridClickFixSettingsLoadedAtMs < 0 || nowMs - _hybridClickFixSettingsLoadedAtMs >= 5000)
         {
-            _cachedHybridClickFixEscalationEnabled = _neuralGuardSettingsStore.Load().HybridClickFixEscalationEnabled;
+            var settings = _neuralGuardSettingsStore.Load();
+            _cachedHybridClickFixEscalationEnabled =
+                settings.HybridClickFixEscalationEnabled &&
+                (NeuralGuardSettingsStore.IsMdmForceOnActive() || settings.TextAgentEnabled);
             _hybridClickFixSettingsLoadedAtMs = nowMs;
         }
 
@@ -92,6 +95,28 @@ public sealed partial class ThreatShieldPageViewModel
 
         return TimeSpan.FromSeconds(2);
     }
+
+    internal static TimeSpan GetLinuxClipboardPollDelay(bool isWindowVisible, int consecutiveUnchangedReads)
+    {
+        if (!isWindowVisible)
+        {
+            return consecutiveUnchangedReads >= 5
+                ? TimeSpan.FromSeconds(10)
+                : TimeSpan.FromSeconds(5);
+        }
+
+        return consecutiveUnchangedReads switch
+        {
+            < 5 => TimeSpan.FromSeconds(1),
+            < 15 => TimeSpan.FromSeconds(2),
+            < 30 => TimeSpan.FromSeconds(4),
+            _ => TimeSpan.FromSeconds(5),
+        };
+    }
+
+    private volatile bool _isDesktopWindowVisible = true;
+
+    internal void SetDesktopWindowVisible(bool visible) => _isDesktopWindowVisible = visible;
 
     internal static TimeSpan GetCryptoClipperWindow(bool isLinux) =>
         isLinux ? TimeSpan.FromSeconds(3) : TimeSpan.FromSeconds(5);
@@ -152,12 +177,16 @@ public sealed partial class ThreatShieldPageViewModel
             OperatingSystem.IsMacOS(),
             OperatingSystem.IsLinux());
         var clipperWindow = GetCryptoClipperWindow(OperatingSystem.IsLinux());
+        var linuxConsecutiveUnchanged = 0;
 
         while (!ct.IsCancellationRequested && !_disposed)
         {
             try
             {
-                await Task.Delay(pollDelay, ct).ConfigureAwait(false);
+                var currentDelay = OperatingSystem.IsLinux()
+                    ? GetLinuxClipboardPollDelay(_isDesktopWindowVisible, linuxConsecutiveUnchanged)
+                    : pollDelay;
+                await Task.Delay(currentDelay, ct).ConfigureAwait(false);
                 if (_disposed || ct.IsCancellationRequested) break;
                 if (!ClipboardShieldEnabled) continue;
 
@@ -180,8 +209,14 @@ public sealed partial class ThreatShieldPageViewModel
                 var current = ClipboardClickFixGuard.TryReadOsClipboardText();
                 if (string.IsNullOrWhiteSpace(current) || string.Equals(current, lastText, StringComparison.Ordinal))
                 {
+                    if (OperatingSystem.IsLinux() && linuxConsecutiveUnchanged < 100)
+                    {
+                        linuxConsecutiveUnchanged++;
+                    }
                     continue;
                 }
+
+                linuxConsecutiveUnchanged = 0;
 
                 lastText = current;
                 if (ClipboardClickFixGuard.ConsumeInternalUiCopyOnce(current) ||
@@ -211,6 +246,8 @@ public sealed partial class ThreatShieldPageViewModel
                     var neuralScore = await NeuralGuardClient.TryScoreViaRunningSidecarAsync(
                         behaviorEvent,
                         timeoutMs: 45,
+                        descriptorPath: null,
+                        settingsStore: _neuralGuardSettingsStore,
                         ct: ct).ConfigureAwait(false);
                     if (neuralScore is { HighConfidence: true } &&
                         string.Equals(neuralScore.Family, "clickfix_lure", StringComparison.OrdinalIgnoreCase) &&

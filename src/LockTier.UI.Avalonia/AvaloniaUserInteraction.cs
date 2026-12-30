@@ -37,6 +37,7 @@ public sealed class AvaloniaUserInteraction(Func<Window?> ownerProvider) : IUser
 
         var result = false;
         var dialog = CreateConfirmDialog(title, message, confirmLabel, destructive, () => result = true);
+        EnsureOwnerVisibleForDialog(owner);
         await dialog.ShowDialog(owner).ConfigureAwait(true);
         return result && !cancellationToken.IsCancellationRequested;
     }
@@ -86,6 +87,7 @@ public sealed class AvaloniaUserInteraction(Func<Window?> ownerProvider) : IUser
         close.HorizontalAlignment = HorizontalAlignment.Right;
 
         dialog.Content = BuildContent(message, close);
+        EnsureOwnerVisibleForDialog(owner);
         await dialog.ShowDialog(owner).ConfigureAwait(true);
     }
 
@@ -168,7 +170,21 @@ public sealed class AvaloniaUserInteraction(Func<Window?> ownerProvider) : IUser
         root.Children.Add(buttons);
 
         dialog.Content = root;
+        EnsureOwnerVisibleForDialog(owner);
         await dialog.ShowDialog(owner).ConfigureAwait(true);
+    }
+
+    private static void EnsureOwnerVisibleForDialog(Window owner)
+    {
+        if (!owner.IsVisible)
+        {
+            owner.Show();
+        }
+        if (owner.WindowState == WindowState.Minimized)
+        {
+            owner.WindowState = WindowState.Normal;
+        }
+        owner.Activate();
     }
 
     public async Task<string?> PickSaveFileAsync(

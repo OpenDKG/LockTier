@@ -28,6 +28,7 @@ public sealed class PrivacyShieldController : IAsyncDisposable
     private readonly IPrivacyDnsPlatform _dns;
 
     private readonly Func<LockTier.Core.EnterpriseManagedPolicy> _loadManagedPolicy;
+    private readonly FirewallRuleCoordinator? _firewallCoordinator;
 
     private readonly SemaphoreSlim _gate = new(1, 1);
 
@@ -63,12 +64,17 @@ public sealed class PrivacyShieldController : IAsyncDisposable
 
     private string? _lastError;
 
+    private volatile bool _lastPort853SyncFailed;
+
+    private long _lastVpnExemptionRefreshTicks;
+
     public PrivacyShieldController(
         PrivacyShieldSettingsStore store,
         PrivacyShieldRuleStore? ruleStore = null,
         PrivacyShieldSourceUpdater? sourceUpdater = null,
         IPrivacyDnsPlatform? dnsPlatform = null,
-        Func<LockTier.Core.EnterpriseManagedPolicy>? loadManagedPolicy = null)
+        Func<LockTier.Core.EnterpriseManagedPolicy>? loadManagedPolicy = null,
+        FirewallRuleCoordinator? firewallCoordinator = null)
     {
         _dns = dnsPlatform ?? ServicePlatform.CreateDefaultPrivacyDnsPlatform();
         _store = store ?? throw new ArgumentNullException(nameof(store));
@@ -76,6 +82,7 @@ public sealed class PrivacyShieldController : IAsyncDisposable
         _sourceUpdater = sourceUpdater ?? new PrivacyShieldSourceUpdater();
         _loadManagedPolicy = loadManagedPolicy ?? (() => LockTier.Core.EnterpriseManagedPolicy.Load(
             LockTier.Core.LockTierLicenseVerifier.LoadFromMachineOrEnvironment()));
+        _firewallCoordinator = firewallCoordinator;
         _settings = Normalize(store.Load());
     }
 
@@ -126,25 +133,59 @@ public sealed class PrivacyShieldController : IAsyncDisposable
         return CreateStatus();
     }
 
+    /// <summary>True when the initial or most recent WFP port-853 sync failed and should be retried.</summary>
+    internal bool NeedsEncryptedDnsBypassRetry => _lastPort853SyncFailed;
+
     public async Task StartAsync(CancellationToken cancellationToken)
     {
+        var started = false;
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            var managedPolicy = _loadManagedPolicy();
+            if (managedPolicy.IsEnforced && managedPolicy.IsAiOnlyDeployment)
+            {
+                if (_server is not null)
+                {
+                    await StopServerLockedAsync().ConfigureAwait(false);
+                }
+
+                _dns.RestoreIfNeeded();
+
+                lock (_statusGate)
+                {
+                    _lastError = "Privacy Shield DNS is disabled by Enterprise Managed Policy (deploymentProfile=ai-only).";
+                }
+
+                await SyncEncryptedDnsBypassRulesLockedAsync(_settings with { Enabled = false }, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+
             if (_settings.Enabled && _server is null)
             {
                 // F10: Start the loopback DNS resolver immediately with starter + custom rules so
                 // service startup and PipeServerWorker health checks are never blocked for minutes
                 // while loading 700k+ disk rules; load the full disk ruleset asynchronously below.
                 await StartServerLockedAsync(cancellationToken).ConfigureAwait(false);
+                started = _server is not null;
             }
+
+            await SyncEncryptedDnsBypassRulesLockedAsync(_settings, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             _gate.Release();
         }
 
-        if (_settings.Enabled)
+        // Run adapter DNS repair outside _gate AFTER SyncEncryptedDnsBypassRulesLockedAsync so
+        // cold shell startup does not stall WFP port-853 or desktop IPC.
+        if (started)
+        {
+            EnsureConfiguredAdapterDns();
+        }
+
+        if (_settings.Enabled && started)
         {
             _ = Task.Run(async () =>
             {
@@ -172,6 +213,21 @@ public sealed class PrivacyShieldController : IAsyncDisposable
         }
     }
 
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await StopServerLockedAsync().ConfigureAwait(false);
+            await SyncEncryptedDnsBypassRulesLockedAsync(_settings with { Enabled = false }, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public async Task<PrivacyShieldStatus> ConfigureAsync(
         PrivacyShieldSettings requested,
         CancellationToken cancellationToken)
@@ -183,11 +239,23 @@ public sealed class PrivacyShieldController : IAsyncDisposable
             await EnsureRulesLoadedAsync(compilePolicy: true).ConfigureAwait(false);
         }
 
+        var shouldEnsureAdapterDns = false;
+        PrivacyShieldStatus resultStatus;
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var normalized = Normalize(requested);
             var managedPolicy = _loadManagedPolicy();
+            if (managedPolicy.IsEnforced && managedPolicy.IsAiOnlyDeployment && normalized.Enabled)
+            {
+                lock (_statusGate)
+                {
+                    _lastError = "Privacy Shield DNS is disabled by Enterprise Managed Policy (deploymentProfile=ai-only).";
+                }
+
+                return CreateStatus();
+            }
+
             if (managedPolicy.IsEnforced && managedPolicy.LockPrivacyShieldOn)
             {
                 string? mdmError = null;
@@ -280,6 +348,12 @@ public sealed class PrivacyShieldController : IAsyncDisposable
                 // The adapter may still send DNS to 127.0.0.1. With the resolver stopped that would
                 // take name resolution down, so restore the saved DNS without an extra prompt.
                 _ = Task.Run(_dns.RestoreIfNeeded);
+                if (ShouldFlushOsDnsCache(previous, normalized))
+                {
+                    _ = Task.Run(FlushLocalOsDnsCacheBestEffort, CancellationToken.None);
+                }
+
+                await SyncEncryptedDnsBypassRulesLockedAsync(normalized, cancellationToken).ConfigureAwait(false);
                 return CreateStatus();
             }
 
@@ -315,13 +389,21 @@ public sealed class PrivacyShieldController : IAsyncDisposable
                 }
 
                 running?.UpdatePolicy(updatedPolicy);
-                EnsureConfiguredAdapterDns();
+                if (ShouldFlushOsDnsCache(previous, normalized))
+                {
+                    // Flush OS stub resolver negative cache (RFC 2308 60s SOA) so Allow, unblocking,
+                    // or disabling a category takes effect immediately.
+                    _ = Task.Run(FlushLocalOsDnsCacheBestEffort, CancellationToken.None);
+                }
+                await SyncEncryptedDnsBypassRulesLockedAsync(normalized, cancellationToken).ConfigureAwait(false);
+                shouldEnsureAdapterDns = true;
                 if (ShouldAutoUpdateSources())
                 {
                     SignalSourceSync();
                 }
 
-                return CreateStatus();
+                resultStatus = CreateStatus();
+                goto FinishConfigure;
             }
 
             // Enabled -> enabled (transport changed): start the candidate before persisting. If the
@@ -392,18 +474,33 @@ public sealed class PrivacyShieldController : IAsyncDisposable
                 _lastError = resolverStartedWarning;
             }
 
-            EnsureConfiguredAdapterDns();
+            if (ShouldFlushOsDnsCache(previous, normalized))
+            {
+                _ = Task.Run(FlushLocalOsDnsCacheBestEffort, CancellationToken.None);
+            }
+
+            await SyncEncryptedDnsBypassRulesLockedAsync(normalized, cancellationToken).ConfigureAwait(false);
+            shouldEnsureAdapterDns = true;
             if (ShouldAutoUpdateSources())
             {
                 SignalSourceSync();
             }
 
-            return CreateStatus();
+            resultStatus = CreateStatus();
         }
         finally
         {
             _gate.Release();
         }
+
+    FinishConfigure:
+        if (shouldEnsureAdapterDns)
+        {
+            EnsureConfiguredAdapterDns();
+            resultStatus = CreateStatus();
+        }
+
+        return resultStatus;
     }
 
     private Task<bool> RestorePreviousServerAsync(PrivacyShieldSettings previous)
@@ -637,6 +734,8 @@ public sealed class PrivacyShieldController : IAsyncDisposable
         try
         {
             await StopServerLockedAsync().ConfigureAwait(false);
+            await SyncEncryptedDnsBypassRulesLockedAsync(_settings with { Enabled = false }, CancellationToken.None)
+                .ConfigureAwait(false);
         }
         finally
         {
@@ -667,7 +766,6 @@ public sealed class PrivacyShieldController : IAsyncDisposable
                     _lastError = combinedWarning;
                 }
 
-                EnsureConfiguredAdapterDns();
                 return;
             }
 
@@ -746,7 +844,8 @@ public sealed class PrivacyShieldController : IAsyncDisposable
                     // from every install would look like independent corroboration on the graph.
                     _blockedHistory.Append(EnrichProvenance(blocked));
                 },
-                attributor: _dns.Attributor);
+                attributor: _dns.Attributor,
+                onNetworkOrPowerChanged: OnNetworkOrPowerChanged);
             return true;
         }
         catch (Exception exception) when (exception is
@@ -1113,7 +1212,8 @@ public sealed class PrivacyShieldController : IAsyncDisposable
                                                 PrivacyCategory.Analytics |
                                                 PrivacyCategory.Malware |
                                                 PrivacyCategory.Phishing |
-                                                PrivacyCategory.Custom);
+                                                PrivacyCategory.Custom |
+                                                PrivacyCategory.AiTelemetry);
 
         // H6: Never allow an enabled Privacy Shield with no custom domains to collapse to 0 rules (fail-open).
         if (settings.Enabled && categories == PrivacyCategory.None && settings.BlockedDomains.Count == 0)
@@ -1136,6 +1236,248 @@ public sealed class PrivacyShieldController : IAsyncDisposable
             PreferredAdapterAlias = settings.PreferredAdapterAlias?.Trim() ?? string.Empty,
             AutoUpdateIntervalHours = Math.Clamp(settings.AutoUpdateIntervalHours, 1, 168),
         };
+    }
+
+    internal static bool HasNewlyAllowedDomains(
+        IReadOnlyList<string>? previousAllowed,
+        IReadOnlyList<string>? nextAllowed)
+    {
+        if (nextAllowed is null || nextAllowed.Count == 0)
+        {
+            return false;
+        }
+
+        if (previousAllowed is null || previousAllowed.Count == 0)
+        {
+            return true;
+        }
+
+        var prevSet = new HashSet<string>(previousAllowed, StringComparer.OrdinalIgnoreCase);
+        foreach (var domain in nextAllowed)
+        {
+            if (!prevSet.Contains(domain))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal static bool HasRemovedBlockedDomains(
+        IReadOnlyList<string>? previousBlocked,
+        IReadOnlyList<string>? nextBlocked)
+    {
+        if (previousBlocked is null || previousBlocked.Count == 0)
+        {
+            return false;
+        }
+
+        if (nextBlocked is null || nextBlocked.Count == 0)
+        {
+            return true;
+        }
+
+        var nextSet = new HashSet<string>(nextBlocked, StringComparer.OrdinalIgnoreCase);
+        foreach (var domain in previousBlocked)
+        {
+            if (!nextSet.Contains(domain))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal static bool HasDisabledBlockingCategory(PrivacyCategory previous, PrivacyCategory next) =>
+        (previous & ~next) != PrivacyCategory.None;
+
+    internal static bool ShouldFlushOsDnsCache(PrivacyShieldSettings previous, PrivacyShieldSettings next) =>
+        (previous.Enabled && !next.Enabled) ||
+        HasNewlyAllowedDomains(previous.AllowedDomains, next.AllowedDomains) ||
+        HasRemovedBlockedDomains(previous.BlockedDomains, next.BlockedDomains) ||
+        HasDisabledBlockingCategory(previous.Categories, next.Categories);
+
+    internal static IReadOnlyList<(string FileName, string[] Arguments)> BuildOsDnsFlushCommands(
+        bool isWindows,
+        bool isMacOs,
+        string? windowsSystemDir = null)
+    {
+        if (isWindows)
+        {
+            var sysDir = windowsSystemDir ?? Environment.GetFolderPath(Environment.SpecialFolder.System);
+            var ipconfig = string.IsNullOrWhiteSpace(sysDir) ? "ipconfig.exe" : Path.Combine(sysDir, "ipconfig.exe");
+            return [(ipconfig, ["/flushdns"])];
+        }
+
+        if (isMacOs)
+        {
+            return
+            [
+                ("/usr/bin/dscacheutil", ["-flushcache"]),
+                ("/usr/bin/killall", ["-HUP", "mDNSResponder"]),
+            ];
+        }
+
+        return [("/usr/bin/resolvectl", ["flush-caches"])];
+    }
+
+    private static void FlushLocalOsDnsCacheBestEffort()
+    {
+        var timeout = TimeSpan.FromSeconds(3);
+        foreach (var (fileName, arguments) in BuildOsDnsFlushCommands(OperatingSystem.IsWindows(), OperatingSystem.IsMacOS()))
+        {
+            try
+            {
+                _ = LockTier.Contracts.ToolProcess.Run(fileName, arguments, timeout);
+            }
+            catch
+            {
+                // Best-effort cache flush; never fail policy updates if the OS tool is unavailable.
+            }
+        }
+    }
+
+    private void OnNetworkOrPowerChanged()
+    {
+        if (!OperatingSystem.IsWindows() || _firewallCoordinator is null)
+        {
+            return;
+        }
+
+        var nowTicks = Environment.TickCount64;
+        var previousTicks = Volatile.Read(ref _lastVpnExemptionRefreshTicks);
+        if (unchecked(nowTicks - previousTicks) < 3_000)
+        {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _lastVpnExemptionRefreshTicks, nowTicks, previousTicks) != previousTicks)
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await SyncEncryptedDnsBypassRulesAsync(CancellationToken.None, forceReapply: true)
+                    .ConfigureAwait(false);
+            }
+            catch
+            {
+                // Best-effort refresh of WFP port-853 VPN process exemptions on network/power change.
+            }
+        });
+    }
+
+    internal async Task<bool> SyncEncryptedDnsBypassRulesAsync(
+        CancellationToken cancellationToken,
+        bool forceReapply = false)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await SyncEncryptedDnsBypassRulesLockedAsync(_settings, cancellationToken, forceReapply)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task<bool> SyncEncryptedDnsBypassRulesLockedAsync(
+        PrivacyShieldSettings settings,
+        CancellationToken cancellationToken,
+        bool forceReapply = false)
+    {
+        if (_firewallCoordinator is null)
+        {
+            _lastPort853SyncFailed = false;
+            return true;
+        }
+
+        var managedPolicy = _loadManagedPolicy();
+        // Require a live DNS proxy (_server is not null) before activating host-wide port-853
+        // blocking so a port-53 bind conflict NEVER locks out encrypted DNS without a running proxy.
+        var shouldBlock853 = _server is not null &&
+                             settings.Enabled &&
+                             settings.BlockEncryptedDnsBypass &&
+                             !(managedPolicy.IsEnforced && managedPolicy.IsAiOnlyDeployment);
+        var specs = LockTier.Core.Protection.EncryptedDnsBypassPolicy.BuildPort853BlockSpecs("locktier-privacy-shield");
+        try
+        {
+            var existingRules = await _firewallCoordinator.ListAsync(cancellationToken).ConfigureAwait(false);
+            var allSucceeded = true;
+            if (shouldBlock853)
+            {
+                var appliedIds = new HashSet<Guid>(
+                    existingRules
+                        .Where(r => r.State == LockTier.Contracts.Firewall.RuleState.Applied)
+                        .Select(r => r.ManagedRuleId));
+                foreach (var spec in specs)
+                {
+                    // Non-persistent WFP filters vanish on reboot/BFE restart while SQLite still
+                    // records RuleState.Applied: verify live OS presence before skipping ApplyAsync.
+                    // When forceReapply is set (e.g. network/power change), re-apply so newly started
+                    // VPN processes receive WFP PERMIT exemptions.
+                    var presentInOs = false;
+                    if (!forceReapply && appliedIds.Contains(spec.ManagedRuleId))
+                    {
+                        var report = await _firewallCoordinator.VerifySpecAsync(spec, cancellationToken)
+                            .ConfigureAwait(false);
+                        presentInOs = report.PresentInOs;
+                    }
+
+                    if (!presentInOs)
+                    {
+                        var applyResult = await _firewallCoordinator.ApplyAsync(spec, "locktier-privacy-shield", cancellationToken)
+                            .ConfigureAwait(false);
+                        if (!applyResult.Success)
+                        {
+                            allSucceeded = false;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                var existingIds = new HashSet<Guid>(existingRules.Select(r => r.ManagedRuleId));
+                foreach (var spec in specs)
+                {
+                    var presentInOs = false;
+                    if (!existingIds.Contains(spec.ManagedRuleId))
+                    {
+                        // VerifySpecAsync checks live OS filters directly without requiring a SQLite row,
+                        // so orphaned port-853 filters are actually detected and cleaned up.
+                        var report = await _firewallCoordinator.VerifySpecAsync(spec, cancellationToken)
+                            .ConfigureAwait(false);
+                        presentInOs = report.PresentInOs;
+                    }
+
+                    if (existingIds.Contains(spec.ManagedRuleId) || presentInOs)
+                    {
+                        var removeResult = await _firewallCoordinator.RemoveAsync(spec.ManagedRuleId, "locktier-privacy-shield", cancellationToken)
+                            .ConfigureAwait(false);
+                        if (!removeResult.Success)
+                        {
+                            allSucceeded = false;
+                        }
+                    }
+                }
+            }
+
+            _lastPort853SyncFailed = shouldBlock853 && !allSucceeded;
+            return allSucceeded;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Best-effort firewall rule sync; never fail DNS configuration if the platform adapter rejects port-only rules.
+            _lastPort853SyncFailed = shouldBlock853;
+            return false;
+        }
     }
 
     private static List<string> NormalizeDomains(IReadOnlyList<string> domains)

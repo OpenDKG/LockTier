@@ -38,6 +38,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
     private const int MaxEntropyBaselineEntries = 4096;
     private const int ChangedDebounceMs = 300;
     private const int MaxChangedDebounceEntries = 4096;
+    private const int MaxAlertCooldownEntries = 2048;
     private const uint WindowsCloudPlaceholderFlags = 0x00440000u; // FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
     private static readonly TimeSpan BurstWindow = TimeSpan.FromSeconds(3);
 
@@ -1353,6 +1354,22 @@ public sealed class AntiRansomwareWatcher : IDisposable
         if (_alertCooldown.TryGetValue(alert.Indicator, out var until) && until > now)
         {
             return;
+        }
+
+        if (_alertCooldown.Count >= MaxAlertCooldownEntries)
+        {
+            foreach (var kv in _alertCooldown)
+            {
+                if (kv.Value <= now)
+                {
+                    _alertCooldown.TryRemove(kv.Key, out _);
+                }
+            }
+
+            if (_alertCooldown.Count >= MaxAlertCooldownEntries)
+            {
+                _alertCooldown.Clear();
+            }
         }
 
         _alertCooldown[alert.Indicator] = now.AddSeconds(15);

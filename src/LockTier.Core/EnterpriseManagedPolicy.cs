@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace LockTier.Core;
@@ -317,27 +318,268 @@ public sealed record EnterpriseManagedPolicy
         }
     }
 
-    private static EnterpriseManagedPolicy FailClosed(string reason) => new()
+    public static string DefaultMachineInstallProfilePath() =>
+        OperatingSystem.IsWindows()
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "LockTier", "install-profile.json")
+            : "/etc/locktier/install-profile.json";
+
+    private static EnterpriseManagedPolicy FailClosed(string reason)
     {
-        IsEnforced = true,
-        LockProtectionOn = true,
-        LockPrivacyShieldOn = true,
-        ForceStrictOffline = true,
-        ForceNeuralGuardOn = true,
-        SuppressUserPrompts = true,
-        EnforceCircuitBreaker = true,
-        CircuitBreakerMaxDenials = 1,
-        ForceOutboundPiiDlp = true,
-        ForceInboundPiiDlp = true,
-        RequireGatewayAuth = true,
-        EnforceApprovedMcpOnly = true,
-        ApprovedMcpServers = Array.Empty<string>(),
-        ActiveDlpPacks = Array.Empty<string>(),
-        AllowedRelayHost = null,
-        FleetEndpoint = null,
-        FleetToken = null,
-        StatusMessage = reason,
-    };
+        var aiOnlyInstalled = IsMachineInstallProfileAiOnly();
+        return new EnterpriseManagedPolicy
+        {
+            IsEnforced = true,
+            LockProtectionOn = !aiOnlyInstalled,
+            LockPrivacyShieldOn = !aiOnlyInstalled,
+            ForceStrictOffline = true,
+            ForceNeuralGuardOn = true,
+            SuppressUserPrompts = true,
+            EnforceCircuitBreaker = true,
+            CircuitBreakerMaxDenials = 1,
+            ForceOutboundPiiDlp = true,
+            ForceInboundPiiDlp = true,
+            RequireGatewayAuth = true,
+            EnforceApprovedMcpOnly = true,
+            ApprovedMcpServers = Array.Empty<string>(),
+            ActiveDlpPacks = Array.Empty<string>(),
+            AllowedRelayHost = null,
+            FleetEndpoint = null,
+            FleetToken = null,
+            DeploymentProfile = aiOnlyInstalled ? "ai-only" : null,
+            StatusMessage = reason,
+        };
+    }
+
+    /// <summary>
+    /// Reads <c>deploymentProfile</c>/<c>profile</c> strictly from the admin/root-owned machine-wide
+    /// location (<c>%ProgramData%\LockTier\install-profile.json</c> on Windows,
+    /// <c>/etc/locktier/install-profile.json</c> on Linux/macOS) with reparse-point and ownership
+    /// verification. Never reads user-writable <c>%LOCALAPPDATA%</c>.
+    /// </summary>
+    public static string? TryReadMachineDeploymentProfile(string? machineProfilePath = null)
+    {
+        try
+        {
+            var path = string.IsNullOrWhiteSpace(machineProfilePath)
+                ? DefaultMachineInstallProfilePath()
+                : Path.GetFullPath(machineProfilePath);
+
+            if (!File.Exists(path) || IsReparsePointInPath(path))
+            {
+                return null;
+            }
+
+            var attrs = File.GetAttributes(path);
+            if ((attrs & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            {
+                return null;
+            }
+
+            if (!HasTrustedMachineOwnership(path))
+            {
+                return null;
+            }
+
+            var info = new FileInfo(path);
+            if (info.Length <= 0 || info.Length > 8192)
+            {
+                return null;
+            }
+
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var doc = JsonDocument.Parse(stream, ParseOptions);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            string? raw = null;
+            if (doc.RootElement.TryGetProperty("profile", out var profileProp) &&
+                profileProp.ValueKind == JsonValueKind.String)
+            {
+                raw = profileProp.GetString();
+            }
+            else if (doc.RootElement.TryGetProperty("deploymentProfile", out var depProp) &&
+                     depProp.ValueKind == JsonValueKind.String)
+            {
+                raw = depProp.GetString();
+            }
+
+            var normalized = raw?.Trim().ToLowerInvariant();
+            return string.IsNullOrWhiteSpace(normalized) ? null : normalized;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    internal static bool IsMachineInstallProfileAiOnly(string? machineProfilePath = null) =>
+        string.Equals(TryReadMachineDeploymentProfile(machineProfilePath), "ai-only", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool HasTrustedMachineOwnership(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var parentDir = Path.GetDirectoryName(path);
+            if (string.IsNullOrWhiteSpace(parentDir))
+            {
+                return false;
+            }
+
+            return IsWindowsAdminOrSystemOwned(path) && IsWindowsAdminOrSystemOwned(parentDir);
+        }
+
+        try
+        {
+            if (!TryGetUnixOwnerUid(path, out var fileUid) || fileUid != 0)
+            {
+                return false;
+            }
+
+            const UnixFileMode writableByNonOwner = UnixFileMode.GroupWrite | UnixFileMode.OtherWrite;
+            var fileMode = File.GetUnixFileMode(path);
+            if ((fileMode & writableByNonOwner) != 0)
+            {
+                return false;
+            }
+
+            var parentDir = Path.GetDirectoryName(path);
+            if (string.IsNullOrWhiteSpace(parentDir) || !Directory.Exists(parentDir))
+            {
+                return false;
+            }
+
+            if (!TryGetUnixOwnerUid(parentDir, out var dirUid) || dirUid != 0)
+            {
+                return false;
+            }
+
+            var dirMode = File.GetUnixFileMode(parentDir);
+            if ((dirMode & writableByNonOwner) != 0)
+            {
+                return false;
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException or DllNotFoundException or EntryPointNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryGetUnixOwnerUid(string path, out uint uid)
+    {
+        uid = uint.MaxValue;
+        var pathUtf8 = System.Text.Encoding.UTF8.GetBytes(path + '\0');
+        var buffer = new byte[256];
+        int status;
+        int uidOffset;
+
+        if (OperatingSystem.IsMacOS())
+        {
+            uidOffset = 16;
+            status = RuntimeInformation.ProcessArchitecture == Architecture.X64
+                ? MacOsLStatInode64(pathUtf8, buffer)
+                : MacOsLStat(pathUtf8, buffer);
+        }
+        else if (OperatingSystem.IsLinux())
+        {
+            uidOffset = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? 24 : 28;
+            status = LinuxLStat(pathUtf8, buffer);
+        }
+        else
+        {
+            return false;
+        }
+
+        if (status != 0)
+        {
+            return false;
+        }
+
+        uid = BitConverter.ToUInt32(buffer, uidOffset);
+        return true;
+    }
+
+    [DllImport("libSystem.dylib", EntryPoint = "lstat", SetLastError = true)]
+    private static extern int MacOsLStat(byte[] path, [Out] byte[] statBuf);
+
+    [DllImport("libSystem.dylib", EntryPoint = "lstat$INODE64", SetLastError = true)]
+    private static extern int MacOsLStatInode64(byte[] path, [Out] byte[] statBuf);
+
+    [DllImport("libc", EntryPoint = "lstat", SetLastError = true)]
+    private static extern int LinuxLStat(byte[] path, [Out] byte[] statBuf);
+
+    private static bool IsWindowsAdminOrSystemOwned(string path)
+    {
+        const uint SeFileObject = 1;
+        const uint OwnerSecurityInformation = 1;
+        var status = GetNamedSecurityInfoW(
+            path,
+            SeFileObject,
+            OwnerSecurityInformation,
+            out var pSidOwner,
+            out _,
+            out _,
+            out _,
+            out var pSecurityDescriptor);
+        if (status != 0 || pSidOwner == IntPtr.Zero)
+        {
+            if (pSecurityDescriptor != IntPtr.Zero)
+            {
+                _ = LocalFree(pSecurityDescriptor);
+            }
+
+            return false;
+        }
+
+        try
+        {
+            if (!ConvertSidToStringSidW(pSidOwner, out var pStringSid) || pStringSid == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            try
+            {
+                var ownerSid = Marshal.PtrToStringUni(pStringSid);
+                // S-1-5-18 = NT AUTHORITY\SYSTEM, S-1-5-32-544 = BUILTIN\Administrators
+                return string.Equals(ownerSid, "S-1-5-18", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(ownerSid, "S-1-5-32-544", StringComparison.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                _ = LocalFree(pStringSid);
+            }
+        }
+        finally
+        {
+            if (pSecurityDescriptor != IntPtr.Zero)
+            {
+                _ = LocalFree(pSecurityDescriptor);
+            }
+        }
+    }
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetNamedSecurityInfoW(
+        string pObjectName,
+        uint objectType,
+        uint securityInfo,
+        out IntPtr ppsidOwner,
+        out IntPtr ppsidGroup,
+        out IntPtr ppDacl,
+        out IntPtr ppSacl,
+        out IntPtr ppSecurityDescriptor);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ConvertSidToStringSidW(IntPtr sid, out IntPtr stringSid);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr LocalFree(IntPtr hMem);
 
     private static bool TryReadProperties(JsonElement root, out Dictionary<string, JsonElement> properties)
     {

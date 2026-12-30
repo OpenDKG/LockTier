@@ -66,6 +66,7 @@
       <Grid ColumnDefinitions="*,8,Auto">
         <WrapPanel Grid.Column="0" Orientation="Horizontal">
           <Button Command="{Binding ToggleAgentGuardModeCommand}"
+                  IsVisible="{Binding !IsSlimInstallProfile}"
                   Classes="mini-toggle"
                   Classes.primary="{Binding IsAgentGuardBlock}"
                   Margin="0,0,4,4" Padding="6,4" MinHeight="28"
@@ -191,7 +192,7 @@
                                            Segments="{Binding DefenseRingSegments}"
                                            SelectedShieldId="{Binding SelectedShieldId, Mode=TwoWay}"
                                            ActiveCount="{Binding ActiveShieldsCount}"
-                                           TotalCount="6"
+                                           TotalCount="{Binding TotalShieldsCount}"
                                            TotalBlocked="{Binding TotalBlockedCount}"
                                            ActivityPulseRatio="{Binding ActivityPulseRatio}"
                                            SuccessBrush="{DynamicResource LockTier.Success}"
@@ -203,7 +204,7 @@
                                            SurfaceAltBrush="{DynamicResource LockTier.SurfaceAlt}"
                                            TextPrimaryBrush="{DynamicResource LockTier.TextPrimary}"
                                            TextMutedBrush="{DynamicResource LockTier.TextMuted}"
-                                           ToolTip.Tip="Click any shield arc to inspect its telemetry; click center to show all 6" />
+                                           ToolTip.Tip="Click any shield arc to inspect its telemetry; click center to show all shields" />
 
           <!-- Selected Shield Header / Reset / Open Controls -->
           <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="4">
@@ -213,7 +214,7 @@
                                                   VerticalAlignment="Center"
                                                   TextTrimming="CharacterEllipsis" />
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" IsVisible="{Binding HasSelectedShield}">
-              <Button Content="← All 6"
+              <Button Content="{Binding ClearSelectedShieldButtonText}"
                       Command="{Binding ClearSelectedShieldCommand}"
                       Padding="6,2" MinHeight="22" FontSize="9.5" />
               <Button Content="{Binding OpenSelectedShieldButtonText}"

@@ -106,6 +106,10 @@ internal static class ServicePlatform
         }
     }
 
+    public static void ScheduleDeepMachineStateAudit()
+    {
+    }
+
     /// <summary>Network recovery baseline in the machine data root (<c>network-recovery.txt</c>, 0600).</summary>
     public static string RecoverySnapshotPath => OperatingSystem.IsLinux()
         ? LinuxServicePlatform.RecoverySnapshotPath

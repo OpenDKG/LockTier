@@ -295,6 +295,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         Overview.PropertyChanged += OnChildPropertyChanged;
         Firewall.PropertyChanged += OnChildPropertyChanged;
         PrivacyShield.PropertyChanged += OnChildPropertyChanged;
+        PrivacyShield.AiHarnessPrivacy.PropertyChanged += OnAiHarnessPrivacyPropertyChanged;
         Agents.PropertyChanged += OnChildPropertyChanged;
         Agents.Security.PropertyChanged += OnChildPropertyChanged;
         if (ThreatShield is not null)
@@ -324,6 +325,48 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         SyncDeviceCollections();
         SyncAttentionItems();
         SyncRadialCockpitState();
+    }
+
+    private InstallProfileSnapshot _installProfile = InstallProfileStore.Load();
+
+    public bool IsSlimInstallProfile => _installProfile.IsSlim;
+
+    public bool IsAiOnlyInstallProfile => _installProfile.IsAiOnly;
+
+    public bool HasBinaryWatchAdvisory => PrivacyShield.AiHarnessPrivacy.HasBinaryAdvisory;
+
+    public string BinaryWatchSummaryText => PrivacyShield.AiHarnessPrivacy.BinaryWatchSummaryText;
+
+    internal void RefreshInstallProfile(InstallProfileSnapshot? snapshot = null)
+    {
+        _installProfile = snapshot ?? InstallProfileStore.Load();
+        OnPropertyChanged(nameof(IsSlimInstallProfile));
+        OnPropertyChanged(nameof(IsAiOnlyInstallProfile));
+        if (IsSlimInstallProfile && string.Equals(_selectedShieldId, "agent", StringComparison.OrdinalIgnoreCase))
+        {
+            SelectedShieldId = null;
+        }
+        else if (IsAiOnlyInstallProfile &&
+                 (string.Equals(_selectedShieldId, "firewall", StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(_selectedShieldId, "privacy", StringComparison.OrdinalIgnoreCase)))
+        {
+            SelectedShieldId = null;
+        }
+
+        SyncAttentionItems();
+        SyncRadialCockpitState();
+    }
+
+    private void OnAiHarnessPrivacyPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is null
+            or nameof(AiHarnessPrivacySectionViewModel.HasBinaryAdvisory)
+            or nameof(AiHarnessPrivacySectionViewModel.BinaryWatchSummaryText))
+        {
+            OnPropertyChanged(nameof(HasBinaryWatchAdvisory));
+            OnPropertyChanged(nameof(BinaryWatchSummaryText));
+            SyncAttentionItems();
+        }
     }
 
     public FirewallPageViewModel Firewall { get; }
@@ -373,6 +416,8 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
     public int ActiveShieldsCount { get; private set; }
 
+    public int TotalShieldsCount { get; private set; } = 6;
+
     public int TotalBlockedCount { get; private set; }
 
     public double ActivityPulseRatio { get; private set; } = 0.25;
@@ -398,14 +443,17 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         }
     }
 
-    public bool IsRightPanelAgent => _selectedShieldId is null or "agent";
-    public bool IsRightPanelFirewall => string.Equals(_selectedShieldId, "firewall", StringComparison.Ordinal);
-    public bool IsRightPanelPrivacy => string.Equals(_selectedShieldId, "privacy", StringComparison.Ordinal);
-    public bool IsRightPanelNeural => string.Equals(_selectedShieldId, "neural", StringComparison.Ordinal);
-    public bool IsRightPanelGuard => string.Equals(_selectedShieldId, "guard", StringComparison.Ordinal);
-    public bool IsRightPanelDevice => string.Equals(_selectedShieldId, "device", StringComparison.Ordinal);
+    private string EffectiveRightPanelShieldId =>
+        _selectedShieldId ?? (IsSlimInstallProfile ? "firewall" : "agent");
 
-    private string RightPanelTone => _selectedShieldId switch
+    public bool IsRightPanelAgent => string.Equals(EffectiveRightPanelShieldId, "agent", StringComparison.Ordinal);
+    public bool IsRightPanelFirewall => string.Equals(EffectiveRightPanelShieldId, "firewall", StringComparison.Ordinal);
+    public bool IsRightPanelPrivacy => string.Equals(EffectiveRightPanelShieldId, "privacy", StringComparison.Ordinal);
+    public bool IsRightPanelNeural => string.Equals(EffectiveRightPanelShieldId, "neural", StringComparison.Ordinal);
+    public bool IsRightPanelGuard => string.Equals(EffectiveRightPanelShieldId, "guard", StringComparison.Ordinal);
+    public bool IsRightPanelDevice => string.Equals(EffectiveRightPanelShieldId, "device", StringComparison.Ordinal);
+
+    private string RightPanelTone => EffectiveRightPanelShieldId switch
     {
         "firewall" => IsShieldToneOk
             ? "ok"
@@ -436,7 +484,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
     public bool IsRightPanelToneFail => string.Equals(RightPanelTone, "fail", StringComparison.Ordinal);
     public bool IsRightPanelToneIdle => string.Equals(RightPanelTone, "idle", StringComparison.Ordinal);
 
-    public string RightPanelHeaderTitle => _selectedShieldId switch
+    public string RightPanelHeaderTitle => EffectiveRightPanelShieldId switch
     {
         "firewall" => _firewallSubView switch
         {
@@ -472,7 +520,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         _ => "LIVE AGENT ACTIVITY",
     };
 
-    public string RightPanelFooterSummary => _selectedShieldId switch
+    public string RightPanelFooterSummary => EffectiveRightPanelShieldId switch
     {
         "firewall" => _firewallSubView switch
         {
@@ -505,7 +553,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         _ => FilteredAgentActivityCountText,
     };
 
-    public string RightPanelOpenButtonText => _selectedShieldId switch
+    public string RightPanelOpenButtonText => EffectiveRightPanelShieldId switch
     {
         "firewall" => "Open Firewall",
         "privacy" => "Open Privacy",
@@ -781,6 +829,10 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         {
             OpenSelectedShield();
         }
+        else if (IsSlimInstallProfile)
+        {
+            OpenFirewall();
+        }
         else
         {
             OpenAgents();
@@ -835,8 +887,10 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         "firewall" => "FIREWALL",
         "privacy" => "PRIVACY DNS",
         "device" => "DEVICE SHIELD",
-        _ => "ALL 6 SHIELDS",
+        _ => $"ALL {TotalShieldsCount} SHIELDS",
     };
+
+    public string ClearSelectedShieldButtonText => $"← All {TotalShieldsCount}";
 
     public string OpenSelectedShieldButtonText => _selectedShieldId switch
     {
@@ -1258,6 +1312,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         Overview.PropertyChanged -= OnChildPropertyChanged;
         Firewall.PropertyChanged -= OnChildPropertyChanged;
         PrivacyShield.PropertyChanged -= OnChildPropertyChanged;
+        PrivacyShield.AiHarnessPrivacy.PropertyChanged -= OnAiHarnessPrivacyPropertyChanged;
         Agents.PropertyChanged -= OnChildPropertyChanged;
         Agents.Security.PropertyChanged -= OnChildPropertyChanged;
         if (ThreatShield is not null)
@@ -1886,32 +1941,46 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         var privacyTone = PrivacyShield.Enabled ? "ok" : "idle";
         var deviceTone = IsDeviceShieldOn ? "ok" : "idle";
 
-        var segments = new MiniRingSegment[]
+        var segmentList = new List<MiniRingSegment>(6);
+        if (!IsSlimInstallProfile)
         {
-            new("agent", "Agent", Agents.Security.BlackboxModeIsOff ? "OFF" : IsAgentGuardBlock ? "BLOCK" : "AUDIT", agentTone, IsAgentGuardBlock),
-            new("guard", "Guard", ThreatShield is null ? "OFF" : (ThreatShield.IsBlockMode ? "BLOCK" : "AUDIT"), guardTone, ThreatShield?.IsBlockMode == true),
-            new("neural", "Neural", IsNeuralOn ? "ON" : "OFF", neuralTone, IsNeuralOn),
-            new("firewall", "Firewall", FirewallModeShort, firewallTone, Firewall.ShieldEnabled),
-            new("privacy", "Privacy", PrivacyModeShort, privacyTone, PrivacyShield.Enabled),
-            new("device", "Device", DeviceModeShort, deviceTone, IsDeviceShieldOn),
-        };
+            segmentList.Add(new("agent", "Agent", Agents.Security.BlackboxModeIsOff ? "OFF" : IsAgentGuardBlock ? "BLOCK" : "AUDIT", agentTone, IsAgentGuardBlock));
+        }
+
+        segmentList.Add(new("guard", "Guard", ThreatShield is null ? "OFF" : (ThreatShield.IsBlockMode ? "BLOCK" : "AUDIT"), guardTone, ThreatShield?.IsBlockMode == true));
+        segmentList.Add(new("neural", "Neural", IsNeuralOn ? "ON" : "OFF", neuralTone, IsNeuralOn));
+        if (!IsAiOnlyInstallProfile)
+        {
+            segmentList.Add(new("firewall", "Firewall", FirewallModeShort, firewallTone, Firewall.ShieldEnabled));
+            segmentList.Add(new("privacy", "Privacy", PrivacyModeShort, privacyTone, PrivacyShield.Enabled));
+        }
+
+        segmentList.Add(new("device", "Device", DeviceModeShort, deviceTone, IsDeviceShieldOn));
+
+        var segments = segmentList.ToArray();
 
         _defenseRingSegments = segments;
         ActiveShieldsCount = segments.Count(s => s.IsActive);
+        TotalShieldsCount = Math.Max(1, segments.Length);
 
-        var networkBlocked = Math.Max(
-            BlockedNetwork.Count,
-            Firewall.Rules.Count(r => r.IsBlock) + Firewall.Decisions.Count(d => d.IsBlock));
+        var networkBlocked = IsAiOnlyInstallProfile
+            ? 0
+            : Math.Max(
+                BlockedNetwork.Count,
+                Firewall.Rules.Count(r => r.IsBlock) + Firewall.Decisions.Count(d => d.IsBlock));
         var agentBlocked = Math.Max(Agents.BlockSummary.Blocked, BlockedAgents.Count);
         var guardBlocked = ThreatShield?.BlockedHitCount ?? 0;
         var deviceBlocked = DeviceShield?.ClipboardBlockedCount ?? 0;
-        var privacyBlocked = ParseMetricCount(PrivacyShield.BlockedCountText);
+        var privacyBlocked = IsAiOnlyInstallProfile ? 0 : ParseMetricCount(PrivacyShield.BlockedCountText);
 
         TotalBlockedCount = networkBlocked + agentBlocked + guardBlocked + deviceBlocked + privacyBlocked;
-        ActivityPulseRatio = Math.Clamp(ActiveShieldsCount / 6.0, 0.08, 1.0);
+        ActivityPulseRatio = Math.Clamp(ActiveShieldsCount / (double)Math.Max(1, TotalShieldsCount), 0.08, 1.0);
 
         OnPropertyChanged(nameof(DefenseRingSegments));
         OnPropertyChanged(nameof(ActiveShieldsCount));
+        OnPropertyChanged(nameof(TotalShieldsCount));
+        OnPropertyChanged(nameof(SelectedShieldTitle));
+        OnPropertyChanged(nameof(ClearSelectedShieldButtonText));
         OnPropertyChanged(nameof(TotalBlockedCount));
         OnPropertyChanged(nameof(ActivityPulseRatio));
         RaiseRightPanelProperties();
@@ -1986,15 +2055,23 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
                 new("Checks pass", DeviceShield is null ? "0" : $"{DeviceShield.OsPostureChecks.Count(c => c.IsPass)}/{DeviceShield.OsPostureChecks.Count}", "default"),
                 new("Warnings", DeviceShield is null ? "0" : DeviceShield.OsPostureChecks.Count(c => !c.IsPass).ToString("N0", CultureInfo.InvariantCulture), DeviceShield?.OsPostureChecks.Any(c => !c.IsPass) == true ? "warn" : "ok", "device", TargetSubView: "warnings", IsClickable: true),
             ],
-            _ =>
-            [
-                new("Blocked", TotalBlockedCount.ToString("N0", CultureInfo.InvariantCulture), TotalBlockedCount > 0 ? "critical" : "ok", "agent", "blocked", IsClickable: true),
-                new("Agent calls", Agents.ToolCallCount.ToString("N0", CultureInfo.InvariantCulture), "default", "agent", "all", IsClickable: true),
-                new("Neural p50", Neural?.LatencyP50Text ?? "—", "ok"),
-                new("DNS blocked", PrivacyShield.BlockedCountText, ParseMetricCount(PrivacyShield.BlockedCountText) > 0 ? "warn" : "default", "privacy", TargetSubView: "blocked", IsClickable: true),
-                new("Active sockets", Overview.ConnectionsText, "default", "firewall", TargetSubView: "all", IsClickable: true),
-                new("OS posture", DeviceShield?.OsPostureScoreBadge ?? "—", "ok", "device", TargetSubView: "posture", IsClickable: true),
-            ],
+            _ => IsSlimInstallProfile
+                ? [
+                    new("Blocked", TotalBlockedCount.ToString("N0", CultureInfo.InvariantCulture), TotalBlockedCount > 0 ? "critical" : "ok", "firewall", "blocked", IsClickable: true),
+                    new("Firewall", FirewallModeShort, Firewall.ShieldEnabled ? "ok" : "warn", "firewall", "all", IsClickable: true),
+                    new("Neural p50", Neural?.LatencyP50Text ?? "—", "ok"),
+                    new("DNS blocked", PrivacyShield.BlockedCountText, ParseMetricCount(PrivacyShield.BlockedCountText) > 0 ? "warn" : "default", "privacy", TargetSubView: "blocked", IsClickable: true),
+                    new("Active sockets", Overview.ConnectionsText, "default", "firewall", TargetSubView: "all", IsClickable: true),
+                    new("OS posture", DeviceShield?.OsPostureScoreBadge ?? "—", "ok", "device", TargetSubView: "posture", IsClickable: true),
+                ]
+                : [
+                    new("Blocked", TotalBlockedCount.ToString("N0", CultureInfo.InvariantCulture), TotalBlockedCount > 0 ? "critical" : "ok", "agent", "blocked", IsClickable: true),
+                    new("Agent calls", Agents.ToolCallCount.ToString("N0", CultureInfo.InvariantCulture), "default", "agent", "all", IsClickable: true),
+                    new("Neural p50", Neural?.LatencyP50Text ?? "—", "ok"),
+                    new("DNS blocked", PrivacyShield.BlockedCountText, ParseMetricCount(PrivacyShield.BlockedCountText) > 0 ? "warn" : "default", "privacy", TargetSubView: "blocked", IsClickable: true),
+                    new("Active sockets", Overview.ConnectionsText, "default", "firewall", TargetSubView: "all", IsClickable: true),
+                    new("OS posture", DeviceShield?.OsPostureScoreBadge ?? "—", "ok", "device", TargetSubView: "posture", IsClickable: true),
+                ],
         };
 
         if (SelectedShieldMetrics.Count == tiles.Length)
@@ -2061,7 +2138,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
     {
         var items = new List<MiniAttentionItem>();
 
-        if (Firewall.Pending.Count > 0)
+        if (!IsAiOnlyInstallProfile && Firewall.Pending.Count > 0)
         {
             var first = Firewall.Pending[0];
             items.Add(new MiniAttentionItem(
@@ -2098,7 +2175,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
                 "device"));
         }
 
-        if (Firewall.ProtectionKnown && !Firewall.ShieldEnabled)
+        if (!IsAiOnlyInstallProfile && Firewall.ProtectionKnown && !Firewall.ShieldEnabled)
         {
             items.Add(new MiniAttentionItem(
                 "WARN",
@@ -2107,13 +2184,22 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
                 "firewall"));
         }
 
-        if (Agents.Enforcement.IsUnprotected)
+        if (!IsSlimInstallProfile && Agents.Enforcement.IsUnprotected)
         {
             items.Add(new MiniAttentionItem(
                 "WARN",
                 "AI Agent Guard needs attention",
                 Agents.Enforcement.Summary,
                 "agents"));
+        }
+
+        if (!IsAiOnlyInstallProfile && PrivacyShield.AiHarnessPrivacy.HasBinaryAdvisory)
+        {
+            items.Add(new MiniAttentionItem(
+                "WARN",
+                "AI Harness Binary Watch advisory",
+                PrivacyShield.AiHarnessPrivacy.BinaryWatchSummaryText,
+                "privacy"));
         }
 
         if (DeviceShield is not null &&

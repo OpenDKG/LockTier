@@ -338,7 +338,7 @@
                       HorizontalAlignment="Right" VerticalAlignment="Top" />
             </Grid>
           </Button>
-          <Border Width="1" Height="14" Background="{DynamicResource LockTier.Border}" Margin="4,0,4,0" VerticalAlignment="Center" />
+          <Border x:Name="CaptionDivider" Width="1" Height="14" Background="{DynamicResource LockTier.Border}" Margin="4,0,4,0" VerticalAlignment="Center" />
           <Button x:Name="MinimizeButton" Classes="caption" ToolTip.Tip="Minimize"
                   chrome:WindowDecorationProperties.ElementRole="MinimizeButton"
                   Click="OnMinimizeClicked">
@@ -449,9 +449,9 @@
     <Popup x:Name="TotalScanPopup"
            PlacementTarget="{Binding #TotalScanButton}"
            Placement="BottomEdgeAlignedRight"
-           IsLightDismissEnabled="True"
+           IsLightDismissEnabled="{Binding !IsTotalScanModalActive}"
            HorizontalOffset="0" VerticalOffset="4">
-      <Border Classes="floating-card"
+      <Border x:Name="TotalScanPopupBorder" Classes="floating-card"
               Classes.sovereign="{Binding IsSovereignPlatinumTheme}"
               Classes.sovereignlight="{Binding IsSovereignLightTheme}"
               MinWidth="340" MaxWidth="560" MaxHeight="560" Padding="16">
@@ -701,7 +701,7 @@
            Placement="BottomEdgeAlignedRight"
            IsLightDismissEnabled="True"
            HorizontalOffset="0" VerticalOffset="4">
-      <Border Classes="floating-card"
+      <Border x:Name="AlertsPopupBorder" Classes="floating-card"
               Classes.sovereign="{Binding IsSovereignPlatinumTheme}"
               Classes.sovereignlight="{Binding IsSovereignLightTheme}"
               MinWidth="320" MaxWidth="430" MaxHeight="470" Padding="12">
@@ -801,11 +801,11 @@
     </Popup>
 
     <Popup x:Name="QuickJumpPopup"
-           PlacementTarget="{Binding #QuickJumpButton}"
+           PlacementTarget="{Binding #HeaderSelectorsPanel}"
            Placement="BottomEdgeAlignedRight"
            IsLightDismissEnabled="True"
            HorizontalOffset="0" VerticalOffset="4">
-      <Border Classes="floating-card appearance-popup"
+      <Border x:Name="QuickJumpPopupBorder" Classes="floating-card appearance-popup"
               Classes.sovereign="{Binding IsSovereignPlatinumTheme}"
               Classes.sovereignlight="{Binding IsSovereignLightTheme}"
               Width="380" MaxHeight="440" Padding="12">
@@ -831,7 +831,7 @@
               </DataTemplate>
             </ListBox.ItemTemplate>
           </ListBox>
-          <TextBlock Grid.Row="2" Text="Enter to jump · Esc to close · Ctrl+K anywhere in Advanced"
+          <TextBlock x:Name="QuickJumpFooterHintText" Grid.Row="2" Text="Enter to jump · Esc to close · Ctrl+K"
                      FontSize="9.5" Foreground="{DynamicResource LockTier.TextMuted}" />
         </Grid>
       </Border>
@@ -967,7 +967,7 @@
                 <TextBlock Text="Quick jump" FontSize="11" Foreground="{DynamicResource LockTier.TextSecondary}" VerticalAlignment="Center" />
                 <Border Background="{DynamicResource LockTier.SurfaceAlt}" BorderBrush="{DynamicResource LockTier.Border}"
                         BorderThickness="1" CornerRadius="3" Padding="5,1" VerticalAlignment="Center">
-                  <TextBlock Text="Ctrl+K" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextMuted}" />
+                  <TextBlock x:Name="QuickJumpShortcutHintText" Text="Ctrl+K" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextMuted}" />
                 </Border>
               </StackPanel>
             </Button>

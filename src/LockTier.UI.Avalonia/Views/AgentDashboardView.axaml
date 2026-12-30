@@ -265,6 +265,8 @@
             <ComboBox ItemsSource="{Binding AgentActivity.SeverityFilters}"
                       SelectedItem="{Binding AgentActivity.SelectedSeverityFilter, Mode=TwoWay}" Width="144" Margin="0,2,8,2"
                       ToolTip.Tip="Filter by severity." />
+            <TextBox Text="{Binding AgentActivity.ActivitySearchQuery, Mode=TwoWay}"
+                     PlaceholderText="Search agent activity…" Width="180" Margin="0,2,8,2" />
             <CheckBox Content="Show self-tests" IsChecked="{Binding AgentActivity.ShowSelfTests}"
                       Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="11"
                       VerticalAlignment="Center" Margin="0,2,0,2"

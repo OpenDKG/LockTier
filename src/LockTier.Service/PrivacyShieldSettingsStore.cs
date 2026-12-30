@@ -26,22 +26,57 @@ public sealed class PrivacyShieldSettingsStore
 
     public PrivacyShieldSettings Load()
     {
+        return TryLoad(out var settings) ? settings : new PrivacyShieldSettings();
+    }
+
+    public bool TryLoad(out PrivacyShieldSettings settings)
+    {
+        settings = new PrivacyShieldSettings();
         try
         {
             if (!File.Exists(_path))
             {
-                return new PrivacyShieldSettings();
+                return false;
             }
 
-            return JsonSerializer.Deserialize<PrivacyShieldSettings>(
-                       File.ReadAllText(_path),
-                       JsonOptions)
-                   ?? new PrivacyShieldSettings();
+            var raw = File.ReadAllText(_path);
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return false;
+            }
+
+            var parsed = JsonSerializer.Deserialize<PrivacyShieldSettings>(raw, JsonOptions);
+            if (parsed is null)
+            {
+                return false;
+            }
+
+            settings = parsed;
+            return true;
         }
         catch (Exception exception) when (exception is
                      IOException or UnauthorizedAccessException or JsonException)
         {
-            return new PrivacyShieldSettings();
+            return false;
+        }
+    }
+
+    public string? BackupCorruptFile()
+    {
+        try
+        {
+            if (!File.Exists(_path))
+            {
+                return null;
+            }
+
+            var backupPath = $"{_path}.corrupt-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}";
+            File.Move(_path, backupPath, overwrite: false);
+            return backupPath;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
         }
     }
 

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Diagnostics;
+using System.Globalization;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using LockTier.Contracts.Community;
 using LockTier.Contracts.Ipc;
@@ -49,18 +52,27 @@ public static class PrivacyShieldProvisioner
         AutoUpdateIntervalHours = 24,
     };
 
-    /// <summary>Writes <c>privacy-shield.json</c> and <c>community-feed.json</c>.</summary>
+    /// <summary>Writes <c>privacy-shield.json</c> and <c>community-feed.json</c> atomically.</summary>
     public static void WriteSettings(string localAppData)
     {
         var root = Path.Combine(localAppData, "LockTier");
+        if (StorageSafety.IsReparsePointInPath(root))
+        {
+            return;
+        }
+
         Directory.CreateDirectory(root);
 
-        File.WriteAllText(
-            Path.Combine(root, "privacy-shield.json"),
+        var privacyPath = Path.Combine(root, "privacy-shield.json");
+        PreserveIfCorruptJson(privacyPath);
+        WriteTextAtomically(
+            privacyPath,
             JsonSerializer.Serialize(CompleteProfileSettings(), JsonOptions));
 
-        File.WriteAllText(
-            Path.Combine(root, "community-feed.json"),
+        var communityPath = Path.Combine(root, "community-feed.json");
+        PreserveIfCorruptJson(communityPath);
+        WriteTextAtomically(
+            communityPath,
             JsonSerializer.Serialize(
                 new
                 {
@@ -70,6 +82,89 @@ public static class PrivacyShieldProvisioner
                     tokenProtected = string.Empty,
                 },
                 JsonOptions));
+    }
+
+    private static void PreserveIfCorruptJson(string path)
+    {
+        try
+        {
+            if (!File.Exists(path) || StorageSafety.IsReparsePointInPath(path))
+            {
+                return;
+            }
+
+            var raw = File.ReadAllText(path, Encoding.UTF8);
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return;
+            }
+
+            using var _ = JsonDocument.Parse(raw);
+        }
+        catch (JsonException ex)
+        {
+            try
+            {
+                var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMddTHHmmssZ", CultureInfo.InvariantCulture);
+                var backupPath = $"{path}.corrupt-{stamp}";
+                if (!StorageSafety.IsReparsePointInPath(backupPath))
+                {
+                    File.Move(path, backupPath, overwrite: true);
+                    Trace.TraceWarning(
+                        $"[LockTier] Preserved corrupt '{Path.GetFileName(path)}' as '{Path.GetFileName(backupPath)}' ({ex.Message}).");
+                }
+            }
+            catch (Exception moveEx) when (moveEx is IOException or UnauthorizedAccessException)
+            {
+                Trace.TraceWarning($"[LockTier] Could not preserve corrupt '{Path.GetFileName(path)}': {moveEx.Message}");
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static void WriteTextAtomically(string targetPath, string content)
+    {
+        if (StorageSafety.IsReparsePointInPath(targetPath))
+        {
+            return;
+        }
+
+        string? tmpPath = $"{targetPath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(content);
+            using (var stream = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(flushToDisk: true);
+            }
+
+            if (StorageSafety.IsReparsePointInPath(targetPath))
+            {
+                return;
+            }
+
+            File.Move(tmpPath, targetPath, overwrite: true);
+            tmpPath = null;
+        }
+        finally
+        {
+            if (tmpPath is not null)
+            {
+                try
+                {
+                    if (File.Exists(tmpPath))
+                    {
+                        File.Delete(tmpPath);
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -178,7 +273,26 @@ public static class PrivacyShieldProvisioner
         string locktierDataDirectory,
         CancellationToken cancellationToken)
     {
+        var profileSnapshot = InstallProfileStore.Load(Path.Combine(locktierDataDirectory, InstallProfileStore.FileName));
+        if (profileSnapshot.IsOsFirewallAndDnsDisabled)
+        {
+            return false;
+        }
+
+        var managedPolicy = LockTier.Core.EnterpriseManagedPolicy.Load(
+            LockTier.Core.LockTierLicenseVerifier.LoadFromMachineOrEnvironment());
+        if (managedPolicy.IsEnforced && managedPolicy.IsAiOnlyDeployment)
+        {
+            return false;
+        }
+
         var privacyConfigPath = Path.Combine(locktierDataDirectory, "privacy-shield.json");
+        if (StorageSafety.IsReparsePointInPath(locktierDataDirectory) ||
+            StorageSafety.IsReparsePointInPath(privacyConfigPath))
+        {
+            return false;
+        }
+
         if (!File.Exists(privacyConfigPath))
         {
             var parent = Path.GetDirectoryName(locktierDataDirectory);
@@ -192,6 +306,11 @@ public static class PrivacyShieldProvisioner
         string? json = null;
         try
         {
+            if (StorageSafety.IsReparsePointInPath(privacyConfigPath))
+            {
+                return false;
+            }
+
             json = File.ReadAllText(privacyConfigPath);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -201,6 +320,7 @@ public static class PrivacyShieldProvisioner
 
         if (!IsCompleteProfile(json))
         {
+            PreserveIfCorruptJson(privacyConfigPath);
             return false;
         }
 
@@ -239,14 +359,26 @@ public static class PrivacyShieldProvisioner
         {
             using var document = JsonDocument.Parse(json);
             var root = document.RootElement;
-            var enabled = root.TryGetProperty("enabled", out var enabledElement) && enabledElement.GetBoolean();
-            var profile = root.TryGetProperty("profile", out var profileElement) ? profileElement.GetInt32() : -1;
-            var sources = root.TryGetProperty("enabledSourceIds", out var sourcesElement) && sourcesElement.GetArrayLength() > 0;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            var enabled = root.TryGetProperty("enabled", out var enabledElement) &&
+                          enabledElement.ValueKind == JsonValueKind.True;
+            var profile = root.TryGetProperty("profile", out var profileElement) &&
+                          profileElement.ValueKind == JsonValueKind.Number &&
+                          profileElement.TryGetInt32(out var parsedProfile)
+                ? parsedProfile
+                : -1;
+            var sources = root.TryGetProperty("enabledSourceIds", out var sourcesElement) &&
+                          sourcesElement.ValueKind == JsonValueKind.Array &&
+                          sourcesElement.GetArrayLength() > 0;
             return enabled
                 && (profile == (int)PrivacyShieldProfile.Balanced || profile == (int)PrivacyShieldProfile.Strict)
                 && sources;
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             return false;
         }

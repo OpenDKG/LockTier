@@ -16,6 +16,7 @@ public static class BundledLegalFiles
         "LICENSE-COMMERCIAL.md",
         "NOTICE",
         "AUTHORS.md",
+        "SECURITY.md",
         "THIRD_PARTY_NOTICES.md",
         Path.Combine("dotnet", "DOTNET-LIBRARY-LICENSE.txt"),
         Path.Combine("dotnet", "LICENSE.TXT"),

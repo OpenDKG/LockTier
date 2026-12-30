@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using LockTier.Contracts;
 
 namespace LockTier.Presentation;
 
@@ -93,31 +95,66 @@ public sealed class AgentGuardAllowlistStore
     ];
 
     private readonly string _filePath;
+    private readonly string? _legacyUnixPath;
 
     public AgentGuardAllowlistStore(string? explicitFilePath = null)
+        : this(explicitFilePath, explicitLegacyPath: null)
     {
-        _filePath = string.IsNullOrWhiteSpace(explicitFilePath)
-            ? DefaultPath()
-            : explicitFilePath.Trim();
+    }
+
+    internal AgentGuardAllowlistStore(string? explicitFilePath, string? explicitLegacyPath)
+    {
+        var isDefault = string.IsNullOrWhiteSpace(explicitFilePath);
+        _filePath = isDefault ? DefaultPath() : explicitFilePath!.Trim();
+        _legacyUnixPath = !string.IsNullOrWhiteSpace(explicitLegacyPath)
+            ? explicitLegacyPath.Trim()
+            : (isDefault && !OperatingSystem.IsWindows() ? LegacyUnixConfigPath() : null);
     }
 
     public string FilePath => _filePath;
 
-    public static string DefaultPath()
+    public string? LastWarning { get; private set; }
+
+    public static string DefaultPath() =>
+        DefaultPathFor(
+            LockTierPaths.CurrentPlatform,
+            LockTierPaths.UserBaseDirectory,
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            Environment.GetEnvironmentVariable("HOME"));
+
+    internal static string DefaultPathFor(
+        LockTierPlatform platform,
+        string? localAppData,
+        string? userProfile,
+        string? homeEnv = null)
     {
-        if (OperatingSystem.IsWindows())
+        if (!string.IsNullOrWhiteSpace(localAppData))
         {
-            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            if (!string.IsNullOrWhiteSpace(localAppData))
-            {
-                return Path.Combine(localAppData, "LockTier", FileName);
-            }
+            return Path.Combine(localAppData, LockTierPaths.DirectoryName, FileName);
         }
 
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var home = !string.IsNullOrWhiteSpace(userProfile)
+            ? userProfile
+            : (!string.IsNullOrWhiteSpace(homeEnv) ? homeEnv : ".");
+
+        return platform switch
+        {
+            LockTierPlatform.MacOS => Path.Combine(home, "Library", "Application Support", LockTierPaths.DirectoryName, FileName),
+            LockTierPlatform.Linux => Path.Combine(home, ".local", "share", LockTierPaths.DirectoryName, FileName),
+            _ => Path.Combine(home, LockTierPaths.DirectoryName, FileName),
+        };
+    }
+
+    internal static string LegacyUnixConfigPath(string? userProfile = null, string? homeEnv = null)
+    {
+        var home = !string.IsNullOrWhiteSpace(userProfile)
+            ? userProfile
+            : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (string.IsNullOrWhiteSpace(home))
         {
-            home = Environment.GetEnvironmentVariable("HOME") ?? ".";
+            home = !string.IsNullOrWhiteSpace(homeEnv)
+                ? homeEnv
+                : (Environment.GetEnvironmentVariable("HOME") ?? ".");
         }
 
         return Path.Combine(home, ".config", "locktier", FileName);
@@ -180,20 +217,68 @@ public sealed class AgentGuardAllowlistStore
     {
         try
         {
-            if (StorageSafety.IsReparsePointInPath(_filePath) || !File.Exists(_filePath))
+            if (StorageSafety.IsReparsePointInPath(_filePath))
             {
                 return Empty();
             }
 
-            var raw = File.ReadAllText(_filePath, Encoding.UTF8);
-            if (string.IsNullOrWhiteSpace(raw) || raw.Length > 512 * 1024)
+            if (!File.Exists(_filePath))
             {
+                return TryLoadAndMigrateLegacy();
+            }
+
+            return ReadSnapshotFromPath(_filePath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return Empty();
+        }
+    }
+
+    private AgentGuardAllowlistSnapshot TryLoadAndMigrateLegacy()
+    {
+        if (string.IsNullOrWhiteSpace(_legacyUnixPath) ||
+            string.Equals(_legacyUnixPath, _filePath, StringComparison.OrdinalIgnoreCase))
+        {
+            return Empty();
+        }
+
+        if (StorageSafety.IsReparsePointInPath(_legacyUnixPath) || !File.Exists(_legacyUnixPath))
+        {
+            return Empty();
+        }
+
+        var snap = ReadSnapshotFromPath(_legacyUnixPath);
+        if (snap.AllowedCommandPatterns.Count > 0 ||
+            snap.AllowedPaths.Count > 0 ||
+            snap.ResolvedEventKeys.Count > 0)
+        {
+            _ = Save(snap);
+        }
+
+        return snap;
+    }
+
+    private AgentGuardAllowlistSnapshot ReadSnapshotFromPath(string path)
+    {
+        try
+        {
+            var raw = File.ReadAllText(path, Encoding.UTF8);
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return Empty();
+            }
+
+            if (raw.Length > 512 * 1024)
+            {
+                PreserveCorruptFile(path, "file exceeded 512 KB limit");
                 return Empty();
             }
 
             var snap = JsonSerializer.Deserialize<AgentGuardAllowlistSnapshot>(raw, JsonOptions);
             if (snap is null)
             {
+                PreserveCorruptFile(path, "deserialized to null");
                 return Empty();
             }
 
@@ -203,20 +288,56 @@ public sealed class AgentGuardAllowlistStore
                 AllowedPaths: snap.AllowedPaths ?? Array.Empty<AllowedPathEntry>(),
                 ResolvedEventKeys: snap.ResolvedEventKeys ?? Array.Empty<string>());
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (JsonException ex)
+        {
+            PreserveCorruptFile(path, ex.Message);
+            return Empty();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return Empty();
+        }
+    }
+
+    private void PreserveCorruptFile(string path, string reason)
+    {
+        try
+        {
+            if (!File.Exists(path) || StorageSafety.IsReparsePointInPath(path))
+            {
+                return;
+            }
+
+            var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMddTHHmmssZ", System.Globalization.CultureInfo.InvariantCulture);
+            var backupPath = $"{path}.corrupt-{stamp}";
+            if (!StorageSafety.IsReparsePointInPath(backupPath))
+            {
+                File.Move(path, backupPath, overwrite: true);
+                LastWarning = $"Preserved corrupt allowlist '{Path.GetFileName(path)}' as '{Path.GetFileName(backupPath)}' ({reason}).";
+                Trace.TraceWarning("[LockTier] " + LastWarning);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            LastWarning = $"Could not preserve corrupt allowlist '{Path.GetFileName(path)}': {ex.Message}";
+            Trace.TraceWarning("[LockTier] " + LastWarning);
         }
     }
 
     public bool Save(AgentGuardAllowlistSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
+        string? tmpPath = null;
         try
         {
             var dir = Path.GetDirectoryName(_filePath);
             if (!string.IsNullOrWhiteSpace(dir))
             {
+                if (StorageSafety.IsReparsePointInPath(dir))
+                {
+                    return false;
+                }
+
                 Directory.CreateDirectory(dir);
                 if (StorageSafety.IsReparsePointInPath(dir))
                 {
@@ -252,14 +373,38 @@ public sealed class AgentGuardAllowlistStore
                 boundedPaths,
                 boundedKeys);
 
-            var tmpPath = _filePath + ".tmp." + Guid.NewGuid().ToString("N");
-            File.WriteAllText(tmpPath, JsonSerializer.Serialize(clean, JsonOptions), Encoding.UTF8);
+            tmpPath = _filePath + ".tmp." + Guid.NewGuid().ToString("N");
+            var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)
+                .GetBytes(JsonSerializer.Serialize(clean, JsonOptions));
+            using (var stream = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(flushToDisk: true);
+            }
+
             File.Move(tmpPath, _filePath, overwrite: true);
+            tmpPath = null;
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
             return false;
+        }
+        finally
+        {
+            if (tmpPath is not null)
+            {
+                try
+                {
+                    if (File.Exists(tmpPath))
+                    {
+                        File.Delete(tmpPath);
+                    }
+                }
+                catch
+                {
+                }
+            }
         }
     }
 

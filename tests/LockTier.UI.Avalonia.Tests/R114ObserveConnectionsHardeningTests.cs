@@ -53,12 +53,16 @@ public sealed class R114ObserveConnectionsHardeningTests
         SetField(client, "_sidecar", System.Diagnostics.Process.GetCurrentProcess());
         SetField(client, "_port", 45679);
         SetField(client, "_disposed", false);
+        SetField(client, "_textAgentEnabled", true);
+        SetField(client, "_endpointNetEnabled", true);
 
         var vm = Uninit<LockTierNeuralDashboardPageViewModel>();
         SetField(vm, "_client", client);
         SetField(vm, "_observedFlows", new System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase));
         SetField(vm, "_disposed", false);
         SetField(vm, "_neuralEnabled", true);
+        SetField(vm, "_textAgentEnabled", true);
+        SetField(vm, "_endpointNetEnabled", true);
         SetField(vm, "_lastLiveHealthRefreshUtc", DateTimeOffset.UtcNow);
         return (vm, queue);
     }

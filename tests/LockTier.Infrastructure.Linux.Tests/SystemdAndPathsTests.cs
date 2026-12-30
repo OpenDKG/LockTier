@@ -193,7 +193,14 @@ public sealed class SystemdAndPathsTests
                 $"0 0 {(Directory.Exists(path) ? "41ed" : path.EndsWith("locktierd", StringComparison.Ordinal) ? "81ed" : "81a4")} {path}")), string.Empty))
             .On("systemctl is-active", _ => new ProcessResult(++activeChecks < 3 ? 0 : 3, activeChecks < 3 ? "deactivating\n" : "inactive\n", string.Empty))
             .On("systemctl enable --now", _ => new ProcessResult(0, string.Empty, string.Empty));
-        var installer = new SystemdServiceInstaller(runner, options, () => true, () => 1000, _ => true);
+        var tempResolvConf = Path.Combine(temp.Path, "etc", "resolv.conf");
+        var installer = new SystemdServiceInstaller(
+            runner,
+            options,
+            () => true,
+            () => 1000,
+            _ => true,
+            dnsBackendFactory: _ => new LockTier.Infrastructure.Linux.Dns.ResolvConfDnsBackend(tempResolvConf));
         var output = new StringWriter();
         var error = new StringWriter();
 
@@ -227,7 +234,14 @@ public sealed class SystemdAndPathsTests
                 $"0 0 {(Directory.Exists(path) ? "41ed" : path.EndsWith("locktierd", StringComparison.Ordinal) ? "81ed" : "81a4")} {path}")), string.Empty))
             .On("systemctl is-active", _ => new ProcessResult(++activeChecks < 3 ? 0 : 3, activeChecks < 3 ? "deactivating\n" : "inactive\n", string.Empty))
             .On("systemctl enable --now", _ => new ProcessResult(0, string.Empty, string.Empty));
-        var installer = new SystemdServiceInstaller(runner, options, () => true, () => 1000, _ => true);
+        var tempResolvConf = Path.Combine(temp.Path, "etc", "resolv.conf");
+        var installer = new SystemdServiceInstaller(
+            runner,
+            options,
+            () => true,
+            () => 1000,
+            _ => true,
+            dnsBackendFactory: _ => new LockTier.Infrastructure.Linux.Dns.ResolvConfDnsBackend(tempResolvConf));
         var output = new StringWriter();
         var error = new StringWriter();
 
@@ -411,11 +425,56 @@ public sealed class SystemdAndPathsTests
         var runner = new FakeRunner()
             .On("systemctl disable --now", _ => new ProcessResult(5, string.Empty, "Unit locktierd.service not loaded."))
             .On("systemctl is-active", "inactive\n", exitCode: 4);
-        var installer = new SystemdServiceInstaller(runner, options, () => true, () => 1000, _ => true);
+        var tempResolvConf = Path.Combine(temp.Path, "etc", "resolv.conf");
+        var installer = new SystemdServiceInstaller(
+            runner,
+            options,
+            () => true,
+            () => 1000,
+            _ => true,
+            dnsBackendFactory: _ => new LockTier.Infrastructure.Linux.Dns.ResolvConfDnsBackend(tempResolvConf));
 
         Assert.Equal(0, installer.Uninstall(output, error));
         Assert.Equal(string.Empty, error.ToString());
         Assert.Contains("was not running", output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UninstallSkipsDnsRestoreWithoutOwnershipEvidenceAndRunsWhenPrivacyShieldEnabled()
+    {
+        using var temp = new TempDirectory();
+        var options = Options(temp);
+        InstallFixture(options);
+
+        var dnsFactoryCalls = 0;
+        var runner = new FakeRunner()
+            .On("systemctl disable --now", _ => new ProcessResult(0, string.Empty, string.Empty))
+            .On("systemctl is-active", "inactive\n", exitCode: 3)
+            .On("resolvectl dns", "Global:\nLink 2 (eno2): 127.0.0.1\n")
+            .On("resolvectl domain", "Global:\nLink 2 (eno2): ~.\n");
+
+        var installer = new SystemdServiceInstaller(
+            runner,
+            options,
+            () => true,
+            () => 1000,
+            _ => true,
+            dnsBackendFactory: r =>
+            {
+                dnsFactoryCalls++;
+                return new LockTier.Infrastructure.Linux.Dns.ResolvedDnsBackend(r);
+            });
+
+        // No backup and no privacy-shield.json: DNS restore must not run.
+        Assert.Equal(0, installer.Uninstall(new StringWriter(), new StringWriter()));
+        Assert.Equal(0, dnsFactoryCalls);
+
+        // With privacy-shield.json enabled: DNS restore runs through the injected backend.
+        InstallFixture(options);
+        File.WriteAllText(Path.Combine(options.MachineDataDirectory, "privacy-shield.json"), """{"enabled":true}""");
+        Assert.Equal(0, installer.Uninstall(new StringWriter(), new StringWriter()));
+        Assert.Equal(1, dnsFactoryCalls);
+        Assert.Contains("resolvectl revert eno2", runner.Calls);
     }
 
     private static void InstallFixture(SystemdInstallerOptions options)

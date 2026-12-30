@@ -81,8 +81,8 @@
 
       <Border Classes="card" Padding="14,12">
         <StackPanel Spacing="10">
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
-            <StackPanel Grid.Column="0" Spacing="3" VerticalAlignment="Center">
+          <Grid RowDefinitions="Auto,Auto" RowSpacing="8">
+            <StackPanel Grid.Row="0" Spacing="3" VerticalAlignment="Center">
               <StackPanel Orientation="Horizontal" Spacing="8">
                 <controls:LockTierSelectableTextBlock Text="AI Harness Privacy" FontSize="12.5" FontWeight="SemiBold"
                                                         Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
@@ -91,10 +91,10 @@
                                                           Foreground="{DynamicResource LockTier.Accent}" />
                 </Border>
               </StackPanel>
-              <controls:LockTierSelectableTextBlock Text="Blocks curated 3P AI telemetry hosts at DNS, applies reversible official opt-out flags on click, and runs passive canary audits. No system Root CA is installed; all LLM work/auth routes stay open."
+              <controls:LockTierSelectableTextBlock Text="Blocks curated 3P AI telemetry hosts at DNS, applies reversible official opt-out flags on click (timestamped SHA-256 backups for 1-click Restore), and runs passive 15s canary audits. Boundary Disclosure: no system MITM Root CA is installed; HTTPS payloads remain encrypted end-to-end and all LLM work/auth routes stay open."
                                                       FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
             </StackPanel>
-            <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+            <WrapPanel Grid.Row="1" Orientation="Horizontal" VerticalAlignment="Center">
               <Border Classes="segmented-control" Margin="0,2,8,2" VerticalAlignment="Center"
                       ToolTip.Tip="Toggle Layer 02 curated AI Telemetry DNS category">
                 <StackPanel Orientation="Horizontal" Spacing="2">
@@ -107,13 +107,21 @@
               <Button Content="{Binding PrivacyShield.AiHarnessPrivacy.HygieneToggleLabel}"
                       Command="{Binding PrivacyShield.AiHarnessPrivacy.ToggleHygienePanelCommand}"
                       Padding="10,5" FontSize="10.5" Margin="0,2,8,2" />
+              <ComboBox ItemsSource="{Binding PrivacyShield.AiHarnessPrivacy.CanaryHarnessOptions}"
+                        SelectedItem="{Binding PrivacyShield.AiHarnessPrivacy.SelectedCanaryHarness}"
+                        FontSize="10.5" MinWidth="96" Margin="0,2,6,2" VerticalAlignment="Center" />
               <Button Content="Run Canary Audit"
                       Command="{Binding PrivacyShield.AiHarnessPrivacy.RunCanaryAuditCommand}"
                       IsEnabled="{Binding !PrivacyShield.AiHarnessPrivacy.IsCanaryRunning}"
+                      Padding="10,5" FontSize="10.5" Margin="0,2,8,2" />
+              <Button Content="Open Agent Health"
+                      Command="{Binding OpenAgentsCommand}"
                       Padding="10,5" FontSize="10.5" Margin="0,2,0,2" />
             </WrapPanel>
           </Grid>
 
+          <controls:LockTierSelectableTextBlock Text="{Binding PrivacyShield.AiHarnessPrivacy.GatewayPrivacyCountersText}"
+                                                  FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
           <controls:LockTierSelectableTextBlock Text="{Binding PrivacyShield.AiHarnessPrivacy.CanaryStatusText}"
                                                   FontSize="10.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
 
@@ -243,7 +251,7 @@
                           <MenuItem Header="Copy domain"
                                     Command="{Binding $parent[ContextMenu].PlacementTarget.Tag.CopyBlockedDomainCommand}"
                                     CommandParameter="{Binding $parent[ContextMenu].PlacementTarget.DataContext}" />
-                          <MenuItem Header="Check &amp; sync in LockTierGuard graph"
+                          <MenuItem Header="Verify via LockTierGuard Relay"
                                     Command="{Binding $parent[ContextMenu].PlacementTarget.Tag.CheckGraphCommand}"
                                     CommandParameter="{Binding $parent[ContextMenu].PlacementTarget.DataContext.Latest}" />
                           <Separator />
@@ -282,8 +290,8 @@
                                                                Foreground="{DynamicResource LockTier.Accent}" />
                           </WrapPanel>
                           <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                            <Button Content="Graph" Padding="7,2" FontSize="10" VerticalAlignment="Center"
-                                    ToolTip.Tip="Check this domain in Cloudflare LockTierGuard (submits as a deduplicated privacy FLAG if not yet tracked)."
+                            <Button Content="Verify via Relay" Padding="7,2" FontSize="10" VerticalAlignment="Center"
+                                    ToolTip.Tip="Verify via LockTierGuard Relay (sends domain to guard.opendkg.org)"
                                     Command="{Binding $parent[UserControl].DataContext.PrivacyShield.CheckGraphCommand}"
                                     CommandParameter="{Binding Latest}" />
                             <Button Content="Allow" Padding="7,2" FontSize="10" VerticalAlignment="Center"

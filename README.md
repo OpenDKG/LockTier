@@ -78,7 +78,7 @@ installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/main/
 
 ![LockTier Dashboard in LockTier Glass Dark: live sockets, system-wide throughput and local-only counters](docs/assets/screenshots/locktier-glass-dark-full.png)
 
-LockTier is a local-first network monitor, OS firewall policy manager, Dual-Specialist ONNX behavioral AI shield, AI harness privacy guard, and AI coding-agent security console for **Windows, Linux, macOS, and Headless CLI**. It manages only its own named rules (`LockTier::{id}::{OUT|IN}`) in the built-in OS firewall (`WFP`, `nftables`/eBPF, `pf`), runs with zero analytics telemetry and all cloud sharing / Edge Judge features **OFF by default**, and complements — rather than replaces — Windows Defender or existing kernel EDR. Heavy third-party **Blackbox** and **OriginTrail DKG v10** nodes are **never** installed automatically in any profile and remain strictly opt-in.
+LockTier is a local-first network monitor, OS firewall policy manager, Dual-Specialist ONNX behavioral AI shield, AI harness privacy guard, and AI coding-agent security console for **Windows, Linux, macOS, and Headless CLI**. It manages only its own named rules (`LockTier::{id}::{OUT|IN}`) in the built-in OS firewall (`WFP`, `nftables`/eBPF, `LockTierFilter / NetworkExtension`), runs with zero analytics telemetry and all cloud sharing / Edge Judge features **OFF by default**, and complements — rather than replaces — Windows Defender or existing kernel EDR. Heavy third-party **Blackbox** and **OriginTrail DKG v10** nodes are **never** installed automatically in any profile and remain strictly opt-in.
 
 ---
 
@@ -86,7 +86,7 @@ LockTier is a local-first network monitor, OS firewall policy manager, Dual-Spec
 
 | Layers | Capability | Key Details |
 |---|---|---|
-| **01 · OS Outbound Firewall** | Per-app TCP/UDP IPv4/IPv6 visibility & LockTier-owned OS rules (`WFP`, `nftables`/eBPF, `pf`) | Offline GEO country attribution, read-back verified owned rules, opt-in/Strict port `853` DoT/DoQ bypass block, never touches unrelated firewall policies *(omitted cleanly in `--profile ai-only`)* |
+| **01 · OS Outbound Firewall** | Per-app TCP/UDP IPv4/IPv6 visibility & LockTier-owned OS rules (`WFP`, `nftables`/eBPF, `LockTierFilter / NetworkExtension`) | Offline GEO country attribution, read-back verified owned rules, opt-in/Strict port `853` DoT/DoQ bypass block, never touches unrelated firewall policies *(omitted cleanly in `--profile ai-only`)* |
 | **02 · Privacy Shield DNS & AI Telemetry** | Loopback DNS filter (`127.0.0.1:53` & `[::1]:53`) with DoH (`1.1.1.1` / `9.9.9.9`), 8 blocklists & **`AiTelemetry` category** | Blocks curated third-party AI coding tracker domains while preserving inference/auth endpoints (incl. Devin Desktop), auto-defers to 11 active corporate/personal VPNs, and offers 1-click reversible vendor opt-out flags |
 | **03 · LockTier Guard Intelligence** | ECDSA P-256 signed `~394 KB` Bloom filter (`328,900+` IOCs) + **17** signed Runtime Shields | `~0.01 ms` local RAM checks, exact-apex multi-tenant phishing shield, zero persistent device ID, full Strict Offline Mode (`LOCKTIER_OFFLINE=1`) |
 | **04 · 2-Way DLP & `scan-org`** | Secret, private-key, PII & **`LT-AI-001..011`** repo/workstation auditing | Zero-privilege `scan-org` (incl. `.vscode/tasks.json` polyglots, Base32 workflow secret dumps, and Rules File Backdoors), `scan-secrets`, `scan-mcp`, `scan-extensions`, `inspect` Canary CLI, plus k-anonymity `breach-check` |
@@ -141,7 +141,7 @@ locktier neural status --json && locktier neural verify
 locktier breach-check && locktier total-scan --json
 
 # Local AI Security Gateway reverse proxy (2-way DLP + HTTP 204 telemetry sinkhole + /device_check_token 403 + Payment Guard)
-locktier gateway --profile ai-only --upstream https://api.anthropic.com --listen http://127.0.0.1:8787/ --mode block --redact
+locktier gateway --upstream https://api.anthropic.com --listen http://127.0.0.1:8787/ --mode block --redact
 ```
 
 Full CLI flags, exit codes, and gateway configuration: **[docs/CLI_AND_GATEWAY.md](docs/CLI_AND_GATEWAY.md)** and **[docs/AI_HARNESS_PRIVACY.md](docs/AI_HARNESS_PRIVACY.md)**.
@@ -166,7 +166,7 @@ Full CLI flags, exit codes, and gateway configuration: **[docs/CLI_AND_GATEWAY.m
 | **`Slim`** | Lightweight personal protection (Firewall, Privacy DNS, Guard Block, Device Shield, zero-config Neural AI) with a 1-click free upgrade to `Full` in Settings. | Mini / Simple |
 | **`ai-only`** *(Zero-EDR AI Security Suite)* | AI Gateway, 2-Way DLP, Native AI Agent Guard, `mcp-wrap`, Secret Vault, Dual-Specialist Neural AI, `scan-org`, and `inspect` — **with Layer 01 OS Firewall & Layer 02 system DNS changes strictly disabled** for zero EDR conflict and clean EU CRA commercial scoping. | CLI / Policy-locked |
 | **`Custom`** | Choose individual layers and optional integrations before installing. | User choice |
-| **`Enterprise`** | Offline ECDSA `.lic`/`.key` verification, `managed-policy.json` provisioning (supports `"deploymentProfile": "ai-only"` or full fleet), Hardened/Air-Gap presets, and silent MDM deployment (`--silent --accept-risk --profile enterprise`). | Policy-locked |
+| **`Enterprise`** | Offline ECDSA `.lic`/`.key` verification, `managed-policy.json` provisioning (supports `"deploymentProfile": "ai-only"` or full fleet), Hardened/Air-Gap presets, and silent MDM deployment (`--silent --accept-risk --enterprise`). | Policy-locked |
 
 ### Firewall, Privacy Shield, AI Harness Privacy & Native Agent Guard
 
@@ -188,7 +188,7 @@ Privileged LockTier Service (LockTier.Service / locktierd)
    ├─ OS socket inventory & process attribution (IP Helper / proc / libproc)
    ├─ Privacy Shield loopback DoH DNS resolver (127.0.0.1:53 & [::1]:53 + AiTelemetry)
    ├─ bounded aggregation & local SQLite history (locktier.db)
-   └─ owned-rule coordinator → OS Firewall (WFP / nftables / pf) [disabled in --profile ai-only]
+   └─ owned-rule coordinator → OS Firewall (WFP / nftables / LockTierFilter NetworkExtension) [disabled in --profile ai-only]
 
 Single-Process Dual-Specialist locktier-neurald (127.0.0.1 ONNX Layer 13 AI, ~65-75 MB RAM)
    ├─ Specialist 1 (text_agent):    mcp_agent_tool · clipboard_event · gateway_dlp

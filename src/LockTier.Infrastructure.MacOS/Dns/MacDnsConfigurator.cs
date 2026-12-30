@@ -313,7 +313,7 @@ public sealed class MacDnsConfigurator
 
                     unknown = true;
                 }
-                else if (!IsLoopbackOnly(servers))
+                else if (backup is null ? !IsLockTierLoopbackOnly(servers) : !IsLoopbackOnly(servers))
                 {
                     continue;
                 }
@@ -358,8 +358,15 @@ public sealed class MacDnsConfigurator
     public static bool IsLoopbackOnly(IReadOnlyList<string> servers) =>
         servers.Count > 0 && servers.All(IsLoopbackText);
 
+    public static bool IsLockTierLoopbackOnly(IReadOnlyList<string> servers) =>
+        servers.Count > 0 && servers.All(IsLockTierLoopbackText);
+
     private static bool IsLoopbackText(string server) =>
         IPAddress.TryParse(server, out var address) && IPAddress.IsLoopback(address);
+
+    private static bool IsLockTierLoopbackText(string server) =>
+        IPAddress.TryParse(server, out var address) &&
+        (address.Equals(IPAddress.Loopback) || address.Equals(IPAddress.IPv6Loopback));
 
     private bool AnyServiceRedirected(MacDnsBackup? backup, out bool unreadable)
     {

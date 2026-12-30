@@ -705,7 +705,9 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             UpdateProfileSummaryText();
             if (_client is not null && IsProtectionOn)
             {
-                _pendingSelectionSyncTask = SyncSelectionAndUpdateAsync(triggerSourceUpdate: true);
+                var shouldUpdateSources = AutoUpdateSources &&
+                    !LiteModuleRuntime.IsStrictOfflineActive();
+                _pendingSelectionSyncTask = SyncSelectionAndUpdateAsync(triggerSourceUpdate: shouldUpdateSources);
             }
         }
         else if (value.Value == PrivacyShieldProfile.Balanced)
@@ -779,7 +781,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             ?? LockTierGuardModeStore.DefaultRelayBaseUrl).Trim().TrimEnd('/');
 
         string threatBridgeNote;
-        if (LockTierGuardModeStore.IsStrictOfflineActive())
+        if (LiteModuleRuntime.IsStrictOfflineActive())
         {
             threatBridgeNote = "LockTierGuard: Strict Offline Mode active — zero outbound relay requests (using local graph only).";
         }
@@ -844,7 +846,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             .LookupDomainAsync(row.Domain, CancellationToken.None)
             .ConfigureAwait(true);
         await _ui
-            .ShowMessageAsync("LockTierGuard & Local Graph Lookup", $"{threatBridgeNote}\n\n{result.Describe()}", CancellationToken.None)
+            .ShowMessageAsync("LockTierGuard Relay Verification", $"{threatBridgeNote}\n\n{result.Describe()}", CancellationToken.None)
             .ConfigureAwait(true);
     }
 
@@ -1121,7 +1123,10 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             return;
         }
 
-        await SyncSelectionAndUpdateAsync(triggerSourceUpdate: IsProtectionOn).ConfigureAwait(true);
+        var shouldUpdateSources = IsProtectionOn &&
+            AutoUpdateSources &&
+            !LiteModuleRuntime.IsStrictOfflineActive();
+        await SyncSelectionAndUpdateAsync(triggerSourceUpdate: shouldUpdateSources).ConfigureAwait(true);
     }
 
     private async Task SyncSelectionAndUpdateAsync(bool triggerSourceUpdate)
@@ -1741,8 +1746,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             _client is not null &&
             !_autoTriggeredInitialUpdate &&
             !IsBusy &&
-            !LockTier.Contracts.StrictOfflineGate.IsActive() &&
-            !LockTierGuardModeStore.IsStrictOfflineActive() &&
+            !LiteModuleRuntime.IsStrictOfflineActive() &&
             Sources.Any(s => s.Enabled) &&
             Sources.Where(s => s.Enabled).All(s => s.Entries == 0))
         {
@@ -2234,7 +2238,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
     private void ApplyProfileCategories(PrivacyShieldProfile profile)
     {
         var categories = PrivacyShieldCategories.ForProfile(profile);
-        if (profile == PrivacyShieldProfile.Strict)
+        if (profile is PrivacyShieldProfile.Balanced or PrivacyShieldProfile.Strict)
         {
             categories |= PrivacyCategory.Malware | PrivacyCategory.Phishing;
         }

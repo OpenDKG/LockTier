@@ -47,7 +47,10 @@ public static class RuleSpecValidator
             errors.Add(new RuleSpecValidationError("rule.id.empty", "Managed rule id must not be empty."));
         }
 
-        ValidatePath(spec.AppPath, errors);
+        if (!LockTier.Core.Protection.EncryptedDnsBypassPolicy.IsEncryptedDnsBypassRule(spec))
+        {
+            ValidatePath(spec.AppPath, errors);
+        }
 
         if (!Enum.IsDefined(spec.Direction))
         {

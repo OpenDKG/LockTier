@@ -14,7 +14,7 @@
         TransparencyBackgroundFallback="Transparent"
         Foreground="{DynamicResource LockTier.TextPrimary}"
         UseLayoutRounding="True">
-  <Border Background="{DynamicResource LockTier.Surface}"
+  <Border Background="{DynamicResource LockTier.PopupSurface}"
           BorderBrush="{DynamicResource LockTier.BorderStrong}"
           BorderThickness="1"
           CornerRadius="12"

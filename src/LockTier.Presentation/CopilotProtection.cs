@@ -194,14 +194,6 @@ public sealed class CopilotProtection
                 return;
             }
 
-            foreach (var variant in AgentPlatform.ManagedScriptVariants(BlackboxAgentRoot, ScriptStem))
-            {
-                if (File.Exists(variant) && !StorageSafety.IsReparsePointInPath(variant))
-                {
-                    File.Delete(variant);
-                }
-            }
-
             if (File.Exists(HooksPath) &&
                 File.ReadAllText(HooksPath).Contains("Managed by LockTier", StringComparison.Ordinal))
             {
@@ -210,6 +202,14 @@ public sealed class CopilotProtection
             }
 
             RemovePreRenameHook();
+
+            foreach (var variant in AgentPlatform.ManagedScriptVariants(BlackboxAgentRoot, ScriptStem))
+            {
+                if (File.Exists(variant) && !StorageSafety.IsReparsePointInPath(variant))
+                {
+                    File.Delete(variant);
+                }
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

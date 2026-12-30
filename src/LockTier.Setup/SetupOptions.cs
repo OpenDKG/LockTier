@@ -78,7 +78,7 @@ public sealed record SetupOptions(
         EffectiveMode == SetupInstallMode.Optional && InstallDkg;
 
     public bool EffectiveInstallAgentHooks =>
-        EffectiveMode is SetupInstallMode.Complete or SetupInstallMode.Enterprise ||
+        EffectiveMode is SetupInstallMode.Complete or SetupInstallMode.Enterprise or SetupInstallMode.AiOnly ||
         (EffectiveMode == SetupInstallMode.Optional && InstallAgentHooks);
 
     public bool EffectiveIncludeDeveloperTools =>

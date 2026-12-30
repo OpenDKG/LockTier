@@ -50,18 +50,23 @@ builder.Services.AddSingleton(provider => new NetworkRecoveryController(
     provider.GetRequiredService<HistoryStore>(),
     provider.GetRequiredService<ILogger<NetworkRecoveryController>>(),
     isLoopbackResolverExpected: () => provider.GetRequiredService<PrivacyShieldController>().IsEnabled));
-builder.Services.AddHostedService<NetworkRecoveryWorker>();
 builder.Services.AddSingleton<FirewallRuleCoordinator>();
 builder.Services.AddSingleton(new ProtectionSettingsStore());
 builder.Services.AddSingleton<ProtectionController>();
 ServicePlatform.ConfigureAgentEnforcement(builder);
+// Register NetworkRecoveryWorker before ProtectionWorker and PrivacyShieldWorker so fresh
+// installs capture the pre-LockTier DNS baseline before PrivacyShieldWorker redirects DNS
+// to 127.0.0.1 (normal boots hit the <1ms Valid snapshot fast-path).
+builder.Services.AddHostedService<NetworkRecoveryWorker>();
 builder.Services.AddHostedService<ProtectionWorker>();
 builder.Services.AddSingleton<PrivacyShieldSettingsStore>();
 builder.Services.AddSingleton<McpPinStore>();
 builder.Services.AddSingleton<LockTierGuardRelayClient>();
 builder.Services.AddSingleton<LockTierGuardPushClient>();
 builder.Services.AddSingleton<ThreatShareController>();
-builder.Services.AddSingleton<PrivacyShieldController>();
+builder.Services.AddSingleton(provider => new PrivacyShieldController(
+    provider.GetRequiredService<PrivacyShieldSettingsStore>(),
+    firewallCoordinator: provider.GetRequiredService<FirewallRuleCoordinator>()));
 builder.Services.AddHostedService<PrivacyShieldWorker>();
 builder.Services.AddHostedService<ThreatShareWorker>();
 
@@ -77,8 +82,14 @@ builder.Services.AddSingleton<PipeServerWorker>();
 builder.Services.AddHostedService(provider => provider.GetRequiredService<PipeServerWorker>());
 
 // Establish the persisted consent before the first request can read the capabilities.
+// Under an enforced MDM deploymentProfile=ai-only policy, never enable OS Firewall write consent
+// even if a pre-existing protection.json has enabled=true.
+var initialManagedPolicy = LockTier.Core.EnterpriseManagedPolicy.Load(
+    LockTier.Core.LockTierLicenseVerifier.LoadFromMachineOrEnvironment());
 var initialProtectionSettings = new ProtectionSettingsStore().Load();
-ProtectionWriteConsent.Set(initialProtectionSettings.Enabled);
+var allowInitialProtection = initialProtectionSettings.Enabled &&
+    !(initialManagedPolicy.IsEnforced && initialManagedPolicy.IsAiOnlyDeployment);
+ProtectionWriteConsent.Set(allowInitialProtection);
 
 // Ensure the background SYSTEM/root service honors both machine-wide service-offline-mode.json
 // and the interactive desktop owner's Strict Offline Mode toggle (locktierguard-mode.json).
@@ -95,33 +106,7 @@ StrictOfflineGate.RegisterServiceOfflineCheck(() =>
 
     static bool EvaluateStrictOffline()
     {
-    static bool TryReadFlag(string path)
-    {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || MachineStateSecurity.IsReparsePointInPath(path))
-        {
-            return false;
-        }
-
-        try
-        {
-            var info = new FileInfo(path);
-            if (info.Length <= 0 || info.Length > 8192)
-            {
-                return false;
-            }
-
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var doc = JsonDocument.Parse(stream);
-            return doc.RootElement.ValueKind == JsonValueKind.Object &&
-                   doc.RootElement.TryGetProperty("offlineMode", out var prop) &&
-                   prop.ValueKind == JsonValueKind.True;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-        {
-            // Fail closed if an existing offline-mode file is unreadable/corrupted.
-            return true;
-        }
-    }
+    static bool TryReadFlag(string path) => ServiceOfflineModeReader.TryReadFlag(path);
 
     var machineOfflinePath = Path.Combine(
         LockTierPaths.MachineDataDirectory,
@@ -270,8 +255,47 @@ catch (Exception exception)
     }
 }
 
+ServicePlatform.ScheduleDeepMachineStateAudit();
 await host.RunAsync();
 return 0;
+
+internal static class ServiceOfflineModeReader
+{
+    internal static bool TryReadFlag(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || MachineStateSecurity.IsReparsePointInPath(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.Length <= 0 || info.Length > 8192)
+            {
+                // Fail closed when an existing offline-mode file is 0-byte/truncated or oversized,
+                // matching StrictOfflineGate.cs and LockTierGuardModeStore.cs.
+                return true;
+            }
+
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var doc = JsonDocument.Parse(stream);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                // Fail closed when an existing offline-mode file contains a non-object JSON value (null, [], 123, etc.).
+                return true;
+            }
+
+            return doc.RootElement.TryGetProperty("offlineMode", out var prop) &&
+                   prop.ValueKind == JsonValueKind.True;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            // Fail closed if an existing offline-mode file is unreadable/corrupted.
+            return true;
+        }
+    }
+}
 
 internal static class ProgramLog
 {

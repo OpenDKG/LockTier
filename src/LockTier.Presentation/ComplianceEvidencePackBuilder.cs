@@ -211,24 +211,10 @@ public static class ComplianceEvidencePackBuilder
                     discovered_count = input.DiscoveredMcpAssets.Count,
                     discovered,
                 },
-                eu_sovereign_compliance = new
-                {
-                    neural_provenance = BuildNeuralProvenance(),
-                    eu_ai_act = new
-                    {
-                        art_9_risk_management = input.FirewallOn && (input.OutboundPiiDlp || input.ManagedPolicy.ForceOutboundPiiDlp),
-                        art_12_record_keeping = hasReceipts || input.Blocks24h > 0 || input.ManagedPolicy.IsEnforced || neuralGuardActive,
-                        art_15_accuracy_robustness_cybersecurity = neuralGuardActive || input.ThreatBlockOn,
-                    },
-                    nis2 = new
-                    {
-                        art_21_supply_chain_and_endpoint = input.ThreatBlockOn && (input.McpAllowlist.EnforceApprovedOnly || input.ManagedPolicy.EnforceApprovedMcpOnly),
-                    },
-                    dora = new
-                    {
-                        art_6_9_17_ict_risk_and_incident_logging = input.ManagedPolicy.IsEnforced && input.FirewallOn && (hasReceipts || input.Blocks24h > 0 || input.ThreatBlockOn),
-                    },
-                },
+                eu_sovereign_compliance = BuildEuSovereignCompliance(
+                    input,
+                    hasReceipts,
+                    neuralGuardActive),
                 frameworks = SupportedFrameworks,
             };
 
@@ -1396,6 +1382,47 @@ public static class ComplianceEvidencePackBuilder
             textAgentModelVersion,
             endpointNetModelVersion,
             aiActClassification = "defensive-cybersecurity-anomaly-detector (non-high-risk)",
+        };
+    }
+
+    private static object BuildEuSovereignCompliance(
+        ComplianceEvidenceInput input,
+        bool hasReceipts,
+        bool neuralGuardActive)
+    {
+        // Only trust admin/root-owned machine-wide deployment profile (never user-writable
+        // %LOCALAPPDATA%\LockTier\install-profile.json) when evaluating EU AI Act / DORA controls.
+        // When an Enterprise Managed Policy is enforced, it is authoritative — never let a stale
+        // machine install-profile.json waive Firewall compliance against an enforced standard MDM policy.
+        var trustedMachineProfile = EnterpriseManagedPolicy.TryReadMachineDeploymentProfile();
+        var isTrustedAiOnly = input.ManagedPolicy.IsEnforced
+            ? input.ManagedPolicy.IsAiOnlyDeployment
+            : string.Equals(trustedMachineProfile, "ai-only", StringComparison.OrdinalIgnoreCase);
+        var effectiveProfile = isTrustedAiOnly
+            ? "ai-only"
+            : (input.ManagedPolicy.DeploymentProfile ?? trustedMachineProfile ?? "standard");
+
+        return new
+        {
+            deployment_profile = effectiveProfile,
+            neural_provenance = BuildNeuralProvenance(),
+            eu_ai_act = new
+            {
+                art_9_risk_management = (input.FirewallOn || isTrustedAiOnly)
+                    && (input.OutboundPiiDlp || input.ManagedPolicy.ForceOutboundPiiDlp),
+                art_12_record_keeping = hasReceipts || input.Blocks24h > 0 || input.ManagedPolicy.IsEnforced || neuralGuardActive,
+                art_15_accuracy_robustness_cybersecurity = neuralGuardActive || input.ThreatBlockOn,
+            },
+            nis2 = new
+            {
+                art_21_supply_chain_and_endpoint = input.ThreatBlockOn && (input.McpAllowlist.EnforceApprovedOnly || input.ManagedPolicy.EnforceApprovedMcpOnly),
+            },
+            dora = new
+            {
+                art_6_9_17_ict_risk_and_incident_logging = input.ManagedPolicy.IsEnforced
+                    && (input.FirewallOn || isTrustedAiOnly)
+                    && (hasReceipts || input.Blocks24h > 0 || input.ThreatBlockOn),
+            },
         };
     }
 

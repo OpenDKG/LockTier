@@ -22,6 +22,18 @@ public sealed partial class ProtectionController(
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
 
+    private volatile LockTier.Contracts.Monitoring.ConnectionSnapshot? _lastReconciledDecisionsSnapshot;
+
+    private volatile LockTier.Contracts.Monitoring.ConnectionSnapshot? _lastReconciledLockdownSnapshot;
+
+    internal bool HasNewSnapshotForReconciliation =>
+        snapshots.Latest is { Connections.Count: > 0 } latest &&
+        !ReferenceEquals(latest, _lastReconciledDecisionsSnapshot);
+
+    internal bool HasNewSnapshotForLockdown =>
+        snapshots.Latest is { Connections.Count: > 0 } latest &&
+        !ReferenceEquals(latest, _lastReconciledLockdownSnapshot);
+
     private readonly Func<LockTier.Core.EnterpriseManagedPolicy> _loadManagedPolicy = loadManagedPolicy ??
         (() => LockTier.Core.EnterpriseManagedPolicy.Load(
             LockTier.Core.LockTierLicenseVerifier.LoadFromMachineOrEnvironment()));
@@ -127,6 +139,13 @@ public sealed partial class ProtectionController(
 
             var effectivePolicy = string.IsNullOrWhiteSpace(defaultPolicy) ? "ask" : defaultPolicy;
             var managedPolicy = _loadManagedPolicy();
+            if (managedPolicy.IsEnforced && managedPolicy.IsAiOnlyDeployment)
+            {
+                return await GetStatusLockedAsync(
+                    "LockTier OS Firewall Shield is disabled by Enterprise Managed Policy (deploymentProfile=ai-only).",
+                    cancellationToken).ConfigureAwait(false);
+            }
+
             if (managedPolicy.IsEnforced &&
                 managedPolicy.LockProtectionOn &&
                 string.Equals(effectivePolicy, "allow", StringComparison.OrdinalIgnoreCase))
@@ -728,9 +747,11 @@ public sealed partial class ProtectionController(
                 return;
             }
 
-            var connections = snapshots.Latest?.Connections;
+            var latestSnapshot = snapshots.Latest;
+            var connections = latestSnapshot?.Connections;
             if (connections is null || connections.Count == 0)
             {
+                _lastReconciledDecisionsSnapshot = latestSnapshot;
                 return;
             }
 
@@ -797,6 +818,8 @@ public sealed partial class ProtectionController(
             {
                 _ = store.Save(settings with { Decisions = decisions });
             }
+
+            _lastReconciledDecisionsSnapshot = latestSnapshot;
         }
         finally
         {
@@ -815,7 +838,8 @@ public sealed partial class ProtectionController(
                 return;
             }
 
-            var agentPaths = (snapshots.Latest?.Connections ?? [])
+            var latestSnapshot = snapshots.Latest;
+            var agentPaths = (latestSnapshot?.Connections ?? [])
                 .Select(connection => connection.AppPath)
                 .Where(path => AgentExecutables.IsAgentPath(path))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -867,6 +891,8 @@ public sealed partial class ProtectionController(
             {
                 _ = store.Save(settings with { Decisions = updated });
             }
+
+            _lastReconciledLockdownSnapshot = latestSnapshot;
         }
         finally
         {

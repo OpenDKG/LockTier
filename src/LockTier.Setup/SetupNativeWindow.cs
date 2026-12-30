@@ -2023,10 +2023,15 @@ internal sealed class SetupNativeWindow : IDisposable
                 break;
 
             case HitId.UninstallBtn:
+                var quarantinedFileCount = CountQuarantinedFiles();
+                var quarantineWarning = quarantinedFileCount > 0
+                    ? $"WARNING: Your Quarantine Vault currently contains {quarantinedFileCount} quarantined file{(quarantinedFileCount == 1 ? string.Empty : "s")} (*.quar). Choosing Yes will permanently delete them.\n\n"
+                    : string.Empty;
                 int unAns = NativeMethods.MessageBox(
                     _hwnd,
                     $"Uninstall LockTier from {_installDir}?\n\n" +
                     "This closes LockTier, removes the Windows service, LockTier:: firewall rules, agent hooks, Neural sidecar, Start Menu shortcut and autostart entry.\n\n" +
+                    quarantineWarning +
                     "Also delete saved LockTier history, quarantine vault, policy and per-user settings?\n" +
                     "  • Yes = Uninstall AND delete all LockTier data folders\n" +
                     "  • No = Uninstall application but keep saved history/settings\n" +
@@ -2354,6 +2359,30 @@ internal sealed class SetupNativeWindow : IDisposable
                 _ = NativeMethods.PostMessage(_hwnd, WmAppDone, 0, 0);
             }
         });
+    }
+
+    private static int CountQuarantinedFiles()
+    {
+        try
+        {
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrWhiteSpace(localAppData))
+            {
+                return 0;
+            }
+
+            var quarantineDir = Path.Combine(localAppData, "LockTier", "Quarantine");
+            if (!Directory.Exists(quarantineDir) || StorageSafety.IsReparsePointInPath(quarantineDir))
+            {
+                return 0;
+            }
+
+            return Directory.EnumerateFiles(quarantineDir, "*.quar", SearchOption.TopDirectoryOnly).Count();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
     }
 
     private void StartUninstall(bool removeData = false)

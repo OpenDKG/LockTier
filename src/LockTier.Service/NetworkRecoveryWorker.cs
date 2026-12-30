@@ -80,7 +80,18 @@ public sealed partial class NetworkRecoveryWorker(
     /// </summary>
     public override async Task StartAsync(CancellationToken cancellationToken)
     {
-        await CaptureBaselineAsync(cancellationToken).ConfigureAwait(false);
+        // Fast-path normal boots where a valid baseline snapshot already exists so we avoid
+        // redundant lock/COM overhead during startup.
+        if (NetworkRecoverySnapshotStore.Read(controller.SnapshotPath).Status ==
+            NetworkRecoverySnapshotReadStatus.Valid)
+        {
+            LogCaptureStatus(logger, NetworkRecoveryStatus.AlreadyCaptured);
+        }
+        else
+        {
+            await CaptureBaselineAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         await base.StartAsync(cancellationToken).ConfigureAwait(false);
     }
 

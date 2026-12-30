@@ -49,25 +49,27 @@ public sealed class ProcessIdentityResolver
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private const int MaxCacheEntries = 512;
 
-    private readonly Dictionary<int, CachedIdentity> _cache = [];
+    private readonly Dictionary<(int Pid, long CreationTime), CachedIdentity> _cache = [];
     private readonly Lock _gate = new();
-    private readonly TimeSpan _cacheLifetime = TimeSpan.FromSeconds(30);
+    private readonly TimeSpan _cacheLifetime = TimeSpan.FromMinutes(5);
     private readonly ProcessMetadataProvider _metadata = new();
 
     public ProcessIdentityInfo Resolve(int processId)
     {
         var now = DateTimeOffset.UtcNow;
+        var creationTime = TryGetProcessCreationTime(processId);
+        var cacheKey = (processId, creationTime);
 
         lock (_gate)
         {
-            if (_cache.TryGetValue(processId, out var cached) &&
+            if (_cache.TryGetValue(cacheKey, out var cached) &&
                 now - cached.ResolvedUtc < _cacheLifetime)
             {
                 return cached.Identity;
             }
         }
 
-        var identity = Query(processId);
+        var identity = Query(processId, creationTime);
 
         lock (_gate)
         {
@@ -76,7 +78,7 @@ public sealed class ProcessIdentityResolver
                 PruneCacheLocked(now);
             }
 
-            _cache[processId] = new CachedIdentity(identity, now);
+            _cache[cacheKey] = new CachedIdentity(identity, now);
         }
 
         return identity;
@@ -84,7 +86,7 @@ public sealed class ProcessIdentityResolver
 
     private void PruneCacheLocked(DateTimeOffset now)
     {
-        List<int>? expired = null;
+        List<(int Pid, long CreationTime)>? expired = null;
         foreach (var pair in _cache)
         {
             if (now - pair.Value.ResolvedUtc >= _cacheLifetime)
@@ -132,7 +134,7 @@ public sealed class ProcessIdentityResolver
         [Out] char[] executableName,
         ref int size);
 
-    private ProcessIdentityInfo Query(int processId)
+    private ProcessIdentityInfo Query(int processId, long creationTime)
     {
         if (processId == 0)
         {
@@ -148,7 +150,7 @@ public sealed class ProcessIdentityResolver
         if (!string.IsNullOrEmpty(path))
         {
             var fileName = Path.GetFileName(path);
-            return WithMetadata(new ProcessIdentityInfo(processId, fileName, path, true), processId, path);
+            return WithMetadata(new ProcessIdentityInfo(processId, fileName, path, true), processId, path, creationTime);
         }
 
         var processName = TryQueryProcessName(processId);
@@ -157,21 +159,24 @@ public sealed class ProcessIdentityResolver
             return WithMetadata(
                 new ProcessIdentityInfo(processId, $"{processName}.exe", string.Empty, false),
                 processId,
-                string.Empty);
+                string.Empty,
+                creationTime);
         }
 
         return WithMetadata(
             new ProcessIdentityInfo(processId, $"PID {processId}", string.Empty, false),
             processId,
-            string.Empty);
+            string.Empty,
+            creationTime);
     }
 
     private ProcessIdentityInfo WithMetadata(
         ProcessIdentityInfo identity,
         int processId,
-        string path)
+        string path,
+        long creationTime)
     {
-        var metadata = _metadata.Resolve(processId, path);
+        var metadata = _metadata.Resolve(processId, path, creationTime);
         return identity with
         {
             ParentProcessId = metadata.ParentProcessId,
@@ -227,6 +232,40 @@ public sealed class ProcessIdentityResolver
         catch (Win32Exception)
         {
             return null;
+        }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetProcessTimes(
+        SafeHandle processHandle,
+        out long creationTime,
+        out long exitTime,
+        out long kernelTime,
+        out long userTime);
+
+    private static long TryGetProcessCreationTime(int processId)
+    {
+        if (processId <= 4)
+        {
+            return 0;
+        }
+
+        try
+        {
+            using var handle = OpenProcess(ProcessQueryLimitedInformation, false, processId);
+            if (handle.IsInvalid)
+            {
+                return 0;
+            }
+
+            return GetProcessTimes(handle, out var creationTime, out _, out _, out _)
+                ? creationTime
+                : 0;
+        }
+        catch
+        {
+            return 0;
         }
     }
 

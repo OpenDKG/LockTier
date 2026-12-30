@@ -170,7 +170,15 @@ public sealed class LinuxDnsConfigurator
             {
                 var current = links.FirstOrDefault(link => string.Equals(link.Name, name, StringComparison.Ordinal));
                 var saved = backup?.Links.FirstOrDefault(entry => string.Equals(entry.Name, name, StringComparison.Ordinal));
-                if (current is null || !IsLoopbackOnly(current.Servers))
+                if (current is null)
+                {
+                    continue;
+                }
+
+                // Without a backup file, match ONLY exact LockTier loopback addresses (127.0.0.1 / ::1)
+                // so third-party loopback resolvers like WARP (127.0.2.2) or systemd-resolved (127.0.0.53)
+                // are never wiped.
+                if (backup is null ? !IsLockTierLoopbackOnly(current.Servers) : !IsLoopbackOnly(current.Servers))
                 {
                     continue;
                 }
@@ -183,6 +191,13 @@ public sealed class LinuxDnsConfigurator
                 else
                 {
                     var restore = saved?.Servers.Where(server => !IsLoopbackText(server)).ToArray() ?? [];
+                    if (_backend is ResolvConfDnsBackend && restore.Length == 0)
+                    {
+                        // Never write a 0-nameserver /etc/resolv.conf; refuse and leave the file intact.
+                        Log($"restore '{name}' skipped: resolv.conf has no saved raw text or non-loopback servers");
+                        continue;
+                    }
+
                     ok = _backend.SetDns(name, restore, saved?.Domains ?? []);
                 }
 
@@ -258,8 +273,15 @@ public sealed class LinuxDnsConfigurator
     public static bool IsLoopbackOnly(IReadOnlyList<string> servers) =>
         servers.Count > 0 && servers.All(IsLoopbackText);
 
+    public static bool IsLockTierLoopbackOnly(IReadOnlyList<string> servers) =>
+        servers.Count > 0 && servers.All(IsLockTierLoopbackText);
+
     private static bool IsLoopbackText(string server) =>
         Parse(server) is { } address && IPAddress.IsLoopback(address);
+
+    private static bool IsLockTierLoopbackText(string server) =>
+        Parse(server) is { } address &&
+        (address.Equals(IPAddress.Loopback) || address.Equals(IPAddress.IPv6Loopback));
 
     /// <summary>resolvectl prints link-local servers as <c>fe80::1%eno2</c>; the scope id is not part of the address.</summary>
     private static IPAddress? Parse(string server)

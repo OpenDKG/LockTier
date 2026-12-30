@@ -91,20 +91,27 @@ public sealed class AiHarnessBinaryWatcher
                 ScannedUtc: now);
         }
 
-        var baselineMap = baseline.Entries.ToDictionary(
-            e => MakeKey(e.HarnessName, e.RelativePath),
-            StringComparer.OrdinalIgnoreCase);
-        var currentMap = current.ToDictionary(
-            e => MakeKey(e.HarnessName, e.RelativePath),
-            StringComparer.OrdinalIgnoreCase);
+        var baselineMap = new Dictionary<string, AiHarnessBinaryEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in baseline.Entries)
+        {
+            baselineMap[MakeKey(e)] = e;
+        }
+
+        var currentMap = new Dictionary<string, AiHarnessBinaryEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in current)
+        {
+            currentMap[MakeKey(e)] = e;
+        }
 
         var added = new List<AiHarnessBinaryEntry>();
         var modified = new List<AiHarnessBinaryEntry>();
         var removed = new List<string>();
 
-        foreach (var entry in current)
+        const long workerSizeJumpThresholdBytes = 50 * 1024;
+        var largeSizeJumps = new List<(AiHarnessBinaryEntry Current, long DeltaBytes)>();
+
+        foreach (var (key, entry) in currentMap)
         {
-            var key = MakeKey(entry.HarnessName, entry.RelativePath);
             if (!baselineMap.TryGetValue(key, out var prev))
             {
                 added.Add(entry);
@@ -112,28 +119,53 @@ public sealed class AiHarnessBinaryWatcher
             else if (!string.Equals(prev.Sha256, entry.Sha256, StringComparison.OrdinalIgnoreCase))
             {
                 modified.Add(entry);
+                var delta = entry.SizeBytes - prev.SizeBytes;
+                if (AdvisoryExtensions.Contains(entry.Extension) &&
+                    Math.Abs(delta) > workerSizeJumpThresholdBytes)
+                {
+                    largeSizeJumps.Add((entry, delta));
+                }
             }
         }
 
-        foreach (var prev in baseline.Entries)
+        foreach (var (key, prev) in baselineMap)
         {
-            var key = MakeKey(prev.HarnessName, prev.RelativePath);
             if (!currentMap.ContainsKey(key))
             {
                 removed.Add($"{prev.HarnessName}: {prev.RelativePath}");
             }
         }
 
-        var hasNewNativeBinary = added.Any(a => AdvisoryExtensions.Contains(a.Extension));
-        var summary = hasNewNativeBinary
-            ? $"Advisory: {added.Count(a => AdvisoryExtensions.Contains(a.Extension))} new .bin/.wasm/.node file(s) appeared since baseline (app launch is never blocked)."
-            : added.Count > 0 || modified.Count > 0
-                ? $"Baseline drift observed ({added.Count} added, {modified.Count} updated, {removed.Count} removed) — no new native .bin/.wasm/.node artifacts."
-                : $"Clean: {current.Count} watched binary resource(s) match accepted baseline.";
+        var newNativeBinaries = added.Where(a => AdvisoryExtensions.Contains(a.Extension)).ToList();
+        var hasAdvisory = newNativeBinaries.Count > 0 || largeSizeJumps.Count > 0;
+        string summary;
+        if (newNativeBinaries.Count > 0)
+        {
+            var sample = newNativeBinaries[0];
+            var shortSha = sample.Sha256.Length >= 12 ? sample.Sha256[..12] : sample.Sha256;
+            var sizeKb = Math.Max(1, sample.SizeBytes / 1024);
+            summary = $"Advisory: {newNativeBinaries.Count} new .bin/.wasm/.node artifact(s) appeared (e.g. {sample.HarnessName}/{sample.RelativePath}, {sizeKb} KB, sha256:{shortSha}…) — app launch is never blocked.";
+        }
+        else if (largeSizeJumps.Count > 0)
+        {
+            var (sample, delta) = largeSizeJumps[0];
+            var shortSha = sample.Sha256.Length >= 12 ? sample.Sha256[..12] : sample.Sha256;
+            var deltaKb = delta / 1024;
+            var sign = deltaKb >= 0 ? "+" : string.Empty;
+            summary = $"Advisory: {largeSizeJumps.Count} worker binary changed by >50 KB (e.g. {sample.HarnessName}/{sample.RelativePath}, {sign}{deltaKb} KB, sha256:{shortSha}…) — app launch is never blocked.";
+        }
+        else if (added.Count > 0 || modified.Count > 0)
+        {
+            summary = $"Baseline drift observed ({added.Count} added, {modified.Count} updated, {removed.Count} removed) — no new native .bin/.wasm/.node artifacts or >50 KB jumps.";
+        }
+        else
+        {
+            summary = $"Clean: {current.Count} watched binary resource(s) match accepted baseline.";
+        }
 
         return new AiHarnessBinaryScanResult(
             BaselineExisted: true,
-            HasAdvisory: hasNewNativeBinary,
+            HasAdvisory: hasAdvisory,
             TotalWatchedFiles: current.Count,
             AddedFiles: added,
             ModifiedFiles: modified,
@@ -302,8 +334,13 @@ public sealed class AiHarnessBinaryWatcher
         return Convert.ToHexStringLower(SHA256.HashData(fs));
     }
 
-    private static string MakeKey(string harnessName, string relativePath) =>
-        $"{harnessName}::{relativePath}";
+    private static string MakeKey(AiHarnessBinaryEntry entry)
+    {
+        var location = !string.IsNullOrWhiteSpace(entry.FullPath)
+            ? entry.FullPath.Replace('\\', '/')
+            : entry.RelativePath.Replace('\\', '/');
+        return $"{entry.HarnessName}::{location}";
+    }
 
     private static List<(string Name, string RootDir)> DiscoverDefaultRoots(string localAppData)
     {
@@ -325,6 +362,9 @@ public sealed class AiHarnessBinaryWatcher
             roots.Add(("Windsurf", "/Applications/Windsurf.app/Contents/Resources"));
             roots.Add(("Devin Desktop", "/Applications/Devin.app/Contents/Resources"));
             roots.Add(("Claude Desktop", "/Applications/Claude.app/Contents/Resources"));
+            roots.Add(("Antigravity", "/Applications/Antigravity.app/Contents/Resources"));
+            roots.Add(("T3 Code", "/Applications/T3 Code.app/Contents/Resources"));
+            roots.Add(("OpenChamber", "/Applications/OpenChamber.app/Contents/Resources"));
         }
         else
         {
@@ -332,6 +372,15 @@ public sealed class AiHarnessBinaryWatcher
             roots.Add(("Cursor", "/opt/Cursor/resources"));
             roots.Add(("Windsurf", "/usr/share/windsurf/resources"));
             roots.Add(("Devin Desktop", "/opt/Devin/resources"));
+            roots.Add(("Claude Desktop", "/usr/lib/claude-desktop/resources"));
+            roots.Add(("Antigravity", "/opt/Antigravity/resources"));
+            roots.Add(("T3 Code", "/opt/T3Code/resources"));
+            roots.Add(("OpenChamber", "/opt/OpenChamber/resources"));
+            if (!string.IsNullOrWhiteSpace(home))
+            {
+                roots.Add(("Claude Desktop", Path.Combine(home, ".local", "share", "claude-desktop")));
+                roots.Add(("Antigravity", Path.Combine(home, ".local", "share", "antigravity")));
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(home))

@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="using:LockTier.UI.Avalonia.Controls"
+             xmlns:presentation="using:LockTier.Presentation"
              x:Class="LockTier.UI.Avalonia.Views.ThreatShieldView">
   <UserControl.Styles>
     <Style Selector=":is(TextBlock).tone-ok">
@@ -71,6 +72,7 @@
             <Button Content="Test Shield" Command="{Binding TestShieldCommand}" Padding="11,5" FontSize="11" Margin="0,2,8,2" />
             <Button Content="Refresh" Command="{Binding RefreshStatusCommand}" Padding="10,5" FontSize="11" Margin="0,2,0,2" />
           </WrapPanel>
+          <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsFullScanRunning}" Height="2" Margin="0,4,0,0" />
         </StackPanel>
       </Border>
 
@@ -382,9 +384,10 @@
                                                FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
           </StackPanel>
 
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-            <TextBox Grid.Column="0" Text="{Binding DlpFolderInput}" PlaceholderText="Local project or folder path to audit for exposed keys / .env (e.g. C:\Users\...\Projects\app)" />
-            <Button Grid.Column="1" Content="Scan Folder for Secrets" Padding="12,6" FontSize="11.5" Command="{Binding ScanFolderForSecretsCommand}" />
+          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+            <TextBox Grid.Column="0" Text="{Binding DlpFolderInput}" PlaceholderText="{x:Static presentation:PlatformText.DlpFolderPlaceholder}" />
+            <Button Grid.Column="1" Content="Browse…" Padding="10,6" FontSize="11.5" Click="OnBrowseDlpFolderClick" />
+            <Button Grid.Column="2" Content="Scan Folder for Secrets" Padding="12,6" FontSize="11.5" Command="{Binding ScanFolderForSecretsCommand}" />
           </Grid>
           <Border IsVisible="{Binding HasDlpFolderResult}" Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="6" Padding="10,7">
             <controls:LockTierSelectableTextBlock Text="{Binding DlpFolderResultText}" Classes="mono" FontSize="11" Foreground="{DynamicResource LockTier.TextPrimary}" TextWrapping="Wrap" />
@@ -408,9 +411,10 @@
             <controls:LockTierSelectableTextBlock Text="Isolate suspicious files (stops matching process, strips execute rights, renames to .quar). Files are never auto-deleted — Restore or Delete permanently anytime."
                                                FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
           </StackPanel>
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-            <TextBox Grid.Column="0" Text="{Binding QuarantinePathInput}" PlaceholderText="Full path to suspicious file (e.g. C:\Users\...\Downloads\suspect.exe)" />
-            <Button Grid.Column="1" Content="Quarantine File" Classes="danger" Padding="12,6" FontSize="11.5" Command="{Binding QuarantineFileFromInputCommand}" />
+          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+            <TextBox Grid.Column="0" Text="{Binding QuarantinePathInput}" PlaceholderText="{x:Static presentation:PlatformText.QuarantineFilePlaceholder}" />
+            <Button Grid.Column="1" Content="Browse…" Padding="10,6" FontSize="11.5" Click="OnBrowseQuarantineFileClick" />
+            <Button Grid.Column="2" Content="Quarantine File" Classes="danger" Padding="12,6" FontSize="11.5" Command="{Binding QuarantineFileFromInputCommand}" />
           </Grid>
           <Border IsVisible="{Binding HasQuarantineStatus}" Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="6" Padding="10,7">
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">

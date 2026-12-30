@@ -102,17 +102,22 @@ public static class EnterpriseDeploymentKitGenerator
             """;
 
         var jamfBash =
-            $"""
+            $$"""
             #!/bin/bash
             set -euo pipefail
             # LockTier Enterprise — macOS Jamf / Kandji / Mosyle Silent MDM Deployment Script
-            # Download matching release archive from https://github.com/OpenDKG/LockTier/releases/tag/v{version}
+            # Download matching release archive from https://github.com/OpenDKG/LockTier/releases/tag/v{{version}}
             install -d -m 0755 /etc/locktier
             install -m 0644 ./license.key /etc/locktier/license.key
             install -m 0644 ./managed-policy.json /etc/locktier/managed-policy.json
-            ARCHIVE="./LockTier-{version}-26-osx-arm64-adhoc.zip"
-            if [ "$(uname -m)" = "x86_64" ] && [ -f "./LockTier-{version}-26-osx-x64-adhoc.zip" ]; then
-              ARCHIVE="./LockTier-{version}-26-osx-x64-adhoc.zip"
+            ARCH_SUFFIX="osx-arm64"
+            if [ "$(uname -m)" = "x86_64" ]; then
+              ARCH_SUFFIX="osx-x64"
+            fi
+            ARCHIVE="$(ls -1 ./LockTier-{{version}}-*-"${ARCH_SUFFIX}"*.zip 2>/dev/null | head -n 1 || true)"
+            if [ -z "$ARCHIVE" ]; then
+              echo "Matching LockTier-{{version}}-*-${ARCH_SUFFIX}*.zip archive not found in current directory." >&2
+              exit 1
             fi
             ditto -x -k "$ARCHIVE" /Applications/
             echo "LockTier Enterprise provisioned under /etc/locktier/"

@@ -979,6 +979,8 @@ public sealed partial class AgentsPageViewModel
 
     partial void OnSelectedSeverityFilterChanged(string value) => ApplyFilters();
 
+    partial void OnActivitySearchQueryChanged(string value) => ApplyFilters();
+
     partial void OnShowSelfTestsChanged(bool value)
     {
         UpdateActivitySummary();
@@ -1368,6 +1370,18 @@ public sealed partial class AgentsPageViewModel
 
             if (severityFilter is not null &&
                 !string.Equals(entry.Severity, severityFilter, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var q = (ActivitySearchQuery ?? string.Empty).Trim();
+            if (q.Length > 0 &&
+                !(entry.Agent?.Contains(q, StringComparison.OrdinalIgnoreCase) == true ||
+                  entry.EventLabel?.Contains(q, StringComparison.OrdinalIgnoreCase) == true ||
+                  entry.Event?.Contains(q, StringComparison.OrdinalIgnoreCase) == true ||
+                  entry.Action?.Contains(q, StringComparison.OrdinalIgnoreCase) == true ||
+                  entry.Tool?.Contains(q, StringComparison.OrdinalIgnoreCase) == true ||
+                  entry.Detail?.Workspace?.Contains(q, StringComparison.OrdinalIgnoreCase) == true))
             {
                 continue;
             }

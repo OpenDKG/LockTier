@@ -107,6 +107,17 @@ foreach ($candidate in @($shortcutPath, $legacyShortcutPath)) {
     }
 }
 
+$cliExe = Join-Path $InstallDir "locktier.exe"
+if ((Test-Path -LiteralPath $cliExe) -and -not (Test-ReparsePath $cliExe)) {
+    try {
+        & $cliExe remove-hooks | Out-Null
+        Write-Host "Removed LockTier-managed AI agent guard hooks."
+    }
+    catch {
+        Write-Warning "Could not run '$cliExe remove-hooks': $($_.Exception.Message)"
+    }
+}
+
 $installedFiles = @(
     (Join-Path $InstallDir "LockTier.Desktop.exe"),
     (Join-Path $InstallDir "LockTier.Service.exe"),
@@ -136,7 +147,7 @@ foreach ($file in $installedFiles) {
 
 # Only the license files the installer adds; anything else in the folder is left alone.
 $licenseDir = Join-Path $InstallDir "licenses"
-foreach ($document in "LICENSE", "LICENSE-COMMERCIAL.md", "NOTICE", "AUTHORS.md", "THIRD_PARTY_NOTICES.md",
+foreach ($document in "LICENSE", "LICENSE-COMMERCIAL.md", "NOTICE", "AUTHORS.md", "SECURITY.md", "THIRD_PARTY_NOTICES.md",
     "dotnet\DOTNET-LIBRARY-LICENSE.txt", "dotnet\LICENSE.TXT", "dotnet\THIRD-PARTY-NOTICES.TXT") {
     $licenseFile = Join-Path $licenseDir $document
     if (Test-Path -LiteralPath $licenseFile) { [void](Remove-SafeItem -Path $licenseFile) }

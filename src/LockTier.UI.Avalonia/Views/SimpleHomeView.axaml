@@ -89,11 +89,12 @@
                                             Foreground="{DynamicResource LockTier.Critical}" FontSize="11.5" TextWrapping="Wrap"
                                             Margin="2,0,2,0" />
 
-      <!-- ═══ 2. UNIFORM 3×2 GRID FOR ALL 6 SHIELDS ═══ -->
-      <Grid ColumnDefinitions="*,12,*,12,*" RowDefinitions="Auto,12,Auto">
+      <!-- ═══ 2. UNIFORM PROFILE-AWARE GRID FOR ACTIVE SHIELDS ═══ -->
+      <UniformGrid Columns="3" Margin="-6">
 
         <!-- 1. AI Agents -->
-        <Border Grid.Row="0" Grid.Column="0" Classes="simple-shield-card"
+        <Border Classes="simple-shield-card" Margin="6"
+                IsVisible="{Binding ShowAgentShieldCard}"
                 Classes.selected="{Binding IsAgentShieldSelected}"
                 Tag="agent" PointerPressed="OnShieldCardPointerPressed">
           <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="6">
@@ -119,7 +120,7 @@
         </Border>
 
         <!-- 2. Threat Guard -->
-        <Border Grid.Row="0" Grid.Column="2" Classes="simple-shield-card"
+        <Border Classes="simple-shield-card" Margin="6"
                 Classes.selected="{Binding IsGuardShieldSelected}"
                 Tag="guard" PointerPressed="OnShieldCardPointerPressed">
           <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="6">
@@ -145,7 +146,7 @@
         </Border>
 
         <!-- 3. Neural AI -->
-        <Border Grid.Row="0" Grid.Column="4" Classes="simple-shield-card"
+        <Border Classes="simple-shield-card" Margin="6"
                 Classes.selected="{Binding IsNeuralShieldSelected}"
                 Tag="neural" PointerPressed="OnShieldCardPointerPressed">
           <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="6">
@@ -171,7 +172,8 @@
         </Border>
 
         <!-- 4. Firewall -->
-        <Border Grid.Row="2" Grid.Column="0" Classes="simple-shield-card"
+        <Border Classes="simple-shield-card" Margin="6"
+                IsVisible="{Binding ShowFirewallAndPrivacyCards}"
                 Classes.selected="{Binding IsFirewallShieldSelected}"
                 Tag="firewall" PointerPressed="OnShieldCardPointerPressed">
           <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="6">
@@ -197,7 +199,8 @@
         </Border>
 
         <!-- 5. Privacy DNS -->
-        <Border Grid.Row="2" Grid.Column="2" Classes="simple-shield-card"
+        <Border Classes="simple-shield-card" Margin="6"
+                IsVisible="{Binding ShowFirewallAndPrivacyCards}"
                 Classes.selected="{Binding IsPrivacyShieldSelected}"
                 Tag="privacy" PointerPressed="OnShieldCardPointerPressed">
           <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="6">
@@ -228,7 +231,7 @@
         </Border>
 
         <!-- 6. Device Shield -->
-        <Border Grid.Row="2" Grid.Column="4" Classes="simple-shield-card"
+        <Border Classes="simple-shield-card" Margin="6"
                 Classes.selected="{Binding IsDeviceShieldSelected}"
                 Tag="device" PointerPressed="OnShieldCardPointerPressed">
           <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="6">
@@ -252,7 +255,7 @@
                     Padding="10,4" FontSize="10.5" HorizontalAlignment="Left" Margin="0,2,0,0" />
           </Grid>
         </Border>
-      </Grid>
+      </UniformGrid>
 
       <!-- ═══ 3. BOTTOM 2 COLUMNS: Needs Your Decision + Live Pulse ═══ -->
       <Grid ColumnDefinitions="*,14,*">

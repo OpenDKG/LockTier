@@ -113,6 +113,8 @@ public sealed class NeuralGuardSettingsStore
                 PreExecutionAgentGuardEnabled = true,
                 PreExecutionMode = "block",
                 HybridClickFixEscalationEnabled = true,
+                TextAgentEnabled = true,
+                EndpointNetEnabled = true,
                 AllowlistedAppFamilies = Array.Empty<string>(),
                 AllowlistedMcpServers = Array.Empty<string>(),
                 AllowlistedTools = Array.Empty<string>(),
@@ -292,6 +294,10 @@ public sealed class NeuralGuardSettingsStore
         var preExecEnabled = true;
         var preExecMode = "block";
         var hybridClickFix = true;
+        var textAgentEnabled = true;
+        var endpointNetEnabled = true;
+        var autoBlockUntrustedHighConf = false;
+        var siemFormat = "ocsf";
 
         foreach (var prop in doc.RootElement.EnumerateObject())
         {
@@ -387,6 +393,22 @@ public sealed class NeuralGuardSettingsStore
             {
                 hybridClickFix = val.GetBoolean();
             }
+            else if (name.Equals("textAgentEnabled", StringComparison.OrdinalIgnoreCase) && (val.ValueKind is JsonValueKind.True or JsonValueKind.False))
+            {
+                textAgentEnabled = val.GetBoolean();
+            }
+            else if (name.Equals("endpointNetEnabled", StringComparison.OrdinalIgnoreCase) && (val.ValueKind is JsonValueKind.True or JsonValueKind.False))
+            {
+                endpointNetEnabled = val.GetBoolean();
+            }
+            else if (name.Equals("autoBlockUntrustedHighConf", StringComparison.OrdinalIgnoreCase) && (val.ValueKind is JsonValueKind.True or JsonValueKind.False))
+            {
+                autoBlockUntrustedHighConf = val.GetBoolean();
+            }
+            else if (name.Equals("siemFormat", StringComparison.OrdinalIgnoreCase) && val.ValueKind == JsonValueKind.String && val.GetString() is { Length: > 0 } sf)
+            {
+                siemFormat = sf.Equals("cef", StringComparison.OrdinalIgnoreCase) ? "cef" : "ocsf";
+            }
         }
 
         settings = new NeuralGuardSettings(
@@ -403,7 +425,11 @@ public sealed class NeuralGuardSettingsStore
             PreExecutionMode: preExecMode,
             HybridClickFixEscalationEnabled: hybridClickFix,
             AllowlistedMcpServers: allowlistedMcpServers,
-            AllowlistedTools: allowlistedTools);
+            AllowlistedTools: allowlistedTools,
+            TextAgentEnabled: textAgentEnabled,
+            EndpointNetEnabled: endpointNetEnabled,
+            AutoBlockUntrustedHighConf: autoBlockUntrustedHighConf,
+            SiemFormat: siemFormat);
         return true;
     }
 
@@ -441,6 +467,10 @@ public sealed class NeuralGuardSettingsStore
             writer.WriteBoolean("preExecutionAgentGuardEnabled", settings.PreExecutionAgentGuardEnabled);
             writer.WriteString("preExecutionMode", string.IsNullOrWhiteSpace(settings.PreExecutionMode) ? "block" : settings.PreExecutionMode);
             writer.WriteBoolean("hybridClickFixEscalationEnabled", settings.HybridClickFixEscalationEnabled);
+            writer.WriteBoolean("textAgentEnabled", settings.TextAgentEnabled);
+            writer.WriteBoolean("endpointNetEnabled", settings.EndpointNetEnabled);
+            writer.WriteBoolean("autoBlockUntrustedHighConf", settings.AutoBlockUntrustedHighConf);
+            writer.WriteString("siemFormat", string.Equals(settings.SiemFormat, "cef", StringComparison.OrdinalIgnoreCase) ? "cef" : "ocsf");
             if (settings.AllowlistedMcpServers is not null)
             {
                 writer.WriteStartArray("allowlistedMcpServers");

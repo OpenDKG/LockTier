@@ -407,6 +407,7 @@ public static class ProtectedProcesses
         "winlogon.exe",
         "spoolsv",
         "spoolsv.exe",
+        "systemd",
         "systemd-resolved",
         "systemd-networkd",
         "systemd-timesyncd",

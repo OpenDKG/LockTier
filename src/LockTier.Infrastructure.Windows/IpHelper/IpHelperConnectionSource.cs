@@ -78,10 +78,24 @@ public sealed class IpHelperConnectionSource : IConnectionSnapshotSource, IDispo
 
         var connections = new List<LiveConnection>(tcp.Count + udp.Count);
         var unresolvedPaths = 0;
+        // Memoize PID identity resolution per Capture() snapshot so we execute at most one
+        // OpenProcess/GetProcessTimes per unique PID instead of once per socket row.
+        var snapshotIdentities = new Dictionary<int, ProcessIdentityInfo>();
+
+        ProcessIdentityInfo ResolveForSnapshot(int processId)
+        {
+            if (!snapshotIdentities.TryGetValue(processId, out var identity))
+            {
+                identity = _identities.Resolve(processId);
+                snapshotIdentities[processId] = identity;
+            }
+
+            return identity;
+        }
 
         foreach (var row in tcp)
         {
-            var connection = MapTcp(row, listeningPorts, capturedUtc);
+            var connection = MapTcp(row, ResolveForSnapshot(row.ProcessId), listeningPorts, capturedUtc);
             if (connection.AppPath.Length == 0)
             {
                 unresolvedPaths++;
@@ -92,7 +106,7 @@ public sealed class IpHelperConnectionSource : IConnectionSnapshotSource, IDispo
 
         foreach (var row in udp)
         {
-            var connection = MapUdp(row, capturedUtc);
+            var connection = MapUdp(row, ResolveForSnapshot(row.ProcessId), capturedUtc);
             if (connection.AppPath.Length == 0)
             {
                 unresolvedPaths++;
@@ -132,10 +146,10 @@ public sealed class IpHelperConnectionSource : IConnectionSnapshotSource, IDispo
 
     private LiveConnection MapTcp(
         TcpObservation row,
+        ProcessIdentityInfo identity,
         HashSet<(int ProcessId, ushort Port)> listeningPorts,
         DateTimeOffset capturedUtc)
     {
-        var identity = _identities.Resolve(row.ProcessId);
         var local = EndpointFormatter.FormatEndpoint(row.LocalAddress, row.LocalPort);
         var remote = EndpointFormatter.FormatRemote(row.RemoteAddress, row.RemotePort);
         var isListening = EndpointFormatter.IsListening(row.State);
@@ -164,10 +178,8 @@ public sealed class IpHelperConnectionSource : IConnectionSnapshotSource, IDispo
             row.Bytes);
     }
 
-    private LiveConnection MapUdp(UdpObservation row, DateTimeOffset capturedUtc)
+    private LiveConnection MapUdp(UdpObservation row, ProcessIdentityInfo identity, DateTimeOffset capturedUtc)
     {
-        var identity = _identities.Resolve(row.ProcessId);
-
         return Create(
             identity,
             row.ProcessId,
@@ -259,13 +271,15 @@ public sealed class IpHelperConnectionSource : IConnectionSnapshotSource, IDispo
     {
         foreach (var row in NativeMethods.QueryTcpV4())
         {
-            var bytes = MeasureBytes(row.State, row.RemotePort, row.OwningPid)
+            var localAddr = EndpointFormatter.Ipv4Address(row.LocalAddress);
+            var remoteAddr = EndpointFormatter.Ipv4Address(row.RemoteAddress);
+            var bytes = MeasureBytes(row.State, row.RemotePort, row.OwningPid, localAddr, remoteAddr)
                 ? _byteReader.TryRead(row)
                 : null;
             yield return new TcpObservation(
-                EndpointFormatter.Ipv4Address(row.LocalAddress),
+                localAddr,
                 EndpointFormatter.HostPort(row.LocalPort),
-                EndpointFormatter.Ipv4Address(row.RemoteAddress),
+                remoteAddr,
                 EndpointFormatter.HostPort(row.RemotePort),
                 row.State,
                 (int)row.OwningPid,
@@ -277,13 +291,15 @@ public sealed class IpHelperConnectionSource : IConnectionSnapshotSource, IDispo
     {
         foreach (var row in NativeMethods.QueryTcpV6())
         {
-            var bytes = MeasureBytes(row.State, row.RemotePort, row.OwningPid)
+            var localAddr = EndpointFormatter.Ipv6Address(row.LocalAddress, row.LocalScopeId);
+            var remoteAddr = EndpointFormatter.Ipv6Address(row.RemoteAddress, row.RemoteScopeId);
+            var bytes = MeasureBytes(row.State, row.RemotePort, row.OwningPid, localAddr, remoteAddr)
                 ? _byteReader.TryRead(row)
                 : null;
             yield return new TcpObservation(
-                EndpointFormatter.Ipv6Address(row.LocalAddress, row.LocalScopeId),
+                localAddr,
                 EndpointFormatter.HostPort(row.LocalPort),
-                EndpointFormatter.Ipv6Address(row.RemoteAddress, row.RemoteScopeId),
+                remoteAddr,
                 EndpointFormatter.HostPort(row.RemotePort),
                 row.State,
                 (int)row.OwningPid,
@@ -291,9 +307,21 @@ public sealed class IpHelperConnectionSource : IConnectionSnapshotSource, IDispo
         }
     }
 
-    /// <summary>Listeners, kernel rows and rows without a remote peer cannot report data counters.</summary>
-    private static bool MeasureBytes(uint state, uint remotePort, uint processId) =>
-        processId > 4 && remotePort != 0 && !EndpointFormatter.IsListening(state);
+    /// <summary>
+    /// Skip kernel EStats calls for listeners (2), SYN_SENT (3), TIME_WAIT (11), CLOSED (1),
+    /// DELETE_TCB (12), kernel rows, and loopback sockets to cut steady-state CPU overhead.
+    /// </summary>
+    private static bool MeasureBytes(
+        uint state,
+        uint remotePort,
+        uint processId,
+        IPAddress localAddress,
+        IPAddress remoteAddress) =>
+        processId > 4 &&
+        remotePort != 0 &&
+        state is 5 or 6 or 7 or 8 or 9 or 10 &&
+        !EndpointFormatter.IsLoopback(localAddress) &&
+        !EndpointFormatter.IsLoopback(remoteAddress);
 
     private static IEnumerable<UdpObservation> ReadUdpV4()
     {

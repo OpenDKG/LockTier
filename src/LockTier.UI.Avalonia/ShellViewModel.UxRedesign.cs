@@ -188,7 +188,10 @@ public sealed partial class ShellViewModel
         }
 
         _allQuickJumpItems.Add(new QuickJumpItem("Threat Guard", "Dashboard", "Threat shield, verified sync, scans & quarantine", ThreatShield));
+        _allQuickJumpItems.Add(new QuickJumpItem("Threat Guard", "Safe Quarantine Vault", "Isolate, restore, or delete quarantined files", ThreatShield));
         _allQuickJumpItems.Add(new QuickJumpItem("Threat Guard", "Threat Graph", "Interactive Threat Observatory graph", ThreatShield, () => ThreatShield.OpenThreatGraphCommand.Execute(null)));
+        _allQuickJumpItems.Add(new QuickJumpItem("Threat Guard", "Deep File & Process Scanner", "Zero-key local YARA-X, EMBER2024, NSRL & OS AV scanner", Security));
+        _allQuickJumpItems.Add(new QuickJumpItem("Threat Guard", "Self-Verification (locktier verify)", "Offline purple-team verification of all 13 layers", Security));
 
         _allQuickJumpItems.Add(new QuickJumpItem("Neural AI", "Detections", "Layer 13 local ONNX behavioral detections", LockTierNeural, () => LockTierNeural.ShowDetectionsTabCommand.Execute(null)));
         _allQuickJumpItems.Add(new QuickJumpItem("Neural AI", "Scored Events", "Live behavioral events scored by locktier-neurald", LockTierNeural, () => LockTierNeural.ShowScoredEventsTabCommand.Execute(null)));
@@ -198,6 +201,7 @@ public sealed partial class ShellViewModel
         _allQuickJumpItems.Add(new QuickJumpItem("Device Shield", "Configuration", "Clipboard Shield, Vault, Persistence & OS Hardening", DeviceShield));
 
         _allQuickJumpItems.Add(new QuickJumpItem("Privacy DNS", "Dashboard", "Live DNS filtering metrics and blocked queries", PrivacyOverview));
+        _allQuickJumpItems.Add(new QuickJumpItem("Privacy DNS", "AI Harness Privacy", "Zero-MITM AI telemetry DNS, reversible opt-out flags & canary audit", PrivacyOverview));
         _allQuickJumpItems.Add(new QuickJumpItem("Privacy DNS", "Configuration & Blocklists", "DNS blocklist profiles, DoH and custom rules", PrivacyShield));
 
         _allQuickJumpItems.Add(new QuickJumpItem("Network", "Dashboard", "Throughput, live connections and apps", Overview));

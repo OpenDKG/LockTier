@@ -250,6 +250,17 @@ public sealed record BlackboxSaveResult(bool Ok, IReadOnlyList<string> Errors, J
 public sealed class BlackboxListenerUnverifiedException(string message) : HttpRequestException(message);
 
 /// <summary>
+/// Thrown when a local Blackbox v1.10+ dashboard locks its API behind <c>session_gate</c>
+/// (e.g. <c>/api/session</c> returns <c>pair == "needed"</c> with an empty token, or the endpoint
+/// answers HTTP 401/403). Derives from <see cref="HttpRequestException"/> so existing caller
+/// unavailable/fallback handling continues to apply.
+/// </summary>
+public sealed class BlackboxSessionLockedException(
+    string message,
+    System.Net.HttpStatusCode? statusCode = null)
+    : HttpRequestException(message, inner: null, statusCode: statusCode);
+
+/// <summary>
 /// Read/write client for the local Blackbox dashboard. It is intentionally loopback-only, never
 /// follows redirects and never logs the session token or raw tool arguments. Before it fetches the
 /// session token or sends any write it requires the listening process to be the Blackbox runtime
@@ -329,12 +340,36 @@ public sealed class BlackboxDashboardClient : IDisposable
     public async Task<string> GetSessionTokenAsync(CancellationToken cancellationToken)
     {
         EnsureListenerVerified();
-        using var document = await GetJsonAsync("api/session", cancellationToken).ConfigureAwait(false);
-        if (document.RootElement.TryGetProperty("token", out var token) &&
-            token.ValueKind == JsonValueKind.String &&
-            token.GetString() is { Length: > 0 } value)
+        JsonDocument document;
+        try
         {
-            return value;
+            document = await GetJsonAsync("api/session", cancellationToken).ConfigureAwait(false);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+        {
+            throw new BlackboxSessionLockedException(
+                $"Blackbox session endpoint is locked by session_gate (HTTP {(int)ex.StatusCode.Value}).",
+                ex.StatusCode);
+        }
+
+        using (document)
+        {
+            var root = document.RootElement;
+            if (root.TryGetProperty("token", out var token) &&
+                token.ValueKind == JsonValueKind.String &&
+                token.GetString() is { Length: > 0 } value)
+            {
+                return value;
+            }
+
+            if (root.TryGetProperty("pair", out var pair) &&
+                pair.ValueKind == JsonValueKind.String &&
+                string.Equals(pair.GetString(), "needed", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new BlackboxSessionLockedException(
+                    "Blackbox dashboard API is locked by session_gate (pairing needed); session token is unavailable.",
+                    System.Net.HttpStatusCode.Unauthorized);
+            }
         }
 
         throw new InvalidDataException("Blackbox session response did not contain a token.");
@@ -553,7 +588,9 @@ public sealed class BlackboxDashboardClient : IDisposable
         if (!response.IsSuccessStatusCode)
         {
             throw new HttpRequestException(
-                $"Blackbox {path} returned {(int)response.StatusCode}.");
+                $"Blackbox {path} returned {(int)response.StatusCode}.",
+                inner: null,
+                statusCode: response.StatusCode);
         }
 
         try
@@ -574,7 +611,9 @@ public sealed class BlackboxDashboardClient : IDisposable
         if (!response.IsSuccessStatusCode)
         {
             throw new HttpRequestException(
-                $"Blackbox {path} returned {(int)response.StatusCode}.");
+                $"Blackbox {path} returned {(int)response.StatusCode}.",
+                inner: null,
+                statusCode: response.StatusCode);
         }
 
         return Parse(body);

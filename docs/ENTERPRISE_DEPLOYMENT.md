@@ -14,7 +14,7 @@ IT administrators onboarding individual workstations can switch to the top **`En
 
 ### Silent Install (Unattended MDM / Intune / SCCM / GPO)
 ```powershell
-LockTier-Setup.exe --silent --accept-risk --profile enterprise --no-launch `
+LockTier-Setup.exe --silent --accept-risk --enterprise --no-launch `
   --license-file "\\fileserver\deploy\locktier\license.key" `
   --policy-file "\\fileserver\deploy\locktier\managed-policy.json"
 ```
@@ -26,7 +26,8 @@ Supported silent aliases: `--silent`, `/silent`, `/S`, `/qn`, `/quiet`.
 |---|---|
 | `--silent` / `/S` / `/qn` | Unattended installation with zero modal UI prompts. |
 | `--accept-risk` | Required with `--silent` to confirm unattended deployment. |
-| `--profile <full\|partial\|slim\|custom\|enterprise>` | Selects the deployment profile (`--complete` / `--light` aliases remain supported). |
+| `--profile <full\|partial\|slim\|custom\|ai-only>` | Selects the deployment profile (`--complete` / `--light` aliases remain supported). |
+| `--enterprise` | Enables Enterprise MDM deployment mode (pairs with `--license-file` / `--policy-file`). |
 | `--no-launch` | Do not launch the desktop UI during SYSTEM/Intune deployment. |
 | `--no-shortcut` | Skip desktop shortcut creation. |
 | `--install-dir=<path>` | Custom local installation directory (rejects UNC/symlink targets). |
@@ -45,19 +46,19 @@ Supported silent aliases: `--silent`, `/silent`, `/S`, `/qn`, `/quiet`.
 
 ### Microsoft Intune Win32 App (`.intunewin`) Detection Rule
 - **Rule Type:** File
-- **Path:** `%ProgramData%\LockTier` (or `%LocalAppData%\Programs\LockTier`)
-- **File:** `LockTier.Service.exe` (or Windows Service `LockTier` exists)
+- **Path:** `C:\Program Files\LockTier\Service`
+- **File:** `LockTier.Service.exe` (full path: `C:\Program Files\LockTier\Service\LockTier.Service.exe`, or Windows Service `LockTier` exists)
 
 ---
 
 ## 2. macOS Silent Deployment (Jamf Pro / Kandji / Mosyle)
 
-> **Current macOS packaging note:** Public `v1.3.x` macOS releases ship as ad-hoc signed `.zip` archives (`LockTier-<version>-26-osx-{arm64,x64}-adhoc.zip`); Apple Developer ID notarized `.pkg` builds for zero-touch MDM are on the roadmap (see [TRUST_PACK.md](TRUST_PACK.md)). After deploying `LockTier.app` to `/Applications` (or via `scripts/install-from-github.sh --profile enterprise --license-file ... --policy-file ...`), provision the root-owned Enterprise files:
+> **Current macOS packaging note:** Public macOS releases ship as `.zip` archives (`LockTier-<version>-<build>-osx-{arm64,x64}*.zip`); Apple Developer ID notarized `.pkg` builds for zero-touch MDM are on the roadmap (see [TRUST_PACK.md](TRUST_PACK.md)). After deploying `LockTier.app` to `/Applications` (or via `scripts/install-from-github.sh --enterprise --license-file ... --policy-file ...`), provision the root-owned Enterprise files:
 ```bash
 sudo mkdir -p /etc/locktier
 sudo install -m 0644 -o root -g wheel /path/to/license.key /etc/locktier/license.key
 sudo install -m 0644 -o root -g wheel /path/to/managed-policy.json /etc/locktier/managed-policy.json
-sudo launchctl kickstart -k system/org.opendkg.locktierd
+sudo launchctl kickstart -k system/com.locktier.service
 ```
 
 ---

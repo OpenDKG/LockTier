@@ -240,14 +240,6 @@ public sealed class DeepSeekProtection
                 return;
             }
 
-            foreach (var variant in AgentPlatform.ManagedScriptVariants(BlackboxAgentRoot, ScriptStem))
-            {
-                if (File.Exists(variant) && !StorageSafety.IsReparsePointInPath(variant))
-                {
-                    File.Delete(variant);
-                }
-            }
-
             var root = ReadHooks();
             if (root is not null)
             {
@@ -302,6 +294,14 @@ public sealed class DeepSeekProtection
             }
 
             RemovePatchBlock();
+
+            foreach (var variant in AgentPlatform.ManagedScriptVariants(BlackboxAgentRoot, ScriptStem))
+            {
+                if (File.Exists(variant) && !StorageSafety.IsReparsePointInPath(variant))
+                {
+                    File.Delete(variant);
+                }
+            }
         }
         catch (Exception exception) when (exception is
                      IOException or UnauthorizedAccessException or JsonException)

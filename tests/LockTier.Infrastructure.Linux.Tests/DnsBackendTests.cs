@@ -206,4 +206,40 @@ public sealed class DnsBackendTests
         var badServers = state with { Ipv4Servers = ["not-an-ip"] };
         Assert.Equal("dns_state_invalid", Assert.Throws<NetworkRecoveryPlatformException>(() => adapter.ApplyDns(badServers)).Code);
     }
+
+    [Fact]
+    public void ResolvConfRestoreWithoutBackupRefusesToWriteZeroNameservers()
+    {
+        using var temp = new TempDirectory();
+        var path = Path.Combine(temp.Path, "resolv.conf");
+        const string original = "nameserver 127.0.0.1\n";
+        File.WriteAllText(path, original);
+
+        var configurator = new LinuxDnsConfigurator(new ResolvConfDnsBackend(path), Path.Combine(temp.Path, "missing-backup.json"));
+
+        Assert.False(configurator.RestoreIfNeeded());
+        Assert.Equal(original, File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void RestoreWithoutBackupMatchesOnlyLockTierLoopbackAndPreservesWarpAndResolvedStub()
+    {
+        using var temp = new TempDirectory();
+        var dnsOutput = "Global:\nLink 2 (eno2): 127.0.2.2\nLink 3 (wlo1): 127.0.0.53\nLink 4 (enp0s3): 127.0.0.1\n";
+        var runner = new FakeRunner()
+            .On("resolvectl dns", _ => new LockTier.Infrastructure.Unix.Interop.ProcessResult(0, dnsOutput, string.Empty))
+            .On("resolvectl domain", "Global:\nLink 4 (enp0s3): ~.\n")
+            .On("resolvectl revert enp0s3", _ =>
+            {
+                dnsOutput = "Global:\nLink 2 (eno2): 127.0.2.2\nLink 3 (wlo1): 127.0.0.53\nLink 4 (enp0s3): 192.168.1.1\n";
+                return new LockTier.Infrastructure.Unix.Interop.ProcessResult(0, string.Empty, string.Empty);
+            });
+
+        var configurator = new LinuxDnsConfigurator(new ResolvedDnsBackend(runner), Path.Combine(temp.Path, "missing-backup.json"));
+
+        Assert.True(configurator.RestoreIfNeeded());
+        Assert.Contains("resolvectl revert enp0s3", runner.Calls);
+        Assert.DoesNotContain(runner.Calls, call => call.Contains("eno2", StringComparison.Ordinal));
+        Assert.DoesNotContain(runner.Calls, call => call.Contains("wlo1", StringComparison.Ordinal));
+    }
 }

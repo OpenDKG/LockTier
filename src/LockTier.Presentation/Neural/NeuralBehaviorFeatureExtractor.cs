@@ -170,7 +170,7 @@ public static class NeuralBehaviorFeatureExtractor
         if (redactedBody.Length > 0) parts.Add(redactedBody);
         var canonical = string.Join(" ", parts);
 
-        var deltaMs = Math.Max(0.0, ev.DeltaTMs);
+        var deltaMs = double.IsFinite(ev.DeltaTMs) && ev.DeltaTMs >= 0.0 ? ev.DeltaTMs : 1000.0;
         var logDt = (float)Math.Min(1.0, Math.Log(1.0 + deltaMs) / 16.0);
         var ev10 = (float)Math.Min(1.0, Math.Log(1.0 + Math.Max(0, ev.EventsInLast10s)) / 5.0);
         var ev60 = (float)Math.Min(1.0, Math.Log(1.0 + Math.Max(0, ev.EventsInLast60s)) / 6.0);

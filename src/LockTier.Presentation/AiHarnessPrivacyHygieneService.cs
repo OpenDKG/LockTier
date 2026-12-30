@@ -86,7 +86,7 @@ public sealed class AiHarnessPrivacyHygieneService
         return spec is null ? null : InspectSpec(spec);
     }
 
-    public AiHarnessHygieneResult Apply(string harnessId)
+    public AiHarnessHygieneResult Apply(string harnessId, bool includeAdvancedAutoupdateOptOut = false)
     {
         var spec = FindSpec(harnessId);
         if (spec is null)
@@ -118,6 +118,14 @@ public sealed class AiHarnessPrivacyHygieneService
                 $"{spec.DisplayName} is not detected on this machine (expected directory '{parentDir}').");
         }
 
+        if (existed && IsConfigReadOnlyOrUnwritable(spec.ConfigPath))
+        {
+            return new AiHarnessHygieneResult(
+                false,
+                spec.Id,
+                $"{spec.DisplayName} config is read-only (possibly MDM-managed); LockTier refused to overwrite it.");
+        }
+
         var originalContent = existed ? File.ReadAllText(spec.ConfigPath, Encoding.UTF8) : string.Empty;
 
         string updatedContent;
@@ -125,7 +133,7 @@ public sealed class AiHarnessPrivacyHygieneService
         {
             updatedContent = spec.Format == ConfigFormat.Toml
                 ? ApplyCodexTomlFlags(originalContent)
-                : ApplyJsonFlags(spec.Id, originalContent);
+                : ApplyJsonFlags(spec.Id, originalContent, includeAdvancedAutoupdateOptOut);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
@@ -199,17 +207,50 @@ public sealed class AiHarnessPrivacyHygieneService
                 $"No privacy hygiene backup found for {spec.DisplayName}.");
         }
 
+        var metaPath = latestBackup + ".meta.json";
+        if (StorageSafety.IsReparsePointInPath(latestBackup) ||
+            (File.Exists(metaPath) && StorageSafety.IsReparsePointInPath(metaPath)))
+        {
+            return new AiHarnessHygieneResult(
+                false,
+                spec.Id,
+                $"Refused to restore '{spec.DisplayName}' because a symlink or reparse point was detected on the backup or metadata file.");
+        }
+
+        if (File.Exists(spec.ConfigPath) && IsConfigReadOnlyOrUnwritable(spec.ConfigPath))
+        {
+            return new AiHarnessHygieneResult(
+                false,
+                spec.Id,
+                $"{spec.DisplayName} config is read-only (possibly MDM-managed); LockTier refused to overwrite it.",
+                latestBackup);
+        }
+
+        if (!File.Exists(metaPath))
+        {
+            return new AiHarnessHygieneResult(
+                false,
+                spec.Id,
+                $"Refused to restore '{spec.DisplayName}': backup metadata file (.meta.json) is missing (fail-closed).",
+                latestBackup);
+        }
+
         try
         {
-            var metaPath = latestBackup + ".meta.json";
             var existedBefore = true;
-            if (File.Exists(metaPath))
+            string? expectedSha256 = null;
+            using (var doc = JsonDocument.Parse(File.ReadAllText(metaPath, Encoding.UTF8)))
             {
-                using var doc = JsonDocument.Parse(File.ReadAllText(metaPath, Encoding.UTF8));
                 if (doc.RootElement.TryGetProperty("existedBefore", out var existedProp) &&
                     existedProp.ValueKind == JsonValueKind.False)
                 {
                     existedBefore = false;
+                }
+
+                if (doc.RootElement.TryGetProperty("sha256", out var shaProp) &&
+                    shaProp.ValueKind == JsonValueKind.String)
+                {
+                    expectedSha256 = shaProp.GetString();
                 }
             }
 
@@ -222,7 +263,26 @@ public sealed class AiHarnessPrivacyHygieneService
             }
             else
             {
+                if (string.IsNullOrWhiteSpace(expectedSha256))
+                {
+                    return new AiHarnessHygieneResult(
+                        false,
+                        spec.Id,
+                        $"Refused to restore '{spec.DisplayName}': backup metadata is missing required SHA-256 digest (fail-closed).",
+                        latestBackup);
+                }
+
                 var backupContent = File.ReadAllText(latestBackup, Encoding.UTF8);
+                var actualSha256 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(backupContent))).ToLowerInvariant();
+                if (!string.Equals(actualSha256, expectedSha256.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    return new AiHarnessHygieneResult(
+                        false,
+                        spec.Id,
+                        $"Refused to restore '{spec.DisplayName}': backup SHA-256 integrity check failed (expected {expectedSha256[..Math.Min(12, expectedSha256.Length)]}, got {actualSha256[..12]}).",
+                        latestBackup);
+                }
+
                 WriteAtomicText(spec.ConfigPath, backupContent);
             }
 
@@ -355,7 +415,7 @@ public sealed class AiHarnessPrivacyHygieneService
         }
     }
 
-    private static string ApplyJsonFlags(string harnessId, string originalContent)
+    private static string ApplyJsonFlags(string harnessId, string originalContent, bool includeAdvancedAutoupdateOptOut = false)
     {
         JsonObject root;
         if (string.IsNullOrWhiteSpace(originalContent))
@@ -369,6 +429,9 @@ public sealed class AiHarnessPrivacyHygieneService
                 ?? throw new InvalidOperationException("Root JSON value must be an object.");
         }
 
+        // Preserve leading JSONC comments (// and /* */) when present so user annotations aren't lost.
+        var preservedCommentHeader = ExtractLeadingJsoncComments(originalContent);
+
         switch (harnessId)
         {
             case "claude":
@@ -377,6 +440,9 @@ public sealed class AiHarnessPrivacyHygieneService
                 env["DISABLE_TELEMETRY"] = "1";
                 env["DISABLE_ERROR_REPORTING"] = "1";
                 env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1";
+                env["DO_NOT_TRACK"] = "1";
+                env["DISABLE_GROWTHBOOK"] = "1";
+                env["DISABLE_FEEDBACK_COMMAND"] = "1";
                 root["env"] = env;
                 break;
             }
@@ -391,9 +457,12 @@ public sealed class AiHarnessPrivacyHygieneService
             }
             case "opencode":
             {
-                // Preserve provider, model, mcp, plugin, and models.dev fetch; set official opt-out only.
+                // Preserve provider, model, mcp, plugin, and models.dev fetch; default Apply sets share=disabled only.
                 root["share"] = "disabled";
-                root["autoupdate"] = false;
+                if (includeAdvancedAutoupdateOptOut)
+                {
+                    root["autoupdate"] = false;
+                }
                 break;
             }
             case "cursor":
@@ -415,9 +484,446 @@ public sealed class AiHarnessPrivacyHygieneService
                 root["codeium.enableTelemetry"] = false;
                 break;
             }
+            case "devin":
+            {
+                root["telemetry.telemetryLevel"] = "off";
+                root["telemetry.enableTelemetry"] = false;
+                root["devin.telemetry.enabled"] = false;
+                break;
+            }
         }
 
-        return root.ToJsonString(WriteJsonOptions) + Environment.NewLine;
+        // If original JSONC had inline/interior comments, perform surgical insertion at root level for flat harnesses
+        if (!string.IsNullOrWhiteSpace(originalContent) &&
+            ContainsJsoncComment(originalContent) &&
+            harnessId is "opencode" or "cursor" or "vscode" or "windsurf" or "devin")
+        {
+            var flatUpdates = GetFlatJsoncUpdates(harnessId, includeAdvancedAutoupdateOptOut);
+            var surgical = ApplySurgicalJsoncUpdates(originalContent, flatUpdates);
+            if (surgical is not null)
+            {
+                return surgical;
+            }
+        }
+
+        var serialized = root.ToJsonString(WriteJsonOptions) + Environment.NewLine;
+        return string.IsNullOrEmpty(preservedCommentHeader)
+            ? serialized
+            : preservedCommentHeader + serialized;
+    }
+
+    private static bool IsConfigReadOnlyOrUnwritable(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReadOnly) != 0)
+            {
+                return true;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            try
+            {
+                var mode = File.GetUnixFileMode(path);
+                if ((mode & (UnixFileMode.UserWrite | UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) == 0)
+                {
+                    return true;
+                }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return true;
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+        }
+
+        // Verify effective write access (catches Windows NTFS/MDM Deny-Write ACLs and root-owned 0644 Unix files).
+        try
+        {
+            using var _ = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return true;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+
+        return false;
+    }
+
+    private static bool ContainsJsoncComment(string content)
+    {
+        var inString = false;
+        var escaped = false;
+        for (var i = 0; i < content.Length; i++)
+        {
+            var c = content[i];
+            if (inString)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                }
+                else if (c == '\\')
+                {
+                    escaped = true;
+                }
+                else if (c == '"')
+                {
+                    inString = false;
+                }
+                continue;
+            }
+
+            if (c == '"')
+            {
+                inString = true;
+                continue;
+            }
+
+            if (c == '/' && i + 1 < content.Length && (content[i + 1] == '/' || content[i + 1] == '*'))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string ExtractLeadingJsoncComments(string content)
+    {
+        if (string.IsNullOrWhiteSpace(content))
+        {
+            return string.Empty;
+        }
+
+        var idx = 0;
+        var len = content.Length;
+        while (idx < len)
+        {
+            while (idx < len && char.IsWhiteSpace(content[idx])) idx++;
+            if (idx + 1 < len && content[idx] == '/' && content[idx + 1] == '/')
+            {
+                var nl = content.IndexOf('\n', idx);
+                idx = nl >= 0 ? nl + 1 : len;
+                continue;
+            }
+            if (idx + 1 < len && content[idx] == '/' && content[idx + 1] == '*')
+            {
+                var end = content.IndexOf("*/", idx + 2, StringComparison.Ordinal);
+                idx = end >= 0 ? end + 2 : len;
+                continue;
+            }
+            break;
+        }
+
+        return idx > 0 ? content[..idx] : string.Empty;
+    }
+
+    private static IReadOnlyList<(string Key, string JsonLiteral)> GetFlatJsoncUpdates(string harnessId, bool includeAdvancedAutoupdateOptOut) =>
+        harnessId switch
+        {
+            "opencode" => includeAdvancedAutoupdateOptOut
+                ? [("share", "\"disabled\""), ("autoupdate", "false")]
+                : [("share", "\"disabled\"")],
+            "cursor" => [("telemetry.telemetryLevel", "\"off\""), ("cursor.general.enableShadowWorkspace", "false")],
+            "vscode" => [("telemetry.telemetryLevel", "\"off\""), ("telemetry.enableTelemetry", "false"), ("telemetry.enableCrashReporter", "false")],
+            "windsurf" => [("telemetry.telemetryLevel", "\"off\""), ("codeium.enableTelemetry", "false")],
+            "devin" => [("telemetry.telemetryLevel", "\"off\""), ("telemetry.enableTelemetry", "false"), ("devin.telemetry.enabled", "false")],
+            _ => [],
+        };
+
+    private static string? ApplySurgicalJsoncUpdates(string originalContent, IReadOnlyList<(string Key, string JsonLiteral)> updates)
+    {
+        var text = originalContent;
+        var len = text.Length;
+        var rootProps = new Dictionary<string, (int ValueStart, int ValueEnd, bool IsPrimitive)>(StringComparer.Ordinal);
+        var rootCloseIdx = -1;
+        var lastTokenBeforeRootCloseEnd = -1;
+        var lastTokenBeforeRootCloseChar = '\0';
+
+        var idx = 0;
+        var braceDepth = 0;
+        var bracketDepth = 0;
+
+        static int SkipWsAndComments(string s, int pos)
+        {
+            var n = s.Length;
+            while (pos < n)
+            {
+                if (char.IsWhiteSpace(s[pos]))
+                {
+                    pos++;
+                    continue;
+                }
+                if (s[pos] == '/' && pos + 1 < n && s[pos + 1] == '/')
+                {
+                    pos += 2;
+                    while (pos < n && s[pos] != '\n') pos++;
+                    continue;
+                }
+                if (s[pos] == '/' && pos + 1 < n && s[pos + 1] == '*')
+                {
+                    var end = s.IndexOf("*/", pos + 2, StringComparison.Ordinal);
+                    pos = end >= 0 ? end + 2 : n;
+                    continue;
+                }
+                break;
+            }
+            return pos;
+        }
+
+        static int ScanJsonStringEnd(string s, int startQuote)
+        {
+            var p = startQuote + 1;
+            var esc = false;
+            while (p < s.Length)
+            {
+                var ch = s[p];
+                if (esc)
+                {
+                    esc = false;
+                }
+                else if (ch == '\\')
+                {
+                    esc = true;
+                }
+                else if (ch == '"')
+                {
+                    return p + 1;
+                }
+                p++;
+            }
+            return -1;
+        }
+
+        while (idx < len)
+        {
+            idx = SkipWsAndComments(text, idx);
+            if (idx >= len)
+            {
+                break;
+            }
+
+            var ch = text[idx];
+            if (ch == '{')
+            {
+                braceDepth++;
+                if (braceDepth == 1 && bracketDepth == 0)
+                {
+                    lastTokenBeforeRootCloseEnd = idx + 1;
+                    lastTokenBeforeRootCloseChar = '{';
+                }
+                idx++;
+                continue;
+            }
+
+            if (ch == '}')
+            {
+                if (braceDepth == 1 && bracketDepth == 0)
+                {
+                    rootCloseIdx = idx;
+                    braceDepth = 0;
+                    break;
+                }
+                if (braceDepth > 0) braceDepth--;
+                if (braceDepth == 1 && bracketDepth == 0)
+                {
+                    lastTokenBeforeRootCloseEnd = idx + 1;
+                    lastTokenBeforeRootCloseChar = '}';
+                }
+                idx++;
+                continue;
+            }
+
+            if (ch == '[')
+            {
+                bracketDepth++;
+                idx++;
+                continue;
+            }
+
+            if (ch == ']')
+            {
+                if (bracketDepth > 0) bracketDepth--;
+                if (braceDepth == 1 && bracketDepth == 0)
+                {
+                    lastTokenBeforeRootCloseEnd = idx + 1;
+                    lastTokenBeforeRootCloseChar = ']';
+                }
+                idx++;
+                continue;
+            }
+
+            if (ch == '"')
+            {
+                var strEnd = ScanJsonStringEnd(text, idx);
+                if (strEnd < 0)
+                {
+                    return null;
+                }
+
+                if (braceDepth == 1 && bracketDepth == 0)
+                {
+                    var afterKey = SkipWsAndComments(text, strEnd);
+                    if (afterKey < len && text[afterKey] == ':')
+                    {
+                        string? keyName;
+                        try
+                        {
+                            keyName = JsonSerializer.Deserialize<string>(text[idx..strEnd]);
+                        }
+                        catch (JsonException)
+                        {
+                            return null;
+                        }
+
+                        var valStart = SkipWsAndComments(text, afterKey + 1);
+                        if (valStart >= len || keyName is null)
+                        {
+                            return null;
+                        }
+
+                        var vch = text[valStart];
+                        if (vch == '"')
+                        {
+                            var valEnd = ScanJsonStringEnd(text, valStart);
+                            if (valEnd < 0) return null;
+                            rootProps[keyName] = (valStart, valEnd, true);
+                            lastTokenBeforeRootCloseEnd = valEnd;
+                            lastTokenBeforeRootCloseChar = '"';
+                            idx = valEnd;
+                            continue;
+                        }
+                        if (vch is '{' or '[')
+                        {
+                            rootProps[keyName] = (valStart, valStart, false);
+                            idx = valStart;
+                            continue;
+                        }
+
+                        var valEndPrim = valStart;
+                        while (valEndPrim < len &&
+                               !char.IsWhiteSpace(text[valEndPrim]) &&
+                               text[valEndPrim] is not ',' and not '}' and not ']' and not '/')
+                        {
+                            valEndPrim++;
+                        }
+                        rootProps[keyName] = (valStart, valEndPrim, true);
+                        lastTokenBeforeRootCloseEnd = valEndPrim;
+                        lastTokenBeforeRootCloseChar = text[valEndPrim - 1];
+                        idx = valEndPrim;
+                        continue;
+                    }
+
+                    lastTokenBeforeRootCloseEnd = strEnd;
+                    lastTokenBeforeRootCloseChar = '"';
+                }
+
+                idx = strEnd;
+                continue;
+            }
+
+            if (braceDepth == 1 && bracketDepth == 0)
+            {
+                lastTokenBeforeRootCloseEnd = idx + 1;
+                lastTokenBeforeRootCloseChar = ch;
+            }
+            idx++;
+        }
+
+        if (rootCloseIdx < 0)
+        {
+            return null;
+        }
+
+        var edits = new List<(int Start, int End, string Replacement)>();
+        var missing = new List<(string Key, string JsonLiteral)>();
+
+        foreach (var (key, literal) in updates)
+        {
+            if (rootProps.TryGetValue(key, out var span))
+            {
+                if (!span.IsPrimitive)
+                {
+                    return null;
+                }
+                edits.Add((span.ValueStart, span.ValueEnd, literal));
+            }
+            else
+            {
+                missing.Add((key, literal));
+            }
+        }
+
+        if (missing.Count > 0)
+        {
+            var needsComma = lastTokenBeforeRootCloseEnd > 0 &&
+                             lastTokenBeforeRootCloseChar != '{' &&
+                             lastTokenBeforeRootCloseChar != ',';
+            var insertSb = new StringBuilder();
+            if (needsComma)
+            {
+                if (lastTokenBeforeRootCloseEnd == rootCloseIdx)
+                {
+                    insertSb.Append(',');
+                }
+                else
+                {
+                    edits.Add((lastTokenBeforeRootCloseEnd, lastTokenBeforeRootCloseEnd, ","));
+                }
+            }
+
+            var hasPrecedingNewline = rootCloseIdx > 0 && text[rootCloseIdx - 1] == '\n';
+            if (!hasPrecedingNewline)
+            {
+                insertSb.AppendLine();
+            }
+            for (var i = 0; i < missing.Count; i++)
+            {
+                var comma = i < missing.Count - 1 ? "," : string.Empty;
+                insertSb.AppendLine(CultureInfo.InvariantCulture, $"  \"{missing[i].Key}\": {missing[i].JsonLiteral}{comma}");
+            }
+            edits.Add((rootCloseIdx, rootCloseIdx, insertSb.ToString()));
+        }
+
+        // Apply edits from right to left so earlier offsets remain exact.
+        var resultSb = new StringBuilder(text);
+        foreach (var edit in edits.OrderByDescending(e => e.Start).ThenByDescending(e => e.End))
+        {
+            resultSb.Remove(edit.Start, edit.End - edit.Start);
+            resultSb.Insert(edit.Start, edit.Replacement);
+        }
+
+        var updated = resultSb.ToString();
+
+        // Validate the resulting JSONC still parses cleanly
+        try
+        {
+            _ = JsonNode.Parse(updated, null, ReadJsonOptions);
+            return updated;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static bool AreJsonFlagsApplied(string harnessId, string content)
@@ -438,29 +944,25 @@ public sealed class AiHarnessPrivacyHygieneService
             "claude" => root["env"] is JsonObject env &&
                         string.Equals(env["DISABLE_TELEMETRY"]?.ToString(), "1", StringComparison.Ordinal) &&
                         string.Equals(env["DISABLE_ERROR_REPORTING"]?.ToString(), "1", StringComparison.Ordinal) &&
-                        string.Equals(env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]?.ToString(), "1", StringComparison.Ordinal),
+                        string.Equals(env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]?.ToString(), "1", StringComparison.Ordinal) &&
+                        string.Equals(env["DO_NOT_TRACK"]?.ToString(), "1", StringComparison.Ordinal) &&
+                        string.Equals(env["DISABLE_GROWTHBOOK"]?.ToString(), "1", StringComparison.Ordinal) &&
+                        string.Equals(env["DISABLE_FEEDBACK_COMMAND"]?.ToString(), "1", StringComparison.Ordinal),
             "gemini" => root["telemetry"] is JsonObject tel &&
                         tel["enabled"]?.GetValue<bool>() == false &&
                         tel["logPrompts"]?.GetValue<bool>() == false &&
                         root["usageStatisticsEnabled"]?.GetValue<bool>() == false,
-            "opencode" => string.Equals(root["share"]?.ToString(), "disabled", StringComparison.OrdinalIgnoreCase) &&
-                          root["autoupdate"]?.GetValue<bool>() == false,
+            "opencode" => string.Equals(root["share"]?.ToString(), "disabled", StringComparison.OrdinalIgnoreCase),
             "cursor" => string.Equals(root["telemetry.telemetryLevel"]?.ToString(), "off", StringComparison.OrdinalIgnoreCase),
             "vscode" => string.Equals(root["telemetry.telemetryLevel"]?.ToString(), "off", StringComparison.OrdinalIgnoreCase) &&
                         root["telemetry.enableTelemetry"]?.GetValue<bool>() == false,
             "windsurf" => string.Equals(root["telemetry.telemetryLevel"]?.ToString(), "off", StringComparison.OrdinalIgnoreCase) &&
                           root["codeium.enableTelemetry"]?.GetValue<bool>() == false,
+            "devin" => string.Equals(root["telemetry.telemetryLevel"]?.ToString(), "off", StringComparison.OrdinalIgnoreCase) &&
+                       root["devin.telemetry.enabled"]?.GetValue<bool>() == false,
             _ => false,
         };
     }
-
-    private static readonly Regex AnalyticsSectionRegex = new(
-        @"(?ms)^\[analytics\]\s*\r?\n(.*?)(?=^\[|\z)",
-        RegexOptions.Compiled);
-
-    private static readonly Regex EnabledKeyRegex = new(
-        @"(?m)^(\s*enabled\s*=\s*)([^\r\n#]+)",
-        RegexOptions.Compiled);
 
     private static string ApplyCodexTomlFlags(string originalContent)
     {
@@ -469,27 +971,121 @@ public sealed class AiHarnessPrivacyHygieneService
             return "[analytics]\nenabled = false\n";
         }
 
-        var match = AnalyticsSectionRegex.Match(originalContent);
-        if (!match.Success)
+        var lines = originalContent.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').ToList();
+        var inMultilineDouble = false;
+        var inMultilineSingle = false;
+        var seenAnySection = false;
+        var inAnalyticsSection = false;
+        var analyticsHeaderIdx = -1;
+        var enabledLineIdx = -1;
+        var dottedEnabledIdx = -1;
+        var inlineAnalyticsIdx = -1;
+
+        for (var i = 0; i < lines.Count; i++)
         {
-            var trimmedEnd = originalContent.TrimEnd('\r', '\n');
-            return $"{trimmedEnd}\n\n[analytics]\nenabled = false\n";
+            var wasMultiline = inMultilineDouble || inMultilineSingle;
+            var commentStrip = StripTomlCommentAndAdvanceState(lines[i], ref inMultilineDouble, ref inMultilineSingle).Trim();
+            if (wasMultiline || string.IsNullOrEmpty(commentStrip))
+            {
+                continue;
+            }
+
+            if (commentStrip.StartsWith("[[", StringComparison.Ordinal) && commentStrip.EndsWith("]]", StringComparison.Ordinal))
+            {
+                seenAnySection = true;
+                inAnalyticsSection = false;
+                continue;
+            }
+
+            if (commentStrip.StartsWith('[') && commentStrip.EndsWith(']'))
+            {
+                seenAnySection = true;
+                var sectionName = commentStrip[1..^1].Trim();
+                if (string.Equals(sectionName, "analytics", StringComparison.OrdinalIgnoreCase))
+                {
+                    inAnalyticsSection = true;
+                    analyticsHeaderIdx = i;
+                }
+                else
+                {
+                    inAnalyticsSection = false;
+                }
+                continue;
+            }
+
+            if (inAnalyticsSection && enabledLineIdx < 0 &&
+                Regex.IsMatch(commentStrip, @"^enabled\s*=", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200)))
+            {
+                enabledLineIdx = i;
+            }
+            else if (!seenAnySection && dottedEnabledIdx < 0 &&
+                     Regex.IsMatch(commentStrip, @"^analytics\.enabled\s*=", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200)))
+            {
+                dottedEnabledIdx = i;
+            }
+            else if (!seenAnySection && inlineAnalyticsIdx < 0 &&
+                     Regex.IsMatch(commentStrip, @"^analytics\s*=\s*\{.*\}\s*$", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200)))
+            {
+                inlineAnalyticsIdx = i;
+            }
         }
 
-        var sectionBody = match.Groups[1].Value;
-        string newBody;
-        if (EnabledKeyRegex.IsMatch(sectionBody))
+        if (enabledLineIdx >= 0)
         {
-            newBody = EnabledKeyRegex.Replace(sectionBody, "${1}false", 1);
+            lines[enabledLineIdx] = "enabled = false";
+        }
+        else if (analyticsHeaderIdx >= 0)
+        {
+            lines.Insert(analyticsHeaderIdx + 1, "enabled = false");
+        }
+        else if (dottedEnabledIdx >= 0)
+        {
+            lines[dottedEnabledIdx] = "analytics.enabled = false";
+        }
+        else if (inlineAnalyticsIdx >= 0)
+        {
+            var rawLine = lines[inlineAnalyticsIdx];
+            var dummyDouble = false;
+            var dummySingle = false;
+            var codePart = StripTomlCommentAndAdvanceState(rawLine, ref dummyDouble, ref dummySingle);
+            var openBrace = codePart.IndexOf('{');
+            var closeBrace = codePart.LastIndexOf('}');
+            if (openBrace >= 0 && closeBrace > openBrace)
+            {
+                var inner = rawLine[(openBrace + 1)..closeBrace];
+                string updatedInner;
+                if (Regex.IsMatch(inner, @"\benabled\s*=\s*(?:true|false)\b", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200)))
+                {
+                    updatedInner = Regex.Replace(
+                        inner,
+                        @"\benabled\s*=\s*(?:true|false)\b",
+                        "enabled = false",
+                        RegexOptions.IgnoreCase,
+                        TimeSpan.FromMilliseconds(200));
+                }
+                else if (string.IsNullOrWhiteSpace(inner))
+                {
+                    updatedInner = " enabled = false ";
+                }
+                else
+                {
+                    updatedInner = inner.TrimEnd() + ", enabled = false ";
+                }
+
+                lines[inlineAnalyticsIdx] = rawLine[..(openBrace + 1)] + updatedInner + rawLine[closeBrace..];
+            }
         }
         else
         {
-            newBody = "enabled = false\n" + sectionBody;
+            if (lines.Count > 0 && !string.IsNullOrWhiteSpace(lines[^1]))
+            {
+                lines.Add(string.Empty);
+            }
+            lines.Add("[analytics]");
+            lines.Add("enabled = false");
         }
 
-        return originalContent[..match.Groups[1].Index] +
-               newBody +
-               originalContent[(match.Groups[1].Index + match.Groups[1].Length)..];
+        return string.Join('\n', lines).TrimEnd('\n') + "\n";
     }
 
     private static bool AreCodexTomlFlagsApplied(string content)
@@ -499,15 +1095,174 @@ public sealed class AiHarnessPrivacyHygieneService
             return false;
         }
 
-        var match = AnalyticsSectionRegex.Match(content);
-        if (!match.Success)
+        var lines = content.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        var inMultilineDouble = false;
+        var inMultilineSingle = false;
+        var seenAnySection = false;
+        var inAnalyticsSection = false;
+
+        foreach (var line in lines)
         {
-            return false;
+            var wasMultiline = inMultilineDouble || inMultilineSingle;
+            var commentStrip = StripTomlCommentAndAdvanceState(line, ref inMultilineDouble, ref inMultilineSingle).Trim();
+            if (wasMultiline || string.IsNullOrEmpty(commentStrip))
+            {
+                continue;
+            }
+
+            if (commentStrip.StartsWith("[[", StringComparison.Ordinal) && commentStrip.EndsWith("]]", StringComparison.Ordinal))
+            {
+                seenAnySection = true;
+                inAnalyticsSection = false;
+                continue;
+            }
+
+            if (commentStrip.StartsWith('[') && commentStrip.EndsWith(']'))
+            {
+                seenAnySection = true;
+                var sectionName = commentStrip[1..^1].Trim();
+                inAnalyticsSection = string.Equals(sectionName, "analytics", StringComparison.OrdinalIgnoreCase);
+                continue;
+            }
+
+            if (inAnalyticsSection &&
+                Regex.IsMatch(commentStrip, @"^enabled\s*=\s*false\s*$", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200)))
+            {
+                return true;
+            }
+
+            if (!seenAnySection &&
+                Regex.IsMatch(commentStrip, @"^analytics\.enabled\s*=\s*false\s*$", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200)))
+            {
+                return true;
+            }
+
+            if (!seenAnySection)
+            {
+                var inlineMatch = Regex.Match(commentStrip, @"^analytics\s*=\s*\{(?<body>.*)\}\s*$", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200));
+                if (inlineMatch.Success &&
+                    Regex.IsMatch(inlineMatch.Groups["body"].Value, @"\benabled\s*=\s*false\b", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200)))
+                {
+                    return true;
+                }
+            }
         }
 
-        var enabledMatch = EnabledKeyRegex.Match(match.Groups[1].Value);
-        return enabledMatch.Success &&
-               string.Equals(enabledMatch.Groups[2].Value.Trim(), "false", StringComparison.OrdinalIgnoreCase);
+        return false;
+    }
+
+    private static string StripTomlCommentAndAdvanceState(string line, ref bool inMultilineDouble, ref bool inMultilineSingle)
+    {
+        var inDouble = false;
+        var inSingle = false;
+        var escaped = false;
+        var i = 0;
+
+        while (i < line.Length)
+        {
+            var c = line[i];
+
+            if (inMultilineDouble)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                    i++;
+                    continue;
+                }
+                if (c == '\\')
+                {
+                    escaped = true;
+                    i++;
+                    continue;
+                }
+                if (c == '"' && i + 2 < line.Length && line[i + 1] == '"' && line[i + 2] == '"')
+                {
+                    inMultilineDouble = false;
+                    i += 3;
+                    continue;
+                }
+                i++;
+                continue;
+            }
+
+            if (inMultilineSingle)
+            {
+                if (c == '\'' && i + 2 < line.Length && line[i + 1] == '\'' && line[i + 2] == '\'')
+                {
+                    inMultilineSingle = false;
+                    i += 3;
+                    continue;
+                }
+                i++;
+                continue;
+            }
+
+            if (inDouble)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                }
+                else if (c == '\\')
+                {
+                    escaped = true;
+                }
+                else if (c == '"')
+                {
+                    inDouble = false;
+                }
+                i++;
+                continue;
+            }
+
+            if (inSingle)
+            {
+                if (c == '\'')
+                {
+                    inSingle = false;
+                }
+                i++;
+                continue;
+            }
+
+            if (c == '#')
+            {
+                return line[..i];
+            }
+
+            if (c == '"' && i + 2 < line.Length && line[i + 1] == '"' && line[i + 2] == '"')
+            {
+                inMultilineDouble = true;
+                i += 3;
+                continue;
+            }
+
+            if (c == '\'' && i + 2 < line.Length && line[i + 1] == '\'' && line[i + 2] == '\'')
+            {
+                inMultilineSingle = true;
+                i += 3;
+                continue;
+            }
+
+            if (c == '"')
+            {
+                inDouble = true;
+                i++;
+                continue;
+            }
+
+            if (c == '\'')
+            {
+                inSingle = true;
+                i++;
+                continue;
+            }
+
+            i++;
+        }
+
+        return line;
     }
 
     private HarnessSpec? FindSpec(string harnessId) =>
@@ -521,12 +1276,6 @@ public sealed class AiHarnessPrivacyHygieneService
             ? openCodePrimary
             : openCodeWin;
 
-        var devinSettings = GetEditorSettingsPath("Devin");
-        var windsurfSettings = GetEditorSettingsPath("Windsurf");
-        var windsurfOrDevinPath = File.Exists(devinSettings) && !File.Exists(windsurfSettings)
-            ? devinSettings
-            : windsurfSettings;
-
         return
         [
             new("claude", "Claude Code", Path.Combine(_homeDir, ".claude", "settings.json"), ConfigFormat.Json),
@@ -535,7 +1284,8 @@ public sealed class AiHarnessPrivacyHygieneService
             new("opencode", "OpenCode", openCodePath, ConfigFormat.Json),
             new("cursor", "Cursor", GetEditorSettingsPath("Cursor"), ConfigFormat.Json),
             new("vscode", "VS Code", GetEditorSettingsPath("Code"), ConfigFormat.Json),
-            new("windsurf", "Windsurf / Devin Desktop", windsurfOrDevinPath, ConfigFormat.Json),
+            new("windsurf", "Windsurf", GetEditorSettingsPath("Windsurf"), ConfigFormat.Json),
+            new("devin", "Devin Desktop", GetEditorSettingsPath("Devin"), ConfigFormat.Json),
         ];
     }
 

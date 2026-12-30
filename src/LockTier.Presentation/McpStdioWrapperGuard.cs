@@ -215,7 +215,7 @@ public sealed class McpStdioWrapperGuard
         _neuralScorer = neuralScorer ?? (
             string.Equals(_neuralMode, "off", StringComparison.OrdinalIgnoreCase)
                 ? null
-                : (ev, ct) => NeuralGuardClient.TryScoreViaRunningSidecarAsync(ev, _neuralTimeoutMs, ct: ct));
+                : (ev, ct) => NeuralGuardClient.TryScoreViaRunningSidecarAsync(ev, _neuralTimeoutMs, descriptorPath: null, _neuralSettingsStore, ct));
         _stateDir = string.IsNullOrWhiteSpace(stateDirectory)
             ? GetDefaultStateDirectory()
             : Path.GetFullPath(stateDirectory);
@@ -1323,6 +1323,16 @@ public sealed class McpStdioWrapperGuard
     /// when enabled. Feeds the session trajectory so Indirect Prompt Injection in
     /// prior tool outputs informs the Pre-Execution decision.
     /// </summary>
+    private bool IsTextAgentNeuralEnabled()
+    {
+        if (NeuralGuardSettingsStore.IsMdmForceOnActive())
+        {
+            return true;
+        }
+
+        return _neuralSettingsStore.Load().TextAgentEnabled;
+    }
+
     public async Task<McpToolGuardDecision> EvaluateToolCallWithNeuralAsync(
         string serverId,
         string toolName,
@@ -1335,7 +1345,9 @@ public sealed class McpStdioWrapperGuard
             return deterministic;
         }
 
-        if (_neuralScorer is null || string.Equals(_neuralMode, "off", StringComparison.Ordinal))
+        if (_neuralScorer is null ||
+            string.Equals(_neuralMode, "off", StringComparison.Ordinal) ||
+            !IsTextAgentNeuralEnabled())
         {
             return deterministic;
         }
@@ -1484,6 +1496,7 @@ public sealed class McpStdioWrapperGuard
     {
         if (_neuralScorer is null ||
             string.Equals(_neuralMode, "off", StringComparison.Ordinal) ||
+            !IsTextAgentNeuralEnabled() ||
             string.IsNullOrWhiteSpace(rawResponseText))
         {
             return;

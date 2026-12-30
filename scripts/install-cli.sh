@@ -171,6 +171,13 @@ echo "[LockTier CLI] Installed successfully (profile=${PROFILE}):"
 "${INSTALL_DIR}/locktier" version
 case "$PROFILE" in
   ai-only|ai-devsecops)
+    if [ "$(uname -s)" = "Darwin" ]; then
+      LOCKTIER_PROFILE_DIR="${HOME}/Library/Application Support/LockTier"
+    else
+      LOCKTIER_PROFILE_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/LockTier"
+    fi
+    mkdir -p "$LOCKTIER_PROFILE_DIR"
+    printf '{"profile":"ai-only","agentHooksInstalled":true,"neuralEnabled":true,"enterpriseProvisioned":false}\n' > "${LOCKTIER_PROFILE_DIR}/install-profile.json"
     echo "[LockTier AI DevSecOps] Zero-conflict AI-only profile ready (OS Firewall & DNS untouched)."
     echo "Next steps: locktier scan-org .  |  locktier vault list  |  locktier gateway --redact --pii-dlp"
     ;;

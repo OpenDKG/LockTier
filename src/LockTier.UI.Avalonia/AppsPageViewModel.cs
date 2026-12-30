@@ -88,6 +88,11 @@ public sealed partial class AppsPageViewModel : PageViewModel, IActivatablePage,
     [ObservableProperty]
     private string _summaryText = string.Empty;
 
+    [ObservableProperty]
+    private string _searchQuery = string.Empty;
+
+    partial void OnSearchQueryChanged(string value) => Rebuild();
+
     public string ModeBadgeText => _client is null ? "LIVE · READ-ONLY" : "LIVE · SERVICE";
 
     public IReadOnlyList<string> ProtocolOptions { get; } = ["Any", "TCP", "UDP"];
@@ -422,7 +427,14 @@ public sealed partial class AppsPageViewModel : PageViewModel, IActivatablePage,
 
     private void Rebuild()
     {
+        var q = (SearchQuery ?? string.Empty).Trim();
         var groups = AppGrouping.Group(_monitor.Connections);
+        if (q.Length > 0)
+        {
+            groups = groups.Where(g =>
+                g.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                g.Path.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
         var keys = groups.Select(group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         foreach (var key in _rows.Keys.Where(key => !keys.Contains(key)).ToList())

@@ -1495,6 +1495,8 @@ public sealed class IpcRequestDispatcher
             LogQueries = HasJsonPropertyIgnoreCase(payload, nameof(PrivacyShieldSettings.LogQueries)) ? incoming.LogQueries : current.LogQueries,
             PreferredAdapterAlias = HasJsonPropertyIgnoreCase(payload, nameof(PrivacyShieldSettings.PreferredAdapterAlias)) ? incoming.PreferredAdapterAlias : current.PreferredAdapterAlias,
             AutoPointAdapterDns = HasJsonPropertyIgnoreCase(payload, nameof(PrivacyShieldSettings.AutoPointAdapterDns)) ? incoming.AutoPointAdapterDns : current.AutoPointAdapterDns,
+            StrictFailClosedDns = HasJsonPropertyIgnoreCase(payload, nameof(PrivacyShieldSettings.StrictFailClosedDns)) ? incoming.StrictFailClosedDns : current.StrictFailClosedDns,
+            BlockEncryptedDnsBypass = HasJsonPropertyIgnoreCase(payload, nameof(PrivacyShieldSettings.BlockEncryptedDnsBypass)) ? incoming.BlockEncryptedDnsBypass : current.BlockEncryptedDnsBypass,
             AutoUpdateSources = HasJsonPropertyIgnoreCase(payload, nameof(PrivacyShieldSettings.AutoUpdateSources)) ? incoming.AutoUpdateSources : current.AutoUpdateSources,
             AutoUpdateIntervalHours = HasJsonPropertyIgnoreCase(payload, nameof(PrivacyShieldSettings.AutoUpdateIntervalHours)) ? incoming.AutoUpdateIntervalHours : current.AutoUpdateIntervalHours,
         };

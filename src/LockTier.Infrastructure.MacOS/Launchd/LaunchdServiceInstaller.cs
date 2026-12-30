@@ -300,8 +300,10 @@ public sealed class LaunchdServiceInstaller
             return 5;
         }
 
-        // bootout waits for the daemon to exit; its shutdown restores Privacy Shield DNS.
+        // bootout may return before launchd finishes tearing down the old daemon; wait for the job
+        // to exit before deleting files or restoring DNS so the dying daemon cannot race uninstall.
         var bootout = _runner.Run(Launchctl, ["bootout", ServiceTarget], ToolTimeout);
+        _ = WaitForJobRemoval();
         var code = 0;
         try
         {
@@ -316,9 +318,10 @@ public sealed class LaunchdServiceInstaller
             code = 1;
         }
 
-        // The daemon may have been stopped, crashed or never started: restore DNS from the backup
-        // here so an uninstall never leaves the system pointing at a resolver that is gone.
-        if (File.Exists(_options.DnsBackupPath))
+        // Only run DNS restore when LockTier ownership evidence exists (a DNS backup file or
+        // privacy-shield.json enabled/redirected) so uninstalling when Privacy Shield was never
+        // active never touches third-party loopback resolvers (e.g. WARP 127.0.2.2).
+        if (HasLockTierDnsOwnershipEvidence(_options.DnsBackupPath, _options.MachineDataDirectory))
         {
             RestoreDns(_runner, _options.DnsBackupPath, output);
         }
@@ -398,6 +401,44 @@ public sealed class LaunchdServiceInstaller
     // Offline DNS/rule recovery without the daemon is upstream's `locktierd --recover-network [--apply]`
     // (NetworkRecoveryCommand over the network-recovery.txt baseline); the Privacy Shield backup is
     // only used here to undo a redirect when the daemon is removed.
+    private static bool HasLockTierDnsOwnershipEvidence(string dnsBackupPath, string machineDataDirectory)
+    {
+        if (File.Exists(dnsBackupPath))
+        {
+            return true;
+        }
+
+        var settingsPath = Path.Combine(machineDataDirectory, "privacy-shield.json");
+        if (!File.Exists(settingsPath))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(settingsPath));
+            if (document.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            foreach (var property in document.RootElement.EnumerateObject())
+            {
+                if ((string.Equals(property.Name, "enabled", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(property.Name, "autoPointAdapterDns", StringComparison.OrdinalIgnoreCase)) &&
+                    property.Value.ValueKind == System.Text.Json.JsonValueKind.True)
+                {
+                    return true;
+                }
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+        }
+
+        return false;
+    }
+
     private static bool RestoreDns(IProcessRunner runner, string backupPath, TextWriter output)
     {
         var restored = new MacDnsConfigurator(runner, backupPath).RestoreIfNeeded();
@@ -493,11 +534,14 @@ public sealed class LaunchdServiceInstaller
     private void RecordOwner(uint? ownerUid, string sourceDirectory, TextWriter output)
     {
         var store = new ProtectionSettingsStore(_options.ProtectionSettingsPath);
-        var settings = store.Load();
-        // H19 parity: Preserve an already-bound installing user UID on reinstall/upgrade so running
-        // setup under another administrator does not silently lock out the original desktop owner.
-        if (settings.AllowedUid is null && ownerUid is not null)
+        if (!store.TryLoad(out var settings))
         {
+            output.WriteLine($"Warning: could not safely read {_options.ProtectionSettingsPath}; preserving existing file without modifying AllowedUid.");
+        }
+        else if (settings.AllowedUid is null && ownerUid is not null)
+        {
+            // H19 parity: Preserve an already-bound installing user UID on reinstall/upgrade so running
+            // setup under another administrator does not silently lock out the original desktop owner.
             store.Save(settings with { AllowedUid = ownerUid });
         }
 

@@ -50,6 +50,9 @@ internal static class MachineStateSecurity
         "license.key",
     ];
 
+    private static readonly HashSet<string> UserReadableProgramDataFileSet =
+        new(UserReadableProgramDataFiles, StringComparer.OrdinalIgnoreCase);
+
     /// <summary>
     /// Creates or repairs %ProgramData%\LockTier as SYSTEM + Administrators only, recursively
     /// hardening subdirectories and files and failing closed if any reparse point is encountered.
@@ -58,7 +61,7 @@ internal static class MachineStateSecurity
     /// non-elevated UI/CLI/hooks can evaluate Enterprise Managed Policy without hitting
     /// UnauthorizedAccessException fail-closed lockouts.
     /// </summary>
-    public static void HardenProgramData()
+    public static void HardenProgramData(bool deepAudit = true)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -71,17 +74,155 @@ internal static class MachineStateSecurity
             throw new IOException($"Refusing to harden '{directory}' because a junction or symbolic link was detected in its path.");
         }
 
-        EnsureDirectory(directory, usersMayRead: false);
-        HardenDirectoryTree(directory, usersMayRead: false);
-        AllowUsersTraverseOnly(directory);
-
-        foreach (var fileName in UserReadableProgramDataFiles)
+        // On normal boot, skip redundant recursive per-file SetAccessControl rewrites when the root
+        // directory already has the expected protected ACL and no reparse points in its top-level entries;
+        // a deep recursive audit runs asynchronously after the service host starts.
+        if (!deepAudit && IsProgramDataRootHardened(directory))
         {
-            var filePath = Path.Combine(directory, fileName);
-            if (File.Exists(filePath) && !IsReparsePointInPath(filePath))
+            foreach (var fileName in UserReadableProgramDataFiles)
             {
-                EnsureFileReadOnlyForUsers(filePath);
+                var filePath = Path.Combine(directory, fileName);
+                try
+                {
+                    if (File.Exists(filePath))
+                    {
+                        if (IsReparsePointInPath(filePath))
+                        {
+                            throw new IOException($"Refusing to harden reparse point file '{filePath}' inside protected LockTier directory.");
+                        }
+
+                        EnsureFileReadOnlyForUsers(filePath);
+                    }
+                }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                {
+                }
             }
+
+            return;
+        }
+
+        // Apply Users: Traverse | ReadAttributes atomically on the root folder and Users: Read
+        // directly on UserReadableProgramDataFiles during the tree walk so live UI/CLI processes
+        // never observe a transient ACL-strip window.
+        EnsureDirectory(directory, usersMayRead: false, usersMayTraverseOnly: true);
+        HardenDirectoryTree(directory, usersMayRead: false, UserReadableProgramDataFileSet);
+    }
+
+    internal static bool IsProgramDataRootHardened(string directory)
+    {
+        if (!OperatingSystem.IsWindows() || !Directory.Exists(directory) || IsReparsePointInPath(directory))
+        {
+            return false;
+        }
+
+        try
+        {
+            var info = new DirectoryInfo(directory);
+            var security = info.GetAccessControl();
+            if (!security.AreAccessRulesProtected)
+            {
+                return false;
+            }
+
+            var owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            var systemSid = SystemSid();
+            var adminsSid = AdministratorsSid();
+            var usersSid = UsersSid();
+            if (owner is null || (!owner.Equals(systemSid) && !owner.Equals(adminsSid)))
+            {
+                return false;
+            }
+
+            var hasSystemFull = false;
+            var hasAdminsFull = false;
+            var hasUsersTraverse = false;
+            var allowedUsersRights = FileSystemRights.Traverse | FileSystemRights.ReadAttributes | FileSystemRights.Synchronize;
+            var rules = security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier));
+            foreach (AuthorizationRule rawRule in rules)
+            {
+                if (rawRule is not FileSystemAccessRule rule)
+                {
+                    continue;
+                }
+
+                if (rule.AccessControlType != AccessControlType.Allow)
+                {
+                    return false;
+                }
+
+                var sid = rule.IdentityReference as SecurityIdentifier;
+                if (sid is null)
+                {
+                    return false;
+                }
+
+                if (sid.Equals(systemSid))
+                {
+                    if ((rule.FileSystemRights & FileSystemRights.FullControl) == FileSystemRights.FullControl)
+                    {
+                        hasSystemFull = true;
+                    }
+                }
+                else if (sid.Equals(adminsSid))
+                {
+                    if ((rule.FileSystemRights & FileSystemRights.FullControl) == FileSystemRights.FullControl)
+                    {
+                        hasAdminsFull = true;
+                    }
+                }
+                else if (sid.Equals(usersSid))
+                {
+                    if ((rule.FileSystemRights & ~allowedUsersRights) != 0 ||
+                        rule.InheritanceFlags != InheritanceFlags.None)
+                    {
+                        return false;
+                    }
+
+                    if ((rule.FileSystemRights & (FileSystemRights.Traverse | FileSystemRights.ReadAttributes)) ==
+                        (FileSystemRights.Traverse | FileSystemRights.ReadAttributes))
+                    {
+                        hasUsersTraverse = true;
+                    }
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            if (!hasSystemFull || !hasAdminsFull || !hasUsersTraverse)
+            {
+                return false;
+            }
+
+            // Ensure no top-level entry is a reparse point before skipping the synchronous deep walk.
+            var options = new EnumerationOptions
+            {
+                RecurseSubdirectories = false,
+                AttributesToSkip = FileAttributes.None,
+                IgnoreInaccessible = false,
+            };
+            foreach (var entry in Directory.EnumerateFileSystemEntries(directory, "*", options))
+            {
+                try
+                {
+                    if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0)
+                    {
+                        return false;
+                    }
+                }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                {
+                    // Transient .tmp files created/renamed by concurrent service writes may vanish mid-walk.
+                }
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PrivilegeNotHeldException)
+        {
+            return false;
         }
     }
 
@@ -104,7 +245,10 @@ internal static class MachineStateSecurity
         HardenDirectoryTree(ServiceDirectory, usersMayRead: true);
     }
 
-    private static void HardenDirectoryTree(string rootDirectory, bool usersMayRead)
+    private static void HardenDirectoryTree(
+        string rootDirectory,
+        bool usersMayRead,
+        HashSet<string>? userReadOnlyTopLevelFiles = null)
     {
         var pending = new Stack<string>();
         pending.Push(rootDirectory);
@@ -118,30 +262,74 @@ internal static class MachineStateSecurity
         while (pending.Count > 0)
         {
             var currentDir = pending.Pop();
-            foreach (var subDir in Directory.EnumerateDirectories(currentDir, "*", options))
+            IEnumerable<string> subDirs;
+            try
             {
-                if (IsReparsePointInPath(subDir))
-                {
-                    throw new IOException($"Refusing to traverse reparse point '{subDir}' inside protected LockTier directory.");
-                }
-
-                EnsureDirectory(subDir, usersMayRead);
-                pending.Push(subDir);
+                subDirs = Directory.EnumerateDirectories(currentDir, "*", options).ToArray();
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                continue;
             }
 
-            foreach (var file in Directory.EnumerateFiles(currentDir, "*", options))
+            foreach (var subDir in subDirs)
             {
-                if (IsReparsePointInPath(file))
+                try
                 {
-                    throw new IOException($"Refusing to harden reparse point file '{file}' inside protected LockTier directory.");
-                }
+                    if (IsReparsePointInPath(subDir))
+                    {
+                        throw new IOException($"Refusing to traverse reparse point '{subDir}' inside protected LockTier directory.");
+                    }
 
-                EnsureFile(file, usersMayRead);
+                    EnsureDirectory(subDir, usersMayRead);
+                    pending.Push(subDir);
+                }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                {
+                    // Transient temp directories may vanish during background audit.
+                }
+            }
+
+            IEnumerable<string> files;
+            try
+            {
+                files = Directory.EnumerateFiles(currentDir, "*", options).ToArray();
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                continue;
+            }
+
+            var isRoot = string.Equals(currentDir, rootDirectory, StringComparison.OrdinalIgnoreCase);
+            foreach (var file in files)
+            {
+                try
+                {
+                    if (IsReparsePointInPath(file))
+                    {
+                        throw new IOException($"Refusing to harden reparse point file '{file}' inside protected LockTier directory.");
+                    }
+
+                    if (isRoot &&
+                        userReadOnlyTopLevelFiles is not null &&
+                        userReadOnlyTopLevelFiles.Contains(Path.GetFileName(file)))
+                    {
+                        EnsureFileReadOnlyForUsers(file);
+                    }
+                    else
+                    {
+                        EnsureFile(file, usersMayRead);
+                    }
+                }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                {
+                    // Transient .tmp files written atomically by live service workers may vanish mid-audit.
+                }
             }
         }
     }
 
-    public static void EnsureDirectory(string path, bool usersMayRead)
+    public static void EnsureDirectory(string path, bool usersMayRead, bool usersMayTraverseOnly = false)
     {
         if (IsReparsePointInPath(path))
         {
@@ -165,6 +353,15 @@ internal static class MachineStateSecurity
                 UsersSid(),
                 FileSystemRights.ReadAndExecute,
                 InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+        }
+        else if (usersMayTraverseOnly)
+        {
+            security.AddAccessRule(new FileSystemAccessRule(
+                UsersSid(),
+                FileSystemRights.Traverse | FileSystemRights.ReadAttributes,
+                InheritanceFlags.None,
                 PropagationFlags.None,
                 AccessControlType.Allow));
         }
@@ -198,30 +395,13 @@ internal static class MachineStateSecurity
                 AccessControlType.Allow));
         }
 
-        info.SetAccessControl(security);
-    }
-
-    private static void AllowUsersTraverseOnly(string directoryPath)
-    {
-        if (IsReparsePointInPath(directoryPath))
+        try
         {
-            throw new IOException($"Refusing to apply traverse ACL to reparse point directory '{directoryPath}'.");
+            info.SetAccessControl(security);
         }
-
-        var info = new DirectoryInfo(directoryPath);
-        if (!info.Exists)
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            return;
         }
-
-        var security = info.GetAccessControl();
-        security.AddAccessRule(new FileSystemAccessRule(
-            UsersSid(),
-            FileSystemRights.Traverse | FileSystemRights.ReadAttributes,
-            InheritanceFlags.None,
-            PropagationFlags.None,
-            AccessControlType.Allow));
-        info.SetAccessControl(security);
     }
 
     internal static void EnsureFileReadOnlyForUsers(string path)
@@ -246,7 +426,13 @@ internal static class MachineStateSecurity
             UsersSid(),
             FileSystemRights.Read,
             AccessControlType.Allow));
-        info.SetAccessControl(security);
+        try
+        {
+            info.SetAccessControl(security);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+        }
     }
 
     private static void AddFullControl(

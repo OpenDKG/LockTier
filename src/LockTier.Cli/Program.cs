@@ -56,9 +56,12 @@ internal static class Program
         };
     }
 
+    private static string ResolveVersion() =>
+        typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.4.0";
+
     private static int PrintVersion()
     {
-        var ver = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.0.6";
+        var ver = ResolveVersion();
         Console.WriteLine($"locktier {ver} (cross-platform CLI & AI Security Gateway)");
         return 0;
     }
@@ -100,7 +103,7 @@ internal static class Program
 
     private static void PrintUsage()
     {
-        var ver = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.0.6";
+        var ver = ResolveVersion();
         Console.WriteLine($$"""
             LockTier CLI v{{ver}} — Cross-Platform Security CLI, Local DLP & AI Security Gateway
             https://opendkg.org/locktier/ | https://github.com/OpenDKG/LockTier
@@ -113,8 +116,8 @@ internal static class Program
               breach-check [--secret <val>]     Anonymous HIBP k-anonymity check (sends ONLY 5-char SHA-1 prefix; reads stdin if omitted)
               check <indicator> [--relay <url>] Check a domain, IP, SHA-256 hash, or package against LockTierGuard + heuristics
               scan-mcp [<dir|file>] [--json]    Audit local AI/MCP configs or a specific workspace folder/file (Claude, Cursor, Windsurf, VS Code)
-              scan-org <dir> [--json|--format md] Shadow AI, MCP, Git/DevContainer/Workflow & Workstation Scanner (LT-AI-001..008; --local-audit, --verify-registries)
-              scan-extensions [--json]          Audit installed browser (12 browsers) & IDE (VS Code/Cursor/Windsurf) extensions
+              scan-org <dir> [--json|--format md] Shadow AI, MCP, Git/DevContainer/Workflow & Workstation Scanner (LT-AI-001..011; --local-audit, --verify-registries)
+              scan-extensions [--json]          Audit installed browser (12 browsers) & IDE (VS Code, VS Code Insiders, Cursor, Windsurf) extensions
               policy-check [opts] [--json]      Evaluate an AI agent tool call (--tool, --cmd, --path, --content) via native Policy Engine
               clipboard-check [--text <v>]      Layer 10: Inspect clipboard (or --text) for ClickFix lures, crypto-clippers & exposed secrets
               vault <set|list|delete> [opts]    Layer 11: Manage encrypted Agent Secret Vault placeholders (lt_vault_<alias>) for Zero-Knowledge Gateway
@@ -1186,15 +1189,24 @@ internal static class Program
             sinkholeTelemetry: sinkholeTelemetry,
             blockDeviceCheck: blockDeviceCheck,
             pseudonymizeTelemetryIds: pseudonymizeIds);
-        await gateway.RunHttpListenerAsync(listen, Console.Error, cts.Token);
-        return 0;
+        try
+        {
+            await gateway.RunHttpListenerAsync(listen, Console.Error, cts.Token);
+            return 0;
+        }
+        catch (System.Net.HttpListenerException ex)
+        {
+            Console.Error.WriteLine($"[ERROR] Could not bind LockTier gateway listener on '{listen}' (ErrorCode {ex.ErrorCode}): {ex.Message}");
+            Console.Error.WriteLine("        Ensure no other process is already listening on that address/port, or specify a different --listen URL.");
+            return 1;
+        }
     }
 
     private static async Task<int> RunInspectCommandAsync(string[] args)
     {
         if (args.Length == 0 || args[0].StartsWith('-'))
         {
-            Console.Error.WriteLine("Usage: locktier inspect <claude|opencode|codex|gemini|cursor|custom> [--idle 60] [--via-gateway] [--tls-keylog <path>] [--command <cmd>] [--json|--format md]");
+            Console.Error.WriteLine("Usage: locktier inspect <claude|opencode|codex|gemini|cursor|custom> [--idle 60] [--prompt \"<text>\"] [--via-gateway] [--tls-keylog <path>] [--command <cmd>] [--json|--format md]");
             return 1;
         }
 
@@ -1220,6 +1232,7 @@ internal static class Program
         var viaGateway = args.Contains("--via-gateway", StringComparer.OrdinalIgnoreCase);
         var keylogPath = GetOptionValue(args, "--tls-keylog");
         var customCommand = GetOptionValue(args, "--command");
+        var prompt = GetOptionValue(args, "--prompt");
         var format = args.Any(a => a is "--json" or "-j")
             ? "json"
             : (GetOptionValue(args, "--format") ?? "text").Trim().ToLowerInvariant();
@@ -1234,7 +1247,8 @@ internal static class Program
             idleSeconds: idleSeconds,
             viaGateway: viaGateway,
             tlsKeylogPath: keylogPath,
-            customCommand: customCommand);
+            customCommand: customCommand,
+            prompt: prompt);
         Console.WriteLine(AiHarnessCanaryInspector.FormatReport(report, format));
         return report.ExitCode;
     }
@@ -1911,7 +1925,7 @@ internal static class Program
     private static HttpClient CreateHttpClient()
     {
         var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-        var version = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "2.2.0";
+        var version = ResolveVersion();
         http.DefaultRequestHeaders.UserAgent.ParseAdd($"LockTier-CLI/{version}");
         // Privacy guarantee: never send client-presence headers unless the user explicitly opted into Community Sharing.
         if (!LockTier.Contracts.StrictOfflineGate.IsActive() && ThreatSharingConsent.IsCommunitySharingEnabled(isEnterpriseLicensed: false))

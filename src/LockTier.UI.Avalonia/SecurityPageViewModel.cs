@@ -219,6 +219,25 @@ public sealed partial class SecurityPageViewModel : PageViewModel, IDisposable
 
     private readonly CommunityFeedClient _communityClient = new();
 
+    private static readonly HttpClient PooledRelayHttpClient = CreatePooledRelayHttpClient();
+
+    private static HttpClient CreatePooledRelayHttpClient()
+    {
+        var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            ConnectTimeout = TimeSpan.FromSeconds(4),
+        };
+        return new HttpClient(handler, disposeHandler: true)
+        {
+            Timeout = TimeSpan.FromSeconds(15),
+        };
+    }
+
+    private static long _nextMembridgeProbeAtMs;
+    private static int _consecutiveMembridgeMisses;
+
     private readonly HttpClient _blackboxClient = OptionalModuleProbe.CreateLoopbackHttpClient(TimeSpan.FromSeconds(4));
 
     private readonly OpenCodeProtection _openCodeProtection = new();
@@ -260,6 +279,9 @@ public sealed partial class SecurityPageViewModel : PageViewModel, IDisposable
 
     /// <summary>Agents whose test proved the hook reaches the guard; kept green as CONNECTED.</summary>
     private readonly HashSet<string> _loadedHookAgents = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>True when the local Blackbox probe detected v1.10+ session_gate (HTTP 401/403 on graph-status with /api/health 200).</summary>
+    public bool IsBlackboxApiLocked { get; private set; }
 
     private bool IsAuditOnly => string.Equals(BlackboxModeText, "audit", StringComparison.OrdinalIgnoreCase);
 
@@ -690,6 +712,7 @@ public sealed partial class SecurityPageViewModel : PageViewModel, IDisposable
             var legacyDkgConnected = dkg.IsConnected;
             _blackboxLegacyConnected = legacyBlackboxConnected;
             _dkgLegacyConnected = legacyDkgConnected;
+            IsBlackboxApiLocked = string.Equals(blackbox.Status, "LOCKED_API", StringComparison.Ordinal);
             if (!_blackboxRelayEnabled)
             {
                 _consecutiveBlackboxFailures = 0;
@@ -836,15 +859,32 @@ public sealed partial class SecurityPageViewModel : PageViewModel, IDisposable
         CancellationToken cancellationToken)
     {
         var offline = LiteModuleRuntime.IsStrictOfflineActive();
-        var membridgeUp = await LocalModuleRuntime
-            .IsPortListeningAsync(LiteModuleRuntime.DefaultMembridgePort, timeoutMilliseconds: 500, cancellationToken)
-            .ConfigureAwait(false);
-        if (!membridgeUp && !offline)
+        var membridgeUp = false;
+        var nowMs = Environment.TickCount64;
+        if (nowMs >= Interlocked.Read(ref _nextMembridgeProbeAtMs))
         {
-            _ = await Task.Run(() => LiteModuleRuntime.TryEnsureMembridgedStarted(), cancellationToken).ConfigureAwait(false);
             membridgeUp = await LocalModuleRuntime
                 .IsPortListeningAsync(LiteModuleRuntime.DefaultMembridgePort, timeoutMilliseconds: 500, cancellationToken)
                 .ConfigureAwait(false);
+            if (!membridgeUp && !offline)
+            {
+                _ = await Task.Run(() => LiteModuleRuntime.TryEnsureMembridgedStarted(), cancellationToken).ConfigureAwait(false);
+                membridgeUp = await LocalModuleRuntime
+                    .IsPortListeningAsync(LiteModuleRuntime.DefaultMembridgePort, timeoutMilliseconds: 500, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            if (membridgeUp)
+            {
+                Interlocked.Exchange(ref _consecutiveMembridgeMisses, 0);
+                Interlocked.Exchange(ref _nextMembridgeProbeAtMs, 0);
+            }
+            else
+            {
+                var misses = Interlocked.Increment(ref _consecutiveMembridgeMisses);
+                var backoffSec = Math.Min(120, 30 * (1 << Math.Min(misses - 1, 2)));
+                Interlocked.Exchange(ref _nextMembridgeProbeAtMs, nowMs + (backoffSec * 1000L));
+            }
         }
 
         if (offline)
@@ -875,7 +915,7 @@ public sealed partial class SecurityPageViewModel : PageViewModel, IDisposable
 
         try
         {
-            using var relay = new LockTier.Contracts.Dkg.OpenDkgRelayClient();
+            using var relay = new LockTier.Contracts.Dkg.OpenDkgRelayClient(httpClient: PooledRelayHttpClient);
             var health = await relay.GetHealthAsync(cancellationToken).ConfigureAwait(false);
             if (health.Ok)
             {

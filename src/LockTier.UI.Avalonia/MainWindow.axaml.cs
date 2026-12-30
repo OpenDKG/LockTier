@@ -64,6 +64,7 @@ public partial class MainWindow : Window
         }
 
         UpdateCaptionGlyph();
+        ApplyPlatformShortcutHints();
         Controls.ScrollWheelChaining.Attach(this);
         SizeChanged += OnWindowSizeChanged;
         AddHandler(PointerPressedEvent, OnWindowPointerPressed, RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -170,6 +171,7 @@ public partial class MainWindow : Window
         {
             _shell = shell;
             _shell.PropertyChanged += OnShellPropertyChanged;
+            _shell.TotalScanReopenRequested += OnTotalScanReopenRequested;
             _shell.Settings.UiScaleChanged += OnUiScaleChanged;
             _effects = shell.VisualEffects;
             _effects.Changed += OnVisualEffectsChanged;
@@ -195,6 +197,7 @@ public partial class MainWindow : Window
         if (_shell is not null)
         {
             _shell.PropertyChanged -= OnShellPropertyChanged;
+            _shell.TotalScanReopenRequested -= OnTotalScanReopenRequested;
             _shell.Settings.UiScaleChanged -= OnUiScaleChanged;
             _shell = null;
         }
@@ -299,7 +302,27 @@ public partial class MainWindow : Window
         }
 
         var logicalWidth = width / Math.Max(0.5, _activeUiScaleFactor);
+        var height = Bounds.Height > 0 ? Bounds.Height : Height;
+        var logicalHeight = !double.IsNaN(height) && height > 0
+            ? height / Math.Max(0.5, _activeUiScaleFactor)
+            : 640;
         var isMini = _shell?.IsMiniMode == true;
+
+        var availablePopupHeight = Math.Max(300, logicalHeight - 96);
+        if (TotalScanPopupBorder is not null)
+        {
+            TotalScanPopupBorder.MaxHeight = Math.Min(560, availablePopupHeight);
+        }
+
+        if (AlertsPopupBorder is not null)
+        {
+            AlertsPopupBorder.MaxHeight = Math.Min(470, availablePopupHeight);
+        }
+
+        if (QuickJumpPopupBorder is not null)
+        {
+            QuickJumpPopupBorder.MaxHeight = Math.Min(440, availablePopupHeight);
+        }
 
         if (TitleBarSubtitle is not null)
         {
@@ -401,7 +424,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (!_shell.UpdateAvailable)
+        if (!_shell.UpdateAvailable || _shell.IsNanoMode)
         {
             UpdatePopup.IsOpen = false;
             return;
@@ -420,7 +443,7 @@ public partial class MainWindow : Window
         _autoShownUpdateVersion = _shell.LatestVersion;
         Dispatcher.UIThread.Post(() =>
         {
-            if (_shell is { UpdateAvailable: true } &&
+            if (_shell is { UpdateAvailable: true, IsNanoMode: false } &&
                 IsVisible &&
                 WindowState != WindowState.Minimized &&
                 !AlertsPopup.IsOpen)
@@ -463,6 +486,8 @@ public partial class MainWindow : Window
             UpdateResponsiveChrome();
             return;
         }
+
+        CloseAllPopups();
 
         if (_appliedWindowMode == UiMode.Advanced && Width >= FullWindowMinWidth && Height >= FullWindowMinHeight)
         {
@@ -773,6 +798,11 @@ public partial class MainWindow : Window
     private void UseNativeCaption()
     {
         WindowDecorations = WindowDecorations.Full;
+        if (CaptionDivider is not null)
+        {
+            CaptionDivider.IsVisible = false;
+        }
+
         MinimizeButton.IsVisible = false;
         MaximizeButton.IsVisible = false;
         CloseButton.IsVisible = false;
@@ -797,6 +827,25 @@ public partial class MainWindow : Window
             {
                 NanoTitleContent.Margin = new Thickness(62, 0, 0, 0);
             }
+        }
+    }
+
+    private void ApplyPlatformShortcutHints()
+    {
+        var quickJumpShortcut = OperatingSystem.IsMacOS() ? "⌘K" : "Ctrl+K";
+        if (QuickJumpShortcutHintText is not null)
+        {
+            QuickJumpShortcutHintText.Text = quickJumpShortcut;
+        }
+
+        if (QuickJumpFooterHintText is not null)
+        {
+            QuickJumpFooterHintText.Text = $"Enter to jump · Esc to close · {quickJumpShortcut}";
+        }
+
+        if (QuickJumpButton is not null)
+        {
+            ToolTip.SetTip(QuickJumpButton, $"Quick jump to any domain, sub-tab, or tool ({quickJumpShortcut})");
         }
     }
 
@@ -840,6 +889,17 @@ public partial class MainWindow : Window
     private void OnTotalScanCloseClicked(object? sender, RoutedEventArgs e) =>
         TotalScanPopup.IsOpen = false;
 
+    private void OnTotalScanReopenRequested(object? sender, EventArgs e)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (IsVisible && WindowState != WindowState.Minimized && TotalScanPopup is not null)
+            {
+                TotalScanPopup.IsOpen = true;
+            }
+        }, DispatcherPriority.Input);
+    }
+
     private void OnTotalScanInspectClicked(object? sender, RoutedEventArgs e)
     {
         if (sender is Button { DataContext: TotalScanFindingItem item } && DataContext is ShellViewModel shell)
@@ -863,6 +923,9 @@ public partial class MainWindow : Window
     {
         var wasOpen = AlertsPopup.IsOpen;
         CloseAllPopups();
+        AlertsPopup.PlacementTarget = _shell is { IsNanoMode: true } && NanoAlertsButton is not null
+            ? NanoAlertsButton
+            : AlertsButton;
         AlertsPopup.IsOpen = !wasOpen;
     }
 
@@ -1036,12 +1099,15 @@ public partial class MainWindow : Window
 
     private void OpenQuickJumpPopup()
     {
-        if (QuickJumpPopup is null || _shell is null || !_shell.IsAdvancedMode)
+        if (QuickJumpPopup is null || _shell is null || !(_shell.IsAdvancedMode || _shell.IsSimpleMode))
         {
             return;
         }
 
         CloseAllPopups();
+        QuickJumpPopup.PlacementTarget = QuickJumpButton is { IsVisible: true }
+            ? QuickJumpButton
+            : (Control?)AppearanceButton ?? HeaderSelectorsPanel;
         _shell.QuickJumpQuery = string.Empty;
         if (QuickJumpList is not null)
         {
@@ -1054,7 +1120,8 @@ public partial class MainWindow : Window
 
     private void OnWindowKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Key == Key.K && e.KeyModifiers.HasFlag(KeyModifiers.Control) && _shell is { IsAdvancedMode: true })
+        var hasJumpModifier = e.KeyModifiers.HasFlag(KeyModifiers.Control) || e.KeyModifiers.HasFlag(KeyModifiers.Meta);
+        if (e.Key == Key.K && hasJumpModifier && _shell is { IsAdvancedMode: true } or { IsSimpleMode: true })
         {
             OpenQuickJumpPopup();
             e.Handled = true;

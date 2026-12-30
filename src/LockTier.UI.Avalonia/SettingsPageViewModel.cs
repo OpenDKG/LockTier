@@ -71,6 +71,8 @@ public sealed partial class SettingsPageViewModel : PageViewModel, IDisposable
 
         _theme.Changed += OnThemeChanged;
         FontPresetStore.Changed += OnFontPresetStoreChanged;
+        TraySettingsStore.Changed += OnTraySettingsStoreChanged;
+        NotificationSettingsStore.Changed += OnNotificationSettingsStoreChanged;
         CurrentThemeText = ThemeLabel(_theme.Current);
         _visualEffects.Changed += OnVisualEffectsChanged;
         CurrentVisualEffectsText = VisualEffectsText();
@@ -512,9 +514,61 @@ public sealed partial class SettingsPageViewModel : PageViewModel, IDisposable
         UpdateStartupStatus();
     }
 
+    private void OnTraySettingsStoreChanged(object? sender, EventArgs e)
+    {
+        void Sync()
+        {
+            _updatingStartup = true;
+            try
+            {
+                TrayNotificationsEnabled = TraySettingsStore.Enabled;
+            }
+            finally
+            {
+                _updatingStartup = false;
+            }
+        }
+
+        if (global::Avalonia.Application.Current is not null && !global::Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+        {
+            global::Avalonia.Threading.Dispatcher.UIThread.Post(Sync);
+        }
+        else
+        {
+            Sync();
+        }
+    }
+
+    private void OnNotificationSettingsStoreChanged(object? sender, EventArgs e)
+    {
+        void Sync()
+        {
+            _updatingStartup = true;
+            try
+            {
+                NotificationsEnabled = NotificationSettingsStore.Enabled;
+            }
+            finally
+            {
+                _updatingStartup = false;
+            }
+        }
+
+        if (global::Avalonia.Application.Current is not null && !global::Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+        {
+            global::Avalonia.Threading.Dispatcher.UIThread.Post(Sync);
+        }
+        else
+        {
+            Sync();
+        }
+    }
+
     public void Dispose()
     {
         FontPresetStore.Changed -= OnFontPresetStoreChanged;
+        TraySettingsStore.Changed -= OnTraySettingsStoreChanged;
+        NotificationSettingsStore.Changed -= OnNotificationSettingsStoreChanged;
         _theme.Changed -= OnThemeChanged;
         _visualEffects.Changed -= OnVisualEffectsChanged;
         if (_ownsUpdateChecker)
@@ -740,6 +794,8 @@ public sealed partial class SettingsPageViewModel : PageViewModel, IDisposable
             "Slim Personal Essentials active: Firewall, Privacy DNS, Guard Block, Device Shield, and zero-config LockTier Neural AI. AI Agent Guard, MCP Firewall, and Enterprise consoles are hidden to keep the app ultra-clean.",
         InstallProfileStore.PartialProfile =>
             "Partial mode active: All device, network, Guard, and LockTier Neural AI shields are active without modifying AI coding agent hooks.",
+        InstallProfileStore.AiOnlyProfile =>
+            "AI-Only mode active: AI Gateway, 2-Way DLP, Native AI Agent Guard, MCP Firewall, Secret Vault, and Dual-Specialist Neural AI are active. OS Firewall and system DNS changes remain disabled for zero EDR conflict.",
         InstallProfileStore.CustomProfile =>
             "Custom component selection active. Upgrade to Full anytime to enable all 13 layers including AI Agent Guard hooks.",
         InstallProfileStore.EnterpriseProfile =>

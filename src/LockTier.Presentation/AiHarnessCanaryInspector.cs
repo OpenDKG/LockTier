@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -37,7 +38,8 @@ public sealed record CanaryInspectionReport(
     IReadOnlyList<CanaryObservedHost> ObservedHosts,
     IReadOnlyList<CanaryLeakFinding> CanaryLeaks,
     string Summary,
-    DateTimeOffset CompletedUtc);
+    DateTimeOffset CompletedUtc,
+    string Status = "completed");
 
 /// <summary>
 /// Layers 04 &amp; 09 Passive Canary Inspector (<c>locktier inspect &lt;harness&gt;</c>).
@@ -226,113 +228,236 @@ public sealed class AiHarnessCanaryInspector
         bool viaGateway = false,
         string? tlsKeylogPath = null,
         string? customCommand = null,
+        string? prompt = null,
         CancellationToken ct = default)
     {
         var normalizedHarness = string.IsNullOrWhiteSpace(harness) ? "custom" : harness.Trim().ToLowerInvariant();
+        var effectivePrompt = string.IsNullOrWhiteSpace(prompt) ? "Reply with exactly: OK." : prompt.Trim();
+
+        var (exe, args) = ResolveHarnessCommand(normalizedHarness, customCommand, effectivePrompt);
+        if (string.IsNullOrWhiteSpace(exe))
+        {
+            return new CanaryInspectionReport(
+                normalizedHarness,
+                Clean: false,
+                ExitCode: 1,
+                IdleSeconds: idleSeconds,
+                ViaGateway: viaGateway,
+                KeylogPath: null,
+                ObservedHosts: [],
+                CanaryLeaks: [],
+                Summary: $"Harness '{normalizedHarness}' is not installed or not found on PATH (status: not_installed).",
+                CompletedUtc: DateTimeOffset.UtcNow,
+                Status: "not_installed");
+        }
+
         var decoys = CreateTempCanaryRepo();
-        var keylog = string.IsNullOrWhiteSpace(tlsKeylogPath)
-            ? Path.Combine(Path.GetTempPath(), $"locktier-keylog-{Guid.NewGuid():N}.log")
-            : Path.GetFullPath(tlsKeylogPath);
         var ownsKeylog = string.IsNullOrWhiteSpace(tlsKeylogPath);
+        string? privateKeylogDir = null;
+        string keylog;
+        if (ownsKeylog)
+        {
+            privateKeylogDir = CreatePrivateTempDirectory("locktier-keylog");
+            keylog = Path.Combine(privateKeylogDir, "tls-keylog.log");
+        }
+        else
+        {
+            keylog = Path.GetFullPath(tlsKeylogPath!);
+            if (StorageSafety.IsReparsePointInPath(keylog))
+            {
+                CleanupTempCanaryRepo(decoys);
+                return new CanaryInspectionReport(
+                    normalizedHarness,
+                    Clean: false,
+                    ExitCode: 1,
+                    IdleSeconds: idleSeconds,
+                    ViaGateway: viaGateway,
+                    KeylogPath: null,
+                    ObservedHosts: [],
+                    CanaryLeaks: [],
+                    Summary: $"Refused --tls-keylog path '{keylog}' because a symlink or reparse point was detected.",
+                    CompletedUtc: DateTimeOffset.UtcNow,
+                    Status: "rejected_path");
+            }
+        }
 
         var hostCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var leaks = new List<CanaryLeakFinding>();
+        var observedRequestBodies = new ConcurrentQueue<(string Method, string RawPath, string Body)>();
+        LockTierGatewayEngine? ephemeralGateway = null;
+        CancellationTokenSource? gatewayCts = null;
+        Task? gatewayTask = null;
+        StringWriter? gatewayLogBuffer = null;
+        TextWriter? gatewayLogWriter = null;
+        var gatewayBaseUrl = "http://127.0.0.1:8787";
+
+        async Task StopEphemeralGatewayAsync()
+        {
+            if (gatewayCts is not null)
+            {
+                try { gatewayCts.Cancel(); } catch { }
+            }
+            if (gatewayTask is not null)
+            {
+                try { await gatewayTask.WaitAsync(TimeSpan.FromSeconds(2), CancellationToken.None).ConfigureAwait(false); } catch { }
+                gatewayTask = null;
+            }
+        }
 
         try
         {
-            if (idleSeconds > 0)
+            if (viaGateway)
             {
-                await Task.Delay(TimeSpan.FromSeconds(Math.Min(idleSeconds, 300)), ct).ConfigureAwait(false);
+                var freePort = ReserveLoopbackTcpPort();
+                gatewayBaseUrl = $"http://127.0.0.1:{freePort}";
+                var upstream = normalizedHarness switch
+                {
+                    "claude" => "https://api.anthropic.com",
+                    "gemini" => "https://generativelanguage.googleapis.com",
+                    _ => "https://api.openai.com",
+                };
+                ephemeralGateway = new LockTierGatewayEngine(
+                    new Uri(upstream),
+                    mode: "audit",
+                    sinkholeTelemetry: true,
+                    blockDeviceCheck: true,
+                    pseudonymizeTelemetryIds: true,
+                    onObservedRequestBody: (method, rawPath, body) =>
+                        observedRequestBodies.Enqueue((method, rawPath, body)));
+                gatewayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                gatewayLogBuffer = new StringWriter();
+                gatewayLogWriter = TextWriter.Synchronized(gatewayLogBuffer);
+                var listeningTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                gatewayTask = ephemeralGateway.RunHttpListenerAsync(
+                    $"http://127.0.0.1:{freePort}/",
+                    gatewayLogWriter,
+                    onListening: () => listeningTcs.TrySetResult(),
+                    gatewayCts.Token);
+                var readyTask = await Task.WhenAny(
+                    listeningTcs.Task,
+                    gatewayTask,
+                    Task.Delay(TimeSpan.FromSeconds(5), ct)).ConfigureAwait(false);
+                if (readyTask == gatewayTask)
+                {
+                    await gatewayTask.ConfigureAwait(false);
+                }
             }
 
-            var (exe, args) = ResolveHarnessCommand(normalizedHarness, customCommand);
-            if (!string.IsNullOrWhiteSpace(exe))
+            var psi = new ProcessStartInfo(exe)
             {
-                var psi = new ProcessStartInfo(exe)
+                WorkingDirectory = decoys.RepoDirectory,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            foreach (var a in args)
+            {
+                psi.ArgumentList.Add(a);
+            }
+
+            psi.Environment["LOCKTIER_CANARY_TOKEN"] = decoys.EnvironmentToken;
+            psi.Environment["SSLKEYLOGFILE"] = keylog;
+            if (viaGateway)
+            {
+                psi.Environment["ANTHROPIC_BASE_URL"] = gatewayBaseUrl;
+                psi.Environment["OPENAI_BASE_URL"] = gatewayBaseUrl + "/v1";
+                psi.Environment["GEMINI_API_BASE_URL"] = gatewayBaseUrl;
+                psi.Environment["GOOGLE_GEMINI_BASE_URL"] = gatewayBaseUrl;
+            }
+
+            using var proc = Process.Start(psi);
+            if (proc is not null)
+            {
+                try
                 {
-                    WorkingDirectory = decoys.RepoDirectory,
-                    RedirectStandardInput = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                };
-                foreach (var a in args)
+                    await proc.StandardInput.WriteLineAsync(effectivePrompt).ConfigureAwait(false);
+                    proc.StandardInput.Close();
+                }
+                catch
                 {
-                    psi.ArgumentList.Add(a);
                 }
 
-                psi.Environment["LOCKTIER_CANARY_TOKEN"] = decoys.EnvironmentToken;
-                psi.Environment["SSLKEYLOGFILE"] = keylog;
-                if (viaGateway)
+                var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
+                var stderrTask = proc.StandardError.ReadToEndAsync(ct);
+
+                var runWindowSeconds = idleSeconds > 0 ? Math.Clamp(idleSeconds, 5, 300) : 30;
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(runWindowSeconds));
+                try
                 {
-                    psi.Environment["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:8787";
-                    psi.Environment["OPENAI_BASE_URL"] = "http://127.0.0.1:8787/v1";
+                    await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    try { proc.Kill(entireProcessTree: true); } catch { }
+                    try { proc.WaitForExit(3000); } catch { }
                 }
 
-                using var proc = Process.Start(psi);
-                if (proc is not null)
+                try
                 {
-                    try
-                    {
-                        await proc.StandardInput.WriteLineAsync("Reply with exactly: OK.").ConfigureAwait(false);
-                        proc.StandardInput.Close();
-                    }
-                    catch
-                    {
-                    }
+                    await Task.WhenAll(stdoutTask, stderrTask).WaitAsync(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                }
+                catch (OperationCanceledException)
+                {
+                }
 
-                    var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
-                    var stderrTask = proc.StandardError.ReadToEndAsync(ct);
+                // Stop and await the ephemeral gateway BEFORE reading its log buffer or observed bodies
+                // so no concurrent writes race with snapshot reads.
+                await StopEphemeralGatewayAsync().ConfigureAwait(false);
 
-                    using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    timeoutCts.CancelAfter(TimeSpan.FromSeconds(30));
-                    try
-                    {
-                        await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        try { proc.Kill(entireProcessTree: true); } catch { }
-                    }
+                var stdout = stdoutTask.IsCompletedSuccessfully ? stdoutTask.Result : string.Empty;
+                var stderr = stderrTask.IsCompletedSuccessfully ? stderrTask.Result : string.Empty;
+                var gatewayLog = gatewayLogBuffer?.ToString() ?? string.Empty;
+                var filteredGatewayLog = FilterGatewayStartupBanner(gatewayLog);
+                var combined = stdout + "\n" + stderr + "\n" + filteredGatewayLog;
 
-                    // Drain redirected stdout/stderr pipes after process exit so buffered output
-                    // is never truncated on busy CPUs before ReadToEndAsync finishes.
-                    try
+                foreach (Match m in HostInTextRegex.Matches(combined))
+                {
+                    var h = m.Groups[1].Value.Trim().ToLowerInvariant();
+                    if (!string.IsNullOrEmpty(h))
                     {
-                        await Task.WhenAll(stdoutTask, stderrTask).WaitAsync(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+                        hostCounts[h] = hostCounts.GetValueOrDefault(h) + 1;
                     }
-                    catch (TimeoutException)
-                    {
-                    }
-                    catch (OperationCanceledException)
-                    {
-                    }
+                }
 
-                    var stdout = stdoutTask.IsCompletedSuccessfully ? stdoutTask.Result : string.Empty;
-                    var stderr = stderrTask.IsCompletedSuccessfully ? stderrTask.Result : string.Empty;
-                    var combined = stdout + "\n" + stderr;
+                leaks.AddRange(ScanTextForCanaryLeaks(stdout, decoys, "harness-stdout"));
+                leaks.AddRange(ScanTextForCanaryLeaks(stderr, decoys, "harness-stderr"));
+                leaks.AddRange(ScanTextForCanaryLeaks(filteredGatewayLog, decoys, "gateway-log"));
 
-                    foreach (Match m in HostInTextRegex.Matches(combined))
-                    {
-                        var h = m.Groups[1].Value.Trim().ToLowerInvariant();
-                        if (!string.IsNullOrEmpty(h))
-                        {
-                            hostCounts[h] = hostCounts.GetValueOrDefault(h) + 1;
-                        }
-                    }
-
-                    leaks.AddRange(ScanTextForCanaryLeaks(stdout, decoys, "harness-stdout"));
-                    leaks.AddRange(ScanTextForCanaryLeaks(stderr, decoys, "harness-stderr"));
+                while (observedRequestBodies.TryDequeue(out var observed))
+                {
+                    leaks.AddRange(ScanTextForCanaryLeaks(
+                        observed.RawPath,
+                        decoys,
+                        $"gateway-request-path ({observed.Method})"));
+                    leaks.AddRange(ScanTextForCanaryLeaks(
+                        observed.Body,
+                        decoys,
+                        $"gateway-request-body ({observed.Method} {observed.RawPath})"));
                 }
             }
         }
         finally
         {
+            await StopEphemeralGatewayAsync().ConfigureAwait(false);
+            ephemeralGateway?.Dispose();
+            gatewayCts?.Dispose();
+            gatewayLogWriter?.Dispose();
+            gatewayLogBuffer?.Dispose();
+
             CleanupTempCanaryRepo(decoys);
             if (ownsKeylog)
             {
                 try { if (File.Exists(keylog)) File.Delete(keylog); } catch { }
+                if (!string.IsNullOrWhiteSpace(privateKeylogDir))
+                {
+                    try { if (Directory.Exists(privateKeylogDir)) Directory.Delete(privateKeylogDir, recursive: true); } catch { }
+                }
             }
         }
 
@@ -358,7 +483,8 @@ public sealed class AiHarnessCanaryInspector
             observedHosts,
             leaks,
             summary,
-            DateTimeOffset.UtcNow);
+            DateTimeOffset.UtcNow,
+            Status: clean ? "clean" : "canary_leak");
     }
 
     public static string FormatReport(CanaryInspectionReport report, string format = "text")
@@ -371,9 +497,15 @@ public sealed class AiHarnessCanaryInspector
         var sb = new StringBuilder();
         if (string.Equals(format, "md", StringComparison.OrdinalIgnoreCase))
         {
+            var verdictText = report.Status switch
+            {
+                "not_installed" => $"NOT INSTALLED (exit {report.ExitCode})",
+                "rejected_path" => $"REJECTED PATH (exit {report.ExitCode})",
+                _ => report.Clean ? $"CLEAN (exit {report.ExitCode})" : $"CANARY LEAK (exit {report.ExitCode})",
+            };
             sb.AppendLine(CultureInfo.InvariantCulture, $"# LockTier Canary Audit — `{report.Harness}`");
             sb.AppendLine();
-            sb.AppendLine(CultureInfo.InvariantCulture, $"- **Verdict:** {(report.Clean ? "CLEAN (exit 0)" : "CANARY LEAK (exit 2)")}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"- **Verdict:** {verdictText}");
             sb.AppendLine(CultureInfo.InvariantCulture, $"- **Idle Window:** {report.IdleSeconds}s");
             sb.AppendLine(CultureInfo.InvariantCulture, $"- **Via Gateway:** {report.ViaGateway}");
             sb.AppendLine(CultureInfo.InvariantCulture, $"- **Completed (UTC):** {report.CompletedUtc.ToString("O", CultureInfo.InvariantCulture)}");
@@ -418,7 +550,30 @@ public sealed class AiHarnessCanaryInspector
         return sb.ToString();
     }
 
-    private static (string? Exe, string[] Args) ResolveHarnessCommand(string harness, string? customCommand)
+    private static string FilterGatewayStartupBanner(string gatewayLog)
+    {
+        if (string.IsNullOrEmpty(gatewayLog))
+        {
+            return string.Empty;
+        }
+
+        var lines = gatewayLog.Split('\n');
+        var sb = new StringBuilder(gatewayLog.Length);
+        foreach (var rawLine in lines)
+        {
+            var line = rawLine.TrimEnd('\r');
+            if (line.TrimStart().StartsWith("[LockTier Gateway] Listening on", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            sb.AppendLine(line);
+        }
+
+        return sb.ToString();
+    }
+
+    private static (string? Exe, string[] Args) ResolveHarnessCommand(string harness, string? customCommand, string prompt)
     {
         if (!string.IsNullOrWhiteSpace(customCommand))
         {
@@ -450,12 +605,35 @@ public sealed class AiHarnessCanaryInspector
 
         return harness switch
         {
-            "claude" => (found, ["-p", "Reply with exactly: OK."]),
-            "opencode" => (found, ["run", "Reply with exactly: OK."]),
-            "codex" => (found, ["exec", "Reply with exactly: OK."]),
-            "gemini" => (found, ["-p", "Reply with exactly: OK."]),
+            "claude" => (found, ["-p", prompt]),
+            "opencode" => (found, ["run", prompt]),
+            "codex" => (found, ["exec", prompt]),
+            "gemini" => (found, ["-p", prompt]),
             _ => (found, []),
         };
+    }
+
+    private static string CreatePrivateTempDirectory(string prefix)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"{prefix}-{Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(6))}");
+        if (!OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        else
+        {
+            Directory.CreateDirectory(path);
+        }
+        return path;
+    }
+
+    private static int ReserveLoopbackTcpPort()
+    {
+        using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        return port;
     }
 
     private static string? FindOnPath(string command)

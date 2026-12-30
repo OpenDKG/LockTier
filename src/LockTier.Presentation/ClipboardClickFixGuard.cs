@@ -142,18 +142,44 @@ public static class ClipboardClickFixGuard
     };
 
     private static readonly Regex FingerPipeExecRegex = new(
-        @"\bfinger(?:\.exe)?\b[^\r\n|]*@[^\s|]+\s*\|\s*(?:cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?|sh|bash|mshta(?:\.exe)?)\b",
+        @"\bfinger(?:\.exe)?\b[^\r\n|>]*@[^\s|>]+(?:\s*\|\s*[""']?(?:cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?|sh|bash|mshta(?:\.exe)?)[""']?\b|\s*>{1,2}\s*[""']?[^\r\n""']*\.(?:bat|cmd|ps1|vbs|hta)\b)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         RegexTimeout);
 
-    private static readonly Regex FileFixWhitespaceHtaOrCacheRegex = new(
-        @"(?:(?:[ \t]{10,})[^\r\n]*\.(?:hta|lnk|vbs|js|cmd|bat)\b|(?:Cache_Data|INetCache|Code Cache)[\\/][^\r\n]*(?:mshta|powershell|pwsh|cmd(?:\.exe)?|\.hta\b))",
+    private static readonly Regex FileFixBrowserCacheSmugglingRegex = new(
+        @"(?:Cache_Data|INetCache|Code Cache)[\\/][^\r\n]*(?:mshta|powershell|pwsh|cmd(?:\.exe)?|\.hta\b)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex FileFixWhitespacePaddingLureRegex = new(
+        @"(?:^|[^\s])[ \t]{20,}(?:[^\r\n]*\.(?:hta|lnk|vbs)\b|(?:mshta|powershell(?:\.exe)?|pwsh(?:\.exe)?|cmd(?:\.exe)?|\\\\[a-z0-9._-]+\\|https?://)[^\r\n]*\.(?:hta|lnk|vbs|bat|cmd|ps1)\b|(?:mshta|powershell(?:\.exe)?|pwsh(?:\.exe)?|cmd(?:\.exe)?)\s+[^\r\n]{4,})",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex CodeOrStackTraceLineRegex = new(
+        @"(?:^\s*at\s+[\w.$<>]+\s*\(|^\s*(?:import|export|const|let|var|function|class|interface|return)\s+|^\s*type\s+[A-Za-z_$][\w$]*(?:<[^>\r\n]+>)?\s*=|^\s*[-drwx]{10}\s+\d+\s+)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex OAuthTokenParamRegex = new(
+        @"(?:^|[?&#])(?:code|access_token|id_token)=([^&#\s]+)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex OAuthStateParamRegex = new(
+        @"(?:^|[?&#])(?:state|session_state)=",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex OAuthClientIdParamRegex = new(
+        @"(?:^|[?&#])client_id=",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         RegexTimeout);
 
     private static ClipboardInspectionResult? TryDetectFileFix20OrCrashFix(string trimmed)
     {
-        if (SafeIsMatch(FingerPipeExecRegex, trimmed))
+        var normalized = NormalizeShellInspectionText(trimmed);
+        if (SafeIsMatch(FingerPipeExecRegex, trimmed) || SafeIsMatch(FingerPipeExecRegex, normalized))
         {
             return new ClipboardInspectionResult(
                 ClipboardVerdict.Block,
@@ -164,13 +190,34 @@ public static class ClipboardClickFixGuard
                 RecommendedClearSeconds: 0);
         }
 
-        if (SafeIsMatch(FileFixWhitespaceHtaOrCacheRegex, trimmed))
+        if (SafeIsMatch(FileFixBrowserCacheSmugglingRegex, trimmed) ||
+            SafeIsMatch(FileFixBrowserCacheSmugglingRegex, normalized))
         {
             return new ClipboardInspectionResult(
                 ClipboardVerdict.Block,
                 "security:filefix-crashfix",
                 "clipboard.filefix20-hta-cache-smuggling",
-                "Blocked FileFix 2.0 whitespace-padded .hta or browser-cache smuggling lure in clipboard.",
+                "Blocked FileFix 2.0 browser-cache smuggling lure in clipboard.",
+                ShouldAutoClear: true,
+                RecommendedClearSeconds: 0);
+        }
+
+        // Guard against developer code, JS/TS imports, ls -la listings, and Node.js stack traces:
+        // whitespace-padded FileFix lures are single-line Explorer/Run-box padding payloads (>=20 spaces).
+        // Strip trailing CR/LF so a trailing newline never bypasses single-line detection.
+        var trimmedEnd = trimmed.TrimEnd('\r', '\n');
+        var isSingleLine = !trimmedEnd.Contains('\n', StringComparison.Ordinal) &&
+                           !trimmedEnd.Contains('\r', StringComparison.Ordinal);
+        if (isSingleLine &&
+            !SafeIsMatch(CodeOrStackTraceLineRegex, trimmedEnd) &&
+            (SafeIsMatch(FileFixWhitespacePaddingLureRegex, trimmedEnd) ||
+             SafeIsMatch(FileFixWhitespacePaddingLureRegex, normalized.TrimEnd('\r', '\n'))))
+        {
+            return new ClipboardInspectionResult(
+                ClipboardVerdict.Block,
+                "security:filefix-crashfix",
+                "clipboard.filefix20-hta-cache-smuggling",
+                "Blocked FileFix 2.0 whitespace-padded .hta or command smuggling lure in clipboard.",
                 ShouldAutoClear: true,
                 RecommendedClearSeconds: 0);
         }
@@ -199,27 +246,32 @@ public static class ClipboardClickFixGuard
                 }
 
                 var host = uri.Host.ToLowerInvariant();
-                if (host is "localhost" or "127.0.0.1" or "::1" or "[::1]")
+                var queryAndFragment = string.Concat(uri.Query, uri.Fragment);
+                if (string.IsNullOrWhiteSpace(queryAndFragment))
                 {
                     continue;
                 }
 
-                var query = uri.Query;
-                if (string.IsNullOrWhiteSpace(query))
+                var hasCodeOrToken = false;
+                foreach (Match tokenMatch in OAuthTokenParamRegex.Matches(queryAndFragment))
+                {
+                    if (tokenMatch.Success && tokenMatch.Groups[1].Value.Length >= 8)
+                    {
+                        hasCodeOrToken = true;
+                        break;
+                    }
+                }
+                var hasStateAndClient = OAuthStateParamRegex.IsMatch(queryAndFragment) &&
+                                        OAuthClientIdParamRegex.IsMatch(queryAndFragment);
+                if (!hasCodeOrToken && !hasStateAndClient)
                 {
                     continue;
                 }
 
-                var hasCode = query.Contains("code=", StringComparison.OrdinalIgnoreCase);
-                var hasStateAndClient = query.Contains("state=", StringComparison.OrdinalIgnoreCase) &&
-                                        query.Contains("client_id=", StringComparison.OrdinalIgnoreCase);
-                if (!hasCode && !hasStateAndClient)
-                {
-                    continue;
-                }
+                var isLoopbackHost = host is "localhost" or "127.0.0.1" or "::1" or "[::1]";
 
                 // Check redirect_uri parameter if present
-                var redirectMatch = Regex.Match(query, @"(?:^|[?&])redirect_uri=([^&]+)", RegexOptions.IgnoreCase, RegexTimeout);
+                var redirectMatch = Regex.Match(queryAndFragment, @"(?:^|[?&#])redirect_uri=([^&#]+)", RegexOptions.IgnoreCase, RegexTimeout);
                 if (redirectMatch.Success)
                 {
                     var decodedRedirect = Uri.UnescapeDataString(redirectMatch.Groups[1].Value);
@@ -227,30 +279,31 @@ public static class ClipboardClickFixGuard
                         !string.IsNullOrWhiteSpace(redirUri.Host))
                     {
                         var redirHost = redirUri.Host.ToLowerInvariant();
-                        if (redirHost is "localhost" or "127.0.0.1" or "::1" or "[::1]" ||
-                            TrustedOAuthConsentHosts.Contains(redirHost))
+                        var redirIsLoopback = redirHost is "localhost" or "127.0.0.1" or "::1" or "[::1]";
+                        if (!TrustedOAuthConsentHosts.Contains(redirHost) && (!redirIsLoopback || hasCodeOrToken))
                         {
-                            continue;
+                            return new ClipboardInspectionResult(
+                                ClipboardVerdict.Warn,
+                                "security:consentfix",
+                                "clipboard.consentfix-oauth-lure",
+                                $"Suspicious OAuth consent/code URL redirecting to '{redirHost}' (ConsentFix warning — verify before pasting).",
+                                ShouldAutoClear: false,
+                                RecommendedClearSeconds: 0);
                         }
-
-                        return new ClipboardInspectionResult(
-                            ClipboardVerdict.Warn,
-                            "security:consentfix",
-                            "clipboard.consentfix-oauth-lure",
-                            $"Suspicious OAuth consent/code URL redirecting to external host '{redirHost}' (ConsentFix warning — verify before pasting).",
-                            ShouldAutoClear: false,
-                            RecommendedClearSeconds: 0);
                     }
                 }
 
-                // Non-trusted host carrying an OAuth authorization code= directly in clipboard paste
-                if (hasCode && !TrustedOAuthConsentHosts.Contains(host))
+                // Loopback OAuth callback URLs carrying code=/access_token=/id_token= are the primary
+                // Entra ID / Azure CLI ConsentFix phishing target (victim asked to copy localhost callback).
+                if (hasCodeOrToken && (isLoopbackHost || !TrustedOAuthConsentHosts.Contains(host)))
                 {
                     return new ClipboardInspectionResult(
                         ClipboardVerdict.Warn,
                         "security:consentfix",
                         "clipboard.consentfix-oauth-code",
-                        $"OAuth authorization code URL targeting non-standard host '{host}' (ConsentFix warning — never paste OAuth callback URLs into untrusted sites).",
+                        isLoopbackHost
+                            ? $"Loopback OAuth callback URL ({host}) containing authorization code/token in clipboard (ConsentFix warning — never paste localhost OAuth callbacks into untrusted websites)."
+                            : $"OAuth authorization code URL targeting non-standard host '{host}' (ConsentFix warning — never paste OAuth callback URLs into untrusted sites).",
                         ShouldAutoClear: false,
                         RecommendedClearSeconds: 0);
                 }
@@ -410,6 +463,11 @@ public static class ClipboardClickFixGuard
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         RegexTimeout);
 
+    private static readonly Regex ImperativeLureCueRegex = new(
+        @"(?i)\b(?:verify\s+(?:you|that\s+you)\s+are\s+human|human\s+verification|security\s+verification|verification\s+(?:required|needed|failed|id)|are\s+you\s+a\s+robot|not\s+a\s+robot|(?:cloudflare|claude|cursor)\b[^\r\n]{0,40}?\b(?:verif(?:y|ication)|captcha|recaptcha|turnstile|human|robot|security\s+check|update\s+(?:required|available))|press\s+(?:win(?:dows)?\+r|win\+r)|windows\+r|paste\s+(?:this|the\s+following|the\s+command|the\s+code|the\s+script)|copy\s+and\s+paste\s+(?:this|the\s+following|the\s+command|the\s+code|the\s+script|into\s+(?:powershell|terminal|cmd|run))|(?:run|execute)\s+(?:this|the\s+following)\s+(?:command|script|fix)\s+(?:to\s+(?:verify|continue|fix|complete)|in\s+(?:powershell|terminal|cmd|run)))\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
     private static readonly Regex GreyLureCueRegex = new(
         @"(?i)\b(?:verify\s+(?:you|that\s+you)\s+are\s+human|human\s+verification|security\s+verification|verification\s+(?:required|needed|failed|id)|captcha|recaptcha|turnstile|are\s+you\s+a\s+robot|not\s+a\s+robot|security\s+check|(?:cloudflare|claude|cursor)\b[^\r\n]{0,40}?\b(?:verif(?:y|ication)|captcha|recaptcha|turnstile|human|robot|security\s+check|update\s+(?:required|available)|fix|installfix|clickfix)|clickfix|installfix|press\s+(?:win(?:dows)?\+r|win\+r)|windows\+r|run\s+dialog|paste\s+(?:this|the\s+following|the\s+command|the\s+code|the\s+script)|copy\s+and\s+paste|update\s+(?:required|available)|open\s+(?:powershell|terminal)|to\s+continue)\b",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
@@ -421,8 +479,43 @@ public static class ClipboardClickFixGuard
         RegexTimeout);
 
     private static readonly Regex CommentLineStartRegex = new(
-        @"^(?:#|//|/\*|\*\s|<!--|>|rem(?:\s|$))",
+        @"^(?:#|//|/\*|\*\s|<!--|rem(?:\s|$))",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex ShellChainOrRedirectOpRegex = new(
+        @"(?:&&|\|\||[;|]|>>|\$\(|<\s*[/\\A-Za-z0-9_.-]|(?:\s|^)(?:[0-9]+|&)>{1,2}\s*\S|(?<!^)>\s*(?:[/\\.~]|[A-Za-z]:[/\\]|[A-Za-z0-9_.-]+[/\\]|[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8}\b|&\d+)|(?<!^)>[A-Za-z0-9_./\\~-])",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex ShellVarAssignStartRegex = new(
+        @"^[A-Za-z_][A-Za-z0-9_]*=",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex ShellRedirectPathStartRegex = new(
+        @"^(?:(?:[0-9]+|&)?>{1,2}\s*(?:[/\\.~]|[A-Za-z]:[/\\]|[A-Za-z0-9_.-]+[/\\]|[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8}(?:\s|$)|&\d+)|>{1,2}[A-Za-z0-9_./\\~-])",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex ProseCitationStartRegex = new(
+        @"^(?:>\s+|[-*+]\s+|\d+[.)]\s+|\|\s*)?[A-Z][a-z]",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex ProseCitationFramingRegex = new(
+        @"(?i)\b(?:documented|observed|example|for\s+example|such\s+as|e\.g\.|executing|running|snippet|command|payload|adversary|attacker|incident|campaign|sandbox|lab|report|article|guide|readme|avoid|never|detects?|blocks?|flags?|warns?|demonstrates?|shows?|describes?|explains?|mentions?|patterns?|rules?|clickfix|installfix|malware|phishing|defenders?|analysts?|telemetry|sample|test(?:ed|ing)?|usage|syntax|instead\s+of|like)\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex ShellFlagTokenRegex = new(
+        @"(?:^|\s)--?[A-Za-z][A-Za-z0-9_-]*\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex AlphaWordRegex = new(
+        @"\b[A-Za-z]{2,}\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
         RegexTimeout);
 
     private static readonly Regex NonMethodPhpExecutionSinkRegex = new(
@@ -1200,6 +1293,8 @@ public static class ClipboardClickFixGuard
             return false;
         }
 
+        var hasDocumentImperativeLure = SafeIsMatch(ImperativeLureCueRegex, NormalizeShellInspectionText(trimmed));
+
         var lines = trimmed.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
         var nonEmptyCount = 0;
         var proseLineCount = 0;
@@ -1215,13 +1310,39 @@ public static class ClipboardClickFixGuard
             var normalizedLine = NormalizeShellInspectionText(line);
             var isCommentLine = SafeIsMatch(CommentLineStartRegex, normalizedLine);
 
-            // Check every non-comment line for hard ClickFix lures or suspicious shell candidates
-            // without requiring GreyCommandStartRegex (prevents bypasses via `true && ...`, `foo=1; ...`, etc.).
+            // Check every non-comment line (including '>' lines, which may be shell stdout redirections
+            // rather than Markdown blockquotes) for hard ClickFix lures or suspicious shell candidates
+            // without requiring GreyCommandStartRegex (prevents bypasses via `true && ...`, `foo=1; ...`, `> /tmp/x && ...`).
+            // For clean natural-language prose/Markdown bullet lines in documents WITHOUT imperative
+            // social-engineering lures that quote inline code examples in backticks, strip the inline
+            // backticked spans before checking so security reports and developer READMEs are not wiped —
+            // but NEVER exempt shell redirect lines (`> /path/...`, `> out.sh`, mid-line `> file`) or
+            // POSIX lines lacking unmistakable prose citation framing when backticks hold a hard lure
+            // or remote-fetch-exec payload.
             if (!isCommentLine)
             {
-                var lineLower = CommandDeobfuscator.NormalizeAndDecode(normalizedLine);
-                if (IsHardClickFixLureCommand(normalizedLine, lineLower) ||
-                    HasSuspiciousShellCandidate(normalizedLine))
+                var lineToInspect = normalizedLine;
+                if (normalizedLine.Contains('`', StringComparison.Ordinal) &&
+                    !hasDocumentImperativeLure &&
+                    !SafeIsMatch(GreyCommandStartRegex, normalizedLine) &&
+                    !SafeIsMatch(ShellBuiltinOrCommentStartRegex, normalizedLine) &&
+                    !SafeIsMatch(ShellVarAssignStartRegex, normalizedLine) &&
+                    !SafeIsMatch(ShellRedirectPathStartRegex, normalizedLine))
+                {
+                    var withoutBackticks = InlineBacktickSpanRegex.Replace(normalizedLine, " ");
+                    var hasCleanProseShape = !SafeIsMatch(ShellChainOrRedirectOpRegex, withoutBackticks) &&
+                                             AlphaWordRegex.Count(withoutBackticks) >= 3;
+                    if (hasCleanProseShape &&
+                        (!HasBacktickedHardLureOrRemoteExec(normalizedLine) ||
+                         HasUnmistakableProseCitationFraming(normalizedLine, withoutBackticks)))
+                    {
+                        lineToInspect = withoutBackticks;
+                    }
+                }
+
+                var lineLower = CommandDeobfuscator.NormalizeAndDecode(lineToInspect);
+                if (IsHardClickFixLureCommand(lineToInspect, lineLower) ||
+                    HasSuspiciousShellCandidate(lineToInspect))
                 {
                     return false;
                 }
@@ -1240,6 +1361,59 @@ public static class ClipboardClickFixGuard
         }
 
         return nonEmptyCount >= 8 && proseLineCount * 10 >= nonEmptyCount * 6;
+    }
+
+    private static bool HasBacktickedHardLureOrRemoteExec(string normalizedLine)
+    {
+        try
+        {
+            foreach (Match match in InlineBacktickSpanRegex.Matches(normalizedLine))
+            {
+                if (!match.Success)
+                {
+                    continue;
+                }
+
+                var span = match.Value.Trim('`').Trim();
+                if (span.Length == 0)
+                {
+                    continue;
+                }
+
+                var spanLower = CommandDeobfuscator.NormalizeAndDecode(span);
+                if (IsHardClickFixLureCommand(span, spanLower) ||
+                    HasSuspiciousShellCandidate(span))
+                {
+                    return true;
+                }
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasUnmistakableProseCitationFraming(string normalizedLine, string withoutBackticks)
+    {
+        var firstMatch = SafeMatch(InlineBacktickSpanRegex, normalizedLine);
+        if (firstMatch is not { Success: true } || firstMatch.Index <= 0)
+        {
+            return false;
+        }
+
+        var before = normalizedLine[..firstMatch.Index].Trim();
+        if (SafeIsMatch(ShellFlagTokenRegex, before))
+        {
+            return false;
+        }
+
+        return SafeIsMatch(ProseCitationStartRegex, before) &&
+               AlphaWordRegex.Count(before) >= 3 &&
+               AlphaWordRegex.Count(withoutBackticks) >= 5 &&
+               SafeIsMatch(ProseCitationFramingRegex, withoutBackticks);
     }
 
     private static string StripInvisibleAddress(string value)
@@ -2050,9 +2224,28 @@ public static class ClipboardClickFixGuard
                 CreateNoWindow = true,
             };
             if (!proc.Start()) return null;
-            var output = proc.StandardOutput.ReadToEnd();
-            proc.WaitForExit(1500);
-            return proc.ExitCode == 0 ? output : null;
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            if (!proc.WaitForExit(1500))
+            {
+                try
+                {
+                    proc.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                }
+
+                return null;
+            }
+
+            if (proc.ExitCode != 0)
+            {
+                return null;
+            }
+
+            _ = stderrTask.Wait(250);
+            return stdoutTask.Wait(250) ? stdoutTask.Result : null;
         }
         catch
         {
@@ -2076,9 +2269,25 @@ public static class ClipboardClickFixGuard
                 CreateNoWindow = true,
             };
             if (!proc.Start()) return false;
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
             proc.StandardInput.Write(stdinText);
             proc.StandardInput.Close();
-            proc.WaitForExit(1500);
+            if (!proc.WaitForExit(1500))
+            {
+                try
+                {
+                    proc.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                }
+
+                return false;
+            }
+
+            _ = stdoutTask.Wait(250);
+            _ = stderrTask.Wait(250);
             return proc.ExitCode == 0;
         }
         catch

@@ -54,6 +54,28 @@ public static class PlatformText
 
     public static string StartWithOs => Mac ? "Open at login" : Linux ? "Start at login" : "Start with Windows";
 
+    public static string StartNeuralWithOs => Mac || Linux
+        ? "Start Neural shield automatically at login"
+        : "Start Neural shield automatically with Windows";
+
+    public static string DlpFolderPlaceholder => Mac || Linux
+        ? "Local project or folder path to audit for exposed keys / .env (e.g. ~/Projects/app)"
+        : @"Local project or folder path to audit for exposed keys / .env (e.g. C:\Users\...\Projects\app)";
+
+    public static string QuarantineFilePlaceholder => Mac || Linux
+        ? "Full path to suspicious file (e.g. ~/Downloads/suspect.bin)"
+        : @"Full path to suspicious file (e.g. C:\Users\...\Downloads\suspect.exe)";
+
+    public static string LicenseUserPath => Mac
+        ? "User: ~/Library/Application Support/LockTier/license.key"
+        : Linux
+            ? "User: ~/.local/share/LockTier/license.key"
+            : @"User: %LOCALAPPDATA%\LockTier\license.key";
+
+    public static string LicenseMdmPath => Mac || Linux
+        ? "MDM:  /etc/locktier/license.key"
+        : @"MDM:  C:\ProgramData\LockTier\license.key";
+
     public static string StartupScopeNote => Mac
         ? "Only a per-user LaunchAgent (~/Library/LaunchAgents) is written. No machine-wide entry is created."
         : Linux

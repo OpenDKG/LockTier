@@ -69,9 +69,29 @@ internal static class ServicePlatform
     {
         if (MachineStateSecurity.IsRunningAsSystem())
         {
-            MachineStateSecurity.HardenProgramData();
+            MachineStateSecurity.HardenProgramData(deepAudit: false);
             ServiceImageProtection.EnsureProtectedImage();
         }
+    }
+
+    public static void ScheduleDeepMachineStateAudit()
+    {
+        if (!MachineStateSecurity.IsRunningAsSystem())
+        {
+            return;
+        }
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                MachineStateSecurity.HardenProgramData(deepAudit: true);
+            }
+            catch
+            {
+                // Best-effort post-startup deep ACL audit; root ACL was already verified synchronously.
+            }
+        });
     }
 
     /// <summary>Machine-wide location written by the elevated service and the recovery command.</summary>
@@ -85,7 +105,13 @@ internal static class ServicePlatform
     /// After a snapshot lands in the machine-wide location, re-assert the directory ACLs
     /// (upstream v0.12.0: <c>MachineStateSecurity.HardenProgramData()</c> on capture).
     /// </summary>
-    public static void HardenRecoverySnapshotLocation() => MachineStateSecurity.HardenProgramData();
+    public static void HardenRecoverySnapshotLocation()
+    {
+        if (MachineStateSecurity.IsRunningAsSystem())
+        {
+            MachineStateSecurity.HardenProgramData(deepAudit: false);
+        }
+    }
 
     public static IPrivacyDnsPlatform CreateDefaultPrivacyDnsPlatform() =>
         new WindowsPrivacyDnsPlatform(

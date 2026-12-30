@@ -75,21 +75,27 @@ public sealed partial class MonitoringWorker(
         }
     }
 
+    private static readonly TimeSpan IdleShieldInterval = TimeSpan.FromSeconds(3);
+
     /// <summary>
-    /// One poll interval, or ten seconds when no client has asked for anything for thirty seconds.
-    /// Never slowed while LockTier Shield is on: it finds new applications in these snapshots. A
-    /// request ends the long wait at once.
+    /// One poll interval while a UI client is active; slows to 3s when idle with LockTier Shield ON
+    /// (preserving new-app detection at 3x lower CPU) or 10s when Shield is OFF. Any IPC request
+    /// wakes the wait immediately.
     /// </summary>
     private async Task WaitForNextPollAsync(CancellationToken cancellationToken)
     {
         var nextRequest = clients.NextRequest;
-        if (clients.IsIdle(IdleAfter) && !protection.Load().Enabled && IdleInterval > source.PollInterval)
+        if (clients.IsIdle(IdleAfter))
         {
-            using var wake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            await Task.WhenAny(Task.Delay(IdleInterval, _time, wake.Token), nextRequest).ConfigureAwait(false);
-            await wake.CancelAsync().ConfigureAwait(false);
-            cancellationToken.ThrowIfCancellationRequested();
-            return;
+            var targetDelay = protection.Load().Enabled ? IdleShieldInterval : IdleInterval;
+            if (targetDelay > source.PollInterval)
+            {
+                using var wake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                await Task.WhenAny(Task.Delay(targetDelay, _time, wake.Token), nextRequest).ConfigureAwait(false);
+                await wake.CancelAsync().ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                return;
+            }
         }
 
         await Task.Delay(source.PollInterval, _time, cancellationToken).ConfigureAwait(false);

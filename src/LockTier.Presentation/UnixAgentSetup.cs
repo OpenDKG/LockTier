@@ -37,9 +37,17 @@ public static class UnixAgentSetup
         {
             Console.WriteLine(runtime);
         }
-        else if (args is [_, "refresh"] && File.Exists(AgentPlatform.ResolveHookPython(runtime)))
+        else if (args is [_, "refresh"])
         {
-            AgentHookMaintenance.ProvisionDetectedHooks();
+            if (File.Exists(AgentPlatform.ResolveHookPython(runtime)) || HasNativeHookRuntime())
+            {
+                AgentHookMaintenance.ProvisionDetectedHooks();
+            }
+            else
+            {
+                Console.Error.WriteLine("LockTier agent setup requires a managed Python runtime or a native Node/sh runtime to refresh hooks.");
+                exitCode = 1;
+            }
         }
         else if (args is [_, "profile", var rawProfile])
         {
@@ -48,11 +56,43 @@ public static class UnixAgentSetup
         }
         else
         {
-            Console.Error.WriteLine("LockTier agent setup requires a working LockTier-managed Blackbox runtime to refresh hooks.");
+            Console.Error.WriteLine("LockTier agent setup: unrecognized command (expected path, refresh, or profile <name>).");
             exitCode = 1;
         }
 
         return true;
+    }
+
+    internal static bool HasNativeHookRuntime()
+    {
+        if (!OperatingSystem.IsWindows() && (File.Exists("/bin/sh") || File.Exists("/usr/bin/env")))
+        {
+            return true;
+        }
+
+        var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        var sep = OperatingSystem.IsWindows() ? ';' : ':';
+        string[] candidates = OperatingSystem.IsWindows()
+            ? ["node.exe", "node.cmd", "sh.exe"]
+            : ["node", "sh", "bash"];
+        foreach (var dir in pathEnv.Split(sep, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            foreach (var name in candidates)
+            {
+                try
+                {
+                    if (File.Exists(Path.Combine(dir, name)))
+                    {
+                        return true;
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        return false;
     }
 
     internal static void WriteUnixProfile(string localData, string profile)
@@ -60,7 +100,7 @@ public static class UnixAgentSetup
         var normalized = InstallProfileStore.NormalizeProfileName(profile);
         var dir = Path.Combine(localData, "LockTier");
         Directory.CreateDirectory(dir);
-        var hasHooks = normalized is InstallProfileStore.FullProfile or InstallProfileStore.EnterpriseProfile;
+        var hasHooks = normalized is InstallProfileStore.FullProfile or InstallProfileStore.EnterpriseProfile or InstallProfileStore.AiOnlyProfile;
         var isEnterprise = normalized == InstallProfileStore.EnterpriseProfile;
 
         File.WriteAllText(
@@ -140,7 +180,7 @@ public static class UnixAgentSetup
             }
         }
 
-        if (normalized is InstallProfileStore.FullProfile or InstallProfileStore.PartialProfile or InstallProfileStore.SlimProfile or InstallProfileStore.EnterpriseProfile)
+        if (normalized is InstallProfileStore.FullProfile or InstallProfileStore.PartialProfile or InstallProfileStore.SlimProfile or InstallProfileStore.EnterpriseProfile or InstallProfileStore.AiOnlyProfile)
         {
             var notifPath = Path.Combine(dir, "notifications.txt");
             if (!File.Exists(notifPath)) File.WriteAllText(notifPath, "enabled");

@@ -270,7 +270,7 @@ public sealed class OpenCodeProtection
             var packageJson = """
                 {
                   "name": "locktier-blackbox",
-                  "version": "1.3.1",
+                  "version": "1.4.1",
                   "description": "Managed by LockTier. Native pre-execution AI agent guard plugin for OpenCode and OpenChamber.",
                   "type": "module",
                   "main": "./index.ts"
@@ -295,6 +295,68 @@ public sealed class OpenCodeProtection
                 // The V2 directory plugin is already installed; a blocked V1 fallback is not fatal.
             }
 
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Removes only LockTier-managed OpenCode V2/V1 plugins, <c>package.json</c>, optional bridge,
+    /// and pre-rename files under <see cref="ConfigDirectory"/> (respecting
+    /// <c>OPENCODE_CONFIG_DIR</c> and <c>XDG_CONFIG_HOME</c>). User-authored files are never deleted.
+    /// </summary>
+    public bool Remove()
+    {
+        var removed = false;
+        try
+        {
+            if (StorageSafety.IsReparsePointInPath(ConfigDirectory))
+            {
+                return false;
+            }
+
+            removed |= RemoveManagedFile(PluginPath);
+            removed |= RemoveManagedFile(PackageJsonPath);
+            removed |= RemoveManagedFile(V1PluginPath);
+            removed |= RemoveManagedFile(LegacyPluginPath);
+            removed |= RemoveManagedFile(BridgePath);
+            RemovePreRenameManagedFiles();
+
+            if (Directory.Exists(PluginDirectory) &&
+                !StorageSafety.IsReparsePointInPath(PluginDirectory) &&
+                !Directory.EnumerateFileSystemEntries(PluginDirectory).Any())
+            {
+                Directory.Delete(PluginDirectory);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        return removed;
+    }
+
+    private static bool RemoveManagedFile(string path)
+    {
+        try
+        {
+            if (!File.Exists(path) || StorageSafety.IsReparsePointInPath(path))
+            {
+                return false;
+            }
+
+            var content = File.ReadAllText(path);
+            if (!content.Contains("Managed by LockTier", StringComparison.Ordinal) &&
+                !content.Contains("\"locktier-opencode-guard\"", StringComparison.Ordinal) &&
+                !LegacyHookIdentity.IsLegacyManagedText(content))
+            {
+                return false;
+            }
+
+            File.Delete(path);
             return true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

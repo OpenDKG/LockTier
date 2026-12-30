@@ -40,8 +40,8 @@ public sealed partial class SupportPageViewModel : PageViewModel
     public IReadOnlyList<UsageStep> UsageSteps { get; } =
     [
         new(
-            "1. Pick your view (Mini, Simple, or Advanced)",
-            "Switch anytime from the top bar. Mini is a compact 6-shield live widget; Simple gives everyday one-click protection in plain language; Advanced unlocks full dashboards, Neural AI, AI Agent hooks, Device Shield (Layers 10–12), and Enterprise governance."),
+            "1. Pick your view (Nano, Mini, Simple, or Advanced)",
+            "Switch anytime from the top bar. Mini (default) is a compact 6-shield radial HUD; Nano is a 320px radial ring + system-tray popover; Simple gives everyday one-click protection in plain language; Advanced unlocks full dashboards, Dual-Specialist Neural AI, AI Agent hooks, Device Shield (Layers 10–12), and Enterprise governance."),
         new(
             "2. Check the top Defense Switch",
             "Green (DEFENSE ACTIVE) means Firewall Shield, Privacy DNS, and LockTier Guard Block mode are all active. Amber (PARTIAL) means one or more layers are paused or in Audit mode. Red (DEFENSE OFF) means active blocking is off."),
@@ -57,7 +57,7 @@ public sealed partial class SupportPageViewModel : PageViewModel
             $"Privacy Shield runs a local encrypted DNS-over-HTTPS resolver ({PlatformText.DnsResolverName}). Complete and Light installs turn it on and point adapter DNS at it automatically. Add custom allowed or blocked domains anytime in Privacy Shield."),
         new(
             "5. Guard your AI coding agents & secrets (Agents + Device Shield)",
-            "LockTier protects 12 AI coding harnesses (Claude Code, Cursor, Codex, OpenCode/OpenChamber, Antigravity, Windsurf, Copilot CLI, Gemini CLI, Cline, ZCode, DeepSeek) and local MCP configs. A Complete install, the default in Windows Setup, includes them alongside Layer 13 Native Neural Pre-Execution and lightweight Blackbox & OriginTrail DKG thin-relays (zero heavy local servers required). Store real API keys inside Device Shield → Secret Vault so agents only ever see lt_vault_ placeholders."),
+            "LockTier protects 12 AI coding harnesses (Claude Code, Cursor, Codex, OpenCode/OpenChamber, Antigravity, Windsurf/Devin Desktop, Copilot CLI, Gemini CLI, Cline, ZCode, DeepSeek, T3 Code) and local MCP configs. A Complete install, the default in Windows Setup, includes them alongside Layer 13 Dual-Specialist Neural Pre-Execution and lightweight Blackbox & OriginTrail DKG thin-relays (zero heavy local servers required). Store real API keys inside Device Shield → Secret Vault so agents only ever see lt_vault_ placeholders."),
         new(
             "6. Safe Quarantine & 1-Click OS Hardening",
             "Suspicious downloads are safely isolated as .quar (never deleted) in LockTier Guard — click Restore & Trust if you want to keep a tool. Use Device Shield → OS Posture to audit and fix Windows/macOS/Linux hardening checks with 1 click."),
@@ -239,7 +239,7 @@ public sealed partial class SupportPageViewModel : PageViewModel
         catch (Exception exception) when (exception is
                      System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException)
         {
-            ActionStatus = "Windows could not open the link.";
+            ActionStatus = $"{PlatformText.OsName} could not open the link.";
         }
     }
 }

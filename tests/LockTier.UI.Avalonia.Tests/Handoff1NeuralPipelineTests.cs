@@ -64,14 +64,18 @@ public sealed class Handoff1NeuralPipelineTests
         SetField(client, "_sidecar", System.Diagnostics.Process.GetCurrentProcess());
         SetField(client, "_port", 45680);
         SetField(client, "_disposed", false);
+        SetField(client, "_textAgentEnabled", true);
+        SetField(client, "_endpointNetEnabled", true);
 
         var vm = Uninit<LockTierNeuralDashboardPageViewModel>();
         SetField(vm, "_client", client);
         SetField(vm, "_observedFlows", new ConcurrentDictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase));
         SetField(vm, "_entityAppPaths", new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase));
-        SetField(vm, "_entityProcessIds", new ConcurrentDictionary<string, int>(StringComparer.OrdinalIgnoreCase));
+        SetField(vm, "_entityProcessIdentities", new ConcurrentDictionary<string, LockTierNeuralDashboardPageViewModel.ObservedProcessIdentity>(StringComparer.OrdinalIgnoreCase));
         SetField(vm, "_disposed", false);
         SetField(vm, "_neuralEnabled", true);
+        SetField(vm, "_textAgentEnabled", true);
+        SetField(vm, "_endpointNetEnabled", true);
         SetField(vm, "_lastLiveHealthRefreshUtc", DateTimeOffset.UtcNow);
         return (vm, queue);
     }

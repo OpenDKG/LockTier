@@ -32,11 +32,12 @@ fail() {
 
 usage() {
     printf '%s\n' \
-        'Usage: install-from-github.sh [--profile <full|partial|slim|custom|enterprise>] [--full|--partial|--slim|--custom|--enterprise] [--license-file <path>] [--policy-file <path>]' \
+        'Usage: install-from-github.sh [--profile <full|partial|slim|ai-only|custom|enterprise>] [--full|--partial|--slim|--ai-only|--custom|--enterprise] [--license-file <path>] [--policy-file <path>]' \
         '  --profile <name>     Select a deployment profile (same as passing the matching flag below).' \
         '  --full (default)     Install all 13 layers ON: Firewall, Privacy DNS, Guard Block, Device Shield, LockTier Neural AI & AI agent hooks.' \
         '  --partial (--light)  Install all local shields + LockTier Neural AI without AI coding agent hooks.' \
-        '  --slim               Personal Essentials: Firewall, Privacy DNS, Guard, Device Shield & Neural AI (Simple UI; upgrade to Full in Settings).' \
+        '  --slim               Personal Essentials: Firewall, Privacy DNS, Guard, Device Shield & Neural AI (Mini UI; upgrade to Full in Settings).' \
+        '  --ai-only            AI Security Suite only (Gateway, DLP, MCP/Agent Guard, Vault & Neural AI; skips OS Firewall & Privacy DNS).' \
         '  --custom (--optional) Customize components (--with-blackbox|--with-dkg|--with-agent-hooks|--no-agent-hooks).' \
         '  --enterprise         Full suite + deploy /etc/locktier/license.key and/or /etc/locktier/managed-policy.json.'
 }
@@ -410,7 +411,19 @@ install_linux() {
     download_package '^locktier-firewall_[0-9]+\.[0-9]+\.[0-9]+(\+linux\.preview[0-9]+)?_amd64\.deb$' sha256sum
     chmod a+rx "$scratch"
     chmod a+r "$package"
-    sudo apt-get install -y "$package"
+    if [[ $mode == 'ai-only' ]]; then
+        # Pre-seed root-owned ai-only markers before APT runs postinst so locktierd is not installed/started.
+        sudo install -d -m 0755 -o root -g root /etc/locktier
+        printf '{"profile":"ai-only"}\n' | sudo tee /etc/locktier/install-profile.json >/dev/null
+        sudo chown root:root /etc/locktier/install-profile.json
+        sudo chmod 0644 /etc/locktier/install-profile.json
+        sudo touch /etc/locktier/ai-only
+        sudo chown root:root /etc/locktier/ai-only
+        sudo chmod 0644 /etc/locktier/ai-only
+        sudo LOCKTIER_PROFILE=ai-only apt-get install -y "$package"
+    else
+        sudo apt-get install -y "$package"
+    fi
     [[ -x /usr/bin/locktier-firewall ]] || fail 'The LockTier desktop launcher is missing.'
     provision_enterprise_unix_files
     /usr/bin/locktier-firewall --locktier-unix-agent-setup profile "$mode" >/dev/null 2>&1 || true
@@ -534,6 +547,12 @@ apply_profile() {
             install_dkg=false
             install_hooks=false
             ;;
+        ai-only|ai-devsecops)
+            mode='ai-only'
+            install_blackbox=false
+            install_dkg=false
+            install_hooks=true
+            ;;
         custom|optional)
             mode='custom'
             ;;
@@ -544,7 +563,7 @@ apply_profile() {
             install_hooks=true
             ;;
         *)
-            fail "Unknown profile: $1 (expected full, partial, slim, custom, or enterprise)."
+            fail "Unknown profile: $1 (expected full, partial, slim, ai-only, custom, or enterprise)."
             ;;
     esac
 }
@@ -578,6 +597,12 @@ while [[ $# -gt 0 ]]; do
             install_blackbox=false
             install_dkg=false
             install_hooks=false
+            ;;
+        --ai-only)
+            mode='ai-only'
+            install_blackbox=false
+            install_dkg=false
+            install_hooks=true
             ;;
         --enterprise)
             mode='enterprise'

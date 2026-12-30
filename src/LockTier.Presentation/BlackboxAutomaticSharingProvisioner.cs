@@ -67,6 +67,7 @@ public static class BlackboxAutomaticSharingProvisioner
             return true;
         }
         catch (Exception exception) when (exception is
+                     BlackboxSessionLockedException or
                      HttpRequestException or TaskCanceledException or InvalidDataException or System.Text.Json.JsonException)
         {
             return false;

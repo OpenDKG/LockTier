@@ -34,8 +34,8 @@ does not change the hosts file, firewall rules, agent configuration or certifica
   allowed queries, and has a clear action. It is deliberately not shared machine-wide because it is
   the only DNS data kept. This is the one deliberate DNS history exception; it is local and
   user-clearable. Recent blocks are refreshed every 2 seconds and can be **Allowed** or **Blocked**
-  directly from the row; a **Graph** action performs a user-triggered, read-only lookup against the
-  local Blackbox graph and reports Unknown when no entry/provenance is available. Allow adds the
+  directly from the row; a **Verify via Relay** action performs a user-triggered, read-only lookup
+  against LockTierGuard Relay (`guard.opendkg.org`) and reports Unknown when no entry is available. Allow adds the
   domain to the custom allowlist; Block removes it from the allowlist and adds it to the custom
   blocklist.
 - Application attribution is best-effort: LockTier maps the loopback UDP/TCP source port to the owning
@@ -104,7 +104,7 @@ pointed at `127.0.0.1` has no DoH template.
 ## What is not implemented
 
 - A WFP callout driver, hosts-file editing or LAN-wide resolver.
-- DNS-over-HTTPS, DNS-over-TLS or DNS-over-QUIC interception.
+- DNS-over-HTTPS (DoH) traffic interception (outbound non-system TCP/UDP port `853` DoT/DoQ bypass can be blocked via **Block DoT/DoQ (port 853)** without blocking `UDP 443`).
 - Full per-process attribution for every query: LockTier resolves the loopback source port through the
   Windows owner tables for **blocked** queries only. Protected or already-exited processes may show
   `unknown app`.
@@ -112,7 +112,7 @@ pointed at `127.0.0.1` has no DoH template.
 ## Manual use
 
 1. Start LockTier in service mode (`LockTier.Desktop.exe --service` or the bundled service).
-2. Open **Privacy Shield**, choose a profile and optional custom rules, then click **Apply settings**.
+2. Open **Privacy Shield**, choose a profile and optional custom rules (including **AI Telemetry** and **Block DoT/DoQ (port 853)**), then click **Save filter changes**.
 3. Start the resolver on port **53**. Port 53 is required for normal Windows DNS; another port is
    useful only for local testing.
 4. Before changing adapter DNS, note the existing DNS servers so they can be restored.

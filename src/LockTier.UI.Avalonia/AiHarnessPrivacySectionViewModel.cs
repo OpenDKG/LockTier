@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Collections.ObjectModel;
+using System.Net.Http;
+using System.Text.Json;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using LockTier.Presentation;
@@ -56,6 +59,11 @@ public sealed partial class AiHarnessHygieneRow : ObservableObject
 /// </summary>
 public sealed partial class AiHarnessPrivacySectionViewModel : ObservableObject
 {
+    private static readonly HttpClient SharedGatewayStatsHttpClient = new()
+    {
+        Timeout = TimeSpan.FromSeconds(2),
+    };
+
     private readonly AiHarnessPrivacyHygieneService _hygiene;
     private readonly AiHarnessBinaryWatcher _binaryWatcher;
 
@@ -66,7 +74,127 @@ public sealed partial class AiHarnessPrivacySectionViewModel : ObservableObject
         _hygiene = hygiene ?? new AiHarnessPrivacyHygieneService();
         _binaryWatcher = binaryWatcher ?? new AiHarnessBinaryWatcher();
         RefreshHygiene();
+        SelectedCanaryHarness = HygieneRows.FirstOrDefault(r => r.Detected && IsCanarySupportedHarness(r.HarnessId))?.HarnessId ?? "claude";
+        // Low-priority non-blocking passive binary baseline check on startup
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var scan = _binaryWatcher.Scan(initializeBaselineIfMissing: true);
+                PostToUi(() =>
+                {
+                    HasBinaryAdvisory = scan.HasAdvisory;
+                    BinaryWatchBadgeText = scan.HasAdvisory ? "ADVISORY" : "CLEAN";
+                    BinaryWatchSummaryText = scan.Summary;
+                });
+            }
+            catch
+            {
+            }
+        });
     }
+
+    private static void PostToUi(Action action)
+    {
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            action();
+        }
+        else
+        {
+            Dispatcher.UIThread.Post(action);
+        }
+    }
+
+    public IReadOnlyList<string> CanaryHarnessOptions { get; } = ["claude", "opencode", "codex", "gemini", "cursor"];
+
+    [ObservableProperty]
+    private string _selectedCanaryHarness = "claude";
+
+    [ObservableProperty]
+    private long _gatewayTelemetrySinkholed;
+
+    [ObservableProperty]
+    private long _gatewayDeviceChecksBlocked;
+
+    public string GatewayPrivacyCountersText =>
+        $"Gateway Shield: {GatewayTelemetrySinkholed} telemetry sinkholed (HTTP 204) · {GatewayDeviceChecksBlocked} device-check blocked (HTTP 403)";
+
+    partial void OnGatewayTelemetrySinkholedChanged(long value) => OnPropertyChanged(nameof(GatewayPrivacyCountersText));
+    partial void OnGatewayDeviceChecksBlockedChanged(long value) => OnPropertyChanged(nameof(GatewayPrivacyCountersText));
+
+    public void UpdateGatewayPrivacyCounters(long telemetrySinkholed, long deviceChecksBlocked)
+    {
+        PostToUi(() =>
+        {
+            GatewayTelemetrySinkholed = telemetrySinkholed;
+            GatewayDeviceChecksBlocked = deviceChecksBlocked;
+        });
+    }
+
+    /// <summary>
+    /// Reads live telemetry-sinkhole and device-check-block counters from the local loopback
+    /// LockTier AI Security Gateway <c>/_locktier/health</c> endpoint and updates the UI counters.
+    /// </summary>
+    public async Task<bool> RefreshGatewayPrivacyCountersAsync(
+        string? gatewayBaseUrl = null,
+        HttpClient? httpClient = null,
+        CancellationToken cancellationToken = default)
+    {
+        var baseText = string.IsNullOrWhiteSpace(gatewayBaseUrl)
+            ? "http://127.0.0.1:8787/"
+            : gatewayBaseUrl.Trim();
+        if (!Uri.TryCreate(baseText, UriKind.Absolute, out var baseUri) ||
+            !baseUri.IsLoopback ||
+            !string.Equals(baseUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var healthUri = new Uri(baseUri, "/_locktier/health");
+        try
+        {
+            var client = httpClient ?? SharedGatewayStatsHttpClient;
+            using var response = await client.GetAsync(healthUri, cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                return false;
+            }
+
+            var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("stats", out var stats) ||
+                stats.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            var telemetry = ReadCounter(stats, "TelemetrySinkholed", "telemetrySinkholed", "telemetry_sinkholed");
+            var deviceChecks = ReadCounter(stats, "DeviceChecksBlocked", "deviceChecksBlocked", "device_checks_blocked");
+            UpdateGatewayPrivacyCounters(telemetry, deviceChecks);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static long ReadCounter(JsonElement obj, params string[] names)
+    {
+        foreach (var name in names)
+        {
+            if (obj.TryGetProperty(name, out var prop) && prop.TryGetInt64(out var val))
+            {
+                return Math.Max(0, val);
+            }
+        }
+
+        return 0;
+    }
+
+    private static bool IsCanarySupportedHarness(string harnessId) =>
+        harnessId is "claude" or "opencode" or "codex" or "gemini" or "cursor";
 
     public ObservableCollection<AiHarnessHygieneRow> HygieneRows { get; } = [];
 
@@ -142,8 +270,8 @@ public sealed partial class AiHarnessPrivacySectionViewModel : ObservableObject
         }
 
         var res = _hygiene.Apply(row.HarnessId);
-        HygieneStatusText = res.Message;
         RefreshHygiene();
+        HygieneStatusText = res.Message;
     }
 
     [RelayCommand]
@@ -155,45 +283,66 @@ public sealed partial class AiHarnessPrivacySectionViewModel : ObservableObject
         }
 
         var res = _hygiene.Restore(row.HarnessId);
-        HygieneStatusText = res.Message;
         RefreshHygiene();
+        HygieneStatusText = res.Message;
     }
 
     [RelayCommand]
     private async Task ScanBinariesAsync()
     {
-        var scan = await Task.Run(() => _binaryWatcher.Scan(initializeBaselineIfMissing: true)).ConfigureAwait(true);
-        HasBinaryAdvisory = scan.HasAdvisory;
-        BinaryWatchBadgeText = scan.HasAdvisory ? "ADVISORY" : "CLEAN";
-        BinaryWatchSummaryText = scan.Summary;
+        try
+        {
+            var scan = await Task.Run(() => _binaryWatcher.Scan(initializeBaselineIfMissing: true)).ConfigureAwait(true);
+            HasBinaryAdvisory = scan.HasAdvisory;
+            BinaryWatchBadgeText = scan.HasAdvisory ? "ADVISORY" : "CLEAN";
+            BinaryWatchSummaryText = scan.Summary;
+        }
+        catch (Exception ex)
+        {
+            HasBinaryAdvisory = true;
+            BinaryWatchBadgeText = "ERROR";
+            BinaryWatchSummaryText = $"Binary scan failed: {ex.Message}";
+        }
     }
 
     [RelayCommand]
     private async Task AcceptBaselineAsync()
     {
-        var accepted = await Task.Run(() => _binaryWatcher.AcceptBaseline()).ConfigureAwait(true);
-        HasBinaryAdvisory = false;
-        BinaryWatchBadgeText = "CLEAN";
-        BinaryWatchSummaryText = accepted.Summary;
+        try
+        {
+            var accepted = await Task.Run(() => _binaryWatcher.AcceptBaseline()).ConfigureAwait(true);
+            HasBinaryAdvisory = false;
+            BinaryWatchBadgeText = "CLEAN";
+            BinaryWatchSummaryText = accepted.Summary;
+        }
+        catch (Exception ex)
+        {
+            HasBinaryAdvisory = true;
+            BinaryWatchBadgeText = "ERROR";
+            BinaryWatchSummaryText = $"Accept baseline failed: {ex.Message}";
+        }
     }
 
     [RelayCommand]
-    private async Task RunCanaryAuditAsync()
+    private async Task RunCanaryAuditAsync(string? harnessOverride = null)
     {
         if (IsCanaryRunning)
         {
             return;
         }
 
+        var targetHarness = !string.IsNullOrWhiteSpace(harnessOverride)
+            ? harnessOverride.Trim().ToLowerInvariant()
+            : (string.IsNullOrWhiteSpace(SelectedCanaryHarness) ? "claude" : SelectedCanaryHarness.Trim().ToLowerInvariant());
+
         IsCanaryRunning = true;
-        CanaryStatusText = "Running passive canary audit (zero MITM Root CA)…";
+        CanaryStatusText = $"Running 15s passive canary audit for '{targetHarness}' (zero MITM Root CA)…";
         try
         {
             var report = await Task.Run(() => AiHarnessCanaryInspector.RunAsync(
-                "custom",
-                idleSeconds: 0,
-                viaGateway: false,
-                customCommand: "echo OK")).ConfigureAwait(true);
+                targetHarness,
+                idleSeconds: 15,
+                viaGateway: false)).ConfigureAwait(true);
             CanaryStatusText = report.Summary;
         }
         catch (Exception ex)

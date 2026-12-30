@@ -225,7 +225,7 @@
                             <MenuItem Header="Copy domain"
                                       Command="{Binding $parent[ContextMenu].PlacementTarget.Tag.CopyBlockedDomainCommand}"
                                       CommandParameter="{Binding $parent[ContextMenu].PlacementTarget.DataContext}" />
-                            <MenuItem Header="Check in Blackbox graph"
+                            <MenuItem Header="Verify via LockTierGuard Relay"
                                       Command="{Binding $parent[ContextMenu].PlacementTarget.Tag.CheckGraphCommand}"
                                       CommandParameter="{Binding $parent[ContextMenu].PlacementTarget.DataContext.Latest}" />
                             <Separator />
@@ -244,8 +244,8 @@
                         <controls:LockTierSelectableTextBlock Grid.Column="2" Text="{Binding CategoryText}" FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                         <controls:LockTierSelectableTextBlock Grid.Column="3" Text="{Binding CountText}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.Accent}" VerticalAlignment="Center" />
                         <controls:LockTierSelectableTextBlock Grid.Column="4" Text="{Binding LastLocalDateTimeText}" Classes="mono" FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
-                        <Button Grid.Column="5" Content="Graph" Padding="8,2" Margin="4,0,0,0" FontSize="10.5"
-                                ToolTip.Tip="Look up this domain in the local Blackbox graph (read-only)."
+                        <Button Grid.Column="5" Content="Verify via Relay" Padding="8,2" Margin="4,0,0,0" FontSize="10.5"
+                                ToolTip.Tip="Verify via LockTierGuard Relay (sends domain to guard.opendkg.org)"
                                 Command="{Binding $parent[ItemsControl].DataContext.CheckGraphCommand}"
                                 CommandParameter="{Binding Latest}" />
                         <Button Grid.Column="6" Content="Allow" Padding="8,2" Margin="4,0,0,0" FontSize="10.5"
@@ -314,7 +314,7 @@
                                     <MenuItem Header="Copy domain"
                                               Command="{Binding $parent[ContextMenu].PlacementTarget.Tag.CopyBlockedDomainCommand}"
                                               CommandParameter="{Binding $parent[ContextMenu].PlacementTarget.DataContext}" />
-                                    <MenuItem Header="Check in Blackbox graph"
+                                    <MenuItem Header="Verify via LockTierGuard Relay"
                                               Command="{Binding $parent[ContextMenu].PlacementTarget.Tag.CheckGraphCommand}"
                                               CommandParameter="{Binding $parent[ContextMenu].PlacementTarget.DataContext.Latest}" />
                                     <Separator />
@@ -332,8 +332,8 @@
                                 <controls:LockTierSelectableTextBlock Grid.Column="1" Text="{Binding CategoryText}" FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                 <controls:LockTierSelectableTextBlock Grid.Column="2" Text="{Binding CountText}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.Accent}" VerticalAlignment="Center" />
                                 <controls:LockTierSelectableTextBlock Grid.Column="3" Text="{Binding LastLocalDateTimeText}" Classes="mono" FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
-                                <Button Grid.Column="4" Content="Graph" Padding="8,2" Margin="4,0,0,0" FontSize="10.5"
-                                        ToolTip.Tip="Look up this domain in the local Blackbox graph (read-only)."
+                                <Button Grid.Column="4" Content="Verify via Relay" Padding="8,2" Margin="4,0,0,0" FontSize="10.5"
+                                        ToolTip.Tip="Verify via LockTierGuard Relay (sends domain to guard.opendkg.org)"
                                         Command="{Binding $parent[UserControl].DataContext.CheckGraphCommand}"
                                         CommandParameter="{Binding Latest}" />
                                 <Button Grid.Column="5" Content="Allow" Padding="8,2" Margin="4,0,0,0" FontSize="10.5"

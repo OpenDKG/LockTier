@@ -65,41 +65,49 @@
         <Grid ColumnDefinitions="1.35*,16,1*">
           <StackPanel Grid.Column="0" Spacing="9" VerticalAlignment="Center">
             <controls:LockTierSelectableTextBlock Text="CATEGORY 01 · INTERFACE &amp; CONTROLS" Classes="kpi-label" />
-            <controls:LockTierSelectableTextBlock Text="Mini, Simple, or Advanced Mode" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
-            <controls:LockTierSelectableTextBlock Text="• Simple Mode (default): Clean everyday protection in plain language with zero technical clutter." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
-            <controls:LockTierSelectableTextBlock Text="• Mini Mode: Compact 6-shield widget (Agent, Guard, Neural, Device, Privacy, Network) that auto-fits your screen." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
-            <controls:LockTierSelectableTextBlock Text="• Advanced Mode: Full live dashboards, Neural AI, AI Agent hooks, Device Shield (Layers 10–12), and Enterprise governance." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+            <controls:LockTierSelectableTextBlock Text="Nano, Mini, Simple, or Advanced Mode" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
+            <controls:LockTierSelectableTextBlock Text="• Mini Mode (default): Compact 6-shield radial HUD (Agent, Guard, Neural, Device, Privacy, Network) that auto-fits your screen." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+            <controls:LockTierSelectableTextBlock Text="• Nano Mode: Ultra-compact radial defense ring + system-tray popover for instant status and 1-click Pause/Resume." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+            <controls:LockTierSelectableTextBlock Text="• Simple Mode: Clean everyday protection in plain language with zero technical clutter." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+            <controls:LockTierSelectableTextBlock Text="• Advanced Mode: Full live dashboards, Dual-Specialist Neural AI, AI Agent hooks, Device Shield (Layers 10–12), and Enterprise governance." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
             <controls:LockTierSelectableTextBlock Text="• Top DEFENSE Switch &amp; Notify On/Off: One click toggles all core shields together, and every dashboard has its own Notify On / Off switch." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
           </StackPanel>
           <Border Grid.Column="2" Background="{DynamicResource LockTier.SurfaceAlt}" BorderBrush="{DynamicResource LockTier.BorderStrong}" BorderThickness="1" CornerRadius="8" Padding="14" VerticalAlignment="Center">
             <StackPanel Spacing="10">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <PathIcon Width="13" Height="13" Foreground="{DynamicResource LockTier.Accent}" Data="{DynamicResource LockTier.Icon.Home}" />
-                <TextBlock Text="3 INTERFACE MODES + MASTER SWITCH" FontSize="9.5" FontWeight="SemiBold" LetterSpacing="1.1" Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
+                <TextBlock Text="4 INTERFACE MODES + MASTER SWITCH" FontSize="9.5" FontWeight="SemiBold" LetterSpacing="1.1" Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
               </StackPanel>
-              <Grid ColumnDefinitions="*,8,*,8,*">
-                <Border Grid.Column="0" Background="{DynamicResource LockTier.Surface}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="6" Padding="9,8">
+              <UniformGrid Columns="2" Margin="-4">
+                <Border Margin="4" Background="{DynamicResource LockTier.Surface}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="6" Padding="9,8">
                   <StackPanel Spacing="2">
-                    <TextBlock Text="MINI" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource LockTier.Accent}" />
-                    <TextBlock Text="6-shield widget" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
-                    <TextBlock Text="Auto-sized HUD" FontSize="9" Foreground="{DynamicResource LockTier.TextMuted}" />
+                    <TextBlock Text="NANO" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource LockTier.Accent}" />
+                    <TextBlock Text="Radial tray ring" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
+                    <TextBlock Text="320px HUD + popover" FontSize="9" Foreground="{DynamicResource LockTier.TextMuted}" />
                   </StackPanel>
                 </Border>
-                <Border Grid.Column="2" Background="{DynamicResource LockTier.Surface}" BorderBrush="{DynamicResource LockTier.Success}" BorderThickness="1.2" CornerRadius="6" Padding="9,8">
+                <Border Margin="4" Background="{DynamicResource LockTier.Surface}" BorderBrush="{DynamicResource LockTier.Success}" BorderThickness="1.2" CornerRadius="6" Padding="9,8">
                   <StackPanel Spacing="2">
-                    <TextBlock Text="SIMPLE" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource LockTier.Success}" />
+                    <TextBlock Text="MINI (DEFAULT)" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource LockTier.Success}" />
+                    <TextBlock Text="6-shield HUD" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
+                    <TextBlock Text="Auto-sized overview" FontSize="9" Foreground="{DynamicResource LockTier.TextMuted}" />
+                  </StackPanel>
+                </Border>
+                <Border Margin="4" Background="{DynamicResource LockTier.Surface}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="6" Padding="9,8">
+                  <StackPanel Spacing="2">
+                    <TextBlock Text="SIMPLE" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource LockTier.Accent}" />
                     <TextBlock Text="Everyday home" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
                     <TextBlock Text="Plain-English view" FontSize="9" Foreground="{DynamicResource LockTier.TextMuted}" />
                   </StackPanel>
                 </Border>
-                <Border Grid.Column="4" Background="{DynamicResource LockTier.Surface}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="6" Padding="9,8">
+                <Border Margin="4" Background="{DynamicResource LockTier.Surface}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="6" Padding="9,8">
                   <StackPanel Spacing="2">
                     <TextBlock Text="ADVANCED" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource LockTier.Accent}" />
                     <TextBlock Text="Full dashboards" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
                     <TextBlock Text="All 13 layers + logs" FontSize="9" Foreground="{DynamicResource LockTier.TextMuted}" />
                   </StackPanel>
                 </Border>
-              </Grid>
+              </UniformGrid>
               <Border Background="{DynamicResource LockTier.Surface}" BorderBrush="{DynamicResource LockTier.Success}" BorderThickness="1" CornerRadius="6" Padding="10,8">
                 <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
                   <Ellipse Grid.Column="0" Width="9" Height="9" Fill="{DynamicResource LockTier.Success}" VerticalAlignment="Center" />
@@ -210,7 +218,7 @@
           <StackPanel Grid.Column="0" Spacing="9" VerticalAlignment="Center">
             <controls:LockTierSelectableTextBlock Text="CATEGORY 04 · LAYERS 3–5 GUARD &amp; QUARANTINE" Classes="kpi-label" />
             <controls:LockTierSelectableTextBlock Text="LockTier Guard, Anti-Ransomware &amp; Quarantine" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
-            <controls:LockTierSelectableTextBlock Text="• Ultra-Fast Local Bloom Filter (~0.01 ms): Checks downloads, hashes, and domains locally against 307,000+ signed threat indicators." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+            <controls:LockTierSelectableTextBlock Text="• Ultra-Fast Local Bloom Filter (~0.01 ms): Checks downloads, hashes, and domains locally against 328,900+ signed threat indicators." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
             <controls:LockTierSelectableTextBlock Text="• Safe Quarantine (.quar): Malicious downloads are isolated (never auto-deleted). Click Restore &amp; Trust if you intentionally want to keep a tool." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
             <controls:LockTierSelectableTextBlock Text="• One-Click Verification: Use Run Full Scan or Test Shield on LockTier Guard Dashboard anytime to verify active blocking." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
           </StackPanel>
@@ -223,7 +231,7 @@
               <Border Background="{DynamicResource LockTier.Surface}" BorderBrush="{DynamicResource LockTier.Accent}" BorderThickness="1" CornerRadius="6" Padding="10,8">
                 <StackPanel Spacing="2">
                   <TextBlock Text="Local TUF-Signed Bloom Index (~0.01 ms)" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
-                  <TextBlock Text="307,000+ Malware, Ransomware, Phishing &amp; AI Supply-Chain IOCs" FontSize="9.5" Foreground="{DynamicResource LockTier.TextMuted}" />
+                  <TextBlock Text="328,900+ Malware, Ransomware, Phishing &amp; AI Supply-Chain IOCs" FontSize="9.5" Foreground="{DynamicResource LockTier.TextMuted}" />
                 </StackPanel>
               </Border>
               <Border Background="{DynamicResource LockTier.Surface}" BorderBrush="{DynamicResource LockTier.Critical}" BorderThickness="1" CornerRadius="6" Padding="10,8">
@@ -251,7 +259,7 @@
           <StackPanel Grid.Column="0" Spacing="9" VerticalAlignment="Center">
             <controls:LockTierSelectableTextBlock Text="CATEGORY 05 · LAYERS 6–9 AI AGENT &amp; MCP SHIELD" Classes="kpi-label" />
             <controls:LockTierSelectableTextBlock Text="AI Agent Hooks, MCP Guard &amp; Payment Guard" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
-            <controls:LockTierSelectableTextBlock Text="• Pre-Tool Hooks (12 Harnesses) + Native Neural Pre-Exec: Guards Claude Code, Cursor, Codex, OpenCode/OpenChamber, Antigravity, Windsurf, Copilot CLI, Gemini CLI, Cline, ZCode, DeepSeek Harness, and T3 Code — evaluating multi-step risk in ~2–3 ms before execution alongside lightweight Blackbox &amp; DKG thin-relays." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+            <controls:LockTierSelectableTextBlock Text="• Pre-Tool Hooks (12 Harnesses) + Dual-Specialist Neural Pre-Exec: Guards Claude Code, Cursor, Codex, OpenCode/OpenChamber, Antigravity, Windsurf / Devin Desktop, Copilot CLI, Gemini CLI, Cline, ZCode, DeepSeek Harness, and T3 Code — evaluating multi-step risk in ~2–3 ms before execution alongside lightweight Blackbox &amp; DKG thin-relays." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
             <controls:LockTierSelectableTextBlock Text="• Live Activity &amp; Test Guard: Blocked actions highlight in red, flagged warnings in amber. Click Test guard on Agent Dashboard to verify protection live." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
             <controls:LockTierSelectableTextBlock Text="• MCP &amp; Multi-Rail Payment Guard: Detects hidden Unicode prompt injection, MCP rug-pull drift, unpinned npx @latest packages, and unauthorized x402, ERC-8183, or Stripe MPP spending." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
           </StackPanel>
@@ -264,7 +272,7 @@
               <Border Background="{DynamicResource LockTier.Surface}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="6" Padding="10,8">
                 <StackPanel Spacing="3">
                   <TextBlock Text="Protected AI Coding Agents (12 Harnesses)" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
-                  <TextBlock Text="Claude Code · Cursor · Codex · OpenCode · Antigravity · Windsurf · Copilot CLI · Gemini CLI · Cline · ZCode · DeepSeek · T3 Code" FontSize="9.5" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+                  <TextBlock Text="Claude Code · Cursor · Codex · OpenCode · Antigravity · Windsurf/Devin Desktop · Copilot CLI · Gemini CLI · Cline · ZCode · DeepSeek · T3 Code" FontSize="9.5" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
                 </StackPanel>
               </Border>
               <Grid ColumnDefinitions="*,10,*">
@@ -335,10 +343,10 @@
         <Grid ColumnDefinitions="1.35*,16,1*">
           <StackPanel Grid.Column="0" Spacing="9" VerticalAlignment="Center">
             <controls:LockTierSelectableTextBlock Text="CATEGORY 07 · LAYER 13 LOCAL BEHAVIORAL AI" Classes="kpi-label" />
-            <controls:LockTierSelectableTextBlock Text="Neural Dashboard — Local CPU Threat Detection" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
-            <controls:LockTierSelectableTextBlock Text="• 99.9% Local CPU + Strict Offline Ready: Runs an ECDSA P-256 signed local behavioral model on your CPU (~2–3 ms latency, bounded local memory, zero console windows). Optional zero-PII Edge verification disables automatically in Strict Offline Mode." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
-            <controls:LockTierSelectableTextBlock Text="• Active Across 3 Surfaces: Guards AI Agent/MCP pre-execution trajectories, Layer 10 grey-zone ClickFix clipboard lures, and OS behavioral telemetry across 7 stealth attack families." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
-            <controls:LockTierSelectableTextBlock Text="• Safe &amp; Reversible: Never terminates processes automatically. Inspect signals in plain English, allowlist benign tools in 1 click, or confirm Safe Quarantine for local files." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+            <controls:LockTierSelectableTextBlock Text="Neural Dashboard — Dual-Specialist Local CPU Threat Detection" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
+            <controls:LockTierSelectableTextBlock Text="• Dual-Specialist Local CPU + Strict Offline Ready: Runs ECDSA P-256 signed local behavioral models on your CPU (~2–3 ms latency, bounded local memory, zero console windows). Optional zero-PII Edge verification disables automatically in Strict Offline Mode." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+            <controls:LockTierSelectableTextBlock Text="• Active Across 6 Surfaces: Guards AI Agent/MCP pre-execution trajectories, Layer 10 grey-zone ClickFix/ConsentFix clipboard lures, OS process/command-line telemetry, downloads &amp; quarantine, browser/IDE extensions, and network/DNS anomalies across 7 stealth attack families." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+            <controls:LockTierSelectableTextBlock Text="• Active Containment &amp; Allow Script SHA-256: Inspect signals in plain English, allowlist verified scripts by SHA-256 in 1 click (Allow Script SHA-256), or use user-confirmed Active Containment &amp; Safe Quarantine (.quar)." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
             <controls:LockTierSelectableTextBlock Text="• Opt-in Zero-PII Sharing: OFF by default. If enabled, shares only fixed attack-family counts (0 user data) to the LockTier Neural AI cluster on guard.opendkg.org." FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
           </StackPanel>
           <Border Grid.Column="2" Background="{DynamicResource LockTier.SurfaceAlt}" BorderBrush="{DynamicResource LockTier.BorderStrong}" BorderThickness="1" CornerRadius="8" Padding="14" VerticalAlignment="Center">
@@ -361,8 +369,8 @@
               </Border>
               <Border Background="{DynamicResource LockTier.Surface}" BorderBrush="{DynamicResource LockTier.Success}" BorderThickness="1" CornerRadius="6" Padding="10,7">
                 <StackPanel Spacing="2">
-                  <TextBlock Text="USER-CONFIRMED SAFE QUARANTINE &amp; ALLOWLIST" FontSize="9" FontWeight="Bold" Foreground="{DynamicResource LockTier.Success}" />
-                  <TextBlock Text="Never auto-kills · 1-click Mark Benign or Confirmed .quar Isolation" FontSize="9.5" Foreground="{DynamicResource LockTier.TextPrimary}" TextWrapping="Wrap" />
+                  <TextBlock Text="ACTIVE CONTAINMENT &amp; ALLOW SCRIPT SHA-256" FontSize="9" FontWeight="Bold" Foreground="{DynamicResource LockTier.Success}" />
+                  <TextBlock Text="1-click Allow Script SHA-256 · Confirmed .quar Isolation" FontSize="9.5" Foreground="{DynamicResource LockTier.TextPrimary}" TextWrapping="Wrap" />
                 </StackPanel>
               </Border>
             </StackPanel>

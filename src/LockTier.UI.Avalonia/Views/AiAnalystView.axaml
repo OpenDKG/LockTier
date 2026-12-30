@@ -161,7 +161,7 @@
             <Button Command="{Binding SetSeverityFilterCommand}" CommandParameter="High"
                     Classes.primary="{Binding IsHighFilter}" Padding="11,4" FontSize="11" Margin="0,0,6,0">
               <StackPanel Orientation="Horizontal" Spacing="6">
-                <Ellipse Width="7" Height="7" Fill="#F97316" VerticalAlignment="Center" />
+                <Ellipse Width="7" Height="7" Fill="{DynamicResource LockTier.Warning}" VerticalAlignment="Center" />
                 <TextBlock Text="{Binding HighFilterLabel}" VerticalAlignment="Center" />
               </StackPanel>
             </Button>

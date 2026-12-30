@@ -22,6 +22,7 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
     private readonly Action? _prepareForInspect;
     private bool _disposed;
     private bool _isTogglingPauseAll;
+    private bool _clipboardWasEnabledBeforePause;
 
     public NanoHomePageViewModel(
         MiniHomePageViewModel mini,
@@ -285,14 +286,14 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
         switch (shieldId.ToLowerInvariant())
         {
             case "firewall":
-                if (!Mini.Firewall.ShieldEnabled && Mini.ToggleShieldCommand.CanExecute(null))
+                if (!Mini.IsAiOnlyInstallProfile && !Mini.Firewall.ShieldEnabled && Mini.ToggleShieldCommand.CanExecute(null))
                 {
                     await Mini.ToggleShieldCommand.ExecuteAsync(null).ConfigureAwait(true);
                 }
                 break;
 
             case "privacy":
-                if (!Mini.PrivacyShield.Enabled && Mini.TogglePrivacyCommand.CanExecute(null))
+                if (!Mini.IsAiOnlyInstallProfile && !Mini.PrivacyShield.Enabled && Mini.TogglePrivacyCommand.CanExecute(null))
                 {
                     await Mini.TogglePrivacyCommand.ExecuteAsync(null).ConfigureAwait(true);
                 }
@@ -342,12 +343,12 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
             var resume = IsAllPaused;
             if (resume)
             {
-                if (!Mini.Firewall.ShieldEnabled && Mini.ToggleShieldCommand.CanExecute(null))
+                if (!Mini.IsAiOnlyInstallProfile && !Mini.Firewall.ShieldEnabled && Mini.ToggleShieldCommand.CanExecute(null))
                 {
                     await Mini.ToggleShieldCommand.ExecuteAsync(null).ConfigureAwait(true);
                 }
 
-                if (!Mini.PrivacyShield.Enabled && Mini.CanTogglePrivacy && Mini.TogglePrivacyCommand.CanExecute(null))
+                if (!Mini.IsAiOnlyInstallProfile && !Mini.PrivacyShield.Enabled && Mini.CanTogglePrivacy && Mini.TogglePrivacyCommand.CanExecute(null))
                 {
                     await Mini.TogglePrivacyCommand.ExecuteAsync(null).ConfigureAwait(true);
                 }
@@ -357,9 +358,16 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
                     Mini.ToggleThreatShieldModeCommand.Execute(null);
                 }
 
-                if (!Mini.IsAgentGuardBlock && Mini.ToggleAgentGuardModeCommand.CanExecute(null))
+                if (!Mini.IsSlimInstallProfile && !Mini.IsAgentGuardBlock)
                 {
-                    Mini.ToggleAgentGuardModeCommand.Execute(null);
+                    if (Mini.Agents.Security.SetBlackboxModeCommand.CanExecute("block"))
+                    {
+                        await Mini.Agents.Security.SetBlackboxModeCommand.ExecuteAsync("block").ConfigureAwait(true);
+                    }
+                    else if (Mini.ToggleAgentGuardModeCommand.CanExecute(null))
+                    {
+                        Mini.ToggleAgentGuardModeCommand.Execute(null);
+                    }
                 }
 
                 if (Mini.HasNeural && !Mini.IsNeuralOn && Mini.ToggleNeuralCommand.CanExecute(null))
@@ -371,17 +379,32 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
                 {
                     Mini.ToggleDeviceShieldCommand.Execute(null);
                 }
+                else if (_clipboardWasEnabledBeforePause && Mini.ThreatShield is { ClipboardShieldEnabled: false })
+                {
+                    Mini.ThreatShield.ClipboardShieldEnabled = true;
+                }
+
+                _clipboardWasEnabledBeforePause = false;
             }
             else
             {
-                if (Mini.Firewall.ShieldEnabled && Mini.ToggleShieldCommand.CanExecute(null))
+                _clipboardWasEnabledBeforePause = Mini.ThreatShield?.ClipboardShieldEnabled == true;
+
+                if (!Mini.IsAiOnlyInstallProfile && Mini.Firewall.ShieldEnabled && Mini.ToggleShieldCommand.CanExecute(null))
                 {
                     await Mini.ToggleShieldCommand.ExecuteAsync(null).ConfigureAwait(true);
                 }
 
-                if (Mini.PrivacyShield.Enabled && Mini.CanTogglePrivacy && Mini.TogglePrivacyCommand.CanExecute(null))
+                if (!Mini.IsAiOnlyInstallProfile)
                 {
-                    await Mini.TogglePrivacyCommand.ExecuteAsync(null).ConfigureAwait(true);
+                    if (Mini.PrivacyShield.Enabled && Mini.CanTogglePrivacy && Mini.TogglePrivacyCommand.CanExecute(null))
+                    {
+                        await Mini.TogglePrivacyCommand.ExecuteAsync(null).ConfigureAwait(true);
+                    }
+                    else if (Mini.PrivacyShield.IsProtectionOn && Mini.PrivacyShield.SetProtectionOffCommand.CanExecute(null))
+                    {
+                        await Mini.PrivacyShield.SetProtectionOffCommand.ExecuteAsync(null).ConfigureAwait(true);
+                    }
                 }
 
                 if (Mini.ThreatShield is { IsBlockMode: true } && Mini.ToggleThreatShieldModeCommand.CanExecute(null))
@@ -389,9 +412,16 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
                     Mini.ToggleThreatShieldModeCommand.Execute(null);
                 }
 
-                if (Mini.IsAgentGuardBlock && Mini.ToggleAgentGuardModeCommand.CanExecute(null))
+                if (!Mini.IsSlimInstallProfile && !Mini.Agents.Security.BlackboxModeIsOff)
                 {
-                    Mini.ToggleAgentGuardModeCommand.Execute(null);
+                    if (Mini.Agents.Security.SetBlackboxModeCommand.CanExecute("off"))
+                    {
+                        await Mini.Agents.Security.SetBlackboxModeCommand.ExecuteAsync("off").ConfigureAwait(true);
+                    }
+                    else if (Mini.IsAgentGuardBlock && Mini.ToggleAgentGuardModeCommand.CanExecute(null))
+                    {
+                        Mini.ToggleAgentGuardModeCommand.Execute(null);
+                    }
                 }
 
                 if (Mini.HasNeural && Mini.IsNeuralOn && Mini.ToggleNeuralCommand.CanExecute(null))
@@ -403,7 +433,14 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
                 {
                     Mini.ToggleDeviceShieldCommand.Execute(null);
                 }
+
+                if (Mini.ThreatShield is { ClipboardShieldEnabled: true })
+                {
+                    Mini.ThreatShield.ClipboardShieldEnabled = false;
+                }
             }
+
+            Mini.SyncRadialCockpitState();
         }
         finally
         {
@@ -452,6 +489,8 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
             case null or "":
             case nameof(MiniHomePageViewModel.DefenseRingSegments):
             case nameof(MiniHomePageViewModel.ActiveShieldsCount):
+            case nameof(MiniHomePageViewModel.TotalShieldsCount):
+            case nameof(MiniHomePageViewModel.IsSlimInstallProfile):
             case nameof(MiniHomePageViewModel.TotalBlockedCount):
             case nameof(MiniHomePageViewModel.ActivityPulseRatio):
             case nameof(MiniHomePageViewModel.SelectedShieldId):
@@ -474,6 +513,7 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
     {
         OnPropertyChanged(nameof(DefenseRingSegments));
         OnPropertyChanged(nameof(ActiveShieldsCount));
+        OnPropertyChanged(nameof(TotalShieldsCount));
         OnPropertyChanged(nameof(TotalBlockedCount));
         OnPropertyChanged(nameof(TotalBlockedText));
         OnPropertyChanged(nameof(ActivityPulseRatio));

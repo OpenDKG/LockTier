@@ -92,8 +92,8 @@ locktier inspect opencode --via-gateway --json
 # Zero-PII Redacted Diagnostics (enum-only fields + verified signed model version)
 locktier diagnostics --redact --last 25
 
-# AI-Only Profile Gateway (no OS firewall/DNS modifications; telemetry sinkhole + device-check block enabled)
-locktier gateway --profile ai-only --upstream https://api.anthropic.com --listen http://127.0.0.1:8787/ --mode block --redact
+# Local AI Security Gateway (no OS firewall/DNS modifications; telemetry sinkhole + device-check block enabled)
+locktier gateway --upstream https://api.anthropic.com --listen http://127.0.0.1:8787/ --mode block --redact
 ```
 
 ### 1. Start the Gateway

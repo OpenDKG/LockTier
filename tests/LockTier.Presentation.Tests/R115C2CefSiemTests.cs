@@ -87,7 +87,7 @@ public sealed class R115C2CefSiemTests
 
         Assert.DoesNotContain('\r', line);
         Assert.DoesNotContain('\n', line);
-        Assert.StartsWith("CEF:0|OpenDKG|LockTier|1.3|", line, StringComparison.Ordinal);
+        Assert.StartsWith("CEF:0|OpenDKG|LockTier|1.4|", line, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -106,7 +106,7 @@ public sealed class R115C2CefSiemTests
             timestampUtc: DateTimeOffset.FromUnixTimeMilliseconds(1766620800000));
 
         Assert.True(line.Length <= 2048, $"CEF line was not bounded (length {line.Length}).");
-        Assert.StartsWith("CEF:0|OpenDKG|LockTier|1.3|", line, StringComparison.Ordinal);
+        Assert.StartsWith("CEF:0|OpenDKG|LockTier|1.4|", line, StringComparison.Ordinal);
         Assert.DoesNotContain('\r', line);
         Assert.DoesNotContain('\n', line);
     }
@@ -115,10 +115,10 @@ public sealed class R115C2CefSiemTests
     public void FormatDetection_HandlesNullEmptyNegativeSeverityAndUnicodeSurrogateEdgeCases()
     {
         var defaults = CefSiemFormatter.FormatDetection(null!, null!, -25, null!, timestampUtc: DateTimeOffset.UnixEpoch);
-        Assert.StartsWith("CEF:0|OpenDKG|LockTier|1.3|LT-EVENT|LockTier Detection|0|rt=0 act=observed", defaults, StringComparison.Ordinal);
+        Assert.StartsWith("CEF:0|OpenDKG|LockTier|1.4|LT-EVENT|LockTier Detection|0|rt=0 act=observed", defaults, StringComparison.Ordinal);
 
         var clamped = CefSiemFormatter.FormatDetection("", " ", 25, "", "", "", "", DateTimeOffset.UnixEpoch);
-        Assert.StartsWith("CEF:0|OpenDKG|LockTier|1.3|LT-EVENT|LockTier Detection|10|rt=0 act=observed", clamped, StringComparison.Ordinal);
+        Assert.StartsWith("CEF:0|OpenDKG|LockTier|1.4|LT-EVENT|LockTier Detection|10|rt=0 act=observed", clamped, StringComparison.Ordinal);
 
         var edge = CefSiemFormatter.FormatDetection(
             signatureId: "LT-\uD800-1",
@@ -132,7 +132,7 @@ public sealed class R115C2CefSiemTests
 
         Assert.True(IsWellFormedUtf16(edge), "CEF output contains an unpaired UTF-16 surrogate.");
         Assert.Contains("detail\U0001F600ok", edge, StringComparison.Ordinal);
-        Assert.StartsWith("CEF:0|OpenDKG|LockTier|1.3|", edge, StringComparison.Ordinal);
+        Assert.StartsWith("CEF:0|OpenDKG|LockTier|1.4|", edge, StringComparison.Ordinal);
         Assert.DoesNotContain('\r', edge);
         Assert.DoesNotContain('\n', edge);
 
@@ -208,7 +208,7 @@ public sealed class R115C2CefSiemTests
                 DateTimeOffset.FromUnixTimeMilliseconds(rng.NextInt64(-62_135_596_800_000L, 253_402_300_799_000L)));
 
             Assert.True(line.Length <= 2048, $"Iteration {iteration}: CEF line length {line.Length} exceeded bound.");
-            Assert.StartsWith("CEF:0|OpenDKG|LockTier|1.3|", line, StringComparison.Ordinal);
+            Assert.StartsWith("CEF:0|OpenDKG|LockTier|1.4|", line, StringComparison.Ordinal);
             Assert.Contains($"|{Math.Clamp(severity, 0, 10)}|rt=", line, StringComparison.Ordinal);
             Assert.True(IsWellFormedUtf16(line), $"Iteration {iteration}: unpaired surrogate emitted.");
             Assert.DoesNotContain('\r', line);
@@ -261,7 +261,7 @@ public sealed class R115C2CefSiemTests
             timestampUtc: DateTimeOffset.FromUnixTimeMilliseconds(1766620800000));
 
         // CEF header: backslash escaped first, then pipe; CR/LF become spaces (not new records).
-        Assert.StartsWith("CEF:0|OpenDKG|LockTier|1.3|LT-A\\|B\\\\C|Head\\|er\\\\Name  Injected=1|9|rt=1766620800000 act=blocked", line, StringComparison.Ordinal);
+        Assert.StartsWith("CEF:0|OpenDKG|LockTier|1.4|LT-A\\|B\\\\C|Head\\|er\\\\Name  Injected=1|9|rt=1766620800000 act=blocked", line, StringComparison.Ordinal);
         // CEF extension: backslash and equals escaped.
         Assert.Contains("cat=cat\\=eq\\\\bs|pipe", line, StringComparison.Ordinal);
         Assert.Contains("sproc=tool\\=eq\\\\bs", line, StringComparison.Ordinal);

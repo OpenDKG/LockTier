@@ -24,7 +24,7 @@ internal static class SetupProfileCatalog
             InstalledItems:
             [
                 "LockTier Windows Service & Outbound Firewall Shield (ON)",
-                "Privacy Shield DNS-over-HTTPS Ad & Tracker Blocker (ON, Strict)",
+                "Privacy Shield DNS-over-HTTPS Ad & Tracker Blocker (ON, Balanced)",
                 "Guard Dashboard (307k+ TUF-signed Bloom, Block mode + Safe Quarantine)",
                 "Device Shield (ClickFix Fake-CAPTCHA, Crypto-Clipper & Layer 12 OS Hardening)",
                 "LockTier Neural AI (Local CPU ONNX behavioral guard + Auto-Sync ON)",
@@ -50,7 +50,7 @@ internal static class SetupProfileCatalog
             InstalledItems:
             [
                 "LockTier Windows Service & Outbound Firewall Shield (ON)",
-                "Privacy Shield DNS-over-HTTPS Ad & Tracker Blocker (ON, Strict)",
+                "Privacy Shield DNS-over-HTTPS Ad & Tracker Blocker (ON, Balanced)",
                 "Guard Dashboard (Block mode + Safe Quarantine + Downloads/Extension scan)",
                 "Device Shield (ClickFix, Crypto-Clipper & OS Hardening)",
                 "LockTier Neural AI (Local CPU ONNX + Auto-Sync ON)",
@@ -71,7 +71,7 @@ internal static class SetupProfileCatalog
             Name: "Slim (Personal Essentials)",
             Badge: "PERSONAL",
             Tagline: "Clean, distraction-free personal PC security — zero Enterprise or AI developer clutter.",
-            Footprint: "~42 MB disk · ~60 MB RAM · Opens directly in Simple Mode",
+            Footprint: "~42 MB disk · ~60 MB RAM · Opens directly in Mini Mode",
             InstalledItems:
             [
                 "Outbound Firewall Shield (ON — simple Allow/Block prompts)",
@@ -79,7 +79,7 @@ internal static class SetupProfileCatalog
                 "Guard Dashboard (Block mode + 1-click Safe Quarantine Vault)",
                 "Device Shield (ClickFix Fake-CAPTCHA & Crypto-Clipper protection)",
                 "LockTier Neural AI (Zero-config local behavioral AI + Auto-Sync ON)",
-                "Streamlined Simple UI with 'Update to Full Version' in Settings",
+                "Streamlined Mini UI with 'Update to Full Version' in Settings",
             ],
             ProtectedAgainst:
             [
@@ -113,6 +113,29 @@ internal static class SetupProfileCatalog
                 "Shadow MCP servers & unapproved AI tool chains across developer fleets",
             ],
             NotIncludedNote: "Works both interactively here and headlessly via /silent --accept-risk --no-launch --enterprise --license-file=... --policy-file=..."),
+
+        SetupInstallMode.AiOnly => new SetupProfileDetails(
+            Mode: SetupInstallMode.AiOnly,
+            Name: "AI Guard Only",
+            Badge: "ZERO-CONFLICT",
+            Tagline: "Pure AI Agent Guard, MCP Firewall & Neural AI — zero OS firewall or DNS changes.",
+            Footprint: "~38 MB disk · ~55 MB RAM · Zero Windows Service / WFP / DNS hooks",
+            InstalledItems:
+            [
+                "AI Agent Guard (Block mode) + hooks for 11 coding agents & MCP Guard",
+                "LockTier Neural AI (Local CPU ONNX behavioral guard + Auto-Sync ON)",
+                "Device Shield (ClickFix Fake-CAPTCHA & Crypto-Clipper protection)",
+                "Guard Dashboard (307k+ TUF-signed Bloom + Safe Quarantine Vault)",
+                "CLI & MCP Guard sidecar tools without touching OS firewall or DNS",
+            ],
+            ProtectedAgainst:
+            [
+                "Rogue AI agent shell/credential reads, prompt injection & supply-chain MCPs",
+                "Fake-CAPTCHA ClickFix shell lures & silent crypto wallet clipboard swaps",
+                "Multi-step stealth / zero-day behavior locally on CPU (~2 ms, 0 cloud calls)",
+                "Malicious downloads & IDE/browser extensions alongside existing EDR/VPN",
+            ],
+            NotIncludedNote: "OS Outbound Firewall Shield & Privacy Shield DNS are intentionally omitted for zero-conflict coexistence with existing corporate EDR/VPN suites."),
 
         _ => new SetupProfileDetails(
             Mode: SetupInstallMode.Optional,

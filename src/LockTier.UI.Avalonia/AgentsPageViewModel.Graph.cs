@@ -139,6 +139,11 @@ public sealed partial class AgentsPageViewModel
             return;
         }
 
+        if (IsBlackboxApiLockedActive(DateTimeOffset.UtcNow))
+        {
+            return;
+        }
+
         // Do not attempt loopback POSTs to 127.0.0.1:9700 when running in lightweight native mode without a local Blackbox node.
         if (_useLightweightFallback && !await LocalModuleRuntime.IsPortListeningAsync(LocalModuleRuntime.BlackboxPort, timeoutMilliseconds: 100, _lifetime.Token).ConfigureAwait(true))
         {
@@ -191,6 +196,11 @@ public sealed partial class AgentsPageViewModel
         catch (Exception exception) when (exception is
             HttpRequestException or TaskCanceledException or InvalidDataException or System.Text.Json.JsonException)
         {
+            if (IsSessionLockedException(exception))
+            {
+                MarkBlackboxApiLocked(DateTimeOffset.UtcNow);
+            }
+
             AutoSyncStatusText = $"Auto-sync could not reach the dashboard: {exception.Message}";
         }
         finally
@@ -234,6 +244,11 @@ public sealed partial class AgentsPageViewModel
         catch (Exception exception) when (exception is
             HttpRequestException or TaskCanceledException or InvalidDataException or System.Text.Json.JsonException)
         {
+            if (IsSessionLockedException(exception))
+            {
+                MarkBlackboxApiLocked(DateTimeOffset.UtcNow);
+            }
+
             return BlackboxLocalState.TryReadSync();
         }
     }
@@ -250,6 +265,11 @@ public sealed partial class AgentsPageViewModel
         catch (Exception exception) when (exception is
             HttpRequestException or TaskCanceledException or InvalidDataException or System.Text.Json.JsonException)
         {
+            if (IsSessionLockedException(exception))
+            {
+                MarkBlackboxApiLocked(DateTimeOffset.UtcNow);
+            }
+
             return BlackboxLocalState.TryReadGraph();
         }
     }
