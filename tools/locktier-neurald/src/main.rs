@@ -3583,16 +3583,16 @@ fn main() {
 
     let engine = Arc::new(Mutex::new(engine));
     let (yara_dir, ember_dir) = scanner::default_scanner_asset_dirs();
-    let deep_scanner = Arc::new(Mutex::new(
-        scanner::DeepFileScanner::new(
-            yara_dir,
-            ember_dir,
-            threads,
-            EMBEDDED_PUBLIC_KEY_PEM,
-            Some(Arc::new(ort_env)),
-        )
-        .expect("initialize DeepFileScanner"),
-    ));
+    let deep_scanner_inner = scanner::DeepFileScanner::new(
+        yara_dir,
+        ember_dir,
+        threads,
+        EMBEDDED_PUBLIC_KEY_PEM,
+        Some(Arc::new(ort_env)),
+    )
+    .expect("initialize DeepFileScanner");
+    let scanner_health = deep_scanner_inner.health_view();
+    let deep_scanner = Arc::new(Mutex::new(deep_scanner_inner));
     {
         let reaper_scanner = Arc::clone(&deep_scanner);
         thread::spawn(move || loop {
@@ -3610,6 +3610,7 @@ fn main() {
         let rx_clone = Arc::clone(&rx);
         let eng = Arc::clone(&engine);
         let scan = Arc::clone(&deep_scanner);
+        let health = scanner_health.clone();
         let tok = Arc::clone(&token);
         let adm = Arc::clone(&admin_token);
         workers.push(thread::spawn(move || loop {
@@ -3618,7 +3619,7 @@ fn main() {
                 guard.recv()
             };
             match stream {
-                Ok(mut s) => handle_tcp_connection(&mut s, &eng, &scan, &tok, adm.as_deref()),
+                Ok(mut s) => handle_tcp_connection(&mut s, &eng, &scan, &health, &tok, adm.as_deref()),
                 Err(_) => break,
             }
         }));
@@ -3641,6 +3642,7 @@ fn handle_tcp_connection(
     stream: &mut TcpStream,
     engine: &Mutex<Engine>,
     deep_scanner: &Mutex<scanner::DeepFileScanner>,
+    scanner_health: &scanner::ScannerHealthView,
     token: &str,
     admin_token: Option<&str>,
 ) {
@@ -3691,11 +3693,11 @@ fn handle_tcp_connection(
 
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/health") => {
+            let ember_loaded = scanner_health
+                .ember_loaded
+                .load(std::sync::atomic::Ordering::Acquire);
+            let yara_source = scanner_health.yara_rules_source.as_ref();
             let eng = engine.lock().unwrap_or_else(|e| e.into_inner());
-            let (ember_loaded, yara_source) = {
-                let sc = deep_scanner.lock().unwrap_or_else(|e| e.into_inner());
-                (sc.is_ember_loaded(), sc.yara_rules_source().to_string())
-            };
             let mut body_val = serde_json::json!({
                 "status": "ok",
                 "schemaVersion": eng.schema_version,
@@ -3780,16 +3782,22 @@ fn handle_tcp_connection(
         },
         ("POST", "/scan-file") => match serde_json::from_slice::<scanner::ScanFileRequest>(&req.body) {
             Ok(scan_req) => {
-                let mut sc = deep_scanner.lock().unwrap_or_else(|e| e.into_inner());
-                match sc.scan_path(&scan_req.path) {
+                // Drop deep_scanner lock immediately after scan_path BEFORE acquiring engine lock
+                // so lock ordering can never deadlock with other handlers.
+                let scan_result = {
+                    let mut sc = deep_scanner.lock().unwrap_or_else(|e| e.into_inner());
+                    sc.scan_path(&scan_req.path)
+                };
+                match scan_result {
                     Ok(mut resp) => {
-                        if resp.malicious {
+                        if scanner::should_inject_taint(&resp) {
                             let taint_key = scan_req
                                 .entity_id
                                 .as_deref()
-                                .filter(|s| !s.trim().is_empty())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
                                 .map(entity_key)
-                                .unwrap_or_else(|| entity_key(&scan_req.path));
+                                .unwrap_or_else(|| entity_key(&format!("file:{}", resp.sha256)));
                             let mut eng = engine.lock().unwrap_or_else(|e| e.into_inner());
                             eng.taint_cache.record_at(taint_key, Instant::now());
                             resp.taint_injected = true;
