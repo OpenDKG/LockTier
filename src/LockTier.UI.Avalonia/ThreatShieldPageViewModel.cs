@@ -746,6 +746,10 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
 
     public bool IsServiceRuntimeGuardsActive => _isServiceRuntimeGuardsActive;
 
+    public string RuntimeGuardsHostBadge => _isServiceRuntimeGuardsActive
+        ? "24/7 Service Active"
+        : "Local Session Fallback";
+
     public bool IsDownloadsWatching => _isServiceRuntimeGuardsActive
         ? _serviceDownloadsWatching
         : (_downloadsWatcher?.IsWatching ?? false);

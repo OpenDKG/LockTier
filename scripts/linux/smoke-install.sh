@@ -45,6 +45,19 @@ sudo /usr/lib/locktier-firewall/locktierd --doctor --json >"$OUT/locktierd-docto
 grep -q '"checks"' "$OUT/locktierd-doctor.json" || fail "locktierd --doctor did not print JSON"
 log "doctor exit status: ${doctor_status:-0}"
 
+log "verifying shared-runtime CLI and companion binaries in /usr/lib/locktier-firewall/"
+if [[ -x /usr/lib/locktier-firewall/locktier ]]; then
+  /usr/lib/locktier-firewall/locktier --version >"$OUT/locktier-cli-version.txt" || fail "shared-runtime locktier --version failed"
+  log "locktier CLI: $(cat "$OUT/locktier-cli-version.txt")"
+else
+  fail "/usr/lib/locktier-firewall/locktier is missing"
+fi
+if [[ -x /usr/lib/locktier-firewall/LockTier.McpGuard ]]; then
+  /usr/lib/locktier-firewall/LockTier.McpGuard --help >"$OUT/locktier-mcpguard-help.txt" 2>&1 || true
+  [[ -s "$OUT/locktier-mcpguard-help.txt" ]] || fail "shared-runtime LockTier.McpGuard --help produced no output"
+  log "LockTier.McpGuard shared-runtime binary started cleanly"
+fi
+
 log "starting the desktop under Xvfb"
 set +e
 timeout --signal=TERM 25s xvfb-run -a --server-args="-screen 0 1360x900x24" \

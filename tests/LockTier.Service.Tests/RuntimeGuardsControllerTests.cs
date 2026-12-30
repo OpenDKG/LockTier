@@ -359,6 +359,43 @@ public sealed class RuntimeGuardsControllerTests : IDisposable
         return value!;
     }
 
+    [Fact]
+    public void Corrupt_runtime_guards_config_is_backed_up_and_restores_defaults()
+    {
+        var stateDir = Path.Combine(_dir, "corrupt-state");
+        Directory.CreateDirectory(stateDir);
+        var configPath = Path.Combine(stateDir, "runtime-guards.json");
+        File.WriteAllText(configPath, "{ not valid json");
+
+        using var controller = new RuntimeGuardsController(
+            stateDirectory: stateDir,
+            loadManagedPolicy: () => EnterpriseManagedPolicy.Inactive(),
+            isAiOnlyOverride: () => false);
+
+        var backups = Directory.GetFiles(stateDir, "runtime-guards.json.corrupt-*");
+        Assert.Single(backups);
+        Assert.Equal("audit", controller.GetStatus().Mode);
+    }
+
+    [Fact]
+    public void Enforced_mdm_standard_policy_cannot_be_disabled_by_local_install_profile()
+    {
+        var stateDir = Path.Combine(_dir, "mdm-standard-state");
+        Directory.CreateDirectory(stateDir);
+        File.WriteAllText(Path.Combine(stateDir, "install-profile.json"), "{\"profile\":\"ai-only\"}");
+
+        using var controller = new RuntimeGuardsController(
+            stateDirectory: stateDir,
+            loadManagedPolicy: () => new EnterpriseManagedPolicy
+            {
+                IsEnforced = true,
+                DeploymentProfile = "standard",
+            });
+
+        var status = controller.GetStatus();
+        Assert.False(status.IsAiOnly);
+    }
+
     private sealed class DuplexPipeStream(Stream readStream, Stream writeStream) : Stream
     {
         public override bool CanRead => true;

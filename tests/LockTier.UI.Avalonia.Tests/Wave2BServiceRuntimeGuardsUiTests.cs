@@ -65,6 +65,7 @@ public sealed class Wave2BServiceRuntimeGuardsUiTests : IDisposable
         await vm.RuntimeGuardsInitializationTask;
 
         Assert.True(vm.IsServiceRuntimeGuardsActive);
+        Assert.Equal("24/7 Service Active", vm.RuntimeGuardsHostBadge);
         Assert.Null(vm.DownloadsWatcherForTests);
         Assert.Null(vm.RansomwareWatcherForTests);
         Assert.True(vm.IsDownloadsWatching);
@@ -100,6 +101,7 @@ public sealed class Wave2BServiceRuntimeGuardsUiTests : IDisposable
             serviceClient: null);
 
         Assert.False(vm.IsServiceRuntimeGuardsActive);
+        Assert.Equal("Local Session Fallback", vm.RuntimeGuardsHostBadge);
         Assert.NotNull(vm.DownloadsWatcherForTests);
         Assert.NotNull(vm.RansomwareWatcherForTests);
         Assert.True(vm.IsDownloadsWatching);

@@ -50,7 +50,7 @@ if (-not $ReusePayload) {
     & $dotnet publish (Join-Path $root "src\LockTier.Service\LockTier.Service.csproj") `
         -c Release -f net10.0-windows -r win-x64 --self-contained true `
         -p:RestoreLockedMode=false -p:RestorePackagesWithLockFile=true -p:NuGetLockFilePath=obj/publish.packages.lock.json `
-        -p:PublishSingleFile=false `
+        -p:UseAppHost=true -p:PublishSingleFile=false -p:PublishReadyToRun=true `
         -p:DebugType=None -p:DebugSymbols=false `
         -p:AllowedReferenceRelatedFileExtensions=none -o $serviceOut
     if ($LASTEXITCODE -ne 0) { throw "Service publish failed." }
@@ -60,7 +60,7 @@ if (-not $ReusePayload) {
     & $dotnet publish (Join-Path $root "src\LockTier.Cli\LockTier.Cli.csproj") `
         -c Release -r win-x64 --self-contained true `
         -p:RestoreLockedMode=false -p:RestorePackagesWithLockFile=true -p:NuGetLockFilePath=obj/publish.packages.lock.json `
-        -p:PublishSingleFile=false `
+        -p:UseAppHost=true -p:PublishSingleFile=false -p:PublishReadyToRun=true `
         -p:DebugType=None -p:DebugSymbols=false `
         -p:AllowedReferenceRelatedFileExtensions=none -o $cliOut
     if ($LASTEXITCODE -ne 0) { throw "CLI publish failed." }

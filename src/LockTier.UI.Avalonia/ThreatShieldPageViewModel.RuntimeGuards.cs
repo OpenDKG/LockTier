@@ -1363,6 +1363,7 @@ public sealed partial class ThreatShieldPageViewModel
         if (Dispatcher.UIThread.CheckAccess())
         {
             OnPropertyChanged(nameof(IsServiceRuntimeGuardsActive));
+            OnPropertyChanged(nameof(RuntimeGuardsHostBadge));
             OnPropertyChanged(nameof(IsDownloadsWatching));
             OnPropertyChanged(nameof(RealtimeGuardBadge));
         }
@@ -1372,6 +1373,7 @@ public sealed partial class ThreatShieldPageViewModel
             {
                 if (_disposed) return;
                 OnPropertyChanged(nameof(IsServiceRuntimeGuardsActive));
+                OnPropertyChanged(nameof(RuntimeGuardsHostBadge));
                 OnPropertyChanged(nameof(IsDownloadsWatching));
                 OnPropertyChanged(nameof(RealtimeGuardBadge));
             });

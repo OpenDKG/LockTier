@@ -662,9 +662,9 @@ public sealed partial class RuntimeGuardsController : IDisposable
         try
         {
             var policy = _loadManagedPolicy();
-            if (policy.IsAiOnlyDeployment)
+            if (policy.IsEnforced)
             {
-                return true;
+                return policy.IsAiOnlyDeployment;
             }
         }
         catch
@@ -676,33 +676,18 @@ public sealed partial class RuntimeGuardsController : IDisposable
 
     private bool IsLocalInstallProfileAiOnly()
     {
-        // Check machine data directory first, then resolved interactive user profile, then current LocalAppData.
-        if (TryReadInstallProfileAiOnly(Path.Combine(_stateDirectory, "install-profile.json")))
+        // Only trust admin/root-owned machine-level install-profile.json; never trust user-writable LocalAppData.
+        var machineProfile = EnterpriseManagedPolicy.TryReadMachineDeploymentProfile();
+        if (string.Equals(machineProfile, "ai-only", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
-        var userProfile = ResolveInteractiveUserProfileDir();
-        if (!string.IsNullOrWhiteSpace(userProfile))
+        // Also support isolated test state directories when stateDirectory != MachineDataDirectory.
+        if (!string.Equals(_stateDirectory, LockTierPaths.MachineDataDirectory, StringComparison.OrdinalIgnoreCase) &&
+            TryReadInstallProfileAiOnly(Path.Combine(_stateDirectory, "install-profile.json")))
         {
-            var userInstallProfile = OperatingSystem.IsWindows()
-                ? Path.Combine(userProfile, "AppData", "Local", "LockTier", "install-profile.json")
-                : OperatingSystem.IsMacOS()
-                    ? Path.Combine(userProfile, "Library", "Application Support", "LockTier", "install-profile.json")
-                    : Path.Combine(userProfile, ".local", "share", "LockTier", "install-profile.json");
-            if (TryReadInstallProfileAiOnly(userInstallProfile))
-            {
-                return true;
-            }
-        }
-
-        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (!string.IsNullOrWhiteSpace(localAppData))
-        {
-            if (TryReadInstallProfileAiOnly(Path.Combine(localAppData, "LockTier", "install-profile.json")))
-            {
-                return true;
-            }
+            return true;
         }
 
         return false;
@@ -978,13 +963,50 @@ public sealed partial class RuntimeGuardsController : IDisposable
                 return new RuntimeGuardsConfigDto();
             }
 
+            var info = new FileInfo(_configPath);
+            if (info.Length <= 0 || info.Length > 64 * 1024)
+            {
+                BackupCorruptConfig();
+                return new RuntimeGuardsConfigDto();
+            }
+
             var json = File.ReadAllText(_configPath);
             var loaded = JsonSerializer.Deserialize<RuntimeGuardsConfigDto>(json, JsonOptions);
-            return loaded is null ? new RuntimeGuardsConfigDto() : NormalizeConfig(loaded);
+            if (loaded is null)
+            {
+                BackupCorruptConfig();
+                return new RuntimeGuardsConfigDto();
+            }
+
+            return NormalizeConfig(loaded);
+        }
+        catch (JsonException)
+        {
+            BackupCorruptConfig();
+            return new RuntimeGuardsConfigDto();
         }
         catch
         {
             return new RuntimeGuardsConfigDto();
+        }
+    }
+
+    private void BackupCorruptConfig()
+    {
+        try
+        {
+            if (!File.Exists(_configPath) || PathSafety.IsReparsePointInPath(_configPath))
+            {
+                return;
+            }
+
+            var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture);
+            var backupPath = $"{_configPath}.corrupt-{stamp}";
+            File.Move(_configPath, backupPath, overwrite: true);
+            ServiceFiles.SetOwnerOnly(backupPath);
+        }
+        catch
+        {
         }
     }
 
