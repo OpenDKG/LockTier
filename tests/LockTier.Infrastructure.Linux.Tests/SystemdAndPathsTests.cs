@@ -274,6 +274,36 @@ public sealed class SystemdAndPathsTests
     }
 
     [Fact]
+    public void InstallerUsesVerifiedPackageManagedDirectoryDirectlyWithoutDuplicatingRuntime()
+    {
+        using var temp = new TempDirectory();
+        var packageDir = Path.Combine(temp.Path, "usr", "lib", "locktier-firewall");
+        Directory.CreateDirectory(packageDir);
+        var daemon = Path.Combine(packageDir, "locktierd");
+        File.WriteAllText(daemon, "#!/bin/sh\n");
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(daemon, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        }
+
+        var options = Options(temp) with { PackageImageDirectory = packageDir };
+        var runner = new FakeRunner()
+            .On("stat -c", arguments => new ProcessResult(0, string.Join('\n', arguments.Skip(2).Select(path =>
+                $"0 0 {(Directory.Exists(path) ? "41ed" : path.EndsWith("locktierd", StringComparison.Ordinal) ? "81ed" : "81a4")} {path}")), string.Empty))
+            .On("systemctl is-active", "inactive\n", exitCode: 3)
+            .On("systemctl enable --now", _ => new ProcessResult(0, string.Empty, string.Empty));
+        var installer = new SystemdServiceInstaller(runner, options, () => true, () => 1000, _ => true);
+        var output = new StringWriter();
+        var error = new StringWriter();
+
+        Assert.Equal(0, installer.Install(daemon, output, error));
+        Assert.Equal(string.Empty, error.ToString());
+        Assert.Equal(daemon, SystemdUnit.ReadExecStart(File.ReadAllText(options.UnitPath)));
+        Assert.False(Directory.Exists(options.ImageDirectory));
+        Assert.DoesNotContain(runner.Calls, call => call.StartsWith("chown -R 0:0 ", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void InstallerRefusesANonRootImageAndAHashMismatch()
     {
         using var temp = new TempDirectory();

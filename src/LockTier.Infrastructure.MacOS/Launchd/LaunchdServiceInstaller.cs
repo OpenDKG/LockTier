@@ -560,16 +560,26 @@ public sealed class LaunchdServiceInstaller
             : "No installing user was detected; IPC write commands are allowed for root and members of the admin group only.");
     }
 
-    private static string? ResolveAppBundleMacOsDirectory(string sourceDirectory)
+    internal static string? ResolveAppBundleMacOsDirectory(string sourceDirectory)
     {
         if (string.IsNullOrWhiteSpace(sourceDirectory))
         {
             return null;
         }
 
-        // Typical layout: <App>.app/Contents/Resources/service -> <App>.app/Contents/MacOS
-        var resourcesDir = Path.GetDirectoryName(sourceDirectory);
-        var contentsDir = resourcesDir is not null ? Path.GetDirectoryName(resourcesDir) : null;
+        var trimmed = Path.TrimEndingDirectorySeparator(sourceDirectory);
+
+        // Shared-runtime layout: <App>.app/Contents/MacOS directly
+        var parentDir = Path.GetDirectoryName(trimmed);
+        if (string.Equals(Path.GetFileName(trimmed), "MacOS", StringComparison.Ordinal) &&
+            !string.IsNullOrWhiteSpace(parentDir) &&
+            string.Equals(Path.GetFileName(parentDir), "Contents", StringComparison.Ordinal))
+        {
+            return Directory.Exists(trimmed) ? trimmed : null;
+        }
+
+        // Legacy layout: <App>.app/Contents/Resources/service -> <App>.app/Contents/MacOS
+        var contentsDir = parentDir is not null ? Path.GetDirectoryName(parentDir) : null;
         if (!string.IsNullOrWhiteSpace(contentsDir) &&
             string.Equals(Path.GetFileName(contentsDir), "Contents", StringComparison.Ordinal))
         {

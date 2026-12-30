@@ -5,6 +5,11 @@
     "package": "Microsoft.NETCore.App.Host.win-x64",
     "license": ".NET Library License"
   },
+  "sharedRuntimeHost": {
+    "notice": "Microsoft.NETCore.App.Runtime.win-x64",
+    "package": "Microsoft.NETCore.App.Runtime.win-x64",
+    "license": "MIT (with coreclr.dll under .NET Library License)"
+  },
   "binaries": [
     { "file": "av_libglesv2.dll", "package": "Avalonia.Angle.Windows.Natives", "license": "BSD-3-Clause" },
     { "file": "libHarfBuzzSharp.dll", "package": "HarfBuzzSharp.NativeAssets.Win32", "license": "MIT, with third-party notices" },

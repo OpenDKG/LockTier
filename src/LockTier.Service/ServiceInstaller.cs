@@ -22,7 +22,12 @@ namespace LockTier.Service;
 /// </summary>
 internal static class ServiceInstaller
 {
-    public static int Install(string? allowedSid, bool enableShield = false, bool enablePrivacy = false)
+    public static int Install(
+        string? allowedSid,
+        bool enableShield = false,
+        bool enablePrivacy = false,
+        string? payloadManifestPath = null,
+        string? expectedManifestSha256 = null)
     {
         if (!IsAdministrator())
         {
@@ -166,36 +171,77 @@ internal static class ServiceInstaller
 
         var source = Environment.ProcessPath
                      ?? Path.Combine(AppContext.BaseDirectory, "LockTier.Service.exe");
-        var target = MachineStateSecurity.ServiceImagePath;
+        var sourceDir = Path.GetDirectoryName(Path.GetFullPath(source)) ?? AppContext.BaseDirectory;
+        var isProtectedAdminInstall = MachineStateSecurity.IsProtectedProgramFilesInstall(sourceDir);
+        var target = isProtectedAdminInstall
+            ? Path.GetFullPath(source)
+            : MachineStateSecurity.ServiceImagePath;
 
         try
         {
-            ServiceInstallLog.Write($"install: source={source} target={target} sid={sid}");
+            ServiceInstallLog.Write($"install: source={source} target={target} protectedAdmin={isProtectedAdminInstall} sid={sid}");
 
             // A crashed service is restarted by its own recovery actions, which re-map the image
             // before the copy can replace it. Clear them first; they are re-applied below.
             ClearRecoveryActions();
             StopExisting(TimeSpan.FromSeconds(45));
-            MachineStateSecurity.EnsureDirectory(MachineStateSecurity.ServiceDirectory, usersMayRead: false);
-            if (!string.Equals(source, target, StringComparison.OrdinalIgnoreCase))
-            {
-                CopyWithRetry(source, target);
-                CopySiblingNativeDlls(source, MachineStateSecurity.ServiceDirectory);
-            }
 
-            MachineStateSecurity.EnsureFile(target, usersMayRead: false);
-            if (!FilesMatch(source, target))
+            if (isProtectedAdminInstall)
             {
-                Console.Error.WriteLine("The protected service copy does not match the installer image.");
-                ServiceInstallLog.Write(
-                    "install failed: service image does not match after copy " +
-                    $"(source {Describe(source)}, target {Describe(target)})");
-                return 7;
-            }
+                // Admin shared-runtime install (%ProgramFiles%\LockTier\): Desktop, Service, CLI,
+                // and McpGuard share one .NET 10 runtime. Harden the entire directory tree
+                // (SYSTEM + Administrators FullControl, Users ReadAndExecute only, zero reparse points)
+                // and run LockTier.Service.exe directly from there.
+                MachineStateSecurity.EnsureProtectedInstallDirectory(sourceDir);
 
-            ServiceInstallLog.Write("install: service image replaced and verified");
+                // Clean up any legacy separate %ProgramFiles%\LockTier\Service\ copy if we are now
+                // running directly from %ProgramFiles%\LockTier\.
+                var normalizedSourceDir = Path.GetFullPath(sourceDir).TrimEnd(Path.DirectorySeparatorChar);
+                var normalizedServiceDir = Path.GetFullPath(MachineStateSecurity.ServiceDirectory).TrimEnd(Path.DirectorySeparatorChar);
+                if (!string.Equals(normalizedSourceDir, normalizedServiceDir, StringComparison.OrdinalIgnoreCase) &&
+                    Directory.Exists(MachineStateSecurity.ServiceDirectory) &&
+                    !MachineStateSecurity.IsReparsePointInPath(MachineStateSecurity.ServiceDirectory))
+                {
+                    DeleteUnlockedEntries(MachineStateSecurity.ServiceDirectory);
+                    if (Directory.Exists(MachineStateSecurity.ServiceDirectory) &&
+                        !Directory.EnumerateFileSystemEntries(MachineStateSecurity.ServiceDirectory).Any())
+                    {
+                        Directory.Delete(MachineStateSecurity.ServiceDirectory);
+                    }
+                }
+
+                ServiceInstallLog.Write($"install: hardened protected Program Files install directory {sourceDir}");
+            }
+            else
+            {
+                // Per-user install (%LOCALAPPDATA%\Programs\LockTier\): NEVER run LockTier.Service.exe
+                // or load DLLs from user-writable %LOCALAPPDATA%. Stage LockTier.Service.exe and all
+                // required shared runtime/service files into %ProgramFiles%\LockTier\Service\ and
+                // verify EVERY staged file against payload-sha256.json before hardening.
+                var manifestPath = !string.IsNullOrWhiteSpace(payloadManifestPath)
+                    ? payloadManifestPath
+                    : Path.Combine(sourceDir, "payload-sha256.json");
+
+                var stagedCount = StageVerifiedServiceRuntime(
+                    sourceDir,
+                    MachineStateSecurity.ServiceDirectory,
+                    manifestPath,
+                    expectedManifestSha256);
+
+                MachineStateSecurity.EnsureServiceImage();
+                if (!FilesMatch(source, target))
+                {
+                    Console.Error.WriteLine("The protected service copy does not match the installer image.");
+                    ServiceInstallLog.Write(
+                        "install failed: service image does not match after copy " +
+                        $"(source {Describe(source)}, target {Describe(target)})");
+                    return 7;
+                }
+
+                ServiceInstallLog.Write($"install: staged and verified {stagedCount} service runtime file(s) in {MachineStateSecurity.ServiceDirectory}");
+            }
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or FormatException)
         {
             Console.Error.WriteLine($"The service image could not be protected: {exception.Message}");
             ServiceInstallLog.Write($"install failed: {exception.GetType().Name}: {exception.Message}");
@@ -907,6 +953,185 @@ internal static class ServiceInstaller
         {
             return false;
         }
+    }
+
+    internal static int StageVerifiedServiceRuntime(
+        string sourceDirectory,
+        string targetDirectory,
+        string manifestPath,
+        string? expectedManifestSha256 = null)
+    {
+        if (string.IsNullOrWhiteSpace(sourceDirectory) || !Directory.Exists(sourceDirectory))
+        {
+            throw new IOException($"Service source directory does not exist: '{sourceDirectory}'.");
+        }
+
+        if (MachineStateSecurity.IsReparsePointInPath(sourceDirectory) ||
+            MachineStateSecurity.IsReparsePointInPath(targetDirectory))
+        {
+            throw new IOException("Refusing to stage service runtime through a junction or symbolic link.");
+        }
+
+        if (string.IsNullOrWhiteSpace(manifestPath) ||
+            !File.Exists(manifestPath) ||
+            MachineStateSecurity.IsReparsePointInPath(manifestPath))
+        {
+            throw new IOException(
+                "Verified payload-sha256.json manifest is missing or unsafe; refusing to copy unverified DLLs from a user-writable directory into Program Files.");
+        }
+
+        byte[] manifestBytes = File.ReadAllBytes(manifestPath);
+        if (!string.IsNullOrWhiteSpace(expectedManifestSha256))
+        {
+            var expectedHash = Convert.FromHexString(expectedManifestSha256.Trim());
+            var actualHash = SHA256.HashData(manifestBytes);
+            if (actualHash.Length != expectedHash.Length ||
+                !CryptographicOperations.FixedTimeEquals(actualHash, expectedHash))
+            {
+                throw new IOException("payload-sha256.json failed SHA-256 verification against the installer digest.");
+            }
+        }
+
+        var rawManifest = JsonSerializer.Deserialize<Dictionary<string, string>>(manifestBytes);
+        if (rawManifest is null || rawManifest.Count == 0)
+        {
+            throw new IOException("payload-sha256.json is empty or malformed.");
+        }
+
+        var manifest = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (rawKey, rawVal) in rawManifest)
+        {
+            var rel = (rawKey ?? string.Empty).Replace('\\', '/').TrimStart('/');
+            var hex = (rawVal ?? string.Empty).Trim();
+            if (rel.Length == 0 ||
+                rel.Contains("..", StringComparison.Ordinal) ||
+                hex.Length != 64 ||
+                !hex.All(Uri.IsHexDigit) ||
+                !manifest.TryAdd(rel, hex))
+            {
+                throw new IOException($"Malformed payload-sha256.json entry: '{rawKey}'.");
+            }
+        }
+
+        if (!manifest.ContainsKey("LockTier.Service.exe"))
+        {
+            throw new IOException("payload-sha256.json does not include LockTier.Service.exe.");
+        }
+
+        var fullSourceRoot = Path.GetFullPath(sourceDirectory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var fullTargetRoot = Path.GetFullPath(targetDirectory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (OperatingSystem.IsWindows() && MachineStateSecurity.IsProtectedProgramFilesInstall(targetDirectory))
+        {
+            MachineStateSecurity.EnsureDirectory(targetDirectory, usersMayRead: true);
+        }
+        else
+        {
+            Directory.CreateDirectory(targetDirectory);
+        }
+
+        var stagedRelativeFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (relForward, expectedHex) in manifest)
+        {
+            if (!ShouldStageForWindowsService(relForward))
+            {
+                continue;
+            }
+
+            var relNative = relForward.Replace('/', Path.DirectorySeparatorChar);
+            var srcFile = Path.GetFullPath(Path.Combine(sourceDirectory, relNative));
+            var dstFile = Path.GetFullPath(Path.Combine(targetDirectory, relNative));
+            if (!srcFile.StartsWith(fullSourceRoot, StringComparison.OrdinalIgnoreCase) ||
+                !dstFile.StartsWith(fullTargetRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new IOException($"Manifest entry escapes root directory: '{relForward}'.");
+            }
+
+            if (!File.Exists(srcFile) || IsReparsePoint(srcFile) || IsReparsePointInPath(dstFile))
+            {
+                throw new IOException($"Required service runtime file is missing or unsafe: '{relForward}'.");
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(dstFile)!);
+            CopyWithRetry(srcFile, dstFile);
+
+            // TOCTOU-safe post-copy verification against payload-sha256.json.
+            byte[] actualBytes;
+            using (var fs = new FileStream(dstFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                actualBytes = SHA256.HashData(fs);
+            }
+
+            var expectedBytes = Convert.FromHexString(expectedHex);
+            if (actualBytes.Length != expectedBytes.Length ||
+                !CryptographicOperations.FixedTimeEquals(actualBytes, expectedBytes))
+            {
+                try { File.Delete(dstFile); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                throw new IOException($"Staged service file '{relForward}' failed post-copy SHA-256 verification.");
+            }
+
+            stagedRelativeFiles.Add(relNative);
+        }
+
+        if (!stagedRelativeFiles.Contains("LockTier.Service.exe"))
+        {
+            throw new IOException("LockTier.Service.exe was not staged into the protected service directory.");
+        }
+
+        // Remove any obsolete files in targetDirectory not part of the verified staged set.
+        foreach (var existingFile in Directory.EnumerateFiles(targetDirectory, "*", SearchOption.AllDirectories))
+        {
+            var rel = Path.GetRelativePath(targetDirectory, existingFile);
+            if (!stagedRelativeFiles.Contains(rel) && !IsReparsePoint(existingFile))
+            {
+                try { File.Delete(existingFile); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
+
+        return stagedRelativeFiles.Count;
+    }
+
+    private static bool ShouldStageForWindowsService(string relativeForwardPath)
+    {
+        if (relativeForwardPath.StartsWith("licenses/", StringComparison.OrdinalIgnoreCase) ||
+            relativeForwardPath.StartsWith("community/", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var fileName = Path.GetFileName(relativeForwardPath);
+        if (string.Equals(fileName, "LockTier.Service.exe", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(fileName, "LockTier.Service.dll", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(fileName, "LockTier.Service.deps.json", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(fileName, "LockTier.Service.runtimeconfig.json", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        // Skip non-service executables and desktop/AI-sidecar native libraries.
+        if (fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+            fileName.EndsWith(".deps.json", StringComparison.OrdinalIgnoreCase) ||
+            fileName.EndsWith(".runtimeconfig.json", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (fileName.StartsWith("Avalonia", StringComparison.OrdinalIgnoreCase) ||
+            fileName.StartsWith("SkiaSharp", StringComparison.OrdinalIgnoreCase) ||
+            fileName.StartsWith("HarfBuzzSharp", StringComparison.OrdinalIgnoreCase) ||
+            fileName.StartsWith("LockTier.Desktop", StringComparison.OrdinalIgnoreCase) ||
+            fileName.StartsWith("LockTier.UI", StringComparison.OrdinalIgnoreCase) ||
+            fileName.StartsWith("LockTier.Cli", StringComparison.OrdinalIgnoreCase) ||
+            fileName.StartsWith("LockTier.McpGuard", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(fileName, "av_libglesv2.dll", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(fileName, "libSkiaSharp.dll", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(fileName, "libHarfBuzzSharp.dll", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(fileName, "onnxruntime.dll", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(fileName, "locktier.dll", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return fileName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
     }
 
     internal static void CopySiblingNativeDlls(string sourceExePath, string targetDirectory)

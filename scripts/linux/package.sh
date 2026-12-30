@@ -77,6 +77,7 @@ fi
 OUT="$ROOT/build/linux"
 DAEMON="$OUT/locktierd"
 APP="$OUT/LockTier"
+CLI="$OUT/locktier-cli"
 STAGE="$OUT/root"
 PKG="$ROOT/packaging/linux"
 NATIVE="$ROOT/src/LockTier.Infrastructure.Linux/Bpf/native"
@@ -106,20 +107,45 @@ if [[ $SKIP_PUBLISH -eq 0 ]]; then
   [[ -x "$DOTNET" ]] || die "dotnet not found (set DOTNET or use --skip-publish)"
   read -r -a WRAP <<<"${DOTNET_WRAPPER:-}"
   read -r -a DOTNET_ARGS <<<"${LOCKTIER_DOTNET_ARGS:--m:2 -nr:false -p:UseSharedCompilation=false}"
-  rm -rf "$DAEMON" "$APP"
-  log "dotnet publish LockTier.Service -> locktierd ($RID)"
-  "${WRAP[@]}" "$DOTNET" publish "$ROOT/src/LockTier.Service/LockTier.Service.csproj" \
-    -f net10.0 -c Release -r "$RID" --self-contained true -nologo -v:q "${DOTNET_ARGS[@]}" \
-    -p:UseAppHost=true -o "$DAEMON"
-  log "dotnet publish LockTier.Desktop.Avalonia.Linux ($RID, bundles $DAEMON)"
+  rm -rf "$DAEMON" "$APP" "$CLI"
+  log "dotnet publish LockTier.Desktop.Avalonia.Linux ($RID, shared runtime)"
   "${WRAP[@]}" "$DOTNET" publish "$ROOT/src/LockTier.Desktop.Avalonia.Linux/LockTier.Desktop.Avalonia.Linux.csproj" \
     -c Release -r "$RID" --self-contained true -nologo -v:q "${DOTNET_ARGS[@]}" \
-    -p:UseAppHost=true -p:PublishSingleFile=false -p:LockTierDaemonPublishDir="$DAEMON/" -o "$APP"
+    -p:UseAppHost=true -p:PublishSingleFile=false -p:LockTierBundleDaemon=false -o "$APP"
+  log "dotnet publish LockTier.Service -> locktierd ($RID, shared runtime)"
+  "${WRAP[@]}" "$DOTNET" publish "$ROOT/src/LockTier.Service/LockTier.Service.csproj" \
+    -f net10.0 -c Release -r "$RID" --self-contained true -nologo -v:q "${DOTNET_ARGS[@]}" \
+    -p:UseAppHost=true -p:PublishSingleFile=false -o "$DAEMON"
+  log "dotnet publish LockTier.Cli -> locktier ($RID, shared runtime)"
+  "${WRAP[@]}" "$DOTNET" publish "$ROOT/src/LockTier.Cli/LockTier.Cli.csproj" \
+    -c Release -r "$RID" --self-contained true -nologo -v:q "${DOTNET_ARGS[@]}" \
+    -p:UseAppHost=true -p:PublishSingleFile=false -o "$CLI"
   "$DOTNET" build-server shutdown >/dev/null 2>&1 || true
   log "note: a RID publish adds sections to packages.lock.json; discard them with: git checkout -- '*.lock.json'"
 fi
 [[ -x "$APP/LockTier" ]] || die "missing $APP/LockTier (publish first)"
-[[ -x "$APP/locktierd/locktierd" ]] || die "missing $APP/locktierd/locktierd (the PublishBundledDaemon target did not run)"
+[[ -x "$DAEMON/locktierd" ]] || die "missing $DAEMON/locktierd (publish first)"
+[[ -x "$CLI/locktier" ]] || die "missing $CLI/locktier (publish first)"
+
+merge_shared_runtime_tree() {
+  local src=$1 dst=$2 entrypoint=$3
+  for f in "$entrypoint" "${entrypoint}.dll" "${entrypoint}.deps.json" "${entrypoint}.runtimeconfig.json"; do
+    [[ -f "$src/$f" ]] && cp -a "$src/$f" "$dst/$f"
+  done
+  if [[ -d "$src/bpf" ]]; then
+    cp -a "$src/bpf" "$dst/"
+  fi
+  (
+    cd "$src"
+    while IFS= read -r -d '' rel; do
+      rel=${rel#./}
+      if [[ ! -e "$dst/$rel" ]]; then
+        mkdir -p "$dst/$(dirname "$rel")"
+        cp -a "$src/$rel" "$dst/$rel"
+      fi
+    done < <(find . -type f -print0)
+  )
+}
 
 # ---------------------------------------------------------------------------------------------
 # 3. Stage the package root
@@ -131,6 +157,8 @@ mkdir -p "$PAYLOAD" "$STAGE/usr/bin" "$STAGE/usr/share/applications" "$STAGE/usr
   "$STAGE/usr/share/doc/locktier-firewall" "$STAGE/usr/share/icons/hicolor" "$STAGE/usr/share/lintian/overrides" \
   "$STAGE/usr/share/man/man1"
 cp -a "$APP/." "$PAYLOAD/"
+merge_shared_runtime_tree "$DAEMON" "$PAYLOAD" locktierd
+merge_shared_runtime_tree "$CLI" "$PAYLOAD" locktier
 if [[ -x "$ROOT/artifacts/publish/companions/locktier-neurald" ]]; then
   install -m 0755 "$ROOT/artifacts/publish/companions/locktier-neurald" "$PAYLOAD/locktier-neurald"
   # Install a single dereferenced regular libonnxruntime.so (avoid duplicating ~24 MB across versioned symlinks).
@@ -152,8 +180,9 @@ find "$PAYLOAD" -name '*.pdb' -delete
 rm -rf "$PAYLOAD/packaging"
 # LTTng trace provider of the runtime: optional, needs liblttng-ust (not a dependency we want).
 find "$PAYLOAD" -name 'libcoreclrtraceptprovider.so' -delete
-# The app-grid launcher uses the stable /usr/bin name; the real tree stays in /usr/lib.
+# The app-grid launcher and CLI use stable /usr/bin names; the shared runtime stays in /usr/lib.
 ln -s ../lib/locktier-firewall/LockTier "$STAGE/usr/bin/locktier-firewall"
+ln -s ../lib/locktier-firewall/locktier "$STAGE/usr/bin/locktier"
 install -m 0644 "$PKG/com.locktier.firewall.desktop" "$STAGE/usr/share/applications/"
 # polkitd drops a malformed action file without a word (pkaction then lists nothing): check it.
 if command -v python3 >/dev/null 2>&1; then
@@ -198,27 +227,28 @@ install -m 0644 "$PKG/debian/lintian-overrides" "$STAGE/usr/share/lintian/overri
 gzip -9n <"$PKG/man/locktier-firewall.1" >"$STAGE/usr/share/man/man1/locktier-firewall.1.gz"
 
 # Modes: nothing group/world-writable, directories 0755, files 0644, executables 0755, shared
-# libraries 0644 (Debian Policy 8.1). The daemon tree is audited again by --install-service after
-# it is copied to /usr/libexec/locktier.
+# libraries 0644 (Debian Policy 8.1). The package-managed tree in /usr/lib/locktier-firewall is
+# audited directly by --install-service without duplicating the runtime into /usr/libexec/locktier.
 find "$STAGE" -type d -exec chmod 0755 {} +
 find "$STAGE" -type f -exec chmod 0644 {} +
-chmod 0755 "$PAYLOAD/LockTier" "$PAYLOAD/locktierd/locktierd" "$PAYLOAD/bpf-pins.sh"
+chmod 0755 "$PAYLOAD/LockTier" "$PAYLOAD/locktierd" "$PAYLOAD/locktier" "$PAYLOAD/bpf-pins.sh"
 [[ -f "$PAYLOAD/locktier-neurald" ]] && chmod 0755 "$PAYLOAD/locktier-neurald"
-[[ -f "$PAYLOAD/locktierd/bpf/locktier-bpf-events" ]] && chmod 0755 "$PAYLOAD/locktierd/bpf/locktier-bpf-events"
+[[ -f "$PAYLOAD/bpf/locktier-bpf-events" ]] && chmod 0755 "$PAYLOAD/bpf/locktier-bpf-events"
 find "$PAYLOAD" -type f -name 'createdump' -exec chmod 0755 {} +
-# The .NET publish ships these five with a symbol table lintian reports. --strip-unneeded keeps
+# The .NET publish ships these with a symbol table lintian reports. --strip-unneeded keeps
 # .dynsym, so P/Invoke, the libbpf helper and the SQLite shim still load. Never strip
 # locktier_connect.bpf.o: that removes the BTF/CO-RE metadata the kernel needs.
 if command -v strip >/dev/null 2>&1; then
-  for elf in "$PAYLOAD/libe_sqlite3.so" "$PAYLOAD/locktierd/libe_sqlite3.so" \
+  for elf in "$PAYLOAD/libe_sqlite3.so" \
              "$PAYLOAD/libHarfBuzzSharp.so" "$PAYLOAD/libSkiaSharp.so" \
-             "$PAYLOAD/locktierd/bpf/locktier-bpf-events"; do
+             "$PAYLOAD/bpf/locktier-bpf-events"; do
     [[ -f "$elf" ]] && strip --strip-unneeded "$elf"
   done
 fi
 # Policy self-checks that do not need lintian on the build host.
 [[ ! -e "$STAGE/opt" ]] || die "payload is staged under /opt"
 [[ -L "$STAGE/usr/bin/locktier-firewall" ]] || die "missing /usr/bin/locktier-firewall symlink"
+[[ -L "$STAGE/usr/bin/locktier" ]] || die "missing /usr/bin/locktier symlink"
 [[ -x "$PAYLOAD/bpf-pins.sh" ]] || die "bpf-pins.sh is not executable"
 if find "$PAYLOAD" -type f \( -name '*.so' -o -name '*.so.*' \) -perm /111 -print -quit | grep -q .; then
   die "a shared library carries an execute bit"
@@ -239,7 +269,7 @@ if command -v dpkg-shlibdeps >/dev/null 2>&1; then
   # Every dynamic ELF object (the BPF object is ELF too but has no dynamic section).
   mapfile -t ELF_FILES < <(find "$PAYLOAD" -type f -not -name '*.bpf.o' -exec sh -c 'head -c 4 "$1" | grep -q "^.ELF" && echo "$1"' _ {} \;)
   SHLIBS_DEPENDS=$(cd "$SHLIBDEPS_DIR" && dpkg-shlibdeps -O --ignore-missing-info --warnings=0 \
-      -l"$PAYLOAD" -l"$PAYLOAD/locktierd" "${ELF_FILES[@]}" 2>/dev/null | sed -n 's/^shlibs:Depends=//p') || true
+      -l"$PAYLOAD" "${ELF_FILES[@]}" 2>/dev/null | sed -n 's/^shlibs:Depends=//p') || true
   rm -rf -- "$SHLIBDEPS_DIR"
   SHLIBDEPS_DIR=""
 fi
@@ -295,7 +325,7 @@ build_rpm() {
   fi
   local cfg="$OUT/nfpm.yaml" bpf_line='s| *# @IF_BPF@$||'
   # The libbpf.so.1 requirement only exists when the BPF helper is shipped.
-  [[ -f "$PAYLOAD/locktierd/bpf/locktier-bpf-events" ]] || bpf_line='/@IF_BPF@/d'
+  [[ -f "$PAYLOAD/bpf/locktier-bpf-events" ]] || bpf_line='/@IF_BPF@/d'
   sed -e "s|@VERSION@|${VERSION//\~/_}|" -e "s|@ARCH@|$DEB_ARCH|" -e "s|@STAGE@|$STAGE|" -e "s|@PKG@|$PKG|" \
       -e "$bpf_line" "$PKG/nfpm.yaml.in" >"$cfg"
   for script in postinstall preremove postremove; do sh -n "$PKG/rpm/$script"; done

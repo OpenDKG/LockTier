@@ -13,6 +13,7 @@ using System.Text.Json;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using LockTier.Contracts.Ipc;
 using LockTier.Contracts.Neural;
 using LockTier.Contracts.Threat;
 using LockTier.Presentation;
@@ -180,8 +181,10 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
     private readonly ConcurrentDictionary<string, string> _liveCommunityFlags = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _communityFlagCooldown = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _pushedFlagsSession = new(StringComparer.OrdinalIgnoreCase);
-    private readonly DownloadsThreatWatcher? _downloadsWatcher;
-    private readonly AntiRansomwareWatcher? _ransomwareWatcher;
+    private readonly IServiceRequestClient? _serviceClient;
+    private readonly string? _downloadsPathOverride;
+    private DownloadsThreatWatcher? _downloadsWatcher;
+    private AntiRansomwareWatcher? _ransomwareWatcher;
     private readonly LocalMcpAgentGuard _mcpAgentGuard;
     private readonly LocalExtensionGuard _extensionGuard = new();
     private readonly PersistenceAndHostsGuard _persistenceAndHostsGuard;
@@ -218,6 +221,14 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
     private readonly ConcurrentDictionary<string, DateTimeOffset> _wormAlertCooldown = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, bool> _authenticodeCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly RuntimeShieldsCatalog _runtimeShields = new();
+    private Task _runtimeGuardsInitTask = Task.CompletedTask;
+    private long _lastRuntimeGuardSequence;
+    private volatile bool _isServiceRuntimeGuardsActive;
+    private volatile bool _serviceDownloadsWatching;
+
+    internal Task RuntimeGuardsInitializationTask => _runtimeGuardsInitTask;
+    internal DownloadsThreatWatcher? DownloadsWatcherForTests => _downloadsWatcher;
+    internal AntiRansomwareWatcher? RansomwareWatcherForTests => _ransomwareWatcher;
 
     /// <summary>
     /// Optional non-blocking observer wired by <see cref="ShellViewModel"/> to feed watched
@@ -654,7 +665,8 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
         IUserInteraction? ui = null,
         Func<(bool BlackboxActive, bool DkgActive)>? getEcosystemStatus = null,
         Func<int>? getDetectedAgentCount = null,
-        ClipboardShieldSettingsStore? clipboardSettingsStore = null)
+        ClipboardShieldSettingsStore? clipboardSettingsStore = null,
+        IServiceRequestClient? serviceClient = null)
         : base("Guard Dashboard", "Threat shield, verified sync & live hit dashboard", "T")
     {
         _modeStore = modeStore ?? new LockTierGuardModeStore();
@@ -666,6 +678,8 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
         _getEcosystemStatus = getEcosystemStatus;
         _getDetectedAgentCount = getDetectedAgentCount;
         _ui = ui;
+        _serviceClient = serviceClient;
+        _downloadsPathOverride = downloadsPath;
         _mode = _modeStore.GetMode();
         RefreshCommunitySharingState();
         _relayBaseUrl = (Environment.GetEnvironmentVariable("LOCKTIER_GUARD_URL")
@@ -689,13 +703,6 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
         _ = LockTierGuardModeStore.TryPurgeLegacyNodeIdFile();
 
         _enableBackgroundGuards = enableDownloadsWatcher;
-        if (enableDownloadsWatcher)
-        {
-            _downloadsWatcher = new DownloadsThreatWatcher(InspectDownloadedFileHashAsync, downloadsPath);
-            _ransomwareWatcher = new AntiRansomwareWatcher(OnRansomwareAlert);
-            SyncRuntimeShieldsToWatchers();
-        }
-
         _mcpAgentGuard = new LocalMcpAgentGuard();
         _persistenceAndHostsGuard = new PersistenceAndHostsGuard();
 
@@ -711,8 +718,19 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
         {
             _ = RunPeriodicSyncLoopAsync(_backgroundCts.Token);
             _ = RunProcessCommandGuardLoopAsync(_backgroundCts.Token);
-            _ = RunPersistenceAndHostsGuardLoopAsync(_backgroundCts.Token);
+            // ClipboardClickFixGuard ALWAYS stays in Desktop/Tray (interactive Session 1).
             _ = RunClipboardClickFixGuardLoopAsync(_backgroundCts.Token);
+
+            if (_serviceClient is not null)
+            {
+                // Probe locktierd for 24/7 Layers 5–8 runtime guards before starting any local watchers
+                // to guarantee zero duplicate watchers when the service owns them.
+                _runtimeGuardsInitTask = InitializeServiceRuntimeGuardsAsync(_backgroundCts.Token);
+            }
+            else
+            {
+                StartLocalRuntimeGuardWatchers();
+            }
         }
     }
 
@@ -726,7 +744,15 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
 
     public bool HasAllowedHashes => AllowedHashes.Count > 0;
 
-    public bool IsDownloadsWatching => _downloadsWatcher?.IsWatching ?? false;
+    public bool IsServiceRuntimeGuardsActive => _isServiceRuntimeGuardsActive;
+
+    public string RuntimeGuardsHostBadge => _isServiceRuntimeGuardsActive
+        ? "24/7 Service Active"
+        : "Local Session Fallback";
+
+    public bool IsDownloadsWatching => _isServiceRuntimeGuardsActive
+        ? _serviceDownloadsWatching
+        : (_downloadsWatcher?.IsWatching ?? false);
 
     public string RealtimeGuardBadge => IsDownloadsWatching
         ? "REALTIME: CONNECTIONS + DOWNLOADS + CLIPBOARD"

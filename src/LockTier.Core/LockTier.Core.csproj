@@ -21,6 +21,9 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="LockTier.Presentation" />
+    <InternalsVisibleTo Include="LockTier.Presentation.Tests" />
+    <InternalsVisibleTo Include="LockTier.Service" />
+    <InternalsVisibleTo Include="LockTier.Service.Tests" />
     <InternalsVisibleTo Include="LockTier.UI.Avalonia.Tests" />
   </ItemGroup>
 

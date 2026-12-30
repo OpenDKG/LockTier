@@ -88,6 +88,8 @@ public static class IpcCommandAccess
         // kinds, indicator references and the hash chain. Neither is public health data.
         IpcCommandTypes.EnforcementStatus,
         IpcCommandTypes.EnforcementReceipts,
+        IpcCommandTypes.RuntimeGuardsStatus,
+        IpcCommandTypes.RuntimeGuardsEvents,
     };
 
     /// <summary>Public and private reads together (commands that change nothing).</summary>
@@ -119,6 +121,8 @@ public static class IpcCommandAccess
         // discloses the matching rule: a state change, so it needs write access.
         IpcCommandTypes.EnforcementEvaluate,
         IpcCommandTypes.McpVerifyPin,
+        IpcCommandTypes.RuntimeGuardsConfigure,
+        IpcCommandTypes.RuntimeGuardsAcknowledge,
     };
 
     /// <summary>The class of a command; unknown and null commands count as writes.</summary>

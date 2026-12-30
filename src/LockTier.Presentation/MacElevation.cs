@@ -142,10 +142,26 @@ public sealed class MacBundleLayout
 
     public string ContentsDirectory { get; }
 
-    /// <summary>The bundled daemon, <c>Contents/Resources/service/locktierd</c>.</summary>
-    public string DaemonPath => IsInsideAppBundle
-        ? Path.Combine(ContentsDirectory, "Resources", "service", "locktierd")
-        : Path.Combine(MacOSDirectory, "service", "locktierd");
+    /// <summary>
+    /// The bundled daemon, <c>Contents/MacOS/locktierd</c> (shared .NET 10 runtime layout), with
+    /// fallback to legacy <c>Contents/Resources/service/locktierd</c> when present.
+    /// </summary>
+    public string DaemonPath
+    {
+        get
+        {
+            var flat = Path.Combine(MacOSDirectory, "locktierd");
+            if (File.Exists(flat))
+            {
+                return flat;
+            }
+
+            var legacy = IsInsideAppBundle
+                ? Path.Combine(ContentsDirectory, "Resources", "service", "locktierd")
+                : Path.Combine(MacOSDirectory, "service", "locktierd");
+            return File.Exists(legacy) ? legacy : flat;
+        }
+    }
 
     /// <summary>The system extension helper, <c>Contents/MacOS/locktier-sysext</c>.</summary>
     public string SysextHelperPath => Path.Combine(MacOSDirectory, "locktier-sysext");

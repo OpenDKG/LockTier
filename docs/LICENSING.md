@@ -68,12 +68,14 @@ License. This document follows the file-by-file Windows page. A legal review mus
 should also confirm the first item above: the sentence can be read as covering `coreclr.dll` only in
 single-file builds, or in every build.
 
-**Single-file programs.** The desktop app, the service and Setup are single-file. Each starts with
-.NET's single-file host, which has the runtime, `coreclr` included, built in. So all three Windows
-programs contain code under the .NET Library License. Releases ship its text as
-`licenses/dotnet/DOTNET-LIBRARY-LICENSE.txt`, next to the runtime's MIT `LICENSE.TXT` and
-`THIRD-PARTY-NOTICES.TXT`. The portable ZIP and the Store package carry that folder, and Setup and
-`install-portable.ps1` put it in the install folder.
+**Shared .NET 10 runtime and single-file programs.** `LockTier.Desktop.exe`, `LockTier.Service.exe`,
+the embedded `locktier.exe`, and `LockTier.McpGuard.exe` are published as multi-file programs sharing
+one self-contained `.NET 10` runtime tree (`coreclr.dll`, `hostfxr.dll`, `hostpolicy.dll`, etc.),
+while `LockTier.Setup.exe` and the standalone `locktier-cli-win-x64.zip` remain single-file programs
+with .NET's single-file host. Both distributions include `coreclr` under the .NET Library License.
+Releases ship its text as `licenses/dotnet/DOTNET-LIBRARY-LICENSE.txt`, next to the runtime's MIT
+`LICENSE.TXT` and `THIRD-PARTY-NOTICES.TXT`. The portable ZIP and the Store package carry that
+folder, and Setup and `install-portable.ps1` put it in the install folder.
 
 **Open, and not decided here: whether LockTier may distribute GPL-3.0-or-later programs that include a
 runtime under the .NET Library License needs review by the founders or a lawyer. Shipping the license

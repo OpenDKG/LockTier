@@ -23,15 +23,15 @@ public sealed class MacElevationTests
     public void Do_shell_script_statement_is_built_from_quoted_parts()
     {
         var command = MacElevation.BuildShellCommand(
-            "/Applications/Ax\"iom.app/Contents/Resources/service/locktierd",
+            "/Applications/Ax\"iom.app/Contents/MacOS/locktierd",
             "--install-service");
         Assert.Equal(
-            "'/Applications/Ax\"iom.app/Contents/Resources/service/locktierd' '--install-service'",
+            "'/Applications/Ax\"iom.app/Contents/MacOS/locktierd' '--install-service'",
             command);
 
         var script = MacElevation.BuildAppleScript(command, "LockTier wants to install");
         Assert.Equal(
-            "do shell script \"'/Applications/Ax\\\"iom.app/Contents/Resources/service/locktierd' '--install-service'\"" +
+            "do shell script \"'/Applications/Ax\\\"iom.app/Contents/MacOS/locktierd' '--install-service'\"" +
             " with prompt \"LockTier wants to install\" with administrator privileges",
             script);
     }
@@ -62,10 +62,7 @@ public sealed class MacBundleLayoutTests
         Assert.True(layout.IsInApplicationsFolder);
         Assert.Equal("/Applications/LockTier.app", layout.BundlePath);
 
-        // The layout joins with Path.Combine, so the leaf separators follow the host OS: a Windows
-        // runner sees "/Applications/LockTier.app/Contents\Resources\service\locktierd". The bundle root
-        // itself is only ever split with Path.GetDirectoryName, which keeps the '/' it was given.
-        Assert.Equal(Path.Combine("/Applications/LockTier.app/Contents", "Resources", "service", "locktierd"), layout.DaemonPath);
+        Assert.Equal(Path.Combine("/Applications/LockTier.app/Contents/MacOS", "locktierd"), layout.DaemonPath);
         Assert.Equal(Path.Combine("/Applications/LockTier.app/Contents/MacOS", "locktier-sysext"), layout.SysextHelperPath);
     }
 
@@ -75,11 +72,12 @@ public sealed class MacBundleLayoutTests
         var downloads = new MacBundleLayout("/Users/me/Downloads/LockTier.app/Contents/MacOS");
         Assert.True(downloads.IsInsideAppBundle);
         Assert.False(downloads.IsInApplicationsFolder);
+        Assert.Equal(Path.Combine("/Users/me/Downloads/LockTier.app/Contents/MacOS", "locktierd"), downloads.DaemonPath);
 
         var plain = new MacBundleLayout("/tmp/publish");
         Assert.False(plain.IsInsideAppBundle);
         Assert.Null(plain.BundlePath);
-        Assert.Equal(Path.Combine("/tmp/publish", "service", "locktierd"), plain.DaemonPath);
+        Assert.Equal(Path.Combine("/tmp/publish", "locktierd"), plain.DaemonPath);
     }
 
     [Fact]
@@ -87,10 +85,9 @@ public sealed class MacBundleLayoutTests
     {
         var directory = Path.Combine(Path.GetTempPath(), "locktier-bundle-" + Guid.NewGuid().ToString("N"), "LockTier.app");
         var macos = Path.Combine(directory, "Contents", "MacOS");
-        var service = Path.Combine(directory, "Contents", "Resources", "service");
         Directory.CreateDirectory(macos);
-        Directory.CreateDirectory(service);
-        await File.WriteAllTextAsync(Path.Combine(service, "locktierd"), "#!/bin/sh\n");
+        var daemon = Path.Combine(macos, "locktierd");
+        await File.WriteAllTextAsync(daemon, "#!/bin/sh\n");
         try
         {
             string? seen = null;
@@ -104,7 +101,7 @@ public sealed class MacBundleLayoutTests
                 CancellationToken.None);
 
             Assert.True(result.Success);
-            Assert.Equal(MacElevation.ShellQuote(Path.Combine(service, "locktierd")) + " '--install-service'", seen);
+            Assert.Equal(MacElevation.ShellQuote(daemon) + " '--install-service'", seen);
 
             var cancelled = await ProtectionServiceInstall.InstallAndStartMacAsync(
                 new MacBundleLayout(macos),

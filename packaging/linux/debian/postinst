@@ -21,7 +21,7 @@ if [ -n "${LOCKTIER_MAINTAINER_TEST_ROOT:-}" ]; then
 else
     LOCKTIER_ROOT=''
 fi
-LOCKTIER_BUNDLED_DAEMON=$LOCKTIER_ROOT/usr/lib/locktier-firewall/locktierd/locktierd
+LOCKTIER_BUNDLED_DAEMON=$LOCKTIER_ROOT/usr/lib/locktier-firewall/locktierd
 LOCKTIER_SYSTEMD_RUN_DIR=$LOCKTIER_ROOT/run/systemd/system
 
 # dpkg sets DPKG_ADMINDIR for every maintainer script; when the script is run by hand, dpkg-query

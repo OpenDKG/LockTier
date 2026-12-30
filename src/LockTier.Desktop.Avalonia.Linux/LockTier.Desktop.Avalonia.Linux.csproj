@@ -55,12 +55,11 @@
   </ItemGroup>
 
   <!--
-    Bundled daemon (docs/LINUX_PACKAGING.md §2). A Linux publish of the desktop always carries the
-    locktierd publish tree at <PublishDir>/locktierd/, which is what LinuxDaemonLayout.BundledDaemonPath
-    and the daemon's install-service command expect. Source: $(LockTierDaemonPublishDir) (default
-    build/linux/locktierd, where scripts/linux/package.sh publishes the daemon first); when that
-    directory has no locktierd yet, LockTier.Service is restored and published there for the same RID
-    and configuration. -p:LockTierBundleDaemon=false skips the step (CI jobs that only need the window).
+    Bundled daemon (docs/LINUX_PACKAGING.md §2). By default, a standalone Linux publish of the desktop
+    carries the locktierd publish tree at <PublishDir>/locktierd/. For packaged .deb/.rpm builds,
+    scripts/linux/package.sh passes -p:LockTierBundleDaemon=false to skip duplicating a second .NET 10
+    runtime into locktierd/ and instead merges locktierd and locktier directly into
+    /usr/lib/locktier-firewall/ so all three binaries share one runtime.
   -->
   <PropertyGroup>
     <LockTierBundleDaemon Condition="'$(LockTierBundleDaemon)' == ''">true</LockTierBundleDaemon>

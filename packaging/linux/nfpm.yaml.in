@@ -65,6 +65,9 @@ contents:
   - src: /usr/lib/locktier-firewall/LockTier
     dst: /usr/bin/locktier-firewall
     type: symlink
+  - src: /usr/lib/locktier-firewall/locktier
+    dst: /usr/bin/locktier
+    type: symlink
   - src: "@STAGE@/usr/share/applications/com.locktier.firewall.desktop"
     dst: /usr/share/applications/com.locktier.firewall.desktop
   - src: "@STAGE@/usr/share/polkit-1/actions/com.locktier.firewall.policy"

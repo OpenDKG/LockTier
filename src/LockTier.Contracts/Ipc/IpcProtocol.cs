@@ -67,6 +67,10 @@ public static class IpcCommandTypes
     public const string EnforcementEvaluate = "enforcement.evaluate";
     public const string EnforcementReceipts = "enforcement.receipts";
     public const string McpVerifyPin = "mcp.verify_pin";
+    public const string RuntimeGuardsStatus = "runtimeGuards.status";
+    public const string RuntimeGuardsEvents = "runtimeGuards.events";
+    public const string RuntimeGuardsConfigure = "runtimeGuards.configure";
+    public const string RuntimeGuardsAcknowledge = "runtimeGuards.acknowledge";
 
     public static IReadOnlyList<string> All { get; } =
     [
@@ -104,6 +108,10 @@ public static class IpcCommandTypes
         EnforcementEvaluate,
         EnforcementReceipts,
         McpVerifyPin,
+        RuntimeGuardsStatus,
+        RuntimeGuardsEvents,
+        RuntimeGuardsConfigure,
+        RuntimeGuardsAcknowledge,
     ];
 }
 

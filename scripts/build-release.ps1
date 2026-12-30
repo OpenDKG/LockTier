@@ -68,30 +68,41 @@ if ([version]::TryParse($Version, [ref]$currentVersion) -and
 
 $dotnet = Resolve-Dotnet
 $serviceOutput = Join-Path $root "artifacts\publish\service"
+$cliOutput = Join-Path $root "artifacts\publish\cli"
 if (-not $ReuseInnerBinaries) {
     # Publish locks from an earlier run would be checked as if they came from this one.
     Get-ChildItem -Path (Join-Path $root "src") -Recurse -File -Filter "publish.packages.lock.json" |
         Where-Object { $_.Directory.Name -eq "obj" } | Remove-Item -Force
     $project = Join-Path $root "src\LockTier.Desktop.Avalonia.Windows\LockTier.Desktop.Avalonia.Windows.csproj"
     $serviceProject = Join-Path $root "src\LockTier.Service\LockTier.Service.csproj"
+    $cliProject = Join-Path $root "src\LockTier.Cli\LockTier.Cli.csproj"
 
-    Write-Host "Publishing LockTier $Version (win-x64)..." -ForegroundColor Cyan
+    Write-Host "Publishing LockTier $Version (win-x64, shared .NET 10 runtime)..." -ForegroundColor Cyan
     & $dotnet publish $project -c Release -p:PublishProfile=win-x64-selfcontained `
         -p:RestoreLockedMode=false -p:RestorePackagesWithLockFile=true -p:NuGetLockFilePath=obj/publish.packages.lock.json
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE." }
 
-    Write-Host "Publishing LockTier service $Version (win-x64, self-contained)..." -ForegroundColor Cyan
+    Write-Host "Publishing LockTier service $Version (win-x64, shared .NET 10 runtime)..." -ForegroundColor Cyan
     Remove-Item $serviceOutput -Recurse -Force -ErrorAction SilentlyContinue
     & $dotnet publish $serviceProject -c Release -f net10.0-windows -r win-x64 --self-contained true `
         -p:RestoreLockedMode=false -p:RestorePackagesWithLockFile=true -p:NuGetLockFilePath=obj/publish.packages.lock.json `
-        -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=false `
-        -p:EnableCompressionInSingleFile=false `
+        -p:PublishSingleFile=false `
         -p:DebugType=None -p:DebugSymbols=false `
         -p:AllowedReferenceRelatedFileExtensions=none `
         -o $serviceOutput
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish (service) failed with exit code $LASTEXITCODE." }
+
+    Write-Host "Publishing LockTier CLI $Version (win-x64, shared .NET 10 runtime)..." -ForegroundColor Cyan
+    Remove-Item $cliOutput -Recurse -Force -ErrorAction SilentlyContinue
+    & $dotnet publish $cliProject -c Release -r win-x64 --self-contained true `
+        -p:RestoreLockedMode=false -p:RestorePackagesWithLockFile=true -p:NuGetLockFilePath=obj/publish.packages.lock.json `
+        -p:PublishSingleFile=false `
+        -p:DebugType=None -p:DebugSymbols=false `
+        -p:AllowedReferenceRelatedFileExtensions=none `
+        -o $cliOutput
+    if ($LASTEXITCODE -ne 0) { throw "dotnet publish (cli) failed with exit code $LASTEXITCODE." }
 } else {
-    Write-Host "Reusing pre-published (and signed, if configured) Desktop & Service binaries..." -ForegroundColor Cyan
+    Write-Host "Reusing pre-published (and signed, if configured) Desktop, Service & CLI binaries..." -ForegroundColor Cyan
 }
 
 $exe = Join-Path $root "artifacts\publish\win-x64\LockTier.Desktop.exe"
@@ -130,22 +141,18 @@ $publicSetupExe = Join-Path $OutputDir "LockTier-Setup.exe"
 Copy-Item $setupExe $publicSetupExe -Force
 
 # Keep the portable ZIP separate from LockTier-Setup.exe so the archive does not duplicate the
-# embedded Desktop and Service executables.
-$serviceNativeDlls = @(Get-ChildItem -Path $serviceOutput -Filter "*.dll" -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
-$companionsDir = Join-Path $root "artifacts\publish\companions"
-$companionFiles = @()
-if (Test-Path $companionsDir) {
-    foreach ($companion in "locktier-neurald.exe", "locktier.exe", "LockTier.McpGuard.exe", "membridged.exe", "membridge-mcp.exe", "onnxruntime.dll", "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll") {
-        $cand = Join-Path $companionsDir $companion
-        if (Test-Path $cand) { $companionFiles += $cand }
-    }
+# embedded Desktop and Service executables. Stage the unified shared .NET 10 runtime tree from
+# artifacts\publish\setup-payload along with portable helper scripts and top-level notices.
+$payloadDir = Join-Path $root "artifacts\publish\setup-payload"
+$portableStage = Join-Path $root "artifacts\publish\portable-stage"
+Remove-Item $portableStage -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force -Path $portableStage | Out-Null
+Copy-Item (Join-Path $payloadDir "*") $portableStage -Recurse -Force
+$payloadManifest = Join-Path $root "artifacts\publish\payload-sha256.json"
+if (Test-Path -LiteralPath $payloadManifest) {
+    Copy-Item $payloadManifest (Join-Path $portableStage "payload-sha256.json") -Force
 }
-$files = @(
-    $exe,
-    $serviceExe
-) + $serviceNativeDlls + $companionFiles + @(
-    $communityDir,
-    $licensesDir,
+foreach ($extra in @(
     (Join-Path $root "LICENSE"),
     (Join-Path $root "LICENSE-COMMERCIAL.md"),
     (Join-Path $root "NOTICE"),
@@ -156,10 +163,19 @@ $files = @(
     (Join-Path $root "scripts\uninstall-portable.ps1"),
     (Join-Path $root "scripts\install-from-github.ps1"),
     (Join-Path $root "scripts\lib")
-) | Where-Object { Test-Path $_ }
+)) {
+    if (Test-Path $extra) {
+        Copy-Item $extra $portableStage -Recurse -Force
+    }
+}
 
 if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
-Compress-Archive -Path $files -DestinationPath $zipPath -Force
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::CreateFromDirectory(
+    $portableStage,
+    $zipPath,
+    [System.IO.Compression.CompressionLevel]::Optimal,
+    $false)
 
 $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash
 $setupHash = (Get-FileHash $publicSetupExe -Algorithm SHA256).Hash

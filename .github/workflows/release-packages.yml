@@ -70,12 +70,14 @@ jobs:
           $guardProj = Get-ChildItem -Path $guardDir -Recurse -Filter "*McpGuard.csproj" | Select-Object -First 1
           if (-not $guardProj) { throw 'McpGuard csproj not found in companion repo' }
           dotnet publish $guardProj.FullName -c Release -r win-x64 --self-contained true `
-            -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false `
-            -o "$env:RUNNER_TEMP/locktier-mcp-guard-out"
+            -p:PublishSingleFile=false -p:DebugType=None -p:DebugSymbols=false `
+            -o "$companionDir/mcp-guard"
           if ($LASTEXITCODE -ne 0) { throw 'Failed to publish LockTier.McpGuard' }
-          $guardExe = Get-ChildItem -Path "$env:RUNNER_TEMP/locktier-mcp-guard-out" -Filter "*.exe" | Select-Object -First 1
-          if (-not $guardExe) { throw 'Published McpGuard executable not found' }
-          Copy-Item $guardExe.FullName "$companionDir/LockTier.McpGuard.exe" -Force
+          if (-not (Test-Path "$companionDir/mcp-guard/LockTier.McpGuard.exe")) {
+            $guardExe = Get-ChildItem -Path "$companionDir/mcp-guard" -Filter "*.exe" | Select-Object -First 1
+            if (-not $guardExe) { throw 'Published McpGuard executable not found' }
+            Rename-Item -LiteralPath $guardExe.FullName -NewName "LockTier.McpGuard.exe" -Force
+          }
       - name: Build bundled membridged companion (win-x64, SHA-pinned, isolated)
         run: |
           $companionDir = "$PWD/artifacts/publish/companions"
@@ -193,14 +195,21 @@ jobs:
           Remove-Item $serviceOut -Recurse -Force -ErrorAction SilentlyContinue
           dotnet publish src/LockTier.Service/LockTier.Service.csproj -c Release -f net10.0-windows -r win-x64 --self-contained true `
             -p:RestorePackagesWithLockFile=true -p:NuGetLockFilePath=obj/publish.packages.lock.json `
-            -p:PublishSingleFile=true -p:PublishReadyToRun=true -p:IncludeNativeLibrariesForSelfExtract=false -p:EnableCompressionInSingleFile=false `
+            -p:UseAppHost=true -p:PublishSingleFile=false -p:PublishReadyToRun=true `
             -p:DebugType=None -p:DebugSymbols=false -p:AllowedReferenceRelatedFileExtensions=none -o $serviceOut
           if ($LASTEXITCODE -ne 0) { throw 'Failed to publish LockTier.Service (win-x64)' }
+          # Embedded CLI shares the unified .NET 10 runtime tree inside setup-payload.
+          $embeddedCliOut = "$companionDir/cli"
+          Remove-Item $embeddedCliOut -Recurse -Force -ErrorAction SilentlyContinue
+          dotnet publish src/LockTier.Cli/LockTier.Cli.csproj -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=false -p:DebugType=None -p:DebugSymbols=false -p:AllowedReferenceRelatedFileExtensions=none `
+            -o $embeddedCliOut
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to publish embedded LockTier.Cli (win-x64)' }
+          # Standalone locktier-cli-win-x64.zip stays single-file.
           dotnet publish src/LockTier.Cli/LockTier.Cli.csproj -c Release -r win-x64 --self-contained true `
             -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false `
             -o "$env:RUNNER_TEMP/locktier-cli-win-x64"
-          if ($LASTEXITCODE -ne 0) { throw 'Failed to publish LockTier.Cli (win-x64)' }
-          Copy-Item "$env:RUNNER_TEMP/locktier-cli-win-x64/locktier.exe" "$companionDir/locktier.exe" -Force
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to publish standalone LockTier.Cli (win-x64)' }
       - name: Connect Certum OV Cloud (SimplySign, conditional)
         id: certum
         if: ${{ steps.signing.outputs.enabled == 'true' }}
@@ -222,9 +231,10 @@ jobs:
           $targets = @(
             'artifacts/publish/win-x64/LockTier.Desktop.exe',
             'artifacts/publish/service/LockTier.Service.exe',
-            'artifacts/publish/companions/locktier.exe',
+            'artifacts/publish/companions/cli/locktier.exe',
+            "$env:RUNNER_TEMP/locktier-cli-win-x64/locktier.exe",
             'artifacts/publish/companions/locktier-neurald.exe',
-            'artifacts/publish/companions/LockTier.McpGuard.exe',
+            'artifacts/publish/companions/mcp-guard/LockTier.McpGuard.exe',
             'artifacts/publish/companions/membridged.exe',
             'artifacts/publish/companions/membridge-mcp.exe'
           )
@@ -236,7 +246,6 @@ jobs:
               if ($sig.Status -ne 'Valid') { throw "Inner binary signature invalid for $t : $($sig.Status)" }
             }
           }
-          Copy-Item 'artifacts/publish/companions/locktier.exe' "$env:RUNNER_TEMP/locktier-cli-win-x64/locktier.exe" -Force
       - name: Package Windows x64 (Setup + Portable ZIP + CLI)
         run: |
           ./scripts/build-release.ps1 -OutputDir "$PWD/release" -ReuseInnerBinaries
@@ -501,7 +510,7 @@ jobs:
           test "$(dpkg-deb -f "$package" Version)" = "$version"
           test "$(dpkg-deb -f "$package" Architecture)" = amd64
           dpkg-deb -c "$package" > package-contents.txt
-          grep -F './usr/lib/locktier-firewall/locktierd/bpf/locktier_connect.bpf.o' package-contents.txt
+          grep -F './usr/lib/locktier-firewall/bpf/locktier_connect.bpf.o' package-contents.txt
           grep -F './usr/share/doc/locktier-firewall/LICENSE-COMMERCIAL.md' package-contents.txt
           mkdir -p release
           git rev-parse HEAD > release/SOURCE-COMMIT.txt

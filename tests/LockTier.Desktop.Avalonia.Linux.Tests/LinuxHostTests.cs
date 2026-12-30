@@ -315,21 +315,39 @@ public sealed class ProtectionSetupTests
     }
 
     [Fact]
-    public void Layout_prefers_the_bundled_daemon_and_falls_back_to_the_installed_image()
+    public void Layout_prefers_flat_bundled_daemon_with_legacy_and_installed_fallbacks()
     {
+        var packageLayout = new LinuxDaemonLayout("/usr/lib/locktier-firewall");
+        Assert.Equal(Path.Combine("/usr/lib/locktier-firewall", "locktierd"), packageLayout.FlatDaemonPath);
+        Assert.Equal(Path.Combine("/usr/lib/locktier-firewall", "locktierd"), packageLayout.BundledDaemonPath);
+
         var root = Path.Combine(Path.GetTempPath(), "locktier-layout-" + Guid.NewGuid().ToString("N"));
         try
         {
             var layout = new LinuxDaemonLayout(root);
-            Assert.Equal(Path.Combine(root, "locktierd", "locktierd"), layout.BundledDaemonPath);
+            Assert.Equal(Path.Combine(root, "locktierd"), layout.BundledDaemonPath);
             Assert.Equal("/usr/libexec/locktier/locktierd", layout.DaemonPath);
+
+            // Legacy nested layout fallback when flat file does not exist
             Directory.CreateDirectory(Path.Combine(root, "locktierd"));
-            File.WriteAllText(layout.BundledDaemonPath, string.Empty);
-            Assert.Equal(layout.BundledDaemonPath, layout.DaemonPath);
+            var legacyPath = Path.Combine(root, "locktierd", "locktierd");
+            File.WriteAllText(legacyPath, string.Empty);
+            Assert.Equal(legacyPath, layout.BundledDaemonPath);
+            Assert.Equal(legacyPath, layout.DaemonPath);
+
+            // Flat shared-runtime layout takes precedence
+            Directory.Delete(Path.Combine(root, "locktierd"), recursive: true);
+            var flatPath = Path.Combine(root, "locktierd");
+            File.WriteAllText(flatPath, string.Empty);
+            Assert.Equal(flatPath, layout.BundledDaemonPath);
+            Assert.Equal(flatPath, layout.DaemonPath);
         }
         finally
         {
-            Directory.Delete(root, recursive: true);
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
         }
     }
 

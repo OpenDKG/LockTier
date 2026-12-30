@@ -175,7 +175,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             ui: _ui,
             getEcosystemStatus: () => (Security.BlackboxConnected, Security.DkgConnected),
             getDetectedAgentCount: () => Security.ProtectedAgents.Count(a =>
-                !string.Equals(a.Status, "NOT DETECTED", StringComparison.OrdinalIgnoreCase)));
+                !string.Equals(a.Status, "NOT DETECTED", StringComparison.OrdinalIgnoreCase)),
+            serviceClient: IsServiceMode ? serviceClient : null);
         DeviceShield = new DeviceShieldPageViewModel(
             interaction,
             ThreatShield,

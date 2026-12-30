@@ -29,6 +29,9 @@ public sealed record SystemdInstallerOptions(
     /// <summary>systemd's <c>LogsDirectory=</c> (<c>/var/log/locktier</c>); 0700 with 0600 files when present.</summary>
     public string LogDirectory { get; init; } = LinuxServicePaths.LogDirectory;
 
+    /// <summary>Package-managed shared-runtime directory (<c>/usr/lib/locktier-firewall</c>); used directly when verified root:root read-only.</summary>
+    public string PackageImageDirectory { get; init; } = "/usr/lib/locktier-firewall";
+
     public string ImageRoot => Path.GetDirectoryName(ImageDirectory) ?? "/";
 
     public string DaemonPath => Path.Combine(ImageDirectory, ProtectedImageLayout.DaemonFileName);
@@ -117,12 +120,19 @@ public sealed class SystemdServiceInstaller
         }
 
         var sourceDirectory = Path.GetDirectoryName(Path.GetFullPath(executablePath)) ?? "/";
-        var runningFromImage = string.Equals(sourceDirectory, _options.ImageDirectory, StringComparison.Ordinal);
-        var unit = SystemdUnit.Build(_options.DaemonPath, _options.MachineDataDirectory, _options.RunDirectory);
+        var normalizedSource = sourceDirectory.TrimEnd('/');
+        var normalizedPackage = _options.PackageImageDirectory.TrimEnd('/');
+        var isPackageManagedSource = !string.IsNullOrEmpty(normalizedPackage)
+            && string.Equals(normalizedSource, normalizedPackage, StringComparison.Ordinal);
+        var runningFromImage = string.Equals(normalizedSource, _options.ImageDirectory.TrimEnd('/'), StringComparison.Ordinal);
 
         if (dryRun)
         {
-            WritePlan(executablePath, sourceDirectory, runningFromImage, unit, output);
+            var dryRunDaemonPath = isPackageManagedSource
+                ? Path.Combine(sourceDirectory, ProtectedImageLayout.DaemonFileName)
+                : _options.DaemonPath;
+            var dryRunUnit = SystemdUnit.Build(dryRunDaemonPath, _options.MachineDataDirectory, _options.RunDirectory);
+            WritePlan(executablePath, sourceDirectory, runningFromImage || isPackageManagedSource, dryRunDaemonPath, dryRunUnit, output);
             return 0;
         }
 
@@ -132,11 +142,16 @@ public sealed class SystemdServiceInstaller
             return 5;
         }
 
+        var useDirectPackageImage = isPackageManagedSource && Verify(sourceDirectory).Count == 0;
+        var effectiveImageDirectory = useDirectPackageImage ? sourceDirectory : _options.ImageDirectory;
+        var effectiveDaemonPath = Path.Combine(effectiveImageDirectory, ProtectedImageLayout.DaemonFileName);
+        var unit = SystemdUnit.Build(effectiveDaemonPath, _options.MachineDataDirectory, _options.RunDirectory);
+
         var ownerUid = _detectOwner();
         string? staged = null;
         try
         {
-            if (!runningFromImage)
+            if (!runningFromImage && !useDirectPackageImage)
             {
                 staged = Stage(sourceDirectory);
                 var stagedProblems = Verify(staged);
@@ -169,17 +184,24 @@ public sealed class SystemdServiceInstaller
                 staged = null;
             }
 
-            var problems = Verify(_options.ImageDirectory);
+            var problems = Verify(effectiveImageDirectory);
             if (problems.Count > 0)
             {
-                Report(error, $"Refusing to start: {_options.ImageDirectory} is not root-owned and read-only.", problems);
+                Report(error, $"Refusing to start: {effectiveImageDirectory} is not root-owned and read-only.", problems);
                 return 3;
             }
 
-            if (!runningFromImage && !ProtectedImageLayout.FilesMatch(executablePath, _options.DaemonPath))
+            if (!runningFromImage && !useDirectPackageImage && !ProtectedImageLayout.FilesMatch(executablePath, effectiveDaemonPath))
             {
                 error.WriteLine("The protected service copy does not match the installer image.");
                 return 7;
+            }
+
+            if (useDirectPackageImage &&
+                !string.Equals(_options.ImageDirectory.TrimEnd('/'), normalizedSource, StringComparison.Ordinal) &&
+                Directory.Exists(_options.ImageDirectory))
+            {
+                TryDeleteDirectory(_options.ImageDirectory);
             }
 
             Directory.CreateDirectory(_options.MachineDataDirectory);
@@ -227,7 +249,7 @@ public sealed class SystemdServiceInstaller
             return 1;
         }
 
-        output.WriteLine($"Installed and started {ServiceTarget} from {_options.ImageDirectory} ({_options.UnitPath}).");
+        output.WriteLine($"Installed and started {ServiceTarget} from {effectiveImageDirectory} ({_options.UnitPath}).");
         return 0;
     }
 
@@ -315,13 +337,13 @@ public sealed class SystemdServiceInstaller
         return code;
     }
 
-    private void WritePlan(string executablePath, string sourceDirectory, bool runningFromImage, string unit, TextWriter output)
+    private void WritePlan(string executablePath, string sourceDirectory, bool runningDirectly, string daemonPath, string unit, TextWriter output)
     {
         output.WriteLine($"[dry-run] locktierd --install-service plan (nothing is changed; root {(_isPrivileged() ? "available" : "not available")})");
-        output.WriteLine(runningFromImage
-            ? $"[dry-run] {executablePath} already runs from {_options.ImageDirectory}; no copy."
+        output.WriteLine(runningDirectly
+            ? $"[dry-run] {executablePath} runs directly from verified root-owned {sourceDirectory}; no copy."
             : $"[dry-run] copy {sourceDirectory} -> {_options.ImageDirectory} (chown -R 0:0, dirs 0755, files 0644, executables 0755), verify with stat");
-        output.WriteLine($"[dry-run] systemctl stop {ServiceTarget}; wait until inactive; swap image; verify SHA-256 of {_options.DaemonPath}");
+        output.WriteLine($"[dry-run] systemctl stop {ServiceTarget}; wait until inactive; swap image; verify SHA-256 of {daemonPath}");
         output.WriteLine($"[dry-run] enforce 0700/0600 under {_options.MachineDataDirectory}; record IPC owner uid in {_options.ProtectionSettingsPath}");
         output.WriteLine($"[dry-run] write {_options.UnitPath} (0644); systemctl daemon-reload; systemctl enable --now {ServiceTarget}");
         output.WriteLine("[dry-run] unit file:");

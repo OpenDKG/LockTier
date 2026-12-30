@@ -118,6 +118,29 @@ if ((Test-Path -LiteralPath $cliExe) -and -not (Test-ReparsePath $cliExe)) {
     }
 }
 
+$managedPaths = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+$installRootFull = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+$manifestPath = Join-Path $InstallDir "install.json"
+if ((Test-Path -LiteralPath $manifestPath -PathType Leaf) -and -not (Test-ReparsePath $manifestPath)) {
+    try {
+        $manifestObj = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+        if ($manifestObj -and $manifestObj.managedFiles) {
+            foreach ($rel in @($manifestObj.managedFiles)) {
+                if ([string]::IsNullOrWhiteSpace($rel)) { continue }
+                $relStr = [string]$rel
+                if ($relStr.Contains("..") -or [IO.Path]::IsPathRooted($relStr)) { continue }
+                $candidateFull = [IO.Path]::GetFullPath((Join-Path $InstallDir $relStr))
+                if ($candidateFull.StartsWith($installRootFull, [StringComparison]::OrdinalIgnoreCase)) {
+                    [void]$managedPaths.Add($candidateFull)
+                }
+            }
+        }
+    }
+    catch {
+        Write-Warning "Could not parse install.json managedFiles: $($_.Exception.Message)"
+    }
+}
+
 $installedFiles = @(
     (Join-Path $InstallDir "LockTier.Desktop.exe"),
     (Join-Path $InstallDir "LockTier.Service.exe"),
@@ -134,10 +157,12 @@ $installedFiles = @(
     (Join-Path $InstallDir "vcruntime140_1.dll"),
     (Join-Path $InstallDir "msvcp140.dll"),
     (Join-Path $InstallDir "msvcp140_1.dll"),
+    (Join-Path $InstallDir "payload-sha256.json"),
     (Join-Path $InstallDir "install.json")
 )
+foreach ($f in $installedFiles) { [void]$managedPaths.Add([IO.Path]::GetFullPath($f)) }
 
-foreach ($file in $installedFiles) {
+foreach ($file in $managedPaths) {
     if (Test-Path -LiteralPath $file) {
         if (Remove-SafeItem -Path $file) {
             Write-Host "Removed: $file"

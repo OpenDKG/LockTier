@@ -99,6 +99,9 @@ if ([string]::IsNullOrWhiteSpace($version)) {
 $packageRoot = Split-Path -Parent $sourceItem.FullName
 
 $dllFiles = @(Get-ChildItem -LiteralPath $packageRoot -Filter "*.dll" -File -ErrorAction SilentlyContinue)
+$runtimeConfigFiles = @(Get-ChildItem -LiteralPath $packageRoot -File -ErrorAction SilentlyContinue | Where-Object {
+    $_.Name -like "*.deps.json" -or $_.Name -like "*.runtimeconfig.json" -or $_.Name -ieq "payload-sha256.json"
+})
 $companionExes = @()
 foreach ($companion in "locktier.exe", "locktier-neurald.exe", "LockTier.McpGuard.exe", "membridged.exe", "membridge-mcp.exe") {
     $companionSrc = Join-Path $packageRoot $companion
@@ -189,15 +192,23 @@ if ($RequireSignedRelease -or (Test-Path -LiteralPath $localSig -PathType Leaf))
 }
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+$managedFiles = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 $target = Join-Path $InstallDir "LockTier.Desktop.exe"
 Copy-Item $sourceItem.FullName $target -Force
+[void]$managedFiles.Add("LockTier.Desktop.exe")
 
-# Copy required sibling native DLLs (e_sqlite3.dll, onnxruntime.dll, VC CRT) and bundled companions.
+# Copy required sibling shared-runtime DLLs, deps/runtimeconfig manifests, and bundled companions.
 foreach ($dll in $dllFiles) {
     Copy-Item -LiteralPath $dll.FullName -Destination (Join-Path $InstallDir $dll.Name) -Force
+    [void]$managedFiles.Add($dll.Name)
+}
+foreach ($cfg in $runtimeConfigFiles) {
+    Copy-Item -LiteralPath $cfg.FullName -Destination (Join-Path $InstallDir $cfg.Name) -Force
+    [void]$managedFiles.Add($cfg.Name)
 }
 foreach ($comp in $companionExes) {
     Copy-Item -LiteralPath $comp.FullName -Destination (Join-Path $InstallDir $comp.Name) -Force
+    [void]$managedFiles.Add($comp.Name)
 }
 
 $communitySource = Join-Path $packageRoot "community"
@@ -224,6 +235,7 @@ $serviceTarget = Join-Path $InstallDir "LockTier.Service.exe"
 if ($hasService) {
     $serviceHash = (Get-FileHash $ServiceSource -Algorithm SHA256).Hash
     Copy-Item $ServiceSource $serviceTarget -Force
+    [void]$managedFiles.Add("LockTier.Service.exe")
 }
 
 $manifest = [ordered]@{
@@ -231,6 +243,7 @@ $manifest = [ordered]@{
     version        = $version
     sha256         = $hash
     serviceSha256  = $serviceHash
+    managedFiles   = @($managedFiles | Sort-Object)
     installedUtc   = (Get-Date).ToUniversalTime().ToString("O")
     source         = $sourceItem.FullName
 }

@@ -44,7 +44,7 @@ try {
 
     Assert-Fails "the .NET Library License text missing" @{ PublishDir = $PublishDir; LibraryLicensePath = (Join-Path $work "absent.txt") } "Library License text is missing"
 
-    # A real native image, taken from inside one of the programs.
+    # A real native image, taken from inside one of the programs (single-file bundle or loose shared runtime).
     $image = $null
     foreach ($program in Get-ChildItem -LiteralPath $PublishDir -File -Recurse -Filter "*.exe") {
         $bundle = Read-SingleFileBundle -Path $program.FullName
@@ -52,7 +52,13 @@ try {
         $entry = @($bundle.Entries | Where-Object { $_.Path -eq "e_sqlite3.dll" })
         if ($entry.Count -eq 1) { $image = Get-BundleEntryBytes $bundle $entry[0]; break }
     }
-    if ($null -eq $image) { throw "Test setup: no program packs e_sqlite3.dll." }
+    if ($null -eq $image) {
+        $looseNative = Get-ChildItem -LiteralPath $PublishDir -File -Recurse -Filter "e_sqlite3.dll" | Select-Object -First 1
+        if ($null -ne $looseNative) {
+            $image = [System.IO.File]::ReadAllBytes($looseNative.FullName)
+        }
+    }
+    if ($null -eq $image) { throw "Test setup: no program packs or ships e_sqlite3.dll." }
     foreach ($case in @(
             @{ Name = "a loose native library that is not listed"; File = "unlisted-native.dll"; Expected = "Unmapped native binary 'unlisted-native.dll'" },
             @{ Name = "a loose DiaSymReader"; File = "Microsoft.DiaSymReader.Native.amd64.dll"; Expected = "Restricted-license file" })) {

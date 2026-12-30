@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-using System.Diagnostics;
-using System.Security.Cryptography;
-
 namespace LockTier.Service;
 
 /// <summary>
-/// Keeps the registered service image under Program Files. A service installed from the user
-/// profile can be replaced by any medium-integrity process of that user; this repairs such an
-/// install on the first start after an update by copying the running image to the protected
-/// directory and re-pointing the service registration at it.
+/// Keeps the registered service image under Program Files. Both an Admin shared-runtime install
+/// (<c>%ProgramFiles%\LockTier\LockTier.Service.exe</c>) and a per-user staged service image
+/// (<c>%ProgramFiles%\LockTier\Service\LockTier.Service.exe</c>) are protected with
+/// SYSTEM + Administrators FullControl and Users ReadAndExecute only. A LocalSystem service must
+/// never run from or load DLLs from user-writable <c>%LOCALAPPDATA%</c>.
 /// </summary>
 internal static class ServiceImageProtection
 {
@@ -25,38 +23,32 @@ internal static class ServiceImageProtection
             return;
         }
 
-        try
+        var currentDir = Path.GetDirectoryName(current);
+        if (MachineStateSecurity.IsProtectedProgramFilesInstall(currentDir))
         {
-            MachineStateSecurity.EnsureServiceImage();
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return;
-        }
-
-        var target = MachineStateSecurity.ServiceImagePath;
-        if (string.Equals(current, target, StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
-
-        if (MachineStateSecurity.IsReparsePointInPath(MachineStateSecurity.ServiceDirectory))
-        {
-            return;
-        }
-
-        try
-        {
-            File.Copy(current, target, overwrite: true);
-            MachineStateSecurity.EnsureFile(target, usersMayRead: false);
-            ServiceInstaller.CopySiblingNativeDlls(current, MachineStateSecurity.ServiceDirectory);
-            if (!ServiceInstaller.FilesMatch(current, target))
+            try
             {
-                return;
+                MachineStateSecurity.EnsureProtectedInstallDirectory(currentDir!);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
             }
 
-            // The running process keeps its old image; the next start uses the protected copy.
-            _ = ServiceInstaller.RunSc($"config {ServiceInfo.ServiceName} binPath= \"\\\"{target}\\\"\"");
+            return;
+        }
+
+        // Running from outside Program Files (for example a legacy %LOCALAPPDATA% registration):
+        // never blindly copy unverified DLLs into Program Files. Only migrate when a verified
+        // payload-sha256.json manifest authenticates the service tree, or re-point to an existing
+        // protected Program Files image.
+        try
+        {
+            var target = MachineStateSecurity.ServiceImagePath;
+            if (File.Exists(target) && MachineStateSecurity.IsProtectedProgramFilesInstall(MachineStateSecurity.ServiceDirectory))
+            {
+                MachineStateSecurity.EnsureServiceImage();
+                _ = ServiceInstaller.RunSc($"config {ServiceInfo.ServiceName} binPath= \"\\\"{target}\\\"\"");
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

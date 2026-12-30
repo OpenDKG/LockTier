@@ -4,10 +4,10 @@
 # Assemble LockTier.app for macOS (docs/MACOS_ARCHITECTURE.md §1 and §4):
 #
 #   LockTier.app/Contents/Info.plist
-#   LockTier.app/Contents/MacOS/LockTier (+ the self-contained .NET/Avalonia publish output)
+#   LockTier.app/Contents/MacOS/LockTier (+ shared self-contained .NET 10 runtime)
+#   LockTier.app/Contents/MacOS/locktierd (+ service-only assemblies, sharing the .NET 10 runtime)
 #   LockTier.app/Contents/MacOS/locktier-sysext                               (when macos/build has it)
 #   LockTier.app/Contents/MacOS/libLockTierSysext.dylib                       (when macos/build has it)
-#   LockTier.app/Contents/Resources/service/locktierd (+ its publish output)
 #   LockTier.app/Contents/Resources/LockTier.icns                              (when sips/iconutil exist)
 #   LockTier.app/Contents/Library/SystemExtensions/com.locktier.firewall.filter.systemextension
 #
@@ -122,10 +122,10 @@ if [[ $SKIP_PUBLISH -eq 0 ]]; then
   "${publish_command[@]}" publish "$ROOT/src/LockTier.Desktop.Avalonia.MacOS/LockTier.Desktop.Avalonia.MacOS.csproj" \
     -c Release -r "$RID" --self-contained true -m:2 -nologo -v:q \
     -p:UseAppHost=true -p:PublishSingleFile=false -o "$PUBLISH/app"
-  log "dotnet publish LockTier.Service -> locktierd ($RID)"
+  log "dotnet publish LockTier.Service -> locktierd ($RID, shared runtime)"
   "${publish_command[@]}" publish "$SERVICE_PROJECT" \
     -f net10.0 -c Release -r "$RID" --self-contained true -m:2 -nologo -v:q \
-    -p:UseAppHost=true -o "$PUBLISH/service"
+    -p:UseAppHost=true -p:PublishSingleFile=false -o "$PUBLISH/service"
   "$DOTNET" build-server shutdown >/dev/null 2>&1 || true
   # A RID-specific restore appends "net10.0/osx-*" sections to packages.lock.json; like the
   # Windows release scripts, those are build artefacts and are not committed.
@@ -140,8 +140,24 @@ fi
 # ---------------------------------------------------------------------------------------------
 log "assembling $APP"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/service"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp -R "$PUBLISH/app/." "$APP/Contents/MacOS/"
+# Merge locktierd and service-only assemblies into Contents/MacOS so LockTier, locktierd, and
+# locktier-neurald share one .NET 10 runtime and one libonnxruntime.dylib.
+for f in locktierd locktierd.dll locktierd.deps.json locktierd.runtimeconfig.json; do
+  [[ -f "$PUBLISH/service/$f" ]] && cp -a "$PUBLISH/service/$f" "$APP/Contents/MacOS/$f"
+done
+(
+  cd "$PUBLISH/service"
+  while IFS= read -r -d '' rel; do
+    rel=${rel#./}
+    if [[ ! -e "$APP/Contents/MacOS/$rel" ]]; then
+      mkdir -p "$APP/Contents/MacOS/$(dirname "$rel")"
+      cp -a "$PUBLISH/service/$rel" "$APP/Contents/MacOS/$rel"
+    fi
+  done < <(find . -type f -print0)
+)
+chmod 0755 "$APP/Contents/MacOS/locktierd"
 if [[ -x "$ROOT/artifacts/publish/companions/locktier-neurald" ]]; then
   verify_macho_arch "$ROOT/artifacts/publish/companions/locktier-neurald"
   install -m 0755 "$ROOT/artifacts/publish/companions/locktier-neurald" "$APP/Contents/MacOS/locktier-neurald"
@@ -153,7 +169,6 @@ if [[ -x "$ROOT/artifacts/publish/companions/locktier-neurald" ]]; then
   done
   log "bundled locktier-neurald into $APP/Contents/MacOS"
 fi
-cp -R "$PUBLISH/service/." "$APP/Contents/Resources/service/"
 mkdir -p "$APP/Contents/Resources/licenses"
 for lic in LICENSE LICENSE-COMMERCIAL.md NOTICE AUTHORS.md THIRD_PARTY_NOTICES.md SECURITY.md; do
   [[ -f "$ROOT/$lic" ]] && install -m 0644 "$ROOT/$lic" "$APP/Contents/Resources/licenses/$lic"
@@ -323,20 +338,21 @@ sign_tree() { # sign_tree <dir> <macho|all> <skip-name...>: deepest first (revie
   log "  signed $signed files, left $skipped non-Mach-O files to the bundle seal"
 }
 
-log "codesign locktierd and its runtime (Contents/Resources/service)"
-sign_tree "$APP/Contents/Resources/service" macho locktierd
-codesign --force "${SIGN_ARGS[@]}" --identifier com.locktier.service \
-  --entitlements "$ROOT/scripts/macos/locktierd.entitlements" "$APP/Contents/Resources/service/locktierd"
+log "codesign the shared .NET runtime and libraries (Contents/MacOS)"
+# locktier-sysext keeps the signature and entitlements from macos/build.sh; LockTier is signed with
+# the bundle; locktierd and libLockTierSysext.dylib are signed explicitly below with their own
+# identifiers/entitlements.
+sign_tree "$APP/Contents/MacOS" all LockTier locktierd locktier-sysext libLockTierSysext.dylib
 
-log "codesign the .NET runtime and libraries (Contents/MacOS)"
-# locktier-sysext keeps the signature and entitlements from macos/build.sh; LockTier is signed with the bundle.
-# libLockTierSysext.dylib is a Mach-O in Contents/MacOS and is (re)signed here with the same identity
-# as the runtime libraries, keeping build.sh's identifier (a library carries no entitlements).
-sign_tree "$APP/Contents/MacOS" all LockTier locktier-sysext libLockTierSysext.dylib
+log "codesign locktierd (Contents/MacOS/locktierd)"
+codesign_checked --force "${SIGN_ARGS[@]}" --identifier com.locktier.service \
+  --entitlements "$ROOT/scripts/macos/locktierd.entitlements" "$APP/Contents/MacOS/locktierd"
+
 if [[ $HAS_SYSEXT_LIB -eq 1 ]]; then
   codesign_checked --force "${SIGN_ARGS[@]}" --identifier com.locktier.firewall.sysextlib "$APP/Contents/MacOS/libLockTierSysext.dylib"
 fi
 
+codesign --verify --strict "$APP/Contents/MacOS/locktierd"
 if [[ $HAS_FILTER -eq 1 ]]; then
   codesign --verify --strict "$APP/Contents/Library/SystemExtensions/$EXT_ID.systemextension"
   codesign --verify --strict "$APP/Contents/MacOS/locktier-sysext"
@@ -360,7 +376,7 @@ if command -v pkgbuild >/dev/null; then
   cat > "$SCRIPTS/postinstall" <<'EOF'
 #!/bin/sh
 # Installs the root daemon (launchd plist, root-owned helper copy, newsyslog rotation); idempotent.
-"${2%/}/Applications/LockTier.app/Contents/Resources/service/locktierd" --install-service || exit 1
+"${2%/}/Applications/LockTier.app/Contents/MacOS/locktierd" --install-service || exit 1
 exit 0
 EOF
   chmod 755 "$SCRIPTS/postinstall"

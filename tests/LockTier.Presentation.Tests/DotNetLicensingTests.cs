@@ -25,17 +25,19 @@ public sealed class DotNetLicensingTests
     }
 
     [Fact]
-    public void Single_file_windows_builds_are_documented_with_the_open_compatibility_question()
+    public void Shared_runtime_and_single_file_windows_builds_are_documented_with_the_open_compatibility_question()
     {
-        // While any Windows release program is single-file, the documents must say what follows.
+        // Desktop, Service, embedded CLI, and McpGuard share a multi-file .NET 10 runtime;
+        // LockTier.Setup.exe remains single-file. Both carry coreclr under the .NET Library License.
         Assert.Contains(
-            "<PublishSingleFile>true</PublishSingleFile>",
+            "<PublishSingleFile>false</PublishSingleFile>",
             Read("src", "LockTier.Desktop.Avalonia.Windows", "Properties", "PublishProfiles", "win-x64-selfcontained.pubxml"),
             StringComparison.Ordinal);
-        Assert.Contains("-p:PublishSingleFile=true", Read("scripts", "build-release.ps1"), StringComparison.Ordinal);
+        Assert.Contains("-p:PublishSingleFile=false", Read("scripts", "build-release.ps1"), StringComparison.Ordinal);
+        Assert.Contains("-p:PublishSingleFile=false", Read("scripts", "publish-setup.ps1"), StringComparison.Ordinal);
         Assert.Contains("-p:PublishSingleFile=true", Read("scripts", "publish-setup.ps1"), StringComparison.Ordinal);
 
-        Assert.Contains("desktop app, the service and Setup are single-file", Licensing, StringComparison.Ordinal);
+        Assert.Contains("Shared .NET 10 runtime and single-file programs.", Licensing, StringComparison.Ordinal);
         Assert.Contains("needs review by the founders or a lawyer", Licensing, StringComparison.Ordinal);
         Assert.Contains("needs review by the founders or a lawyer", Notices, StringComparison.Ordinal);
     }
@@ -45,6 +47,7 @@ public sealed class DotNetLicensingTests
     {
         using var map = JsonDocument.Parse(Read("packaging", "licenses", "native-binaries.json"));
         Assert.Contains(map.RootElement.GetProperty("singleFileHost").GetProperty("notice").GetString()!, Notices, StringComparison.Ordinal);
+        Assert.Contains(map.RootElement.GetProperty("sharedRuntimeHost").GetProperty("notice").GetString()!, Notices, StringComparison.Ordinal);
         foreach (var binary in map.RootElement.GetProperty("binaries").EnumerateArray())
         {
             Assert.Contains($"`{binary.GetProperty("file").GetString()}`", Notices, StringComparison.Ordinal);
