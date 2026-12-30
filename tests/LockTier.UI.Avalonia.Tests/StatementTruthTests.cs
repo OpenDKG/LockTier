@@ -222,6 +222,31 @@ public sealed class StatementTruthTests
         }
     }
 
+    [Fact]
+    public void About_Plans_Support_and_SetupCatalog_statements_stay_truthful()
+    {
+        var about = Read("src", "LockTier.UI.Avalonia", "Views", "AboutLockTierView.axaml");
+        Assert.DoesNotContain("submits deduplicated flags", about, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("pf enforcement", about, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("LockTierFilter / NetworkExtension", about, StringComparison.Ordinal);
+
+        var plansVm = Read("src", "LockTier.UI.Avalonia", "PlansAndPricingPageViewModel.cs");
+        var plansView = Read("src", "LockTier.UI.Avalonia", "Views", "PlansAndPricingView.axaml");
+        Assert.Contains("https://opendkg.org/locktier/enterprise.html#plans", plansVm, StringComparison.Ordinal);
+        Assert.Contains("Enterprise → License &amp; Fleet", plansView, StringComparison.Ordinal);
+
+        var supportView = Read("src", "LockTier.UI.Avalonia", "Views", "SupportView.axaml");
+        Assert.DoesNotContain("Simple Mode (default)", supportView, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Mini Mode (default)", supportView, StringComparison.Ordinal);
+        Assert.Contains("Nano Mode", supportView, StringComparison.Ordinal);
+        Assert.Contains("328,900+", supportView, StringComparison.Ordinal);
+        Assert.Contains("Allow Script SHA-256", supportView, StringComparison.Ordinal);
+
+        var setupCatalog = Read("src", "LockTier.Setup", "SetupProfileCatalog.cs");
+        Assert.Contains("--enterprise", setupCatalog, StringComparison.Ordinal);
+        Assert.DoesNotContain("--profile enterprise", setupCatalog, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static string Flat(string text) =>
         System.Text.RegularExpressions.Regex.Replace(text, @"\s+", " ");
 

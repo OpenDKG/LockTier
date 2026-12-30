@@ -185,7 +185,7 @@
         "macos",
         "linux"
       ],
-      "description": "Live-updatable extension list for active 2025/2026 ransomware families hot-merged into Axiom Anti-Ransomware Watcher.",
+      "description": "Live-updatable extension list for active 2025/2026 ransomware families hot-merged into LockTier Anti-Ransomware Watcher.",
       "match_extensions": [
         ".akira",
         ".play",

@@ -94,6 +94,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Failed to build membridged / membridge-mcp' }
             Copy-Item "$mbDir/target/release/membridged.exe" "$companionDir/membridged.exe" -Force
             Copy-Item "$mbDir/target/release/membridge-mcp.exe" "$companionDir/membridge-mcp.exe" -Force
+            if (Test-Path "$mbDir/Cargo.lock") {
+              Copy-Item "$mbDir/Cargo.lock" "$companionDir/membridge.Cargo.lock" -Force
+            }
           } finally {
             Pop-Location
           }
@@ -183,14 +186,14 @@ jobs:
           Get-ChildItem -Path "$PWD/src" -Recurse -File -Filter "publish.packages.lock.json" |
             Where-Object { $_.Directory.Name -eq "obj" } | Remove-Item -Force
           dotnet publish src/LockTier.Desktop.Avalonia.Windows/LockTier.Desktop.Avalonia.Windows.csproj -c Release `
-            -p:PublishProfile=win-x64-selfcontained -p:RestorePackagesWithLockFile=true `
+            -p:PublishProfile=win-x64-selfcontained -p:PublishReadyToRun=true -p:RestorePackagesWithLockFile=true `
             -p:NuGetLockFilePath=obj/publish.packages.lock.json
           if ($LASTEXITCODE -ne 0) { throw 'Failed to publish LockTier.Desktop (win-x64)' }
           $serviceOut = "$PWD/artifacts/publish/service"
           Remove-Item $serviceOut -Recurse -Force -ErrorAction SilentlyContinue
           dotnet publish src/LockTier.Service/LockTier.Service.csproj -c Release -f net10.0-windows -r win-x64 --self-contained true `
             -p:RestorePackagesWithLockFile=true -p:NuGetLockFilePath=obj/publish.packages.lock.json `
-            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=false -p:EnableCompressionInSingleFile=false `
+            -p:PublishSingleFile=true -p:PublishReadyToRun=true -p:IncludeNativeLibrariesForSelfExtract=false -p:EnableCompressionInSingleFile=false `
             -p:DebugType=None -p:DebugSymbols=false -p:AllowedReferenceRelatedFileExtensions=none -o $serviceOut
           if ($LASTEXITCODE -ne 0) { throw 'Failed to publish LockTier.Service (win-x64)' }
           dotnet publish src/LockTier.Cli/LockTier.Cli.csproj -c Release -r win-x64 --self-contained true `
@@ -274,25 +277,74 @@ jobs:
           $pyScript = @'
           import datetime, json, pathlib, re, uuid
 
-          lock_text = pathlib.Path("tools/locktier-neurald/Cargo.lock").read_text(encoding="utf-8")
-          blocks = re.split(r"\r?\n\[\[package\]\]\r?\n", lock_text)
+          def parse_cargo_lock(path_obj):
+              if not path_obj.exists():
+                  return []
+              lock_text = path_obj.read_text(encoding="utf-8")
+              blocks = re.split(r"\r?\n\[\[package\]\]\r?\n", lock_text)
+              out = []
+              for block in blocks[1:]:
+                  name_m = re.search(r'^name\s*=\s*"([^"]+)"', block, re.M)
+                  ver_m = re.search(r'^version\s*=\s*"([^"]+)"', block, re.M)
+                  csum_m = re.search(r'^checksum\s*=\s*"([0-9a-fA-F]{64})"', block, re.M)
+                  if not name_m or not ver_m:
+                      continue
+                  name, ver = name_m.group(1), ver_m.group(1)
+                  comp = {
+                      "type": "library",
+                      "name": name,
+                      "version": ver,
+                      "purl": f"pkg:cargo/{name}@{ver}",
+                  }
+                  if csum_m:
+                      comp["hashes"] = [{"alg": "SHA-256", "content": csum_m.group(1).lower()}]
+                  out.append(comp)
+              return out
+
+          seen_purls = set()
           components = []
-          for block in blocks[1:]:
-              name_m = re.search(r'^name\s*=\s*"([^"]+)"', block, re.M)
-              ver_m = re.search(r'^version\s*=\s*"([^"]+)"', block, re.M)
-              csum_m = re.search(r'^checksum\s*=\s*"([0-9a-fA-F]{64})"', block, re.M)
-              if not name_m or not ver_m:
-                  continue
-              name, ver = name_m.group(1), ver_m.group(1)
-              comp = {
+          for lock_file in [
+              pathlib.Path("tools/locktier-neurald/Cargo.lock"),
+              pathlib.Path("artifacts/publish/companions/membridge.Cargo.lock"),
+          ]:
+              for comp in parse_cargo_lock(lock_file):
+                  if comp["purl"] not in seen_purls:
+                      seen_purls.add(comp["purl"])
+                      components.append(comp)
+
+          # Record bundled companion executables and pinned native ONNX Runtime libraries for EU CRA SBOM completeness.
+          companion_entries = [
+              {
+                  "type": "application",
+                  "name": "LockTier.McpGuard",
+                  "version": "git-db513b99817c",
+                  "purl": "pkg:github/a-51-50/axiom-mcp-guard@db513b99817c5c9d873ecf9a3a61098013afadc5",
+              },
+              {
+                  "type": "application",
+                  "name": "membridge",
+                  "version": "git-3b574f1be05c",
+                  "purl": "pkg:github/a-51-50/membridge@3b574f1be05c63b7bfa4055d2e497ac27e6bc78d",
+              },
+              {
                   "type": "library",
-                  "name": name,
-                  "version": ver,
-                  "purl": f"pkg:cargo/{name}@{ver}",
-              }
-              if csum_m:
-                  comp["hashes"] = [{"alg": "SHA-256", "content": csum_m.group(1).lower()}]
-              components.append(comp)
+                  "name": "onnxruntime",
+                  "version": "1.32.0",
+                  "purl": "pkg:github/microsoft/onnxruntime@v1.32.0",
+                  "hashes": [{"alg": "SHA-256", "content": "aaa1d04fcf86bd31e84b90bc0cbde80e632bd0720dcc5d8ba05c4fe45c09d127"}],
+              },
+              {
+                  "type": "library",
+                  "name": "onnxruntime-osx-x64",
+                  "version": "1.23.2",
+                  "purl": "pkg:github/microsoft/onnxruntime@v1.23.2",
+                  "hashes": [{"alg": "SHA-256", "content": "d10359e16347b57d9959f7e80a225a5b4a66ed7d7e007274a15cae86836485a6"}],
+              },
+          ]
+          for comp in companion_entries:
+              if comp["purl"] not in seen_purls:
+                  seen_purls.add(comp["purl"])
+                  components.append(comp)
 
           props_text = pathlib.Path("Directory.Build.props").read_text(encoding="utf-8")
           ver_m = re.search(r"<Version>([^<]+)</Version>", props_text)
@@ -308,7 +360,7 @@ jobs:
                   "timestamp": now_iso,
                   "component": {
                       "type": "application",
-                      "name": "locktier-neurald",
+                      "name": "locktier-neurald-and-companions",
                       "version": app_version,
                   },
               },
@@ -584,6 +636,8 @@ jobs:
             test -n "$real_ort"
             cp "$real_ort" artifacts/publish/companions/libonnxruntime.dylib
           else
+            # Microsoft dropped official prebuilt osx-x86_64 binaries after ONNX Runtime v1.23.2,
+            # so Intel macOS intentionally remains pinned to the final official v1.23.2 archive (SHA-256 verified).
             curl --fail --silent --show-error --location \
               https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-osx-x86_64-1.23.2.tgz \
               -o "$RUNNER_TEMP/onnxruntime-osx-x86_64-1.23.2.tgz"

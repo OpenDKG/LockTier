@@ -7,7 +7,7 @@ using CommunityToolkit.Mvvm.Input;
 namespace LockTier.UI.Avalonia;
 
 /// <summary>
-/// About LockTier page: explains what LockTier is, its 7 core protection layers,
+/// About LockTier page: explains what LockTier is, its 13 core protection layers,
 /// and how it defends your PC across Windows, macOS, and Linux.
 /// </summary>
 public sealed partial class AboutLockTierPageViewModel : PageViewModel
@@ -15,7 +15,8 @@ public sealed partial class AboutLockTierPageViewModel : PageViewModel
     public AboutLockTierPageViewModel(string versionText)
         : base("About LockTier", "Core protection architecture & how LockTier defends your PC", "S")
     {
-        VersionText = string.IsNullOrWhiteSpace(versionText) ? "v1.8.x" : versionText;
+        var fallback = typeof(AboutLockTierPageViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.4.0";
+        VersionText = string.IsNullOrWhiteSpace(versionText) ? $"v{fallback}" : versionText;
     }
 
     public string VersionText { get; }

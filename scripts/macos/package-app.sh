@@ -158,6 +158,20 @@ mkdir -p "$APP/Contents/Resources/licenses"
 for lic in LICENSE LICENSE-COMMERCIAL.md NOTICE AUTHORS.md THIRD_PARTY_NOTICES.md SECURITY.md; do
   [[ -f "$ROOT/$lic" ]] && install -m 0644 "$ROOT/$lic" "$APP/Contents/Resources/licenses/$lic"
 done
+# Bundle .NET runtime LICENSE.TXT and THIRD-PARTY-NOTICES.TXT for redistribution compliance.
+DOTNET_LIC_DIR="$APP/Contents/Resources/licenses/dotnet"
+mkdir -p "$DOTNET_LIC_DIR"
+[[ -f "$ROOT/packaging/licenses/dotnet/DOTNET-LIBRARY-LICENSE.txt" ]] && \
+  install -m 0644 "$ROOT/packaging/licenses/dotnet/DOTNET-LIBRARY-LICENSE.txt" "$DOTNET_LIC_DIR/DOTNET-LIBRARY-LICENSE.txt"
+NUGET_ROOT="${NUGET_PACKAGES:-$HOME/.nuget/packages}"
+DOTNET_PACK_DIR=$(find "$NUGET_ROOT/microsoft.netcore.app.runtime.${RID}" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)
+for dotnet_notice in LICENSE.TXT THIRD-PARTY-NOTICES.TXT; do
+  if [[ -n "$DOTNET_PACK_DIR" && -f "$DOTNET_PACK_DIR/$dotnet_notice" ]]; then
+    install -m 0644 "$DOTNET_PACK_DIR/$dotnet_notice" "$DOTNET_LIC_DIR/$dotnet_notice"
+  elif [[ -f "$PUBLISH/app/$dotnet_notice" ]]; then
+    install -m 0644 "$PUBLISH/app/$dotnet_notice" "$DOTNET_LIC_DIR/$dotnet_notice"
+  fi
+done
 printf '1\n' > "$APP/Contents/Resources/locktier-unix-agent-setup"
 # Debug symbols are not shipped.
 find "$APP/Contents" -name '*.pdb' -delete

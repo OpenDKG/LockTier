@@ -1,3 +1,18 @@
+## Unreleased (Wave 1 Hardening, UX Parity & EU CRA SBOM)
+
+- **UX, Dialogs, Profile Parity & Multi-Monitor / DPI Polish:**
+  - Synced `SettingsPageViewModel` live with both `TraySettingsStore.Changed` and `NotificationSettingsStore.Changed` so tray menu toggles stay in sync with Settings UI.
+  - Hardened `FirstRunDialog`: Cancel no longer overwrites `OnboardingStore`, `logoBitmap` is disposed cleanly on close, and body content scrolls independently of pinned footer action buttons on short screens.
+  - Fixed `FirewallView` empty-state overlap with the rules search/header row, removed Windows-only `.exe` file-picker and profile-checkbox gaps on macOS/Linux, and kept `TotalScanPopup` open/restored cleanly across quarantine confirmation modals.
+  - Wired `Slim` and `--profile ai-only` parity into `SimpleHomeView` / `SimpleHomePageViewModel` and `ShellViewModel` master defense state so `ai-only` endpoints never show permanent warnings for intentionally omitted OS Firewall/Privacy layers.
+  - Fixed `NanoHomePageViewModel.PauseAll` to pause dependent monitors cleanly, anchored `TrayNanoFlyoutWindow` to the active/cursor monitor, enabled horizontal scrolling for grouped rows in `ConnectionsView`, hid the orphan titlebar caption divider on macOS/Linux, and capped popup `MaxHeight` dynamically for 960px / 150% DPI screens.
+- **Release Packaging, ReadyToRun, Legal Notices & EU CRA SBOM:**
+  - Enabled `<PublishReadyToRun>true</PublishReadyToRun>` (`-p:PublishReadyToRun=true`) for Windows Service and Desktop release builds.
+  - Included `SECURITY.md`, `LockTier.McpGuard.exe`, `membridged.exe`, and `membridge-mcp.exe` (when present) in Windows Portable ZIPs, and bundled `.NET` runtime `LICENSE.TXT` and `THIRD-PARTY-NOTICES.TXT` in Linux and macOS packages.
+  - Extended CycloneDX SBOM generation with `membridge` (`Cargo.lock`), `LockTier.McpGuard`, and pinned `onnxruntime` versions (`1.32.0` / `osx-x64` `1.23.2`).
+- **In-App Copy, Docs & StatementTruth Guardrails:**
+  - Corrected `AboutLockTierView`, `PlansAndPricing`, `SupportView` / `SupportPageViewModel`, `SettingsView`, `shields-manifest.json`, `EnterpriseDeploymentKitGenerator`, `README.md`, and `docs/*.md` (`LockTierFilter / NetworkExtension`, `328,900+` Bloom IOCs, 12 AI harnesses, Dual-Specialist 6 surfaces, `--enterprise`, `system/com.locktier.service`, `C:\Program Files\LockTier\Service\LockTier.Service.exe`, and dynamic macOS archive lookup).
+
 ## What's in 1.4.0
 
 - **Single-Process Dual-Specialist Layer 13 Neural Behavioral AI (`schemaVersion: "2"` + `"1"` Fallback):**

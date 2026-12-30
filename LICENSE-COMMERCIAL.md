@@ -16,6 +16,7 @@ This repository and distribution maintain a strict separation between free open-
    - Commercial 2-Way PII/compliance DLP, custom organization regex policies, and OCSF/CEF SIEM export (`EnterpriseDlpEngine`)
    - Commercial **`--profile ai-only` AI Security Suite** managed profiles (isolating AI Gateway, DLP, MCP/Agent Guard, Vault, and Dual-Specialist Neural AI from OS Firewall/IDS scope)
    - Self-hosted Enterprise Fleet Dashboard, SSO/Azure/Sentinel connectors, and any additional modules marked `LicenseRef-Commercial`.
+   - Pre-trained LockTier Neural ONNX model weights & calibration bundles are governed by [`docs/NEURAL_MODEL_LICENSE.md`](docs/NEURAL_MODEL_LICENSE.md) (free for Community & personal use; commercial redistribution requires M3VC FZE authorization).
    - Separate B2B consulting and 48-hour hardening audits are professional services contracted by M3VC FZE and do not alter the free `GPL-3.0-or-later` status of Community builds.
 
 ## 2. License Grant

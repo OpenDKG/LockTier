@@ -27,7 +27,7 @@ public sealed partial class PlansAndPricingPageViewModel : PageViewModel
 
     [RelayCommand]
     private Task OpenWebsitePricingAsync() =>
-        _ui.OpenExternalAsync("https://opendkg.org/locktier#pricing", CancellationToken.None);
+        _ui.OpenExternalAsync("https://opendkg.org/locktier/enterprise.html#plans", CancellationToken.None);
 
     [RelayCommand]
     private Task OpenNeuralModelLicenseAsync() =>

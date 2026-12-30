@@ -171,6 +171,20 @@ install -m 0644 "$PKG/debian/copyright" "$STAGE/usr/share/doc/locktier-firewall/
 [[ -f "$ROOT/NOTICE" ]] && install -m 0644 "$ROOT/NOTICE" "$STAGE/usr/share/doc/locktier-firewall/NOTICE"
 [[ -f "$ROOT/THIRD_PARTY_NOTICES.md" ]] && install -m 0644 "$ROOT/THIRD_PARTY_NOTICES.md" "$STAGE/usr/share/doc/locktier-firewall/THIRD_PARTY_NOTICES.md"
 [[ -f "$ROOT/SECURITY.md" ]] && install -m 0644 "$ROOT/SECURITY.md" "$STAGE/usr/share/doc/locktier-firewall/SECURITY.md"
+# Bundle .NET runtime LICENSE.TXT and THIRD-PARTY-NOTICES.TXT (matching packaging/linux/debian/copyright).
+DOTNET_LIC_DIR="$STAGE/usr/share/doc/locktier-firewall/dotnet"
+mkdir -p "$DOTNET_LIC_DIR"
+[[ -f "$ROOT/packaging/licenses/dotnet/DOTNET-LIBRARY-LICENSE.txt" ]] && \
+  install -m 0644 "$ROOT/packaging/licenses/dotnet/DOTNET-LIBRARY-LICENSE.txt" "$DOTNET_LIC_DIR/DOTNET-LIBRARY-LICENSE.txt"
+NUGET_ROOT="${NUGET_PACKAGES:-$HOME/.nuget/packages}"
+DOTNET_PACK_DIR=$(find "$NUGET_ROOT/microsoft.netcore.app.runtime.${RID:-linux-x64}" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)
+for dotnet_notice in LICENSE.TXT THIRD-PARTY-NOTICES.TXT; do
+  if [[ -n "$DOTNET_PACK_DIR" && -f "$DOTNET_PACK_DIR/$dotnet_notice" ]]; then
+    install -m 0644 "$DOTNET_PACK_DIR/$dotnet_notice" "$DOTNET_LIC_DIR/$dotnet_notice"
+  elif [[ -f "$PAYLOAD/$dotnet_notice" ]]; then
+    install -m 0644 "$PAYLOAD/$dotnet_notice" "$DOTNET_LIC_DIR/$dotnet_notice"
+  fi
+done
 install -m 0644 "$ROOT/README.md" "$STAGE/usr/share/doc/locktier-firewall/README.md"
 [[ -f "$ROOT/docs/LINUX_PACKAGING.md" ]] && install -m 0644 "$ROOT/docs/LINUX_PACKAGING.md" "$STAGE/usr/share/doc/locktier-firewall/"
 # Changelog entry in the package metadata.

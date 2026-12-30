@@ -143,7 +143,7 @@
         <StackPanel Spacing="10">
           <controls:LockTierSelectableTextBlock Text="How Offline License Activation Works" FontSize="14" FontWeight="SemiBold"
                                                   Foreground="{DynamicResource LockTier.TextPrimary}" />
-          <controls:LockTierSelectableTextBlock Text="1. Purchase Pro or Team online at opendkg.org/locktier/enterprise (or request an Enterprise invoice).   2. Receive your ECDSA P-256 signed islic1. key by email.   3. Paste the key in Enterprise → Overview (or set LOCKTIER_LICENSE_KEY for headless CLI / Gateway) — verification happens 100% locally with zero phone-home."
+          <controls:LockTierSelectableTextBlock Text="1. Purchase Pro or Team online at opendkg.org/locktier/enterprise.html#plans (or request an Enterprise invoice).   2. Receive your ECDSA P-256 signed islic1. key by email.   3. Paste the key in Enterprise → License &amp; Fleet (or set LOCKTIER_LICENSE_KEY for headless CLI / Gateway) — verification happens 100% locally with zero phone-home."
                                                   FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
           <WrapPanel Orientation="Horizontal" Margin="0,2,0,0">
             <Button Content="Open Full Pricing Page ↗" Command="{Binding OpenWebsitePricingCommand}" Padding="12,5" FontSize="11" Margin="0,2,8,2" />

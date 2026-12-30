@@ -135,7 +135,7 @@ $serviceNativeDlls = @(Get-ChildItem -Path $serviceOutput -Filter "*.dll" -File 
 $companionsDir = Join-Path $root "artifacts\publish\companions"
 $companionFiles = @()
 if (Test-Path $companionsDir) {
-    foreach ($companion in "locktier-neurald.exe", "locktier.exe", "onnxruntime.dll", "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll") {
+    foreach ($companion in "locktier-neurald.exe", "locktier.exe", "LockTier.McpGuard.exe", "membridged.exe", "membridge-mcp.exe", "onnxruntime.dll", "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll") {
         $cand = Join-Path $companionsDir $companion
         if (Test-Path $cand) { $companionFiles += $cand }
     }
@@ -151,6 +151,7 @@ $files = @(
     (Join-Path $root "NOTICE"),
     (Join-Path $root "AUTHORS.md"),
     (Join-Path $root "THIRD_PARTY_NOTICES.md"),
+    (Join-Path $root "SECURITY.md"),
     (Join-Path $root "scripts\install-portable.ps1"),
     (Join-Path $root "scripts\uninstall-portable.ps1"),
     (Join-Path $root "scripts\install-from-github.ps1"),

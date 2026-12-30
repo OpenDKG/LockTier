@@ -32,11 +32,12 @@ fail() {
 
 usage() {
     printf '%s\n' \
-        'Usage: install-from-github.sh [--profile <full|partial|slim|custom|enterprise>] [--full|--partial|--slim|--custom|--enterprise] [--license-file <path>] [--policy-file <path>]' \
+        'Usage: install-from-github.sh [--profile <full|partial|slim|ai-only|custom|enterprise>] [--full|--partial|--slim|--ai-only|--custom|--enterprise] [--license-file <path>] [--policy-file <path>]' \
         '  --profile <name>     Select a deployment profile (same as passing the matching flag below).' \
         '  --full (default)     Install all 13 layers ON: Firewall, Privacy DNS, Guard Block, Device Shield, LockTier Neural AI & AI agent hooks.' \
         '  --partial (--light)  Install all local shields + LockTier Neural AI without AI coding agent hooks.' \
-        '  --slim               Personal Essentials: Firewall, Privacy DNS, Guard, Device Shield & Neural AI (Simple UI; upgrade to Full in Settings).' \
+        '  --slim               Personal Essentials: Firewall, Privacy DNS, Guard, Device Shield & Neural AI (Mini UI; upgrade to Full in Settings).' \
+        '  --ai-only            AI Security Suite only (Gateway, DLP, MCP/Agent Guard, Vault & Neural AI; skips OS Firewall & Privacy DNS).' \
         '  --custom (--optional) Customize components (--with-blackbox|--with-dkg|--with-agent-hooks|--no-agent-hooks).' \
         '  --enterprise         Full suite + deploy /etc/locktier/license.key and/or /etc/locktier/managed-policy.json.'
 }
