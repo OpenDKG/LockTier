@@ -6,7 +6,9 @@ using System.IO.Compression;
 using System.Net.Http;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Win32;
@@ -349,14 +351,18 @@ internal static class SetupInstaller
                 Directory.CreateDirectory(options.InstallDir);
                 var existing = DetectExistingInstallation(options.InstallDir);
                 var payloadVersion = NormalizeVersionString(FileVersionInfo.GetVersionInfo(payload.DesktopPath!).ProductVersion);
-                var serviceExeInstalled = Path.Combine(
+                var programFilesLockTier = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                    "LockTier",
-                    "Service",
-                    "LockTier.Service.exe");
-                var installedServiceVersion = File.Exists(serviceExeInstalled)
-                    ? NormalizeVersionString(FileVersionInfo.GetVersionInfo(serviceExeInstalled).ProductVersion)
-                    : null;
+                    "LockTier");
+                var serviceExeInstalled = Path.Combine(programFilesLockTier, "Service", "LockTier.Service.exe");
+                var sharedServiceExeInstalled = Path.Combine(programFilesLockTier, "LockTier.Service.exe");
+                var installedServiceVersion = MaxVersion(
+                    File.Exists(serviceExeInstalled)
+                        ? NormalizeVersionString(FileVersionInfo.GetVersionInfo(serviceExeInstalled).ProductVersion)
+                        : null,
+                    File.Exists(sharedServiceExeInstalled)
+                        ? NormalizeVersionString(FileVersionInfo.GetVersionInfo(sharedServiceExeInstalled).ProductVersion)
+                        : null);
                 var highestInstalled = MaxVersion(NormalizeVersionString(existing.Version), installedServiceVersion);
 
                 if (highestInstalled is not null && payloadVersion is not null)
@@ -386,12 +392,10 @@ internal static class SetupInstaller
                 var desktopTarget = Path.Combine(options.InstallDir, "LockTier.Desktop.exe");
                 var serviceTarget = Path.Combine(options.InstallDir, "LockTier.Service.exe");
 
+                // Keep locktier.exe (and its managed/runtimeconfig files) retained in Slim installs
+                // matching v1.4.1 so Apps & Features uninstall can always run `locktier.exe remove-hooks`.
                 var devToolOnlyFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                 {
-                    "locktier.exe",
-                    "locktier.dll",
-                    "locktier.deps.json",
-                    "locktier.runtimeconfig.json",
                     "LockTier.McpGuard.exe",
                     "LockTier.McpGuard.dll",
                     "LockTier.McpGuard.deps.json",
@@ -1333,7 +1337,10 @@ internal static class SetupInstaller
                 ? protectedServiceExe
                 : File.Exists(legacyProtectedServiceExe) && !StorageSafety.IsReparsePointInPath(legacyProtectedServiceExe)
                     ? legacyProtectedServiceExe
-                    : File.Exists(serviceExe) && !StorageSafety.IsReparsePointInPath(serviceExe)
+                    : File.Exists(serviceExe) &&
+                      !StorageSafety.IsReparsePointInPath(serviceExe) &&
+                      (ProtectionServiceInstall.IsProtectedProgramFilesLockTierPath(serviceExe) ||
+                       !ProtectionServiceInstall.IsNonSingleFileAppHost(serviceExe))
                         ? serviceExe
                         : null;
 
@@ -1515,6 +1522,7 @@ internal static class SetupInstaller
                     "membridged.exe",
                     "membridge-mcp.exe",
                     @"community\feed.json",
+                    "payload-sha256.json",
                     "install.json",
                     "uninstall-locktier.ps1",
                     "LockTier-Setup.exe",
@@ -1965,12 +1973,453 @@ internal static class SetupInstaller
     private static string? ExistingOrNull(string path) => File.Exists(path) ? path : null;
 
     /// <summary>
+    /// P0-1: Elevated single-file helper invoked via <c>LockTier-Setup.exe --stage-and-install-service</c>.
+    /// Extracts the service runtime directly from the embedded payload ZIP into hardened
+    /// <c>%ProgramFiles%\LockTier\Service\</c>, verifies every staged file against the embedded
+    /// <c>payload-sha256.json</c> manifest, and executes
+    /// <c>%ProgramFiles%\LockTier\Service\LockTier.Service.exe --install-service</c>.
+    /// </summary>
+    internal static async Task<int> StageAndInstallServiceAsync(string[] args, CancellationToken cancellationToken)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return 5;
+        }
+
+        using (var identity = WindowsIdentity.GetCurrent())
+        {
+            if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+            {
+                Console.Error.WriteLine("LockTier service staging requires administrator rights.");
+                return 5;
+            }
+        }
+
+        string? allowedSid = null;
+        string? clientDir = null;
+        var enableShield = false;
+        var enablePrivacy = false;
+
+        for (var i = 1; i < args.Length; i++)
+        {
+            if (string.Equals(args[i], "--allowed-sid", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            {
+                allowedSid = args[++i];
+            }
+            else if (string.Equals(args[i], "--client-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            {
+                clientDir = args[++i];
+            }
+            else if (string.Equals(args[i], "--enable-shield", StringComparison.OrdinalIgnoreCase))
+            {
+                enableShield = true;
+            }
+            else if (string.Equals(args[i], "--enable-privacy", StringComparison.OrdinalIgnoreCase))
+            {
+                enablePrivacy = true;
+            }
+        }
+
+        var programFilesLockTier = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            "LockTier");
+        var serviceDir = Path.Combine(programFilesLockTier, "Service");
+        if (StorageSafety.IsReparsePointInPath(programFilesLockTier) ||
+            StorageSafety.IsReparsePointInPath(serviceDir))
+        {
+            Console.Error.WriteLine("Refusing to stage service runtime through a junction or symbolic link.");
+            return 7;
+        }
+
+        try
+        {
+            // Stop any running LockTier Windows service cleanly via SCM before overwriting files.
+            StopWindowsServiceViaScm(_ => { });
+
+            HardenProgramFilesDirectory(programFilesLockTier);
+            HardenProgramFilesDirectory(serviceDir);
+
+            Dictionary<string, string> manifest;
+            await using (var manifestStream = Assembly.GetExecutingAssembly()
+                .GetManifestResourceStream(PayloadPrefix + "payload-sha256.json"))
+            {
+                if (manifestStream is null)
+                {
+                    Console.Error.WriteLine("Embedded payload-sha256.json manifest is missing.");
+                    return 7;
+                }
+
+                var raw = await JsonSerializer.DeserializeAsync<Dictionary<string, string>>(manifestStream, cancellationToken: cancellationToken).ConfigureAwait(false);
+                if (raw is null || raw.Count == 0)
+                {
+                    Console.Error.WriteLine("Embedded payload-sha256.json manifest is empty or malformed.");
+                    return 7;
+                }
+
+                manifest = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var (rawKey, rawVal) in raw)
+                {
+                    var rel = (rawKey ?? string.Empty).Replace('\\', '/').TrimStart('/');
+                    var hex = (rawVal ?? string.Empty).Trim();
+                    if (rel.Length == 0 ||
+                        rel.Contains("..", StringComparison.Ordinal) ||
+                        hex.Length != 64 ||
+                        !hex.All(Uri.IsHexDigit) ||
+                        !manifest.TryAdd(rel, hex))
+                    {
+                        Console.Error.WriteLine($"Malformed embedded payload-sha256.json entry: '{rawKey}'.");
+                        return 7;
+                    }
+                }
+            }
+
+            await using var zipStream = Assembly.GetExecutingAssembly()
+                .GetManifestResourceStream(PayloadPrefix + "zip");
+            if (zipStream is null)
+            {
+                Console.Error.WriteLine("Embedded setup-payload.zip archive is missing.");
+                return 7;
+            }
+
+            var serviceRootPrefix = Path.GetFullPath(serviceDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            var stagedRelativeFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            using (var archive = new ZipArchive(zipStream, ZipArchiveMode.Read))
+            {
+                foreach (var entry in archive.Entries)
+                {
+                    if (string.IsNullOrEmpty(entry.Name))
+                    {
+                        continue;
+                    }
+
+                    var relForward = entry.FullName.Replace('\\', '/').TrimStart('/');
+                    if (!ShouldStageForWindowsService(relForward))
+                    {
+                        continue;
+                    }
+
+                    if (!manifest.TryGetValue(relForward, out var expectedHex))
+                    {
+                        Console.Error.WriteLine($"Service payload entry '{relForward}' is missing from embedded payload-sha256.json.");
+                        return 7;
+                    }
+
+                    var relNative = relForward.Replace('/', Path.DirectorySeparatorChar);
+                    var dstFile = Path.GetFullPath(Path.Combine(serviceDir, relNative));
+                    if (!dstFile.StartsWith(serviceRootPrefix, StringComparison.OrdinalIgnoreCase) ||
+                        StorageSafety.IsReparsePointInPath(dstFile))
+                    {
+                        Console.Error.WriteLine($"Unsafe staging target path: '{relForward}'.");
+                        return 7;
+                    }
+
+                    var parentDir = Path.GetDirectoryName(dstFile)!;
+                    if (!Directory.Exists(parentDir))
+                    {
+                        Directory.CreateDirectory(parentDir);
+                        HardenProgramFilesDirectory(parentDir);
+                    }
+
+                    var tmpFile = dstFile + ".tmp-" + Guid.NewGuid().ToString("N");
+                    try
+                    {
+                        await using (var entryStream = entry.Open())
+                        await using (var outStream = File.Create(tmpFile))
+                        {
+                            await entryStream.CopyToAsync(outStream, cancellationToken).ConfigureAwait(false);
+                        }
+
+                        byte[] actualHash;
+                        await using (var verifyStream = new FileStream(tmpFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                        {
+                            actualHash = await SHA256.HashDataAsync(verifyStream, cancellationToken).ConfigureAwait(false);
+                        }
+
+                        var expectedBytes = Convert.FromHexString(expectedHex);
+                        if (actualHash.Length != expectedBytes.Length ||
+                            !CryptographicOperations.FixedTimeEquals(actualHash, expectedBytes))
+                        {
+                            Console.Error.WriteLine($"Staged service file '{relForward}' failed SHA-256 verification.");
+                            return 7;
+                        }
+
+                        MoveFileWithRetry(tmpFile, dstFile);
+                    }
+                    finally
+                    {
+                        if (File.Exists(tmpFile))
+                        {
+                            try { File.Delete(tmpFile); } catch { }
+                        }
+                    }
+
+                    stagedRelativeFiles.Add(relNative);
+                }
+            }
+
+            var serviceExe = Path.Combine(serviceDir, "LockTier.Service.exe");
+            if (!stagedRelativeFiles.Contains("LockTier.Service.exe") || !File.Exists(serviceExe))
+            {
+                Console.Error.WriteLine("LockTier.Service.exe was not staged into Program Files.");
+                return 7;
+            }
+
+            foreach (var existingFile in Directory.EnumerateFiles(serviceDir, "*", SearchOption.AllDirectories))
+            {
+                var rel = Path.GetRelativePath(serviceDir, existingFile);
+                if (!stagedRelativeFiles.Contains(rel) && !StorageSafety.IsReparsePointInPath(existingFile))
+                {
+                    try { File.Delete(existingFile); } catch { }
+                }
+            }
+
+            var installArgs = ProtectionServiceInstall.WindowsInstallArguments(allowedSid);
+            if (enableShield)
+            {
+                installArgs += " --enable-shield";
+            }
+
+            if (enablePrivacy)
+            {
+                installArgs += " --enable-privacy";
+            }
+
+            if (!string.IsNullOrWhiteSpace(clientDir) &&
+                Directory.Exists(clientDir) &&
+                !StorageSafety.IsReparsePointInPath(clientDir))
+            {
+                installArgs += $" --client-dir \"{clientDir.TrimEnd('\\')}\"";
+            }
+
+            using var proc = Process.Start(new ProcessStartInfo
+            {
+                FileName = serviceExe,
+                Arguments = installArgs,
+                WorkingDirectory = serviceDir,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            if (proc is null)
+            {
+                Console.Error.WriteLine("Could not start staged LockTier.Service.exe.");
+                return 7;
+            }
+
+            if (!proc.WaitForExit(180_000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                Console.Error.WriteLine("Staged LockTier.Service.exe --install-service timed out.");
+                return 1460;
+            }
+
+            return proc.ExitCode;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or FormatException)
+        {
+            Console.Error.WriteLine($"Service staging failed: {ex.Message}");
+            return 7;
+        }
+    }
+
+    private static bool ShouldStageForWindowsService(string relativeForwardPath)
+    {
+        if (relativeForwardPath.StartsWith("licenses/", StringComparison.OrdinalIgnoreCase) ||
+            relativeForwardPath.StartsWith("community/", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var fileName = Path.GetFileName(relativeForwardPath);
+        if (string.Equals(fileName, "LockTier.Service.exe", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(fileName, "LockTier.Service.dll", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(fileName, "LockTier.Service.deps.json", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(fileName, "LockTier.Service.runtimeconfig.json", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+            fileName.EndsWith(".deps.json", StringComparison.OrdinalIgnoreCase) ||
+            fileName.EndsWith(".runtimeconfig.json", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (fileName.StartsWith("Avalonia", StringComparison.OrdinalIgnoreCase) ||
+            fileName.StartsWith("SkiaSharp", StringComparison.OrdinalIgnoreCase) ||
+            fileName.StartsWith("HarfBuzzSharp", StringComparison.OrdinalIgnoreCase) ||
+            fileName.StartsWith("LockTier.Desktop", StringComparison.OrdinalIgnoreCase) ||
+            fileName.StartsWith("LockTier.UI", StringComparison.OrdinalIgnoreCase) ||
+            fileName.StartsWith("LockTier.Cli", StringComparison.OrdinalIgnoreCase) ||
+            fileName.StartsWith("LockTier.McpGuard", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(fileName, "av_libglesv2.dll", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(fileName, "libSkiaSharp.dll", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(fileName, "libHarfBuzzSharp.dll", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(fileName, "onnxruntime.dll", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(fileName, "locktier.dll", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return fileName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void HardenProgramFilesDirectory(string path)
+    {
+        if (StorageSafety.IsReparsePointInPath(path))
+        {
+            throw new IOException($"Refusing to harden reparse point directory '{path}'.");
+        }
+
+        var info = new DirectoryInfo(path);
+        if (!info.Exists)
+        {
+            info.Create();
+        }
+
+        var security = new DirectorySecurity();
+        security.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new FileSystemAccessRule(
+            new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+            FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(
+            new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+            FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(
+            new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
+            FileSystemRights.ReadAndExecute,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+        info.SetAccessControl(security);
+    }
+
+    private static void MoveFileWithRetry(string source, string destination)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                File.Move(source, destination, overwrite: true);
+                return;
+            }
+            catch (IOException) when (attempt < 15)
+            {
+                Thread.Sleep(1000);
+            }
+        }
+    }
+
+    private static void StopWindowsServiceViaScm(Action<string> report)
+    {
+        var scPath = Path.Combine(Environment.SystemDirectory, "sc.exe");
+        try
+        {
+            using (var query = Process.Start(new ProcessStartInfo(scPath, "query LockTier")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            }))
+            {
+                if (query is null)
+                {
+                    return;
+                }
+
+                var output = query.StandardOutput.ReadToEnd();
+                if (!query.WaitForExit(5000) || query.ExitCode != 0)
+                {
+                    return;
+                }
+
+                if (output.Contains("STOPPED", StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+            }
+
+            // Clear failure recovery actions first so SCM does not immediately restart LockTier
+            // while files in %ProgramFiles%\LockTier\ are being replaced.
+            using (var clearRecovery = Process.Start(new ProcessStartInfo(scPath, "failure LockTier reset= 0 actions= \"\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            }))
+            {
+                clearRecovery?.WaitForExit(5000);
+            }
+
+            using (var stop = Process.Start(new ProcessStartInfo(scPath, "stop LockTier")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            }))
+            {
+                stop?.WaitForExit(10000);
+            }
+
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(45);
+            while (DateTime.UtcNow < deadline)
+            {
+                using var poll = Process.Start(new ProcessStartInfo(scPath, "query LockTier")
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                });
+                if (poll is null)
+                {
+                    break;
+                }
+
+                var pollOut = poll.StandardOutput.ReadToEnd();
+                poll.WaitForExit(5000);
+                if (poll.ExitCode == 1060 || pollOut.Contains("STOPPED", StringComparison.OrdinalIgnoreCase))
+                {
+                    report("Stopped LockTier Windows service cleanly via SCM before updating binaries.");
+                    return;
+                }
+
+                Thread.Sleep(500);
+            }
+        }
+        catch (Exception exception) when (exception is
+                     System.ComponentModel.Win32Exception or InvalidOperationException or
+                     IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    /// <summary>
     /// A registered Windows service runs from Program Files and is replaced by the elevated service
-    /// installer later, so it must not block a Setup upgrade. Only an interactive service process
-    /// that lives in the selected install directory can lock the files being copied.
+    /// installer later, so it must not block a Setup upgrade. For Admin %ProgramFiles%\LockTier\
+    /// in-place upgrades, cleanly stop the service via SCM (clearing recovery actions first and
+    /// waiting for Stopped) instead of TerminateProcess.
     /// </summary>
     private static void StopInstallDirServiceProcesses(string installDir, Action<string> report)
     {
+        var isProgramFilesInstall = ProtectionServiceInstall.IsProtectedProgramFilesLockTierPath(
+            Path.Combine(installDir, "LockTier.Service.exe"));
+        if (isProgramFilesInstall)
+        {
+            StopWindowsServiceViaScm(report);
+        }
+
         var root = Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar) +
                    Path.DirectorySeparatorChar;
         foreach (var name in new[] { "LockTier.Service", "Ironshroud.Service", "Axiom.Service", "Netpetra.Service", "membridged", "membridge-mcp", "LockTier.McpGuard" })
@@ -1979,6 +2428,14 @@ internal static class SetupInstaller
             {
                 try
                 {
+                    if (isProgramFilesInstall &&
+                        string.Equals(name, "LockTier.Service", StringComparison.OrdinalIgnoreCase) &&
+                        process.SessionId == 0)
+                    {
+                        // Never TerminateProcess on a session-0 Windows service; SCM stop above handles it.
+                        continue;
+                    }
+
                     var path = process.MainModule?.FileName;
                     if (path is null ||
                         !Path.GetFullPath(path).StartsWith(root, StringComparison.OrdinalIgnoreCase))
@@ -2632,7 +3089,6 @@ internal static class SetupInstaller
                 }
             }
             Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'LockTier'
-            Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LockTier' -Recurse -Force
             $userDataDir = Join-Path $env:LOCALAPPDATA 'LockTier'
             if ((Test-Path -LiteralPath $userDataDir) -and -not ((Get-Item -LiteralPath $userDataDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
                 foreach ($marker in @('install-profile.json', 'startup.json')) {
@@ -2642,45 +3098,81 @@ internal static class SetupInstaller
                     }
                 }
             }
-            if ((Test-Path -LiteralPath $installDir) -and -not ((Get-Item -LiteralPath $installDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                $managed = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-                $manifestPath = Join-Path $installDir 'install.json'
-                if ((Test-Path -LiteralPath $manifestPath) -and -not ((Get-Item -LiteralPath $manifestPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                    try {
-                        $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-                        if ($manifest -and $manifest.managedFiles) {
-                            foreach ($f in @($manifest.managedFiles)) {
-                                if ($f -is [string] -and -not [string]::IsNullOrWhiteSpace($f)) { [void]$managed.Add($f.Replace('/', '\')) }
-                            }
-                        }
-                    } catch {}
-                }
-                foreach ($known in @('LockTier.Desktop.exe','LockTier.Service.exe','locktier-neurald.exe','locktier.exe','LockTier.McpGuard.exe','membridged.exe','membridge-mcp.exe','e_sqlite3.dll','onnxruntime.dll','vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll','msvcp140_1.dll','community\feed.json','licenses\LICENSE','licenses\LICENSE-COMMERCIAL.md','licenses\NOTICE','licenses\AUTHORS.md','licenses\SECURITY.md','licenses\THIRD_PARTY_NOTICES.md','licenses\dotnet\DOTNET-LIBRARY-LICENSE.txt','licenses\dotnet\LICENSE.TXT','licenses\dotnet\THIRD-PARTY-NOTICES.TXT','payload-sha256.json','install.json')) {
-                    [void]$managed.Add($known)
-                }
-                foreach ($rel in $managed) {
-                    try {
-                        $target = [IO.Path]::GetFullPath((Join-Path $installDir $rel))
-                        if ($target.StartsWith($installPrefix, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $target -PathType Leaf)) {
-                            $item = Get-Item -LiteralPath $target -Force
-                            if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                                Remove-Item -LiteralPath $target -Force
-                            }
-                        }
-                    } catch {}
-                }
-                Get-ChildItem -LiteralPath $installDir -Directory -Recurse -Force -ErrorAction SilentlyContinue |
-                    Sort-Object { $_.FullName.Length } -Descending |
-                    ForEach-Object {
-                        if (-not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and (@(Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue).Count -eq 0)) {
-                            Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
-                        }
-                    }
-                $safeSingleQuotedDir = $installDir -replace "['$([char]0x2018)$([char]0x2019)$([char]0x201A)$([char]0x201B)]", '$&$&'
-                $cleanupScript = 'Start-Sleep -Seconds 2; $p = ''' + $safeSingleQuotedDir + '''; $s = Join-Path $p ''uninstall-locktier.ps1''; if ((Test-Path -LiteralPath $s -PathType Leaf) -and -not ((Get-Item -LiteralPath $s -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { Remove-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue }; if ((Test-Path -LiteralPath $p -PathType Container) -and -not ((Get-Item -LiteralPath $p -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -and (@(Get-ChildItem -LiteralPath $p -Force).Count -eq 0)) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }'
-                $encodedCleanup = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cleanupScript))
-                Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -WindowStyle Hidden -ArgumentList @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encodedCleanup)
+            $fileCleanupOk = $true
+            $pfRoots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { [IO.Path]::GetFullPath($_).TrimEnd('\', '/') + '\' }
+            $needsElevationForFiles = $false
+            foreach ($pfRoot in $pfRoots) {
+                if ($installPrefix.StartsWith($pfRoot, [StringComparison]::OrdinalIgnoreCase)) { $needsElevationForFiles = $true; break }
             }
+            $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            if ((Test-Path -LiteralPath $installDir) -and -not ((Get-Item -LiteralPath $installDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $safeSingleQuotedDir = $installDir -replace "['$([char]0x2018)$([char]0x2019)$([char]0x201A)$([char]0x201B)]", '$&$&'
+                if ($needsElevationForFiles -and -not $isAdmin) {
+                    $adminCleanupScript = '$ErrorActionPreference = ''SilentlyContinue''; $installDir = ''' + $safeSingleQuotedDir + '''; ' +
+                        '$installPrefix = [IO.Path]::GetFullPath($installDir).TrimEnd(''\'', ''/'') + ''\''; ' +
+                        '$managed = New-Object ''System.Collections.Generic.HashSet[string]'' ([StringComparer]::OrdinalIgnoreCase); ' +
+                        '$manifestPath = Join-Path $installDir ''install.json''; ' +
+                        'if ((Test-Path -LiteralPath $manifestPath) -and -not ((Get-Item -LiteralPath $manifestPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { try { $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json; if ($manifest -and $manifest.managedFiles) { foreach ($f in @($manifest.managedFiles)) { if ($f -is [string] -and -not [string]::IsNullOrWhiteSpace($f)) { [void]$managed.Add($f.Replace(''/'', ''\'')) } } } } catch {} }; ' +
+                        'foreach ($known in @(''LockTier.Desktop.exe'',''LockTier.Service.exe'',''locktier-neurald.exe'',''locktier.exe'',''LockTier.McpGuard.exe'',''membridged.exe'',''membridge-mcp.exe'',''e_sqlite3.dll'',''onnxruntime.dll'',''vcruntime140.dll'',''vcruntime140_1.dll'',''msvcp140.dll'',''msvcp140_1.dll'',''community\feed.json'',''licenses\LICENSE'',''licenses\LICENSE-COMMERCIAL.md'',''licenses\NOTICE'',''licenses\AUTHORS.md'',''licenses\SECURITY.md'',''licenses\THIRD_PARTY_NOTICES.md'',''licenses\dotnet\DOTNET-LIBRARY-LICENSE.txt'',''licenses\dotnet\LICENSE.TXT'',''licenses\dotnet\THIRD-PARTY-NOTICES.TXT'',''payload-sha256.json'',''install.json'',''uninstall-locktier.ps1'')) { [void]$managed.Add($known) }; ' +
+                        '$failed = 0; foreach ($rel in $managed) { try { $target = [IO.Path]::GetFullPath((Join-Path $installDir $rel)); if ($target.StartsWith($installPrefix, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $target -PathType Leaf)) { $item = Get-Item -LiteralPath $target -Force; if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Remove-Item -LiteralPath $target -Force -ErrorAction Stop } } } catch { $failed++ } }; ' +
+                        'Get-ChildItem -LiteralPath $installDir -Directory -Recurse -Force -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending | ForEach-Object { if (-not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and (@(Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue).Count -eq 0)) { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue } }; ' +
+                        'if ((Test-Path -LiteralPath $installDir -PathType Container) -and -not ((Get-Item -LiteralPath $installDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -and (@(Get-ChildItem -LiteralPath $installDir -Force -ErrorAction SilentlyContinue).Count -eq 0)) { Remove-Item -LiteralPath $installDir -Force -ErrorAction SilentlyContinue }; ' +
+                        'if ($failed -gt 0) { exit 1 }; exit 0'
+                    $encodedAdminCleanup = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($adminCleanupScript))
+                    try {
+                        $cleanupProc = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encodedAdminCleanup)
+                        if (-not $cleanupProc -or $cleanupProc.ExitCode -ne 0) {
+                            $fileCleanupOk = $false
+                        }
+                    } catch {
+                        $fileCleanupOk = $false
+                    }
+                } else {
+                    $managed = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+                    $manifestPath = Join-Path $installDir 'install.json'
+                    if ((Test-Path -LiteralPath $manifestPath) -and -not ((Get-Item -LiteralPath $manifestPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                        try {
+                            $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+                            if ($manifest -and $manifest.managedFiles) {
+                                foreach ($f in @($manifest.managedFiles)) {
+                                    if ($f -is [string] -and -not [string]::IsNullOrWhiteSpace($f)) { [void]$managed.Add($f.Replace('/', '\')) }
+                                }
+                            }
+                        } catch {}
+                    }
+                    foreach ($known in @('LockTier.Desktop.exe','LockTier.Service.exe','locktier-neurald.exe','locktier.exe','LockTier.McpGuard.exe','membridged.exe','membridge-mcp.exe','e_sqlite3.dll','onnxruntime.dll','vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll','msvcp140_1.dll','community\feed.json','licenses\LICENSE','licenses\LICENSE-COMMERCIAL.md','licenses\NOTICE','licenses\AUTHORS.md','licenses\SECURITY.md','licenses\THIRD_PARTY_NOTICES.md','licenses\dotnet\DOTNET-LIBRARY-LICENSE.txt','licenses\dotnet\LICENSE.TXT','licenses\dotnet\THIRD-PARTY-NOTICES.TXT','payload-sha256.json','install.json')) {
+                        [void]$managed.Add($known)
+                    }
+                    foreach ($rel in $managed) {
+                        try {
+                            $target = [IO.Path]::GetFullPath((Join-Path $installDir $rel))
+                            if ($target.StartsWith($installPrefix, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $target -PathType Leaf)) {
+                                $item = Get-Item -LiteralPath $target -Force
+                                if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                                    Remove-Item -LiteralPath $target -Force -ErrorAction Stop
+                                }
+                            }
+                        } catch { $fileCleanupOk = $false }
+                    }
+                    Get-ChildItem -LiteralPath $installDir -Directory -Recurse -Force -ErrorAction SilentlyContinue |
+                        Sort-Object { $_.FullName.Length } -Descending |
+                        ForEach-Object {
+                            if (-not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and (@(Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue).Count -eq 0)) {
+                                Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+                            }
+                        }
+                    if ($fileCleanupOk) {
+                        $cleanupScript = 'Start-Sleep -Seconds 2; $p = ''' + $safeSingleQuotedDir + '''; $s = Join-Path $p ''uninstall-locktier.ps1''; if ((Test-Path -LiteralPath $s -PathType Leaf) -and -not ((Get-Item -LiteralPath $s -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { Remove-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue }; if ((Test-Path -LiteralPath $p -PathType Container) -and -not ((Get-Item -LiteralPath $p -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -and (@(Get-ChildItem -LiteralPath $p -Force).Count -eq 0)) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }'
+                        $encodedCleanup = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cleanupScript))
+                        Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -WindowStyle Hidden -ArgumentList @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encodedCleanup)
+                    }
+                }
+            }
+            if (-not $fileCleanupOk) {
+                Write-Error "Could not remove installed files from $installDir. Keeping Apps & Features entry so you can retry uninstall."
+                exit 1
+            }
+            Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LockTier' -Recurse -Force
             """;
         File.WriteAllText(scriptPath, script, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
     }

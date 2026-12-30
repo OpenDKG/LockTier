@@ -61,6 +61,21 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        // P0-1: Internal elevated helper invoked by single-file LockTier-Setup.exe to stage
+        // service binaries directly from the embedded payload into hardened
+        // %ProgramFiles%\LockTier\Service\ and run LockTier.Service.exe --install-service.
+        // Runs before the single-instance mutex because the non-elevated parent Setup process
+        // holds that mutex while waiting for this helper to complete.
+        if (args.Length > 0 &&
+            string.Equals(args[0], "--stage-and-install-service", StringComparison.OrdinalIgnoreCase))
+        {
+            Environment.ExitCode = SetupInstaller
+                .StageAndInstallServiceAsync(args, CancellationToken.None)
+                .GetAwaiter()
+                .GetResult();
+            return;
+        }
+
         var options = SetupOptions.Parse(args);
         if (!string.IsNullOrWhiteSpace(options.ParseError))
         {

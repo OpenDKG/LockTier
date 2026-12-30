@@ -10,7 +10,7 @@ namespace LockTier.Service;
 /// </summary>
 internal static class ServiceImageProtection
 {
-    public static void EnsureProtectedImage()
+    public static void EnsureProtectedImage(bool deepAudit = false)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -28,7 +28,7 @@ internal static class ServiceImageProtection
         {
             try
             {
-                MachineStateSecurity.EnsureProtectedInstallDirectory(currentDir!);
+                MachineStateSecurity.EnsureProtectedInstallDirectory(currentDir!, deepAudit);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -46,7 +46,7 @@ internal static class ServiceImageProtection
             var target = MachineStateSecurity.ServiceImagePath;
             if (File.Exists(target) && MachineStateSecurity.IsProtectedProgramFilesInstall(MachineStateSecurity.ServiceDirectory))
             {
-                MachineStateSecurity.EnsureServiceImage();
+                MachineStateSecurity.EnsureServiceImage(deepAudit);
                 _ = ServiceInstaller.RunSc($"config {ServiceInfo.ServiceName} binPath= \"\\\"{target}\\\"\"");
             }
         }

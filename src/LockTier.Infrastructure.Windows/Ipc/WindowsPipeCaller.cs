@@ -168,10 +168,12 @@ public static class WindowsPipeCaller
         string? clientImagePath,
         string? serviceDirectory,
         bool isElevatedAdmin,
-        string? trustedClientsManifestPath)
+        string? trustedClientsManifestPath,
+        Func<string, bool>? authenticodeVerifier = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sid);
-        var canWrite = isElevatedAdmin || IsAuthorizedWriteClient(clientImagePath, serviceDirectory, trustedClientsManifestPath);
+        var canWrite = isElevatedAdmin ||
+                       IsAuthorizedWriteClient(clientImagePath, serviceDirectory, trustedClientsManifestPath, authenticodeVerifier);
         return new IpcCaller(
             sid,
             CanWrite: canWrite,
@@ -183,7 +185,8 @@ public static class WindowsPipeCaller
     internal static bool IsAuthorizedWriteClient(
         string? clientImagePath,
         string? serviceDirectory,
-        string? trustedClientsManifestPath = null)
+        string? trustedClientsManifestPath = null,
+        Func<string, bool>? authenticodeVerifier = null)
     {
         if (string.IsNullOrWhiteSpace(clientImagePath) || string.IsNullOrWhiteSpace(serviceDirectory))
         {
@@ -211,6 +214,19 @@ public static class WindowsPipeCaller
             (string.Equals(clientDir, fullServiceDir, StringComparison.OrdinalIgnoreCase) ||
              IsStandardLockTierInstallDirectory(clientDir)))
         {
+            // P1-5: Fail closed for non-single-file thin apphost stubs running from a user-writable
+            // directory (such as %LOCALAPPDATA%\Programs\LockTier\). Even if the thin .exe matches
+            // trusted-clients.json, an attacker can swap sibling hostfxr.dll or <app>.dll unless
+            // the executable and its managed/runtime DLLs are Authenticode-verified or live in
+            // Admin-protected %ProgramFiles%\LockTier\.
+            if (!string.IsNullOrWhiteSpace(clientDir) &&
+                !IsProtectedInstallDirectory(clientDir) &&
+                IsNonSingleFileAppHost(fullClientPath) &&
+                !VerifyNonSingleFileAppHostAuthenticode(fullClientPath, clientDir, authenticodeVerifier ?? VerifyWindowsAuthenticode))
+            {
+                return false;
+            }
+
             // When the SYSTEM-protected ProgramData hash manifest exists, require the peer image
             // SHA-256 to match the pinned hash for that client executable (H1 defense-in-depth).
             if (!VerifyPinnedClientHashIfPresent(fullClientPath, fileName, trustedClientsManifestPath))
@@ -365,6 +381,123 @@ public static class WindowsPipeCaller
                parts[4].Equals("Local", StringComparison.OrdinalIgnoreCase) &&
                parts[5].Equals("Programs", StringComparison.OrdinalIgnoreCase) &&
                parts[6].Equals("LockTier", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool IsNonSingleFileAppHost(string fullClientPath)
+    {
+        var clientDir = Path.GetDirectoryName(fullClientPath);
+        if (string.IsNullOrWhiteSpace(clientDir))
+        {
+            return false;
+        }
+
+        var baseName = Path.GetFileNameWithoutExtension(fullClientPath);
+        return File.Exists(Path.Combine(clientDir, baseName + ".dll")) ||
+               File.Exists(Path.Combine(clientDir, baseName + ".runtimeconfig.json")) ||
+               File.Exists(Path.Combine(clientDir, baseName + ".deps.json")) ||
+               File.Exists(Path.Combine(clientDir, "hostfxr.dll"));
+    }
+
+    private static bool VerifyNonSingleFileAppHostAuthenticode(
+        string fullClientPath,
+        string clientDir,
+        Func<string, bool> verifyAuthenticode)
+    {
+        if (!File.Exists(fullClientPath) || !verifyAuthenticode(fullClientPath))
+        {
+            return false;
+        }
+
+        var baseName = Path.GetFileNameWithoutExtension(fullClientPath);
+        var managedDll = Path.Combine(clientDir, baseName + ".dll");
+        if (File.Exists(managedDll) && !verifyAuthenticode(managedDll))
+        {
+            return false;
+        }
+
+        var hostFxr = Path.Combine(clientDir, "hostfxr.dll");
+        if (File.Exists(hostFxr) && !verifyAuthenticode(hostFxr))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool VerifyWindowsAuthenticode(string filePath)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+        {
+            return false;
+        }
+
+        var fileInfo = new WinTrustFileInfo
+        {
+            cbStruct = (uint)Marshal.SizeOf<WinTrustFileInfo>(),
+            pcwszFilePath = Marshal.StringToCoTaskMemUni(filePath),
+            hFile = nint.Zero,
+            pgKnownSubject = nint.Zero,
+        };
+        var pFileInfo = Marshal.AllocCoTaskMem(Marshal.SizeOf<WinTrustFileInfo>());
+        try
+        {
+            Marshal.StructureToPtr(fileInfo, pFileInfo, false);
+            var data = new WinTrustData
+            {
+                cbStruct = (uint)Marshal.SizeOf<WinTrustData>(),
+                dwUIChoice = 2, // WTD_UI_NONE
+                fdwRevocationChecks = 0, // WTD_REVOKE_NONE
+                dwUnionChoice = 1, // WTD_CHOICE_FILE
+                pFile = pFileInfo,
+                dwStateAction = 0, // WTD_STATEACTION_IGNORE
+                dwProvFlags = 0x00001000, // WTD_CACHE_ONLY_URL_RETRIEVAL
+            };
+            var action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+            return WinVerifyTrust(nint.Zero, ref action, ref data) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (fileInfo.pcwszFilePath != nint.Zero)
+            {
+                Marshal.FreeCoTaskMem(fileInfo.pcwszFilePath);
+            }
+
+            Marshal.FreeCoTaskMem(pFileInfo);
+        }
+    }
+
+    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false, CharSet = CharSet.Unicode)]
+    private static extern int WinVerifyTrust(nint hwnd, ref Guid pgActionID, ref WinTrustData pWVTData);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WinTrustFileInfo
+    {
+        public uint cbStruct;
+        public nint pcwszFilePath;
+        public nint hFile;
+        public nint pgKnownSubject;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WinTrustData
+    {
+        public uint cbStruct;
+        public nint pPolicyCallbackData;
+        public nint pSIPClientData;
+        public uint dwUIChoice;
+        public uint fdwRevocationChecks;
+        public uint dwUnionChoice;
+        public nint pFile;
+        public uint dwStateAction;
+        public nint hWVTStateData;
+        public nint pwszURLReference;
+        public uint dwProvFlags;
+        public uint dwUIContext;
+        public nint pSignatureSettings;
     }
 
     private static bool IsProtectedInstallDirectory(string directory)

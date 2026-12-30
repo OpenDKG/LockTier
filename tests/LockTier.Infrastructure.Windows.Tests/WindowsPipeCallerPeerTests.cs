@@ -119,4 +119,63 @@ public sealed class WindowsPipeCallerPeerTests
             try { File.Delete(emptyManifest); } catch { }
         }
     }
+
+    [Fact]
+    public void Non_single_file_apphost_in_user_writable_dir_fails_closed_unless_authenticode_verified()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "locktier-pipe-apphost-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var fakeClient = Path.Combine(tempRoot, "LockTier.Desktop.exe");
+            File.WriteAllText(fakeClient, "thin-apphost-exe");
+            File.WriteAllText(Path.Combine(tempRoot, "LockTier.Desktop.dll"), "unsigned-managed-dll");
+            File.WriteAllText(Path.Combine(tempRoot, "LockTier.Desktop.runtimeconfig.json"), "{}");
+            File.WriteAllText(Path.Combine(tempRoot, "hostfxr.dll"), "unsigned-hostfxr");
+            var expectedHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(fakeClient)));
+
+            var manifestPath = Path.Combine(tempRoot, "trusted-clients.json");
+            File.WriteAllText(manifestPath, System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, string>
+            {
+                ["LockTier.Desktop.exe"] = expectedHash,
+            }));
+
+            // Unsigned non-single-file apphost in a user-writable directory MUST fail closed
+            // even when LockTier.Desktop.exe matches trusted-clients.json.
+            var deniedCaller = WindowsPipeCaller.ForPeer(
+                Sid,
+                fakeClient,
+                tempRoot,
+                isElevatedAdmin: false,
+                trustedClientsManifestPath: manifestPath);
+            Assert.False(deniedCaller.CanWrite);
+            Assert.False(deniedCaller.CanReadPrivate);
+
+            // If LockTier.Desktop.exe is signed but its sibling managed DLL is unsigned/tampered,
+            // it MUST still fail closed.
+            var tamperedDllCaller = WindowsPipeCaller.ForPeer(
+                Sid,
+                fakeClient,
+                tempRoot,
+                isElevatedAdmin: false,
+                trustedClientsManifestPath: manifestPath,
+                authenticodeVerifier: path => !path.EndsWith("LockTier.Desktop.dll", StringComparison.OrdinalIgnoreCase));
+            Assert.False(tamperedDllCaller.CanWrite);
+
+            // When all apphost components are Authenticode-verified (and pinned hash matches), allow write.
+            var verifiedCaller = WindowsPipeCaller.ForPeer(
+                Sid,
+                fakeClient,
+                tempRoot,
+                isElevatedAdmin: false,
+                trustedClientsManifestPath: manifestPath,
+                authenticodeVerifier: _ => true);
+            Assert.True(verifiedCaller.CanWrite);
+            Assert.True(verifiedCaller.CanReadPrivate);
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
 }

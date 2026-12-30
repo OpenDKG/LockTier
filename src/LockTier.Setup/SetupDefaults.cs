@@ -617,6 +617,23 @@ internal static class SetupDefaults
             return false;
         }
 
+        var isProtectedProgramFiles = ProtectionServiceInstall.IsProtectedProgramFilesLockTierPath(executable);
+        var isNonSingleFile = ProtectionServiceInstall.IsNonSingleFileAppHost(executable);
+
+        // P0-1: NEVER launch a non-single-file executable elevated (Verb = "runas") from
+        // user-writable %LOCALAPPDATA%\Programs\LockTier\. Instead, elevate single-file
+        // LockTier-Setup.exe itself with --stage-and-install-service so it extracts the
+        // embedded payload directly into hardened %ProgramFiles%\LockTier\Service\ and runs
+        // %ProgramFiles%\LockTier\Service\LockTier.Service.exe --install-service.
+        if (!isProtectedProgramFiles && isNonSingleFile)
+        {
+            return StageAndInstallServiceViaSetupSelf(
+                installDir,
+                report,
+                enableShield,
+                enablePrivacy);
+        }
+
         if (!string.IsNullOrWhiteSpace(expectedServiceSha256))
         {
             try
@@ -712,6 +729,105 @@ internal static class SetupDefaults
         catch (Exception exception) when (exception is Win32Exception or InvalidOperationException)
         {
             report("The service installer could not start: " + exception.Message);
+            return false;
+        }
+    }
+
+    private static bool StageAndInstallServiceViaSetupSelf(
+        string installDir,
+        Action<string> report,
+        bool enableShield,
+        bool enablePrivacy)
+    {
+        var setupExe = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(setupExe) || !File.Exists(setupExe))
+        {
+            report("Could not locate the running LockTier Setup executable for elevated service staging.");
+            return false;
+        }
+
+        if (StorageSafety.IsReparsePointInPath(setupExe))
+        {
+            report("Refusing to elevate LockTier Setup through a junction or symbolic link.");
+            return false;
+        }
+
+        if (!ProtectionServiceInstall.IsProtectedProgramFilesLockTierPath(setupExe) &&
+            ProtectionServiceInstall.IsNonSingleFileAppHost(setupExe))
+        {
+            report("Refusing to elevate a non-single-file LockTier Setup host from a user-writable directory. Use the official single-file LockTier-Setup.exe.");
+            return false;
+        }
+
+        var args = "--stage-and-install-service";
+        var callerSid = ProtectionServiceInstall.CurrentUserSid()?.Trim();
+        if (!string.IsNullOrEmpty(callerSid))
+        {
+            args += $" --allowed-sid {callerSid}";
+        }
+
+        if (enableShield)
+        {
+            args += " --enable-shield";
+        }
+
+        if (enablePrivacy)
+        {
+            args += " --enable-privacy";
+        }
+
+        if (!string.IsNullOrWhiteSpace(installDir))
+        {
+            var trimmedDir = installDir.TrimEnd('\\');
+            args += $" --client-dir \"{trimmedDir}\"";
+        }
+
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo
+            {
+                FileName = setupExe,
+                Arguments = args,
+                UseShellExecute = true,
+                Verb = "runas",
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+            });
+
+            if (process is null)
+            {
+                report("The elevated setup service stager did not start.");
+                return false;
+            }
+
+            if (!process.WaitForExit(180_000))
+            {
+                report("The elevated setup service stager did not finish within three minutes.");
+                return false;
+            }
+
+            if (process.ExitCode == 0)
+            {
+                report("LockTier service staged in Program Files, registered, and started.");
+                return true;
+            }
+
+            report($"The elevated setup service stager exited with code {process.ExitCode}.");
+            foreach (var line in ServiceInstallLog.Tail(8))
+            {
+                report("  service: " + line);
+            }
+
+            return false;
+        }
+        catch (Win32Exception exception) when (exception.NativeErrorCode == 1223)
+        {
+            report("Administrator approval was cancelled; protection defaults were not applied.");
+            return false;
+        }
+        catch (Exception exception) when (exception is Win32Exception or InvalidOperationException)
+        {
+            report("The elevated setup service stager could not start: " + exception.Message);
             return false;
         }
     }

@@ -235,6 +235,18 @@ public static class ProtectionServiceInstall
                 "Could not determine the LockTier.Service.exe directory.");
         }
 
+        // P0-1: NEVER launch a non-single-file thin apphost elevated from a user-writable directory
+        // (such as %LOCALAPPDATA%\Programs\LockTier\). Even if LockTier.Service.exe itself matches
+        // its SHA-256 hash, a same-user process can hijack sibling hostfxr.dll / LockTier.Service.dll
+        // before UAC elevation and gain Administrator/SYSTEM code execution.
+        if (!IsProtectedProgramFilesLockTierPath(fullExecutablePath) && IsNonSingleFileAppHost(fullExecutablePath))
+        {
+            return new ProtectionInstallResult(
+                false,
+                "Refusing to elevate a non-single-file LockTier.Service.exe from a user-writable directory. " +
+                "Run LockTier-Setup.exe to stage and register the Windows service securely in Program Files.");
+        }
+
         var manifestPath = Path.Combine(baseDir, "install.json");
         if (PathSafety.IsReparsePointInPath(manifestPath))
         {
@@ -325,6 +337,40 @@ public static class ProtectionServiceInstall
                 false,
                 $"Could not verify LockTier.Service.exe against install.json before elevation: {exception.Message}");
         }
+    }
+
+    internal static bool IsNonSingleFileAppHost(string executablePath)
+    {
+        if (string.IsNullOrWhiteSpace(executablePath))
+        {
+            return false;
+        }
+
+        var fullPath = Path.GetFullPath(executablePath);
+        var dir = Path.GetDirectoryName(fullPath);
+        if (string.IsNullOrWhiteSpace(dir))
+        {
+            return false;
+        }
+
+        var baseName = Path.GetFileNameWithoutExtension(fullPath);
+        return File.Exists(Path.Combine(dir, baseName + ".dll")) ||
+               File.Exists(Path.Combine(dir, baseName + ".runtimeconfig.json")) ||
+               File.Exists(Path.Combine(dir, baseName + ".deps.json")) ||
+               File.Exists(Path.Combine(dir, "hostfxr.dll"));
+    }
+
+    internal static bool IsProtectedProgramFilesLockTierPath(string fullPath)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath))
+        {
+            return false;
+        }
+
+        var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        return (!string.IsNullOrWhiteSpace(pf) && IsSubPathOf(fullPath, Path.Combine(pf, "LockTier"))) ||
+               (!string.IsNullOrWhiteSpace(pf86) && IsSubPathOf(fullPath, Path.Combine(pf86, "LockTier")));
     }
 
     private static bool IsUnderProgramFiles(string fullPath)

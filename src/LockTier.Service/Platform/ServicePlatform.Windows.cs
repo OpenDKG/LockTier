@@ -39,7 +39,8 @@ internal static class ServicePlatform
                     enableShield,
                     enablePrivacy,
                     ReadOption(args, "--payload-manifest"),
-                    ReadOption(args, "--manifest-sha256"));
+                    ReadOption(args, "--manifest-sha256"),
+                    ReadOption(args, "--client-dir"));
             }
             catch (Exception exception)
             {
@@ -72,7 +73,7 @@ internal static class ServicePlatform
         if (MachineStateSecurity.IsRunningAsSystem())
         {
             MachineStateSecurity.HardenProgramData(deepAudit: false);
-            ServiceImageProtection.EnsureProtectedImage();
+            ServiceImageProtection.EnsureProtectedImage(deepAudit: false);
         }
     }
 
@@ -92,6 +93,15 @@ internal static class ServicePlatform
             catch
             {
                 // Best-effort post-startup deep ACL audit; root ACL was already verified synchronously.
+            }
+
+            try
+            {
+                ServiceImageProtection.EnsureProtectedImage(deepAudit: true);
+            }
+            catch
+            {
+                // Best-effort post-startup deep service image ACL audit; root ACL was verified synchronously on boot.
             }
         });
     }
