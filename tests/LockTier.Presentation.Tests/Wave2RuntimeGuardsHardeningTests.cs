@@ -171,19 +171,20 @@ public sealed class Wave2RuntimeGuardsHardeningTests : IDisposable
     [Fact]
     public void PersistenceAndHostsGuard_expands_user_profile_env_vars_against_target_profile()
     {
+        var sep = Path.DirectorySeparatorChar;
         var targetProfile = OperatingSystem.IsWindows() ? @"C:\Users\Alice" : "/home/alice";
         var extractedLocal = PersistenceAndHostsGuard.TryExtractExecutablePath(
-            @"%LOCALAPPDATA%\Updater\app.exe --silent",
+            $"%LOCALAPPDATA%{sep}Updater{sep}app.exe --silent",
             targetProfile);
         Assert.Equal(Path.Combine(targetProfile, "AppData", "Local", "Updater", "app.exe"), extractedLocal);
 
         var extractedRoaming = PersistenceAndHostsGuard.TryExtractExecutablePath(
-            "\"%APPDATA%\\Vendor\\helper.exe\" /bg",
+            $"\"%APPDATA%{sep}Vendor{sep}helper.exe\" /bg",
             targetProfile);
         Assert.Equal(Path.Combine(targetProfile, "AppData", "Roaming", "Vendor", "helper.exe"), extractedRoaming);
 
         var extractedProfile = PersistenceAndHostsGuard.TryExtractExecutablePath(
-            @"%USERPROFILE%\Tools\tool.exe",
+            $"%USERPROFILE%{sep}Tools{sep}tool.exe",
             targetProfile);
         Assert.Equal(Path.Combine(targetProfile, "Tools", "tool.exe"), extractedProfile);
     }

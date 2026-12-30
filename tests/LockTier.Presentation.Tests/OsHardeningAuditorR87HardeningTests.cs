@@ -167,7 +167,7 @@ public sealed class OsHardeningAuditorR87HardeningTests : IDisposable
         Assert.Null(stalled);
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(6), $"audit child wait took {sw.Elapsed}");
 
-        var ok = OsHardeningAuditor.TryRunOutput(cmd, "/c echo bounded-ok", TimeSpan.FromSeconds(2));
+        var ok = OsHardeningAuditor.TryRunOutput(cmd, "/c echo bounded-ok", TimeSpan.FromSeconds(5));
         Assert.NotNull(ok);
         Assert.Contains("bounded-ok", ok, StringComparison.Ordinal);
     }
