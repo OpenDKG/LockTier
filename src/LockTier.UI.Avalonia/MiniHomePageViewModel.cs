@@ -331,6 +331,8 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
     public bool IsSlimInstallProfile => _installProfile.IsSlim;
 
+    public bool IsAiOnlyInstallProfile => _installProfile.IsAiOnly;
+
     public bool HasBinaryWatchAdvisory => PrivacyShield.AiHarnessPrivacy.HasBinaryAdvisory;
 
     public string BinaryWatchSummaryText => PrivacyShield.AiHarnessPrivacy.BinaryWatchSummaryText;
@@ -339,7 +341,14 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
     {
         _installProfile = snapshot ?? InstallProfileStore.Load();
         OnPropertyChanged(nameof(IsSlimInstallProfile));
+        OnPropertyChanged(nameof(IsAiOnlyInstallProfile));
         if (IsSlimInstallProfile && string.Equals(_selectedShieldId, "agent", StringComparison.OrdinalIgnoreCase))
+        {
+            SelectedShieldId = null;
+        }
+        else if (IsAiOnlyInstallProfile &&
+                 (string.Equals(_selectedShieldId, "firewall", StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(_selectedShieldId, "privacy", StringComparison.OrdinalIgnoreCase)))
         {
             SelectedShieldId = null;
         }
@@ -1940,8 +1949,12 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
         segmentList.Add(new("guard", "Guard", ThreatShield is null ? "OFF" : (ThreatShield.IsBlockMode ? "BLOCK" : "AUDIT"), guardTone, ThreatShield?.IsBlockMode == true));
         segmentList.Add(new("neural", "Neural", IsNeuralOn ? "ON" : "OFF", neuralTone, IsNeuralOn));
-        segmentList.Add(new("firewall", "Firewall", FirewallModeShort, firewallTone, Firewall.ShieldEnabled));
-        segmentList.Add(new("privacy", "Privacy", PrivacyModeShort, privacyTone, PrivacyShield.Enabled));
+        if (!IsAiOnlyInstallProfile)
+        {
+            segmentList.Add(new("firewall", "Firewall", FirewallModeShort, firewallTone, Firewall.ShieldEnabled));
+            segmentList.Add(new("privacy", "Privacy", PrivacyModeShort, privacyTone, PrivacyShield.Enabled));
+        }
+
         segmentList.Add(new("device", "Device", DeviceModeShort, deviceTone, IsDeviceShieldOn));
 
         var segments = segmentList.ToArray();
@@ -1950,13 +1963,15 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         ActiveShieldsCount = segments.Count(s => s.IsActive);
         TotalShieldsCount = Math.Max(1, segments.Length);
 
-        var networkBlocked = Math.Max(
-            BlockedNetwork.Count,
-            Firewall.Rules.Count(r => r.IsBlock) + Firewall.Decisions.Count(d => d.IsBlock));
+        var networkBlocked = IsAiOnlyInstallProfile
+            ? 0
+            : Math.Max(
+                BlockedNetwork.Count,
+                Firewall.Rules.Count(r => r.IsBlock) + Firewall.Decisions.Count(d => d.IsBlock));
         var agentBlocked = Math.Max(Agents.BlockSummary.Blocked, BlockedAgents.Count);
         var guardBlocked = ThreatShield?.BlockedHitCount ?? 0;
         var deviceBlocked = DeviceShield?.ClipboardBlockedCount ?? 0;
-        var privacyBlocked = ParseMetricCount(PrivacyShield.BlockedCountText);
+        var privacyBlocked = IsAiOnlyInstallProfile ? 0 : ParseMetricCount(PrivacyShield.BlockedCountText);
 
         TotalBlockedCount = networkBlocked + agentBlocked + guardBlocked + deviceBlocked + privacyBlocked;
         ActivityPulseRatio = Math.Clamp(ActiveShieldsCount / (double)Math.Max(1, TotalShieldsCount), 0.08, 1.0);
@@ -2123,7 +2138,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
     {
         var items = new List<MiniAttentionItem>();
 
-        if (Firewall.Pending.Count > 0)
+        if (!IsAiOnlyInstallProfile && Firewall.Pending.Count > 0)
         {
             var first = Firewall.Pending[0];
             items.Add(new MiniAttentionItem(
@@ -2160,7 +2175,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
                 "device"));
         }
 
-        if (Firewall.ProtectionKnown && !Firewall.ShieldEnabled)
+        if (!IsAiOnlyInstallProfile && Firewall.ProtectionKnown && !Firewall.ShieldEnabled)
         {
             items.Add(new MiniAttentionItem(
                 "WARN",
@@ -2178,7 +2193,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
                 "agents"));
         }
 
-        if (PrivacyShield.AiHarnessPrivacy.HasBinaryAdvisory)
+        if (!IsAiOnlyInstallProfile && PrivacyShield.AiHarnessPrivacy.HasBinaryAdvisory)
         {
             items.Add(new MiniAttentionItem(
                 "WARN",

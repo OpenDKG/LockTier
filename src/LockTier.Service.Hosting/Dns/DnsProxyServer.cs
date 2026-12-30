@@ -98,9 +98,15 @@ public sealed class DnsProxyServer : IAsyncDisposable
 
     private readonly Action? _onNetworkOrPowerChanged;
 
+    private const long NetworkOrPowerDebounceMs = 500;
+
     private readonly object _dohRecycleGate = new();
 
     private long _lastDohRecycleTicks;
+
+    private long _lastNetworkOrPowerEventTicks;
+
+    private volatile bool _disposed;
 
     private readonly NetworkAddressChangedEventHandler _networkAddressChangedHandler;
 
@@ -169,55 +175,88 @@ public sealed class DnsProxyServer : IAsyncDisposable
         _attributor = attributor;
         _dohHandler = dohHandler;
         _onNetworkOrPowerChanged = onNetworkOrPowerChanged;
-        ValidateTargets(targets);
-        EnsureDohClient(targets);
-
+        _lastNetworkOrPowerEventTicks = unchecked(Environment.TickCount64 - NetworkOrPowerDebounceMs);
         _networkAddressChangedHandler = OnNetworkAddressChanged;
-        NetworkChange.NetworkAddressChanged += _networkAddressChangedHandler;
-        if (OperatingSystem.IsWindows())
-        {
-            _powerResumeMonitor = WindowsPowerResumeMonitor.TryStart(OnPowerResumed);
-        }
+        ValidateTargets(targets);
 
         _udp4 = new UdpClient(new IPEndPoint(IPAddress.Loopback, port));
-        DisableWindowsUdpConnReset(_udp4);
-        Port = ((IPEndPoint)_udp4.Client.LocalEndPoint!).Port;
-
+        var networkSubscribed = false;
         try
         {
-            _udp6 = new UdpClient(new IPEndPoint(IPAddress.IPv6Loopback, Port));
-            DisableWindowsUdpConnReset(_udp6);
-        }
-        catch (SocketException exception)
-        {
-            _udp6 = null;
-            Ipv6BindError = exception.Message;
-        }
+            DisableWindowsUdpConnReset(_udp4);
+            Port = ((IPEndPoint)_udp4.Client.LocalEndPoint!).Port;
 
-        try
-        {
-            _tcp4 = new TcpListener(IPAddress.Loopback, Port);
-            _tcp4.Start();
-        }
-        catch (SocketException)
-        {
-            _tcp4 = null;
-        }
+            try
+            {
+                _udp6 = new UdpClient(new IPEndPoint(IPAddress.IPv6Loopback, Port));
+                DisableWindowsUdpConnReset(_udp6);
+            }
+            catch (SocketException exception)
+            {
+                _udp6 = null;
+                Ipv6BindError = exception.Message;
+            }
 
-        try
-        {
-            _tcp6 = new TcpListener(IPAddress.IPv6Loopback, Port);
-            _tcp6.Start();
-        }
-        catch (SocketException)
-        {
-            _tcp6 = null;
-        }
+            try
+            {
+                _tcp4 = new TcpListener(IPAddress.Loopback, Port);
+                _tcp4.Start();
+            }
+            catch (SocketException)
+            {
+                _tcp4 = null;
+            }
 
-        _loop4 = ReceiveLoopAsync(_udp4, _cancellation.Token);
-        _loop6 = _udp6 is null ? null : ReceiveLoopAsync(_udp6, _cancellation.Token);
-        _tcpLoop4 = _tcp4 is null ? null : AcceptLoopAsync(_tcp4, _cancellation.Token);
-        _tcpLoop6 = _tcp6 is null ? null : AcceptLoopAsync(_tcp6, _cancellation.Token);
+            try
+            {
+                _tcp6 = new TcpListener(IPAddress.IPv6Loopback, Port);
+                _tcp6.Start();
+            }
+            catch (SocketException)
+            {
+                _tcp6 = null;
+            }
+
+            EnsureDohClient(targets);
+
+            NetworkChange.NetworkAddressChanged += _networkAddressChangedHandler;
+            networkSubscribed = true;
+            if (OperatingSystem.IsWindows())
+            {
+                _powerResumeMonitor = WindowsPowerResumeMonitor.TryStart(OnPowerResumed);
+            }
+
+            _loop4 = ReceiveLoopAsync(_udp4, _cancellation.Token);
+            _loop6 = _udp6 is null ? null : ReceiveLoopAsync(_udp6, _cancellation.Token);
+            _tcpLoop4 = _tcp4 is null ? null : AcceptLoopAsync(_tcp4, _cancellation.Token);
+            _tcpLoop6 = _tcp6 is null ? null : AcceptLoopAsync(_tcp6, _cancellation.Token);
+        }
+        catch
+        {
+            HttpClient? httpClientToDispose;
+            lock (_dohRecycleGate)
+            {
+                _disposed = true;
+                httpClientToDispose = _httpClient;
+                _httpClient = null;
+            }
+
+            if (networkSubscribed)
+            {
+                NetworkChange.NetworkAddressChanged -= _networkAddressChangedHandler;
+            }
+
+            _powerResumeMonitor?.Dispose();
+            _udp4.Dispose();
+            _udp6?.Dispose();
+            _tcp4?.Stop();
+            _tcp6?.Stop();
+            httpClientToDispose?.Dispose();
+            _cancellation.Dispose();
+            _inFlight.Dispose();
+            _tcpInFlight.Dispose();
+            throw;
+        }
     }
 
     public int Port { get; }
@@ -299,11 +338,24 @@ public sealed class DnsProxyServer : IAsyncDisposable
     {
         _bootstrapByHost = BuildBootstrapMap(targets);
         _resolvedBootstrapCache.Clear();
-        if (_httpClient is null && targets.Any(target => target.IsDoh))
+        if (!targets.Any(target => target.IsDoh))
         {
-            _httpClient = _dohHandler is not null
-                ? new HttpClient(_dohHandler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan }
-                : CreateDohHttpClient();
+            return;
+        }
+
+        lock (_dohRecycleGate)
+        {
+            if (_disposed || _cancellation.IsCancellationRequested)
+            {
+                return;
+            }
+
+            if (_httpClient is null)
+            {
+                _httpClient = _dohHandler is not null
+                    ? new HttpClient(_dohHandler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan }
+                    : CreateDohHttpClient();
+            }
         }
     }
 
@@ -349,7 +401,7 @@ public sealed class DnsProxyServer : IAsyncDisposable
     public void RecycleDohConnections(bool force = false)
     {
         _resolvedBootstrapCache.Clear();
-        if (_dohHandler is not null || _cancellation.IsCancellationRequested)
+        if (_dohHandler is not null || _disposed || _cancellation.IsCancellationRequested)
         {
             return;
         }
@@ -362,7 +414,7 @@ public sealed class DnsProxyServer : IAsyncDisposable
         HttpClient? previous = null;
         lock (_dohRecycleGate)
         {
-            if (_cancellation.IsCancellationRequested)
+            if (_disposed || _cancellation.IsCancellationRequested)
             {
                 return;
             }
@@ -390,20 +442,25 @@ public sealed class DnsProxyServer : IAsyncDisposable
         }
     }
 
-    private void OnNetworkAddressChanged(object? sender, EventArgs e)
+    private void OnNetworkAddressChanged(object? sender, EventArgs e) => HandleNetworkOrPowerChange();
+
+    private void OnPowerResumed() => HandleNetworkOrPowerChange();
+
+    private void HandleNetworkOrPowerChange()
     {
-        if (_cancellation.IsCancellationRequested)
+        if (_disposed || _cancellation.IsCancellationRequested)
         {
             return;
         }
 
-        RecycleDohConnections(force: true);
-        NotifyNetworkOrPowerChanged();
-    }
+        var nowTicks = Environment.TickCount64;
+        var previousTicks = Volatile.Read(ref _lastNetworkOrPowerEventTicks);
+        if (unchecked(nowTicks - previousTicks) < NetworkOrPowerDebounceMs)
+        {
+            return;
+        }
 
-    private void OnPowerResumed()
-    {
-        if (_cancellation.IsCancellationRequested)
+        if (Interlocked.CompareExchange(ref _lastNetworkOrPowerEventTicks, nowTicks, previousTicks) != previousTicks)
         {
             return;
         }
@@ -481,6 +538,14 @@ public sealed class DnsProxyServer : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        HttpClient? httpClientToDispose;
+        lock (_dohRecycleGate)
+        {
+            _disposed = true;
+            httpClientToDispose = _httpClient;
+            _httpClient = null;
+        }
+
         await _cancellation.CancelAsync().ConfigureAwait(false);
         NetworkChange.NetworkAddressChanged -= _networkAddressChangedHandler;
         _powerResumeMonitor?.Dispose();
@@ -488,7 +553,7 @@ public sealed class DnsProxyServer : IAsyncDisposable
         _udp6?.Dispose();
         _tcp4?.Stop();
         _tcp6?.Stop();
-        _httpClient?.Dispose();
+        httpClientToDispose?.Dispose();
 
         try
         {
@@ -1613,7 +1678,7 @@ public sealed class DnsProxyServer : IAsyncDisposable
         private readonly Action _onResume;
         private readonly DeviceNotifyCallbackRoutine _callbackDelegate;
         private IntPtr _registrationHandle;
-        private bool _disposed;
+        private int _disposed;
 
         private WindowsPowerResumeMonitor(Action onResume)
         {
@@ -1656,9 +1721,27 @@ public sealed class DnsProxyServer : IAsyncDisposable
 
         private uint OnPowerEvent(IntPtr context, uint type, IntPtr setting)
         {
-            if (!_disposed && (type == PbtApmResumeSuspend || type == PbtApmResumeAutomatic))
+            try
             {
-                _onResume();
+                if (Volatile.Read(ref _disposed) == 0 &&
+                    (type == PbtApmResumeSuspend || type == PbtApmResumeAutomatic))
+                {
+                    ThreadPool.QueueUserWorkItem(static state =>
+                    {
+                        try
+                        {
+                            ((Action)state!)();
+                        }
+                        catch
+                        {
+                            // Best-effort resume callback; never crash the thread pool.
+                        }
+                    }, _onResume);
+                }
+            }
+            catch
+            {
+                // Never allow a managed exception to cross the unmanaged powrprof.dll callback boundary.
             }
 
             return 0;
@@ -1666,12 +1749,11 @@ public sealed class DnsProxyServer : IAsyncDisposable
 
         public void Dispose()
         {
-            if (_disposed)
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
             {
                 return;
             }
 
-            _disposed = true;
             var handle = Interlocked.Exchange(ref _registrationHandle, IntPtr.Zero);
             if (handle != IntPtr.Zero)
             {

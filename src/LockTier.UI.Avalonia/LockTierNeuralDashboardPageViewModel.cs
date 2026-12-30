@@ -3052,6 +3052,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
 
         if (!verify.IsValid)
         {
+            _sidecarUnavailableForSession = true;
             StatusBadge = "MODEL NEEDED";
             ModelBundleSummaryText = $"{verify.Summary} Click 'Update Model' to sync the ECDSA P-256 signed model package.";
         }
@@ -3246,6 +3247,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             HasActionStatus = true;
             if (okUpd)
             {
+                _sidecarUnavailableForSession = false;
                 if (!string.IsNullOrWhiteSpace(latestVersion))
                 {
                     _activeModelVersion = latestVersion;
@@ -3280,6 +3282,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         HasActionStatus = true;
         if (ok)
         {
+            _sidecarUnavailableForSession = false;
             var reverify = NeuralModelVerifier.VerifyBundle(_client.ResolveModelDirectory(_settingsStore.Load()));
             if (reverify.IsValid)
             {
@@ -3544,7 +3547,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             var backoff = GetCrashRestartBackoff(attempt);
             await Task.Delay(backoff).ConfigureAwait(true);
 
-            if (_disposed || !NeuralEnabled || !_settingsStore.Load().Enabled)
+            if (_disposed || _sidecarUnavailableForSession || !NeuralEnabled || !_settingsStore.Load().Enabled)
             {
                 return;
             }
@@ -4111,6 +4114,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             var (ok, message, _) = await _client.DownloadSignedBundleAsync(baseUrlOverride: baseUrl).ConfigureAwait(true);
             if (ok && !_disposed)
             {
+                _sidecarUnavailableForSession = false;
                 if (!string.IsNullOrWhiteSpace(latestVersion))
                 {
                     _activeModelVersion = latestVersion;

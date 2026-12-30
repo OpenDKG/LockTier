@@ -99,8 +99,11 @@ public sealed class Wave1PreReleaseBootTrayNeuralTests
         Assert.Contains("ShutdownMode.OnExplicitShutdown", source, StringComparison.Ordinal);
         Assert.Contains("TrayRetryBackoffSeconds = [1, 2, 4, 8, 15, 15, 15]", source, StringComparison.Ordinal);
         Assert.Contains("EnsureMainWindow(desktop)", source, StringComparison.Ordinal);
+        Assert.Contains("allowWhenWindowNull: true", source, StringComparison.Ordinal);
         Assert.Contains("NotificationSettingsStore.Enabled", source, StringComparison.Ordinal);
-        Assert.Contains("NotificationSettingsStore.SetEnabled(notificationsItem.IsChecked)", source, StringComparison.Ordinal);
+        Assert.Contains("var next = !NotificationSettingsStore.Enabled;", source, StringComparison.Ordinal);
+        Assert.Contains("notificationsItem.IsChecked = next;", source, StringComparison.Ordinal);
+        Assert.Contains("NotificationSettingsStore.SetEnabled(next);", source, StringComparison.Ordinal);
         Assert.DoesNotContain("TraySettingsStore.SetEnabled(notificationsItem.IsChecked)", source, StringComparison.Ordinal);
 
         if (!hostProject.EndsWith(".Windows", StringComparison.Ordinal))
@@ -147,6 +150,18 @@ public sealed class Wave1PreReleaseBootTrayNeuralTests
         Assert.DoesNotContain("\"sc.exe\"", source, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("query LockTier", source, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Registry.LocalMachine.OpenSubKey", source, StringComparison.Ordinal);
+        Assert.Contains("ShouldUseServicePipeWhenNotYetRunning", source, StringComparison.Ordinal);
         Assert.Contains("FallbackNotice", source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PrivacyOverviewView_matches_PrivacyShieldView_relay_labels()
+    {
+        var root = ResolveRepoRoot();
+        var overviewAxaml = File.ReadAllText(Path.Combine(root, "src", "LockTier.UI.Avalonia", "Views", "PrivacyOverviewView.axaml"));
+
+        Assert.Contains("Verify via LockTierGuard Relay", overviewAxaml, StringComparison.Ordinal);
+        Assert.Contains("Content=\"Verify via Relay\"", overviewAxaml, StringComparison.Ordinal);
+        Assert.Contains("Verify via LockTierGuard Relay (sends domain to guard.opendkg.org)", overviewAxaml, StringComparison.Ordinal);
     }
 }

@@ -1341,7 +1341,7 @@ public sealed class PrivacyShieldController : IAsyncDisposable
 
     private void OnNetworkOrPowerChanged()
     {
-        if (_firewallCoordinator is null)
+        if (!OperatingSystem.IsWindows() || _firewallCoordinator is null)
         {
             return;
         }

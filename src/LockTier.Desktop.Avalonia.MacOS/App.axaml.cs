@@ -167,7 +167,8 @@ public partial class App : Application
         LockTierAlertService.Configure(
             () => _window,
             ShowWindow,
-            (page, focusApps) => _shell?.NavigateToPage(page, focusApps));
+            (page, focusApps) => _shell?.NavigateToPage(page, focusApps),
+            allowWhenWindowNull: true);
         desktop.ShutdownRequested += (_, _) => _allowExit = true;
 
         if (this.TryGetFeature<IActivatableLifetime>() is { } activatable)
@@ -253,7 +254,7 @@ public partial class App : Application
                     await FirstRunDialog.ShowAsync(firstRunWindow, protector).ConfigureAwait(true);
                 }
 
-                if (autostartArgument)
+                if (autostartArgument || startMinimized)
                 {
                     await _protection.RefreshAsync(_cancellation.Token).ConfigureAwait(true);
                 }
@@ -382,7 +383,8 @@ public partial class App : Application
                 1 => new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-tray-partial.png"),
                 _ => new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-tray-inactive.png"),
             };
-            _tray.Icon = new WindowIcon(AssetLoader.Open(iconUri));
+            using var iconStream = AssetLoader.Open(iconUri);
+            _tray.Icon = new WindowIcon(iconStream);
             _tray.ToolTipText = visualState switch
             {
                 2 => "LockTier — All Defenses Active",
@@ -397,7 +399,9 @@ public partial class App : Application
         }
     }
 
-    private void ShowWindow() => Dispatcher.UIThread.Post(() =>
+    private void ShowWindow() => Dispatcher.UIThread.Post(ShowWindowCore);
+
+    private void ShowWindowCore()
     {
         if (_exiting || _desktop is null || _shell is null)
         {
@@ -414,7 +418,7 @@ public partial class App : Application
 
         window.WindowState = WindowState.Normal;
         window.Activate();
-    });
+    }
 
     private void ToggleTrayFlyout() => Dispatcher.UIThread.Post(() =>
     {
@@ -440,7 +444,7 @@ public partial class App : Application
             return;
         }
 
-        ShowWindow();
+        ShowWindowCore();
         try
         {
             await _protection.RefreshAsync(_cancellation.Token).ConfigureAwait(true);
@@ -469,7 +473,7 @@ public partial class App : Application
             return;
         }
 
-        ShowWindow();
+        ShowWindowCore();
         try
         {
             await _protection.ActivateFilterAsync(_cancellation.Token).ConfigureAwait(true);
@@ -565,7 +569,8 @@ public partial class App : Application
                 1 => new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-tray-partial.png"),
                 _ => new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-tray-inactive.png"),
             };
-            var icon = new WindowIcon(AssetLoader.Open(iconUri));
+            using var iconStream = AssetLoader.Open(iconUri);
+            var icon = new WindowIcon(iconStream);
             var tray = new TrayIcon
             {
                 Icon = icon,
@@ -615,7 +620,11 @@ public partial class App : Application
                 IsChecked = NotificationSettingsStore.Enabled,
             };
             notificationsItem.Click += (_, _) =>
-                NotificationSettingsStore.SetEnabled(notificationsItem.IsChecked);
+            {
+                var next = !NotificationSettingsStore.Enabled;
+                notificationsItem.IsChecked = next;
+                NotificationSettingsStore.SetEnabled(next);
+            };
             _notificationsItem = notificationsItem;
 
             var aboutItem = new NativeMenuItem("About LockTier");

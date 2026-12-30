@@ -404,6 +404,17 @@ public sealed class NeuralGuardClient : IDisposable
                 await Task.Delay(200, ct).ConfigureAwait(false);
             }
 
+            if (exitedEarly)
+            {
+                try
+                {
+                    proc.WaitForExit();
+                }
+                catch
+                {
+                }
+            }
+
             var stderrSnippet = FormatTruncatedStartupStderr(startupStderr);
             Stop();
 

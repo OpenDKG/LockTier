@@ -70,6 +70,7 @@ public static class PrivacyShieldProvisioner
             JsonSerializer.Serialize(CompleteProfileSettings(), JsonOptions));
 
         var communityPath = Path.Combine(root, "community-feed.json");
+        PreserveIfCorruptJson(communityPath);
         WriteTextAtomically(
             communityPath,
             JsonSerializer.Serialize(
@@ -286,6 +287,12 @@ public static class PrivacyShieldProvisioner
         }
 
         var privacyConfigPath = Path.Combine(locktierDataDirectory, "privacy-shield.json");
+        if (StorageSafety.IsReparsePointInPath(locktierDataDirectory) ||
+            StorageSafety.IsReparsePointInPath(privacyConfigPath))
+        {
+            return false;
+        }
+
         if (!File.Exists(privacyConfigPath))
         {
             var parent = Path.GetDirectoryName(locktierDataDirectory);
@@ -299,6 +306,11 @@ public static class PrivacyShieldProvisioner
         string? json = null;
         try
         {
+            if (StorageSafety.IsReparsePointInPath(privacyConfigPath))
+            {
+                return false;
+            }
+
             json = File.ReadAllText(privacyConfigPath);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -347,14 +359,26 @@ public static class PrivacyShieldProvisioner
         {
             using var document = JsonDocument.Parse(json);
             var root = document.RootElement;
-            var enabled = root.TryGetProperty("enabled", out var enabledElement) && enabledElement.GetBoolean();
-            var profile = root.TryGetProperty("profile", out var profileElement) ? profileElement.GetInt32() : -1;
-            var sources = root.TryGetProperty("enabledSourceIds", out var sourcesElement) && sourcesElement.GetArrayLength() > 0;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            var enabled = root.TryGetProperty("enabled", out var enabledElement) &&
+                          enabledElement.ValueKind == JsonValueKind.True;
+            var profile = root.TryGetProperty("profile", out var profileElement) &&
+                          profileElement.ValueKind == JsonValueKind.Number &&
+                          profileElement.TryGetInt32(out var parsedProfile)
+                ? parsedProfile
+                : -1;
+            var sources = root.TryGetProperty("enabledSourceIds", out var sourcesElement) &&
+                          sourcesElement.ValueKind == JsonValueKind.Array &&
+                          sourcesElement.GetArrayLength() > 0;
             return enabled
                 && (profile == (int)PrivacyShieldProfile.Balanced || profile == (int)PrivacyShieldProfile.Strict)
                 && sources;
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             return false;
         }

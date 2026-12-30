@@ -251,7 +251,7 @@
                           <MenuItem Header="Copy domain"
                                     Command="{Binding $parent[ContextMenu].PlacementTarget.Tag.CopyBlockedDomainCommand}"
                                     CommandParameter="{Binding $parent[ContextMenu].PlacementTarget.DataContext}" />
-                          <MenuItem Header="Check &amp; sync in LockTierGuard graph"
+                          <MenuItem Header="Verify via LockTierGuard Relay"
                                     Command="{Binding $parent[ContextMenu].PlacementTarget.Tag.CheckGraphCommand}"
                                     CommandParameter="{Binding $parent[ContextMenu].PlacementTarget.DataContext.Latest}" />
                           <Separator />
@@ -290,8 +290,8 @@
                                                                Foreground="{DynamicResource LockTier.Accent}" />
                           </WrapPanel>
                           <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                            <Button Content="Graph" Padding="7,2" FontSize="10" VerticalAlignment="Center"
-                                    ToolTip.Tip="Check this domain in Cloudflare LockTierGuard (submits as a deduplicated privacy FLAG if not yet tracked)."
+                            <Button Content="Verify via Relay" Padding="7,2" FontSize="10" VerticalAlignment="Center"
+                                    ToolTip.Tip="Verify via LockTierGuard Relay (sends domain to guard.opendkg.org)"
                                     Command="{Binding $parent[UserControl].DataContext.PrivacyShield.CheckGraphCommand}"
                                     CommandParameter="{Binding Latest}" />
                             <Button Content="Allow" Padding="7,2" FontSize="10" VerticalAlignment="Center"

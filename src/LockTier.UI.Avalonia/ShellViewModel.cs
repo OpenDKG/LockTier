@@ -1599,6 +1599,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
 
         Security.SetPresentationVisible(visible);
+        ThreatShield.SetDesktopWindowVisible(visible);
     }
 
     /// <summary>
@@ -1762,6 +1763,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         _updateChecker.Changed -= OnUpdateCheckerChanged;
         _monitor.Updated -= OnMonitorUpdated;
         LockTierNeural.PropertyChanged -= OnNeuralPropertyChanged;
+        LockTierNeural.PropertyChanged -= OnDefenseLayerPropertyChanged;
+        Agents.Security.PropertyChanged -= OnDefenseLayerPropertyChanged;
         LockTierNeural.Dispose();
         DisposeExtensionPages();
         if (_reachability is not null)

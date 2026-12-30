@@ -410,6 +410,25 @@ public sealed class Wave1AHardeningTests
         Assert.Equal(["flush-caches"], linuxOnly.Arguments);
     }
 
+    [Theory]
+    [InlineData("null")]
+    [InlineData("[]")]
+    [InlineData("123")]
+    [InlineData("\"true\"")]
+    public void ServiceOfflineModeReader_fails_closed_on_non_object_json(string json)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"lt-offline-nonobj-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(path, json);
+            Assert.True(ServiceOfflineModeReader.TryReadFlag(path));
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { }
+        }
+    }
+
     private sealed class TrackingPort853FirewallAdapter : IFirewallPolicyAdapter
     {
         public List<ManagedRule> Rules { get; } = [];

@@ -37,6 +37,7 @@ public static class LockTierAlertService
     private static Func<Window?>? _windowProvider;
     private static Action? _showWindow;
     private static Action<Type, IReadOnlyList<string>>? _navigate;
+    private static bool _allowWhenWindowNull;
     private static Window? _current;
     private static bool _currentIsForced;
     private static long _currentShownAtTicks;
@@ -114,11 +115,13 @@ public static class LockTierAlertService
     public static void Configure(
         Func<Window?> windowProvider,
         Action showWindow,
-        Action<Type, IReadOnlyList<string>>? navigate = null)
+        Action<Type, IReadOnlyList<string>>? navigate = null,
+        bool allowWhenWindowNull = false)
     {
         _windowProvider = windowProvider ?? throw new ArgumentNullException(nameof(windowProvider));
         _showWindow = showWindow ?? throw new ArgumentNullException(nameof(showWindow));
         _navigate = navigate;
+        _allowWhenWindowNull = allowWhenWindowNull;
     }
 
     public static void Show(
@@ -257,7 +260,7 @@ public static class LockTierAlertService
         var window = _windowProvider?.Invoke();
         if (window is null)
         {
-            return false;
+            return _allowWhenWindowNull;
         }
 
         // Critical threats (malware, ransomware, ClickFix, Crypto-Clipper, High-Conf Neural) still

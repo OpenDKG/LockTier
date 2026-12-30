@@ -67,8 +67,10 @@ public sealed class SystemdServiceInstaller
 
     private readonly Func<TimeSpan, bool> _sleep;
 
+    private readonly Func<IProcessRunner, ILinuxDnsBackend>? _dnsBackendFactory;
+
     public SystemdServiceInstaller()
-        : this(ProcessRunner.Instance, SystemdInstallerOptions.Default, () => Environment.IsPrivilegedProcess, null, null)
+        : this(ProcessRunner.Instance, SystemdInstallerOptions.Default, () => Environment.IsPrivilegedProcess, null, null, null)
     {
     }
 
@@ -77,7 +79,8 @@ public sealed class SystemdServiceInstaller
         SystemdInstallerOptions options,
         Func<bool> isPrivileged,
         Func<uint?>? detectOwner,
-        Func<TimeSpan, bool>? sleep)
+        Func<TimeSpan, bool>? sleep,
+        Func<IProcessRunner, ILinuxDnsBackend>? dnsBackendFactory = null)
     {
         _runner = runner ?? throw new ArgumentNullException(nameof(runner));
         _options = options ?? throw new ArgumentNullException(nameof(options));
@@ -88,6 +91,7 @@ public sealed class SystemdServiceInstaller
             Thread.Sleep(delay);
             return true;
         });
+        _dnsBackendFactory = dnsBackendFactory;
     }
 
     public static string ServiceTarget => LinuxServicePaths.UnitName;
@@ -283,9 +287,13 @@ public sealed class SystemdServiceInstaller
         // daemon that crashed or was killed, so no LockTier rule ever outlives the install.
         RemoveEnforcementLeftovers(output);
 
-        // The daemon may have been stopped, crashed or never started: restore DNS unconditionally
-        // so an uninstall never leaves loopback interfaces stranded even if the backup file is missing.
-        RestoreDns(_runner, _options.DnsBackupPath, output);
+        // Only run DNS restore when LockTier ownership evidence exists (a DNS backup file or
+        // privacy-shield.json enabled/redirected) so uninstalling when Privacy Shield was never
+        // active never touches third-party loopback resolvers or /etc/resolv.conf.
+        if (HasLockTierDnsOwnershipEvidence(_options.DnsBackupPath, _options.MachineDataDirectory))
+        {
+            RestoreDns(_runner, _options.DnsBackupPath, _dnsBackendFactory, output);
+        }
 
         try
         {
@@ -355,9 +363,53 @@ public sealed class SystemdServiceInstaller
         }
     }
 
-    private static bool RestoreDns(IProcessRunner runner, string backupPath, TextWriter output)
+    private static bool HasLockTierDnsOwnershipEvidence(string dnsBackupPath, string machineDataDirectory)
     {
-        var backend = LinuxDnsBackendDetector.Create(LinuxDnsBackendDetector.Detect(runner), runner);
+        if (File.Exists(dnsBackupPath))
+        {
+            return true;
+        }
+
+        var settingsPath = Path.Combine(machineDataDirectory, "privacy-shield.json");
+        if (!File.Exists(settingsPath))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(settingsPath));
+            if (document.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            foreach (var property in document.RootElement.EnumerateObject())
+            {
+                if ((string.Equals(property.Name, "enabled", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(property.Name, "autoPointAdapterDns", StringComparison.OrdinalIgnoreCase)) &&
+                    property.Value.ValueKind == System.Text.Json.JsonValueKind.True)
+                {
+                    return true;
+                }
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+        }
+
+        return false;
+    }
+
+    private static bool RestoreDns(
+        IProcessRunner runner,
+        string backupPath,
+        Func<IProcessRunner, ILinuxDnsBackend>? dnsBackendFactory,
+        TextWriter output)
+    {
+        var backend = dnsBackendFactory is not null
+            ? dnsBackendFactory(runner)
+            : LinuxDnsBackendDetector.Create(LinuxDnsBackendDetector.Detect(runner), runner);
         var restored = new LinuxDnsConfigurator(backend, backupPath).RestoreIfNeeded();
         output.WriteLine(restored
             ? "Restored system DNS from the Privacy Shield backup."

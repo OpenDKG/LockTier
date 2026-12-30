@@ -859,29 +859,31 @@ public sealed partial class SecurityPageViewModel : PageViewModel, IDisposable
         CancellationToken cancellationToken)
     {
         var offline = LiteModuleRuntime.IsStrictOfflineActive();
-        var membridgeUp = await LocalModuleRuntime
-            .IsPortListeningAsync(LiteModuleRuntime.DefaultMembridgePort, timeoutMilliseconds: 500, cancellationToken)
-            .ConfigureAwait(false);
-        if (!membridgeUp && !offline)
+        var membridgeUp = false;
+        var nowMs = Environment.TickCount64;
+        if (nowMs >= Interlocked.Read(ref _nextMembridgeProbeAtMs))
         {
-            _ = await Task.Run(() => LiteModuleRuntime.TryEnsureMembridgedStarted(), cancellationToken).ConfigureAwait(false);
-            var nowMs = Environment.TickCount64;
-            if (nowMs >= Interlocked.Read(ref _nextMembridgeProbeAtMs))
+            membridgeUp = await LocalModuleRuntime
+                .IsPortListeningAsync(LiteModuleRuntime.DefaultMembridgePort, timeoutMilliseconds: 500, cancellationToken)
+                .ConfigureAwait(false);
+            if (!membridgeUp && !offline)
             {
+                _ = await Task.Run(() => LiteModuleRuntime.TryEnsureMembridgedStarted(), cancellationToken).ConfigureAwait(false);
                 membridgeUp = await LocalModuleRuntime
                     .IsPortListeningAsync(LiteModuleRuntime.DefaultMembridgePort, timeoutMilliseconds: 500, cancellationToken)
                     .ConfigureAwait(false);
-                if (membridgeUp)
-                {
-                    Interlocked.Exchange(ref _consecutiveMembridgeMisses, 0);
-                    Interlocked.Exchange(ref _nextMembridgeProbeAtMs, 0);
-                }
-                else
-                {
-                    var misses = Interlocked.Increment(ref _consecutiveMembridgeMisses);
-                    var backoffSec = Math.Min(120, 30 * (1 << Math.Min(misses - 1, 2)));
-                    Interlocked.Exchange(ref _nextMembridgeProbeAtMs, nowMs + (backoffSec * 1000L));
-                }
+            }
+
+            if (membridgeUp)
+            {
+                Interlocked.Exchange(ref _consecutiveMembridgeMisses, 0);
+                Interlocked.Exchange(ref _nextMembridgeProbeAtMs, 0);
+            }
+            else
+            {
+                var misses = Interlocked.Increment(ref _consecutiveMembridgeMisses);
+                var backoffSec = Math.Min(120, 30 * (1 << Math.Min(misses - 1, 2)));
+                Interlocked.Exchange(ref _nextMembridgeProbeAtMs, nowMs + (backoffSec * 1000L));
             }
         }
 

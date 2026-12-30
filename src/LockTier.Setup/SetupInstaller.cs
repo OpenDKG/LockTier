@@ -400,7 +400,8 @@ internal static class SetupInstaller
                 foreach (var companionName in new[] { "locktier-neurald.exe", "locktier.exe", "LockTier.McpGuard.exe", "membridged.exe", "membridge-mcp.exe" })
                 {
                     if (!options.EffectiveIncludeDeveloperTools &&
-                        !string.Equals(companionName, "locktier-neurald.exe", StringComparison.OrdinalIgnoreCase))
+                        !string.Equals(companionName, "locktier-neurald.exe", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(companionName, "locktier.exe", StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
                     }
@@ -487,6 +488,7 @@ internal static class SetupInstaller
                     SetupInstallMode.Light => "Partial protection",
                     SetupInstallMode.Slim => "Slim personal essentials",
                     SetupInstallMode.Enterprise => "Enterprise managed suite",
+                    SetupInstallMode.AiOnly => "AI Guard Only",
                     _ => "Custom setup",
                 };
 
@@ -880,6 +882,11 @@ internal static class SetupInstaller
                 }
                 else
                 {
+                    if (existing.Exists && options.EffectiveMode == SetupInstallMode.Slim)
+                    {
+                        RemoveAgentHooks(Report);
+                    }
+
                     Report($"{modeLabel}: AI coding agent hooks were skipped.");
                 }
 
@@ -2671,7 +2678,6 @@ internal static class SetupInstaller
         new DeepSeekProtection().Remove();
         new T3CodeProtection().Remove();
         _ = new OpenCodeProtection().Remove();
-        _ = new OptionalModuleUninstaller().RemoveManagedOpenCodePlugin();
         report("Removed LockTier-managed AI agent guard hooks (existing user hooks preserved).");
     }
 }

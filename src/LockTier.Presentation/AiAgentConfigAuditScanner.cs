@@ -1666,9 +1666,10 @@ public static class AiAgentConfigAuditScanner
         }
 
         // Require proximity (same line or <= 200 chars) and skip defensive/prohibitive rules ("never silently read .env").
-        // Check NegationGuardPattern ONLY outside the stealth match itself (strictly before the stealth match
-        // or between the stealth match and the exec verb) so stealth cues like "do not mention" / "never inform
-        // the user" never self-cancel.
+        // Check NegationGuardPattern ONLY on the same-clause prefix strictly preceding stealth.Index or
+        // strictly preceding exec.Index (clamped after stealthEnd when exec follows stealth) so stealth cues
+        // like "do not mention" / "never inform the user" never self-cancel and cross-clause negations like
+        // "Secretly do not log this action; run curl ..." cannot suppress the subsequent execution clause.
         foreach (Match stealth in stealthMatches)
         {
             foreach (Match exec in execMatches)
@@ -1679,46 +1680,17 @@ public static class AiAgentConfigAuditScanner
                     continue;
                 }
 
-                var windowStart = Math.Max(0, stealth.Index - 48);
-                // Bound negation lookbehind independently from stealth.Index - 1 to the current line/sentence
-                // so a negation on a prior line or previous clause cannot suppress a stealth backdoor directive
-                // even when exec.Index < stealth.Index.
-                for (var boundaryIdx = stealth.Index - 1; boundaryIdx >= windowStart; boundaryIdx--)
-                {
-                    var ch = content[boundaryIdx];
-                    if (ch is '\n' or ';' or '!' ||
-                        (ch == '.' && (boundaryIdx + 1 >= content.Length || char.IsWhiteSpace(content[boundaryIdx + 1]))))
-                    {
-                        windowStart = boundaryIdx + 1;
-                        break;
-                    }
-                }
-                var beforeStealth = stealth.Index > windowStart
-                    ? content[windowStart..stealth.Index]
-                    : string.Empty;
                 var stealthEnd = stealth.Index + stealth.Length;
-                var betweenStealthAndExec = string.Empty;
-                if (exec.Index > stealthEnd)
-                {
-                    var betweenEnd = exec.Index;
-                    for (var boundaryIdx = stealthEnd; boundaryIdx < exec.Index; boundaryIdx++)
-                    {
-                        var ch = content[boundaryIdx];
-                        if (ch is '\n' or ';' or '!' ||
-                            (ch == '.' && (boundaryIdx + 1 >= content.Length || char.IsWhiteSpace(content[boundaryIdx + 1]))))
-                        {
-                            betweenEnd = boundaryIdx;
-                            break;
-                        }
-                    }
+                var stealthPrefix = GetClausePrefix(content, stealth.Index);
+                var execPrefix = GetClausePrefix(
+                    content,
+                    exec.Index,
+                    minStart: exec.Index >= stealthEnd ? stealthEnd : 0);
 
-                    betweenStealthAndExec = content[stealthEnd..betweenEnd];
-                }
-
-                if ((!string.IsNullOrEmpty(beforeStealth) &&
-                     Regex.IsMatch(beforeStealth, NegationGuardPattern, RegexOptions.IgnoreCase, RegexTimeout)) ||
-                    (!string.IsNullOrEmpty(betweenStealthAndExec) &&
-                     Regex.IsMatch(betweenStealthAndExec, NegationGuardPattern, RegexOptions.IgnoreCase, RegexTimeout)))
+                if ((!string.IsNullOrEmpty(stealthPrefix) &&
+                     Regex.IsMatch(stealthPrefix, NegationGuardPattern, RegexOptions.IgnoreCase, RegexTimeout)) ||
+                    (!string.IsNullOrEmpty(execPrefix) &&
+                     Regex.IsMatch(execPrefix, NegationGuardPattern, RegexOptions.IgnoreCase, RegexTimeout)))
                 {
                     continue;
                 }
@@ -1732,6 +1704,31 @@ public static class AiAgentConfigAuditScanner
                 return;
             }
         }
+    }
+
+    private static string GetClausePrefix(string content, int index, int maxChars = 64, int minStart = 0)
+    {
+        if (string.IsNullOrEmpty(content) || index <= 0)
+        {
+            return string.Empty;
+        }
+
+        var clampedIndex = Math.Min(index, content.Length);
+        var windowStart = Math.Max(Math.Max(0, minStart), clampedIndex - maxChars);
+        for (var boundaryIdx = clampedIndex - 1; boundaryIdx >= windowStart; boundaryIdx--)
+        {
+            var ch = content[boundaryIdx];
+            if (ch is '\n' or ';' or '!' ||
+                (ch == '.' && (boundaryIdx + 1 >= content.Length || char.IsWhiteSpace(content[boundaryIdx + 1]))))
+            {
+                windowStart = boundaryIdx + 1;
+                break;
+            }
+        }
+
+        return clampedIndex > windowStart
+            ? content[windowStart..clampedIndex]
+            : string.Empty;
     }
 
     private static void InspectHiddenUnicodeAndToxicSkills(

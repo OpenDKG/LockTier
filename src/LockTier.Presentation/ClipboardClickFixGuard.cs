@@ -463,6 +463,11 @@ public static class ClipboardClickFixGuard
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         RegexTimeout);
 
+    private static readonly Regex ImperativeLureCueRegex = new(
+        @"(?i)\b(?:verify\s+(?:you|that\s+you)\s+are\s+human|human\s+verification|security\s+verification|verification\s+(?:required|needed|failed|id)|are\s+you\s+a\s+robot|not\s+a\s+robot|(?:cloudflare|claude|cursor)\b[^\r\n]{0,40}?\b(?:verif(?:y|ication)|captcha|recaptcha|turnstile|human|robot|security\s+check|update\s+(?:required|available))|press\s+(?:win(?:dows)?\+r|win\+r)|windows\+r|paste\s+(?:this|the\s+following|the\s+command|the\s+code|the\s+script)|copy\s+and\s+paste\s+(?:this|the\s+following|the\s+command|the\s+code|the\s+script|into\s+(?:powershell|terminal|cmd|run))|(?:run|execute)\s+(?:this|the\s+following)\s+(?:command|script|fix)\s+(?:to\s+(?:verify|continue|fix|complete)|in\s+(?:powershell|terminal|cmd|run)))\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
     private static readonly Regex GreyLureCueRegex = new(
         @"(?i)\b(?:verify\s+(?:you|that\s+you)\s+are\s+human|human\s+verification|security\s+verification|verification\s+(?:required|needed|failed|id)|captcha|recaptcha|turnstile|are\s+you\s+a\s+robot|not\s+a\s+robot|security\s+check|(?:cloudflare|claude|cursor)\b[^\r\n]{0,40}?\b(?:verif(?:y|ication)|captcha|recaptcha|turnstile|human|robot|security\s+check|update\s+(?:required|available)|fix|installfix|clickfix)|clickfix|installfix|press\s+(?:win(?:dows)?\+r|win\+r)|windows\+r|run\s+dialog|paste\s+(?:this|the\s+following|the\s+command|the\s+code|the\s+script)|copy\s+and\s+paste|update\s+(?:required|available)|open\s+(?:powershell|terminal)|to\s+continue)\b",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
@@ -479,7 +484,7 @@ public static class ClipboardClickFixGuard
         RegexTimeout);
 
     private static readonly Regex ShellChainOrRedirectOpRegex = new(
-        @"(?:&&|\|\||[;|]|>>|\$\(|<\s*[/\\A-Za-z0-9_.-])",
+        @"(?:&&|\|\||[;|]|>>|\$\(|<\s*[/\\A-Za-z0-9_.-]|(?:\s|^)(?:[0-9]+|&)>{1,2}\s*\S|(?<!^)>\s*(?:[/\\.~]|[A-Za-z]:[/\\]|[A-Za-z0-9_.-]+[/\\]|[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8}\b|&\d+)|(?<!^)>[A-Za-z0-9_./\\~-])",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
         RegexTimeout);
 
@@ -489,7 +494,22 @@ public static class ClipboardClickFixGuard
         RegexTimeout);
 
     private static readonly Regex ShellRedirectPathStartRegex = new(
-        @"^>{1,2}\s*(?:[/\\.~]|[A-Za-z]:[/\\]|[A-Za-z0-9_.-]+[/\\])",
+        @"^(?:(?:[0-9]+|&)?>{1,2}\s*(?:[/\\.~]|[A-Za-z]:[/\\]|[A-Za-z0-9_.-]+[/\\]|[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8}(?:\s|$)|&\d+)|>{1,2}[A-Za-z0-9_./\\~-])",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex ProseCitationStartRegex = new(
+        @"^(?:>\s+|[-*+]\s+|\d+[.)]\s+|\|\s*)?[A-Z][a-z]",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex ProseCitationFramingRegex = new(
+        @"(?i)\b(?:documented|observed|example|for\s+example|such\s+as|e\.g\.|executing|running|snippet|command|payload|adversary|attacker|incident|campaign|sandbox|lab|report|article|guide|readme|avoid|never|detects?|blocks?|flags?|warns?|demonstrates?|shows?|describes?|explains?|mentions?|patterns?|rules?|clickfix|installfix|malware|phishing|defenders?|analysts?|telemetry|sample|test(?:ed|ing)?|usage|syntax|instead\s+of|like)\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex ShellFlagTokenRegex = new(
+        @"(?:^|\s)--?[A-Za-z][A-Za-z0-9_-]*\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
         RegexTimeout);
 
@@ -1273,6 +1293,8 @@ public static class ClipboardClickFixGuard
             return false;
         }
 
+        var hasDocumentImperativeLure = SafeIsMatch(ImperativeLureCueRegex, NormalizeShellInspectionText(trimmed));
+
         var lines = trimmed.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
         var nonEmptyCount = 0;
         var proseLineCount = 0;
@@ -1291,15 +1313,17 @@ public static class ClipboardClickFixGuard
             // Check every non-comment line (including '>' lines, which may be shell stdout redirections
             // rather than Markdown blockquotes) for hard ClickFix lures or suspicious shell candidates
             // without requiring GreyCommandStartRegex (prevents bypasses via `true && ...`, `foo=1; ...`, `> /tmp/x && ...`).
-            // For clean natural-language prose/Markdown bullet lines WITHOUT lure cues that quote inline
-            // code examples in backticks, strip the inline backticked spans before checking so security
-            // reports are not wiped — but NEVER exempt shell redirect lines (`> /path/...`) or lines with
-            // ClickFix lure cues.
+            // For clean natural-language prose/Markdown bullet lines in documents WITHOUT imperative
+            // social-engineering lures that quote inline code examples in backticks, strip the inline
+            // backticked spans before checking so security reports and developer READMEs are not wiped —
+            // but NEVER exempt shell redirect lines (`> /path/...`, `> out.sh`, mid-line `> file`) or
+            // POSIX lines lacking unmistakable prose citation framing when backticks hold a hard lure
+            // or remote-fetch-exec payload.
             if (!isCommentLine)
             {
                 var lineToInspect = normalizedLine;
                 if (normalizedLine.Contains('`', StringComparison.Ordinal) &&
-                    !SafeIsMatch(GreyLureCueRegex, normalizedLine) &&
+                    !hasDocumentImperativeLure &&
                     !SafeIsMatch(GreyCommandStartRegex, normalizedLine) &&
                     !SafeIsMatch(ShellBuiltinOrCommentStartRegex, normalizedLine) &&
                     !SafeIsMatch(ShellVarAssignStartRegex, normalizedLine) &&
@@ -1308,7 +1332,9 @@ public static class ClipboardClickFixGuard
                     var withoutBackticks = InlineBacktickSpanRegex.Replace(normalizedLine, " ");
                     var hasCleanProseShape = !SafeIsMatch(ShellChainOrRedirectOpRegex, withoutBackticks) &&
                                              AlphaWordRegex.Count(withoutBackticks) >= 3;
-                    if (hasCleanProseShape)
+                    if (hasCleanProseShape &&
+                        (!HasBacktickedHardLureOrRemoteExec(normalizedLine) ||
+                         HasUnmistakableProseCitationFraming(normalizedLine, withoutBackticks)))
                     {
                         lineToInspect = withoutBackticks;
                     }
@@ -1335,6 +1361,59 @@ public static class ClipboardClickFixGuard
         }
 
         return nonEmptyCount >= 8 && proseLineCount * 10 >= nonEmptyCount * 6;
+    }
+
+    private static bool HasBacktickedHardLureOrRemoteExec(string normalizedLine)
+    {
+        try
+        {
+            foreach (Match match in InlineBacktickSpanRegex.Matches(normalizedLine))
+            {
+                if (!match.Success)
+                {
+                    continue;
+                }
+
+                var span = match.Value.Trim('`').Trim();
+                if (span.Length == 0)
+                {
+                    continue;
+                }
+
+                var spanLower = CommandDeobfuscator.NormalizeAndDecode(span);
+                if (IsHardClickFixLureCommand(span, spanLower) ||
+                    HasSuspiciousShellCandidate(span))
+                {
+                    return true;
+                }
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasUnmistakableProseCitationFraming(string normalizedLine, string withoutBackticks)
+    {
+        var firstMatch = SafeMatch(InlineBacktickSpanRegex, normalizedLine);
+        if (firstMatch is not { Success: true } || firstMatch.Index <= 0)
+        {
+            return false;
+        }
+
+        var before = normalizedLine[..firstMatch.Index].Trim();
+        if (SafeIsMatch(ShellFlagTokenRegex, before))
+        {
+            return false;
+        }
+
+        return SafeIsMatch(ProseCitationStartRegex, before) &&
+               AlphaWordRegex.Count(before) >= 3 &&
+               AlphaWordRegex.Count(withoutBackticks) >= 5 &&
+               SafeIsMatch(ProseCitationFramingRegex, withoutBackticks);
     }
 
     private static string StripInvisibleAddress(string value)

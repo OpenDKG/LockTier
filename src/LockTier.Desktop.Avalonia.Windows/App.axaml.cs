@@ -132,6 +132,7 @@ public partial class App : Application
                 _ownedFallbackInstance = SingleInstanceGuard.AcquireOrSignalExisting();
                 if (_ownedFallbackInstance is null)
                 {
+                    desktop.Shutdown();
                     return;
                 }
             }
@@ -261,7 +262,8 @@ public partial class App : Application
             LockTierAlertService.Configure(
                 () => _window,
                 ShowWindow,
-                (page, focusApps) => _shell?.NavigateToPage(page, focusApps));
+                (page, focusApps) => _shell?.NavigateToPage(page, focusApps),
+                allowWhenWindowNull: true);
             desktop.ShutdownRequested += (_, _) => _allowExit = true;
 
             var autostartArgument = HasArgument(arguments, "--autostart");
@@ -535,7 +537,8 @@ public partial class App : Application
                 (false, 1) => new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-partial.ico"),
                 _ => new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-inactive.ico"),
             };
-            _tray.Icon = new WindowIcon(AssetLoader.Open(iconUri));
+            using var iconStream = AssetLoader.Open(iconUri);
+            _tray.Icon = new WindowIcon(iconStream);
             _tray.ToolTipText = visualState switch
             {
                 2 => "LockTier — All Defenses Active",
@@ -599,7 +602,8 @@ public partial class App : Application
                 (false, 1) => new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-partial.ico"),
                 _ => new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-inactive.ico"),
             };
-            var icon = new WindowIcon(AssetLoader.Open(iconUri));
+            using var iconStream = AssetLoader.Open(iconUri);
+            var icon = new WindowIcon(iconStream);
             var tray = new TrayIcon
             {
                 Icon = icon,
@@ -659,7 +663,11 @@ public partial class App : Application
                 IsChecked = NotificationSettingsStore.Enabled,
             };
             notificationsItem.Click += (_, _) =>
-                NotificationSettingsStore.SetEnabled(notificationsItem.IsChecked);
+            {
+                var next = !NotificationSettingsStore.Enabled;
+                notificationsItem.IsChecked = next;
+                NotificationSettingsStore.SetEnabled(next);
+            };
             _notificationsItem = notificationsItem;
 
             var exitItem = new NativeMenuItem("Exit LockTier");

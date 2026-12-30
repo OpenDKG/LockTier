@@ -54,6 +54,10 @@ builder.Services.AddSingleton<FirewallRuleCoordinator>();
 builder.Services.AddSingleton(new ProtectionSettingsStore());
 builder.Services.AddSingleton<ProtectionController>();
 ServicePlatform.ConfigureAgentEnforcement(builder);
+// Register NetworkRecoveryWorker before ProtectionWorker and PrivacyShieldWorker so fresh
+// installs capture the pre-LockTier DNS baseline before PrivacyShieldWorker redirects DNS
+// to 127.0.0.1 (normal boots hit the <1ms Valid snapshot fast-path).
+builder.Services.AddHostedService<NetworkRecoveryWorker>();
 builder.Services.AddHostedService<ProtectionWorker>();
 builder.Services.AddSingleton<PrivacyShieldSettingsStore>();
 builder.Services.AddSingleton<McpPinStore>();
@@ -64,7 +68,6 @@ builder.Services.AddSingleton(provider => new PrivacyShieldController(
     provider.GetRequiredService<PrivacyShieldSettingsStore>(),
     firewallCoordinator: provider.GetRequiredService<FirewallRuleCoordinator>()));
 builder.Services.AddHostedService<PrivacyShieldWorker>();
-builder.Services.AddHostedService<NetworkRecoveryWorker>();
 builder.Services.AddHostedService<ThreatShareWorker>();
 
 builder.Services.AddSingleton<MonitoringWorker>();
@@ -277,8 +280,13 @@ internal static class ServiceOfflineModeReader
 
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var doc = JsonDocument.Parse(stream);
-            return doc.RootElement.ValueKind == JsonValueKind.Object &&
-                   doc.RootElement.TryGetProperty("offlineMode", out var prop) &&
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                // Fail closed when an existing offline-mode file contains a non-object JSON value (null, [], 123, etc.).
+                return true;
+            }
+
+            return doc.RootElement.TryGetProperty("offlineMode", out var prop) &&
                    prop.ValueKind == JsonValueKind.True;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)

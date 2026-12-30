@@ -22,7 +22,7 @@ if [ -d /run/systemd/system ]; then
     fi
 fi
 if command -v pkill >/dev/null 2>&1; then
-    pkill -TERM -x locktier-neurald 2>/dev/null || true
+    pkill -TERM -f '(^|/)locktier-neurald([[:space:]]|$)' 2>/dev/null || true
     pkill -TERM -x LockTier 2>/dev/null || true
 fi
 if ! locktier_bpf_pins_remove "$LOCKTIER_PIN_DIR" /sys/fs/cgroup; then

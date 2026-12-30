@@ -638,7 +638,7 @@ public sealed partial class ShellViewModel
         }
 
         // 3. Disabled / degraded LockTier defense shields (WARNING -> Protections tab)
-        if (!Firewall.ShieldEnabled)
+        if (!IsAiOnlyInstallProfile && !Firewall.ShieldEnabled)
         {
             TotalScanFindingItem? item = null;
             item = new TotalScanFindingItem(
@@ -664,7 +664,7 @@ public sealed partial class ShellViewModel
             items.Add(item);
         }
 
-        if (!PrivacyShield.IsProtectionOn)
+        if (!IsAiOnlyInstallProfile && !PrivacyShield.IsProtectionOn)
         {
             TotalScanFindingItem? item = null;
             item = new TotalScanFindingItem(

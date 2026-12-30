@@ -134,41 +134,44 @@ public sealed class ThreatShieldAuditStore
             return false;
         }
 
-        ThreatShieldHitRecord[]? rewriteSnapshot = null;
-        string[]? trustedSnapshot = null;
-
-        lock (_gate)
+        lock (_diskGate)
         {
-            var added = _trustedIndicators.Add(key);
-            var removed = _hits.RemoveAll(h => string.Equals(h.Indicator, key, StringComparison.OrdinalIgnoreCase));
-            if (removed > 0)
+            ThreatShieldHitRecord[]? rewriteSnapshot = null;
+            string[]? trustedSnapshot = null;
+
+            lock (_gate)
             {
-                RecalculateCountsLocked();
-                _pendingAuditLines.Clear();
-                rewriteSnapshot = _hits.ToArray();
+                var added = _trustedIndicators.Add(key);
+                var removed = _hits.RemoveAll(h => string.Equals(h.Indicator, key, StringComparison.OrdinalIgnoreCase));
+                if (removed > 0)
+                {
+                    RecalculateCountsLocked();
+                    _pendingAuditLines.Clear();
+                    rewriteSnapshot = _hits.ToArray();
+                }
+
+                if (added)
+                {
+                    trustedSnapshot = _trustedIndicators.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray();
+                }
+
+                if (!added && removed == 0)
+                {
+                    return false;
+                }
+
+                _hitsVersion++;
             }
 
-            if (added)
+            if (rewriteSnapshot is not null)
             {
-                trustedSnapshot = _trustedIndicators.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray();
+                RewriteAuditToDiskUnlocked(rewriteSnapshot);
             }
 
-            if (!added && removed == 0)
+            if (trustedSnapshot is not null)
             {
-                return false;
+                SaveTrustedSnapshotUnlocked(trustedSnapshot);
             }
-
-            _hitsVersion++;
-        }
-
-        if (rewriteSnapshot is not null)
-        {
-            RewriteAuditToDisk(rewriteSnapshot);
-        }
-
-        if (trustedSnapshot is not null)
-        {
-            SaveTrustedSnapshot(trustedSnapshot);
         }
 
         HitsUpdated?.Invoke(this, EventArgs.Empty);
@@ -178,18 +181,22 @@ public sealed class ThreatShieldAuditStore
 
     public void ClearTrustedIndicators()
     {
-        lock (_gate)
+        lock (_diskGate)
         {
-            if (_trustedIndicators.Count == 0)
+            lock (_gate)
             {
-                return;
+                if (_trustedIndicators.Count == 0)
+                {
+                    return;
+                }
+
+                _trustedIndicators.Clear();
+                _hitsVersion++;
             }
 
-            _trustedIndicators.Clear();
-            _hitsVersion++;
+            SaveTrustedSnapshotUnlocked(Array.Empty<string>());
         }
 
-        SaveTrustedSnapshot(Array.Empty<string>());
         HitsUpdated?.Invoke(this, EventArgs.Empty);
         Updated?.Invoke(this, EventArgs.Empty);
     }
@@ -309,13 +316,19 @@ public sealed class ThreatShieldAuditStore
 
     public void Clear()
     {
-        lock (_gate)
+        lock (_diskGate)
         {
-            _hits.Clear();
-            _totalChecked = 0;
-            _blockedCount = 0;
-            _auditedCount = 0;
-            _flaggedCount = 0;
+            lock (_gate)
+            {
+                _hits.Clear();
+                _pendingAuditLines.Clear();
+                _totalChecked = 0;
+                _blockedCount = 0;
+                _auditedCount = 0;
+                _flaggedCount = 0;
+                _hitsVersion++;
+            }
+
             try
             {
                 if (File.Exists(AuditPath) && !StorageSafety.IsReparsePointInPath(AuditPath))
@@ -327,8 +340,6 @@ public sealed class ThreatShieldAuditStore
             {
                 // Best-effort cleanup.
             }
-
-            _hitsVersion++;
         }
 
         HitsUpdated?.Invoke(this, EventArgs.Empty);
@@ -621,14 +632,6 @@ public sealed class ThreatShieldAuditStore
         }
     }
 
-    private void RewriteAuditToDisk(ThreatShieldHitRecord[] snapshot)
-    {
-        lock (_diskGate)
-        {
-            RewriteAuditToDiskUnlocked(snapshot);
-        }
-    }
-
     private void RewriteAuditToDiskUnlocked(ThreatShieldHitRecord[] snapshot)
     {
         try
@@ -735,19 +738,16 @@ public sealed class ThreatShieldAuditStore
         }
     }
 
-    private void SaveTrustedSnapshot(string[] sorted)
+    private void SaveTrustedSnapshotUnlocked(string[] sorted)
     {
-        lock (_diskGate)
+        try
         {
-            try
-            {
-                var json = JsonSerializer.Serialize(sorted, JsonOptions);
-                WriteTextAtomically(TrustedPath, json);
-            }
-            catch
-            {
-                // Best-effort persistence.
-            }
+            var json = JsonSerializer.Serialize(sorted, JsonOptions);
+            WriteTextAtomically(TrustedPath, json);
+        }
+        catch
+        {
+            // Best-effort persistence.
         }
     }
 

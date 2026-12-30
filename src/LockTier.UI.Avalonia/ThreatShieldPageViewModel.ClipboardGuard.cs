@@ -114,25 +114,9 @@ public sealed partial class ThreatShieldPageViewModel
         };
     }
 
-    private static bool IsDesktopWindowVisible()
-    {
-        try
-        {
-            if (global::Avalonia.Application.Current?.ApplicationLifetime is
-                global::Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop)
-            {
-                var main = desktop.MainWindow;
-                return main is not null &&
-                       main.IsVisible &&
-                       main.WindowState != global::Avalonia.Controls.WindowState.Minimized;
-            }
-        }
-        catch
-        {
-        }
+    private volatile bool _isDesktopWindowVisible = true;
 
-        return true;
-    }
+    internal void SetDesktopWindowVisible(bool visible) => _isDesktopWindowVisible = visible;
 
     internal static TimeSpan GetCryptoClipperWindow(bool isLinux) =>
         isLinux ? TimeSpan.FromSeconds(3) : TimeSpan.FromSeconds(5);
@@ -200,7 +184,7 @@ public sealed partial class ThreatShieldPageViewModel
             try
             {
                 var currentDelay = OperatingSystem.IsLinux()
-                    ? GetLinuxClipboardPollDelay(IsDesktopWindowVisible(), linuxConsecutiveUnchanged)
+                    ? GetLinuxClipboardPollDelay(_isDesktopWindowVisible, linuxConsecutiveUnchanged)
                     : pollDelay;
                 await Task.Delay(currentDelay, ct).ConfigureAwait(false);
                 if (_disposed || ct.IsCancellationRequested) break;

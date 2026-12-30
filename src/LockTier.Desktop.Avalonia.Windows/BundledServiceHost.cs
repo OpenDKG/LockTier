@@ -13,7 +13,12 @@ namespace LockTier.Desktop.Avalonia.Windows;
 /// </summary>
 internal sealed class BundledServiceHost : IDisposable
 {
+    private const string ServiceName = "LockTier";
     private const string ServiceRegistryKeyPath = @"SYSTEM\CurrentControlSet\Services\LockTier";
+    private const int ServiceStateStartPending = 2;
+    private const int ServiceStateRunning = 4;
+    private const int ServiceStartAutomatic = 2;
+    private const int ServiceStartDisabled = 4;
 
     private Process? _owned;
 
@@ -44,8 +49,19 @@ internal sealed class BundledServiceHost : IDisposable
                 return true;
             }
 
-            // Installed service is currently stopped; a non-admin standard user cannot start it
-            // without UAC, so fall back gracefully to read-only IpHelperConnectionSource.
+            // At Windows logon boot, the user Run-key desktop app can launch while SCM is still
+            // starting the Automatic LockTier service (StartPending or queued for auto-start).
+            // Keep the service-pipe client (which retries connection) instead of permanently
+            // downgrading the session to read-only IpHelperConnectionSource.
+            if (ShouldUseServicePipeWhenNotYetRunning(
+                    QueryServiceCurrentState(),
+                    GetRegisteredServiceStartType()))
+            {
+                return true;
+            }
+
+            // Installed service is disabled or manually stopped; a non-admin standard user cannot
+            // start it without UAC, so fall back gracefully to read-only IpHelperConnectionSource.
             FallbackNotice =
                 "LockTier Windows service is installed but stopped — running in read-only monitor mode. " +
                 "Start the LockTier service as administrator for full firewall enforcement.";
@@ -89,6 +105,91 @@ internal sealed class BundledServiceHost : IDisposable
         }
 
         return any;
+    }
+
+    internal static bool ShouldUseServicePipeWhenNotYetRunning(int? serviceCurrentState, int? serviceStartType)
+    {
+        if (serviceCurrentState is ServiceStateRunning or ServiceStateStartPending)
+        {
+            return true;
+        }
+
+        if (serviceStartType == ServiceStartDisabled)
+        {
+            return false;
+        }
+
+        return serviceStartType == ServiceStartAutomatic;
+    }
+
+    private static int? GetRegisteredServiceStartType()
+    {
+        try
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return null;
+            }
+
+            using var key = Registry.LocalMachine.OpenSubKey(ServiceRegistryKeyPath, writable: false);
+            return key?.GetValue("Start") is int startType ? startType : null;
+        }
+#pragma warning disable CA1031
+        catch (Exception)
+#pragma warning restore CA1031
+        {
+            return null;
+        }
+    }
+
+    private static int? QueryServiceCurrentState()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        const uint scManagerConnect = 0x0001;
+        const uint serviceQueryStatus = 0x0004;
+
+        var scm = IntPtr.Zero;
+        var service = IntPtr.Zero;
+        try
+        {
+            scm = NativeWindowMethods.OpenSCManager(null, null, scManagerConnect);
+            if (scm == IntPtr.Zero)
+            {
+                return null;
+            }
+
+            service = NativeWindowMethods.OpenService(scm, ServiceName, serviceQueryStatus);
+            if (service == IntPtr.Zero)
+            {
+                return null;
+            }
+
+            return NativeWindowMethods.QueryServiceStatus(service, out var status)
+                ? (int)status.CurrentState
+                : null;
+        }
+#pragma warning disable CA1031
+        catch (Exception)
+#pragma warning restore CA1031
+        {
+            return null;
+        }
+        finally
+        {
+            if (service != IntPtr.Zero)
+            {
+                _ = NativeWindowMethods.CloseServiceHandle(service);
+            }
+
+            if (scm != IntPtr.Zero)
+            {
+                _ = NativeWindowMethods.CloseServiceHandle(scm);
+            }
+        }
     }
 
     private static bool IsServiceRegistered()
@@ -161,7 +262,38 @@ internal sealed class BundledServiceHost : IDisposable
 
 internal static class NativeWindowMethods
 {
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct ServiceStatus
+    {
+        internal uint ServiceType;
+        internal uint CurrentState;
+        internal uint ControlsAccepted;
+        internal uint Win32ExitCode;
+        internal uint ServiceSpecificExitCode;
+        internal uint CheckPoint;
+        internal uint WaitHint;
+    }
+
     [DllImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool ShowWindow(IntPtr window, int command);
+
+    [DllImport("advapi32.dll", EntryPoint = "OpenSCManagerW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    internal static extern IntPtr OpenSCManager(string? machineName, string? databaseName, uint desiredAccess);
+
+    [DllImport("advapi32.dll", EntryPoint = "OpenServiceW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    internal static extern IntPtr OpenService(IntPtr scManager, string serviceName, uint desiredAccess);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool QueryServiceStatus(IntPtr service, out ServiceStatus serviceStatus);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool CloseServiceHandle(IntPtr scObject);
 }

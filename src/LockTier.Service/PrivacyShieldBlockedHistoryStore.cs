@@ -45,6 +45,8 @@ public sealed class PrivacyShieldBlockedHistoryStore : IDisposable
 
     private bool _disposed;
 
+    private int _flushScheduled;
+
     public PrivacyShieldBlockedHistoryStore(string? path = null)
     {
         // History is deliberately kept in the service account's local profile: blocked domains
@@ -80,9 +82,19 @@ public sealed class PrivacyShieldBlockedHistoryStore : IDisposable
             flush = _pending.Count >= FlushThreshold;
         }
 
-        if (flush)
+        if (flush && Interlocked.CompareExchange(ref _flushScheduled, 1, 0) == 0)
         {
-            _ = Task.Run(Flush);
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    Flush();
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _flushScheduled, 0);
+                }
+            });
         }
     }
 

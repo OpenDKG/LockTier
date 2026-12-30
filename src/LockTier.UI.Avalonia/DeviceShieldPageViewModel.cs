@@ -830,7 +830,7 @@ public sealed partial class DeviceShieldPageViewModel : PageViewModel, IDisposab
     [RelayCommand]
     private void ToggleLocalGateway()
     {
-        if (IsGatewayRunning)
+        if (IsGatewayRunning || _gatewayEngine is not null)
         {
             StopLocalGateway();
             return;

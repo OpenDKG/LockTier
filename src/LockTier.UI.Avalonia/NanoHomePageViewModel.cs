@@ -286,14 +286,14 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
         switch (shieldId.ToLowerInvariant())
         {
             case "firewall":
-                if (!Mini.Firewall.ShieldEnabled && Mini.ToggleShieldCommand.CanExecute(null))
+                if (!Mini.IsAiOnlyInstallProfile && !Mini.Firewall.ShieldEnabled && Mini.ToggleShieldCommand.CanExecute(null))
                 {
                     await Mini.ToggleShieldCommand.ExecuteAsync(null).ConfigureAwait(true);
                 }
                 break;
 
             case "privacy":
-                if (!Mini.PrivacyShield.Enabled && Mini.TogglePrivacyCommand.CanExecute(null))
+                if (!Mini.IsAiOnlyInstallProfile && !Mini.PrivacyShield.Enabled && Mini.TogglePrivacyCommand.CanExecute(null))
                 {
                     await Mini.TogglePrivacyCommand.ExecuteAsync(null).ConfigureAwait(true);
                 }
@@ -343,12 +343,12 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
             var resume = IsAllPaused;
             if (resume)
             {
-                if (!Mini.Firewall.ShieldEnabled && Mini.ToggleShieldCommand.CanExecute(null))
+                if (!Mini.IsAiOnlyInstallProfile && !Mini.Firewall.ShieldEnabled && Mini.ToggleShieldCommand.CanExecute(null))
                 {
                     await Mini.ToggleShieldCommand.ExecuteAsync(null).ConfigureAwait(true);
                 }
 
-                if (!Mini.PrivacyShield.Enabled && Mini.CanTogglePrivacy && Mini.TogglePrivacyCommand.CanExecute(null))
+                if (!Mini.IsAiOnlyInstallProfile && !Mini.PrivacyShield.Enabled && Mini.CanTogglePrivacy && Mini.TogglePrivacyCommand.CanExecute(null))
                 {
                     await Mini.TogglePrivacyCommand.ExecuteAsync(null).ConfigureAwait(true);
                 }
@@ -390,18 +390,21 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
             {
                 _clipboardWasEnabledBeforePause = Mini.ThreatShield?.ClipboardShieldEnabled == true;
 
-                if (Mini.Firewall.ShieldEnabled && Mini.ToggleShieldCommand.CanExecute(null))
+                if (!Mini.IsAiOnlyInstallProfile && Mini.Firewall.ShieldEnabled && Mini.ToggleShieldCommand.CanExecute(null))
                 {
                     await Mini.ToggleShieldCommand.ExecuteAsync(null).ConfigureAwait(true);
                 }
 
-                if (Mini.PrivacyShield.Enabled && Mini.CanTogglePrivacy && Mini.TogglePrivacyCommand.CanExecute(null))
+                if (!Mini.IsAiOnlyInstallProfile)
                 {
-                    await Mini.TogglePrivacyCommand.ExecuteAsync(null).ConfigureAwait(true);
-                }
-                else if (Mini.PrivacyShield.IsProtectionOn && Mini.PrivacyShield.SetProtectionOffCommand.CanExecute(null))
-                {
-                    await Mini.PrivacyShield.SetProtectionOffCommand.ExecuteAsync(null).ConfigureAwait(true);
+                    if (Mini.PrivacyShield.Enabled && Mini.CanTogglePrivacy && Mini.TogglePrivacyCommand.CanExecute(null))
+                    {
+                        await Mini.TogglePrivacyCommand.ExecuteAsync(null).ConfigureAwait(true);
+                    }
+                    else if (Mini.PrivacyShield.IsProtectionOn && Mini.PrivacyShield.SetProtectionOffCommand.CanExecute(null))
+                    {
+                        await Mini.PrivacyShield.SetProtectionOffCommand.ExecuteAsync(null).ConfigureAwait(true);
+                    }
                 }
 
                 if (Mini.ThreatShield is { IsBlockMode: true } && Mini.ToggleThreatShieldModeCommand.CanExecute(null))

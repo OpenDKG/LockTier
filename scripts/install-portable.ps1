@@ -207,7 +207,7 @@ if (Test-Path (Join-Path $communitySource "feed.json")) {
 
 # Keep the license texts with the installed programs, in one folder of our own.
 $licenseTarget = Join-Path $InstallDir "licenses"
-foreach ($document in "LICENSE", "LICENSE-COMMERCIAL.md", "NOTICE", "AUTHORS.md", "THIRD_PARTY_NOTICES.md",
+foreach ($document in "LICENSE", "LICENSE-COMMERCIAL.md", "NOTICE", "AUTHORS.md", "THIRD_PARTY_NOTICES.md", "SECURITY.md",
     "licenses\dotnet\DOTNET-LIBRARY-LICENSE.txt", "licenses\dotnet\LICENSE.TXT", "licenses\dotnet\THIRD-PARTY-NOTICES.TXT") {
     $from = Join-Path $packageRoot $document
     if (-not (Test-Path -LiteralPath $from -PathType Leaf)) { continue }

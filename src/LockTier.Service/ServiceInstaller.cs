@@ -289,47 +289,57 @@ internal static class ServiceInstaller
         ClearRecoveryActions();
 
         var cleanupFailed = false;
-        try
+        using (var firewall = new Infrastructure.Windows.Firewall.WindowsFirewallPolicyAdapter())
         {
-            using var firewall = new Infrastructure.Windows.Firewall.WindowsFirewallPolicyAdapter();
-            var ownedRules = firewall.ListOwnedRulesAsync(CancellationToken.None).GetAwaiter().GetResult();
-            foreach (var rule in ownedRules)
+            try
             {
-                try
+                var ownedRules = firewall.ListOwnedRulesAsync(CancellationToken.None).GetAwaiter().GetResult();
+                foreach (var rule in ownedRules)
                 {
-                    var removed = firewall
-                        .RemoveCapturedOwnedRuleAsync(rule.ManagedRuleId, rule.Spec.Direction, CancellationToken.None)
-                        .GetAwaiter()
-                        .GetResult();
-                    if (!removed.Success)
+                    try
+                    {
+                        var removed = firewall
+                            .RemoveCapturedOwnedRuleAsync(rule.ManagedRuleId, rule.Spec.Direction, CancellationToken.None)
+                            .GetAwaiter()
+                            .GetResult();
+                        if (!removed.Success)
+                        {
+                            cleanupFailed = true;
+                            ServiceInstallLog.Write($"uninstall: could not remove firewall rule {rule.OsRuleName}: {removed.ErrorMessage}");
+                        }
+                    }
+                    catch (Exception exception)
                     {
                         cleanupFailed = true;
-                        ServiceInstallLog.Write($"uninstall: could not remove firewall rule {rule.OsRuleName}: {removed.ErrorMessage}");
+                        ServiceInstallLog.Write($"uninstall: failed removing firewall rule {rule.OsRuleName}: {exception.Message}");
                     }
                 }
-                catch (Exception exception)
-                {
-                    cleanupFailed = true;
-                    ServiceInstallLog.Write($"uninstall: failed removing firewall rule {rule.OsRuleName}: {exception.Message}");
-                }
+            }
+            catch (Exception exception)
+            {
+                cleanupFailed = true;
+                ServiceInstallLog.Write($"uninstall: firewall rule cleanup failed: {exception.Message}");
             }
 
             // Explicitly remove WFP port-853 TCP/UDP filters and delete LockTier's WFP sublayer
-            // so no kernel-level DoT/DoQ filters ever outlive uninstall.
-            var wfpCleanup = firewall
-                .CleanupPort853WfpStateAsync(CancellationToken.None)
-                .GetAwaiter()
-                .GetResult();
-            if (!wfpCleanup.Success)
+            // in an isolated try/catch so COM firewall errors never block kernel WFP cleanup.
+            try
+            {
+                var wfpCleanup = firewall
+                    .CleanupPort853WfpStateAsync(CancellationToken.None)
+                    .GetAwaiter()
+                    .GetResult();
+                if (!wfpCleanup.Success)
+                {
+                    cleanupFailed = true;
+                    ServiceInstallLog.Write($"uninstall: could not remove WFP port-853 filters/sublayer: {wfpCleanup.ErrorMessage}");
+                }
+            }
+            catch (Exception exception)
             {
                 cleanupFailed = true;
-                ServiceInstallLog.Write($"uninstall: could not remove WFP port-853 filters/sublayer: {wfpCleanup.ErrorMessage}");
+                ServiceInstallLog.Write($"uninstall: WFP port-853 cleanup failed: {exception.Message}");
             }
-        }
-        catch (Exception exception)
-        {
-            cleanupFailed = true;
-            ServiceInstallLog.Write($"uninstall: firewall rule cleanup failed: {exception.Message}");
         }
 
         try

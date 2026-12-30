@@ -706,8 +706,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             if (_client is not null && IsProtectionOn)
             {
                 var shouldUpdateSources = AutoUpdateSources &&
-                    !LockTier.Contracts.StrictOfflineGate.IsActive() &&
-                    !LockTierGuardModeStore.IsStrictOfflineActive();
+                    !LiteModuleRuntime.IsStrictOfflineActive();
                 _pendingSelectionSyncTask = SyncSelectionAndUpdateAsync(triggerSourceUpdate: shouldUpdateSources);
             }
         }
@@ -782,7 +781,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             ?? LockTierGuardModeStore.DefaultRelayBaseUrl).Trim().TrimEnd('/');
 
         string threatBridgeNote;
-        if (LockTierGuardModeStore.IsStrictOfflineActive())
+        if (LiteModuleRuntime.IsStrictOfflineActive())
         {
             threatBridgeNote = "LockTierGuard: Strict Offline Mode active — zero outbound relay requests (using local graph only).";
         }
@@ -1126,8 +1125,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
 
         var shouldUpdateSources = IsProtectionOn &&
             AutoUpdateSources &&
-            !LockTier.Contracts.StrictOfflineGate.IsActive() &&
-            !LockTierGuardModeStore.IsStrictOfflineActive();
+            !LiteModuleRuntime.IsStrictOfflineActive();
         await SyncSelectionAndUpdateAsync(triggerSourceUpdate: shouldUpdateSources).ConfigureAwait(true);
     }
 
@@ -1748,8 +1746,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             _client is not null &&
             !_autoTriggeredInitialUpdate &&
             !IsBusy &&
-            !LockTier.Contracts.StrictOfflineGate.IsActive() &&
-            !LockTierGuardModeStore.IsStrictOfflineActive() &&
+            !LiteModuleRuntime.IsStrictOfflineActive() &&
             Sources.Any(s => s.Enabled) &&
             Sources.Where(s => s.Enabled).All(s => s.Entries == 0))
         {
