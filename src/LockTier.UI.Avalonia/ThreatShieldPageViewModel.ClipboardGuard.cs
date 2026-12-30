@@ -37,7 +37,10 @@ public sealed partial class ThreatShieldPageViewModel
         var nowMs = Environment.TickCount64;
         if (_hybridClickFixSettingsLoadedAtMs < 0 || nowMs - _hybridClickFixSettingsLoadedAtMs >= 5000)
         {
-            _cachedHybridClickFixEscalationEnabled = _neuralGuardSettingsStore.Load().HybridClickFixEscalationEnabled;
+            var settings = _neuralGuardSettingsStore.Load();
+            _cachedHybridClickFixEscalationEnabled =
+                settings.HybridClickFixEscalationEnabled &&
+                (NeuralGuardSettingsStore.IsMdmForceOnActive() || settings.TextAgentEnabled);
             _hybridClickFixSettingsLoadedAtMs = nowMs;
         }
 
@@ -211,6 +214,8 @@ public sealed partial class ThreatShieldPageViewModel
                     var neuralScore = await NeuralGuardClient.TryScoreViaRunningSidecarAsync(
                         behaviorEvent,
                         timeoutMs: 45,
+                        descriptorPath: null,
+                        settingsStore: _neuralGuardSettingsStore,
                         ct: ct).ConfigureAwait(false);
                     if (neuralScore is { HighConfidence: true } &&
                         string.Equals(neuralScore.Family, "clickfix_lure", StringComparison.OrdinalIgnoreCase) &&

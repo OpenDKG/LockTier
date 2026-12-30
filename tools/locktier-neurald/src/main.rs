@@ -627,7 +627,9 @@ impl SpecialistKind {
 
     fn for_surface(surface: &str) -> Self {
         match surface {
-            "mcp_agent_tool" | "clipboard_event" | "gateway_dlp" => SpecialistKind::TextAgent,
+            "mcp_agent_tool" | "clipboard_event" | "gateway_dlp" | "agent_command" => {
+                SpecialistKind::TextAgent
+            }
             _ => SpecialistKind::EndpointNet,
         }
     }
@@ -1461,6 +1463,7 @@ fn has_credential_indicator_in_text(text: &str) -> bool {
         ".env",
         "/etc/shadow",
         ".kube/config",
+        ".kube\\config",
         ".netrc",
         ".git-credentials",
         "vault",

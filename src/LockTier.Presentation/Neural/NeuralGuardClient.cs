@@ -715,18 +715,63 @@ public sealed class NeuralGuardClient : IDisposable
         return Path.Combine(baseDir, "LockTier", "neurald-endpoint.json");
     }
 
+    private static readonly NeuralGuardSettingsStore DefaultSidecarSettingsStore = new();
+    private static long _sidecarSettingsLoadedAtMs = -1;
+    private static bool _cachedSidecarTextAgentEnabled = true;
+    private static bool _cachedSidecarEndpointNetEnabled = true;
+
+    internal static bool IsSidecarSurfaceEnabled(string? surface, NeuralGuardSettingsStore? settingsStore = null)
+    {
+        if (NeuralGuardSettingsStore.IsMdmForceOnActive())
+        {
+            return true;
+        }
+
+        if (settingsStore is not null)
+        {
+            var settings = settingsStore.Load();
+            return IsTextAgentSurface(surface) ? settings.TextAgentEnabled : settings.EndpointNetEnabled;
+        }
+
+        var nowMs = Environment.TickCount64;
+        var loadedAt = Volatile.Read(ref _sidecarSettingsLoadedAtMs);
+        if (loadedAt < 0 || nowMs - loadedAt >= 5000)
+        {
+            var settings = DefaultSidecarSettingsStore.Load();
+            Volatile.Write(ref _cachedSidecarTextAgentEnabled, settings.TextAgentEnabled);
+            Volatile.Write(ref _cachedSidecarEndpointNetEnabled, settings.EndpointNetEnabled);
+            Volatile.Write(ref _sidecarSettingsLoadedAtMs, nowMs);
+        }
+
+        return IsTextAgentSurface(surface)
+            ? Volatile.Read(ref _cachedSidecarTextAgentEnabled)
+            : Volatile.Read(ref _cachedSidecarEndpointNetEnabled);
+    }
+
     /// <summary>
     /// Connects to an already-warm <c>locktier-neurald</c> loopback sidecar discovered via
     /// <c>neurald-endpoint.json</c> (verifying symlink safety and live PID) so headless
     /// <c>locktier mcp-wrap</c> and agent hooks share one warm ONNX runtime in ~2 ms.
     /// </summary>
-    public static async Task<NeuralScoreResult?> TryScoreViaRunningSidecarAsync(
+    public static Task<NeuralScoreResult?> TryScoreViaRunningSidecarAsync(
         NormalizedBehaviorEvent ev,
         int timeoutMs = 45,
         string? descriptorPath = null,
+        CancellationToken ct = default) =>
+        TryScoreViaRunningSidecarAsync(ev, timeoutMs, descriptorPath, settingsStore: null, ct);
+
+    public static async Task<NeuralScoreResult?> TryScoreViaRunningSidecarAsync(
+        NormalizedBehaviorEvent ev,
+        int timeoutMs,
+        string? descriptorPath,
+        NeuralGuardSettingsStore? settingsStore,
         CancellationToken ct = default)
     {
         if (ev is null) return null;
+        if (!IsSidecarSurfaceEnabled(ev.Surface, settingsStore))
+        {
+            return null;
+        }
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
         linked.CancelAfter(Math.Clamp(timeoutMs, 10, 2000));
         if (linked.IsCancellationRequested)

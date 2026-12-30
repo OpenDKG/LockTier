@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using LockTier.Contracts.Neural;
+using LockTier.Core;
 using LockTier.Presentation;
 using Xunit;
 
@@ -302,5 +303,243 @@ public sealed class Wave1CNeuralAndUiTests
         var v2Json = NeuralGuardClient.BuildScoreV2PayloadJson(ev);
         Assert.Contains("\"signatureTier\":\"unchecked\"", v2Json, StringComparison.Ordinal);
         Assert.Contains("\"signatureChecked\":false", v2Json, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void P0_5_AllowScriptSha256_rejects_positional_powershell_smuggling_tokens_cmd_trailing_args_and_relative_paths()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"lt-w1c-p05-{Guid.NewGuid():N}");
+        var localApp = Path.Combine(root, "localapp");
+        Directory.CreateDirectory(localApp);
+        var psScript = Path.Combine(root, "job.ps1");
+        var cmdScript = Path.Combine(root, "job.cmd");
+
+        try
+        {
+            File.WriteAllText(psScript, "Write-Output 'ok'\n");
+            File.WriteAllText(cmdScript, "@echo off\necho ok\n");
+            LockTierNeuralDashboardPageViewModel.SaveAllowedScriptSha256(
+                psScript, LockTierNeuralDashboardPageViewModel.ComputeFileSha256Hex(psScript), localApp);
+            LockTierNeuralDashboardPageViewModel.SaveAllowedScriptSha256(
+                cmdScript, LockTierNeuralDashboardPageViewModel.ComputeFileSha256Hex(cmdScript), localApp);
+
+            // Explicit -File / -f is allowed
+            Assert.True(LockTierNeuralDashboardPageViewModel.IsAllowedScriptBySha256(
+                $"powershell.exe -NoProfile -File \"{psScript}\"", localApp));
+            Assert.True(LockTierNeuralDashboardPageViewModel.IsAllowedScriptBySha256(
+                $"pwsh -f \"{psScript}\"", localApp));
+
+            // Positional PowerShell script without -File / -f MUST be rejected
+            Assert.False(LockTierNeuralDashboardPageViewModel.IsAllowedScriptBySha256(
+                $"powershell.exe -NoProfile \"{psScript}\"", localApp));
+            Assert.False(LockTierNeuralDashboardPageViewModel.IsAllowedScriptBySha256(
+                $"pwsh \"{psScript}\"", localApp));
+
+            // Command smuggling tokens ( ) { } $ @ % ^ ! MUST all be rejected
+            foreach (var badArg in new[] { "(x)", "{x}", "$env:PATH", "@args", "%TEMP%", "a^b", "!PATH!" })
+            {
+                Assert.False(LockTierNeuralDashboardPageViewModel.IsAllowedScriptBySha256(
+                    $"powershell.exe -File \"{psScript}\" {badArg}", localApp));
+            }
+
+            // cmd /c <script> with no trailing args is allowed, but ANY trailing arg is rejected
+            Assert.True(LockTierNeuralDashboardPageViewModel.IsAllowedScriptBySha256(
+                $"cmd.exe /c \"{cmdScript}\"", localApp));
+            Assert.False(LockTierNeuralDashboardPageViewModel.IsAllowedScriptBySha256(
+                $"cmd.exe /c \"{cmdScript}\" extra_arg", localApp));
+
+            // Relative path MUST be rejected before File.Exists
+            Assert.False(LockTierNeuralDashboardPageViewModel.IsAllowedScriptBySha256(
+                "powershell.exe -File job.ps1", localApp));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void P0_6_BenignReadOnlyDevPowerShell_rejects_pipes_scriptblocks_bypass_policy_and_dangerous_tokens()
+    {
+        // -ExecutionPolicy RemoteSigned is still allowed for clean read-only commands
+        Assert.True(LockTierNeuralDashboardPageViewModel.IsBenignReadOnlyDevPowerShell(
+            "powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -Command Get-ChildItem src/"));
+
+        // -ExecutionPolicy Bypass and Unrestricted MUST be rejected
+        Assert.False(LockTierNeuralDashboardPageViewModel.IsBenignReadOnlyDevPowerShell(
+            "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command Get-ChildItem src/"));
+        Assert.False(LockTierNeuralDashboardPageViewModel.IsBenignReadOnlyDevPowerShell(
+            "powershell.exe -ExecutionPolicy Unrestricted -Command Get-Date"));
+
+        // Pipes and scriptblocks MUST be rejected
+        Assert.False(LockTierNeuralDashboardPageViewModel.IsBenignReadOnlyDevPowerShell(
+            "powershell.exe -Command Get-Content foo.txt | ForEach-Object { $_ }"));
+        Assert.False(LockTierNeuralDashboardPageViewModel.IsBenignReadOnlyDevPowerShell(
+            "powershell.exe -Command Get-ChildItem | Select-Object Name"));
+        Assert.False(LockTierNeuralDashboardPageViewModel.IsBenignReadOnlyDevPowerShell(
+            "powershell.exe -Command Write-Output { evil }"));
+
+        // Missing credential & mutating tokens MUST all be rejected
+        var dangerousCommands = new[]
+        {
+            "powershell.exe -Command Get-Content ~/.kube/config",
+            "powershell.exe -Command Get-Content ~/.netrc",
+            "powershell.exe -Command Get-Content ~/.git-credentials",
+            @"powershell.exe -Command Get-Content C:\Windows\System32\config\SAM",
+            "powershell.exe -Command Get-Content /tmp/sam",
+            "powershell.exe -Command Get-Content /etc/shadow",
+            "powershell.exe -Command Get-ChildItem -Path . Invoke-Command",
+            "powershell.exe -Command Write-Output icm",
+            "powershell.exe -Command Write-Output ok Out-File pwn.txt",
+            "powershell.exe -Command Write-Output ok Set-Content pwn.txt",
+            "powershell.exe -Command Write-Output ok Add-Content pwn.txt",
+            "powershell.exe -Command Write-Output ok Set-Clipboard",
+            "powershell.exe -Command Get-Process Stop-Process",
+        };
+        foreach (var cmd in dangerousCommands)
+        {
+            Assert.False(
+                LockTierNeuralDashboardPageViewModel.IsBenignReadOnlyDevPowerShell(cmd),
+                $"Expected dangerous PowerShell command to be rejected: {cmd}");
+        }
+    }
+
+    [Fact]
+    public void P0_7_MDM_ForceNeuralGuardOn_locks_specialist_toggles_and_disables_script_allowlist()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"lt-w1c-mdm-{Guid.NewGuid():N}");
+        var localApp = Path.Combine(root, "localapp");
+        Directory.CreateDirectory(localApp);
+        var scriptPath = Path.Combine(root, "mdm_test.ps1");
+        var prevPolicy = LockTierGuardModeStore.ManagedPolicyLoaderForTests;
+
+        try
+        {
+            File.WriteAllText(scriptPath, "Write-Output 'ok'\n");
+            LockTierNeuralDashboardPageViewModel.SaveAllowedScriptSha256(
+                scriptPath, LockTierNeuralDashboardPageViewModel.ComputeFileSha256Hex(scriptPath), localApp);
+
+            LockTierGuardModeStore.ManagedPolicyLoaderForTests = () => new EnterpriseManagedPolicy
+            {
+                IsEnforced = true,
+                ForceNeuralGuardOn = true,
+            };
+
+            // Scoped script SHA-256 allowlist MUST return false when MDM Force-On is active
+            Assert.False(LockTierNeuralDashboardPageViewModel.IsAllowedScriptBySha256(
+                $"powershell.exe -File \"{scriptPath}\"", localApp));
+
+            var store = new NeuralGuardSettingsStore(root);
+            using var vm = new LockTierNeuralDashboardPageViewModel(new StubUi(), store);
+            Assert.True(vm.IsMdmEnforced);
+            Assert.True(vm.TextAgentEnabled);
+            Assert.True(vm.EndpointNetEnabled);
+
+            // Attempting to turn off Text/Agent or Endpoint/Net reverts back to true with ActionStatus
+            vm.TextAgentEnabled = false;
+            Assert.True(vm.TextAgentEnabled);
+            Assert.True(vm.Client.TextAgentEnabled);
+            Assert.Contains("MDM", vm.ActionStatus, StringComparison.OrdinalIgnoreCase);
+
+            vm.ActionStatus = string.Empty;
+            vm.EndpointNetEnabled = false;
+            Assert.True(vm.EndpointNetEnabled);
+            Assert.True(vm.Client.EndpointNetEnabled);
+            Assert.Contains("MDM", vm.ActionStatus, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            LockTierGuardModeStore.ManagedPolicyLoaderForTests = prevPolicy;
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task P1_12_TextAgentEnabled_false_skips_mcp_neural_scorer_without_fail_closed_timeout()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"lt-w1c-mcp-off-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            var store = new NeuralGuardSettingsStore(root);
+            store.Save(new NeuralGuardSettings(Enabled: true, TextAgentEnabled: false, EndpointNetEnabled: true));
+
+            Assert.False(NeuralGuardClient.IsSidecarSurfaceEnabled("mcp_agent_tool", store));
+            Assert.False(NeuralGuardClient.IsSidecarSurfaceEnabled("clipboard_event", store));
+            Assert.False(NeuralGuardClient.IsSidecarSurfaceEnabled("agent_command", store));
+            Assert.True(NeuralGuardClient.IsSidecarSurfaceEnabled("process_spawn", store));
+
+            var scorerInvoked = false;
+            var guard = new McpStdioWrapperGuard(
+                stateDirectory: root,
+                neuralScorer: (_, _) =>
+                {
+                    scorerInvoked = true;
+                    return Task.FromResult<NeuralScoreResult?>(null);
+                },
+                neuralMode: "block",
+                neuralFailClosedOnTimeout: true,
+                neuralSettingsStore: store);
+
+            var decision = await guard.EvaluateToolCallWithNeuralAsync(
+                "srv-1",
+                "read_file",
+                """{"path":"README.md"}""");
+
+            Assert.True(decision.Allowed);
+            Assert.False(scorerInvoked);
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void P1_12_Kill_protects_null_path_locktier_daemon_prevents_concurrent_pid_collision_and_handles_cooldown_and_alert_open()
+    {
+        var recordedStart = new DateTimeOffset(2026, 4, 15, 12, 0, 0, TimeSpan.Zero);
+
+        // Null livePath + known LockTier daemon name MUST be rejected
+        var daemonCheck = LockTierNeuralDashboardPageViewModel.ValidateKillTarget(
+            7777, "locktier-neurald", recordedStart, "locktier-neurald", null, recordedStart);
+        Assert.False(daemonCheck.Allowed);
+
+        var root = Path.Combine(Path.GetTempPath(), $"lt-w1c-p12-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            var store = new NeuralGuardSettingsStore(root);
+            store.Save(new NeuralGuardSettings(Enabled: false));
+            using var vm = new LockTierNeuralDashboardPageViewModel(new StubUi(), store);
+
+            // Auto-Block 5-minute per-AppPath cooldown
+            var t0 = new DateTimeOffset(2026, 4, 15, 12, 0, 0, TimeSpan.Zero);
+            const string dropper = @"C:\Users\alice\Downloads\dropper.exe";
+            Assert.True(vm.TryConsumeAutoBlockCooldown(dropper, t0));
+            Assert.False(vm.TryConsumeAutoBlockCooldown(dropper, t0.AddMinutes(4)));
+            Assert.True(vm.TryConsumeAutoBlockCooldown(dropper, t0.AddMinutes(5)));
+
+            // OpenFindingFromAlert matches by (EntityId, TimestampUtc) after row with { WasBlocked = true }
+            var original = new NeuralFindingRow(
+                t0, "net:dropper", "dropper", "c2_beacon_dga", 0.96f, true,
+                ["hidden_powershell"], "hidden_powershell", "outbound",
+                AppPath: dropper, ProcessId: 8888, Surface: "network_flow", WasBlocked: false);
+            var updated = original with { WasBlocked = true };
+            vm.Findings.Add(updated);
+            vm.SelectedFilter = "Advisory";
+            vm.SearchQuery = "nonexistent";
+            Assert.Contains("search 'nonexistent'", vm.EmptyFindingsMessage, StringComparison.Ordinal);
+
+            vm.OpenFindingFromAlert(original);
+            Assert.Same(updated, vm.SelectedFinding);
+
+            // P2: hidden_powershell explanation
+            Assert.Contains("obfuscated or hidden shell flags", LockTierNeuralDashboardPageViewModel.BuildPlainExplanation(original), StringComparison.Ordinal);
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
     }
 }
