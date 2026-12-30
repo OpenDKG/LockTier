@@ -618,14 +618,13 @@ internal static class SetupDefaults
         }
 
         var isProtectedProgramFiles = ProtectionServiceInstall.IsProtectedProgramFilesLockTierPath(executable);
-        var isNonSingleFile = ProtectionServiceInstall.IsNonSingleFileAppHost(executable);
 
-        // P0-1: NEVER launch a non-single-file executable elevated (Verb = "runas") from
-        // user-writable %LOCALAPPDATA%\Programs\LockTier\. Instead, elevate single-file
-        // LockTier-Setup.exe itself with --stage-and-install-service so it extracts the
+        // P0-1 / Wave 2: NEVER elevate LockTier.Service.exe outside Admin-protected
+        // %ProgramFiles%\LockTier\. Route ALL non-Program-Files installs unconditionally to
+        // single-file LockTier-Setup.exe --stage-and-install-service so it extracts the
         // embedded payload directly into hardened %ProgramFiles%\LockTier\Service\ and runs
         // %ProgramFiles%\LockTier\Service\LockTier.Service.exe --install-service.
-        if (!isProtectedProgramFiles && isNonSingleFile)
+        if (!isProtectedProgramFiles)
         {
             return StageAndInstallServiceViaSetupSelf(
                 installDir,
@@ -681,6 +680,12 @@ internal static class SetupDefaults
             if (!string.IsNullOrWhiteSpace(payloadManifestSha256))
             {
                 installArgs += $" --manifest-sha256 {payloadManifestSha256}";
+            }
+
+            if (!ProtectionServiceInstall.IsProtectedProgramFilesLockTierPath(executable))
+            {
+                report("Refusing to elevate LockTier.Service.exe outside protected Program Files\\LockTier.");
+                return false;
             }
 
             using var process = Process.Start(new ProcessStartInfo
@@ -753,7 +758,7 @@ internal static class SetupDefaults
         }
 
         if (!ProtectionServiceInstall.IsProtectedProgramFilesLockTierPath(setupExe) &&
-            ProtectionServiceInstall.IsNonSingleFileAppHost(setupExe))
+            !ProtectionServiceInstall.IsSingleFileDotNetBundle(setupExe))
         {
             report("Refusing to elevate a non-single-file LockTier Setup host from a user-writable directory. Use the official single-file LockTier-Setup.exe.");
             return false;

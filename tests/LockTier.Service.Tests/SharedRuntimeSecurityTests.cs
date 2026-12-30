@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
@@ -6,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using LockTier.Presentation;
 using LockTier.Service;
+using LockTier.Setup;
 using Xunit;
 
 namespace LockTier.Service.Tests;
@@ -219,35 +221,98 @@ public sealed class SharedRuntimeSecurityTests : IDisposable
     }
 
     [Fact]
-    public void ProtectionServiceInstall_refuses_to_elevate_non_single_file_service_outside_ProgramFiles()
+    public void ProtectionServiceInstall_unconditionally_refuses_to_elevate_service_outside_ProgramFiles()
     {
         var userDir = Directory.CreateDirectory(Path.Combine(_tempDir.FullName, "localappdata-locktier")).FullName;
         var serviceExe = Path.Combine(userDir, "LockTier.Service.exe");
-        var exeBytes = Encoding.UTF8.GetBytes("thin-apphost-stub");
+        var exeBytes = BuildMinimalSingleFilePeBundle();
         File.WriteAllBytes(serviceExe, exeBytes);
-        File.WriteAllBytes(Path.Combine(userDir, "LockTier.Service.dll"), Encoding.UTF8.GetBytes("managed-dll"));
-        File.WriteAllText(Path.Combine(userDir, "LockTier.Service.runtimeconfig.json"), "{}");
-        File.WriteAllBytes(Path.Combine(userDir, "hostfxr.dll"), Encoding.UTF8.GetBytes("hostfxr"));
 
         var sha256 = Convert.ToHexString(SHA256.HashData(exeBytes)).ToLowerInvariant();
         File.WriteAllText(
             Path.Combine(userDir, "install.json"),
             JsonSerializer.Serialize(new { serviceSha256 = sha256 }));
 
-        // Even with a valid matching install.json serviceSha256, a non-single-file apphost outside
-        // Admin-protected %ProgramFiles%\LockTier\ MUST be refused before UAC elevation.
-        var refusal = ProtectionServiceInstall.VerifyWindowsServiceExecutableForElevation(serviceExe);
-        Assert.NotNull(refusal);
-        Assert.False(refusal!.Success);
-        Assert.Contains("non-single-file", refusal.Message, StringComparison.OrdinalIgnoreCase);
+        // Wave 2 P0: Even with a valid single-file PE bundle, zero sibling files on disk, and a
+        // matching install.json serviceSha256, ANY executable outside Admin-protected
+        // %ProgramFiles%\LockTier\ MUST be unconditionally refused before UAC elevation.
+        var refusalNoSiblings = ProtectionServiceInstall.VerifyWindowsServiceExecutableForElevation(serviceExe);
+        Assert.NotNull(refusalNoSiblings);
+        Assert.False(refusalNoSiblings!.Success);
+        Assert.Contains("Program Files", refusalNoSiblings.Message, StringComparison.OrdinalIgnoreCase);
 
-        // Removing the shared-runtime apphost siblings simulates a self-contained single-file exe:
-        // with a matching install.json hash it passes verification.
-        File.Delete(Path.Combine(userDir, "LockTier.Service.dll"));
-        File.Delete(Path.Combine(userDir, "LockTier.Service.runtimeconfig.json"));
-        File.Delete(Path.Combine(userDir, "hostfxr.dll"));
+        // Adding shared-runtime siblings must still be refused identically.
+        File.WriteAllBytes(Path.Combine(userDir, "LockTier.Service.dll"), Encoding.UTF8.GetBytes("managed-dll"));
+        File.WriteAllText(Path.Combine(userDir, "LockTier.Service.runtimeconfig.json"), "{}");
+        File.WriteAllBytes(Path.Combine(userDir, "hostfxr.dll"), Encoding.UTF8.GetBytes("hostfxr"));
 
-        var singleFileResult = ProtectionServiceInstall.VerifyWindowsServiceExecutableForElevation(serviceExe);
-        Assert.Null(singleFileResult);
+        var refusalWithSiblings = ProtectionServiceInstall.VerifyWindowsServiceExecutableForElevation(serviceExe);
+        Assert.NotNull(refusalWithSiblings);
+        Assert.False(refusalWithSiblings!.Success);
+        Assert.Contains("Program Files", refusalWithSiblings.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ProtectionServiceInstall_IsSingleFileDotNetBundle_inspects_PE_bundle_header()
+    {
+        var bundleExe = Path.Combine(_tempDir.FullName, "LockTier-Setup.exe");
+        File.WriteAllBytes(bundleExe, BuildMinimalSingleFilePeBundle());
+        Assert.True(ProtectionServiceInstall.IsSingleFileDotNetBundle(bundleExe));
+
+        // Unbundled apphost (bundleHeaderOffset == 0) MUST return false.
+        var thinExe = Path.Combine(_tempDir.FullName, "ThinHost.exe");
+        File.WriteAllBytes(thinExe, BuildMinimalSingleFilePeBundle(bundleHeaderOffset: 0));
+        Assert.False(ProtectionServiceInstall.IsSingleFileDotNetBundle(thinExe));
+
+        // Plain non-PE file MUST return false.
+        var nonPe = Path.Combine(_tempDir.FullName, "NotAPe.exe");
+        File.WriteAllText(nonPe, "not-a-pe-executable");
+        Assert.False(ProtectionServiceInstall.IsSingleFileDotNetBundle(nonPe));
+    }
+
+    [Fact]
+    public void WriteUninstallScript_never_elevates_local_installDir_service_and_checks_reparse_points()
+    {
+        var scriptPath = Path.Combine(_tempDir.FullName, "uninstall-locktier.ps1");
+        var userInstallDir = Path.Combine(_tempDir.FullName, "AppData", "Local", "Programs", "LockTier");
+
+        SetupInstaller.WriteUninstallScript(scriptPath, userInstallDir);
+        var content = File.ReadAllText(scriptPath);
+
+        // Must NEVER fall back to $localSvcExe in $installDir for -Verb RunAs elevation.
+        Assert.DoesNotContain("$localSvcExe", content, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Join-Path $env:ProgramFiles 'LockTier\\Service\\LockTier.Service.exe'", content, StringComparison.Ordinal);
+        Assert.Contains("Join-Path $env:ProgramFiles 'LockTier\\LockTier.Service.exe'", content, StringComparison.Ordinal);
+
+        // Must reject reparse points on $svcExe before Start-Process -Verb RunAs.
+        var reparseCheckIndex = content.IndexOf("Refusing to elevate LockTier.Service.exe through a junction or symbolic link", StringComparison.Ordinal);
+        var runAsIndex = content.IndexOf("Start-Process -FilePath $svcExe -ArgumentList '--uninstall-service' -Verb RunAs", StringComparison.Ordinal);
+        Assert.True(reparseCheckIndex > 0, "Expected reparse-point rejection check in uninstall-locktier.ps1");
+        Assert.True(runAsIndex > reparseCheckIndex, "Reparse-point check must occur before Start-Process -Verb RunAs");
+    }
+
+    private static byte[] BuildMinimalSingleFilePeBundle(long? bundleHeaderOffset = null)
+    {
+        // Minimal MZ PE stub + bundle header at offset 64 + 8-byte offset + 32-byte .NET bundle signature.
+        var signature = new byte[]
+        {
+            0x8b, 0x12, 0x02, 0xb9, 0x6a, 0x61, 0x20, 0x38,
+            0x72, 0x7b, 0x93, 0x02, 0x14, 0xd7, 0xa0, 0x32,
+            0x13, 0xf5, 0xb9, 0xe6, 0xef, 0xae, 0x33, 0x18,
+            0xee, 0x3b, 0x2d, 0xce, 0xc2, 0xc9, 0x87, 0x72,
+        };
+
+        const int headerOffset = 64;
+        var bytes = new byte[128];
+        bytes[0] = (byte)'M';
+        bytes[1] = (byte)'Z';
+        // Bundle header at offset 64: majorVersion=6, minorVersion=0, fileCount=1
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(headerOffset, 4), 6);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(headerOffset + 4, 4), 0);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(headerOffset + 8, 4), 1);
+        // 8-byte bundle header offset immediately preceding the 32-byte signature
+        BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(80, 8), bundleHeaderOffset ?? headerOffset);
+        signature.CopyTo(bytes.AsSpan(88, 32));
+        return bytes;
     }
 }

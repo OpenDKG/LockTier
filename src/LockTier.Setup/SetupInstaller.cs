@@ -1339,8 +1339,7 @@ internal static class SetupInstaller
                     ? legacyProtectedServiceExe
                     : File.Exists(serviceExe) &&
                       !StorageSafety.IsReparsePointInPath(serviceExe) &&
-                      (ProtectionServiceInstall.IsProtectedProgramFilesLockTierPath(serviceExe) ||
-                       !ProtectionServiceInstall.IsNonSingleFileAppHost(serviceExe))
+                      ProtectionServiceInstall.IsProtectedProgramFilesLockTierPath(serviceExe)
                         ? serviceExe
                         : null;
 
@@ -3033,7 +3032,7 @@ internal static class SetupInstaller
         return sb.ToString();
     }
 
-    private static void WriteUninstallScript(string scriptPath, string installDir)
+    internal static void WriteUninstallScript(string scriptPath, string installDir)
     {
         if (StorageSafety.IsReparsePointInPath(scriptPath))
         {
@@ -3053,10 +3052,25 @@ internal static class SetupInstaller
             $svc = Get-Service -Name 'LockTier'
             $programFilesSvcExe = Join-Path $env:ProgramFiles 'LockTier\Service\LockTier.Service.exe'
             $programFilesSharedSvcExe = Join-Path $env:ProgramFiles 'LockTier\LockTier.Service.exe'
-            $localSvcExe = Join-Path $installDir 'LockTier.Service.exe'
-            $svcExe = if (Test-Path -LiteralPath $programFilesSvcExe) { $programFilesSvcExe } elseif (Test-Path -LiteralPath $programFilesSharedSvcExe) { $programFilesSharedSvcExe } else { $localSvcExe }
+            $svcExe = if (Test-Path -LiteralPath $programFilesSvcExe -PathType Leaf) { $programFilesSvcExe } elseif (Test-Path -LiteralPath $programFilesSharedSvcExe -PathType Leaf) { $programFilesSharedSvcExe } else { $null }
             if ($svc) {
-                if (Test-Path -LiteralPath $svcExe) {
+                if ($svcExe -and (Test-Path -LiteralPath $svcExe -PathType Leaf)) {
+                    $hasReparse = $false
+                    $probePath = $svcExe
+                    while (-not [string]::IsNullOrWhiteSpace($probePath) -and (Test-Path -LiteralPath $probePath)) {
+                        $probeItem = Get-Item -LiteralPath $probePath -Force
+                        if ($probeItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                            $hasReparse = $true
+                            break
+                        }
+                        $parentPath = Split-Path -Path $probePath -Parent
+                        if ([string]::IsNullOrWhiteSpace($parentPath) -or $parentPath -eq $probePath) { break }
+                        $probePath = $parentPath
+                    }
+                    if ($hasReparse) {
+                        Write-Error "Refusing to elevate LockTier.Service.exe through a junction or symbolic link. Aborting uninstall."
+                        exit 1
+                    }
                     try {
                         $proc = Start-Process -FilePath $svcExe -ArgumentList '--uninstall-service' -Verb RunAs -Wait -PassThru -WindowStyle Hidden
                         if ($proc -and $proc.ExitCode -ne 0) {
@@ -3068,7 +3082,7 @@ internal static class SetupInstaller
                         exit 1
                     }
                 } else {
-                    Write-Error "LockTier Windows service is still registered but LockTier.Service.exe was not found. Re-run LockTier-Setup.exe --uninstall as Administrator."
+                    Write-Error "LockTier Windows service is still registered but LockTier.Service.exe was not found in Program Files. Re-run LockTier-Setup.exe --uninstall as Administrator."
                     exit 1
                 }
                 Start-Sleep -Milliseconds 500
