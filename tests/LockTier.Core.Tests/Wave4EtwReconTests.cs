@@ -31,9 +31,8 @@ public sealed class Wave4EtwReconTests
     [InlineData(0, "System", "")]
     [InlineData(4, "System", "")]
     [InlineData(1024, "svchost.exe", @"C:\Windows\System32\svchost.exe")]
-    [InlineData(1025, "MsMpEng.exe", @"C:\ProgramData\Microsoft\Windows Defender\Platform\MsMpEng.exe")]
+    [InlineData(1025, "MsMpEng.exe", @"C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.24090.11-0\MsMpEng.exe")]
     [InlineData(1026, "WmiPrvSE.exe", @"C:\Windows\System32\wbem\WmiPrvSE.exe")]
-    [InlineData(1027, "customtool.exe", @"C:\Windows\System32\customtool.exe")]
     [InlineData(1028, "LockTier.Service.exe", @"C:\Program Files\LockTier\LockTier.Service.exe")]
     [InlineData(1029, "locktierd", "/usr/local/bin/locktierd")]
     [InlineData(1030, "locktier-neurald", "/usr/local/bin/locktier-neurald")]
@@ -281,5 +280,92 @@ public sealed class Wave4EtwReconTests
 
         sentinel.Stop();
         Assert.False(sentinel.IsRunning);
+    }
+
+    [Theory]
+    [InlineData(2001, "svchost.exe", @"C:\Temp\svchost.exe")]
+    [InlineData(2002, "payload.exe", @"C:\Temp\Windows\System32\payload.exe")]
+    [InlineData(2003, "svchost.exe", @"C:\Temp\Windows\System32\svchost.exe")]
+    [InlineData(2004, "locktier-agent.exe", @"C:\Temp\locktier-agent.exe")]
+    [InlineData(2005, "powershell.exe", @"C:\Windows\System32\powershell.exe")]
+    [InlineData(2006, "cmd.exe", @"C:\Windows\System32\cmd.exe")]
+    [InlineData(2007, "wmic.exe", @"C:\Windows\System32\wbem\WMIC.exe")]
+    [InlineData(2008, "reg.exe", @"C:\Windows\System32\reg.exe")]
+    [InlineData(2009, "cscript.exe", @"C:\Windows\System32\cscript.exe")]
+    [InlineData(2010, "wscript.exe", @"C:\Windows\System32\wscript.exe")]
+    [InlineData(2011, "mshta.exe", @"C:\Windows\System32\mshta.exe")]
+    [InlineData(2012, "rundll32.exe", @"C:\Windows\System32\rundll32.exe")]
+    [InlineData(2013, "svchost.exe", "")]
+    public void Spoofed_names_unanchored_system32_and_lolbins_are_never_excluded(
+        int pid,
+        string processName,
+        string processPath)
+    {
+        Assert.False(LocalReconBurstDetector.IsExcludedProcess(pid, processName, processPath));
+    }
+
+    [Fact]
+    public void Real_canonical_svchost_is_excluded()
+    {
+        Assert.True(LocalReconBurstDetector.IsExcludedProcess(1200, "svchost.exe", @"C:\Windows\System32\svchost.exe"));
+    }
+
+    [Theory]
+    [InlineData(@"\REGISTRY\MACHINE\SOFTWARE\Microsoft\Cryptography")]
+    [InlineData(@"\REGISTRY\MACHINE\SOFTWARE\Microsoft\SQMClient")]
+    [InlineData(@"\REGISTRY\MACHINE\HARDWARE\DESCRIPTION\System\BIOS")]
+    [InlineData(@"\REGISTRY\MACHINE\SOFTWARE\Microsoft\Windows Defender")]
+    [InlineData(@"\REGISTRY\MACHINE\SYSTEM\CurrentControlSet\Control\FVE")]
+    [InlineData(@"\REGISTRY\MACHINE\SYSTEM\CurrentControlSet\Control\SecureBoot\State")]
+    [InlineData("MachineGuid")]
+    [InlineData("MachineId")]
+    [InlineData("SystemBiosVersion")]
+    [InlineData("BaseBoardProduct")]
+    public void Canonical_kernel_registry_paths_and_sensitive_value_names_match(string path)
+    {
+        Assert.True(LocalReconBurstDetector.IsSensitiveRegistryPath(path));
+    }
+
+    [Fact]
+    public void ProxyServer_is_dropped_and_dns_burst_with_fewer_than_5_reg_wmi_queries_does_not_fire()
+    {
+        Assert.False(LocalReconBurstDetector.IsSensitiveRegistryPath(
+            @"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings\ProxyServer"));
+
+        var now = BaseTime;
+        var detector = new LocalReconBurstDetector(() => now);
+        const int pid = 6543;
+        const string procName = "browser-helper.exe";
+        const string procPath = @"C:\Tools\browser-helper.exe";
+
+        // 2 proxy reads (ignored) + 2 real registry/WMI queries (< 5 threshold) + 20 DNS queries -> must NOT fire.
+        Assert.Null(detector.RecordEvent(new ReconEvent(pid, procName, procPath, ReconCategory.RegistryFingerprint, @"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings\ProxyServer", now)));
+        Assert.Null(detector.RecordEvent(new ReconEvent(pid, procName, procPath, ReconCategory.RegistryFingerprint, @"HKLM\Software\Microsoft\Windows\CurrentVersion\Internet Settings\ProxyServer", now.AddMilliseconds(50))));
+        Assert.Null(detector.RecordEvent(new ReconEvent(pid, procName, procPath, ReconCategory.RegistryFingerprint, @"HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid", now.AddMilliseconds(100))));
+        Assert.Null(detector.RecordEvent(new ReconEvent(pid, procName, procPath, ReconCategory.WmiRecon, "SELECT * FROM Win32_BIOS", now.AddMilliseconds(150))));
+
+        for (var i = 0; i < 20; i++)
+        {
+            var alert = detector.RecordEvent(new ReconEvent(
+                pid,
+                procName,
+                procPath,
+                ReconCategory.DnsRecon,
+                $"cdn-{i}.example.net",
+                now.AddMilliseconds(200 + (i * 50))));
+            Assert.Null(alert);
+        }
+    }
+
+    [Theory]
+    [InlineData("8.8.8.8")]
+    [InlineData("192.168.1.5")]
+    [InlineData("1.1.1.1")]
+    [InlineData("2001:4860:4860::8888")]
+    [InlineData("localhost")]
+    [InlineData("printer.local")]
+    public void IsSensitiveDnsQuery_rejects_raw_ip_literals_and_local_names(string domain)
+    {
+        Assert.False(LocalReconBurstDetector.IsSensitiveDnsQuery(domain));
     }
 }

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -21,6 +23,8 @@ namespace LockTier.Infrastructure.Windows.Etw;
 ///   <item>Always stops any stale <c>"LockTier-Recon-Sentinel"</c> ETW session before <c>StartTraceW</c>.</item>
 ///   <item>Never blocks inside the native ETW callback (enqueues into bounded <c>Channel&lt;ReconEvent&gt;</c>
 ///   of capacity 4096 with <see cref="BoundedChannelFullMode.DropOldest"/>).</item>
+///   <item>Native ETW delegates and logger-name unmanaged memory are rooted inside <c>RunProcessTraceLoop</c>
+///   and freed ONLY after <c>ProcessTrace</c> returns (preventing <c>CallbackOnCollectedDelegate</c>/UAF on stop timeout).</item>
 ///   <item>Gracefully degrades to <c>Unavailable (requires elevated service)</c> on
 ///   <c>ERROR_ACCESS_DENIED</c> (5), <c>ERROR_NO_SYSTEM_RESOURCES</c> (1450), or any startup failure.</item>
 ///   <item>Always calls <c>ControlTraceW(EVENT_TRACE_CONTROL_STOP)</c> and <c>CloseTrace</c> cleanly on
@@ -36,13 +40,35 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
     public static readonly Guid WmiActivityProviderId = new("1418ef04-b0b4-4623-bf7e-d74ab47bbdaa");
     public static readonly Guid DnsClientProviderId = new("1c95126e-7eea-49a9-a3fe-a378b03ddb4d");
 
+    // Exact Microsoft-Windows-Kernel-Registry manifest keywords (verified via `wevtutil gp Microsoft-Windows-Kernel-Registry`):
+    //   CloseKey      (Event ID 13): 0x0001
+    //   QueryValueKey (Event ID  7): 0x0400
+    //   CreateKey     (Event ID  1): 0x1000
+    //   OpenKey       (Event ID  2): 0x2000
+    internal const ulong KernelRegistryKeywordMask = 0x0000_0000_0000_3401UL;
+
+    internal const ushort KernelRegistryCreateKeyEventId = 1;
+    internal const ushort KernelRegistryOpenKeyEventId = 2;
+    internal const ushort KernelRegistryCloseKeyLegacyEventId = 4;
+    internal const ushort KernelRegistryQueryValueKeyEventId = 7;
+    internal const ushort KernelRegistryCloseKeyEventId = 13;
+
+    internal const ushort WmiOperationNewEventId = 11;
+
     private const ushort DnsQueryStartedEventId = 3006;
     private const ushort DnsQueryCompletedEventId = 3008;
+
+    private const ushort EventHeaderFlag32BitHeader = 0x0020;
+    private const ushort EventHeaderFlag64BitHeader = 0x0040;
 
     private const int ChannelCapacity = 4096;
     private const int MaxUserDataScanBytes = 2048;
     private const int MaxPidCacheEntries = 512;
+    private const int MaxRegistryKeyObjectCacheEntries = 4096;
     private const long PidCacheTtlMs = 30_000;
+    private const long PidNegativeCacheTtlMs = 1_000;
+
+    private const uint ProcessQueryLimitedInformation = 0x1000;
 
     private const uint ErrorSuccess = 0;
     private const uint ErrorAccessDenied = 5;
@@ -56,19 +82,20 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
     private const uint ProcessTraceModeEventRecord = 0x10000000;
     private const byte TraceLevelInformation = 4;
     private const ulong InvalidProcessTraceHandle = unchecked((ulong)-1);
+    private const ulong InvalidProcessTraceHandle32 = 0x0000_0000_FFFF_FFFFUL;
 
     private readonly object _sync = new();
     private readonly LocalReconBurstDetector _detector;
     private readonly Action<string>? _logMessage;
     private readonly int _ownPid = Environment.ProcessId;
     private readonly Dictionary<int, CachedProcessIdentity> _pidCache = new();
+    private readonly RegistryKeyObjectCache _registryKeyCache = new(MaxRegistryKeyObjectCacheEntries);
+    private readonly byte[] _userDataScratch = new byte[MaxUserDataScanBytes];
 
     private Channel<RawReconTelemetry>? _channel;
     private CancellationTokenSource? _cts;
     private Task? _consumerTask;
     private Thread? _processTraceThread;
-    private EventRecordCallbackDelegate? _pinnedCallback;
-    private IntPtr _loggerNamePtr;
     private ulong _sessionHandle;
     private ulong _traceHandle = InvalidProcessTraceHandle;
     private bool _loggedUnavailableOnce;
@@ -111,7 +138,9 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
             // before calling StartTraceW so we never leak Windows' 64 system-wide ETW sessions.
             StopSessionByNameBestEffort();
 
-            var propsBuffer = AllocateTracePropertiesBuffer(out var propsSize);
+            var propsBuffer = AllocateTracePropertiesBuffer(out _);
+            var loggerNamePtr = IntPtr.Zero;
+            var handedOffToTraceThread = false;
             try
             {
                 var startStatus = StartTraceW(out var sessionHandle, SessionName, propsBuffer);
@@ -126,26 +155,43 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
 
                 _sessionHandle = sessionHandle;
 
-                EnableProviderBestEffort(sessionHandle, KernelRegistryProviderId, TraceLevelInformation, ulong.MaxValue);
-                EnableProviderBestEffort(sessionHandle, WmiActivityProviderId, TraceLevelInformation, ulong.MaxValue);
-                EnableProviderBestEffort(sessionHandle, DnsClientProviderId, TraceLevelInformation, ulong.MaxValue);
+                var regStatus = EnableProvider(sessionHandle, KernelRegistryProviderId, TraceLevelInformation, KernelRegistryKeywordMask);
+                var wmiStatus = EnableProvider(sessionHandle, WmiActivityProviderId, TraceLevelInformation, ulong.MaxValue);
+                var dnsStatus = EnableProvider(sessionHandle, DnsClientProviderId, TraceLevelInformation, ulong.MaxValue);
 
-                _pinnedCallback = OnNativeEventRecord;
-                _loggerNamePtr = Marshal.StringToHGlobalUni(SessionName);
+                var enabledCount =
+                    (regStatus == ErrorSuccess ? 1 : 0) +
+                    (wmiStatus == ErrorSuccess ? 1 : 0) +
+                    (dnsStatus == ErrorSuccess ? 1 : 0);
+
+                if (enabledCount == 0)
+                {
+                    StopSessionLocked();
+                    MarkUnavailable(
+                        $"Unavailable (ETW provider enable failed: reg={regStatus}, wmi={wmiStatus}, dns={dnsStatus})",
+                        regStatus);
+                    return;
+                }
+
+                EventRecordCallbackDelegate eventCallback = OnNativeEventRecord;
+                EventTraceBufferCallbackDelegate bufferCallback = OnNativeBufferCallback;
+                loggerNamePtr = Marshal.StringToHGlobalUni(SessionName);
 
                 var logFile = new EventTraceLogfileW
                 {
-                    LoggerName = _loggerNamePtr,
+                    LoggerName = loggerNamePtr,
                     ProcessTraceMode = ProcessTraceModeRealTime | ProcessTraceModeEventRecord,
-                    EventRecordCallback = Marshal.GetFunctionPointerForDelegate(_pinnedCallback),
+                    BufferCallback = Marshal.GetFunctionPointerForDelegate(bufferCallback),
+                    EventRecordCallback = Marshal.GetFunctionPointerForDelegate(eventCallback),
                 };
 
                 var traceHandle = OpenTraceW(ref logFile);
-                if (traceHandle == InvalidProcessTraceHandle)
+                if (IsInvalidTraceHandle(traceHandle))
                 {
                     var openErr = (uint)Marshal.GetLastWin32Error();
+                    GC.KeepAlive(eventCallback);
+                    GC.KeepAlive(bufferCallback);
                     StopSessionLocked();
-                    FreeNativeResourcesLocked();
                     MarkUnavailable("Unavailable (requires elevated service)", openErr);
                     return;
                 }
@@ -163,26 +209,40 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
                 var reader = _channel.Reader;
                 _consumerTask = Task.Run(() => ConsumeLoopAsync(reader, ct), CancellationToken.None);
 
-                _processTraceThread = new Thread(() => RunProcessTraceLoop(traceHandle))
+                _isAvailable = true;
+                _isRunning = true;
+                _statusText = enabledCount == 3
+                    ? "Active (ETW real-time)"
+                    : $"Degraded (ETW partial: {enabledCount}/3 providers)";
+
+                var capturedLoggerNamePtr = loggerNamePtr;
+                _processTraceThread = new Thread(() =>
+                    RunProcessTraceLoop(traceHandle, eventCallback, bufferCallback, capturedLoggerNamePtr))
                 {
                     IsBackground = true,
                     Name = "LockTier-ETW-Recon",
                 };
                 _processTraceThread.Start();
+                handedOffToTraceThread = true;
 
-                _isAvailable = true;
-                _isRunning = true;
-                _statusText = "Active (ETW real-time)";
-                _logMessage?.Invoke($"Windows ETW Local Recon Sentinel started on session '{SessionName}'.");
+                _logMessage?.Invoke(
+                    enabledCount == 3
+                        ? $"Windows ETW Local Recon Sentinel started on session '{SessionName}'."
+                        : $"Windows ETW Local Recon Sentinel started in degraded mode ({enabledCount}/3 providers: reg={regStatus}, wmi={wmiStatus}, dns={dnsStatus}).");
             }
             catch (Exception ex)
             {
                 StopSessionLocked();
-                FreeNativeResourcesLocked();
+                CloseTraceLocked();
                 MarkUnavailable("Unavailable (requires elevated service)", logCode: null, ex);
             }
             finally
             {
+                if (!handedOffToTraceThread && loggerNamePtr != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(loggerNamePtr);
+                }
+
                 if (propsBuffer != IntPtr.Zero)
                 {
                     Marshal.FreeHGlobal(propsBuffer);
@@ -199,7 +259,7 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
 
         lock (_sync)
         {
-            if (!_isRunning && _sessionHandle == 0 && _traceHandle == InvalidProcessTraceHandle)
+            if (!_isRunning && _sessionHandle == 0 && IsInvalidTraceHandle(_traceHandle))
             {
                 return;
             }
@@ -216,7 +276,7 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
             _channel?.Writer.TryComplete();
             _channel = null;
 
-            // Stop session and close trace handle FIRST so ProcessTrace unblocks immediately.
+            // Stop session and close trace handle FIRST so BufferCallback returns 0 and ProcessTrace exits immediately.
             StopSessionLocked();
             CloseTraceLocked();
 
@@ -243,10 +303,8 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
             try { consumerTask.Wait(TimeSpan.FromSeconds(1)); } catch { }
         }
 
-        lock (_sync)
-        {
-            FreeNativeResourcesLocked();
-        }
+        // NOTE: Never free eventCallback, bufferCallback, or loggerNamePtr here!
+        // RunProcessTraceLoop owns them and releases them in its finally block AFTER ProcessTrace returns.
     }
 
     public void Dispose()
@@ -264,7 +322,11 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
         Stop();
     }
 
-    private static void RunProcessTraceLoop(ulong traceHandle)
+    private void RunProcessTraceLoop(
+        ulong traceHandle,
+        EventRecordCallbackDelegate eventCallback,
+        EventTraceBufferCallbackDelegate bufferCallback,
+        IntPtr loggerNamePtr)
     {
         try
         {
@@ -275,7 +337,34 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
         {
             // Never allow native ETW thread exceptions to crash the host service.
         }
+        finally
+        {
+            // Keep both unmanaged callback delegates rooted until AFTER ProcessTrace has returned.
+            GC.KeepAlive(eventCallback);
+            GC.KeepAlive(bufferCallback);
+
+            if (loggerNamePtr != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(loggerNamePtr);
+            }
+
+            // If the ETW session was stopped externally while we were running, reflect the stopped state.
+            lock (_sync)
+            {
+                if (_traceHandle == traceHandle)
+                {
+                    _traceHandle = InvalidProcessTraceHandle;
+                    _isRunning = false;
+                    if (_isAvailable)
+                    {
+                        _statusText = "Stopped";
+                    }
+                }
+            }
+        }
     }
+
+    private uint OnNativeBufferCallback(IntPtr logFile) => _isRunning ? 1u : 0u;
 
     private void OnNativeEventRecord(IntPtr eventRecordPtr)
     {
@@ -293,31 +382,84 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
         try
         {
             var record = Marshal.PtrToStructure<EventRecord>(eventRecordPtr);
-            var pid = unchecked((int)record.EventHeader.ProcessId);
-            if (pid <= 4 || pid == _ownPid)
+            if (record.UserData == IntPtr.Zero || record.UserDataLength < 4)
             {
                 return;
             }
 
-            if (record.UserData == IntPtr.Zero || record.UserDataLength < 8)
-            {
-                return;
-            }
+            var copyLen = Math.Min((int)record.UserDataLength, MaxUserDataScanBytes);
+            Marshal.Copy(record.UserData, _userDataScratch, 0, copyLen);
+            var userDataSpan = new ReadOnlySpan<byte>(_userDataScratch, 0, copyLen);
 
             var providerId = record.EventHeader.ProviderId;
+            var eventId = record.EventHeader.EventDescriptor.Id;
+            var pid = unchecked((int)record.EventHeader.ProcessId);
+
             ReconCategory category;
+            string? target;
+
             if (providerId == KernelRegistryProviderId)
             {
+                if (pid <= 4 || pid == _ownPid)
+                {
+                    return;
+                }
+
+                var pointerSize = ResolveEventPointerSize(record.EventHeader.Flags);
+                target = ProcessKernelRegistryEvent(_registryKeyCache, eventId, userDataSpan, pointerSize);
+                if (target is null)
+                {
+                    return;
+                }
+
                 category = ReconCategory.RegistryFingerprint;
             }
             else if (providerId == WmiActivityProviderId)
             {
+                string? parsedOperation = null;
+                if (eventId == WmiOperationNewEventId &&
+                    TryParseWmiActivityEvent11(userDataSpan, out var clientPid, out parsedOperation) &&
+                    clientPid != 0)
+                {
+                    pid = unchecked((int)clientPid);
+                }
+
+                if (pid <= 4 || pid == _ownPid)
+                {
+                    return;
+                }
+
+                if (!string.IsNullOrEmpty(parsedOperation) &&
+                    LocalReconBurstDetector.IsSensitiveWmiQuery(parsedOperation))
+                {
+                    target = parsedOperation;
+                }
+                else
+                {
+                    target = ExtractSensitiveTargetFromSpan(ReconCategory.WmiRecon, userDataSpan);
+                }
+
+                if (target is null)
+                {
+                    return;
+                }
+
                 category = ReconCategory.WmiRecon;
             }
             else if (providerId == DnsClientProviderId)
             {
-                var eventId = record.EventHeader.EventDescriptor.Id;
+                if (pid <= 4 || pid == _ownPid)
+                {
+                    return;
+                }
+
                 if (eventId != DnsQueryStartedEventId && eventId != DnsQueryCompletedEventId)
+                {
+                    return;
+                }
+
+                target = ExtractSensitiveTargetFromSpan(ReconCategory.DnsRecon, userDataSpan);
+                if (target is null)
                 {
                     return;
                 }
@@ -325,15 +467,6 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
                 category = ReconCategory.DnsRecon;
             }
             else
-            {
-                return;
-            }
-
-            var target = ExtractSensitiveTargetFromUserData(
-                category,
-                record.UserData,
-                Math.Min((int)record.UserDataLength, MaxUserDataScanBytes));
-            if (target is null)
             {
                 return;
             }
@@ -387,10 +520,13 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
     private (string ProcessName, string ProcessPath) ResolveProcessIdentityCached(int pid)
     {
         var nowTick = Environment.TickCount64;
-        if (_pidCache.TryGetValue(pid, out var cached) &&
-            unchecked(nowTick - cached.CachedAtTick) < PidCacheTtlMs)
+        if (_pidCache.TryGetValue(pid, out var cached))
         {
-            return (cached.ProcessName, cached.ProcessPath);
+            var ttl = cached.IsNegative ? PidNegativeCacheTtlMs : PidCacheTtlMs;
+            if (unchecked(nowTick - cached.CachedAtTick) < ttl)
+            {
+                return (cached.ProcessName, cached.ProcessPath);
+            }
         }
 
         if (_pidCache.Count >= MaxPidCacheEntries)
@@ -400,26 +536,240 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
 
         var name = string.Empty;
         var path = string.Empty;
-        try
+
+        if (OperatingSystem.IsWindows() && TryQueryFullProcessImageName(pid, out var fullPath))
         {
-            using var proc = Process.GetProcessById(pid);
-            name = proc.ProcessName;
+            path = fullPath;
+            name = Path.GetFileName(fullPath);
+        }
+        else
+        {
             try
             {
-                path = proc.MainModule?.FileName ?? string.Empty;
+                using var proc = Process.GetProcessById(pid);
+                name = proc.ProcessName;
+                try
+                {
+                    path = proc.MainModule?.FileName ?? string.Empty;
+                }
+                catch
+                {
+                    path = string.Empty;
+                }
             }
             catch
             {
-                path = string.Empty;
+                // Process may have exited or be inaccessible.
+            }
+        }
+
+        var isNegative = string.IsNullOrEmpty(path);
+        _pidCache[pid] = new CachedProcessIdentity(name, path, nowTick, isNegative);
+        return (name, path);
+    }
+
+    private static bool TryQueryFullProcessImageName(int pid, out string fullPath)
+    {
+        fullPath = string.Empty;
+        if (pid <= 0)
+        {
+            return false;
+        }
+
+        var handle = OpenProcess(ProcessQueryLimitedInformation, inheritHandle: false, unchecked((uint)pid));
+        if (handle == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        try
+        {
+            var buffer = ArrayPool<char>.Shared.Rent(1024);
+            try
+            {
+                var length = (uint)buffer.Length;
+                if (QueryFullProcessImageNameW(handle, 0, buffer, ref length) && length > 0 && length <= buffer.Length)
+                {
+                    fullPath = new string(buffer, 0, (int)length);
+                    return true;
+                }
+            }
+            finally
+            {
+                ArrayPool<char>.Shared.Return(buffer);
             }
         }
         catch
         {
-            // Process may have exited or be protected.
+        }
+        finally
+        {
+            _ = CloseHandle(handle);
         }
 
-        _pidCache[pid] = new CachedProcessIdentity(name, path, nowTick);
-        return (name, path);
+        return false;
+    }
+
+    /// <summary>
+    /// Parses the structured <c>UserData</c> layout of <c>Microsoft-Windows-WMI-Activity</c> Event ID 11
+    /// (<c>Operation_New</c>):
+    /// <c>CorrelationId</c> (UTF-16Z), <c>GroupOperationId</c> (u32), <c>OperationId</c> (u32),
+    /// <c>Operation</c> (UTF-16Z), <c>ClientMachine</c> (UTF-16Z), <c>ClientMachineFQDN</c> (UTF-16Z),
+    /// <c>User</c> (UTF-16Z), <c>ClientProcessId</c> (u32).
+    /// </summary>
+    internal static bool TryParseWmiActivityEvent11(
+        ReadOnlySpan<byte> userData,
+        out uint clientProcessId,
+        out string? operation)
+    {
+        clientProcessId = 0;
+        operation = null;
+
+        var offset = 0;
+        // 1. CorrelationId (UTF-16Z)
+        if (!TrySkipUtf16Z(userData, ref offset))
+        {
+            return false;
+        }
+
+        // 2. GroupOperationId (u32) + 3. OperationId (u32)
+        if (offset + 8 > userData.Length)
+        {
+            return false;
+        }
+
+        offset += 8;
+
+        // 4. Operation (UTF-16Z)
+        if (!TryReadUtf16Z(userData, ref offset, out var opStr))
+        {
+            return false;
+        }
+
+        // 5. ClientMachine (UTF-16Z)
+        if (!TrySkipUtf16Z(userData, ref offset))
+        {
+            return false;
+        }
+
+        // 6. ClientMachineFQDN (UTF-16Z)
+        if (!TrySkipUtf16Z(userData, ref offset))
+        {
+            return false;
+        }
+
+        // 7. User (UTF-16Z)
+        if (!TrySkipUtf16Z(userData, ref offset))
+        {
+            return false;
+        }
+
+        // 8. ClientProcessId (u32)
+        if (offset + 4 > userData.Length)
+        {
+            return false;
+        }
+
+        clientProcessId = BinaryPrimitives.ReadUInt32LittleEndian(userData.Slice(offset, 4));
+        operation = opStr;
+        return true;
+    }
+
+    /// <summary>
+    /// Correlates <c>Microsoft-Windows-Kernel-Registry</c> <c>OpenKey</c>/<c>CreateKey</c>,
+    /// <c>CloseKey</c>, and <c>QueryValueKey</c> events via a bounded <c>KeyObject -&gt; KeyPath</c> LRU cache.
+    /// </summary>
+    internal static string? ProcessKernelRegistryEvent(
+        RegistryKeyObjectCache keyCache,
+        ushort eventId,
+        ReadOnlySpan<byte> userData,
+        int pointerSize = 8)
+    {
+        if (pointerSize != 4 && pointerSize != 8)
+        {
+            pointerSize = IntPtr.Size;
+        }
+
+        if (eventId is KernelRegistryCloseKeyEventId or KernelRegistryCloseKeyLegacyEventId)
+        {
+            if (TryReadPointerValue(userData, 0, pointerSize, out var closeKeyObj) && closeKeyObj != 0)
+            {
+                keyCache.Remove(closeKeyObj);
+            }
+
+            return null;
+        }
+
+        if (eventId is KernelRegistryCreateKeyEventId or KernelRegistryOpenKeyEventId)
+        {
+            // Layout: BaseObject (ptr), KeyObject (ptr), Status (u32), Disposition (u32), BaseName (UTF-16Z), RelativeName (UTF-16Z)
+            var minHeaderBytes = (pointerSize * 2) + 8;
+            if (userData.Length >= minHeaderBytes + 2 &&
+                TryReadPointerValue(userData, pointerSize, pointerSize, out var keyObject))
+            {
+                var offset = minHeaderBytes;
+                if (TryReadUtf16Z(userData, ref offset, out var baseName))
+                {
+                    var relativeName = string.Empty;
+                    if (offset < userData.Length)
+                    {
+                        _ = TryReadUtf16Z(userData, ref offset, out relativeName);
+                    }
+
+                    var keyPath = CombineRegistryKeyPath(baseName, relativeName);
+                    if (keyObject != 0 && !string.IsNullOrEmpty(keyPath))
+                    {
+                        keyCache.Set(keyObject, keyPath);
+                    }
+
+                    if (!string.IsNullOrEmpty(keyPath) &&
+                        LocalReconBurstDetector.IsSensitiveRegistryPath(keyPath))
+                    {
+                        return keyPath;
+                    }
+
+                    return null;
+                }
+            }
+
+            return ExtractSensitiveTargetFromSpan(ReconCategory.RegistryFingerprint, userData);
+        }
+
+        if (eventId == KernelRegistryQueryValueKeyEventId)
+        {
+            // Layout: KeyObject (ptr), Status (u32), Type (u32), DataSize (u32), ValueName (UTF-16Z), ...
+            var minHeaderBytes = pointerSize + 12;
+            if (userData.Length >= minHeaderBytes + 2 &&
+                TryReadPointerValue(userData, 0, pointerSize, out var keyObject))
+            {
+                var offset = minHeaderBytes;
+                if (TryReadUtf16Z(userData, ref offset, out var valueName))
+                {
+                    if (keyObject != 0 && keyCache.TryGet(keyObject, out var keyPath))
+                    {
+                        var combined = string.IsNullOrEmpty(valueName)
+                            ? keyPath
+                            : $"{keyPath.TrimEnd('\\')}\\{valueName}";
+                        if (LocalReconBurstDetector.IsSensitiveRegistryPath(combined))
+                        {
+                            return combined;
+                        }
+                    }
+
+                    if (!string.IsNullOrEmpty(valueName) &&
+                        LocalReconBurstDetector.IsSensitiveRegistryPath(valueName))
+                    {
+                        return valueName;
+                    }
+
+                    return null;
+                }
+            }
+
+            return ExtractSensitiveTargetFromSpan(ReconCategory.RegistryFingerprint, userData);
+        }
+
+        return ExtractSensitiveTargetFromSpan(ReconCategory.RegistryFingerprint, userData);
     }
 
     /// <summary>
@@ -436,9 +786,16 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
             return null;
         }
 
-        var buffer = new byte[byteLength];
-        Marshal.Copy(userDataPtr, buffer, 0, byteLength);
-        return ExtractSensitiveTargetFromSpan(category, buffer);
+        var rented = ArrayPool<byte>.Shared.Rent(byteLength);
+        try
+        {
+            Marshal.Copy(userDataPtr, rented, 0, byteLength);
+            return ExtractSensitiveTargetFromSpan(category, new ReadOnlySpan<byte>(rented, 0, byteLength));
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     public static string? ExtractSensitiveTargetFromSpan(ReconCategory category, ReadOnlySpan<byte> data)
@@ -449,45 +806,55 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
         }
 
         // DNS-Client events 3006/3008 place QueryName as a null-terminated UTF-16LE string at offset 0.
+        // Always return directly here so rejected localhost/.local/IP queries NEVER fall through
+        // to extract ServerList (8.8.8.8) or QueryResults (192.168.1.5).
         if (category == ReconCategory.DnsRecon)
         {
             var firstStr = ReadNullTerminatedUtf16(data, 0);
-            if (!string.IsNullOrEmpty(firstStr) && LocalReconBurstDetector.IsSensitiveDnsQuery(firstStr))
-            {
-                return firstStr;
-            }
+            return !string.IsNullOrEmpty(firstStr) && LocalReconBurstDetector.IsSensitiveDnsQuery(firstStr)
+                ? firstStr
+                : null;
         }
 
-        // Scan aligned 2-byte offsets for printable UTF-16LE runs (Kernel-Registry paths & WMI WQL queries).
-        var charCount = data.Length / 2;
-        var runStart = -1;
-        for (var i = 0; i <= charCount; i++)
+        // Scan both even (0) and odd (1) byte alignments for printable UTF-16LE runs without
+        // allocating managed strings for non-matching events.
+        for (var alignment = 0; alignment <= 1; alignment++)
         {
-            var ch = i < charCount
-                ? (char)(data[i * 2] | (data[i * 2 + 1] << 8))
-                : '\0';
+            var aligned = data.Slice(alignment);
+            var charCount = aligned.Length / 2;
+            var runStart = -1;
+            for (var i = 0; i <= charCount; i++)
+            {
+                var ch = i < charCount
+                    ? (char)(aligned[i * 2] | (aligned[(i * 2) + 1] << 8))
+                    : '\0';
 
-            var isPrintable = ch >= 0x20 && ch <= 0x7E;
-            if (isPrintable)
-            {
-                if (runStart < 0)
+                var isPrintable = ch >= 0x20 && ch <= 0x7E;
+                if (isPrintable)
                 {
-                    runStart = i;
-                }
-            }
-            else if (runStart >= 0)
-            {
-                var runLen = i - runStart;
-                if (runLen >= 6)
-                {
-                    var candidate = Encoding.Unicode.GetString(data.Slice(runStart * 2, runLen * 2));
-                    if (LocalReconBurstDetector.IsSensitiveTarget(category, candidate))
+                    if (runStart < 0)
                     {
-                        return candidate;
+                        runStart = i;
                     }
                 }
+                else if (runStart >= 0)
+                {
+                    var runLen = i - runStart;
+                    if (runLen >= 4)
+                    {
+                        var runBytes = aligned.Slice(runStart * 2, runLen * 2);
+                        if (LocalReconBurstDetector.ContainsSensitiveMarkerUtf16Le(category, runBytes))
+                        {
+                            var candidate = Encoding.Unicode.GetString(runBytes);
+                            if (LocalReconBurstDetector.IsSensitiveTarget(category, candidate))
+                            {
+                                return candidate;
+                            }
+                        }
+                    }
 
-                runStart = -1;
+                    runStart = -1;
+                }
             }
         }
 
@@ -498,24 +865,120 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
     {
         var maxChars = (data.Length - byteOffset) / 2;
         var len = 0;
+        var hasDot = false;
         while (len < maxChars)
         {
             var idx = byteOffset + (len * 2);
-            if (data[idx] == 0 && data[idx + 1] == 0)
+            var b0 = data[idx];
+            var b1 = data[idx + 1];
+            if (b0 == 0 && b1 == 0)
             {
                 break;
+            }
+
+            if (b0 == (byte)'.' && b1 == 0)
+            {
+                hasDot = true;
             }
 
             len++;
         }
 
-        if (len < 4)
+        if (len < 4 || !hasDot)
         {
             return null;
         }
 
         return Encoding.Unicode.GetString(data.Slice(byteOffset, len * 2));
     }
+
+    private static bool TrySkipUtf16Z(ReadOnlySpan<byte> data, ref int offset)
+    {
+        var pos = offset;
+        while (pos + 1 < data.Length)
+        {
+            if (data[pos] == 0 && data[pos + 1] == 0)
+            {
+                offset = pos + 2;
+                return true;
+            }
+
+            pos += 2;
+        }
+
+        return false;
+    }
+
+    private static bool TryReadUtf16Z(ReadOnlySpan<byte> data, ref int offset, out string value)
+    {
+        var start = offset;
+        var pos = start;
+        while (pos + 1 < data.Length)
+        {
+            if (data[pos] == 0 && data[pos + 1] == 0)
+            {
+                value = pos > start
+                    ? Encoding.Unicode.GetString(data.Slice(start, pos - start))
+                    : string.Empty;
+                offset = pos + 2;
+                return true;
+            }
+
+            pos += 2;
+        }
+
+        value = string.Empty;
+        return false;
+    }
+
+    private static bool TryReadPointerValue(ReadOnlySpan<byte> data, int offset, int pointerSize, out ulong value)
+    {
+        value = 0;
+        if (offset < 0 || offset + pointerSize > data.Length)
+        {
+            return false;
+        }
+
+        value = pointerSize == 4
+            ? BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(offset, 4))
+            : BinaryPrimitives.ReadUInt64LittleEndian(data.Slice(offset, 8));
+        return true;
+    }
+
+    private static string CombineRegistryKeyPath(string baseName, string relativeName)
+    {
+        var b = baseName.Trim();
+        var r = relativeName.Trim();
+        if (b.Length == 0)
+        {
+            return r;
+        }
+
+        if (r.Length == 0)
+        {
+            return b;
+        }
+
+        return $"{b.TrimEnd('\\')}\\{r.TrimStart('\\')}";
+    }
+
+    private static int ResolveEventPointerSize(ushort headerFlags)
+    {
+        if ((headerFlags & EventHeaderFlag64BitHeader) != 0)
+        {
+            return 8;
+        }
+
+        if ((headerFlags & EventHeaderFlag32BitHeader) != 0)
+        {
+            return 4;
+        }
+
+        return IntPtr.Size;
+    }
+
+    private static bool IsInvalidTraceHandle(ulong handle) =>
+        handle == 0 || handle == InvalidProcessTraceHandle || handle == InvalidProcessTraceHandle32;
 
     private void MarkUnavailable(string statusText, uint? logCode, Exception? exception = null)
     {
@@ -537,10 +1000,10 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
         }
     }
 
-    private static void EnableProviderBestEffort(ulong sessionHandle, Guid providerId, byte level, ulong matchAnyKeyword)
+    private static uint EnableProvider(ulong sessionHandle, Guid providerId, byte level, ulong matchAnyKeyword)
     {
         var guid = providerId;
-        _ = EnableTraceEx2(
+        return EnableTraceEx2(
             sessionHandle,
             ref guid,
             EventControlCodeEnableProvider,
@@ -577,7 +1040,7 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
     {
         var handle = _traceHandle;
         _traceHandle = InvalidProcessTraceHandle;
-        if (handle != InvalidProcessTraceHandle && handle != 0)
+        if (!IsInvalidTraceHandle(handle))
         {
             try
             {
@@ -587,17 +1050,6 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
             {
             }
         }
-    }
-
-    private void FreeNativeResourcesLocked()
-    {
-        if (_loggerNamePtr != IntPtr.Zero)
-        {
-            Marshal.FreeHGlobal(_loggerNamePtr);
-            _loggerNamePtr = IntPtr.Zero;
-        }
-
-        _pinnedCallback = null;
     }
 
     private static void StopSessionByNameBestEffort()
@@ -656,6 +1108,68 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
         return buffer;
     }
 
+    /// <summary>
+    /// Bounded LRU cache mapping kernel registry <c>KeyObject</c> pointers to full key paths.
+    /// </summary>
+    internal sealed class RegistryKeyObjectCache
+    {
+        private readonly int _capacity;
+        private readonly Dictionary<ulong, LinkedListNode<(ulong KeyObject, string KeyPath)>> _map;
+        private readonly LinkedList<(ulong KeyObject, string KeyPath)> _lru = new();
+
+        public RegistryKeyObjectCache(int capacity = MaxRegistryKeyObjectCacheEntries)
+        {
+            _capacity = Math.Max(1, capacity);
+            _map = new Dictionary<ulong, LinkedListNode<(ulong KeyObject, string KeyPath)>>(Math.Min(_capacity, 256));
+        }
+
+        public int Count => _map.Count;
+
+        public void Set(ulong keyObject, string keyPath)
+        {
+            if (_map.TryGetValue(keyObject, out var existing))
+            {
+                existing.Value = (keyObject, keyPath);
+                _lru.Remove(existing);
+                _lru.AddFirst(existing);
+                return;
+            }
+
+            var node = new LinkedListNode<(ulong KeyObject, string KeyPath)>((keyObject, keyPath));
+            _lru.AddFirst(node);
+            _map[keyObject] = node;
+
+            while (_map.Count > _capacity && _lru.Last is { } oldest)
+            {
+                _lru.RemoveLast();
+                _map.Remove(oldest.Value.KeyObject);
+            }
+        }
+
+        public bool TryGet(ulong keyObject, out string keyPath)
+        {
+            if (_map.TryGetValue(keyObject, out var node))
+            {
+                _lru.Remove(node);
+                _lru.AddFirst(node);
+                keyPath = node.Value.KeyPath;
+                return true;
+            }
+
+            keyPath = string.Empty;
+            return false;
+        }
+
+        public void Remove(ulong keyObject)
+        {
+            if (_map.TryGetValue(keyObject, out var node))
+            {
+                _lru.Remove(node);
+                _map.Remove(keyObject);
+            }
+        }
+    }
+
     private readonly record struct RawReconTelemetry(
         int Pid,
         ReconCategory Category,
@@ -665,10 +1179,32 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
     private readonly record struct CachedProcessIdentity(
         string ProcessName,
         string ProcessPath,
-        long CachedAtTick);
+        long CachedAtTick,
+        bool IsNegative);
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     private delegate void EventRecordCallbackDelegate(IntPtr eventRecord);
+
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    private delegate uint EventTraceBufferCallbackDelegate(IntPtr logFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(
+        uint desiredAccess,
+        [MarshalAs(UnmanagedType.Bool)] bool inheritHandle,
+        uint processId);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryFullProcessImageNameW(
+        IntPtr hProcess,
+        uint dwFlags,
+        [Out] char[] lpExeName,
+        ref uint lpdwSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr hObject);
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern uint StartTraceW(

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Globalization;
+using System.Net;
 
 namespace LockTier.Core.RuntimeGuards;
 
@@ -115,6 +116,7 @@ public sealed class LocalReconBurstDetector
     public const int MaxTrackedPids = 512;
     public const int MultiCategoryDistinctQueryThreshold = 12;
     public const int MultiCategoryDistinctCategoryThreshold = 2;
+    public const int MinRegistryAndWmiForMultiCategory = 5;
     public const int RegistryAndWmiDistinctQueryThreshold = 25;
 
     private const int MaxEventsPerPid = 512;
@@ -123,12 +125,22 @@ public sealed class LocalReconBurstDetector
     private static readonly string[] SensitiveRegistryMarkers =
     [
         @"cryptography\machineguid",
+        @"\software\microsoft\cryptography",
         @"sqmclient\machineid",
+        @"\software\microsoft\sqmclient",
         @"hardware\description\system\bios",
         "bitlocker",
         "windows defender",
-        @"internet settings\proxyserver",
         "secureboot",
+        @"\control\secureboot",
+    ];
+
+    private static readonly string[] SensitiveRegistryValueNames =
+    [
+        "machineguid",
+        "machineid",
+        "systembiosversion",
+        "baseboardproduct",
     ];
 
     private static readonly string[] SensitiveWmiMarkers =
@@ -143,24 +155,37 @@ public sealed class LocalReconBurstDetector
         "win32_networkadapterconfiguration",
     ];
 
-    private static readonly HashSet<string> ExcludedProcessNames = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> CanonicalSystem32HostNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "system",
-        "idle",
-        "locktier",
-        "locktierd",
-        "locktier-neurald",
-        "msmpeng",
-        "wmiprvse",
         "svchost",
-        "explorer",
+        "wmiprvse",
         "searchindexer",
-        "trustedinstaller",
-        "tiworker",
         "msiexec",
         "taskmgr",
         "perfmon",
     };
+
+    private static readonly string[] CanonicalWindowsDirs = BuildCanonicalDirs(
+        @"c:\windows\",
+        TryGetSpecialFolder(Environment.SpecialFolder.Windows));
+
+    private static readonly string[] CanonicalSystem32Dirs = BuildCanonicalDirs(
+        @"c:\windows\system32\",
+        TryGetSpecialFolder(Environment.SpecialFolder.System));
+
+    private static readonly string[] CanonicalWbemDirs = BuildCanonicalSubdirs(CanonicalSystem32Dirs, @"wbem\");
+    private static readonly string[] CanonicalServicingDirs = BuildCanonicalSubdirs(CanonicalWindowsDirs, @"servicing\");
+    private static readonly string[] CanonicalWinSxSDirs = BuildCanonicalSubdirs(CanonicalWindowsDirs, @"winsxs\");
+
+    private static readonly string[] CanonicalDefenderPlatformDirs = BuildCanonicalSubdirs(
+        BuildCanonicalDirs(@"c:\programdata\", TryGetSpecialFolder(Environment.SpecialFolder.CommonApplicationData)),
+        @"microsoft\windows defender\platform\");
+
+    private static readonly string[] CanonicalDefenderProgramFilesDirs = BuildCanonicalSubdirs(
+        BuildCanonicalDirs(@"c:\program files\", TryGetSpecialFolder(Environment.SpecialFolder.ProgramFiles)),
+        @"windows defender\");
+
+    private static readonly string[] CanonicalLockTierDirs = BuildCanonicalLockTierDirs();
 
     private static readonly HashSet<string> AiHarnessOrRuntimeProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -206,8 +231,6 @@ public sealed class LocalReconBurstDetector
         @"\anaconda",
         @"\miniconda",
     ];
-
-    private static readonly string? ResolvedSystem32Prefix = ResolveWindowsSystem32Prefix();
 
     private readonly object _sync = new();
     private readonly Func<DateTimeOffset> _utcNow;
@@ -301,7 +324,10 @@ public sealed class LocalReconBurstDetector
                 }
             }
 
-            var multiCategoryHit = distinctAll.Count >= MultiCategoryDistinctQueryThreshold &&
+            // Require >= 5 distinct Registry/WMI recon queries before DnsRecon can contribute
+            // to a multi-category burst (prevents noisy browser/IDE DNS + 1-2 reg reads from firing).
+            var multiCategoryHit = distinctRegWmiCount >= MinRegistryAndWmiForMultiCategory &&
+                                   distinctAll.Count >= MultiCategoryDistinctQueryThreshold &&
                                    distinctCategories.Count >= MultiCategoryDistinctCategoryThreshold;
             var regWmiHit = distinctRegWmiCount >= RegistryAndWmiDistinctQueryThreshold;
             if (!multiCategoryHit && !regWmiHit)
@@ -368,6 +394,72 @@ public sealed class LocalReconBurstDetector
             }
         }
 
+        if (ContainsRegistrySegment(normalized, @"\fve"))
+        {
+            return true;
+        }
+
+        foreach (var valueName in SensitiveRegistryValueNames)
+        {
+            if (MatchesRegistryValueName(normalized, valueName))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Zero-allocation ASCII case-insensitive UTF-16LE marker pre-filter for raw ETW spans so
+    /// non-matching events never allocate managed <see cref="string"/> instances.
+    /// </summary>
+    public static bool ContainsSensitiveMarkerUtf16Le(ReconCategory category, ReadOnlySpan<byte> utf16LeBytes)
+    {
+        if (utf16LeBytes.Length < 6)
+        {
+            return false;
+        }
+
+        if (category == ReconCategory.RegistryFingerprint)
+        {
+            foreach (var marker in SensitiveRegistryMarkers)
+            {
+                if (ContainsAsciiCaseInsensitiveUtf16Le(utf16LeBytes, marker, normalizeSlash: true))
+                {
+                    return true;
+                }
+            }
+
+            if (ContainsRegistrySegmentUtf16Le(utf16LeBytes, @"\fve"))
+            {
+                return true;
+            }
+
+            foreach (var valueName in SensitiveRegistryValueNames)
+            {
+                if (ContainsAsciiCaseInsensitiveUtf16Le(utf16LeBytes, valueName, normalizeSlash: true))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        if (category == ReconCategory.WmiRecon)
+        {
+            foreach (var marker in SensitiveWmiMarkers)
+            {
+                if (ContainsAsciiCaseInsensitiveUtf16Le(utf16LeBytes, marker, normalizeSlash: false))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         return false;
     }
 
@@ -403,6 +495,11 @@ public sealed class LocalReconBurstDetector
             return false;
         }
 
+        if (IPAddress.TryParse(trimmed, out _))
+        {
+            return false;
+        }
+
         if (trimmed == "localhost" ||
             trimmed.EndsWith(".localhost", StringComparison.Ordinal) ||
             trimmed.EndsWith(".local", StringComparison.Ordinal) ||
@@ -423,35 +520,76 @@ public sealed class LocalReconBurstDetector
             return true;
         }
 
-        var baseName = StripExeExtension(processName);
-        if (string.IsNullOrEmpty(baseName) && !string.IsNullOrWhiteSpace(processPath))
+        // Never exclude by filename alone when path is missing or outside canonical OS/LockTier dirs.
+        if (string.IsNullOrWhiteSpace(processPath))
         {
-            baseName = StripExeExtension(ExtractFileName(processPath));
+            return false;
         }
 
-        if (!string.IsNullOrEmpty(baseName))
+        var normalizedPath = NormalizePathForComparison(processPath);
+        if (normalizedPath.StartsWith(@"\\?\", StringComparison.Ordinal))
         {
-            if (ExcludedProcessNames.Contains(baseName) ||
-                baseName.StartsWith("locktier.", StringComparison.OrdinalIgnoreCase) ||
-                baseName.StartsWith("locktier-", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
+            normalizedPath = normalizedPath[4..];
         }
 
-        if (!string.IsNullOrWhiteSpace(processPath))
+        var lastSlash = normalizedPath.LastIndexOf('\\');
+        if (lastSlash < 0 || lastSlash + 1 >= normalizedPath.Length)
         {
-            var normalizedPath = NormalizePathForComparison(processPath);
-            if (normalizedPath.Contains(@"\windows\system32\", StringComparison.OrdinalIgnoreCase))
+            return false;
+        }
+
+        var dirWithSlash = normalizedPath[..(lastSlash + 1)];
+        var fileBaseName = StripExeExtension(normalizedPath[(lastSlash + 1)..]);
+        if (string.IsNullOrEmpty(fileBaseName))
+        {
+            return false;
+        }
+
+        // 1. Explicit verified OS host binaries directly under %SystemRoot%\System32\
+        //    (and %SystemRoot%\System32\wbem\ for WmiPrvSE.exe).
+        //    LOLBins (powershell, cmd, wmic, reg, cscript, wscript, mshta, rundll32) are NEVER excluded.
+        if (CanonicalSystem32HostNames.Contains(fileBaseName))
+        {
+            if (IsExactDir(dirWithSlash, CanonicalSystem32Dirs))
             {
                 return true;
             }
 
-            if (!string.IsNullOrEmpty(ResolvedSystem32Prefix) &&
-                normalizedPath.StartsWith(ResolvedSystem32Prefix, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(fileBaseName, "wmiprvse", StringComparison.OrdinalIgnoreCase) &&
+                IsExactDir(dirWithSlash, CanonicalWbemDirs))
             {
                 return true;
             }
+
+            return false;
+        }
+
+        // 2. explorer.exe directly under %SystemRoot%\
+        if (string.Equals(fileBaseName, "explorer", StringComparison.OrdinalIgnoreCase))
+        {
+            return IsExactDir(dirWithSlash, CanonicalWindowsDirs);
+        }
+
+        // 3. MsMpEng.exe under %ProgramData%\Microsoft\Windows Defender\Platform\ or %ProgramFiles%\Windows Defender\
+        if (string.Equals(fileBaseName, "msmpeng", StringComparison.OrdinalIgnoreCase))
+        {
+            return StartsWithAnyDir(dirWithSlash, CanonicalDefenderPlatformDirs) ||
+                   IsExactDir(dirWithSlash, CanonicalDefenderProgramFilesDirs);
+        }
+
+        // 4. TrustedInstaller.exe / TiWorker.exe under %SystemRoot%\servicing\ or %SystemRoot%\WinSxS\
+        if (string.Equals(fileBaseName, "trustedinstaller", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(fileBaseName, "tiworker", StringComparison.OrdinalIgnoreCase))
+        {
+            return IsExactDir(dirWithSlash, CanonicalServicingDirs) ||
+                   StartsWithAnyDir(dirWithSlash, CanonicalWinSxSDirs);
+        }
+
+        // 5. LockTier binaries verified strictly under canonical LockTier install/service paths
+        //    (NEVER bare locktier* filenames in C:\Temp\ or user Downloads).
+        if (IsLockTierBinaryName(fileBaseName))
+        {
+            return StartsWithAnyDir(dirWithSlash, CanonicalLockTierDirs);
         }
 
         return false;
@@ -663,7 +801,168 @@ public sealed class LocalReconBurstDetector
     private static string NormalizePathForComparison(string path) =>
         path.Trim().Replace('/', '\\').ToLowerInvariant();
 
-    private static string? ResolveWindowsSystem32Prefix()
+    private static bool ContainsRegistrySegment(string normalizedPath, string segmentWithLeadingBackslash)
+    {
+        var idx = normalizedPath.IndexOf(segmentWithLeadingBackslash, StringComparison.OrdinalIgnoreCase);
+        while (idx >= 0)
+        {
+            var end = idx + segmentWithLeadingBackslash.Length;
+            if (end == normalizedPath.Length || normalizedPath[end] == '\\')
+            {
+                return true;
+            }
+
+            idx = normalizedPath.IndexOf(segmentWithLeadingBackslash, idx + 1, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
+    }
+
+    private static bool MatchesRegistryValueName(string normalizedPath, string valueName)
+    {
+        if (normalizedPath.Equals(valueName, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var idx = normalizedPath.IndexOf(valueName, StringComparison.OrdinalIgnoreCase);
+        while (idx >= 0)
+        {
+            var startBoundary = idx == 0 || normalizedPath[idx - 1] == '\\';
+            var end = idx + valueName.Length;
+            var endBoundary = end == normalizedPath.Length || normalizedPath[end] == '\\';
+            if (startBoundary && endBoundary)
+            {
+                return true;
+            }
+
+            idx = normalizedPath.IndexOf(valueName, idx + 1, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
+    }
+
+    private static bool ContainsRegistrySegmentUtf16Le(ReadOnlySpan<byte> utf16LeBytes, string segment)
+    {
+        var charCount = utf16LeBytes.Length / 2;
+        var needleLen = segment.Length;
+        if (charCount < needleLen)
+        {
+            return false;
+        }
+
+        for (var i = 0; i <= charCount - needleLen; i++)
+        {
+            var matched = true;
+            for (var j = 0; j < needleLen; j++)
+            {
+                var ch = ReadNormalizedAsciiLowerUtf16Le(utf16LeBytes, i + j, normalizeSlash: true);
+                if (ch != segment[j])
+                {
+                    matched = false;
+                    break;
+                }
+            }
+
+            if (matched)
+            {
+                var endIdx = i + needleLen;
+                if (endIdx == charCount || ReadNormalizedAsciiLowerUtf16Le(utf16LeBytes, endIdx, normalizeSlash: true) == '\\')
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ContainsAsciiCaseInsensitiveUtf16Le(ReadOnlySpan<byte> utf16LeBytes, string lowerAsciiNeedle, bool normalizeSlash)
+    {
+        var charCount = utf16LeBytes.Length / 2;
+        var needleLen = lowerAsciiNeedle.Length;
+        if (charCount < needleLen)
+        {
+            return false;
+        }
+
+        for (var i = 0; i <= charCount - needleLen; i++)
+        {
+            var matched = true;
+            for (var j = 0; j < needleLen; j++)
+            {
+                if (ReadNormalizedAsciiLowerUtf16Le(utf16LeBytes, i + j, normalizeSlash) != lowerAsciiNeedle[j])
+                {
+                    matched = false;
+                    break;
+                }
+            }
+
+            if (matched)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static char ReadNormalizedAsciiLowerUtf16Le(ReadOnlySpan<byte> utf16LeBytes, int charIndex, bool normalizeSlash)
+    {
+        var b0 = utf16LeBytes[charIndex * 2];
+        var b1 = utf16LeBytes[(charIndex * 2) + 1];
+        if (b1 != 0)
+        {
+            return '\0';
+        }
+
+        var ch = (char)b0;
+        if (ch >= 'A' && ch <= 'Z')
+        {
+            ch = (char)(ch + 32);
+        }
+        else if (normalizeSlash && ch == '/')
+        {
+            ch = '\\';
+        }
+
+        return ch;
+    }
+
+    private static bool IsLockTierBinaryName(string baseName) =>
+        baseName.Equals("locktier", StringComparison.OrdinalIgnoreCase) ||
+        baseName.Equals("locktierd", StringComparison.OrdinalIgnoreCase) ||
+        baseName.Equals("locktier-neurald", StringComparison.OrdinalIgnoreCase) ||
+        baseName.StartsWith("locktier.", StringComparison.OrdinalIgnoreCase) ||
+        baseName.StartsWith("locktier-", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsExactDir(string dirWithSlash, string[] canonicalDirs)
+    {
+        foreach (var candidate in canonicalDirs)
+        {
+            if (dirWithSlash.Equals(candidate, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool StartsWithAnyDir(string dirWithSlash, string[] canonicalDirs)
+    {
+        foreach (var candidate in canonicalDirs)
+        {
+            if (dirWithSlash.StartsWith(candidate, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string? TryGetSpecialFolder(Environment.SpecialFolder folder)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -672,19 +971,79 @@ public sealed class LocalReconBurstDetector
 
         try
         {
-            var sysDir = Environment.GetFolderPath(Environment.SpecialFolder.System);
-            if (string.IsNullOrWhiteSpace(sysDir))
-            {
-                return null;
-            }
-
-            var normalized = sysDir.Trim().Replace('/', '\\').TrimEnd('\\') + @"\";
-            return normalized.ToLowerInvariant();
+            var dir = Environment.GetFolderPath(folder);
+            return string.IsNullOrWhiteSpace(dir) ? null : NormalizeDirWithSlash(dir);
         }
         catch
         {
             return null;
         }
+    }
+
+    private static string NormalizeDirWithSlash(string dir)
+    {
+        var normalized = dir.Trim().Replace('/', '\\').TrimEnd('\\') + @"\";
+        return normalized.ToLowerInvariant();
+    }
+
+    private static string[] BuildCanonicalDirs(string defaultWindowsDir, string? resolvedDir)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            NormalizeDirWithSlash(defaultWindowsDir),
+        };
+        if (!string.IsNullOrWhiteSpace(resolvedDir))
+        {
+            set.Add(NormalizeDirWithSlash(resolvedDir));
+        }
+
+        return [.. set];
+    }
+
+    private static string[] BuildCanonicalSubdirs(string[] parentDirs, string relativeSubdir)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var normalizedSub = relativeSubdir.Trim().Replace('/', '\\').Trim('\\') + @"\";
+        foreach (var parent in parentDirs)
+        {
+            set.Add((parent + normalizedSub).ToLowerInvariant());
+        }
+
+        return [.. set];
+    }
+
+    private static string[] BuildCanonicalLockTierDirs()
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            @"c:\program files\locktier\",
+            @"c:\program files (x86)\locktier\",
+            @"c:\programdata\locktier\",
+            @"\usr\local\bin\",
+            @"\usr\bin\",
+            @"\opt\locktier\",
+            @"\applications\locktier.app\",
+        };
+
+        var pf = TryGetSpecialFolder(Environment.SpecialFolder.ProgramFiles);
+        if (!string.IsNullOrWhiteSpace(pf))
+        {
+            set.Add(pf + @"locktier\");
+        }
+
+        var pf86 = TryGetSpecialFolder(Environment.SpecialFolder.ProgramFilesX86);
+        if (!string.IsNullOrWhiteSpace(pf86))
+        {
+            set.Add(pf86 + @"locktier\");
+        }
+
+        var pd = TryGetSpecialFolder(Environment.SpecialFolder.CommonApplicationData);
+        if (!string.IsNullOrWhiteSpace(pd))
+        {
+            set.Add(pd + @"locktier\");
+        }
+
+        return [.. set];
     }
 
     private readonly record struct WindowEntry(

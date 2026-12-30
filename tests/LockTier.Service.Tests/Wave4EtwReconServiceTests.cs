@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Buffers.Binary;
 using System.Text;
 using System.Text.Json;
 using LockTier.Contracts.Ipc;
@@ -201,6 +202,185 @@ public sealed class Wave4EtwReconServiceTests : IDisposable
         sentinel.Start();
         Assert.False(string.IsNullOrWhiteSpace(sentinel.StatusText));
         sentinel.Stop();
+    }
+
+    [Fact]
+    public void WmiActivity_event_11_parser_extracts_client_process_id_and_operation()
+    {
+        using var ms = new MemoryStream();
+        void WriteUtf16Z(string s)
+        {
+            ms.Write(Encoding.Unicode.GetBytes(s));
+            ms.Write(stackalloc byte[2]);
+        }
+
+        void WriteUInt32(uint v)
+        {
+            Span<byte> b = stackalloc byte[4];
+            BinaryPrimitives.WriteUInt32LittleEndian(b, v);
+            ms.Write(b);
+        }
+
+        WriteUtf16Z("{11111111-2222-3333-4444-555555555555}"); // CorrelationId
+        WriteUInt32(100);                                      // GroupOperationId
+        WriteUInt32(200);                                      // OperationId
+        WriteUtf16Z("Start IWbemServices::ExecQuery - root\\cimv2 : SELECT SerialNumber FROM Win32_BIOS");
+        WriteUtf16Z("WORKSTATION01");                          // ClientMachine
+        WriteUtf16Z("workstation01.corp.local");               // ClientMachineFQDN
+        WriteUtf16Z("CORP\\dev");                              // User
+        WriteUInt32(8844);                                     // ClientProcessId (actual client, NOT svchost.exe)
+
+        var ok = WindowsEtwReconSentinel.TryParseWmiActivityEvent11(
+            ms.ToArray(),
+            out var clientPid,
+            out var operation);
+
+        Assert.True(ok);
+        Assert.Equal(8844u, clientPid);
+        Assert.NotNull(operation);
+        Assert.Contains("Win32_BIOS", operation!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void KernelRegistry_key_object_cache_correlates_open_query_and_evicts_on_close()
+    {
+        var cache = new WindowsEtwReconSentinel.RegistryKeyObjectCache(capacity: 64);
+        const ulong keyObj = 0xFFFF_A100_1234_5678UL;
+
+        // Build OpenKey (Event ID 2): BaseObject (8), KeyObject (8), Status (4), Disposition (4), BaseName, RelativeName
+        byte[] BuildOpenKey(ulong keyObject, string baseName, string relativeName)
+        {
+            using var ms = new MemoryStream();
+            Span<byte> hdr = stackalloc byte[24];
+            BinaryPrimitives.WriteUInt64LittleEndian(hdr[..8], 0);
+            BinaryPrimitives.WriteUInt64LittleEndian(hdr.Slice(8, 8), keyObject);
+            BinaryPrimitives.WriteUInt32LittleEndian(hdr.Slice(16, 4), 0);
+            BinaryPrimitives.WriteUInt32LittleEndian(hdr.Slice(20, 4), 2);
+            ms.Write(hdr);
+            ms.Write(Encoding.Unicode.GetBytes(baseName));
+            ms.Write(stackalloc byte[2]);
+            ms.Write(Encoding.Unicode.GetBytes(relativeName));
+            ms.Write(stackalloc byte[2]);
+            return ms.ToArray();
+        }
+
+        // Build QueryValueKey (Event ID 7): KeyObject (8), Status (4), Type (4), DataSize (4), ValueName
+        byte[] BuildQueryValueKey(ulong keyObject, string valueName)
+        {
+            using var ms = new MemoryStream();
+            Span<byte> hdr = stackalloc byte[20];
+            BinaryPrimitives.WriteUInt64LittleEndian(hdr[..8], keyObject);
+            BinaryPrimitives.WriteUInt32LittleEndian(hdr.Slice(8, 4), 0);
+            BinaryPrimitives.WriteUInt32LittleEndian(hdr.Slice(12, 4), 1);
+            BinaryPrimitives.WriteUInt32LittleEndian(hdr.Slice(16, 4), 72);
+            ms.Write(hdr);
+            ms.Write(Encoding.Unicode.GetBytes(valueName));
+            ms.Write(stackalloc byte[2]);
+            return ms.ToArray();
+        }
+
+        // Build CloseKey (Event ID 13 or 4): KeyObject (8)
+        byte[] BuildCloseKey(ulong keyObject)
+        {
+            var buf = new byte[8];
+            BinaryPrimitives.WriteUInt64LittleEndian(buf, keyObject);
+            return buf;
+        }
+
+        var openTarget = WindowsEtwReconSentinel.ProcessKernelRegistryEvent(
+            cache,
+            WindowsEtwReconSentinel.KernelRegistryOpenKeyEventId,
+            BuildOpenKey(keyObj, @"\REGISTRY\MACHINE\SOFTWARE\Microsoft", "Cryptography"));
+        Assert.Equal(@"\REGISTRY\MACHINE\SOFTWARE\Microsoft\Cryptography", openTarget);
+        Assert.Equal(1, cache.Count);
+
+        var queryTarget = WindowsEtwReconSentinel.ProcessKernelRegistryEvent(
+            cache,
+            WindowsEtwReconSentinel.KernelRegistryQueryValueKeyEventId,
+            BuildQueryValueKey(keyObj, "MachineGuid"));
+        Assert.Equal(@"\REGISTRY\MACHINE\SOFTWARE\Microsoft\Cryptography\MachineGuid", queryTarget);
+
+        var closeTarget = WindowsEtwReconSentinel.ProcessKernelRegistryEvent(
+            cache,
+            WindowsEtwReconSentinel.KernelRegistryCloseKeyEventId,
+            BuildCloseKey(keyObj));
+        Assert.Null(closeTarget);
+        Assert.Equal(0, cache.Count);
+    }
+
+    [Fact]
+    public void DnsClient_rejected_local_query_does_not_fall_through_to_trailing_fields()
+    {
+        // QueryName = "localhost" followed by ServerList ("8.8.8.8") and a trailing domain string.
+        var payload = Encoding.Unicode.GetBytes("localhost\08.8.8.8\0trailing.example.com\0");
+        var result = WindowsEtwReconSentinel.ExtractSensitiveTargetFromSpan(ReconCategory.DnsRecon, payload);
+        Assert.Null(result);
+    }
+
+    [Fact]
+    public async Task RuntimeGuardsController_Dispose_does_not_deadlock_when_sentinel_fires_during_shutdown()
+    {
+        using var emitterEntered = new ManualResetEventSlim(false);
+        using var allowStopFinish = new ManualResetEventSlim(false);
+        var sentinel = new ShutdownReentrancySentinel(emitterEntered, allowStopFinish);
+
+        var controller = new RuntimeGuardsController(
+            logger: NullLogger<RuntimeGuardsController>.Instance,
+            stateDirectory: _dir,
+            loadManagedPolicy: () => EnterpriseManagedPolicy.Inactive(),
+            isAiOnlyOverride: () => false,
+            reconSentinel: sentinel);
+
+        controller.StartWatchers();
+
+        var disposeTask = Task.Run(() => controller.Dispose());
+        var completed = await Task.WhenAny(disposeTask, Task.Delay(TimeSpan.FromSeconds(5)));
+        Assert.Same(disposeTask, completed);
+        await disposeTask;
+    }
+
+    private sealed class ShutdownReentrancySentinel(
+        ManualResetEventSlim emitterEntered,
+        ManualResetEventSlim allowStopFinish) : ILocalReconSentinel
+    {
+        public bool IsAvailable => true;
+        public bool IsRunning { get; private set; }
+        public string StatusText => IsRunning ? "Active (ETW real-time)" : "Stopped";
+
+        public event Action<LocalReconBurstAlert>? AlertRaised;
+
+        public void Start() => IsRunning = true;
+
+        public void Stop()
+        {
+            IsRunning = false;
+            // Simulate a background ETW consumer thread firing AlertRaised concurrently with Stop()
+            // while Stop() waits for that thread to finish (AB-BA deadlock if controller holds _sync!).
+            var bg = new Thread(() =>
+            {
+                emitterEntered.Set();
+                AlertRaised?.Invoke(new LocalReconBurstAlert(
+                    Pid: 7777,
+                    ProcessName: "probe.exe",
+                    ProcessPath: @"C:\Tools\probe.exe",
+                    DistinctQueryCount: 15,
+                    Categories: [ReconCategory.RegistryFingerprint, ReconCategory.WmiRecon],
+                    SampleTargets: ["MachineGuid"],
+                    IsAiHarnessOrRuntime: false,
+                    Severity: "medium",
+                    Summary: "Shutdown race probe.",
+                    TimestampUtc: DateTimeOffset.UtcNow));
+                allowStopFinish.Set();
+            })
+            {
+                IsBackground = true,
+            };
+            bg.Start();
+            emitterEntered.Wait(TimeSpan.FromSeconds(2));
+            bg.Join(TimeSpan.FromSeconds(2));
+        }
+
+        public void Dispose() => Stop();
     }
 
     private sealed class FakeLocalReconSentinel : ILocalReconSentinel
