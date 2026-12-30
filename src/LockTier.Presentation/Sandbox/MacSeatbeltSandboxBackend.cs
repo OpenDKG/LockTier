@@ -77,6 +77,9 @@ public sealed class MacSeatbeltSandboxBackend
         sb.AppendLine("(allow signal (target self))");
         sb.AppendLine("(allow sysctl-read)");
         sb.AppendLine("(allow mach-lookup)");
+        sb.AppendLine("(allow ipc-posix-shm-read-data)");
+        sb.AppendLine("(allow file-read-metadata)");
+        sb.AppendLine("(allow file-ioctl (literal \"/dev/tty\") (literal \"/dev/dtracehelper\"))");
         sb.AppendLine();
         sb.AppendLine(";; Read-only OS libraries, dyld, executables, and TLS trust stores");
         sb.AppendLine("(allow file-read*");
@@ -84,39 +87,49 @@ public sealed class MacSeatbeltSandboxBackend
         sb.AppendLine("    (subpath \"/usr/lib\")");
         sb.AppendLine("    (subpath \"/usr/bin\")");
         sb.AppendLine("    (subpath \"/usr/share\")");
+        sb.AppendLine("    (subpath \"/usr/local\")");
+        sb.AppendLine("    (subpath \"/opt/homebrew\")");
         sb.AppendLine("    (subpath \"/bin\")");
         sb.AppendLine("    (subpath \"/sbin\")");
         sb.AppendLine("    (subpath \"/Library/Frameworks\")");
         sb.AppendLine("    (subpath \"/private/var/db/dyld\")");
+        sb.AppendLine("    (subpath \"/private/var/db/timezone\")");
         sb.AppendLine("    (subpath \"/private/etc/ssl\")");
         sb.AppendLine("    (literal \"/dev/null\")");
         sb.AppendLine("    (literal \"/dev/urandom\")");
         sb.AppendLine("    (literal \"/dev/random\")");
         sb.AppendLine("    (literal \"/dev/zero\")");
-        sb.AppendLine("    (literal \"/dev/tty\"))");
+        sb.AppendLine("    (literal \"/dev/tty\")");
+        sb.AppendLine("    (literal \"/dev/autofs_nowait\")");
+        sb.AppendLine("    (literal \"/dev/dtracehelper\"))");
         sb.AppendLine("(allow file-map-executable");
         sb.AppendLine("    (subpath \"/System\")");
         sb.AppendLine("    (subpath \"/usr/lib\")");
         sb.AppendLine("    (subpath \"/usr/bin\")");
+        sb.AppendLine("    (subpath \"/usr/local\")");
+        sb.AppendLine("    (subpath \"/opt/homebrew\")");
         sb.AppendLine("    (subpath \"/bin\")");
         sb.AppendLine("    (subpath \"/sbin\")");
         sb.AppendLine("    (subpath \"/Library/Frameworks\")");
         sb.AppendLine("    (subpath \"/private/var/db/dyld\"))");
         sb.AppendLine("(allow file-write* (literal \"/dev/null\") (literal \"/dev/tty\"))");
-        sb.AppendLine("(allow file-read-metadata");
-        sb.AppendLine("    (literal \"/\")");
-        sb.AppendLine("    (literal \"/Users\")");
-        sb.AppendLine("    (literal \"/var\")");
-        sb.AppendLine("    (literal \"/tmp\")");
-        sb.AppendLine("    (literal \"/etc\")");
-        sb.AppendLine("    (literal \"/private\")");
-        sb.AppendLine("    (literal \"/private/var\")");
-        sb.AppendLine("    (literal \"/private/var/folders\")");
-        sb.AppendLine("    (literal \"/private/tmp\")");
-        sb.AppendLine("    (literal \"/private/etc\"))");
         sb.AppendLine();
         sb.AppendLine(";; Read/write restricted strictly to workspace and dedicated temp directory");
-        sb.AppendLine("(allow file-read* file-write*");
+        sb.AppendLine("(allow file-read*");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeWorkspace}\")");
+        if (!string.Equals(canonicalWorkspace, safeWorkspace, StringComparison.Ordinal))
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{canonicalWorkspace}\")");
+        }
+
+        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeTemp}\")");
+        if (!string.Equals(canonicalTemp, safeTemp, StringComparison.Ordinal))
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{canonicalTemp}\")");
+        }
+
+        sb.AppendLine(")");
+        sb.AppendLine("(allow file-write*");
         sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeWorkspace}\")");
         if (!string.Equals(canonicalWorkspace, safeWorkspace, StringComparison.Ordinal))
         {
@@ -132,7 +145,18 @@ public sealed class MacSeatbeltSandboxBackend
         sb.AppendLine(")");
         sb.AppendLine();
         sb.AppendLine(";; Explicit deny on sensitive credential stores, keychains, and browser profiles");
-        sb.AppendLine("(deny file-read* file-write*");
+        sb.AppendLine("(deny file-read*");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/.ssh\")");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/.aws\")");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/.gnupg\")");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/.kube\")");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/Library/Keychains\")");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/Library/Application Support/Google/Chrome\")");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/Library/Application Support/Microsoft Edge\")");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/Library/Application Support/BraveSoftware\")");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/Library/Application Support/Firefox\")");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/Library/Safari\"))");
+        sb.AppendLine("(deny file-write*");
         sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/.ssh\")");
         sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/.aws\")");
         sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/.gnupg\")");
