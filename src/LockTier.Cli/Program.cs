@@ -40,6 +40,8 @@ internal static class Program
             "scan-mcp" => await RunScanMcpAsync(rest),
             "scan-org" => RunScanOrg(rest),
             "scan-extensions" => await RunScanExtensionsAsync(rest),
+            "scan-file" => await RunScanFileAsync(rest),
+            "scan-deps" => await RunScanDepsAsync(rest),
             "policy-check" => RunPolicyCheck(rest),
             "clipboard-check" => RunClipboardCheck(rest),
             "vault" => RunVaultCommand(rest),
@@ -64,6 +66,71 @@ internal static class Program
         var ver = ResolveVersion();
         Console.WriteLine($"locktier {ver} (cross-platform CLI & AI Security Gateway)");
         return 0;
+    }
+
+    private static readonly JsonSerializerOptions DeepScanJsonOptions = new() { WriteIndented = true };
+
+    private static async Task<int> RunScanFileAsync(string[] args)
+    {
+        var jsonMode = args.Any(a => a is "--json" or "-j");
+        var target = args.FirstOrDefault(a => !a.StartsWith('-'));
+        if (string.IsNullOrWhiteSpace(target))
+        {
+            Console.Error.WriteLine("Usage: locktier scan-file <path> [--json]");
+            return 2;
+        }
+
+        using var engine = new LockTier.Presentation.Scanning.DeepFileScannerEngine();
+        var result = await engine.ScanFileAsync(Path.GetFullPath(target)).ConfigureAwait(false);
+        if (jsonMode)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(result, DeepScanJsonOptions));
+        }
+        else
+        {
+            Console.WriteLine($"Verdict:     {result.Verdict}");
+            Console.WriteLine($"File:        {result.TargetPath}");
+            if (!string.IsNullOrWhiteSpace(result.Sha256))
+            {
+                Console.WriteLine($"SHA-256:     {result.Sha256}");
+            }
+            Console.WriteLine($"Signature:   {result.SignatureSummary}");
+            Console.WriteLine($"Engines:     {result.EngineChipsSummary}");
+            Console.WriteLine($"Explanation: {result.Explanation}");
+        }
+
+        return result.Verdict switch
+        {
+            LockTier.Presentation.Scanning.DeepScanVerdict.Malicious => 2,
+            LockTier.Presentation.Scanning.DeepScanVerdict.Suspicious => 1,
+            LockTier.Presentation.Scanning.DeepScanVerdict.Error => 3,
+            _ => 0,
+        };
+    }
+
+    private static async Task<int> RunScanDepsAsync(string[] args)
+    {
+        var jsonMode = args.Any(a => a is "--json" or "-j");
+        var target = args.FirstOrDefault(a => !a.StartsWith('-')) ?? Directory.GetCurrentDirectory();
+
+        using var engine = new LockTier.Presentation.Scanning.DeepFileScannerEngine();
+        var results = await engine.ScanDependenciesAsync(Path.GetFullPath(target)).ConfigureAwait(false);
+        var vulnCount = results.Count(r => r.Verdict == LockTier.Presentation.Scanning.DeepScanVerdict.Vulnerable);
+
+        if (jsonMode)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new { target = Path.GetFullPath(target), vulnerabilities = vulnCount, results }, DeepScanJsonOptions));
+        }
+        else
+        {
+            Console.WriteLine($"Dependency scan: {Path.GetFullPath(target)} ({vulnCount} vulnerability match(es))");
+            foreach (var r in results)
+            {
+                Console.WriteLine($"  [{r.Verdict}] {r.DisplayName} — {r.Explanation}");
+            }
+        }
+
+        return vulnCount > 0 ? 2 : 0;
     }
 
     private static int RunRemoveHooks()
@@ -118,6 +185,8 @@ internal static class Program
               scan-mcp [<dir|file>] [--json]    Audit local AI/MCP configs or a specific workspace folder/file (Claude, Cursor, Windsurf, VS Code)
               scan-org <dir> [--json|--format md] Shadow AI, MCP, Git/DevContainer/Workflow & Workstation Scanner (LT-AI-001..011; --local-audit, --verify-registries)
               scan-extensions [--json]          Audit installed browser (12 browsers) & IDE (VS Code, VS Code Insiders, Cursor, Windsurf) extensions
+              scan-file <path> [--json]         Deep zero-key file scan (SHA-256, signature, CIRCL NSRL, YARA-X, EMBER2024 & OS AV)
+              scan-deps <path> [--json]         Scan project lockfiles (npm, Cargo, NuGet, PyPI, Go) against OSV.dev for known CVEs
               policy-check [opts] [--json]      Evaluate an AI agent tool call (--tool, --cmd, --path, --content) via native Policy Engine
               clipboard-check [--text <v>]      Layer 10: Inspect clipboard (or --text) for ClickFix lures, crypto-clippers & exposed secrets
               vault <set|list|delete> [opts]    Layer 11: Manage encrypted Agent Secret Vault placeholders (lt_vault_<alias>) for Zero-Knowledge Gateway

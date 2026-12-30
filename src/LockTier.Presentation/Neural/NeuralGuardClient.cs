@@ -612,6 +612,160 @@ public sealed class NeuralGuardClient : IDisposable
         _settingsStore.Save(current with { AllowlistedAppFamilies = updatedList });
     }
 
+    public bool LastEmberLoaded { get; private set; }
+    public string LastYaraRulesSource { get; private set; } = "built-in";
+
+    /// <summary>
+    /// Calls <c>POST /scan-file</c> on the local <c>locktier-neurald</c> sidecar to run compiled
+    /// YARA-X rules, pure-Rust PE/ELF/Mach-O static feature extraction, and optional lazy-loaded
+    /// EMBER2024 ONNX scoring (with 60s idle auto-unload and automatic CrossSurfaceTaintCache injection).
+    /// </summary>
+    public async Task<LockTier.Presentation.Scanning.NeuralStaticScanResult?> ScanFileAsync(
+        string filePath,
+        string? entityId = null,
+        CancellationToken ct = default)
+    {
+        if (!IsRunning || string.IsNullOrWhiteSpace(filePath))
+        {
+            return null;
+        }
+
+        try
+        {
+            var payload = JsonSerializer.Serialize(new { path = filePath, entity_id = entityId });
+            using var req = CreateRequest(HttpMethod.Post, "/scan-file", payload);
+            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                string? err = null;
+                try
+                {
+                    using var errDoc = JsonDocument.Parse(json);
+                    if (errDoc.RootElement.TryGetProperty("error", out var eEl))
+                    {
+                        err = eEl.GetString();
+                    }
+                }
+                catch
+                {
+                }
+
+                return new LockTier.Presentation.Scanning.NeuralStaticScanResult(
+                    Available: false,
+                    Sha256: null,
+                    FileSize: 0,
+                    Format: "unknown",
+                    YaraMatches: Array.Empty<LockTier.Presentation.Scanning.YaraMatchInfo>(),
+                    YaraRulesSource: LastYaraRulesSource,
+                    EmberScore: null,
+                    EmberModelVersion: null,
+                    EmberLoaded: LastEmberLoaded,
+                    Entropy: 0f,
+                    MaxSectionEntropy: 0f,
+                    HasRwxSection: false,
+                    TopFeatures: Array.Empty<string>(),
+                    Malicious: false,
+                    Suspicious: false,
+                    TaintInjected: false,
+                    Error: err ?? $"HTTP {(int)resp.StatusCode}");
+            }
+
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            var yaraMatches = new List<LockTier.Presentation.Scanning.YaraMatchInfo>();
+            if (root.TryGetProperty("yaraMatches", out var ymArr) && ymArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in ymArr.EnumerateArray())
+                {
+                    var rule = item.TryGetProperty("rule", out var rEl) ? (rEl.GetString() ?? "unknown") : "unknown";
+                    var ns = item.TryGetProperty("namespace", out var nEl) ? (nEl.GetString() ?? "default") : "default";
+                    var tags = new List<string>();
+                    if (item.TryGetProperty("tags", out var tArr) && tArr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var t in tArr.EnumerateArray())
+                        {
+                            var ts = t.GetString();
+                            if (!string.IsNullOrWhiteSpace(ts))
+                            {
+                                tags.Add(ts);
+                            }
+                        }
+                    }
+
+                    yaraMatches.Add(new LockTier.Presentation.Scanning.YaraMatchInfo(rule, ns, tags));
+                }
+            }
+
+            var topFeatures = new List<string>();
+            if (root.TryGetProperty("topFeatures", out var tfArr) && tfArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var f in tfArr.EnumerateArray())
+                {
+                    var fs = f.GetString();
+                    if (!string.IsNullOrWhiteSpace(fs))
+                    {
+                        topFeatures.Add(fs);
+                    }
+                }
+            }
+
+            float? emberScore = root.TryGetProperty("emberScore", out var esEl) && esEl.ValueKind == JsonValueKind.Number
+                ? esEl.GetSingle()
+                : null;
+            var emberModelVersion = root.TryGetProperty("emberModelVersion", out var emvEl) && emvEl.ValueKind == JsonValueKind.String
+                ? emvEl.GetString()
+                : null;
+            var emberLoaded = root.TryGetProperty("emberLoaded", out var elEl) && elEl.ValueKind == JsonValueKind.True;
+            var yaraSource = root.TryGetProperty("yaraRulesSource", out var yrsEl) && yrsEl.ValueKind == JsonValueKind.String
+                ? (yrsEl.GetString() ?? "built-in")
+                : "built-in";
+            LastEmberLoaded = emberLoaded;
+            LastYaraRulesSource = yaraSource;
+
+            var entropy = 0f;
+            var maxSectionEntropy = 0f;
+            var hasRwx = false;
+            if (root.TryGetProperty("staticFeatures", out var sfEl) && sfEl.ValueKind == JsonValueKind.Object)
+            {
+                if (sfEl.TryGetProperty("entropy", out var eVal) && eVal.ValueKind == JsonValueKind.Number)
+                {
+                    entropy = eVal.GetSingle();
+                }
+                if (sfEl.TryGetProperty("maxSectionEntropy", out var mseVal) && mseVal.ValueKind == JsonValueKind.Number)
+                {
+                    maxSectionEntropy = mseVal.GetSingle();
+                }
+                if (sfEl.TryGetProperty("hasRwxSection", out var rwxVal) && rwxVal.ValueKind == JsonValueKind.True)
+                {
+                    hasRwx = true;
+                }
+            }
+
+            return new LockTier.Presentation.Scanning.NeuralStaticScanResult(
+                Available: true,
+                Sha256: root.TryGetProperty("sha256", out var shaEl) ? shaEl.GetString() : null,
+                FileSize: root.TryGetProperty("fileSize", out var fsEl) && fsEl.ValueKind == JsonValueKind.Number ? fsEl.GetInt64() : 0,
+                Format: root.TryGetProperty("format", out var fmtEl) ? (fmtEl.GetString() ?? "other") : "other",
+                YaraMatches: yaraMatches,
+                YaraRulesSource: yaraSource,
+                EmberScore: emberScore,
+                EmberModelVersion: emberModelVersion,
+                EmberLoaded: emberLoaded,
+                Entropy: entropy,
+                MaxSectionEntropy: maxSectionEntropy,
+                HasRwxSection: hasRwx,
+                TopFeatures: topFeatures,
+                Malicious: root.TryGetProperty("malicious", out var malEl) && malEl.ValueKind == JsonValueKind.True,
+                Suspicious: root.TryGetProperty("suspicious", out var susEl) && susEl.ValueKind == JsonValueKind.True,
+                TaintInjected: root.TryGetProperty("taintInjected", out var tntEl) && tntEl.ValueKind == JsonValueKind.True);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return null;
+        }
+    }
+
     public async Task<NeuralGuardHealth> GetHealthAsync(CancellationToken ct = default)
     {
         if (!IsRunning)
@@ -636,6 +790,10 @@ public sealed class NeuralGuardClient : IDisposable
                 ? "2"
                 : "1";
             _activeSchemaVersion = schemaVersion;
+            LastEmberLoaded = root.TryGetProperty("emberLoaded", out var embEl) && embEl.ValueKind == JsonValueKind.True;
+            LastYaraRulesSource = root.TryGetProperty("yaraRulesSource", out var yrEl) && yrEl.ValueKind == JsonValueKind.String
+                ? (yrEl.GetString() ?? "built-in")
+                : "built-in";
             return new NeuralGuardHealth(
                 Running: true,
                 ModelVersion: root.TryGetProperty("modelVersion", out var mv) ? (mv.GetString() ?? "1.0.0") : "1.0.0",
