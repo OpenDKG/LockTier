@@ -138,8 +138,15 @@ public static class SandboxPolicyValidator
         "/proc",
         "/sys",
         "/dev",
+        "/bin",
+        "/sbin",
+        "/boot",
+        "/root",
         "/System",
+        "/System/Volumes/Data",
         "/Library",
+        "/private/etc",
+        "/private/var",
     ];
 
     private static readonly string[] DisallowedWindowsSystemDirs =

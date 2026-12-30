@@ -27,7 +27,8 @@ public sealed class MacSeatbeltSandboxBackend
 
     private static readonly string[] ReadOnlyOsRuntimeSubpaths =
     [
-        "/System",
+        "/System/Library",
+        "/System/Cryptexes",
         "/System/Volumes/Preboot/Cryptexes",
         "/private/preboot",
         "/usr",
@@ -35,15 +36,19 @@ public sealed class MacSeatbeltSandboxBackend
         "/sbin",
         "/Library/Frameworks",
         "/Library/Apple",
+        "/Library/Preferences/Logging",
         "/opt/homebrew",
+        "/private/var/db",
         "/private/var/db/dyld",
         "/private/var/db/timezone",
+        "/private/etc",
         "/private/etc/ssl",
     ];
 
     private static readonly string[] ExecutableOsRuntimeSubpaths =
     [
-        "/System",
+        "/System/Library",
+        "/System/Cryptexes",
         "/System/Volumes/Preboot/Cryptexes",
         "/private/preboot",
         "/usr",
@@ -57,6 +62,7 @@ public sealed class MacSeatbeltSandboxBackend
 
     private static readonly string[] ReadOnlyOsRuntimeLiterals =
     [
+        "/",
         "/private/etc/localtime",
         "/dev/null",
         "/dev/urandom",
@@ -157,6 +163,7 @@ public sealed class MacSeatbeltSandboxBackend
         sb.AppendLine(")");
         sb.AppendLine("(allow ipc-posix-shm-read-data (ipc-posix-name \"apple.shm.notification_center\"))");
         sb.AppendLine("(allow file-read-metadata)");
+        sb.AppendLine("(allow file-test-existence)");
         sb.AppendLine("(allow file-ioctl (literal \"/dev/tty\") (literal \"/dev/dtracehelper\"))");
         sb.AppendLine();
         sb.AppendLine(";; Executable mapping scoped strictly to read-only OS runtime paths");
@@ -182,6 +189,10 @@ public sealed class MacSeatbeltSandboxBackend
 
         sb.AppendLine(")");
         sb.AppendLine("(allow file-write* (literal \"/dev/null\") (literal \"/dev/tty\") (literal \"/dev/zero\"))");
+        sb.AppendLine();
+        sb.AppendLine(";; Defense-in-depth deny on /System/Volumes/Data before granting workspace/temp");
+        sb.AppendLine("(deny file-read* (subpath \"/System/Volumes/Data\"))");
+        sb.AppendLine("(deny file-map-executable (subpath \"/System/Volumes/Data\"))");
         sb.AppendLine();
         sb.AppendLine(";; Explicitly deny $HOME and /System/Volumes/Data$HOME before granting workspace/temp");
         sb.AppendLine("(deny file-read*");

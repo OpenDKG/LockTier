@@ -323,6 +323,41 @@ public sealed class Wave4SandboxTests
         Assert.DoesNotContain(profDir, profileWithSeparateTmp, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void MacSeatbelt_BuildSeatbeltProfile_DoesNotAllowBroadSystemSubpath_AndDeniesSystemVolumesData()
+    {
+        var policy = new SandboxPolicy(
+            WorkspaceDirectory: "/Users/alice/projects/demo",
+            Command: "/usr/bin/env",
+            Arguments: [],
+            NetworkMode: SandboxNetworkMode.None);
+
+        var profile = MacSeatbeltSandboxBackend.BuildSeatbeltProfile(
+            policy,
+            homeDirectory: "/Users/alice",
+            tempDirectory: "/private/tmp/locktier-sb-3");
+
+        // Must NEVER allow broad (subpath "/System") which would encompass /System/Volumes/Data
+        Assert.DoesNotContain("(subpath \"/System\")", profile, StringComparison.Ordinal);
+
+        // Must allow scoped OS runtime & cryptex subpaths
+        Assert.Contains("(subpath \"/System/Library\")", profile, StringComparison.Ordinal);
+        Assert.Contains("(subpath \"/System/Cryptexes\")", profile, StringComparison.Ordinal);
+        Assert.Contains("(subpath \"/System/Volumes/Preboot/Cryptexes\")", profile, StringComparison.Ordinal);
+        Assert.Contains("(literal \"/\")", profile, StringComparison.Ordinal);
+        Assert.Contains("(allow file-test-existence)", profile, StringComparison.Ordinal);
+
+        // Defense-in-depth explicit denies on /System/Volumes/Data
+        Assert.Contains("(deny file-read* (subpath \"/System/Volumes/Data\"))", profile, StringComparison.Ordinal);
+        Assert.Contains("(deny file-map-executable (subpath \"/System/Volumes/Data\"))", profile, StringComparison.Ordinal);
+
+        // Verify /System/Volumes/Data denies precede workspace allowlist
+        var dataDenyIdx = profile.IndexOf("(deny file-read* (subpath \"/System/Volumes/Data\"))", StringComparison.Ordinal);
+        var workspaceAllowIdx = profile.IndexOf("(subpath \"/Users/alice/projects/demo\")", StringComparison.Ordinal);
+        Assert.True(dataDenyIdx > 0 && workspaceAllowIdx > dataDenyIdx,
+            "Expected /System/Volumes/Data deny to appear before workspace allowlist.");
+    }
+
     [Theory]
     [InlineData("/home", "/home/alice")]
     [InlineData("/Users", "/Users/alice")]
@@ -347,8 +382,15 @@ public sealed class Wave4SandboxTests
     [InlineData("/proc")]
     [InlineData("/sys")]
     [InlineData("/dev")]
+    [InlineData("/bin")]
+    [InlineData("/sbin")]
+    [InlineData("/boot")]
+    [InlineData("/root")]
     [InlineData("/System")]
+    [InlineData("/System/Volumes/Data")]
     [InlineData("/Library")]
+    [InlineData("/private/etc")]
+    [InlineData("/private/var")]
     [InlineData(@"C:\Windows")]
     [InlineData(@"C:\ProgramData")]
     [InlineData(@"C:\Program Files")]
@@ -780,7 +822,9 @@ public sealed class Wave4SandboxTests
 
             var result = await runner.RunAsync(policy, sourceEnv, CancellationToken.None);
 
-            Assert.Equal(0, result.ExitCode);
+            Assert.True(
+                result.ExitCode == 0,
+                $"Expected exit 0, got {result.ExitCode}. Error={result.ErrorMessage}; Stderr={result.StandardError}");
             Assert.True(result.Sandboxed);
             Assert.False(result.FailedClosed);
             Assert.False(result.TimedOut);

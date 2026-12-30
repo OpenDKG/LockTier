@@ -311,7 +311,7 @@ internal static class Program
               inspect <harness> [opts]          Layers 04/09: Passive canary & telemetry audit (claude|opencode|codex|gemini|cursor|custom; exit 2 on leak)
               gateway --upstream <url> [opts]   Run LockTier AI Security Gateway (HTTP reverse proxy for Azure AI / OpenAI / Anthropic)
               mcp-wrap --server <id> -- <cmd>   Fail-closed stdio MCP wrapper with SHA-256 schema pinning, PreToolUse guard & signed action receipts
-              run [opts] -- <cmd> [args...]     Tier 1 OS-native fail-closed sandbox (Linux bwrap, macOS sandbox-exec, Windows Job+RestrictedToken)
+              run [opts] -- <cmd> [args...]     Tier 1 OS-native fail-closed sandbox (Linux bwrap, macOS sandbox-exec, Windows AppContainer + Job Object)
               run --check [--json]              Report available OS-native sandbox primitives & isolation capabilities on this host
               license-info [--license <key>]    Verify an offline ECDSA-signed LockTier Enterprise license key (or LOCKTIER_LICENSE_KEY env)
               diagnostics [--redact] [--last N] Print a paste-ready, strictly redacted JSON diagnostics report (default: --last 20)
@@ -343,7 +343,7 @@ internal static class Program
               --gateway-url <url>               Loopback LockTier gateway URL required for --net gateway (e.g. http://127.0.0.1:8787)
               --allow-env <NAME>                Repeatable: whitelist a sensitive env var to pass into the sandbox
               --timeout <sec>                   Maximum execution time in seconds before terminating the process tree
-              --allow-job-only                  Windows only: explicitly opt into degraded JobObjectOnly mode if token restriction fails
+              --allow-job-only                  Windows only: explicitly opt into degraded JobObjectOnly mode if AppContainer isolation fails
               --json                            Emit structured JSON output
 
             Exit codes:
@@ -595,7 +595,7 @@ internal static class Program
                 Fail-closed OS-native sandbox for AI coding agents & untrusted tool invocations:
                   - Linux:   bubblewrap (bwrap) with PID/IPC/UTS/NET namespaces, tmpfs $HOME, workspace-only bind
                   - macOS:   sandbox-exec (SBPL) with (deny default), credential store denies, network pinning
-                  - Windows: Win32 Job Object (KILL_ON_JOB_CLOSE, process & memory cap) + Restricted Low-Integrity Token
+                  - Windows: Win32 AppContainer + Job Object (KILL_ON_JOB_CLOSE, process & memory cap)
 
                 Exit codes:
                   0   = Child exited 0 (or --check reports sandbox available)

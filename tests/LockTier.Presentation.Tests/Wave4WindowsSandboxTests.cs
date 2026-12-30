@@ -200,6 +200,61 @@ public sealed class Wave4WindowsSandboxTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_CaptureOutputTrue_CapturesStdoutCleanly()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var tempWorkspace = CreateTempWorkspace();
+        try
+        {
+            var backend = new WindowsJobSandboxBackend();
+            var cap = backend.ProbeCapabilities();
+            var policy = new SandboxPolicy(
+                WorkspaceDirectory: tempWorkspace,
+                Command: "cmd.exe",
+                Arguments: ["/c", "echo locktier-win-capture-ok"],
+                NetworkMode: SandboxNetworkMode.None,
+                Timeout: TimeSpan.FromSeconds(15),
+                AllowWindowsJobOnly: !cap.SandboxAvailable,
+                CaptureOutput: true);
+
+            var sanitizedEnv = SandboxPolicyValidator.BuildSanitizedEnvironment(
+                SandboxPolicyValidator.CaptureCurrentEnvironment(),
+                policy);
+
+            var result = await backend.ExecuteAsync(policy, sanitizedEnv, ct: CancellationToken.None);
+
+            Assert.True(
+                result.ExitCode == 0,
+                $"Expected exit 0, got {result.ExitCode}. Tier={result.IsolationTier}; Error={result.ErrorMessage}; Stderr={result.StandardError}");
+            Assert.True(result.Sandboxed);
+            Assert.False(result.FailedClosed);
+            Assert.NotNull(result.StandardOutput);
+            Assert.Contains("locktier-win-capture-ok", result.StandardOutput, StringComparison.Ordinal);
+
+            // Also verify CaptureOutput works in degraded JobObjectOnly mode.
+            var jobOnlyPolicy = policy with { AllowWindowsJobOnly = true };
+            var jobOnlyResult = await backend.ExecuteAsync(
+                jobOnlyPolicy,
+                sanitizedEnv,
+                forceRestrictedTokenFailure: true,
+                ct: CancellationToken.None);
+
+            Assert.Equal(0, jobOnlyResult.ExitCode);
+            Assert.Equal(WindowsJobSandboxBackend.TierJobObjectOnly, jobOnlyResult.IsolationTier);
+            Assert.NotNull(jobOnlyResult.StandardOutput);
+            Assert.Contains("locktier-win-capture-ok", jobOnlyResult.StandardOutput, StringComparison.Ordinal);
+        }
+        finally
+        {
+            CleanupDir(tempWorkspace);
+        }
+    }
+
+    [Fact]
     public void TryProbeRestrictedLowIntegrityToken_DoesNotFailWithErrorNoAccess()
     {
         if (!OperatingSystem.IsWindows())

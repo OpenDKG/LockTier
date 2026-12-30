@@ -5,6 +5,7 @@ using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace LockTier.Presentation.Sandbox;
 
@@ -44,9 +45,14 @@ public sealed class WindowsJobSandboxBackend
     private const uint CreateSuspended = 0x00000004;
     private const uint CreateUnicodeEnvironment = 0x00000400;
     private const uint ExtendedStartupInfoPresent = 0x00080000;
+    private const uint StartfUseStdHandles = 0x00000100;
+    private const uint HandleFlagInherit = 0x00000001;
     private const uint WaitObject0 = 0x00000000;
     private const uint WaitTimeout = 0x00000102;
     private const uint StillActive = 259;
+
+    // ProcThreadAttributeValue(ProcThreadAttributeHandleList = 2, FALSE, TRUE, FALSE)
+    private static readonly IntPtr ProcThreadAttributeHandleList = new(0x00020002);
 
     // ProcThreadAttributeValue(ProcThreadAttributeSecurityCapabilities = 9, FALSE, TRUE, FALSE)
     private static readonly IntPtr ProcThreadAttributeSecurityCapabilities = new(0x00020009);
@@ -209,9 +215,31 @@ public sealed class WindowsJobSandboxBackend
         IntPtr appContainerSid = IntPtr.Zero;
         FileSystemAccessRule? grantedWorkspaceRule = null;
         ProcessInformation processInfo = default;
+        IntPtr stdoutRead = IntPtr.Zero;
+        IntPtr stdoutWrite = IntPtr.Zero;
+        IntPtr stderrRead = IntPtr.Zero;
+        IntPtr stderrWrite = IntPtr.Zero;
+        StreamReader? stdoutReader = null;
+        StreamReader? stderrReader = null;
 
         try
         {
+            if (policy.CaptureOutput &&
+                !TryCreateInheritableOutputPipes(
+                    out stdoutRead,
+                    out stdoutWrite,
+                    out stderrRead,
+                    out stderrWrite,
+                    out var pipeError))
+            {
+                return FailClosed(
+                    policy,
+                    netLabel,
+                    sw,
+                    $"Refusing to execute unsandboxed: failed to create output capture pipes ({pipeError}).",
+                    "Retry or run without --json output capture.");
+            }
+
             var commandLine = BuildWindowsCommandLine(policy.Command, policy.Arguments);
             var envBlock = BuildWindowsEnvironmentBlock(sanitizedEnv);
             string isolationTier;
@@ -242,6 +270,8 @@ public sealed class WindowsJobSandboxBackend
                                 commandLine,
                                 policy.WorkspaceDirectory,
                                 envBlock,
+                                stdoutWrite,
+                                stderrWrite,
                                 out processInfo,
                                 out appContainerError);
                         }
@@ -273,6 +303,8 @@ public sealed class WindowsJobSandboxBackend
                         commandLine,
                         policy.WorkspaceDirectory,
                         envBlock,
+                        stdoutWrite,
+                        stderrWrite,
                         out processInfo,
                         out var fallbackError))
                 {
@@ -285,6 +317,20 @@ public sealed class WindowsJobSandboxBackend
                 }
 
                 isolationTier = TierJobObjectOnly;
+            }
+
+            // Close parent copies of pipe write ends immediately after CreateProcessW so EOF is
+            // observed cleanly as soon as the sandboxed child exits.
+            if (stdoutWrite != IntPtr.Zero)
+            {
+                _ = CloseHandle(stdoutWrite);
+                stdoutWrite = IntPtr.Zero;
+            }
+
+            if (stderrWrite != IntPtr.Zero)
+            {
+                _ = CloseHandle(stderrWrite);
+                stderrWrite = IntPtr.Zero;
             }
 
             if (!AssignProcessToJobObject(jobHandle, processInfo.hProcess))
@@ -311,11 +357,60 @@ public sealed class WindowsJobSandboxBackend
                     "Retry or inspect OS process creation restrictions.");
             }
 
+            Task<string>? stdoutTask = null;
+            Task<string>? stderrTask = null;
+            if (policy.CaptureOutput && stdoutRead != IntPtr.Zero && stderrRead != IntPtr.Zero)
+            {
+                var stdoutSafeHandle = new SafeFileHandle(stdoutRead, ownsHandle: true);
+                stdoutRead = IntPtr.Zero;
+                var stderrSafeHandle = new SafeFileHandle(stderrRead, ownsHandle: true);
+                stderrRead = IntPtr.Zero;
+
+                stdoutReader = new StreamReader(
+                    new FileStream(stdoutSafeHandle, FileAccess.Read, bufferSize: 4096, isAsync: false),
+                    Encoding.UTF8,
+                    detectEncodingFromByteOrderMarks: false,
+                    bufferSize: 4096,
+                    leaveOpen: false);
+                stderrReader = new StreamReader(
+                    new FileStream(stderrSafeHandle, FileAccess.Read, bufferSize: 4096, isAsync: false),
+                    Encoding.UTF8,
+                    detectEncodingFromByteOrderMarks: false,
+                    bufferSize: 4096,
+                    leaveOpen: false);
+
+                var capturedStdoutReader = stdoutReader;
+                var capturedStderrReader = stderrReader;
+                stdoutTask = Task.Run(() => SandboxPolicyValidator.ReadBoundedStreamAsync(capturedStdoutReader, ct: CancellationToken.None));
+                stderrTask = Task.Run(() => SandboxPolicyValidator.ReadBoundedStreamAsync(capturedStderrReader, ct: CancellationToken.None));
+            }
+
             var timedOut = await WaitForProcessExitAsync(
                 processInfo.hProcess,
                 jobHandle,
                 policy.Timeout,
                 ct).ConfigureAwait(false);
+
+            string? capturedStdout = null;
+            string? capturedStderr = null;
+            if (stdoutTask is not null && stderrTask is not null)
+            {
+                try
+                {
+                    capturedStdout = await stdoutTask.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                {
+                }
+
+                try
+                {
+                    capturedStderr = await stderrTask.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                {
+                }
+            }
 
             uint rawExitCode = 1;
             if (timedOut)
@@ -339,10 +434,35 @@ public sealed class WindowsJobSandboxBackend
                 ErrorMessage: timedOut ? $"Sandboxed command exceeded timeout of {policy.Timeout?.TotalSeconds:0}s." : null,
                 Remediation: null,
                 ChildProcessId: unchecked((int)processInfo.dwProcessId),
-                DurationMs: sw.ElapsedMilliseconds);
+                DurationMs: sw.ElapsedMilliseconds,
+                StandardOutput: capturedStdout,
+                StandardError: capturedStderr);
         }
         finally
         {
+            stdoutReader?.Dispose();
+            stderrReader?.Dispose();
+
+            if (stdoutWrite != IntPtr.Zero)
+            {
+                _ = CloseHandle(stdoutWrite);
+            }
+
+            if (stderrWrite != IntPtr.Zero)
+            {
+                _ = CloseHandle(stderrWrite);
+            }
+
+            if (stdoutRead != IntPtr.Zero)
+            {
+                _ = CloseHandle(stdoutRead);
+            }
+
+            if (stderrRead != IntPtr.Zero)
+            {
+                _ = CloseHandle(stderrRead);
+            }
+
             if (processInfo.hThread != IntPtr.Zero)
             {
                 _ = CloseHandle(processInfo.hThread);
@@ -396,6 +516,7 @@ public sealed class WindowsJobSandboxBackend
             if (ct.IsCancellationRequested)
             {
                 _ = TerminateJobObject(hJob, 1);
+                _ = WaitForSingleObject(hProcess, 1000);
                 ct.ThrowIfCancellationRequested();
             }
 
@@ -701,19 +822,87 @@ public sealed class WindowsJobSandboxBackend
         }
     }
 
+    private static bool TryCreateInheritableOutputPipes(
+        out IntPtr stdoutRead,
+        out IntPtr stdoutWrite,
+        out IntPtr stderrRead,
+        out IntPtr stderrWrite,
+        out string? error)
+    {
+        stdoutRead = IntPtr.Zero;
+        stdoutWrite = IntPtr.Zero;
+        stderrRead = IntPtr.Zero;
+        stderrWrite = IntPtr.Zero;
+        error = null;
+
+        var sa = new SecurityAttributes
+        {
+            nLength = (uint)Marshal.SizeOf<SecurityAttributes>(),
+            lpSecurityDescriptor = IntPtr.Zero,
+            bInheritHandle = false,
+        };
+
+        if (!CreatePipe(out stdoutRead, out stdoutWrite, ref sa, 0))
+        {
+            error = $"CreatePipe(stdout) failed (Win32 error {Marshal.GetLastWin32Error()})";
+            return false;
+        }
+
+        if (!SetHandleInformation(stdoutWrite, HandleFlagInherit, HandleFlagInherit))
+        {
+            error = $"SetHandleInformation(stdoutWrite) failed (Win32 error {Marshal.GetLastWin32Error()})";
+            _ = CloseHandle(stdoutRead);
+            _ = CloseHandle(stdoutWrite);
+            stdoutRead = IntPtr.Zero;
+            stdoutWrite = IntPtr.Zero;
+            return false;
+        }
+
+        if (!CreatePipe(out stderrRead, out stderrWrite, ref sa, 0))
+        {
+            error = $"CreatePipe(stderr) failed (Win32 error {Marshal.GetLastWin32Error()})";
+            _ = CloseHandle(stdoutRead);
+            _ = CloseHandle(stdoutWrite);
+            stdoutRead = IntPtr.Zero;
+            stdoutWrite = IntPtr.Zero;
+            return false;
+        }
+
+        if (!SetHandleInformation(stderrWrite, HandleFlagInherit, HandleFlagInherit))
+        {
+            error = $"SetHandleInformation(stderrWrite) failed (Win32 error {Marshal.GetLastWin32Error()})";
+            _ = CloseHandle(stdoutRead);
+            _ = CloseHandle(stdoutWrite);
+            _ = CloseHandle(stderrRead);
+            _ = CloseHandle(stderrWrite);
+            stdoutRead = IntPtr.Zero;
+            stdoutWrite = IntPtr.Zero;
+            stderrRead = IntPtr.Zero;
+            stderrWrite = IntPtr.Zero;
+            return false;
+        }
+
+        return true;
+    }
+
     private static bool TrySpawnSuspendedAppContainer(
         IntPtr appContainerSid,
         string commandLine,
         string workingDirectory,
         string envBlock,
+        IntPtr stdoutWriteHandle,
+        IntPtr stderrWriteHandle,
         out ProcessInformation processInfo,
         out string? error)
     {
         error = null;
         processInfo = default;
 
+        var captureOutput = stdoutWriteHandle != IntPtr.Zero && stderrWriteHandle != IntPtr.Zero;
+        var attributeCount = captureOutput ? 2 : 1;
+
         IntPtr attrListSize = IntPtr.Zero;
-        _ = InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref attrListSize);
+        _ = InitializeProcThreadAttributeList(IntPtr.Zero, attributeCount, 0, ref attrListSize);
         var initProbeErr = Marshal.GetLastWin32Error();
         if (attrListSize == IntPtr.Zero)
         {
@@ -729,13 +918,14 @@ public sealed class WindowsJobSandboxBackend
 
         IntPtr attrListPtr = IntPtr.Zero;
         IntPtr secCapsPtr = IntPtr.Zero;
+        IntPtr handleListPtr = IntPtr.Zero;
         IntPtr envPtr = IntPtr.Zero;
         var attrListInitialized = false;
 
         try
         {
             attrListPtr = Marshal.AllocHGlobal(attrListSize);
-            if (!InitializeProcThreadAttributeList(attrListPtr, 1, 0, ref attrListSize))
+            if (!InitializeProcThreadAttributeList(attrListPtr, attributeCount, 0, ref attrListSize))
             {
                 error = $"InitializeProcThreadAttributeList failed (Win32 error {Marshal.GetLastWin32Error()})";
                 return false;
@@ -767,11 +957,36 @@ public sealed class WindowsJobSandboxBackend
                 return false;
             }
 
+            if (captureOutput)
+            {
+                var handleListSize = IntPtr.Size * 2;
+                handleListPtr = Marshal.AllocHGlobal(handleListSize);
+                Marshal.WriteIntPtr(handleListPtr, 0, stdoutWriteHandle);
+                Marshal.WriteIntPtr(handleListPtr, IntPtr.Size, stderrWriteHandle);
+
+                if (!UpdateProcThreadAttribute(
+                        attrListPtr,
+                        0,
+                        ProcThreadAttributeHandleList,
+                        handleListPtr,
+                        new IntPtr(handleListSize),
+                        IntPtr.Zero,
+                        IntPtr.Zero))
+                {
+                    error = $"UpdateProcThreadAttribute(HANDLE_LIST) failed (Win32 error {Marshal.GetLastWin32Error()})";
+                    return false;
+                }
+            }
+
             var startupEx = new StartupInfoExW
             {
                 StartupInfo = new StartupInfoW
                 {
                     cb = (uint)Marshal.SizeOf<StartupInfoExW>(),
+                    dwFlags = captureOutput ? StartfUseStdHandles : 0,
+                    hStdInput = IntPtr.Zero,
+                    hStdOutput = captureOutput ? stdoutWriteHandle : IntPtr.Zero,
+                    hStdError = captureOutput ? stderrWriteHandle : IntPtr.Zero,
                 },
                 lpAttributeList = attrListPtr,
             };
@@ -784,7 +999,7 @@ public sealed class WindowsJobSandboxBackend
                     cmdBuffer,
                     IntPtr.Zero,
                     IntPtr.Zero,
-                    bInheritHandles: false,
+                    bInheritHandles: captureOutput,
                     CreateSuspended | CreateUnicodeEnvironment | ExtendedStartupInfoPresent,
                     envPtr,
                     workingDirectory,
@@ -809,6 +1024,11 @@ public sealed class WindowsJobSandboxBackend
                 DeleteProcThreadAttributeList(attrListPtr);
             }
 
+            if (handleListPtr != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(handleListPtr);
+            }
+
             if (secCapsPtr != IntPtr.Zero)
             {
                 Marshal.FreeHGlobal(secCapsPtr);
@@ -825,34 +1045,121 @@ public sealed class WindowsJobSandboxBackend
         string commandLine,
         string workingDirectory,
         string envBlock,
+        IntPtr stdoutWriteHandle,
+        IntPtr stderrWriteHandle,
         out ProcessInformation processInfo,
         out string? error)
     {
         error = null;
         processInfo = default;
 
-        var startup = new StartupInfoW
-        {
-            cb = (uint)Marshal.SizeOf<StartupInfoW>(),
-        };
-
+        var captureOutput = stdoutWriteHandle != IntPtr.Zero && stderrWriteHandle != IntPtr.Zero;
         var cmdBuffer = (commandLine + '\0').ToCharArray();
-        var envPtr = Marshal.StringToHGlobalUni(envBlock);
+
+        if (!captureOutput)
+        {
+            var startup = new StartupInfoW
+            {
+                cb = (uint)Marshal.SizeOf<StartupInfoW>(),
+            };
+
+            var envPtr = Marshal.StringToHGlobalUni(envBlock);
+            try
+            {
+                if (!CreateProcessW(
+                        null,
+                        cmdBuffer,
+                        IntPtr.Zero,
+                        IntPtr.Zero,
+                        bInheritHandles: false,
+                        CreateSuspended | CreateUnicodeEnvironment,
+                        envPtr,
+                        workingDirectory,
+                        ref startup,
+                        out processInfo))
+                {
+                    error = $"CreateProcessW failed (Win32 error {Marshal.GetLastWin32Error()})";
+                    return false;
+                }
+
+                return true;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(envPtr);
+            }
+        }
+
+        IntPtr attrListSize = IntPtr.Zero;
+        _ = InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref attrListSize);
+        var initProbeErr = Marshal.GetLastWin32Error();
+        if (attrListSize == IntPtr.Zero || (initProbeErr != 0 && initProbeErr != ErrorInsufficientBuffer))
+        {
+            error = $"InitializeProcThreadAttributeList(size) failed (Win32 error {initProbeErr})";
+            return false;
+        }
+
+        IntPtr attrListPtr = IntPtr.Zero;
+        IntPtr handleListPtr = IntPtr.Zero;
+        IntPtr envPtrEx = IntPtr.Zero;
+        var attrListInitialized = false;
+
         try
         {
+            attrListPtr = Marshal.AllocHGlobal(attrListSize);
+            if (!InitializeProcThreadAttributeList(attrListPtr, 1, 0, ref attrListSize))
+            {
+                error = $"InitializeProcThreadAttributeList failed (Win32 error {Marshal.GetLastWin32Error()})";
+                return false;
+            }
+
+            attrListInitialized = true;
+
+            var handleListSize = IntPtr.Size * 2;
+            handleListPtr = Marshal.AllocHGlobal(handleListSize);
+            Marshal.WriteIntPtr(handleListPtr, 0, stdoutWriteHandle);
+            Marshal.WriteIntPtr(handleListPtr, IntPtr.Size, stderrWriteHandle);
+
+            if (!UpdateProcThreadAttribute(
+                    attrListPtr,
+                    0,
+                    ProcThreadAttributeHandleList,
+                    handleListPtr,
+                    new IntPtr(handleListSize),
+                    IntPtr.Zero,
+                    IntPtr.Zero))
+            {
+                error = $"UpdateProcThreadAttribute(HANDLE_LIST) failed (Win32 error {Marshal.GetLastWin32Error()})";
+                return false;
+            }
+
+            var startupEx = new StartupInfoExW
+            {
+                StartupInfo = new StartupInfoW
+                {
+                    cb = (uint)Marshal.SizeOf<StartupInfoExW>(),
+                    dwFlags = StartfUseStdHandles,
+                    hStdInput = IntPtr.Zero,
+                    hStdOutput = stdoutWriteHandle,
+                    hStdError = stderrWriteHandle,
+                },
+                lpAttributeList = attrListPtr,
+            };
+
+            envPtrEx = Marshal.StringToHGlobalUni(envBlock);
             if (!CreateProcessW(
                     null,
                     cmdBuffer,
                     IntPtr.Zero,
                     IntPtr.Zero,
-                    bInheritHandles: false,
-                    CreateSuspended | CreateUnicodeEnvironment,
-                    envPtr,
+                    bInheritHandles: true,
+                    CreateSuspended | CreateUnicodeEnvironment | ExtendedStartupInfoPresent,
+                    envPtrEx,
                     workingDirectory,
-                    ref startup,
+                    ref startupEx,
                     out processInfo))
             {
-                error = $"CreateProcessW failed (Win32 error {Marshal.GetLastWin32Error()})";
+                error = $"CreateProcessW(JobObjectOnly) failed (Win32 error {Marshal.GetLastWin32Error()})";
                 return false;
             }
 
@@ -860,7 +1167,25 @@ public sealed class WindowsJobSandboxBackend
         }
         finally
         {
-            Marshal.FreeHGlobal(envPtr);
+            if (envPtrEx != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(envPtrEx);
+            }
+
+            if (attrListInitialized)
+            {
+                DeleteProcThreadAttributeList(attrListPtr);
+            }
+
+            if (handleListPtr != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(handleListPtr);
+            }
+
+            if (attrListPtr != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(attrListPtr);
+            }
         }
     }
 
@@ -973,6 +1298,15 @@ public sealed class WindowsJobSandboxBackend
     private struct TokenMandatoryLabel
     {
         public SidAndAttributes Label;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SecurityAttributes
+    {
+        public uint nLength;
+        public IntPtr lpSecurityDescriptor;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool bInheritHandle;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -1112,6 +1446,23 @@ public sealed class WindowsJobSandboxBackend
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetCurrentProcess();
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreatePipe(
+        out IntPtr hReadPipe,
+        out IntPtr hWritePipe,
+        ref SecurityAttributes lpPipeAttributes,
+        uint nSize);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetHandleInformation(
+        IntPtr hObject,
+        uint dwMask,
+        uint dwFlags);
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("kernel32.dll", SetLastError = true)]
