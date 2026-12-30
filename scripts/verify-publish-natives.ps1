@@ -47,11 +47,42 @@ foreach ($directory in $PublishDir) {
     $files = @(Get-ChildItem -LiteralPath $directory -File -Recurse)
     if ($files.Count -eq 0) { throw "Publish folder is empty: $directory" }
 
+    # Collect .NET 10 runtime pack native binaries declared in sibling *.deps.json files so
+    # non-single-file shared-runtime publishes are validated accurately while still failing on
+    # restricted files (e.g. DiaSymReader) and any unmapped third-party native DLL.
+    $runtimePackNatives = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($knownHostDll in @("hostfxr.dll", "hostpolicy.dll", "coreclr.dll", "clrjit.dll", "clrgc.dll", "clrgcexp.dll", "mscordaccore.dll", "mscordbi.dll", "mscorrc.dll", "msquic.dll", "System.IO.Compression.Native.dll", "createdump.exe")) {
+        [void]$runtimePackNatives.Add($knownHostDll)
+    }
+    $appHostExes = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($depsFile in ($files | Where-Object { $_.Name -like "*.deps.json" })) {
+        $depsText = Get-Content -LiteralPath $depsFile.FullName -Raw
+        if ($depsText -match $restricted) {
+            $problems.Add("$($depsFile.Name) in $directory lists a restricted-license file.")
+        }
+        $baseExe = $depsFile.Name.Substring(0, $depsFile.Name.Length - ".deps.json".Length) + ".exe"
+        if (Test-Path -LiteralPath (Join-Path $depsFile.DirectoryName $baseExe) -PathType Leaf) {
+            [void]$appHostExes.Add($baseExe)
+        }
+        try {
+            $depsJson = $depsText | ConvertFrom-Json
+            foreach ($targetProp in $depsJson.targets.PSObject.Properties) {
+                foreach ($pkgProp in $targetProp.Value.PSObject.Properties) {
+                    if ($pkgProp.Name -like "runtimepack.Microsoft.NETCore.App.Runtime.win-x64/*" -and $pkgProp.Value.native) {
+                        foreach ($nativeProp in $pkgProp.Value.native.PSObject.Properties) {
+                            $nativeName = ($nativeProp.Name -split "[\\/]")[-1]
+                            [void]$runtimePackNatives.Add($nativeName)
+                        }
+                    }
+                }
+            }
+        } catch {
+            $problems.Add("Could not parse $($depsFile.Name) in $directory.")
+        }
+    }
+
     foreach ($file in $files) {
         if ($file.Name -match $restricted) { $problems.Add("Restricted-license file '$($file.Name)' in $directory.") }
-        if ($file.Name -like "*.deps.json" -and (Get-Content -LiteralPath $file.FullName -Raw) -match $restricted) {
-            $problems.Add("$($file.Name) in $directory lists a restricted-license file.")
-        }
         if ($file.Length -lt 2) { continue }
         $stream = [System.IO.File]::OpenRead($file.FullName)
         try { $isImage = ($stream.ReadByte() -eq 0x4D) -and ($stream.ReadByte() -eq 0x5A) }
@@ -61,8 +92,18 @@ foreach ($directory in $PublishDir) {
         $bundle = Read-SingleFileBundle -Path $file.FullName
         if ($null -eq $bundle) {
             if (Test-NativeImage ([System.IO.File]::ReadAllBytes($file.FullName))) {
-                $seenNative++
-                Test-MappedNative $file.Name $directory
+                $isDotNetRuntimeNative = $appHostExes.Contains($file.Name) -or
+                    $runtimePackNatives.Contains($file.Name) -or
+                    ($file.Name -like "mscordaccore_*.dll")
+                if ($isDotNetRuntimeNative) {
+                    $seenHosts++
+                    if (-not $map.sharedRuntimeHost -or -not $notices.Contains($map.sharedRuntimeHost.notice)) {
+                        $problems.Add("$($file.Name) is part of the shared .NET runtime, but sharedRuntimeHost has no map entry and notice.")
+                    }
+                } else {
+                    $seenNative++
+                    Test-MappedNative $file.Name $directory
+                }
             }
             continue
         }

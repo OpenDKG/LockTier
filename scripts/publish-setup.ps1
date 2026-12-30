@@ -31,6 +31,7 @@ $OutputDir = $resolvedOutput
 
 $desktopOut = Join-Path $root "artifacts\publish\win-x64"
 $serviceOut = Join-Path $root "artifacts\publish\service"
+$cliOut = Join-Path $root "artifacts\publish\cli"
 $payloadOut = Join-Path $root "artifacts\publish\setup-payload"
 $setupProject = Join-Path $root "src\LockTier.Setup\LockTier.Setup.csproj"
 
@@ -38,35 +39,94 @@ if (-not $ReusePayload) {
     # Publish locks from an earlier run would be checked as if they came from this one.
     Get-ChildItem -Path (Join-Path $root "src") -Recurse -File -Filter "publish.packages.lock.json" |
         Where-Object { $_.Directory.Name -eq "obj" } | Remove-Item -Force
-    Write-Host "Publishing desktop payload..." -ForegroundColor Cyan
+    Write-Host "Publishing desktop payload (shared .NET 10 runtime)..." -ForegroundColor Cyan
     & $dotnet publish (Join-Path $root "src\LockTier.Desktop.Avalonia.Windows\LockTier.Desktop.Avalonia.Windows.csproj") `
         -c Release -p:PublishProfile=win-x64-selfcontained `
         -p:RestoreLockedMode=false -p:RestorePackagesWithLockFile=true -p:NuGetLockFilePath=obj/publish.packages.lock.json
     if ($LASTEXITCODE -ne 0) { throw "Desktop publish failed." }
 
-    Write-Host "Publishing service payload..." -ForegroundColor Cyan
+    Write-Host "Publishing service payload (shared .NET 10 runtime)..." -ForegroundColor Cyan
     Remove-Item $serviceOut -Recurse -Force -ErrorAction SilentlyContinue
     & $dotnet publish (Join-Path $root "src\LockTier.Service\LockTier.Service.csproj") `
         -c Release -f net10.0-windows -r win-x64 --self-contained true `
         -p:RestoreLockedMode=false -p:RestorePackagesWithLockFile=true -p:NuGetLockFilePath=obj/publish.packages.lock.json `
-        -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=false `
-        -p:EnableCompressionInSingleFile=false `
+        -p:PublishSingleFile=false `
         -p:DebugType=None -p:DebugSymbols=false `
         -p:AllowedReferenceRelatedFileExtensions=none -o $serviceOut
     if ($LASTEXITCODE -ne 0) { throw "Service publish failed." }
+
+    Write-Host "Publishing embedded CLI payload (shared .NET 10 runtime)..." -ForegroundColor Cyan
+    Remove-Item $cliOut -Recurse -Force -ErrorAction SilentlyContinue
+    & $dotnet publish (Join-Path $root "src\LockTier.Cli\LockTier.Cli.csproj") `
+        -c Release -r win-x64 --self-contained true `
+        -p:RestoreLockedMode=false -p:RestorePackagesWithLockFile=true -p:NuGetLockFilePath=obj/publish.packages.lock.json `
+        -p:PublishSingleFile=false `
+        -p:DebugType=None -p:DebugSymbols=false `
+        -p:AllowedReferenceRelatedFileExtensions=none -o $cliOut
+    if ($LASTEXITCODE -ne 0) { throw "CLI publish failed." }
+}
+
+function Merge-SharedRuntimeTree {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceDir,
+        [Parameter(Mandatory = $true)][string]$DestinationDir,
+        [string[]]$AlwaysCopyFiles = @()
+    )
+    if (-not (Test-Path -LiteralPath $SourceDir -PathType Container)) { return }
+    $srcBase = (Resolve-Path -LiteralPath $SourceDir).Path.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+    $alwaysSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($f in $AlwaysCopyFiles) { [void]$alwaysSet.Add($f) }
+    Get-ChildItem -LiteralPath $SourceDir -Recurse -File -Force | ForEach-Object {
+        if ($_.Extension -ieq ".pdb") { return }
+        $rel = $_.FullName.Substring($srcBase.Length)
+        $destPath = Join-Path $DestinationDir $rel
+        if ($alwaysSet.Contains($rel) -or -not (Test-Path -LiteralPath $destPath -PathType Leaf)) {
+            $parent = Split-Path -Parent $destPath
+            if ($parent -and -not (Test-Path -LiteralPath $parent -PathType Container)) {
+                New-Item -ItemType Directory -Force -Path $parent | Out-Null
+            }
+            Copy-Item -LiteralPath $_.FullName -Destination $destPath -Force
+        }
+    }
 }
 
 Remove-Item $payloadOut -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $payloadOut | Out-Null
-Copy-Item (Join-Path $desktopOut "LockTier.Desktop.exe") $payloadOut -Force
-Copy-Item (Join-Path $serviceOut "LockTier.Service.exe") $payloadOut -Force
-Get-ChildItem -Path $serviceOut -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
-    Copy-Item $_.FullName $payloadOut -Force
-}
-Copy-Item (Join-Path $desktopOut "community") $payloadOut -Recurse -Force
+Merge-SharedRuntimeTree -SourceDir $desktopOut -DestinationDir $payloadOut -AlwaysCopyFiles @(
+    "LockTier.Desktop.exe", "LockTier.Desktop.dll", "LockTier.Desktop.deps.json", "LockTier.Desktop.runtimeconfig.json"
+)
+Merge-SharedRuntimeTree -SourceDir $serviceOut -DestinationDir $payloadOut -AlwaysCopyFiles @(
+    "LockTier.Service.exe", "LockTier.Service.dll", "LockTier.Service.deps.json", "LockTier.Service.runtimeconfig.json"
+)
+
 $companionsOut = Join-Path $root "artifacts\publish\companions"
+$embeddedCliSource = if (Test-Path -LiteralPath (Join-Path $companionsOut "cli\locktier.exe")) {
+    Join-Path $companionsOut "cli"
+} elseif (Test-Path -LiteralPath (Join-Path $cliOut "locktier.exe")) {
+    $cliOut
+} else {
+    $null
+}
+if ($embeddedCliSource) {
+    Merge-SharedRuntimeTree -SourceDir $embeddedCliSource -DestinationDir $payloadOut -AlwaysCopyFiles @(
+        "locktier.exe", "locktier.dll", "locktier.deps.json", "locktier.runtimeconfig.json"
+    )
+    Write-Host "Merged shared-runtime CLI from $embeddedCliSource" -ForegroundColor Cyan
+}
+
+$embeddedMcpGuardSource = Join-Path $companionsOut "mcp-guard"
+if (Test-Path -LiteralPath (Join-Path $embeddedMcpGuardSource "LockTier.McpGuard.exe")) {
+    Merge-SharedRuntimeTree -SourceDir $embeddedMcpGuardSource -DestinationDir $payloadOut -AlwaysCopyFiles @(
+        "LockTier.McpGuard.exe", "LockTier.McpGuard.dll", "LockTier.McpGuard.deps.json", "LockTier.McpGuard.runtimeconfig.json"
+    )
+    Write-Host "Merged shared-runtime LockTier.McpGuard from $embeddedMcpGuardSource" -ForegroundColor Cyan
+}
+
 if (Test-Path $companionsOut) {
-    foreach ($companion in "locktier-neurald.exe", "locktier.exe", "onnxruntime.dll", "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll", "LockTier.McpGuard.exe", "membridged.exe", "membridge-mcp.exe") {
+    $companionNames = @("locktier-neurald.exe", "onnxruntime.dll", "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll", "membridged.exe", "membridge-mcp.exe")
+    if (-not $embeddedCliSource) { $companionNames += "locktier.exe" }
+    if (-not (Test-Path -LiteralPath (Join-Path $embeddedMcpGuardSource "LockTier.McpGuard.exe"))) { $companionNames += "LockTier.McpGuard.exe" }
+    foreach ($companion in $companionNames) {
         $companionPath = Join-Path $companionsOut $companion
         if (Test-Path $companionPath) {
             Copy-Item $companionPath $payloadOut -Force

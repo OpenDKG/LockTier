@@ -15,12 +15,61 @@ internal static class MachineStateSecurity
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
         "LockTier");
 
-    public static string ServiceDirectory => Path.Combine(
+    public static string ProgramFilesInstallDirectory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-        "LockTier",
+        "LockTier");
+
+    public static string ServiceDirectory => Path.Combine(
+        ProgramFilesInstallDirectory,
         "Service");
 
     public static string ServiceImagePath => Path.Combine(ServiceDirectory, "LockTier.Service.exe");
+
+    /// <summary>
+    /// True when <paramref name="directoryPath"/> is <c>%ProgramFiles%\LockTier</c> or a
+    /// non-reparse subdirectory beneath it (such as <c>%ProgramFiles%\LockTier\Service</c>).
+    /// Rejects user-writable locations like <c>%LOCALAPPDATA%\Programs\LockTier</c> so the
+    /// LocalSystem service can never execute or load DLLs from a user-writable directory.
+    /// </summary>
+    internal static bool IsProtectedProgramFilesInstall(string? directoryPath) =>
+        IsProtectedProgramFilesInstall(
+            directoryPath,
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
+
+    internal static bool IsProtectedProgramFilesInstall(string? directoryPath, string? programFilesRoot)
+    {
+        if (string.IsNullOrWhiteSpace(directoryPath) || string.IsNullOrWhiteSpace(programFilesRoot))
+        {
+            return false;
+        }
+
+        try
+        {
+            if (directoryPath.StartsWith(@"\\", StringComparison.Ordinal) ||
+                directoryPath.StartsWith("//", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var fullDir = Path.GetFullPath(directoryPath)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var fullRoot = Path.GetFullPath(Path.Combine(programFilesRoot, "LockTier"))
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+            var isUnderRoot = string.Equals(fullDir, fullRoot, StringComparison.OrdinalIgnoreCase) ||
+                              fullDir.StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+            if (!isUnderRoot)
+            {
+                return false;
+            }
+
+            return !IsReparsePointInPath(fullDir);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException)
+        {
+            return false;
+        }
+    }
 
     public static bool IsRunningAsSystem()
     {
@@ -224,6 +273,23 @@ internal static class MachineStateSecurity
         {
             return false;
         }
+    }
+
+    public static void EnsureProtectedInstallDirectory(string directoryPath)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        if (!IsProtectedProgramFilesInstall(directoryPath))
+        {
+            throw new UnauthorizedAccessException(
+                $"Refusing to register or harden '{directoryPath}' as a protected service directory: it is outside Program Files\\LockTier or contains a reparse point.");
+        }
+
+        EnsureDirectory(directoryPath, usersMayRead: true);
+        HardenDirectoryTree(directoryPath, usersMayRead: true);
     }
 
     public static void EnsureServiceImage()

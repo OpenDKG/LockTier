@@ -385,42 +385,72 @@ internal static class SetupInstaller
                 var installedRelativeFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var desktopTarget = Path.Combine(options.InstallDir, "LockTier.Desktop.exe");
                 var serviceTarget = Path.Combine(options.InstallDir, "LockTier.Service.exe");
-                CopyFile(payload.DesktopPath!, desktopTarget, overwrite: true);
-                CopyFile(payload.ServicePath!, serviceTarget, overwrite: true);
-                installedRelativeFiles.Add("LockTier.Desktop.exe");
-                installedRelativeFiles.Add("LockTier.Service.exe");
 
-                foreach (var nativeDll in Directory.EnumerateFiles(tempDir, "*.dll", SearchOption.TopDirectoryOnly))
+                var devToolOnlyFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                 {
-                    var name = Path.GetFileName(nativeDll);
-                    CopyFile(nativeDll, Path.Combine(options.InstallDir, name), overwrite: true);
-                    installedRelativeFiles.Add(name);
-                }
+                    "locktier.exe",
+                    "locktier.dll",
+                    "locktier.deps.json",
+                    "locktier.runtimeconfig.json",
+                    "LockTier.McpGuard.exe",
+                    "LockTier.McpGuard.dll",
+                    "LockTier.McpGuard.deps.json",
+                    "LockTier.McpGuard.runtimeconfig.json",
+                    "membridged.exe",
+                    "membridge-mcp.exe",
+                };
 
-                foreach (var companionName in new[] { "locktier-neurald.exe", "locktier.exe", "LockTier.McpGuard.exe", "membridged.exe", "membridge-mcp.exe" })
+                var tempRoot = Path.GetFullPath(tempDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                foreach (var extractedFile in Directory.EnumerateFiles(tempDir, "*", SearchOption.AllDirectories))
                 {
-                    if (!options.EffectiveIncludeDeveloperTools &&
-                        !string.Equals(companionName, "locktier-neurald.exe", StringComparison.OrdinalIgnoreCase) &&
-                        !string.Equals(companionName, "locktier.exe", StringComparison.OrdinalIgnoreCase))
+                    var relativePath = Path.GetRelativePath(tempDir, extractedFile);
+                    var normalizedForward = relativePath.Replace('\\', '/');
+                    if (normalizedForward.StartsWith("licenses/", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(normalizedForward, "payload-sha256.json", StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
                     }
 
-                    var companionSource = Path.Combine(tempDir, companionName);
-                    if (File.Exists(companionSource))
+                    if (!options.EffectiveIncludeDeveloperTools &&
+                        devToolOnlyFiles.Contains(normalizedForward))
                     {
-                        CopyFile(companionSource, Path.Combine(options.InstallDir, companionName), overwrite: true);
-                        installedRelativeFiles.Add(companionName);
-                        Report($"Installed companion binary: {companionName}");
+                        continue;
                     }
+
+                    var targetPath = Path.Combine(options.InstallDir, relativePath);
+                    var targetDir = Path.GetDirectoryName(targetPath);
+                    if (!string.IsNullOrWhiteSpace(targetDir))
+                    {
+                        Directory.CreateDirectory(targetDir);
+                    }
+
+                    CopyFile(extractedFile, targetPath, overwrite: true);
+                    installedRelativeFiles.Add(relativePath);
                 }
 
-                var communityTarget = Path.Combine(options.InstallDir, "community", "feed.json");
-                if (payload.CommunityPath is not null)
+                // Write the verified embedded payload-sha256.json manifest alongside the install so
+                // ServiceInstaller can verify every shared runtime DLL when staging a per-user install
+                // into %ProgramFiles%\LockTier\Service\.
+                string? installedPayloadManifestPath = null;
+                string? installedPayloadManifestSha256 = null;
+                using (var embeddedManifest = Assembly.GetExecutingAssembly()
+                    .GetManifestResourceStream(PayloadPrefix + "payload-sha256.json"))
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(communityTarget)!);
-                    CopyFile(payload.CommunityPath, communityTarget, overwrite: true);
-                    installedRelativeFiles.Add(@"community\feed.json");
+                    if (embeddedManifest is not null)
+                    {
+                        using var ms = new MemoryStream();
+                        await embeddedManifest.CopyToAsync(ms, cancellationToken).ConfigureAwait(false);
+                        var manifestBytes = ms.ToArray();
+                        installedPayloadManifestSha256 = Convert.ToHexString(SHA256.HashData(manifestBytes)).ToLowerInvariant();
+                        installedPayloadManifestPath = Path.Combine(options.InstallDir, "payload-sha256.json");
+                        if (StorageSafety.IsReparsePointInPath(installedPayloadManifestPath))
+                        {
+                            throw new IOException("Refusing to write payload-sha256.json through a junction or symbolic link: " + installedPayloadManifestPath);
+                        }
+
+                        await File.WriteAllBytesAsync(installedPayloadManifestPath, manifestBytes, cancellationToken).ConfigureAwait(false);
+                        installedRelativeFiles.Add("payload-sha256.json");
+                    }
                 }
 
                 // Clean binary refresh: remove obsolete binaries/DLLs left behind by older LockTier versions
@@ -521,7 +551,9 @@ internal static class SetupInstaller
                         modeLabel,
                         options.EffectiveFirewallShield,
                         options.EffectivePrivacyShield,
-                        expectedServiceSha256);
+                        expectedServiceSha256,
+                        installedPayloadManifestPath,
+                        installedPayloadManifestSha256);
                 }
 
                 if (options.EffectiveInstallBlackbox || options.EffectiveInstallDkg)
@@ -909,7 +941,9 @@ internal static class SetupInstaller
                         dkgInstalled,
                         anyAgentHookInstalled,
                         expectedServiceSha256,
-                        serviceRegistrationAttempted: options.RequiresWindowsService)
+                        serviceRegistrationAttempted: options.RequiresWindowsService,
+                        payloadManifestPath: installedPayloadManifestPath,
+                        payloadManifestSha256: installedPayloadManifestSha256)
                     .ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(defaults.Warning))
                 {
@@ -2561,8 +2595,9 @@ internal static class SetupInstaller
             Start-Sleep -Milliseconds 400
             $svc = Get-Service -Name 'LockTier'
             $programFilesSvcExe = Join-Path $env:ProgramFiles 'LockTier\Service\LockTier.Service.exe'
+            $programFilesSharedSvcExe = Join-Path $env:ProgramFiles 'LockTier\LockTier.Service.exe'
             $localSvcExe = Join-Path $installDir 'LockTier.Service.exe'
-            $svcExe = if (Test-Path -LiteralPath $programFilesSvcExe) { $programFilesSvcExe } else { $localSvcExe }
+            $svcExe = if (Test-Path -LiteralPath $programFilesSvcExe) { $programFilesSvcExe } elseif (Test-Path -LiteralPath $programFilesSharedSvcExe) { $programFilesSharedSvcExe } else { $localSvcExe }
             if ($svc) {
                 if (Test-Path -LiteralPath $svcExe) {
                     try {
@@ -2620,7 +2655,7 @@ internal static class SetupInstaller
                         }
                     } catch {}
                 }
-                foreach ($known in @('LockTier.Desktop.exe','LockTier.Service.exe','locktier-neurald.exe','locktier.exe','LockTier.McpGuard.exe','membridged.exe','membridge-mcp.exe','e_sqlite3.dll','onnxruntime.dll','vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll','msvcp140_1.dll','community\feed.json','licenses\LICENSE','licenses\LICENSE-COMMERCIAL.md','licenses\NOTICE','licenses\AUTHORS.md','licenses\SECURITY.md','licenses\THIRD_PARTY_NOTICES.md','licenses\dotnet\DOTNET-LIBRARY-LICENSE.txt','licenses\dotnet\LICENSE.TXT','licenses\dotnet\THIRD-PARTY-NOTICES.TXT','install.json')) {
+                foreach ($known in @('LockTier.Desktop.exe','LockTier.Service.exe','locktier-neurald.exe','locktier.exe','LockTier.McpGuard.exe','membridged.exe','membridge-mcp.exe','e_sqlite3.dll','onnxruntime.dll','vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll','msvcp140_1.dll','community\feed.json','licenses\LICENSE','licenses\LICENSE-COMMERCIAL.md','licenses\NOTICE','licenses\AUTHORS.md','licenses\SECURITY.md','licenses\THIRD_PARTY_NOTICES.md','licenses\dotnet\DOTNET-LIBRARY-LICENSE.txt','licenses\dotnet\LICENSE.TXT','licenses\dotnet\THIRD-PARTY-NOTICES.TXT','payload-sha256.json','install.json')) {
                     [void]$managed.Add($known)
                 }
                 foreach ($rel in $managed) {
@@ -2634,14 +2669,13 @@ internal static class SetupInstaller
                         }
                     } catch {}
                 }
-                foreach ($subName in @('community', 'licenses\dotnet', 'licenses')) {
-                    $subDir = Join-Path $installDir $subName
-                    if ((Test-Path -LiteralPath $subDir -PathType Container) -and -not ((Get-Item -LiteralPath $subDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                        if (@(Get-ChildItem -LiteralPath $subDir -Force).Count -eq 0) {
-                            Remove-Item -LiteralPath $subDir -Force
+                Get-ChildItem -LiteralPath $installDir -Directory -Recurse -Force -ErrorAction SilentlyContinue |
+                    Sort-Object { $_.FullName.Length } -Descending |
+                    ForEach-Object {
+                        if (-not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and (@(Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue).Count -eq 0)) {
+                            Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
                         }
                     }
-                }
                 $safeSingleQuotedDir = $installDir -replace "['$([char]0x2018)$([char]0x2019)$([char]0x201A)$([char]0x201B)]", '$&$&'
                 $cleanupScript = 'Start-Sleep -Seconds 2; $p = ''' + $safeSingleQuotedDir + '''; $s = Join-Path $p ''uninstall-locktier.ps1''; if ((Test-Path -LiteralPath $s -PathType Leaf) -and -not ((Get-Item -LiteralPath $s -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { Remove-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue }; if ((Test-Path -LiteralPath $p -PathType Container) -and -not ((Get-Item -LiteralPath $p -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -and (@(Get-ChildItem -LiteralPath $p -Force).Count -eq 0)) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }'
                 $encodedCleanup = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cleanupScript))

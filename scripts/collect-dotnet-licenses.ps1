@@ -25,10 +25,17 @@ if (-not $PackagesRoot) {
 
 $versions = @(foreach ($path in $Program) {
         $bundle = Read-SingleFileBundle -Path $path
-        if ($null -eq $bundle) { throw "Not a .NET single-file program: $path" }
-        $depsEntry = @($bundle.Entries | Where-Object { $_.Type -eq 3 })
-        if ($depsEntry.Count -ne 1) { throw "No deps.json inside $path" }
-        $deps = [System.Text.Encoding]::UTF8.GetString((Get-BundleEntryBytes $bundle $depsEntry[0]))
+        if ($null -ne $bundle) {
+            $depsEntry = @($bundle.Entries | Where-Object { $_.Type -eq 3 })
+            if ($depsEntry.Count -ne 1) { throw "No deps.json inside $path" }
+            $deps = [System.Text.Encoding]::UTF8.GetString((Get-BundleEntryBytes $bundle $depsEntry[0]))
+        } else {
+            $depsPath = [System.IO.Path]::ChangeExtension($path, ".deps.json")
+            if (-not (Test-Path -LiteralPath $depsPath -PathType Leaf)) {
+                throw "Not a .NET single-file program and sibling deps.json not found: $depsPath"
+            }
+            $deps = Get-Content -LiteralPath $depsPath -Raw -Encoding UTF8
+        }
         $found = [regex]::Matches($deps, '"runtimepack\.Microsoft\.NETCore\.App\.Runtime\.win-x64/([0-9][^"]*)"')
         if ($found.Count -eq 0) { throw "No .NET runtime pack named inside $path" }
         $found[0].Groups[1].Value

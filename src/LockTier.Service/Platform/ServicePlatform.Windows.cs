@@ -37,7 +37,9 @@ internal static class ServicePlatform
                 exitCode = ServiceInstaller.Install(
                     ReadOption(args, "--allowed-sid"),
                     enableShield,
-                    enablePrivacy);
+                    enablePrivacy,
+                    ReadOption(args, "--payload-manifest"),
+                    ReadOption(args, "--manifest-sha256"));
             }
             catch (Exception exception)
             {

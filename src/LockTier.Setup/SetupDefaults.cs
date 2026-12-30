@@ -48,10 +48,19 @@ internal static class SetupDefaults
         string modeLabel = "Complete protection",
         bool enableShield = true,
         bool enablePrivacy = true,
-        string? expectedServiceSha256 = null)
+        string? expectedServiceSha256 = null,
+        string? payloadManifestPath = null,
+        string? payloadManifestSha256 = null)
     {
         report($"{modeLabel}: registering the LockTier Windows service (one elevation prompt).");
-        return InstallService(installDir, report, enableShield, enablePrivacy, expectedServiceSha256);
+        return InstallService(
+            installDir,
+            report,
+            enableShield,
+            enablePrivacy,
+            expectedServiceSha256,
+            payloadManifestPath,
+            payloadManifestSha256);
     }
 
     public static Task<CompleteDefaultsResult> ApplyCompleteAsync(
@@ -82,7 +91,9 @@ internal static class SetupDefaults
         bool dkgInstalled = false,
         bool hooksInstalled = false,
         string? expectedServiceSha256 = null,
-        bool serviceRegistrationAttempted = false)
+        bool serviceRegistrationAttempted = false,
+        string? payloadManifestPath = null,
+        string? payloadManifestSha256 = null)
     {
         var mode = options.EffectiveMode;
         var profileName = mode switch
@@ -174,7 +185,9 @@ internal static class SetupDefaults
                         report,
                         options.EffectiveFirewallShield,
                         options.EffectivePrivacyShield,
-                        expectedServiceSha256);
+                        expectedServiceSha256,
+                        payloadManifestPath,
+                        payloadManifestSha256);
                 }
 
                 if (!serviceInstalled)
@@ -587,7 +600,9 @@ internal static class SetupDefaults
         Action<string> report,
         bool enableShield = false,
         bool enablePrivacy = false,
-        string? expectedServiceSha256 = null)
+        string? expectedServiceSha256 = null,
+        string? payloadManifestPath = null,
+        string? payloadManifestSha256 = null)
     {
         var executable = Path.Combine(installDir, "LockTier.Service.exe");
         if (!File.Exists(executable))
@@ -639,6 +654,16 @@ internal static class SetupDefaults
             if (enablePrivacy)
             {
                 installArgs += " --enable-privacy";
+            }
+
+            if (!string.IsNullOrWhiteSpace(payloadManifestPath))
+            {
+                installArgs += $" --payload-manifest \"{payloadManifestPath}\"";
+            }
+
+            if (!string.IsNullOrWhiteSpace(payloadManifestSha256))
+            {
+                installArgs += $" --manifest-sha256 {payloadManifestSha256}";
             }
 
             using var process = Process.Start(new ProcessStartInfo

@@ -10,8 +10,10 @@ third-party code is included. The .NET runtime in Windows releases is covered se
 
 ## .NET runtime and native binaries in Windows releases
 
-The Windows programs (`LockTier.Desktop.exe`, `LockTier.Service.exe` and Setup) are self-contained,
-single-file builds that redistribute the .NET 10 runtime. No Windows Desktop (WPF) runtime is
+The Windows application suite (`LockTier.Desktop.exe`, `LockTier.Service.exe`, embedded `locktier.exe`,
+and `LockTier.McpGuard.exe`) shares a single self-contained `.NET 10` runtime tree (`coreclr.dll`,
+`hostfxr.dll`, `hostpolicy.dll`, and runtime pack assemblies), while `LockTier.Setup.exe` and the
+standalone `locktier-cli-win-x64.zip` remain single-file builds. No Windows Desktop (WPF) runtime is
 included.
 
 | Component | License | Text in the release |
