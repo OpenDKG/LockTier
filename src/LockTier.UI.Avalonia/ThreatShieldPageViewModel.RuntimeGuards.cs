@@ -1480,8 +1480,17 @@ public sealed partial class ThreatShieldPageViewModel
             return;
         }
 
+        var acquired = false;
         try
         {
+            await _serviceRuntimeGuardsPollGate.WaitAsync(ct).ConfigureAwait(false);
+            acquired = true;
+
+            if (_serviceClient is null || _disposed || !_isServiceRuntimeGuardsActive || _isServiceRuntimeGuardsAiOnly)
+            {
+                return;
+            }
+
             for (var iteration = 0; iteration < MaxRuntimeGuardDrainIterations; iteration++)
             {
                 if (_disposed || !_isServiceRuntimeGuardsActive || _isServiceRuntimeGuardsAiOnly)
@@ -1675,12 +1684,22 @@ public sealed partial class ThreatShieldPageViewModel
                 }
             }
         }
+        catch (ObjectDisposedException)
+        {
+        }
         catch (OperationCanceledException)
         {
         }
         catch
         {
             RecordRuntimeGuardPollFailure();
+        }
+        finally
+        {
+            if (acquired)
+            {
+                try { _serviceRuntimeGuardsPollGate.Release(); } catch (ObjectDisposedException) { }
+            }
         }
     }
 

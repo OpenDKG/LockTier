@@ -33,13 +33,18 @@ public sealed class DownloadsThreatWatcher : IDisposable
     private readonly ConcurrentDictionary<string, long> _versions = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _hashSemaphore = new(MaxConcurrentHashes, MaxConcurrentHashes);
     private readonly CancellationTokenSource _disposeCts = new();
+    private readonly uint? _expectedUserUid;
     private long _nextVersion;
     private readonly FileSystemWatcher? _watcher;
-    private bool _disposed;
+    private volatile bool _disposed;
 
-    public DownloadsThreatWatcher(Func<string, string, Task> onFileHashed, string? downloadsPath = null)
+    public DownloadsThreatWatcher(
+        Func<string, string, Task> onFileHashed,
+        string? downloadsPath = null,
+        uint? expectedUserUid = null)
     {
         _onFileHashed = onFileHashed ?? throw new ArgumentNullException(nameof(onFileHashed));
+        _expectedUserUid = expectedUserUid;
         WatchedPath = ResolveDownloadsPath(downloadsPath);
         if (string.IsNullOrWhiteSpace(WatchedPath) ||
             !Directory.Exists(WatchedPath) ||
@@ -114,7 +119,14 @@ public sealed class DownloadsThreatWatcher : IDisposable
         return false;
     }
 
-    public static async Task<string?> ComputeSha256Async(string filePath, CancellationToken cancellationToken = default)
+    public static Task<string?> ComputeSha256Async(string filePath, CancellationToken cancellationToken = default) =>
+        ComputeSha256Async(filePath, expectedRootDir: null, expectedUserUid: null, cancellationToken);
+
+    internal static async Task<string?> ComputeSha256Async(
+        string filePath,
+        string? expectedRootDir,
+        uint? expectedUserUid,
+        CancellationToken cancellationToken = default)
     {
         try
         {
@@ -123,7 +135,9 @@ public sealed class DownloadsThreatWatcher : IDisposable
                 MaxFileSizeBytes,
                 allowEmpty: false,
                 bufferSize: 65536,
-                useAsync: true);
+                useAsync: true,
+                expectedRootDir: expectedRootDir,
+                expectedUserUid: expectedUserUid);
             if (stream is null)
             {
                 return null;
@@ -180,7 +194,16 @@ public sealed class DownloadsThreatWatcher : IDisposable
             }
         }
 
-        var disposeToken = _disposeCts.Token;
+        CancellationToken disposeToken;
+        try
+        {
+            disposeToken = _disposeCts.Token;
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+
         _ = Task.Run(async () =>
         {
             var acquired = false;
@@ -204,7 +227,11 @@ public sealed class DownloadsThreatWatcher : IDisposable
                 using var fileTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(disposeToken);
                 fileTimeoutCts.CancelAfter(PerFileHashTimeout);
 
-                var sha256 = await ComputeSha256Async(fullPath, fileTimeoutCts.Token).ConfigureAwait(false);
+                var sha256 = await ComputeSha256Async(
+                    fullPath,
+                    expectedRootDir: WatchedPath,
+                    expectedUserUid: _expectedUserUid,
+                    fileTimeoutCts.Token).ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(sha256) && !_disposed && IsCurrentVersion(fullPath, version))
                 {
                     await _onFileHashed(fullPath, sha256).ConfigureAwait(false);
@@ -246,16 +273,17 @@ public sealed class DownloadsThreatWatcher : IDisposable
         }
 
         _disposed = true;
-        try { _disposeCts.Cancel(); } catch { }
-        try { _disposeCts.Dispose(); } catch { }
         if (_watcher is not null)
         {
-            _watcher.EnableRaisingEvents = false;
+            try { _watcher.EnableRaisingEvents = false; } catch { }
             _watcher.Created -= OnFileEvent;
             _watcher.Changed -= OnFileEvent;
             _watcher.Renamed -= OnRenamedEvent;
             _watcher.Error -= OnWatcherError;
-            _watcher.Dispose();
+            try { _watcher.Dispose(); } catch { }
         }
+
+        try { _disposeCts.Cancel(); } catch { }
+        try { _disposeCts.Dispose(); } catch { }
     }
 }

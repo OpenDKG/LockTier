@@ -2,6 +2,7 @@
 using System.Collections.Concurrent;
 using System.IO;
 using System.Runtime.InteropServices;
+using LockTier.Contracts;
 
 namespace LockTier.Core.RuntimeGuards;
 
@@ -30,9 +31,12 @@ public static class BinarySignatureVerifier
         }
 
         var path = processPath.Trim().Trim('"', '\'');
-        if (path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal))
+        // Reject UNC paths (\\, //, \/, /\), Windows device prefixes (\\?\, \\.\), and NT object
+        // prefixes (\??\) BEFORE any test hook, FileInfo, WinVerifyTrust, or codesign call so
+        // Windows SYSTEM never initiates outbound SMB Net-NTLMv2 authentication.
+        if (RuntimeGuardFileSafety.IsDisallowedUncOrDevicePath(path))
         {
-            path = path[4..];
+            return false;
         }
 
         if (MacOsCodesignVerifierWithTimeoutForTests is not null)
@@ -80,26 +84,44 @@ public static class BinarySignatureVerifier
             return false;
         }
 
+        if (!Path.IsPathFullyQualified(path))
+        {
+            return false;
+        }
+
         try
         {
+            var fullPath = Path.GetFullPath(path);
+            if (RuntimeGuardFileSafety.IsDisallowedUncOrDevicePath(fullPath))
+            {
+                return false;
+            }
+
             string cacheKey;
             var isMacBundle = false;
-            var fileInfo = new FileInfo(path);
-            if (fileInfo.Exists)
-            {
-                cacheKey = $"{path}|{fileInfo.Length}|{fileInfo.LastWriteTimeUtc.Ticks}";
-            }
-            else if (OperatingSystem.IsMacOS() &&
-                     path.EndsWith(".app", StringComparison.OrdinalIgnoreCase) &&
-                     Directory.Exists(path))
+            if (OperatingSystem.IsMacOS() &&
+                fullPath.EndsWith(".app", StringComparison.OrdinalIgnoreCase) &&
+                !PathSafety.IsReparsePointInPath(fullPath) &&
+                Directory.Exists(fullPath))
             {
                 isMacBundle = true;
-                var dirInfo = new DirectoryInfo(path);
-                cacheKey = $"{path}|dir|{dirInfo.LastWriteTimeUtc.Ticks}";
+                var dirInfo = new DirectoryInfo(fullPath);
+                cacheKey = $"{fullPath}|dir|{dirInfo.LastWriteTimeUtc.Ticks}";
             }
             else
             {
-                return false;
+                if (RuntimeGuardFileSafety.IsUnsafeOrCloudPlaceholderPath(fullPath))
+                {
+                    return false;
+                }
+
+                var fileInfo = new FileInfo(fullPath);
+                if (!fileInfo.Exists)
+                {
+                    return false;
+                }
+
+                cacheKey = $"{fullPath}|{fileInfo.Length}|{fileInfo.LastWriteTimeUtc.Ticks}";
             }
 
             if (SignatureCache.TryGetValue(cacheKey, out var cached))
@@ -111,11 +133,11 @@ public static class BinarySignatureVerifier
             var timedOut = false;
             if (OperatingSystem.IsWindows())
             {
-                verified = !isMacBundle && (VerifyEmbeddedAuthenticode(path) || VerifyCatalogAuthenticode(path));
+                verified = !isMacBundle && (VerifyEmbeddedAuthenticode(fullPath) || VerifyCatalogAuthenticode(fullPath));
             }
             else
             {
-                verified = VerifyMacOsCodeSignature(path, out timedOut);
+                verified = VerifyMacOsCodeSignature(fullPath, out timedOut);
             }
 
             // F10: Never cache a transient timeout as an unsigned binary.
@@ -202,6 +224,18 @@ public static class BinarySignatureVerifier
 
     private static bool VerifyEmbeddedAuthenticode(string path)
     {
+        if (RuntimeGuardFileSafety.IsDisallowedUncOrDevicePath(path))
+        {
+            return false;
+        }
+
+        using var stream = RuntimeGuardFileSafety.TryOpenSafeReadStream(path, maxBytes: long.MaxValue, allowEmpty: false);
+        if (stream is null)
+        {
+            return false;
+        }
+
+        var handleAdded = false;
         var fileInfo = new WinTrustFileInfo
         {
             cbStruct = (uint)Marshal.SizeOf<WinTrustFileInfo>(),
@@ -212,6 +246,8 @@ public static class BinarySignatureVerifier
         var pFileInfo = Marshal.AllocCoTaskMem(Marshal.SizeOf<WinTrustFileInfo>());
         try
         {
+            stream.SafeFileHandle.DangerousAddRef(ref handleAdded);
+            fileInfo.hFile = stream.SafeFileHandle.DangerousGetHandle();
             Marshal.StructureToPtr(fileInfo, pFileInfo, false);
             var data = new WinTrustData
             {
@@ -232,6 +268,11 @@ public static class BinarySignatureVerifier
         }
         finally
         {
+            if (handleAdded)
+            {
+                stream.SafeFileHandle.DangerousRelease();
+            }
+
             if (fileInfo.pcwszFilePath != nint.Zero)
             {
                 Marshal.FreeCoTaskMem(fileInfo.pcwszFilePath);
@@ -243,6 +284,11 @@ public static class BinarySignatureVerifier
 
     private static bool VerifyCatalogAuthenticode(string path)
     {
+        if (RuntimeGuardFileSafety.IsDisallowedUncOrDevicePath(path))
+        {
+            return false;
+        }
+
         nint hCatAdmin = nint.Zero;
         nint hCatInfo = nint.Zero;
         nint pCatInfo = nint.Zero;
@@ -257,7 +303,11 @@ public static class BinarySignatureVerifier
                 return false;
             }
 
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = RuntimeGuardFileSafety.TryOpenSafeReadStream(path, maxBytes: long.MaxValue, allowEmpty: false);
+            if (stream is null)
+            {
+                return false;
+            }
             var handleAdded = false;
             try
             {

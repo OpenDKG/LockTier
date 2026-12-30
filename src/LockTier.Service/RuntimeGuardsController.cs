@@ -204,7 +204,12 @@ public sealed partial class RuntimeGuardsController : IDisposable
                 return GetStatus();
             }
 
-            var merged = MergeConfig(_config, config);
+            // Validate incoming WatchedPaths / DownloadsPath / StartupDirs BEFORE persisting
+            // so invalid, UNC, device, reparse, or out-of-profile paths are rejected with InvalidRequest.
+            var userProfile = ResolveInteractiveUserProfileDir();
+            var validatedIncoming = ValidateIncomingPathsOrThrow(config, userProfile);
+
+            var merged = MergeConfig(_config, validatedIncoming);
             var normalized = NormalizeConfig(merged);
             _config = normalized;
             ApplyDynamicRansomwareMarkers(normalized);
@@ -614,6 +619,7 @@ public sealed partial class RuntimeGuardsController : IDisposable
         }
 
         var userProfile = ResolveInteractiveUserProfileDir();
+        var userUid = ResolveInteractiveUserUid();
 
         // 1. Anti-Ransomware Watcher (Layer 5)
         if (_config.AntiRansomwareEnabled)
@@ -623,7 +629,7 @@ public sealed partial class RuntimeGuardsController : IDisposable
             {
                 try
                 {
-                    _ransomwareWatcher = new AntiRansomwareWatcher(OnRansomwareAlert, watchedPaths);
+                    _ransomwareWatcher = new AntiRansomwareWatcher(OnRansomwareAlert, watchedPaths, userUid);
                 }
                 catch (Exception ex)
                 {
@@ -644,7 +650,7 @@ public sealed partial class RuntimeGuardsController : IDisposable
             {
                 try
                 {
-                    _downloadsWatcher = new DownloadsThreatWatcher(OnDownloadedFileHashedAsync, downloadsPath);
+                    _downloadsWatcher = new DownloadsThreatWatcher(OnDownloadedFileHashedAsync, downloadsPath, userUid);
                 }
                 catch (Exception ex)
                 {
@@ -669,7 +675,8 @@ public sealed partial class RuntimeGuardsController : IDisposable
                     startupDirs: startupDirs,
                     includeRegistryRunKeys: OperatingSystem.IsWindows(),
                     targetUserSid: targetUserSid,
-                    targetUserProfile: userProfile);
+                    targetUserProfile: userProfile,
+                    targetUserUid: userUid);
             }
             catch (Exception ex)
             {
@@ -911,7 +918,113 @@ public sealed partial class RuntimeGuardsController : IDisposable
         return null;
     }
 
-    private static string? SanitizeUserProfileDir(string? raw)
+    private uint? ResolveInteractiveUserUid()
+    {
+        if (OperatingSystem.IsWindows() || _protectionSettingsStore is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var uid = _protectionSettingsStore.Load().AllowedUid;
+            return uid is > 0 ? uid : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static RuntimeGuardsConfigDto ValidateIncomingPathsOrThrow(
+        RuntimeGuardsConfigDto incoming,
+        string? userProfile)
+    {
+        var requireProfile = !string.IsNullOrWhiteSpace(userProfile);
+
+        IReadOnlyList<string>? validatedWatched = incoming.WatchedPaths;
+        if (incoming.WatchedPaths is not null)
+        {
+            var list = new List<string>(incoming.WatchedPaths.Count);
+            foreach (var raw in incoming.WatchedPaths)
+            {
+                var valid = ValidateExistingDirectory(raw, userProfile, requireUnderUserProfile: requireProfile);
+                if (valid is null)
+                {
+                    throw new ArgumentException($"Invalid runtime guards watchedPath '{raw}'.", nameof(incoming));
+                }
+
+                list.Add(valid);
+            }
+
+            validatedWatched = list;
+        }
+
+        string? validatedDownloads = incoming.DownloadsPath;
+        if (incoming.DownloadsPath is not null)
+        {
+            if (string.IsNullOrWhiteSpace(incoming.DownloadsPath))
+            {
+                validatedDownloads = string.Empty;
+            }
+            else
+            {
+                var valid = ValidateExistingDirectory(incoming.DownloadsPath, userProfile, requireUnderUserProfile: requireProfile);
+                if (valid is null)
+                {
+                    throw new ArgumentException($"Invalid runtime guards downloadsPath '{incoming.DownloadsPath}'.", nameof(incoming));
+                }
+
+                validatedDownloads = valid;
+            }
+        }
+
+        IReadOnlyList<string>? validatedStartups = incoming.StartupDirs;
+        if (incoming.StartupDirs is not null)
+        {
+            var list = new List<string>(incoming.StartupDirs.Count);
+            foreach (var raw in incoming.StartupDirs)
+            {
+                var valid = ValidateExistingDirectory(
+                    raw,
+                    userProfile,
+                    requireUnderUserProfile: requireProfile,
+                    allowCommonStartup: true);
+                if (valid is null)
+                {
+                    throw new ArgumentException($"Invalid runtime guards startupDir '{raw}'.", nameof(incoming));
+                }
+
+                list.Add(valid);
+            }
+
+            validatedStartups = list;
+        }
+
+        return incoming with
+        {
+            WatchedPaths = validatedWatched,
+            DownloadsPath = validatedDownloads,
+            StartupDirs = validatedStartups,
+        };
+    }
+
+    internal static bool StartsWithTwoSlashesOrDevicePrefix(string path)
+    {
+        if (path.Length >= 2 && (path[0] is '\\' or '/') && (path[1] is '\\' or '/'))
+        {
+            return true;
+        }
+
+        if (path.Length >= 3 && (path[0] is '\\' or '/') && path[1] == '?' && path[2] == '?')
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    internal static string? SanitizeUserProfileDir(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw))
         {
@@ -920,7 +1033,20 @@ public sealed partial class RuntimeGuardsController : IDisposable
 
         try
         {
-            var full = Path.GetFullPath(raw.Trim());
+            var trimmed = raw.Trim();
+            if (StartsWithTwoSlashesOrDevicePrefix(trimmed) || !Path.IsPathFullyQualified(trimmed))
+            {
+                return null;
+            }
+
+            var full = Path.GetFullPath(trimmed);
+            if (StartsWithTwoSlashesOrDevicePrefix(full) ||
+                full.StartsWith(@"\\", StringComparison.Ordinal) ||
+                full.StartsWith("//", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
             if (!Directory.Exists(full) || PathSafety.IsReparsePointInPath(full))
             {
                 return null;
@@ -1087,10 +1213,9 @@ public sealed partial class RuntimeGuardsController : IDisposable
         try
         {
             var trimmed = raw.Trim();
-            // Reject UNC paths (\\server\share or //server/share) and Windows device paths (\\.\, \\?\)
+            // Reject UNC paths (\\, //, \/, /\) and Windows device/NT prefixes (\\.\, \\?\, \??\)
             // BEFORE touching the filesystem so Windows SYSTEM never leaks Net-NTLMv2 credentials.
-            if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) ||
-                trimmed.StartsWith("//", StringComparison.Ordinal) ||
+            if (StartsWithTwoSlashesOrDevicePrefix(trimmed) ||
                 !Path.IsPathFullyQualified(trimmed))
             {
                 return null;
@@ -1098,6 +1223,13 @@ public sealed partial class RuntimeGuardsController : IDisposable
 
             var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             var full = Path.GetFullPath(trimmed).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (StartsWithTwoSlashesOrDevicePrefix(full) ||
+                full.StartsWith(@"\\", StringComparison.Ordinal) ||
+                full.StartsWith("//", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
             var root = Path.GetPathRoot(full)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             if (string.IsNullOrEmpty(full) || string.Equals(full, root, comparison))
             {
@@ -1109,7 +1241,15 @@ public sealed partial class RuntimeGuardsController : IDisposable
                 return null;
             }
 
-            if (requireUnderUserProfile)
+            var isAllowedCommonStartup = allowCommonStartup &&
+                OperatingSystem.IsWindows() &&
+                !string.IsNullOrWhiteSpace(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup)) &&
+                string.Equals(
+                    full,
+                    NormalizeDirectoryForCompare(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup)),
+                    comparison);
+
+            if (requireUnderUserProfile && !isAllowedCommonStartup)
             {
                 if (string.IsNullOrWhiteSpace(userProfile))
                 {

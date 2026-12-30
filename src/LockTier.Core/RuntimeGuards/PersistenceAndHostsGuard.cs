@@ -393,6 +393,7 @@ public sealed class PersistenceAndHostsGuard
     private readonly Func<IReadOnlyDictionary<string, string>>? _registryRunProvider;
     private readonly string? _targetUserSid;
     private readonly string? _targetUserProfile;
+    private readonly uint? _targetUserUid;
     private readonly Dictionary<string, (long Length, long LastWriteUtcTicks, string Hash)> _startupHashCache =
         new(StringComparer.OrdinalIgnoreCase);
     private BaselineState? _cachedState;
@@ -405,7 +406,8 @@ public sealed class PersistenceAndHostsGuard
         bool? includeRegistryRunKeys = null,
         Func<IReadOnlyDictionary<string, string>>? registryRunProvider = null,
         string? targetUserSid = null,
-        string? targetUserProfile = null)
+        string? targetUserProfile = null,
+        uint? targetUserUid = null)
     {
         if (!string.IsNullOrWhiteSpace(statePath))
         {
@@ -434,6 +436,7 @@ public sealed class PersistenceAndHostsGuard
         _includeRegistryRunKeys = includeRegistryRunKeys ?? (registryRunProvider is not null || startupDirs is null);
         _targetUserSid = string.IsNullOrWhiteSpace(targetUserSid) ? null : targetUserSid.Trim();
         _targetUserProfile = string.IsNullOrWhiteSpace(targetUserProfile) ? null : targetUserProfile.Trim();
+        _targetUserUid = targetUserUid;
     }
 
     public IReadOnlyList<PersistenceOrHostsFinding> CheckForChanges()
@@ -458,7 +461,8 @@ public sealed class PersistenceAndHostsGuard
                 using var hostsStream = RuntimeGuardFileSafety.TryOpenSafeReadStream(
                     _hostsPath,
                     maxBytes: 4 * 1024 * 1024,
-                    allowEmpty: true);
+                    allowEmpty: true,
+                    expectedRootDir: Path.GetDirectoryName(_hostsPath));
                 if (hostsStream is not null)
                 {
                     using var hostsReader = new StreamReader(hostsStream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
@@ -630,7 +634,8 @@ public sealed class PersistenceAndHostsGuard
                         continue;
                     }
 
-                    dirEntries[file] = ComputeQuickHash(file) ?? "present";
+                    var expectedUidForDir = ResolveExpectedUidForStartupDir(rawDir);
+                    dirEntries[file] = ComputeQuickHash(file, rawDir, expectedUidForDir) ?? "present";
                 }
             }
             catch
@@ -667,7 +672,8 @@ public sealed class PersistenceAndHostsGuard
                 var indicator = fileHash.Length == 64
                     ? $"ioc:hash:{fileHash}"
                     : $"ioc:behavior:startup-persistence:{fileName.ToLowerInvariant()}";
-                var extractedCommands = TryExtractPersistenceCommands(filePath);
+                var expectedUidForDir = ResolveExpectedUidForStartupDir(rawDir);
+                var extractedCommands = TryExtractPersistenceCommands(filePath, rawDir, expectedUidForDir);
                 PersistenceClassification classification;
                 if (extractedCommands is { Count: > 0 })
                 {
@@ -1112,7 +1118,31 @@ public sealed class PersistenceAndHostsGuard
         return result;
     }
 
-    private string? ComputeQuickHash(string filePath)
+    private uint? ResolveExpectedUidForStartupDir(string startupDir)
+    {
+        if (_targetUserUid is null || string.IsNullOrWhiteSpace(_targetUserProfile))
+        {
+            return null;
+        }
+
+        try
+        {
+            var normalizedDir = NormalizeDirKey(startupDir);
+            var normalizedProfile = NormalizeDirKey(_targetUserProfile);
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var prefix = normalizedProfile + Path.DirectorySeparatorChar;
+            return normalizedDir.StartsWith(prefix, comparison) ? _targetUserUid : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private string? ComputeQuickHash(
+        string filePath,
+        string? expectedRootDir = null,
+        uint? expectedUserUid = null)
     {
         try
         {
@@ -1136,7 +1166,12 @@ public sealed class PersistenceAndHostsGuard
                 return cached.Hash;
             }
 
-            using var stream = RuntimeGuardFileSafety.TryOpenSafeReadStream(filePath, 32 * 1024 * 1024, allowEmpty: false);
+            using var stream = RuntimeGuardFileSafety.TryOpenSafeReadStream(
+                filePath,
+                32 * 1024 * 1024,
+                allowEmpty: false,
+                expectedRootDir: expectedRootDir,
+                expectedUserUid: expectedUserUid);
             if (stream is null)
             {
                 return null;
@@ -1326,7 +1361,10 @@ public sealed class PersistenceAndHostsGuard
             .Replace("%TMP%", tempDir, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static List<string>? TryExtractPersistenceCommands(string filePath)
+    private static List<string>? TryExtractPersistenceCommands(
+        string filePath,
+        string? expectedRootDir = null,
+        uint? expectedUserUid = null)
     {
         var ext = Path.GetExtension(filePath);
         if (!ext.Equals(".service", StringComparison.OrdinalIgnoreCase) &&
@@ -1340,7 +1378,12 @@ public sealed class PersistenceAndHostsGuard
 
         try
         {
-            using var stream = RuntimeGuardFileSafety.TryOpenSafeReadStream(filePath, maxBytes: 64 * 1024, allowEmpty: false);
+            using var stream = RuntimeGuardFileSafety.TryOpenSafeReadStream(
+                filePath,
+                maxBytes: 64 * 1024,
+                allowEmpty: false,
+                expectedRootDir: expectedRootDir,
+                expectedUserUid: expectedUserUid);
             if (stream is null)
             {
                 return null;

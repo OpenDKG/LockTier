@@ -226,6 +226,7 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
     private readonly HashSet<string> _ingestedRuntimeGuardEventKeys = new(StringComparer.Ordinal);
     private readonly Queue<string> _ingestedRuntimeGuardEventOrder = new();
     private readonly SemaphoreSlim _serviceRuntimeGuardsProbeGate = new(1, 1);
+    private readonly SemaphoreSlim _serviceRuntimeGuardsPollGate = new(1, 1);
     private CancellationTokenSource? _localWatchersCts;
     private Task _runtimeGuardsInitTask = Task.CompletedTask;
     private Task _runtimeGuardsReconnectTask = Task.CompletedTask;
@@ -861,6 +862,7 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
         _seenLanAttempts.Clear();
         _wormAlertCooldown.Clear();
         _serviceRuntimeGuardsProbeGate.Dispose();
+        _serviceRuntimeGuardsPollGate.Dispose();
         _http.Dispose();
     }
 }

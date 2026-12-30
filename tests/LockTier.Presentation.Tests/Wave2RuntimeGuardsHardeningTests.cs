@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using LockTier.Core.RuntimeGuards;
 using LockTier.Presentation;
 using Xunit;
 
@@ -187,6 +188,142 @@ public sealed class Wave2RuntimeGuardsHardeningTests : IDisposable
             $"%USERPROFILE%{sep}Tools{sep}tool.exe",
             targetProfile);
         Assert.Equal(Path.Combine(targetProfile, "Tools", "tool.exe"), extractedProfile);
+    }
+
+    [Theory]
+    [InlineData(@"\\attacker.example\share\payload.exe")]
+    [InlineData("//attacker.example/share/payload.exe")]
+    [InlineData(@"\/attacker.example\share\payload.exe")]
+    [InlineData(@"/\attacker.example/share/payload.exe")]
+    [InlineData(@"\\?\UNC\attacker.example\share\payload.exe")]
+    [InlineData(@"\\?\C:\Windows\System32\cmd.exe")]
+    [InlineData(@"\\.\C:\Windows\System32\cmd.exe")]
+    [InlineData(@"\??\C:\Windows\System32\cmd.exe")]
+    public void BinarySignatureVerifier_rejects_unc_mixed_slash_and_device_paths_before_verifier(string badPath)
+    {
+        BinarySignatureVerifier.ClearSignatureCacheForTests();
+        var verifierInvoked = false;
+        BinarySignatureVerifier.MacOsCodesignVerifierForTests = _ =>
+        {
+            verifierInvoked = true;
+            return true;
+        };
+        try
+        {
+            Assert.False(BinarySignatureVerifier.HasTrustedAuthenticodeSignature(badPath));
+            Assert.False(verifierInvoked);
+        }
+        finally
+        {
+            BinarySignatureVerifier.MacOsCodesignVerifierForTests = null;
+            BinarySignatureVerifier.ClearSignatureCacheForTests();
+        }
+    }
+
+    [Fact]
+    public void BinarySignatureVerifier_rejects_relative_and_reparse_paths_and_verifies_signed_windows_binary()
+    {
+        BinarySignatureVerifier.ClearSignatureCacheForTests();
+        Assert.False(BinarySignatureVerifier.HasTrustedAuthenticodeSignature(@"relative\foo.exe"));
+        Assert.False(BinarySignatureVerifier.HasTrustedAuthenticodeSignature("cmd.exe"));
+
+        if (OperatingSystem.IsWindows())
+        {
+            var realDir = Path.Combine(_root, "sig-real");
+            var linkDir = Path.Combine(_root, "sig-link");
+            Directory.CreateDirectory(realDir);
+            var cmdExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+            if (File.Exists(cmdExe))
+            {
+                // Real signed Windows system binary must still verify cleanly via safe handle.
+                Assert.True(BinarySignatureVerifier.HasTrustedAuthenticodeSignature(cmdExe));
+
+                var copiedExe = Path.Combine(realDir, "cmd-copy.exe");
+                File.Copy(cmdExe, copiedExe, overwrite: true);
+                if (TryCreateDirectoryLink(linkDir, realDir))
+                {
+                    var viaLink = Path.Combine(linkDir, "cmd-copy.exe");
+                    Assert.False(BinarySignatureVerifier.HasTrustedAuthenticodeSignature(viaLink));
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task RuntimeGuardFileSafety_enforces_expectedRootDir_and_overlapped_async_reads()
+    {
+        var watchedRoot = Path.Combine(_root, "watched-root");
+        var outsideRoot = Path.Combine(_root, "outside-root");
+        Directory.CreateDirectory(watchedRoot);
+        Directory.CreateDirectory(outsideRoot);
+
+        var insideFile = Path.Combine(watchedRoot, "ok.bin");
+        var outsideFile = Path.Combine(outsideRoot, "secret.bin");
+        await File.WriteAllBytesAsync(insideFile, Encoding.UTF8.GetBytes("safe-payload-bytes"));
+        await File.WriteAllBytesAsync(outsideFile, Encoding.UTF8.GetBytes("outside-secret-bytes"));
+
+        // File strictly under expectedRootDir succeeds for both sync and async (FILE_FLAG_OVERLAPPED) reads.
+        using (var syncStream = RuntimeGuardFileSafety.TryOpenSafeReadStream(
+                   insideFile,
+                   maxBytes: 1024,
+                   allowEmpty: false,
+                   useAsync: false,
+                   expectedRootDir: watchedRoot))
+        {
+            Assert.NotNull(syncStream);
+            Assert.Equal("safe-payload-bytes".Length, syncStream!.Length);
+        }
+
+        await using (var asyncStream = RuntimeGuardFileSafety.TryOpenSafeReadStream(
+                         insideFile,
+                         maxBytes: 1024,
+                         allowEmpty: false,
+                         useAsync: true,
+                         expectedRootDir: watchedRoot))
+        {
+            Assert.NotNull(asyncStream);
+            var buf = new byte[64];
+            var read = await asyncStream!.ReadAsync(buf);
+            Assert.Equal("safe-payload-bytes", Encoding.UTF8.GetString(buf, 0, read));
+        }
+
+        // File outside expectedRootDir is rejected.
+        Assert.Null(RuntimeGuardFileSafety.TryOpenSafeReadStream(
+            outsideFile,
+            maxBytes: 1024,
+            allowEmpty: false,
+            expectedRootDir: watchedRoot));
+
+        // File reached via directory junction inside watchedRoot pointing outside is rejected.
+        var escapeLink = Path.Combine(watchedRoot, "escape-link");
+        if (TryCreateDirectoryLink(escapeLink, outsideRoot))
+        {
+            var viaEscape = Path.Combine(escapeLink, "secret.bin");
+            Assert.Null(RuntimeGuardFileSafety.TryOpenSafeReadStream(
+                viaEscape,
+                maxBytes: 1024,
+                allowEmpty: false,
+                expectedRootDir: watchedRoot));
+        }
+    }
+
+    [Fact]
+    public void DownloadsThreatWatcher_dispose_disposes_watcher_before_cts_without_throwing_under_events()
+    {
+        var dlDir = Path.Combine(_root, "dispose-dl");
+        Directory.CreateDirectory(dlDir);
+
+        var watcher = new DownloadsThreatWatcher((_, _) => Task.CompletedTask, dlDir);
+        Assert.True(watcher.IsWatching);
+
+        // Emit rapid file events right before and during Dispose to verify no ObjectDisposedException.
+        for (var i = 0; i < 10; i++)
+        {
+            File.WriteAllText(Path.Combine(dlDir, $"probe-{i}.txt"), "hello");
+        }
+
+        watcher.Dispose();
+        watcher.Dispose(); // Idempotent double-dispose must not throw.
     }
 
     private static bool TryCreateDirectoryLink(string linkPath, string targetPath)

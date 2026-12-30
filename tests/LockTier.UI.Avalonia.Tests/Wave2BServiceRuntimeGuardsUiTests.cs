@@ -401,6 +401,71 @@ public sealed class Wave2BServiceRuntimeGuardsUiTests : IDisposable
         Assert.Null(fakeClient.LastConfigurePayload.StartupDirs);
     }
 
+    [Fact]
+    public async Task PollServiceRuntimeGuardEventsOnceAsync_serializes_concurrent_polls()
+    {
+        var fakeClient = new FakeRuntimeGuardsServiceClient
+        {
+            EventsDelayMs = 80,
+        };
+        fakeClient.PendingEvents.Add(new RuntimeGuardEventDto(
+            Id: "conc-1",
+            TimestampUtc: DateTimeOffset.UtcNow,
+            Guard: "worm",
+            Indicator: "ioc:behavior:lan-lateral:concurrent",
+            Category: "security:malware",
+            Decision: "FLAGGED",
+            SourceLabel: "Worm Guard (concurrent)",
+            Detail: "Serialized poll verification.",
+            FilePath: null,
+            Sha256: null,
+            Severity: "medium",
+            Acknowledged: false,
+            Sequence: 1));
+
+        var modeStore = new LockTierGuardModeStore(Path.Combine(_dir, "mode-conc.json"));
+        var auditStore = new ThreatShieldAuditStore(Path.Combine(_dir, "audit-conc.json"));
+        var quarantineStore = new LocalQuarantineStore(Path.Combine(_dir, "quarantine-conc"));
+        var clipboardStore = new ClipboardShieldSettingsStore(Path.Combine(_dir, "clipboard-conc.json"));
+
+        using var vm = new ThreatShieldPageViewModel(
+            modeStore: modeStore,
+            auditStore: auditStore,
+            enableDownloadsWatcher: true,
+            downloadsPath: _dir,
+            quarantineStore: quarantineStore,
+            clipboardSettingsStore: clipboardStore,
+            serviceClient: fakeClient);
+
+        await vm.RuntimeGuardsInitializationTask;
+
+        // Add a second event and trigger 5 concurrent polls simultaneously.
+        fakeClient.PendingEvents.Add(new RuntimeGuardEventDto(
+            Id: "conc-2",
+            TimestampUtc: DateTimeOffset.UtcNow,
+            Guard: "worm",
+            Indicator: "ioc:behavior:lan-lateral:concurrent-2",
+            Category: "security:malware",
+            Decision: "FLAGGED",
+            SourceLabel: "Worm Guard (concurrent-2)",
+            Detail: "Serialized poll verification 2.",
+            FilePath: null,
+            Sha256: null,
+            Severity: "medium",
+            Acknowledged: false,
+            Sequence: 2));
+
+        fakeClient.ResetConcurrencyCounters();
+        var tasks = Enumerable.Range(0, 5)
+            .Select(_ => vm.PollServiceRuntimeGuardEventsOnceAsync(CancellationToken.None))
+            .ToArray();
+        await Task.WhenAll(tasks);
+
+        Assert.Equal(1, fakeClient.MaxConcurrentEventsCalls);
+        var hits = auditStore.GetSnapshot().RecentHits;
+        Assert.Equal(1, hits.Count(h => h.Indicator == "ioc:behavior:lan-lateral:concurrent-2"));
+    }
+
     private sealed class FakeRuntimeGuardsServiceClient : IServiceRequestClient
     {
         public Guid InstanceId { get; set; } = Guid.NewGuid();
@@ -410,6 +475,17 @@ public sealed class Wave2BServiceRuntimeGuardsUiTests : IDisposable
         public IReadOnlyList<string> PreconfiguredWatchedPaths { get; set; } = [];
         public string? PreconfiguredDownloadsPath { get; set; }
         public RuntimeGuardsConfigDto? LastConfigurePayload { get; private set; }
+        public int EventsDelayMs { get; set; }
+        public int MaxConcurrentEventsCalls => _maxConcurrentEventsCalls;
+        private int _inFlightEventsCalls;
+        private int _maxConcurrentEventsCalls;
+
+        public void ResetConcurrencyCounters()
+        {
+            Interlocked.Exchange(ref _inFlightEventsCalls, 0);
+            Interlocked.Exchange(ref _maxConcurrentEventsCalls, 0);
+        }
+
         public ConcurrentQueue<string> CommandsSent { get; } = new();
         public List<RuntimeGuardsEventsRequest> EventRequests { get; } = new();
         public List<RuntimeGuardEventDto> PendingEvents { get; } = new();
@@ -470,6 +546,11 @@ public sealed class Wave2BServiceRuntimeGuardsUiTests : IDisposable
                     throw new IOException("Simulated IPC disconnect.");
                 }
 
+                if (EventsDelayMs > 0)
+                {
+                    return HandleDelayedEventsAsync<T>(payload, cancellationToken);
+                }
+
                 var req = payload as RuntimeGuardsEventsRequest ?? new RuntimeGuardsEventsRequest();
                 EventRequests.Add(req);
                 var since = req.SinceSequence ?? 0;
@@ -517,6 +598,45 @@ public sealed class Wave2BServiceRuntimeGuardsUiTests : IDisposable
             }
 
             throw new NotSupportedException($"Unexpected command '{command}'.");
+        }
+
+        private async Task<T> HandleDelayedEventsAsync<T>(object? payload, CancellationToken cancellationToken)
+        {
+            var active = Interlocked.Increment(ref _inFlightEventsCalls);
+            while (true)
+            {
+                var currentMax = Volatile.Read(ref _maxConcurrentEventsCalls);
+                if (active <= currentMax || Interlocked.CompareExchange(ref _maxConcurrentEventsCalls, active, currentMax) == currentMax)
+                {
+                    break;
+                }
+            }
+
+            try
+            {
+                await Task.Delay(EventsDelayMs, cancellationToken).ConfigureAwait(false);
+                var req = payload as RuntimeGuardsEventsRequest ?? new RuntimeGuardsEventsRequest();
+                lock (EventRequests)
+                {
+                    EventRequests.Add(req);
+                }
+
+                var since = req.SinceSequence ?? 0;
+                var limit = req.Limit > 0 ? req.Limit : 200;
+                var latest = PendingEvents.Count > 0 ? PendingEvents.Max(e => e.Sequence) : 0;
+                var batch = ForceReplayPendingEvents
+                    ? PendingEvents.Take(limit).ToArray()
+                    : PendingEvents.Where(e => e.Sequence > since).Take(limit).ToArray();
+                var response = new RuntimeGuardsEventsResponse(
+                    LatestSequence: latest,
+                    Events: batch,
+                    InstanceId: InstanceId);
+                return (T)(object)response;
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _inFlightEventsCalls);
+            }
         }
     }
 }

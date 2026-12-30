@@ -451,6 +451,103 @@ public sealed class RuntimeGuardsControllerTests : IDisposable
 
         // Proper subdirectory under userProfile is accepted
         Assert.Equal(docsDir, RuntimeGuardsController.ValidateExistingDirectory(docsDir, profileDir, requireUnderUserProfile: true));
+
+        // Mixed-slash UNC and NT object namespace prefixes must be rejected BEFORE any filesystem access
+        Assert.Null(RuntimeGuardsController.ValidateExistingDirectory(@"\/attacker.example\share", profileDir, requireUnderUserProfile: true));
+        Assert.Null(RuntimeGuardsController.ValidateExistingDirectory(@"/\attacker.example/share", profileDir, requireUnderUserProfile: true));
+        Assert.Null(RuntimeGuardsController.ValidateExistingDirectory(@"\??\C:\Users", profileDir, requireUnderUserProfile: true));
+        Assert.Null(RuntimeGuardsController.ValidateExistingDirectory(@"\\?\UNC\attacker.example\share", profileDir, requireUnderUserProfile: true));
+
+        // SanitizeUserProfileDir must also reject mixed-slash UNC, device, NT, and relative paths
+        Assert.Null(RuntimeGuardsController.SanitizeUserProfileDir(@"\\attacker.example\share"));
+        Assert.Null(RuntimeGuardsController.SanitizeUserProfileDir("//attacker.example/share"));
+        Assert.Null(RuntimeGuardsController.SanitizeUserProfileDir(@"\/attacker.example\share"));
+        Assert.Null(RuntimeGuardsController.SanitizeUserProfileDir(@"/\attacker.example/share"));
+        Assert.Null(RuntimeGuardsController.SanitizeUserProfileDir(@"\\.\C:\Users"));
+        Assert.Null(RuntimeGuardsController.SanitizeUserProfileDir(@"\\?\C:\Users"));
+        Assert.Null(RuntimeGuardsController.SanitizeUserProfileDir(@"\??\C:\Users"));
+        Assert.Null(RuntimeGuardsController.SanitizeUserProfileDir("relative/profile"));
+        Assert.Equal(Path.GetFullPath(profileDir), RuntimeGuardsController.SanitizeUserProfileDir(profileDir));
+    }
+
+    [Fact]
+    public async Task Configure_rejects_invalid_paths_before_persisting_and_returns_InvalidRequest_over_ipc()
+    {
+        var profileDir = Path.Combine(_dir, "CfgValProfile");
+        var stateDir = Path.Combine(_dir, "CfgValState");
+        var docsDir = Path.Combine(profileDir, "Documents");
+        var dlDir = Path.Combine(profileDir, "Downloads");
+        var outsideDir = Path.Combine(_dir, "OutsideDir");
+        Directory.CreateDirectory(stateDir);
+        Directory.CreateDirectory(docsDir);
+        Directory.CreateDirectory(dlDir);
+        Directory.CreateDirectory(outsideDir);
+
+        using var controller = new RuntimeGuardsController(
+            logger: NullLogger<RuntimeGuardsController>.Instance,
+            stateDirectory: stateDir,
+            loadManagedPolicy: () => EnterpriseManagedPolicy.Inactive(),
+            isAiOnlyOverride: () => false,
+            userProfileResolver: () => profileDir);
+        controller.StartWatchers();
+
+        // Valid baseline config persists cleanly.
+        controller.Configure(
+            new RuntimeGuardsConfigDto(Enabled: true, Mode: "block", WatchedPaths: [docsDir], DownloadsPath: dlDir),
+            "S-1-5-21-test");
+
+        var configPath = Path.Combine(stateDir, "runtime-guards.json");
+        var beforeJson = File.ReadAllText(configPath);
+
+        // Invalid WatchedPaths / DownloadsPath / StartupDirs throw ArgumentException and NEVER persist.
+        Assert.Throws<ArgumentException>(() => controller.Configure(
+            new RuntimeGuardsConfigDto(WatchedPaths: [@"\/attacker.example\share"]),
+            "S-1-5-21-test"));
+        Assert.Throws<ArgumentException>(() => controller.Configure(
+            new RuntimeGuardsConfigDto(DownloadsPath: outsideDir),
+            "S-1-5-21-test"));
+        Assert.Throws<ArgumentException>(() => controller.Configure(
+            new RuntimeGuardsConfigDto(StartupDirs: [Path.Combine(profileDir, "DoesNotExist")]),
+            "S-1-5-21-test"));
+
+        Assert.Equal(beforeJson, File.ReadAllText(configPath));
+
+        // Over IPC, invalid paths return InvalidRequest (never Ok=true, never InternalError).
+        var handlers = new IpcRequestHandlers
+        {
+            SnapshotProvider = () => null,
+            HealthProvider = () => new ServiceHealth
+            {
+                Status = "running",
+                UptimeSeconds = 1,
+                SourceName = "Test",
+                PollIntervalSeconds = 1,
+                ConnectionCount = 0,
+                ProcessCount = 0,
+            },
+            RuntimeGuardsStatus = _ => Task.FromResult(controller.GetStatus()),
+            RuntimeGuardsConfigure = (cfg, actor, _) => Task.FromResult(controller.Configure(cfg, actor)),
+        };
+        var dispatcher = new IpcRequestDispatcher(handlers, () => false);
+        var caller = new IpcCaller("S-1-5-21-test", CanWrite: true, CanReadPrivate: true);
+
+        var badWatchedResp = await SendRawAsync(
+            dispatcher,
+            caller,
+            IpcCommandTypes.RuntimeGuardsConfigure,
+            JsonSerializer.SerializeToElement(new RuntimeGuardsConfigDto(WatchedPaths: [outsideDir]), IpcJson.Options));
+        Assert.False(badWatchedResp.Ok);
+        Assert.Equal(IpcErrorCodes.InvalidRequest, badWatchedResp.Error?.Code);
+
+        var badDownloadsResp = await SendRawAsync(
+            dispatcher,
+            caller,
+            IpcCommandTypes.RuntimeGuardsConfigure,
+            JsonSerializer.SerializeToElement(new RuntimeGuardsConfigDto(DownloadsPath: @"\\attacker.example\share"), IpcJson.Options));
+        Assert.False(badDownloadsResp.Ok);
+        Assert.Equal(IpcErrorCodes.InvalidRequest, badDownloadsResp.Error?.Code);
+
+        Assert.Equal(beforeJson, File.ReadAllText(configPath));
     }
 
     [Fact]
