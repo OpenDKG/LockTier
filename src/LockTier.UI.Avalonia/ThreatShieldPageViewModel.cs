@@ -850,16 +850,28 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
 
     partial void OnAuditedFlaggedCountChanged(int value) => OnPropertyChanged(nameof(CompactSummaryText));
 
-    public bool TryQuarantineExternalFile(string filePath)
+    public (bool Success, string Message) TryQuarantineExternalFile(string filePath)
     {
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
         {
-            return false;
+            return (false, "File not found or path is empty.");
         }
 
         var result = _quarantineStore.QuarantineFile(filePath, "Deep Scanner manual quarantine", killRunningProcess: false);
-        return result.Success;
+        return (result.Success, result.Message);
     }
+
+    public void AllowBenignHash(string sha256, string? fileName = null)
+    {
+        if (string.IsNullOrWhiteSpace(sha256))
+        {
+            return;
+        }
+
+        _quarantineStore.AllowHash(sha256, string.IsNullOrWhiteSpace(fileName) ? "Deep Scanner benign allowlist" : fileName);
+    }
+
+    public bool IsAllowedBenignHash(string? sha256) => _quarantineStore.IsAllowedHash(sha256);
 
     public void Dispose()
     {

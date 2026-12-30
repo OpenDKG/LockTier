@@ -18,13 +18,22 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
     private readonly DeepFileScannerEngine _engine;
     private readonly bool _ownsEngine;
     private readonly IUserInteraction _ui;
-    private readonly Func<string, Task<bool>>? _quarantineHandler;
+    private readonly Func<string, Task<(bool Success, string Message)>>? _quarantineHandler;
     private readonly Func<string, Task<bool>>? _blockOutboundHandler;
     private readonly Action<string>? _allowBenignSha256Handler;
+    private readonly Action<string, string>? _allowBenignFileHandler;
     private readonly Func<string, Task<string?>>? _vtHashLookupHandler;
+    private readonly Func<string, bool>? _isAllowedSha256;
     private readonly Func<bool> _isEmberLoadedProvider;
 
+    /// <summary>
+    /// Internal test seam for verifying PID-reuse TOCTOU checks without spawning/killing real OS processes.
+    /// Returns (Found, LivePid, LiveProcessName, LiveExePath, LiveStartTimeUtc, KillAction).
+    /// </summary>
+    internal Func<int, (bool Found, int LivePid, string LiveName, string? LivePath, DateTime? LiveStartTimeUtc, Action Kill)>? ProcessLookupOverrideForTests { get; set; }
+
     private readonly List<DeepScanFindingRow> _allFindings = new();
+    private readonly object _scanCtsLock = new();
     private CancellationTokenSource? _scanCts;
     private bool _disposed;
 
@@ -32,20 +41,28 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
         IUserInteraction? ui = null,
         NeuralGuardClient? neuralClient = null,
         DeepFileScannerEngine? engine = null,
-        Func<string, Task<bool>>? quarantineHandler = null,
+        Func<string, Task<(bool Success, string Message)>>? quarantineHandler = null,
         Func<string, Task<bool>>? blockOutboundHandler = null,
         Action<string>? allowBenignSha256Handler = null,
         Func<string, Task<string?>>? vtHashLookupHandler = null,
-        Func<bool>? isEmberLoadedProvider = null)
+        Func<bool>? isEmberLoadedProvider = null,
+        Action<string, string>? allowBenignFileHandler = null,
+        Func<string, bool>? isAllowedSha256 = null)
         : base("Deep Scanner", "Zero-key local YARA-X, lazy EMBER2024 ML (0 MB idle), CIRCL NSRL, native OS AV & OSV.dev CVE scanner — files never leave this device.", "S")
     {
         _ui = ui ?? new NullUserInteraction();
         _ownsEngine = engine is null;
-        _engine = engine ?? new DeepFileScannerEngine(neuralClient: neuralClient);
+        _engine = engine ?? new DeepFileScannerEngine(neuralClient: neuralClient, isAllowedSha256: isAllowedSha256);
+        if (engine is not null && isAllowedSha256 is not null && engine.IsAllowedSha256 is null)
+        {
+            engine.IsAllowedSha256 = isAllowedSha256;
+        }
         _quarantineHandler = quarantineHandler;
         _blockOutboundHandler = blockOutboundHandler;
         _allowBenignSha256Handler = allowBenignSha256Handler;
+        _allowBenignFileHandler = allowBenignFileHandler;
         _vtHashLookupHandler = vtHashLookupHandler;
+        _isAllowedSha256 = isAllowedSha256;
         _isEmberLoadedProvider = isEmberLoadedProvider ?? (() => neuralClient?.LastEmberLoaded ?? false);
     }
 
@@ -95,7 +112,8 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
         : "EMBER2024: Idle 0 MB";
 
     public bool CanKillSelectedProcess =>
-        SelectedFinding is { ProcessId: > 0 } &&
+        SelectedFinding is { ProcessId: > 0, IsProcessKilled: false } &&
+        SelectedFinding.ProcessId != Environment.ProcessId &&
         !ProtectedProcesses.IsOwnLockTierBinary(SelectedFinding.TargetPath, SelectedFinding.ProcessId ?? 0) &&
         !ProtectedProcesses.IsCriticalSystemProcess(SelectedFinding.DisplayName, SelectedFinding.TargetPath);
 
@@ -103,6 +121,7 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
         SelectedFinding is { TargetKind: not DeepScanTargetKind.Dependency } &&
         !string.IsNullOrWhiteSpace(SelectedFinding.TargetPath) &&
         File.Exists(SelectedFinding.TargetPath) &&
+        !LocalQuarantineStore.IsProtectedSystemPath(SelectedFinding.TargetPath) &&
         !ProtectedProcesses.IsOwnLockTierBinary(SelectedFinding.TargetPath, SelectedFinding.ProcessId ?? 0) &&
         !ProtectedProcesses.IsCriticalSystemProcess(SelectedFinding.DisplayName, SelectedFinding.TargetPath);
 
@@ -113,6 +132,9 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
     public bool CanMarkSelectedBenign =>
         SelectedFinding is not null &&
         (!string.IsNullOrWhiteSpace(SelectedFinding.Sha256) || !string.IsNullOrWhiteSpace(SelectedFinding.TargetPath));
+
+    internal void ReportUiError(string message) =>
+        SetStatus($"Scanner error: {message}");
 
     partial void OnSearchQueryChanged(string value) => ApplyFilters();
 
@@ -146,9 +168,73 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
     [RelayCommand]
     private void StopScan()
     {
+        CancellationTokenSource? current;
+        lock (_scanCtsLock)
+        {
+            current = _scanCts;
+        }
+
         try
         {
-            _scanCts?.Cancel();
+            current?.Cancel();
+        }
+        catch
+        {
+        }
+    }
+
+    private CancellationTokenSource BeginNewScan()
+    {
+        var next = new CancellationTokenSource();
+        CancellationTokenSource? previous;
+        lock (_scanCtsLock)
+        {
+            previous = _scanCts;
+            _scanCts = next;
+        }
+
+        if (previous is not null)
+        {
+            try
+            {
+                previous.Cancel();
+            }
+            catch
+            {
+            }
+        }
+
+        return next;
+    }
+
+    private bool IsCurrentScan(CancellationTokenSource localCts)
+    {
+        lock (_scanCtsLock)
+        {
+            return ReferenceEquals(_scanCts, localCts);
+        }
+    }
+
+    private async Task EndScanAsync(CancellationTokenSource localCts, string? finalStatus)
+    {
+        var wasCurrent = false;
+        lock (_scanCtsLock)
+        {
+            if (ReferenceEquals(_scanCts, localCts))
+            {
+                _scanCts = null;
+                wasCurrent = true;
+            }
+        }
+
+        if (wasCurrent)
+        {
+            await SetBusyAsync(false, finalStatus).ConfigureAwait(false);
+        }
+
+        try
+        {
+            localCts.Dispose();
         }
         catch
         {
@@ -159,35 +245,43 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
         string filePath,
         int? processId = null,
         string? processName = null,
-        string? entityId = null)
+        string? entityId = null,
+        DateTime? processStartTimeUtc = null)
     {
         if (string.IsNullOrWhiteSpace(filePath))
         {
             return null;
         }
 
-        _scanCts?.Cancel();
-        _scanCts = new CancellationTokenSource();
-        var ct = _scanCts.Token;
+        var localCts = BeginNewScan();
+        var ct = localCts.Token;
+        string? finalStatus = null;
 
-        SetBusy(true, $"Scanning {Path.GetFileName(filePath)}…");
+        await SetBusyAsync(true, $"Scanning {Path.GetFileName(filePath)}…").ConfigureAwait(false);
         try
         {
             var result = await Task.Run(
                 () => _engine.ScanFileAsync(filePath, BuildOptions(entityId, processId, processName), ct),
                 ct).ConfigureAwait(false);
-            var row = DeepScanFindingRow.FromResult(result);
-            AddOrReplaceFindings([row], selectFirst: true);
-            SetBusy(false, $"Scan complete: {row.DisplayName} — {row.VerdictLabel} ({row.EngineChipsSummary}).");
+            result = ApplyUserAllowlistIfNeeded(result);
+            var row = DeepScanFindingRow.FromResult(result, processStartTimeUtc);
+            await AddOrReplaceFindingsAsync([row], selectFirst: true).ConfigureAwait(false);
+            finalStatus = $"Scan complete: {row.DisplayName} — {row.VerdictLabel} ({row.EngineChipsSummary}).";
             return row;
         }
         catch (OperationCanceledException)
         {
-            SetBusy(false, "Scan cancelled.");
+            finalStatus = "Scan cancelled.";
+            return null;
+        }
+        catch (Exception ex)
+        {
+            finalStatus = $"Scan failed: {ex.Message}";
             return null;
         }
         finally
         {
+            await EndScanAsync(localCts, finalStatus).ConfigureAwait(false);
             NotifyEmberChip();
         }
     }
@@ -199,11 +293,11 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
             return;
         }
 
-        _scanCts?.Cancel();
-        _scanCts = new CancellationTokenSource();
-        var ct = _scanCts.Token;
+        var localCts = BeginNewScan();
+        var ct = localCts.Token;
+        string? finalStatus = null;
 
-        SetBusy(true, $"Enumerating files in {folderPath}…");
+        await SetBusyAsync(true, $"Enumerating files in {folderPath}…").ConfigureAwait(false);
         try
         {
             var files = await Task.Run(() =>
@@ -217,20 +311,29 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
             {
                 ct.ThrowIfCancellationRequested();
                 idx++;
-                SetBusy(true, $"Scanning file {idx}/{files.Count}: {Path.GetFileName(file)}…");
-                var res = await _engine.ScanFileAsync(file, BuildOptions(), ct).ConfigureAwait(false);
+                if (IsCurrentScan(localCts))
+                {
+                    SetBusy(true, $"Scanning file {idx}/{files.Count}: {Path.GetFileName(file)}…");
+                }
+
+                var res = ApplyUserAllowlistIfNeeded(await _engine.ScanFileAsync(file, BuildOptions(), ct).ConfigureAwait(false));
                 scanned.Add(DeepScanFindingRow.FromResult(res));
             }
 
-            AddOrReplaceFindings(scanned, selectFirst: true);
-            SetBusy(false, $"Folder scan finished: {scanned.Count} file(s) inspected.");
+            await AddOrReplaceFindingsAsync(scanned, selectFirst: true).ConfigureAwait(false);
+            finalStatus = $"Folder scan finished: {scanned.Count} file(s) inspected.";
         }
         catch (OperationCanceledException)
         {
-            SetBusy(false, "Folder scan cancelled.");
+            finalStatus = "Folder scan cancelled.";
+        }
+        catch (Exception ex)
+        {
+            finalStatus = $"Folder scan failed: {ex.Message}";
         }
         finally
         {
+            await EndScanAsync(localCts, finalStatus).ConfigureAwait(false);
             NotifyEmberChip();
         }
     }
@@ -238,45 +341,68 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
     [RelayCommand]
     private async Task ScanRunningProcessesAsync()
     {
-        _scanCts?.Cancel();
-        _scanCts = new CancellationTokenSource();
-        var ct = _scanCts.Token;
+        var localCts = BeginNewScan();
+        var ct = localCts.Token;
+        string? finalStatus = null;
 
-        SetBusy(true, "Enumerating running processes…");
+        await SetBusyAsync(true, "Enumerating running processes…").ConfigureAwait(false);
         try
         {
             var targets = await Task.Run(() =>
             {
                 var seenPaths = new HashSet<string>(
                     OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-                var list = new List<(int Pid, string Name, string Path)>();
-                foreach (var p in Process.GetProcesses())
+                var list = new List<(int Pid, string Name, string Path, DateTime? StartTimeUtc)>();
+                var procs = Process.GetProcesses();
+                try
                 {
-                    try
+                    foreach (var p in procs)
                     {
-                        var path = p.MainModule?.FileName;
-                        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || !seenPaths.Add(path))
-                        {
-                            continue;
-                        }
-
-                        if (ProtectedProcesses.IsOwnLockTierBinary(path, p.Id))
-                        {
-                            continue;
-                        }
-
-                        list.Add((p.Id, p.ProcessName, path));
-                        if (list.Count >= 60)
+                        if (ct.IsCancellationRequested || list.Count >= 60)
                         {
                             break;
                         }
+
+                        try
+                        {
+                            var path = p.MainModule?.FileName;
+                            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || !seenPaths.Add(path))
+                            {
+                                continue;
+                            }
+
+                            if (ProtectedProcesses.IsOwnLockTierBinary(path, p.Id))
+                            {
+                                continue;
+                            }
+
+                            DateTime? startTimeUtc = null;
+                            try
+                            {
+                                startTimeUtc = p.StartTime.ToUniversalTime();
+                            }
+                            catch
+                            {
+                            }
+
+                            list.Add((p.Id, p.ProcessName, path, startTimeUtc));
+                        }
+                        catch
+                        {
+                        }
                     }
-                    catch
+                }
+                finally
+                {
+                    foreach (var p in procs)
                     {
-                    }
-                    finally
-                    {
-                        p.Dispose();
+                        try
+                        {
+                            p.Dispose();
+                        }
+                        catch
+                        {
+                        }
                     }
                 }
 
@@ -285,24 +411,33 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
 
             var scanned = new List<DeepScanFindingRow>(targets.Count);
             var idx = 0;
-            foreach (var (pid, name, path) in targets)
+            foreach (var (pid, name, path, startTimeUtc) in targets)
             {
                 ct.ThrowIfCancellationRequested();
                 idx++;
-                SetBusy(true, $"Scanning process {idx}/{targets.Count}: {name} (PID {pid})…");
-                var res = await _engine.ScanFileAsync(path, BuildOptions(processId: pid, processName: name), ct).ConfigureAwait(false);
-                scanned.Add(DeepScanFindingRow.FromResult(res));
+                if (IsCurrentScan(localCts))
+                {
+                    SetBusy(true, $"Scanning process {idx}/{targets.Count}: {name} (PID {pid})…");
+                }
+
+                var res = ApplyUserAllowlistIfNeeded(await _engine.ScanFileAsync(path, BuildOptions(processId: pid, processName: name), ct).ConfigureAwait(false));
+                scanned.Add(DeepScanFindingRow.FromResult(res, startTimeUtc));
             }
 
-            AddOrReplaceFindings(scanned, selectFirst: true);
-            SetBusy(false, $"Process scan complete: {scanned.Count} unique executable(s) inspected.");
+            await AddOrReplaceFindingsAsync(scanned, selectFirst: true).ConfigureAwait(false);
+            finalStatus = $"Process scan complete: {scanned.Count} unique executable(s) inspected.";
         }
         catch (OperationCanceledException)
         {
-            SetBusy(false, "Process scan cancelled.");
+            finalStatus = "Process scan cancelled.";
+        }
+        catch (Exception ex)
+        {
+            finalStatus = $"Process scan failed: {ex.Message}";
         }
         finally
         {
+            await EndScanAsync(localCts, finalStatus).ConfigureAwait(false);
             NotifyEmberChip();
         }
     }
@@ -314,24 +449,38 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
             return;
         }
 
-        _scanCts?.Cancel();
-        _scanCts = new CancellationTokenSource();
-        var ct = _scanCts.Token;
+        if (!EnableOsv)
+        {
+            await SetStatusAsync("OSV.dev dependency scanning is disabled. Enable the OSV.dev toggle above to scan project lockfiles.").ConfigureAwait(false);
+            return;
+        }
 
-        SetBusy(true, $"Scanning lockfiles in {projectPath} via OSV.dev…");
+        var localCts = BeginNewScan();
+        var ct = localCts.Token;
+        string? finalStatus = null;
+
+        await SetBusyAsync(true, $"Scanning lockfiles in {projectPath} via OSV.dev…").ConfigureAwait(false);
         try
         {
             var results = await _engine.ScanDependenciesAsync(projectPath, ct).ConfigureAwait(false);
-            var rows = results.Select(DeepScanFindingRow.FromResult).ToList();
-            AddOrReplaceFindings(rows, selectFirst: true);
+            var rows = results.Select(r => DeepScanFindingRow.FromResult(r)).ToList();
+            await AddOrReplaceFindingsAsync(rows, selectFirst: true).ConfigureAwait(false);
             var vulns = rows.Count(r => r.Verdict == DeepScanVerdict.Vulnerable);
-            SetBusy(false, vulns == 0
+            finalStatus = vulns == 0
                 ? $"Dependency scan complete: 0 vulnerabilities in {projectPath}."
-                : $"Dependency scan complete: {vulns} vulnerability finding(s) in {projectPath}.");
+                : $"Dependency scan complete: {vulns} vulnerability finding(s) in {projectPath}.";
         }
         catch (OperationCanceledException)
         {
-            SetBusy(false, "Dependency scan cancelled.");
+            finalStatus = "Dependency scan cancelled.";
+        }
+        catch (Exception ex)
+        {
+            finalStatus = $"Dependency scan failed: {ex.Message}";
+        }
+        finally
+        {
+            await EndScanAsync(localCts, finalStatus).ConfigureAwait(false);
         }
     }
 
@@ -366,10 +515,23 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
 
         if (_quarantineHandler is not null)
         {
-            var ok = await _quarantineHandler(item.TargetPath).ConfigureAwait(false);
-            SetStatus(ok
-                ? $"Quarantined: {item.DisplayName}"
-                : $"Could not quarantine: {item.DisplayName}");
+            try
+            {
+                var (ok, message) = await Task.Run(() => _quarantineHandler(item.TargetPath)).ConfigureAwait(false);
+                await SetStatusAsync(!string.IsNullOrWhiteSpace(message)
+                    ? message
+                    : ok
+                        ? $"Quarantined: {item.DisplayName}"
+                        : $"Could not quarantine: {item.DisplayName}").ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                await SetStatusAsync($"Quarantine failed: {ex.Message}").ConfigureAwait(false);
+            }
+            finally
+            {
+                await RunOnUiAsync(() => OnPropertyChanged(nameof(CanQuarantineSelectedFile))).ConfigureAwait(false);
+            }
         }
     }
 
@@ -389,10 +551,17 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
 
         if (_blockOutboundHandler is not null)
         {
-            var ok = await _blockOutboundHandler(item.TargetPath).ConfigureAwait(false);
-            SetStatus(ok
-                ? $"Blocked outbound firewall traffic for {item.DisplayName}."
-                : $"Could not add firewall block for {item.DisplayName}.");
+            try
+            {
+                var ok = await _blockOutboundHandler(item.TargetPath).ConfigureAwait(false);
+                SetStatus(ok
+                    ? $"Blocked outbound firewall traffic for {item.DisplayName}."
+                    : $"Could not add firewall block for {item.DisplayName}.");
+            }
+            catch (Exception ex)
+            {
+                SetStatus($"Could not add firewall block: {ex.Message}");
+            }
         }
     }
 
@@ -405,21 +574,139 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
             return;
         }
 
-        if (!await _ui.ConfirmAsync("Terminate process", $"Terminate process '{item.DisplayName}' (PID {item.ProcessId})?", "Kill Process", destructive: true, CancellationToken.None).ConfigureAwait(false))
+        var targetPid = item.ProcessId.Value;
+        if (!await _ui.ConfirmAsync("Terminate process", $"Terminate process '{item.DisplayName}' (PID {targetPid})?", "Kill Process", destructive: true, CancellationToken.None).ConfigureAwait(false))
         {
             return;
         }
 
         try
         {
-            using var proc = Process.GetProcessById(item.ProcessId.Value);
+            if (targetPid == Environment.ProcessId)
+            {
+                await SetStatusAsync("Refused to terminate LockTier's own process.").ConfigureAwait(false);
+                return;
+            }
+
+            if (ProcessLookupOverrideForTests is { } lookupOverride)
+            {
+                var live = lookupOverride(targetPid);
+                if (!live.Found)
+                {
+                    await SetStatusAsync($"Process PID {targetPid} is no longer running.").ConfigureAwait(false);
+                    return;
+                }
+
+                if (!TryValidateLiveProcessForKill(item, live.LivePid, live.LiveName, live.LivePath, live.LiveStartTimeUtc, out var refusalReason))
+                {
+                    await SetStatusAsync(refusalReason).ConfigureAwait(false);
+                    return;
+                }
+
+                live.Kill();
+                item.IsProcessKilled = true;
+                await SetStatusAsync($"Terminated PID {targetPid} ({item.DisplayName}).").ConfigureAwait(false);
+                return;
+            }
+
+            using var proc = Process.GetProcessById(targetPid);
+            string? livePath = null;
+            DateTime? liveStartTimeUtc = null;
+            try
+            {
+                livePath = proc.MainModule?.FileName;
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                liveStartTimeUtc = proc.StartTime.ToUniversalTime();
+            }
+            catch
+            {
+            }
+
+            if (!TryValidateLiveProcessForKill(item, proc.Id, proc.ProcessName, livePath, liveStartTimeUtc, out var reason))
+            {
+                await SetStatusAsync(reason).ConfigureAwait(false);
+                return;
+            }
+
             proc.Kill(entireProcessTree: false);
-            SetStatus($"Terminated PID {item.ProcessId.Value} ({item.DisplayName}).");
+            item.IsProcessKilled = true;
+            await SetStatusAsync($"Terminated PID {targetPid} ({item.DisplayName}).").ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            SetStatus($"Could not terminate PID {item.ProcessId.Value}: {ex.Message}");
+            await SetStatusAsync($"Could not terminate PID {targetPid}: {ex.Message}").ConfigureAwait(false);
         }
+        finally
+        {
+            await RunOnUiAsync(() => OnPropertyChanged(nameof(CanKillSelectedProcess))).ConfigureAwait(false);
+        }
+    }
+
+    private static bool TryValidateLiveProcessForKill(
+        DeepScanFindingRow item,
+        int livePid,
+        string liveProcessName,
+        string? livePath,
+        DateTime? liveStartTimeUtc,
+        out string refusalReason)
+    {
+        if (livePid == Environment.ProcessId)
+        {
+            refusalReason = "Refused to terminate LockTier's own process.";
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(livePath))
+        {
+            refusalReason = $"Refused to terminate PID {livePid}: could not verify live executable path (fail-closed against PID reuse).";
+            return false;
+        }
+
+        var pathComparer = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        string normalizedLive;
+        string normalizedExpected;
+        try
+        {
+            normalizedLive = Path.GetFullPath(livePath);
+            normalizedExpected = Path.GetFullPath(item.TargetPath);
+        }
+        catch
+        {
+            refusalReason = $"Refused to terminate PID {livePid}: invalid executable path.";
+            return false;
+        }
+
+        if (!string.Equals(normalizedLive, normalizedExpected, pathComparer))
+        {
+            refusalReason = $"Refused to terminate PID {livePid}: live executable path changed since scan (PID reuse detected).";
+            return false;
+        }
+
+        if (item.ProcessStartTimeUtc.HasValue)
+        {
+            if (!liveStartTimeUtc.HasValue ||
+                Math.Abs((liveStartTimeUtc.Value - item.ProcessStartTimeUtc.Value).TotalSeconds) > 2.0)
+            {
+                refusalReason = $"Refused to terminate PID {livePid}: process start time changed since scan (PID reuse detected).";
+                return false;
+            }
+        }
+
+        if (ProtectedProcesses.IsOwnLockTierBinary(normalizedLive, livePid) ||
+            ProtectedProcesses.IsCriticalSystemProcess(liveProcessName, normalizedLive))
+        {
+            refusalReason = $"Refused to terminate protected process PID {livePid} ({liveProcessName}).";
+            return false;
+        }
+
+        refusalReason = string.Empty;
+        return true;
     }
 
     [RelayCommand]
@@ -433,6 +720,7 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
 
         if (!string.IsNullOrWhiteSpace(item.Sha256))
         {
+            _allowBenignFileHandler?.Invoke(item.Sha256, item.DisplayName);
             _allowBenignSha256Handler?.Invoke(item.Sha256);
         }
 
@@ -454,15 +742,22 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
         var item = SelectedFinding;
         if (item is null || string.IsNullOrWhiteSpace(item.Sha256) || _vtHashLookupHandler is null)
         {
-            SetStatus("Configure an optional VirusTotal API key under Integrations -> Feeds & API Keys to enable VT hash lookups.");
+            await SetStatusAsync("Configure an optional VirusTotal API key under Integrations -> Feeds & API Keys to enable VT hash lookups.").ConfigureAwait(false);
             return;
         }
 
-        SetStatus($"Checking SHA-256 on VirusTotal for {item.DisplayName}…");
-        var summary = await _vtHashLookupHandler(item.Sha256).ConfigureAwait(false);
-        SetStatus(string.IsNullOrWhiteSpace(summary)
-            ? "VirusTotal hash lookup returned no result."
-            : $"VirusTotal: {summary}");
+        await SetStatusAsync($"Checking SHA-256 on VirusTotal for {item.DisplayName}…").ConfigureAwait(false);
+        try
+        {
+            var summary = await _vtHashLookupHandler(item.Sha256).ConfigureAwait(false);
+            await SetStatusAsync(string.IsNullOrWhiteSpace(summary)
+                ? "VirusTotal hash lookup returned no result."
+                : $"VirusTotal: {summary}").ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            await SetStatusAsync($"VirusTotal lookup failed: {ex.Message}").ConfigureAwait(false);
+        }
     }
 
     [RelayCommand]
@@ -479,6 +774,31 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
         SetStatus($"Copied JSON report for {item.DisplayName} to clipboard.");
     }
 
+    private DeepScanResult ApplyUserAllowlistIfNeeded(DeepScanResult result)
+    {
+        if (string.IsNullOrWhiteSpace(result.Sha256) || _isAllowedSha256 is null)
+        {
+            return result;
+        }
+
+        if (!_isAllowedSha256(result.Sha256))
+        {
+            return result;
+        }
+
+        if (result.Verdict is not (DeepScanVerdict.Malicious or DeepScanVerdict.Suspicious))
+        {
+            return result;
+        }
+
+        return result with
+        {
+            Verdict = DeepScanVerdict.KnownGood,
+            EngineChipsSummary = "User Allowlisted (SHA-256)",
+            Explanation = $"{result.DisplayName} matches your local SHA-256 benign allowlist. Revoke trust in Threat Guard -> Quarantine & Allowlist to re-evaluate.",
+        };
+    }
+
     private DeepScanOptions BuildOptions(string? entityId = null, int? processId = null, string? processName = null) => new()
     {
         EnableCirclNsrl = EnableCirclNsrl,
@@ -489,9 +809,8 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
         ProcessName = processName,
     };
 
-    private void AddOrReplaceFindings(List<DeepScanFindingRow> newRows, bool selectFirst)
-    {
-        RunOnUi(() =>
+    private Task AddOrReplaceFindingsAsync(List<DeepScanFindingRow> newRows, bool selectFirst) =>
+        RunOnUiAsync(() =>
         {
             for (var i = newRows.Count - 1; i >= 0; i--)
             {
@@ -515,7 +834,6 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
                     ?? FilteredFindings.FirstOrDefault();
             }
         });
-    }
 
     private void ApplyFilters() => RunOnUi(ApplyFiltersCore);
 
@@ -564,21 +882,73 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
             StatusMessage = message;
         });
 
+    private Task SetBusyAsync(bool scanning, string? message) =>
+        RunOnUiAsync(() =>
+        {
+            IsScanning = scanning;
+            if (message is not null)
+            {
+                StatusMessage = message;
+            }
+        });
+
     private void SetStatus(string message) =>
         RunOnUi(() => StatusMessage = message);
+
+    private Task SetStatusAsync(string message) =>
+        RunOnUiAsync(() => StatusMessage = message);
 
     private void NotifyEmberChip() =>
         RunOnUi(() => OnPropertyChanged(nameof(EmberChipText)));
 
-    private static void RunOnUi(Action action)
+    private void RunOnUi(Action action)
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         if (global::Avalonia.Application.Current is null || Dispatcher.UIThread.CheckAccess())
         {
             action();
         }
         else
         {
-            Dispatcher.UIThread.Invoke(action);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!_disposed)
+                {
+                    action();
+                }
+            });
+        }
+    }
+
+    private async Task RunOnUiAsync(Action action)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (global::Avalonia.Application.Current is null || Dispatcher.UIThread.CheckAccess())
+        {
+            action();
+            return;
+        }
+
+        try
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (!_disposed)
+                {
+                    action();
+                }
+            }).GetTask().ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
         }
     }
 
@@ -586,8 +956,24 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
     {
         if (_disposed) return;
         _disposed = true;
-        _scanCts?.Cancel();
-        _scanCts?.Dispose();
+        CancellationTokenSource? current;
+        lock (_scanCtsLock)
+        {
+            current = _scanCts;
+            _scanCts = null;
+        }
+
+        if (current is not null)
+        {
+            try
+            {
+                current.Cancel();
+            }
+            catch
+            {
+            }
+        }
+
         if (_ownsEngine)
         {
             _engine.Dispose();
@@ -598,6 +984,8 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
 public sealed class DeepScanFindingRow
 {
     public required DeepScanResult RawResult { get; init; }
+    public DateTime? ProcessStartTimeUtc { get; init; }
+    public bool IsProcessKilled { get; internal set; }
     public string Id => RawResult.Id;
     public DeepScanVerdict Verdict => RawResult.Verdict;
     public DeepScanTargetKind TargetKind => RawResult.TargetKind;
@@ -699,5 +1087,6 @@ public sealed class DeepScanFindingRow
         YaraRowText.Contains(query, StringComparison.OrdinalIgnoreCase) ||
         Explanation.Contains(query, StringComparison.OrdinalIgnoreCase);
 
-    public static DeepScanFindingRow FromResult(DeepScanResult result) => new() { RawResult = result };
+    public static DeepScanFindingRow FromResult(DeepScanResult result, DateTime? processStartTimeUtc = null) =>
+        new() { RawResult = result, ProcessStartTimeUtc = processStartTimeUtc };
 }

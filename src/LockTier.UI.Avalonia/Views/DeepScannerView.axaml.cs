@@ -12,9 +12,10 @@ public partial class DeepScannerView : UserControl
     {
         InitializeComponent();
         SizeChanged += OnViewSizeChanged;
-        if (this.FindControl<Border>("DropZoneBorder") is { } dropZone)
+        if (this.FindControl<Grid>("DeepScannerRootGrid") is { } rootGrid)
         {
-            dropZone.AddHandler(DragDrop.DropEvent, OnFilesDropped);
+            rootGrid.AddHandler(DragDrop.DragOverEvent, OnDragOver);
+            rootGrid.AddHandler(DragDrop.DropEvent, OnFilesDropped);
         }
     }
 
@@ -31,7 +32,7 @@ public partial class DeepScannerView : UserControl
         if (e.NewSize.Width < 1040)
         {
             grid.ColumnDefinitions = new ColumnDefinitions("*");
-            grid.RowDefinitions = new RowDefinitions("*,12,Auto");
+            grid.RowDefinitions = new RowDefinitions("*,12,1.1*");
             Grid.SetColumn(findings, 0);
             Grid.SetRow(findings, 0);
             Grid.SetColumn(inspector, 0);
@@ -48,70 +49,118 @@ public partial class DeepScannerView : UserControl
         }
     }
 
+    private static void OnDragOver(object? sender, DragEventArgs e)
+    {
+        var hasFiles = e.DataTransfer.Contains(DataFormat.File);
+        e.DragEffects = hasFiles ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+    }
+
     private async void OnScanFileClick(object? sender, RoutedEventArgs e)
     {
         if (DataContext is not DeepScannerPageViewModel vm) return;
-        var topLevel = TopLevel.GetTopLevel(this);
-        if (topLevel?.StorageProvider is null) return;
-        var picked = await topLevel.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        try
         {
-            Title = "Select file for Deep Scan",
-            AllowMultiple = false,
-        });
-        var path = picked.Count > 0 ? picked[0].TryGetLocalPath() : null;
-        if (!string.IsNullOrWhiteSpace(path))
+            var topLevel = TopLevel.GetTopLevel(this);
+            if (topLevel?.StorageProvider is null) return;
+            var picked = await topLevel.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "Select file for Deep Scan",
+                AllowMultiple = false,
+            });
+            var path = picked.Count > 0 ? picked[0].TryGetLocalPath() : null;
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                await vm.ScanSingleFileAsync(path);
+            }
+        }
+        catch (Exception ex)
         {
-            await vm.ScanSingleFileAsync(path);
+            vm.ReportUiError(ex.Message);
+        }
+        finally
+        {
         }
     }
 
     private async void OnScanFolderClick(object? sender, RoutedEventArgs e)
     {
         if (DataContext is not DeepScannerPageViewModel vm) return;
-        var topLevel = TopLevel.GetTopLevel(this);
-        if (topLevel?.StorageProvider is null) return;
-        var picked = await topLevel.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        try
         {
-            Title = "Select folder for Deep Scan",
-            AllowMultiple = false,
-        });
-        var path = picked.Count > 0 ? picked[0].TryGetLocalPath() : null;
-        if (!string.IsNullOrWhiteSpace(path))
+            var topLevel = TopLevel.GetTopLevel(this);
+            if (topLevel?.StorageProvider is null) return;
+            var picked = await topLevel.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = "Select folder for Deep Scan",
+                AllowMultiple = false,
+            });
+            var path = picked.Count > 0 ? picked[0].TryGetLocalPath() : null;
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                await vm.ScanFolderAsync(path);
+            }
+        }
+        catch (Exception ex)
         {
-            await vm.ScanFolderAsync(path);
+            vm.ReportUiError(ex.Message);
+        }
+        finally
+        {
         }
     }
 
     private async void OnScanDepsClick(object? sender, RoutedEventArgs e)
     {
         if (DataContext is not DeepScannerPageViewModel vm) return;
-        var topLevel = TopLevel.GetTopLevel(this);
-        if (topLevel?.StorageProvider is null) return;
-        var picked = await topLevel.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        try
         {
-            Title = "Select project folder for OSV.dev dependency scan",
-            AllowMultiple = false,
-        });
-        var path = picked.Count > 0 ? picked[0].TryGetLocalPath() : null;
-        if (!string.IsNullOrWhiteSpace(path))
+            var topLevel = TopLevel.GetTopLevel(this);
+            if (topLevel?.StorageProvider is null) return;
+            var picked = await topLevel.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = "Select project folder for OSV.dev dependency scan",
+                AllowMultiple = false,
+            });
+            var path = picked.Count > 0 ? picked[0].TryGetLocalPath() : null;
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                await vm.ScanProjectDependenciesAsync(path);
+            }
+        }
+        catch (Exception ex)
         {
-            await vm.ScanProjectDependenciesAsync(path);
+            vm.ReportUiError(ex.Message);
+        }
+        finally
+        {
         }
     }
 
     private async void OnFilesDropped(object? sender, DragEventArgs e)
     {
         if (DataContext is not DeepScannerPageViewModel vm) return;
-        var files = e.DataTransfer.TryGetFiles();
-        if (files is null) return;
-        var paths = files
-            .Select(f => f.TryGetLocalPath())
-            .Where(p => !string.IsNullOrWhiteSpace(p))
-            .Cast<string>()
-            .ToList();
-        if (paths.Count > 0)
+        try
         {
-            await vm.HandleDroppedPathsAsync(paths);
+            var files = e.DataTransfer.TryGetFiles();
+            if (files is null) return;
+            var paths = files
+                .Select(f => f.TryGetLocalPath())
+                .Where(p => !string.IsNullOrWhiteSpace(p))
+                .Cast<string>()
+                .ToList();
+            if (paths.Count > 0)
+            {
+                e.Handled = true;
+                await vm.HandleDroppedPathsAsync(paths);
+            }
+        }
+        catch (Exception ex)
+        {
+            vm.ReportUiError(ex.Message);
+        }
+        finally
+        {
         }
     }
 }

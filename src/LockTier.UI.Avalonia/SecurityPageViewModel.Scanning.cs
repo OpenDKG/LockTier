@@ -184,6 +184,36 @@ public sealed partial class SecurityPageViewModel
         }
     }
 
+    public async Task<string?> LookupHashOnVirusTotalAsync(string sha256, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(sha256))
+        {
+            return null;
+        }
+
+        if (IsStrictOfflineActive())
+        {
+            return "Strict Offline Mode is active — VirusTotal lookup blocked.";
+        }
+
+        if (!IsReputationConfigured)
+        {
+            return "Configure an optional VirusTotal API key under Integrations -> Feeds & API Keys to enable VT hash lookups.";
+        }
+
+        try
+        {
+            var report = await _virusTotal
+                .LookupHashAsync(sha256, _reputationSettings.ApiKey, cancellationToken)
+                .ConfigureAwait(false);
+            return report.Summary;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or TaskCanceledException or System.Text.Json.JsonException)
+        {
+            return $"Lookup failed: {exception.Message}";
+        }
+    }
+
     private async Task SetupReputationAsync()
     {
         var settings = await _dialogs
@@ -197,6 +227,7 @@ public sealed partial class SecurityPageViewModel
         _reputationSettings = settings;
         OnPropertyChanged(nameof(IsReputationConfigured));
         OnPropertyChanged(nameof(ReputationDropHint));
+        OnPropertyChanged(nameof(ReputationDetail));
         try
         {
             _reputationStore.Save(_reputationSettings);

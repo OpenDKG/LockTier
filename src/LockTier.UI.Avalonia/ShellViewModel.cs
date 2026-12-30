@@ -198,14 +198,18 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         DeepScanner = new DeepScannerPageViewModel(
             ui: interaction,
             neuralClient: LockTierNeural.NeuralClientForDeepScan,
-            quarantineHandler: path => Task.FromResult(ThreatShield.TryQuarantineExternalFile(path)),
-            blockOutboundHandler: appPath => Firewall.TryBlockOutboundAppAsync(appPath, "LockTier Deep Scanner"));
-        LockTierNeural.AttachDeepScanHandler(async path =>
+            quarantineHandler: path => Task.Run(() => ThreatShield.TryQuarantineExternalFile(path)),
+            blockOutboundHandler: appPath => Firewall.TryBlockOutboundAppAsync(appPath, "LockTier Deep Scanner"),
+            allowBenignFileHandler: (sha, name) => ThreatShield.AllowBenignHash(sha, name),
+            vtHashLookupHandler: sha => Security.LookupHashOnVirusTotalAsync(sha),
+            isAllowedSha256: ThreatShield.IsAllowedBenignHash);
+        LockTierNeural.AttachDeepScanHandler((path, pid, procName, entityId) =>
         {
             NavigateToTarget(DeepScanner);
-            await DeepScanner.ScanSingleFileAsync(path).ConfigureAwait(false);
+            _ = DeepScanner.ScanSingleFileAsync(path, pid, procName, entityId);
         });
         Security.AttachOpenDeepScanner(() => NavigateToTarget(DeepScanner));
+        Security.AttachNeuralClient(LockTierNeural.NeuralClientForDeepScan);
         Agents = new AgentsPageViewModel(
             Security,
             agentSessions,
@@ -322,6 +326,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         {
             AgentDashboard,
             ThreatShield,
+            DeepScanner,
             LockTierNeural,
             DeviceDashboard,
             PrivacyOverview,
@@ -1827,6 +1832,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         DeviceDashboard.Dispose();
         DeviceShield.Dispose();
         ThreatShield.Dispose();
+        DeepScanner.Dispose();
         AiAnalyst.Dispose();
         Settings.Dispose();
         Enterprise.Dispose();

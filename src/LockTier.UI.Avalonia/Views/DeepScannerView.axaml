@@ -14,9 +14,10 @@
     </Style>
   </UserControl.Styles>
 
-  <Grid RowDefinitions="Auto,Auto,*" Margin="24,16,24,20" RowSpacing="12">
+  <Grid Name="DeepScannerRootGrid" RowDefinitions="Auto,Auto,*" Margin="24,16,24,20" RowSpacing="12"
+        DragDrop.AllowDrop="True" Background="Transparent">
     <!-- Top Action & Drop Bar -->
-    <Border Grid.Row="0" Classes="card" Padding="14,12" Name="DropZoneBorder" DragDrop.AllowDrop="True">
+    <Border Grid.Row="0" Classes="card" Padding="14,12" Name="DropZoneBorder">
       <StackPanel Spacing="10">
         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
           <Border Grid.Column="0" Width="30" Height="30" CornerRadius="8" Background="{DynamicResource LockTier.AccentSoft}" VerticalAlignment="Top">
@@ -74,7 +75,7 @@
       <!-- LEFT: Findings List -->
       <Border Name="FindingsPane" Grid.Column="0" Grid.Row="0" Classes="card" Padding="10">
         <Grid RowDefinitions="Auto,*">
-          <controls:LockTierSelectableTextBlock Grid.Row="0" Text="Scan Findings (drop files anywhere above)" FontSize="11.5" FontWeight="SemiBold"
+          <controls:LockTierSelectableTextBlock Grid.Row="0" Text="Scan Findings (drop files or folders anywhere)" FontSize="11.5" FontWeight="SemiBold"
                                                  Foreground="{DynamicResource LockTier.TextSecondary}" Margin="4,0,4,8" />
           <ListBox Grid.Row="1" Classes="flat-list" ItemsSource="{Binding FilteredFindings}" SelectedItem="{Binding SelectedFinding}" IsVisible="{Binding HasFindings}">
             <ListBox.ItemTemplate>
