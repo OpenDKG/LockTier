@@ -1077,7 +1077,7 @@ public sealed class PersistenceAndHostsGuard
         return "/etc/hosts";
     }
 
-    private static string[] ResolveDefaultStartupDirs()
+    public static string[] ResolveDefaultStartupDirs()
     {
         var dirs = new List<string>();
         if (OperatingSystem.IsWindows())
@@ -1142,7 +1142,7 @@ public sealed class PersistenceAndHostsGuard
             return false;
         }
 
-        return LocalThreatHeuristics.HasTrustedAuthenticodeSignature(binaryPath);
+        return LockTier.Core.RuntimeGuards.BinarySignatureVerifier.HasTrustedAuthenticodeSignature(binaryPath);
     }
 
     public static string? TryExtractExecutablePath(string? commandOrTarget)

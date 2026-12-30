@@ -81,4 +81,16 @@ public sealed class IpcRequestHandlers
 
     /// <summary>Verifies or records an MCP server/tool pin in the service-owned pin store.</summary>
     public Func<McpVerifyPinRequest, string, CancellationToken, Task<McpVerifyPinResponse>>? McpVerifyPin { get; init; }
+
+    /// <summary>Live status of service-hosted Layers 5–8 runtime guards.</summary>
+    public Func<CancellationToken, Task<RuntimeGuardsStatusDto>>? RuntimeGuardsStatus { get; init; }
+
+    /// <summary>Polls buffered runtime guard events from the service ring buffer.</summary>
+    public Func<RuntimeGuardsEventsRequest, CancellationToken, Task<RuntimeGuardsEventsResponse>>? RuntimeGuardsEvents { get; init; }
+
+    /// <summary>Updates runtime guards configuration (paths, mode, enabled flags).</summary>
+    public Func<RuntimeGuardsConfigDto, string, CancellationToken, Task<RuntimeGuardsStatusDto>>? RuntimeGuardsConfigure { get; init; }
+
+    /// <summary>Marks buffered runtime guard events as acknowledged.</summary>
+    public Func<RuntimeGuardsAcknowledgeRequest, string, CancellationToken, Task<RuntimeGuardsStatusDto>>? RuntimeGuardsAcknowledge { get; init; }
 }

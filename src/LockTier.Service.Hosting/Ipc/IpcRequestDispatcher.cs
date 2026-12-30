@@ -97,6 +97,14 @@ public sealed class IpcRequestDispatcher
 
     private readonly Func<McpVerifyPinRequest, string, CancellationToken, Task<McpVerifyPinResponse>>? _mcpVerifyPin;
 
+    private readonly Func<CancellationToken, Task<RuntimeGuardsStatusDto>>? _runtimeGuardsStatus;
+
+    private readonly Func<RuntimeGuardsEventsRequest, CancellationToken, Task<RuntimeGuardsEventsResponse>>? _runtimeGuardsEvents;
+
+    private readonly Func<RuntimeGuardsConfigDto, string, CancellationToken, Task<RuntimeGuardsStatusDto>>? _runtimeGuardsConfigure;
+
+    private readonly Func<RuntimeGuardsAcknowledgeRequest, string, CancellationToken, Task<RuntimeGuardsStatusDto>>? _runtimeGuardsAcknowledge;
+
     private readonly Func<bool> _writeGateOpen;
 
     private readonly Action<string>? _log;
@@ -141,6 +149,10 @@ public sealed class IpcRequestDispatcher
         _enforcementEvaluate = handlers.EnforcementEvaluate;
         _enforcementReceipts = handlers.EnforcementReceipts;
         _mcpVerifyPin = handlers.McpVerifyPin;
+        _runtimeGuardsStatus = handlers.RuntimeGuardsStatus;
+        _runtimeGuardsEvents = handlers.RuntimeGuardsEvents;
+        _runtimeGuardsConfigure = handlers.RuntimeGuardsConfigure;
+        _runtimeGuardsAcknowledge = handlers.RuntimeGuardsAcknowledge;
         _writeGateOpen = writeGateOpen ?? (() => LockTier.Core.Firewall.FirewallWriteGate.IsOpen);
         _log = log;
     }
@@ -1065,6 +1077,114 @@ public sealed class IpcRequestDispatcher
                     await WriteResultAsync(stream, envelope.Id, pinResponse, cancellationToken).ConfigureAwait(false);
                     break;
 
+                case IpcCommandTypes.RuntimeGuardsStatus:
+                    if (_runtimeGuardsStatus is null)
+                    {
+                        await WriteErrorAsync(
+                            stream,
+                            envelope.Id,
+                            IpcErrorCodes.NotSupported,
+                            "Runtime guards are not available in this build.",
+                            cancellationToken).ConfigureAwait(false);
+                        break;
+                    }
+
+                    var rgStatus = await _runtimeGuardsStatus(cancellationToken).ConfigureAwait(false);
+                    await WriteResultAsync(stream, envelope.Id, rgStatus, cancellationToken).ConfigureAwait(false);
+                    break;
+
+                case IpcCommandTypes.RuntimeGuardsEvents:
+                    if (_runtimeGuardsEvents is null)
+                    {
+                        await WriteErrorAsync(
+                            stream,
+                            envelope.Id,
+                            IpcErrorCodes.NotSupported,
+                            "Runtime guards are not available in this build.",
+                            cancellationToken).ConfigureAwait(false);
+                        break;
+                    }
+
+                    var rgEventsRequest = envelope.Payload is null
+                        ? new RuntimeGuardsEventsRequest()
+                        : DeserializePayload<RuntimeGuardsEventsRequest>(envelope.Payload);
+                    if (rgEventsRequest is null)
+                    {
+                        await WriteErrorAsync(
+                            stream,
+                            envelope.Id,
+                            IpcErrorCodes.InvalidRequest,
+                            "Runtime guards events payload is invalid.",
+                            cancellationToken).ConfigureAwait(false);
+                        break;
+                    }
+
+                    var rgEventsResponse = await _runtimeGuardsEvents(rgEventsRequest, cancellationToken)
+                        .ConfigureAwait(false);
+                    await WriteResultAsync(stream, envelope.Id, rgEventsResponse, cancellationToken)
+                        .ConfigureAwait(false);
+                    break;
+
+                case IpcCommandTypes.RuntimeGuardsConfigure:
+                    if (_runtimeGuardsConfigure is null)
+                    {
+                        await WriteErrorAsync(
+                            stream,
+                            envelope.Id,
+                            IpcErrorCodes.NotSupported,
+                            "Runtime guards are not available in this build.",
+                            cancellationToken).ConfigureAwait(false);
+                        break;
+                    }
+
+                    var rgConfig = DeserializePayload<RuntimeGuardsConfigDto>(envelope.Payload);
+                    if (rgConfig is null)
+                    {
+                        await WriteErrorAsync(
+                            stream,
+                            envelope.Id,
+                            IpcErrorCodes.InvalidRequest,
+                            "Runtime guards configuration payload is invalid.",
+                            cancellationToken).ConfigureAwait(false);
+                        break;
+                    }
+
+                    var rgConfigured = await _runtimeGuardsConfigure(rgConfig, actorSid, cancellationToken)
+                        .ConfigureAwait(false);
+                    await WriteResultAsync(stream, envelope.Id, rgConfigured, cancellationToken)
+                        .ConfigureAwait(false);
+                    break;
+
+                case IpcCommandTypes.RuntimeGuardsAcknowledge:
+                    if (_runtimeGuardsAcknowledge is null)
+                    {
+                        await WriteErrorAsync(
+                            stream,
+                            envelope.Id,
+                            IpcErrorCodes.NotSupported,
+                            "Runtime guards are not available in this build.",
+                            cancellationToken).ConfigureAwait(false);
+                        break;
+                    }
+
+                    var rgAck = DeserializePayload<RuntimeGuardsAcknowledgeRequest>(envelope.Payload);
+                    if (rgAck is null)
+                    {
+                        await WriteErrorAsync(
+                            stream,
+                            envelope.Id,
+                            IpcErrorCodes.InvalidRequest,
+                            "Runtime guards acknowledge payload is invalid.",
+                            cancellationToken).ConfigureAwait(false);
+                        break;
+                    }
+
+                    var rgAcked = await _runtimeGuardsAcknowledge(rgAck, actorSid, cancellationToken)
+                        .ConfigureAwait(false);
+                    await WriteResultAsync(stream, envelope.Id, rgAcked, cancellationToken)
+                        .ConfigureAwait(false);
+                    break;
+
                 case IpcCommandTypes.EnforcementReceipts:
                     if (_enforcementReceipts is null)
                     {
@@ -1362,6 +1482,26 @@ public sealed class IpcRequestDispatcher
         if (_mcpVerifyPin is not null)
         {
             commands.Add(IpcCommandTypes.McpVerifyPin);
+        }
+
+        if (_runtimeGuardsStatus is not null)
+        {
+            commands.Add(IpcCommandTypes.RuntimeGuardsStatus);
+        }
+
+        if (_runtimeGuardsEvents is not null)
+        {
+            commands.Add(IpcCommandTypes.RuntimeGuardsEvents);
+        }
+
+        if (_runtimeGuardsConfigure is not null)
+        {
+            commands.Add(IpcCommandTypes.RuntimeGuardsConfigure);
+        }
+
+        if (_runtimeGuardsAcknowledge is not null)
+        {
+            commands.Add(IpcCommandTypes.RuntimeGuardsAcknowledge);
         }
 
         if (_writeGateOpen())

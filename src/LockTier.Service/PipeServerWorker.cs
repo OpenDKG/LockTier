@@ -27,7 +27,8 @@ public sealed partial class PipeServerWorker(
     ILogger<PipeServerWorker> logger,
     ClientActivity clients,
     EnforcementController? enforcement = null,
-    McpPinStore? mcpPins = null) : BackgroundService
+    McpPinStore? mcpPins = null,
+    RuntimeGuardsController? runtimeGuards = null) : BackgroundService
 {
     // Windows logs "Pipe \\.\pipe\locktier allows SID S-1-…" (unchanged wording); macOS logs the socket
     // path and its uid policy through the same message.
@@ -133,6 +134,18 @@ public sealed partial class PipeServerWorker(
                 ? null
                 : (request, actorSid, cancellationToken) =>
                     Task.FromResult(mcpPins.VerifyOrRecord(request, actorSid)),
+            RuntimeGuardsStatus = runtimeGuards is null
+                ? null
+                : _ => Task.FromResult(runtimeGuards.GetStatus()),
+            RuntimeGuardsEvents = runtimeGuards is null
+                ? null
+                : (request, _) => Task.FromResult(runtimeGuards.GetEvents(request)),
+            RuntimeGuardsConfigure = runtimeGuards is null
+                ? null
+                : (config, actorSid, _) => Task.FromResult(runtimeGuards.Configure(config, actorSid)),
+            RuntimeGuardsAcknowledge = runtimeGuards is null
+                ? null
+                : (request, actorSid, _) => Task.FromResult(runtimeGuards.Acknowledge(request, actorSid)),
         };
 
         enforcement?.RegisterDenialBudgetHandler(async (budget, ct) =>

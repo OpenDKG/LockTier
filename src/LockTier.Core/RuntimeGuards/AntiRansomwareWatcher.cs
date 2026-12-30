@@ -1383,7 +1383,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
         }
     }
 
-    private static IEnumerable<string> ResolveDefaultProtectedPaths()
+    public static IEnumerable<string> ResolveDefaultProtectedPaths()
     {
         if (OperatingSystem.IsWindows())
         {
