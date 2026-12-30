@@ -36,6 +36,7 @@ public sealed class ShieldProcessFilterTests
     public void Linux_package_bundle_and_daemon_image_are_never_prompted()
     {
         Assert.True(ShieldProcessFilter.IsLinuxOwnPath("/usr/lib/locktier-firewall/LockTier.Desktop.Avalonia.Linux"));
+        Assert.True(ShieldProcessFilter.IsLinuxOwnPath("/usr/lib/locktier-firewall/locktierd"));
         Assert.True(ShieldProcessFilter.IsLinuxOwnPath("/usr/lib/locktier-firewall/locktierd/locktierd"));
         Assert.True(ShieldProcessFilter.IsLinuxOwnPath("/usr/libexec/locktier/locktierd"));
         Assert.False(ShieldProcessFilter.IsLinuxOwnPath("/usr/lib/locktier-firewall-other/agent"));
@@ -48,6 +49,7 @@ public sealed class ShieldProcessFilterTests
             return;
         }
 
+        Assert.True(ShieldProcessFilter.IsIgnored("/usr/lib/locktier-firewall/locktierd"));
         Assert.True(ShieldProcessFilter.IsIgnored("/usr/lib/locktier-firewall/locktierd/locktierd"));
         Assert.True(ShieldProcessFilter.IsIgnored("/usr/libexec/locktier/locktierd"));
         Assert.False(ShieldProcessFilter.IsIgnored("/usr/bin/curl"));
@@ -71,6 +73,7 @@ public sealed class ShieldProcessFilterTests
         Assert.True(ShieldProcessFilter.IsMacOwnPath("/Library/PrivilegedHelperTools/com.locktier.service/locktierd", null));
         // The installed bundle, also when another copy of the app is the one running.
         Assert.True(ShieldProcessFilter.IsMacOwnPath("/Applications/LockTier.app/Contents/MacOS/LockTier", null));
+        Assert.True(ShieldProcessFilter.IsMacOwnPath("/Applications/LockTier.app/Contents/MacOS/locktierd", null));
         Assert.True(ShieldProcessFilter.IsMacOwnPath("/Applications/LockTier.app/Contents/Resources/service/locktierd", null));
         // The running bundle wherever it lives.
         Assert.True(ShieldProcessFilter.IsMacOwnPath("/Users/a/Downloads/LockTier.app/Contents/MacOS/LockTier", "/Users/a/Downloads/LockTier.app"));
@@ -143,6 +146,12 @@ public sealed class ShieldProcessFilterTests
     public void Platform_fast_path_guards_linux_and_macos_own_paths_and_rejects_writable_windows_subpaths()
     {
         // Linux own paths
+        Assert.True(ShieldProcessFilter.IsFastPathIgnoredForPlatform(
+            "/usr/lib/locktier-firewall/locktierd",
+            isWindows: false,
+            isMacOs: false,
+            isLinux: true,
+            macBundleRoot: null));
         Assert.True(ShieldProcessFilter.IsFastPathIgnoredForPlatform(
             "/usr/lib/locktier-firewall/locktierd/locktierd",
             isWindows: false,

@@ -6,7 +6,7 @@
 # with SELinux Enforcing: no restorecon needed, files inherit bin_t / systemd_unit_file_t from
 # their parent directories (docs/LINUX_PACKAGING.md §7.3).
 set -e
-LOCKTIER_BUNDLED_DAEMON=/usr/lib/locktier-firewall/locktierd/locktierd
+LOCKTIER_BUNDLED_DAEMON=/usr/lib/locktier-firewall/locktierd
 is_ai_only_profile() {
     case "${LOCKTIER_PROFILE:-}" in
         ai-only|ai-devsecops) return 0 ;;

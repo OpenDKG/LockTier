@@ -67,9 +67,9 @@ public static class LinuxElevation
 }
 
 /// <summary>
-/// Where the Linux desktop finds the daemon image: <c>&lt;app&gt;/locktierd/locktierd</c> inside the
-/// published tree (the whole <c>locktierd/</c> directory is what <c>--install-service</c> copies to
-/// <c>/usr/libexec/locktier</c>), or the already installed <c>/usr/libexec/locktier/locktierd</c>.
+/// Where the Linux desktop finds the daemon image: flat <c>&lt;app&gt;/locktierd</c> (shared .NET 10
+/// runtime layout under <c>/usr/lib/locktier-firewall/</c>), legacy <c>&lt;app&gt;/locktierd/locktierd</c>,
+/// or the already installed <c>/usr/libexec/locktier/locktierd</c>.
 /// </summary>
 public sealed class LinuxDaemonLayout
 {
@@ -90,7 +90,6 @@ public sealed class LinuxDaemonLayout
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executableDirectory);
         ExecutableDirectory = executableDirectory;
-        BundledDaemonPath = Path.Combine(executableDirectory, DaemonSubdirectory, "locktierd");
         IsPackageManaged = IsUnderPackagePrefix(executableDirectory);
     }
 
@@ -112,8 +111,21 @@ public sealed class LinuxDaemonLayout
 
     public string ExecutableDirectory { get; }
 
-    /// <summary>The daemon shipped next to the desktop; used for install and upgrade.</summary>
-    public string BundledDaemonPath { get; }
+    /// <summary>Flat shared-runtime daemon path next to the desktop binary.</summary>
+    public string FlatDaemonPath => Path.Combine(ExecutableDirectory, "locktierd");
+
+    /// <summary>Legacy nested daemon path (<c>&lt;app&gt;/locktierd/locktierd</c>).</summary>
+    public string LegacyBundledDaemonPath => Path.Combine(ExecutableDirectory, DaemonSubdirectory, "locktierd");
+
+    /// <summary>
+    /// The daemon shipped next to the desktop; checks the flat shared-runtime path first and falls
+    /// back to the legacy <c>locktierd/locktierd</c> subdirectory when present.
+    /// </summary>
+    public string BundledDaemonPath => File.Exists(FlatDaemonPath)
+        ? FlatDaemonPath
+        : File.Exists(LegacyBundledDaemonPath)
+            ? LegacyBundledDaemonPath
+            : FlatDaemonPath;
 
     /// <summary>Install source: the bundled copy when present, else the installed image (re-run is an upgrade no-op).</summary>
     public string DaemonPath => File.Exists(BundledDaemonPath) ? BundledDaemonPath : InstalledDaemonPath;

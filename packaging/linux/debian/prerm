@@ -9,7 +9,7 @@
 set -e
 
 LOCKTIER_IMAGE_DAEMON=/usr/libexec/locktier/locktierd
-LOCKTIER_BUNDLED_DAEMON=/usr/lib/locktier-firewall/locktierd/locktierd
+LOCKTIER_BUNDLED_DAEMON=/usr/lib/locktier-firewall/locktierd
 LOCKTIER_PIN_DIR=/sys/fs/bpf/locktier
 LOCKTIER_BPF_PINS_SCRIPT=/usr/lib/locktier-firewall/bpf-pins.sh
 

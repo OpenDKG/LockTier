@@ -46,7 +46,7 @@ public sealed class MacDoctorTests
     {
         using var temp = new TempDirectory();
         var targets = Targets(temp, out var helper, out _);
-        File.WriteAllText(targets.PlistPath, LaunchdServiceInstaller.BuildPlist("/Applications/LockTier.app/Contents/Resources/service/locktierd", "/tmp/log"));
+        File.WriteAllText(targets.PlistPath, LaunchdServiceInstaller.BuildPlist("/Applications/LockTier.app/Contents/MacOS/locktierd", "/tmp/log"));
         var runner = new FakeRunner()
             .On("launchctl print", "Could not find service \"com.locktier.service\" in domain for system\n", exitCode: 113)
             .On("stat", arguments => new ProcessResult(0, string.Join('\n', arguments.Skip(2).Select(path =>

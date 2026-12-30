@@ -87,7 +87,8 @@ public sealed class PackageUpgradeMigrationTests
         var prerm = File.ReadAllText(PackagingPath("debian", "prerm"));
         var desktop = File.ReadAllText(PackagingPath("com.locktier.firewall.desktop"));
 
-        Assert.Contains("/usr/lib/locktier-firewall/locktierd/locktierd", postinst, StringComparison.Ordinal);
+        Assert.Contains("/usr/lib/locktier-firewall/locktierd", postinst, StringComparison.Ordinal);
+        Assert.DoesNotContain("/usr/lib/locktier-firewall/locktierd/locktierd", postinst, StringComparison.Ordinal);
         Assert.Contains("/usr/lib/locktier-firewall/bpf-pins.sh", prerm, StringComparison.Ordinal);
         Assert.Contains("Exec=/usr/bin/locktier-firewall", desktop, StringComparison.Ordinal);
         Assert.DoesNotContain("/opt/locktier", postinst, StringComparison.Ordinal);
@@ -106,7 +107,7 @@ public sealed class PackageUpgradeMigrationTests
             _root = Path.Combine(Path.GetTempPath(), "locktier-postinst-" + Guid.NewGuid().ToString("N"));
             _admin = Path.Combine(_root, "dpkg");
             _daemonMarker = Path.Combine(_root, "daemon-args");
-            Directory.CreateDirectory(Path.Combine(_root, "usr/lib/locktier-firewall/locktierd"));
+            Directory.CreateDirectory(Path.Combine(_root, "usr/lib/locktier-firewall"));
             Directory.CreateDirectory(Path.Combine(_root, "run/systemd/system"));
             Directory.CreateDirectory(Path.Combine(_admin, "info"));
             File.WriteAllText(Path.Combine(_admin, "status"),
@@ -121,7 +122,7 @@ public sealed class PackageUpgradeMigrationTests
                 }
             }
 
-            var daemon = Path.Combine(_root, "usr/lib/locktier-firewall/locktierd/locktierd");
+            var daemon = Path.Combine(_root, "usr/lib/locktier-firewall/locktierd");
             File.WriteAllText(daemon, "#!/bin/sh\nprintf '%s' \"$*\" >\"$LOCKTIER_TEST_DAEMON_MARKER\"\nexit 0\n");
             if (!OperatingSystem.IsWindows())
             {
@@ -133,7 +134,7 @@ public sealed class PackageUpgradeMigrationTests
 
         public string DaemonArguments => File.Exists(_daemonMarker) ? File.ReadAllText(_daemonMarker) : string.Empty;
 
-        public void DeleteDaemon() => File.Delete(Path.Combine(_root, "usr/lib/locktier-firewall/locktierd/locktierd"));
+        public void DeleteDaemon() => File.Delete(Path.Combine(_root, "usr/lib/locktier-firewall/locktierd"));
 
         public (int ExitCode, string StandardError) Run(string argument)
         {

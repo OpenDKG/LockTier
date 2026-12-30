@@ -23,6 +23,17 @@
       <allow_inactive>auth_admin</allow_inactive>
       <allow_active>auth_admin_keep</allow_active>
     </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/locktier-firewall/locktierd</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">false</annotate>
+  </action>
+  <action id="com.locktier.firewall.install.libexec">
+    <description>Install or update the LockTier background service (staged image)</description>
+    <message>Authentication is required to install the LockTier background service (locktierd)</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/locktier/locktierd</annotate>
     <annotate key="org.freedesktop.policykit.exec.allow_gui">false</annotate>
   </action>

@@ -41,7 +41,7 @@ systemctl is-enabled --quiet locktierd || fail "locktierd.service is not enabled
 [[ -S /run/locktier/locktier.sock ]] || fail "the locktierd IPC socket /run/locktier/locktier.sock is missing"
 
 log "locktierd --doctor (informational)"
-sudo /usr/lib/locktier-firewall/locktierd/locktierd --doctor --json >"$OUT/locktierd-doctor.json" || doctor_status=$?
+sudo /usr/lib/locktier-firewall/locktierd --doctor --json >"$OUT/locktierd-doctor.json" || doctor_status=$?
 grep -q '"checks"' "$OUT/locktierd-doctor.json" || fail "locktierd --doctor did not print JSON"
 log "doctor exit status: ${doctor_status:-0}"
 
