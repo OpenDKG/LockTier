@@ -2255,7 +2255,8 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         }
 
         // Reject any inline-execution or encoded-command flags anywhere before the script path.
-        var exeName = Path.GetFileName(tokens[0]).ToLowerInvariant();
+        var exeSep = tokens[0].LastIndexOfAny(['\\', '/']);
+        var exeName = (exeSep >= 0 ? tokens[0][(exeSep + 1)..] : tokens[0]).ToLowerInvariant();
         if (exeName is "powershell" or "powershell.exe" or "pwsh" or "pwsh.exe")
         {
             var i = 1;

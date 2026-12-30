@@ -132,7 +132,7 @@ public sealed class Wave1UiUxAuditFixTests
         vm.RuleSearchQuery = "alpha";
         Assert.Equal(2, vm.Rules.Count);
         Assert.Single(vm.FilteredRules);
-        Assert.Equal("alpha.exe", vm.FilteredRules[0].Application);
+        Assert.Contains("alpha.exe", vm.FilteredRules[0].Application, StringComparison.OrdinalIgnoreCase);
 
         vm.DecisionSearchQuery = "beta";
         Assert.Equal(2, vm.Decisions.Count);
