@@ -57,10 +57,22 @@ public sealed class Wave1MdmFailClosedTests
         try
         {
             File.WriteAllText(profilePath, """{"profile":"ai-only"}""");
-            // On Windows (non-SYSTEM/non-admin-owned temp file), ownership check must reject it.
+            // On Windows: non-elevated user-owned temp files MUST be rejected by owner SID check.
+            // On elevated runners (e.g., GitHub Actions runneradmin, owner = Built-in Administrators S-1-5-32-544),
+            // verify that admin-owned files are accepted while symlinks are strictly rejected.
             if (OperatingSystem.IsWindows())
             {
-                Assert.Null(EnterpriseManagedPolicy.TryReadMachineDeploymentProfile(profilePath));
+                if (!Environment.IsPrivilegedProcess)
+                {
+                    Assert.Null(EnterpriseManagedPolicy.TryReadMachineDeploymentProfile(profilePath));
+                }
+                else
+                {
+                    Assert.Equal("ai-only", EnterpriseManagedPolicy.TryReadMachineDeploymentProfile(profilePath));
+                    var linkPath = Path.Combine(dir, "install-profile-link.json");
+                    File.CreateSymbolicLink(linkPath, profilePath);
+                    Assert.Null(EnterpriseManagedPolicy.TryReadMachineDeploymentProfile(linkPath));
+                }
             }
         }
         finally
