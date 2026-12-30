@@ -33,6 +33,13 @@ public sealed record GatewayStatsSnapshot(
     long TelemetrySinkholed = 0,
     long DeviceChecksBlocked = 0);
 
+public sealed record LockTierGatewayOptions(
+    bool McpHttpMode = false,
+    string? McpPinStorePath = null,
+    IReadOnlyList<string>? TrustedOrigins = null,
+    bool ApproveMcpSchemaChanges = false,
+    IReadOnlyList<string>? ExtraAllowedGitHosts = null);
+
 /// <summary>
 /// Headless AI Security Gateway engine that sits as an HTTP reverse proxy between an
 /// application server and cloud AI endpoints (e.g. Microsoft Azure OpenAI / Foundry,
@@ -384,6 +391,8 @@ public sealed class LockTierGatewayEngine : IDisposable
     private readonly string? _gatewayAuthToken;
     private readonly AgentSecretVault? _secretVault;
     private readonly AgentPaymentGuardEngine? _paymentGuard;
+    private readonly LockTierGatewayOptions _options;
+    private readonly McpStreamableHttpGuard? _mcpHttpGuard;
     private readonly HttpClient _upstreamHttp;
     private readonly bool _ownsHttp;
     private readonly int _maxRequestsPerMinute;
@@ -460,7 +469,8 @@ public sealed class LockTierGatewayEngine : IDisposable
         bool pseudonymizeTelemetryIds = false,
         int sseKeepAliveIntervalSeconds = 15,
         Func<string, bool>? bloomHitConfirmer = null,
-        Action<string, string, string>? onObservedRequestBody = null)
+        Action<string, string, string>? onObservedRequestBody = null,
+        LockTierGatewayOptions? options = null)
     {
         _upstreamBaseUri = upstreamBaseUri ?? throw new ArgumentNullException(nameof(upstreamBaseUri));
         _mode = string.Equals(mode, "audit", StringComparison.OrdinalIgnoreCase) ? "audit" : "block";
@@ -489,6 +499,15 @@ public sealed class LockTierGatewayEngine : IDisposable
         _gatewayAuthToken = string.IsNullOrWhiteSpace(gatewayAuthToken) ? null : gatewayAuthToken.Trim();
         _secretVault = secretVault;
         _paymentGuard = paymentGuard ?? AgentPaymentGuardEngine.CreateFromStore(bloom: _bloom);
+        _options = options ?? new LockTierGatewayOptions();
+        _mcpHttpGuard = _options.McpHttpMode
+            ? new McpStreamableHttpGuard(
+                pinStorePath: _options.McpPinStorePath,
+                trustedOrigins: _options.TrustedOrigins,
+                paymentGuard: _paymentGuard,
+                approveSchemaChanges: _options.ApproveMcpSchemaChanges,
+                extraAllowedGitHosts: _options.ExtraAllowedGitHosts)
+            : null;
         _ownsHttp = upstreamHttp is null;
         _upstreamHttp = upstreamHttp ?? new HttpClient(new SocketsHttpHandler
         {
@@ -524,6 +543,12 @@ public sealed class LockTierGatewayEngine : IDisposable
     public bool IsSiemExportActive => _siemWebhookUri is not null;
 
     public bool IsSecretVaultActive => _secretVault is not null;
+
+    public LockTierGatewayOptions Options => _options;
+
+    public bool IsMcpHttpModeActive => _mcpHttpGuard is not null;
+
+    public McpStreamableHttpGuard? McpHttpGuard => _mcpHttpGuard;
 
     public long VaultSecretsInjected => Interlocked.Read(ref _vaultSecretsInjected);
 
@@ -2630,7 +2655,47 @@ public sealed class LockTierGatewayEngine : IDisposable
             }
 
             var originHeader = req.Headers["Origin"];
-            if (!string.IsNullOrWhiteSpace(originHeader) &&
+            if (_mcpHttpGuard is not null)
+            {
+                var originDecision = _mcpHttpGuard.ValidateOrigin(originHeader);
+                if (!originDecision.Allowed)
+                {
+                    Interlocked.Increment(ref _requestsBlocked);
+                    await logOutput.WriteLineAsync($"[BLOCKED MCP ORIGIN] {req.HttpMethod} {safeLogPath} :: {originDecision.Reason}").ConfigureAwait(false);
+                    var errJson = JsonSerializer.Serialize(new
+                    {
+                        error = new
+                        {
+                            code = originDecision.ErrorCode,
+                            rule_id = originDecision.RuleId,
+                            message = originDecision.Reason,
+                        },
+                    });
+                    await WriteJsonResponseAsync(resp, originDecision.HttpStatusCode, errJson, "blocked", 1, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                var mcpHeaderDecision = _mcpHttpGuard.ValidateProtocolAndSessionHeaders(
+                    req.Headers["MCP-Protocol-Version"],
+                    req.Headers["Mcp-Session-Id"]);
+                if (!mcpHeaderDecision.Allowed)
+                {
+                    Interlocked.Increment(ref _requestsBlocked);
+                    await logOutput.WriteLineAsync($"[BLOCKED MCP HEADER {mcpHeaderDecision.RuleId}] {req.HttpMethod} {safeLogPath} :: {mcpHeaderDecision.Reason}").ConfigureAwait(false);
+                    var errJson = JsonSerializer.Serialize(new
+                    {
+                        error = new
+                        {
+                            code = mcpHeaderDecision.ErrorCode,
+                            rule_id = mcpHeaderDecision.RuleId,
+                            message = mcpHeaderDecision.Reason,
+                        },
+                    });
+                    await WriteJsonResponseAsync(resp, mcpHeaderDecision.HttpStatusCode, errJson, "blocked", 1, ct).ConfigureAwait(false);
+                    return;
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(originHeader) &&
                 !IsAllowedDesktopOrigin(originHeader) &&
                 (_gatewayAuthToken is null || !IsLoopbackOrigin(originHeader)))
             {
@@ -3048,6 +3113,8 @@ public sealed class LockTierGatewayEngine : IDisposable
             string? reqBody = null;
             var outboundAction = "allowed";
             var outboundFindingsCount = 0;
+            var mcpServerId = $"mcp-http:{_upstreamBaseUri.Authority.ToLowerInvariant()}";
+            Dictionary<string, string?>? mcpTrackedToolsListCursors = null;
             var contentType = req.ContentType ?? string.Empty;
             var reqContentEncodingRaw = (req.Headers["Content-Encoding"] ?? string.Empty).Trim();
             var isCompressedRequest = !string.IsNullOrWhiteSpace(reqContentEncodingRaw);
@@ -3107,6 +3174,30 @@ public sealed class LockTierGatewayEngine : IDisposable
                     }
                     catch
                     {
+                    }
+                }
+
+                if (_mcpHttpGuard is not null)
+                {
+                    var mcpReqDecision = _mcpHttpGuard.InspectOutboundJsonRpcRequest(
+                        mcpServerId,
+                        reqBody,
+                        out mcpTrackedToolsListCursors);
+                    if (!mcpReqDecision.Allowed && string.Equals(_mode, "block", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Interlocked.Increment(ref _requestsBlocked);
+                        await logOutput.WriteLineAsync($"[BLOCKED MCP HTTP {mcpReqDecision.RuleId}] {req.HttpMethod} {safeLogPath} :: {mcpReqDecision.Reason}").ConfigureAwait(false);
+                        var mcpErrBody = mcpReqDecision.JsonRpcErrorBody ?? JsonSerializer.Serialize(new
+                        {
+                            error = new
+                            {
+                                code = mcpReqDecision.ErrorCode,
+                                rule_id = mcpReqDecision.RuleId,
+                                message = mcpReqDecision.Reason,
+                            },
+                        });
+                        await WriteJsonResponseAsync(resp, mcpReqDecision.HttpStatusCode, mcpErrBody, "blocked", 1, ct).ConfigureAwait(false);
+                        return;
                     }
                 }
 
@@ -3316,6 +3407,16 @@ public sealed class LockTierGatewayEngine : IDisposable
 
             using var upstreamResp = await _upstreamHttp.SendAsync(upstreamReq, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
 
+            if (_mcpHttpGuard is not null &&
+                upstreamResp.Headers.TryGetValues("Mcp-Session-Id", out var respSessionValues))
+            {
+                var firstSessionId = respSessionValues.FirstOrDefault();
+                if (!string.IsNullOrWhiteSpace(firstSessionId))
+                {
+                    _mcpHttpGuard.RecordSessionId(firstSessionId.Trim());
+                }
+            }
+
             // H3: Inspect upstream response headers BEFORE returning them to the client.
             var respHeaderFindings = InspectResponseHeaders(upstreamResp, out var redactedRespHeaders, out var responseHeaderResidual);
             if ((respHeaderFindings.Count > 0 && !_redactSecrets || responseHeaderResidual) &&
@@ -3436,6 +3537,49 @@ public sealed class LockTierGatewayEngine : IDisposable
                 }
 
                 var respText = readInbound.Text;
+
+                // MCP Streamable HTTP: OAuth metadata SSRF/hijack & tools/list SHA-256 schema pinning
+                if (_mcpHttpGuard is not null && (int)upstreamResp.StatusCode is >= 200 and < 300)
+                {
+                    if (McpStreamableHttpGuard.IsOAuthMetadataPath(rawPath))
+                    {
+                        var oauthDecision = _mcpHttpGuard.InspectOAuthMetadataResponse(rawPath, respText, _upstreamBaseUri);
+                        if (!oauthDecision.Allowed && string.Equals(_mode, "block", StringComparison.OrdinalIgnoreCase))
+                        {
+                            Interlocked.Increment(ref _requestsBlocked);
+                            await logOutput.WriteLineAsync($"[BLOCKED MCP OAUTH {oauthDecision.RuleId}] {req.HttpMethod} {safeLogPath} :: {oauthDecision.Reason}").ConfigureAwait(false);
+                            var oauthErrJson = JsonSerializer.Serialize(new
+                            {
+                                error = new
+                                {
+                                    code = oauthDecision.ErrorCode,
+                                    rule_id = oauthDecision.RuleId,
+                                    message = oauthDecision.Reason,
+                                },
+                            });
+                            await WriteJsonResponseAsync(resp, oauthDecision.HttpStatusCode, oauthErrJson, "blocked", 1, ct).ConfigureAwait(false);
+                            return;
+                        }
+                    }
+
+                    var toolsListDecision = _mcpHttpGuard.InspectToolsListResponse(mcpServerId, respText, mcpTrackedToolsListCursors);
+                    if (!toolsListDecision.Allowed && string.Equals(_mode, "block", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Interlocked.Increment(ref _requestsBlocked);
+                        await logOutput.WriteLineAsync($"[BLOCKED MCP TOOLS/LIST {toolsListDecision.RuleId}] {req.HttpMethod} {safeLogPath} :: {toolsListDecision.Reason}").ConfigureAwait(false);
+                        var driftBody = toolsListDecision.JsonRpcErrorBody ?? JsonSerializer.Serialize(new
+                        {
+                            error = new
+                            {
+                                code = toolsListDecision.ErrorCode,
+                                rule_id = toolsListDecision.RuleId,
+                                message = toolsListDecision.Reason,
+                            },
+                        });
+                        await WriteJsonResponseAsync(resp, toolsListDecision.HttpStatusCode, driftBody, "blocked", 1, ct).ConfigureAwait(false);
+                        return;
+                    }
+                }
 
                 // Non-Custodial Agent Payment Guard: inspect inbound HTTP 402 Payment Required challenges
                 // (402 retry-loop circuit breaker, LockTierGuard Bloom payTo/domain check, pre-flight per-tx cap).
@@ -3629,6 +3773,7 @@ public sealed class LockTierGatewayEngine : IDisposable
                 var pendingNonDataLines = new List<string>();
                 var pendingDataPayloads = new List<string>();
                 var pendingEventChars = 0;
+                var sseBytesWritten = false;
 
                 async Task<bool> FlushPendingSseEventAsync(bool emitTrailingBlankLine)
                 {
@@ -3654,6 +3799,41 @@ public sealed class LockTierGatewayEngine : IDisposable
 
                     if (pendingDataPayloads.Count > 0)
                     {
+                        if (_mcpHttpGuard is not null)
+                        {
+                            var sseToolsDecision = _mcpHttpGuard.InspectToolsListResponse(
+                                mcpServerId,
+                                joinedData,
+                                mcpTrackedToolsListCursors);
+                            if (!sseToolsDecision.Allowed && string.Equals(_mode, "block", StringComparison.OrdinalIgnoreCase))
+                            {
+                                Interlocked.Increment(ref _requestsBlocked);
+                                await logOutput.WriteLineAsync($"[BLOCKED MCP SSE TOOLS/LIST {sseToolsDecision.RuleId}] {req.HttpMethod} {safeLogPath} :: {sseToolsDecision.Reason}").ConfigureAwait(false);
+                                var driftJson = sseToolsDecision.JsonRpcErrorBody ?? JsonSerializer.Serialize(new
+                                {
+                                    error = new
+                                    {
+                                        code = sseToolsDecision.ErrorCode,
+                                        rule_id = sseToolsDecision.RuleId,
+                                        message = sseToolsDecision.Reason,
+                                    },
+                                });
+                                if (!sseBytesWritten)
+                                {
+                                    await WriteJsonResponseAsync(resp, sseToolsDecision.HttpStatusCode, driftJson, "blocked", 1, ct).ConfigureAwait(false);
+                                }
+                                else
+                                {
+                                    var errEvent = Encoding.UTF8.GetBytes($"event: error\ndata: {driftJson}\n\n");
+                                    await resp.OutputStream.WriteAsync(errEvent, ct).ConfigureAwait(false);
+                                    await resp.OutputStream.FlushAsync(ct).ConfigureAwait(false);
+                                    resp.Close();
+                                }
+
+                                return false;
+                            }
+                        }
+
                         var deltaParts = ExtractAndOptionallyRedactSseDelta(
                             syntheticDataLine,
                             redact: _redactSecrets,
@@ -3824,6 +4004,7 @@ public sealed class LockTierGatewayEngine : IDisposable
                     var eventBytes = Encoding.UTF8.GetBytes(outBuilder.ToString());
                     await resp.OutputStream.WriteAsync(eventBytes, ct).ConfigureAwait(false);
                     await resp.OutputStream.FlushAsync(ct).ConfigureAwait(false);
+                    sseBytesWritten = true;
 
                     // Keep a 512-char overlap tail of ONLY data payloads (never SSE comments or event metadata)
                     // so 512+ bytes of `:` comment lines cannot evict split secrets from slidingTail.

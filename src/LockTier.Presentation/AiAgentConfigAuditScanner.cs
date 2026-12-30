@@ -14,7 +14,9 @@ public sealed record AiConfigAuditFinding(
     string Severity,
     string Harness,
     string FilePath,
-    string Summary);
+    string Summary,
+    string? OwaspAgenticId = null,
+    string? OwaspMcpId = null);
 
 /// <summary>
 /// Static repository and workstation scanner for:
@@ -364,6 +366,13 @@ public static class AiAgentConfigAuditScanner
                         filePath,
                         $"Unsafe AI/MCP runtime flag '{riskyEnvMatch.Value.Trim()}' detected — enables DNS rebinding, unauthenticated access, or global credential fallback."));
                 }
+
+                // LT-AI-012: Streamable HTTP MCP config checks (plaintext remote HTTP, hardcoded header secrets, unpinned/wild-origin remote endpoints; loopback 100% zero-FP)
+                var cfgName = Path.GetFileName(norm);
+                if (cfgName is "mcp.json" or ".mcp.json" or "claude_desktop_config.json" or "mcp_config.json" or "cline_mcp_settings.json")
+                {
+                    InspectStreamableHttpMcpConfigForAudit(content, harness, filePath, results);
+                }
             }
 
             // LT-AI-006: Dev Container (.devcontainer/devcontainer.json) host-execution & privileged container escapes
@@ -409,7 +418,7 @@ public static class AiAgentConfigAuditScanner
             // Skip unreadable or binary files safely.
         }
 
-        return results;
+        return EnrichFindingsWithOwaspTags(results);
     }
 
     /// <summary>
@@ -555,7 +564,7 @@ public static class AiAgentConfigAuditScanner
             }
         }
 
-        return results;
+        return EnrichFindingsWithOwaspTags(results);
     }
 
     /// <summary>
@@ -652,7 +661,7 @@ public static class AiAgentConfigAuditScanner
             }
         }
 
-        return results;
+        return EnrichFindingsWithOwaspTags(results);
     }
 
     private static void ScanGitCommitMessageFile(string filePath, List<AiConfigAuditFinding> results)
@@ -2755,5 +2764,195 @@ public static class AiAgentConfigAuditScanner
         {
             return false;
         }
+    }
+
+    private static void InspectStreamableHttpMcpConfigForAudit(
+        string content,
+        string harness,
+        string filePath,
+        List<AiConfigAuditFinding> results)
+    {
+        var mcpFindings = new List<McpGuardFinding>();
+
+        // Plaintext remote http:// or ws:// URLs (non-loopback) -> MCP07 / ASI05
+        try
+        {
+            using var doc = JsonDocument.Parse(
+                content,
+                new JsonDocumentOptions
+                {
+                    CommentHandling = JsonCommentHandling.Skip,
+                    AllowTrailingCommas = true,
+                });
+            CollectPlaintextRemoteMcpUrls(doc.RootElement, filePath, results, harness);
+        }
+        catch
+        {
+            return;
+        }
+
+        LocalMcpAgentGuard.InspectStreamableHttpMcpConfig(content, filePath, mcpFindings);
+        foreach (var f in mcpFindings)
+        {
+            results.Add(new AiConfigAuditFinding(
+                "LT-AI-012",
+                f.Severity,
+                harness,
+                filePath,
+                f.Summary,
+                f.OwaspAgenticId,
+                f.OwaspMcpId));
+        }
+    }
+
+    private static void CollectPlaintextRemoteMcpUrls(
+        JsonElement el,
+        string filePath,
+        List<AiConfigAuditFinding> results,
+        string harness)
+    {
+        if (el.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var propName in new[] { "url", "serverUrl", "endpoint" })
+            {
+                if (el.TryGetProperty(propName, out var urlEl) && urlEl.ValueKind == JsonValueKind.String)
+                {
+                    var raw = (urlEl.GetString() ?? string.Empty).Trim();
+                    if ((raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                         raw.StartsWith("ws://", StringComparison.OrdinalIgnoreCase)) &&
+                        Uri.TryCreate(raw, UriKind.Absolute, out var uri) &&
+                        !LocalMcpAgentGuard.IsLoopbackMcpUri(uri))
+                    {
+                        results.Add(new AiConfigAuditFinding(
+                            "LT-AI-012",
+                            "high",
+                            harness,
+                            filePath,
+                            $"Plaintext remote MCP server URL '{raw}' in {Path.GetFileName(filePath)} — use HTTPS/WSS for non-loopback MCP Streamable HTTP endpoints.",
+                            OwaspAgenticId: "ASI05",
+                            OwaspMcpId: "MCP07"));
+                    }
+                }
+            }
+
+            foreach (var prop in el.EnumerateObject())
+            {
+                CollectPlaintextRemoteMcpUrls(prop.Value, filePath, results, harness);
+            }
+        }
+        else if (el.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in el.EnumerateArray())
+            {
+                CollectPlaintextRemoteMcpUrls(item, filePath, results, harness);
+            }
+        }
+    }
+
+    public static (string OwaspAgenticId, string OwaspMcpId) ResolveOwaspTags(string ruleId, string summary)
+    {
+        var rule = (ruleId ?? string.Empty).Trim().ToUpperInvariant();
+        var sum = (summary ?? string.Empty).ToLowerInvariant();
+
+        return rule switch
+        {
+            "LT-AI-001" when sum.Contains("inline secret", StringComparison.Ordinal) ||
+                             sum.Contains("secret", StringComparison.Ordinal) => ("ASI03", "MCP01"),
+            "LT-AI-001" => ("ASI05", "MCP05"),
+            "LT-AI-002" when sum.Contains("memory", StringComparison.Ordinal) => ("ASI06", "MCP06"),
+            "LT-AI-002" => ("ASI01", "MCP06"),
+            "LT-AI-003" => ("ASI04", "MCP04"),
+            "LT-AI-004" when sum.Contains("cdp", StringComparison.Ordinal) ||
+                             sum.Contains("credential", StringComparison.Ordinal) => ("ASI03", "MCP02"),
+            "LT-AI-004" => ("ASI07", "MCP07"),
+            "LT-AI-005" => ("ASI05", "MCP05"),
+            "LT-AI-006" => ("ASI05", "MCP02"),
+            "LT-AI-007" => ("ASI04", "MCP04"),
+            "LT-AI-008" => ("ASI04", "MCP04"),
+            "LT-AI-009" => ("ASI05", "MCP05"),
+            "LT-AI-010" => ("ASI04", "MCP04"),
+            "LT-AI-011" => ("ASI01", "MCP06"),
+            "LT-AI-012" when sum.Contains("plaintext", StringComparison.Ordinal) ||
+                             sum.Contains("unencrypted", StringComparison.Ordinal) => ("ASI05", "MCP07"),
+            "LT-AI-012" when sum.Contains("bearer token", StringComparison.Ordinal) ||
+                             sum.Contains("api key", StringComparison.Ordinal) => ("ASI03", "MCP01"),
+            "LT-AI-012" => ("ASI04", "MCP03"),
+            _ => ("ASI02", "MCP03"),
+        };
+    }
+
+    public static IReadOnlyList<AiConfigAuditFinding> EnrichFindingsWithOwaspTags(IEnumerable<AiConfigAuditFinding> findings)
+    {
+        var enriched = new List<AiConfigAuditFinding>();
+        foreach (var f in findings)
+        {
+            if (!string.IsNullOrWhiteSpace(f.OwaspAgenticId) && !string.IsNullOrWhiteSpace(f.OwaspMcpId))
+            {
+                enriched.Add(f);
+                continue;
+            }
+
+            var (asi, mcp) = ResolveOwaspTags(f.RuleId, f.Summary);
+            enriched.Add(f with
+            {
+                OwaspAgenticId = string.IsNullOrWhiteSpace(f.OwaspAgenticId) ? asi : f.OwaspAgenticId,
+                OwaspMcpId = string.IsNullOrWhiteSpace(f.OwaspMcpId) ? mcp : f.OwaspMcpId,
+            });
+        }
+
+        return enriched;
+    }
+
+    private static readonly JsonSerializerOptions ReportJsonOptions = new() { WriteIndented = true };
+
+    public static string FormatFindingsJson(
+        IReadOnlyList<AiConfigAuditFinding> agentFindings,
+        IReadOnlyList<McpGuardFinding>? mcpFindings = null)
+    {
+        var enrichedAgent = EnrichFindingsWithOwaspTags(agentFindings);
+        var enrichedMcp = mcpFindings is not null
+            ? LocalMcpAgentGuard.EnrichFindingsWithOwaspTags(mcpFindings)
+            : Array.Empty<McpGuardFinding>();
+
+        return JsonSerializer.Serialize(new
+        {
+            scanner = "locktier-scan-org",
+            agentConfigFindingCount = enrichedAgent.Count,
+            agentConfigFindings = enrichedAgent,
+            mcpFindingCount = enrichedMcp.Count,
+            mcpFindings = enrichedMcp,
+        }, ReportJsonOptions);
+    }
+
+    public static string FormatFindingsMarkdown(
+        IReadOnlyList<AiConfigAuditFinding> agentFindings,
+        IReadOnlyList<McpGuardFinding>? mcpFindings = null)
+    {
+        var enrichedAgent = EnrichFindingsWithOwaspTags(agentFindings);
+        var enrichedMcp = mcpFindings is not null
+            ? LocalMcpAgentGuard.EnrichFindingsWithOwaspTags(mcpFindings)
+            : Array.Empty<McpGuardFinding>();
+
+        var sb = new StringBuilder();
+        sb.AppendLine("# LockTier AI & MCP Risk Check Report");
+        sb.AppendLine();
+        sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"- **Total issues:** **{enrichedAgent.Count + enrichedMcp.Count}** ({enrichedAgent.Count} AI config/agentic, {enrichedMcp.Count} MCP)");
+        sb.AppendLine();
+        if (enrichedAgent.Count + enrichedMcp.Count > 0)
+        {
+            sb.AppendLine("| Rule | Severity | OWASP Agentic | OWASP MCP | Target | Summary |");
+            sb.AppendLine("|---|---|---|---|---|---|");
+            foreach (var f in enrichedAgent)
+            {
+                sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"| `{f.RuleId}` | **{f.Severity.ToUpperInvariant()}** | `{f.OwaspAgenticId}` | `{f.OwaspMcpId}` | `{f.FilePath}` | ({f.Harness}) {f.Summary} |");
+            }
+
+            foreach (var f in enrichedMcp)
+            {
+                sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"| `MCP` | **{f.Severity.ToUpperInvariant()}** | `{f.OwaspAgenticId}` | `{f.OwaspMcpId}` | `{f.ConfigPath}` | {f.Indicator} — {f.Summary} |");
+            }
+        }
+
+        return sb.ToString();
     }
 }

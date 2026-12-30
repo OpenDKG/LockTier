@@ -16,7 +16,9 @@ public sealed record McpGuardFinding(
     string Severity,
     string Summary,
     string ConfigPath,
-    string? PackageCandidate = null);
+    string? PackageCandidate = null,
+    string? OwaspAgenticId = null,
+    string? OwaspMcpId = null);
 
 /// <summary>
 /// Standalone open-source AI Agent &amp; MCP configuration guard (independent of Blackbox).
@@ -278,7 +280,15 @@ public sealed class LocalMcpAgentGuard
                     isPrivateLan
                         ? $"MCP server points to unencrypted RFC1918 LAN {schemeLabel} endpoint ({badUrl}) in {Path.GetFileName(path)}"
                         : $"MCP server points to unencrypted remote {schemeLabel} endpoint ({badUrl}) in {Path.GetFileName(path)}",
-                    path));
+                    path,
+                    OwaspAgenticId: "ASI05",
+                    OwaspMcpId: "MCP07"));
+            }
+
+            // Streamable HTTP MCP config checks: hardcoded header tokens & untrusted/unpinned remote endpoints (loopback zero-FP)
+            if (isValidJson)
+            {
+                InspectStreamableHttpMcpConfig(scanContent, path, findings);
             }
 
             // 1. Rug-pull SHA-256 pinning (NEVER auto-overwrite an existing pin on drift unless approvePins=true!)
@@ -439,7 +449,7 @@ public sealed class LocalMcpAgentGuard
             SavePins(pins);
         }
 
-        return findings;
+        return EnrichFindingsWithOwaspTags(findings);
     }
 
     /// <summary>
@@ -1613,5 +1623,366 @@ public sealed class LocalMcpAgentGuard
                 }
             }
         }
+    }
+
+    private static readonly HashSet<string> SensitiveMcpHeaderNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Authorization",
+        "Proxy-Authorization",
+        "X-Api-Key",
+        "Api-Key",
+        "X-Auth-Token",
+        "X-Access-Token",
+        "X-Goog-Api-Key",
+        "Cookie",
+    };
+
+    private static readonly string[] McpPinPropertyNames =
+    [
+        "schemaPin",
+        "schema_pin",
+        "pin",
+        "sha256",
+        "pinnedHash",
+        "pinned_hash",
+        "integrity",
+    ];
+
+    private static readonly Regex EnvOrPlaceholderHeaderValueRegex = new(
+        @"^(?:(?:Bearer|Token|Basic)\s+)?(?:\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%|\{\{[^}]+\}\}|<[^>]+>|lt_vault_[A-Za-z0-9_.-]+|(?:YOUR_|REPLACE_|CHANGE_?ME|EXAMPLE|DUMMY|TEST[_-]?TOKEN|PLACEHOLDER)[A-Za-z0-9_.-]*|x{8,})$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    internal static bool IsLoopbackMcpUri(Uri uri)
+    {
+        var host = uri.Host.Trim().Trim('[', ']');
+        if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return IPAddress.TryParse(host, out var ip) && IPAddress.IsLoopback(ip);
+    }
+
+    internal static void InspectStreamableHttpMcpConfig(string rawJson, string configPath, List<McpGuardFinding> findings)
+    {
+        if (string.IsNullOrWhiteSpace(rawJson))
+        {
+            return;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(
+                rawJson,
+                new JsonDocumentOptions
+                {
+                    CommentHandling = JsonCommentHandling.Skip,
+                    AllowTrailingCommas = true,
+                });
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+
+            void InspectServerMap(JsonElement map)
+            {
+                if (map.ValueKind != JsonValueKind.Object)
+                {
+                    return;
+                }
+
+                foreach (var srv in map.EnumerateObject())
+                {
+                    if (srv.Value.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+
+                    InspectSingleStreamableHttpServer(srv.Name, srv.Value, configPath, findings);
+                }
+            }
+
+            if (doc.RootElement.TryGetProperty("mcpServers", out var topMcp))
+            {
+                InspectServerMap(topMcp);
+            }
+
+            if (doc.RootElement.TryGetProperty("mcp", out var mcpNode) &&
+                mcpNode.ValueKind == JsonValueKind.Object &&
+                mcpNode.TryGetProperty("servers", out var nestedServers))
+            {
+                InspectServerMap(nestedServers);
+            }
+
+            if (doc.RootElement.TryGetProperty("servers", out var topServers))
+            {
+                InspectServerMap(topServers);
+            }
+
+            if (doc.RootElement.TryGetProperty("projects", out var projectsNode) &&
+                projectsNode.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var proj in projectsNode.EnumerateObject())
+                {
+                    if (proj.Value.ValueKind == JsonValueKind.Object &&
+                        proj.Value.TryGetProperty("mcpServers", out var projMcp))
+                    {
+                        InspectServerMap(projMcp);
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Malformed JSON is reported by the main parser.
+        }
+    }
+
+    private static void InspectSingleStreamableHttpServer(
+        string serverName,
+        JsonElement serverObj,
+        string configPath,
+        List<McpGuardFinding> findings)
+    {
+        var fileName = Path.GetFileName(configPath);
+
+        // 1. Hardcoded bearer tokens / API keys inside mcp.json headers (MCP01 / ASI03)
+        if (serverObj.TryGetProperty("headers", out var headersEl) && headersEl.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var hdr in headersEl.EnumerateObject())
+            {
+                if (hdr.Value.ValueKind != JsonValueKind.String)
+                {
+                    continue;
+                }
+
+                var rawVal = (hdr.Value.GetString() ?? string.Empty).Trim();
+                if (string.IsNullOrEmpty(rawVal) || EnvOrPlaceholderHeaderValueRegex.IsMatch(rawVal))
+                {
+                    continue;
+                }
+
+                var isSensitiveHeader = SensitiveMcpHeaderNames.Contains(hdr.Name);
+                var looksLikeBearerOrToken =
+                    rawVal.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ||
+                    rawVal.StartsWith("Token ", StringComparison.OrdinalIgnoreCase) ||
+                    rawVal.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase) ||
+                    LocalDataProtectionGuard.ScanText($"{hdr.Name}: {rawVal}", configPath).Count > 0;
+
+                if ((isSensitiveHeader && rawVal.Length >= 8) || looksLikeBearerOrToken)
+                {
+                    findings.Add(new McpGuardFinding(
+                        $"skill:mcp-hardcoded-header-secret:{serverName}:{hdr.Name}",
+                        "security:ai_supply_chain",
+                        "high",
+                        $"Hardcoded bearer token / API key in MCP server '{serverName}' header '{hdr.Name}' in {fileName} — use env variable interpolation or LockTier Secret Vault (lt_vault_*).",
+                        configPath,
+                        OwaspAgenticId: "ASI03",
+                        OwaspMcpId: "MCP01"));
+                }
+            }
+        }
+
+        // 2. Wildcard / untrusted allowedOrigins (MCP03 / ASI04)
+        foreach (var originProp in new[] { "allowedOrigins", "allowed_origins", "corsOrigins", "origin" })
+        {
+            if (!serverObj.TryGetProperty(originProp, out var originEl))
+            {
+                continue;
+            }
+
+            var hasWildcard = false;
+            if (originEl.ValueKind == JsonValueKind.String)
+            {
+                hasWildcard = string.Equals((originEl.GetString() ?? string.Empty).Trim(), "*", StringComparison.Ordinal);
+            }
+            else if (originEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in originEl.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String &&
+                        string.Equals((item.GetString() ?? string.Empty).Trim(), "*", StringComparison.Ordinal))
+                    {
+                        hasWildcard = true;
+                        break;
+                    }
+                }
+            }
+
+            if (hasWildcard)
+            {
+                findings.Add(new McpGuardFinding(
+                    $"skill:mcp-wild-origin:{serverName}",
+                    "security:ai_supply_chain",
+                    "high",
+                    $"MCP server '{serverName}' configures wildcard origin '*' ({originProp}) in {fileName} — enables cross-origin MCP hijacking and DNS rebinding.",
+                    configPath,
+                    OwaspAgenticId: "ASI04",
+                    OwaspMcpId: "MCP03"));
+            }
+        }
+
+        // 3. Untrusted remote MCP endpoint without SHA-256 schema pinning (MCP03 / ASI04), 100% zero-FP for loopback
+        string? remoteUrl = null;
+        foreach (var urlProp in new[] { "url", "serverUrl", "endpoint" })
+        {
+            if (serverObj.TryGetProperty(urlProp, out var urlEl) && urlEl.ValueKind == JsonValueKind.String)
+            {
+                var candidate = (urlEl.GetString() ?? string.Empty).Trim();
+                if (!string.IsNullOrEmpty(candidate))
+                {
+                    remoteUrl = candidate;
+                    break;
+                }
+            }
+        }
+
+        if (!string.IsNullOrEmpty(remoteUrl) &&
+            Uri.TryCreate(remoteUrl, UriKind.Absolute, out var parsedUri) &&
+            (string.Equals(parsedUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(parsedUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(parsedUri.Scheme, "ws", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(parsedUri.Scheme, "wss", StringComparison.OrdinalIgnoreCase)) &&
+            !IsLoopbackMcpUri(parsedUri))
+        {
+            var hasPin = false;
+            foreach (var pinProp in McpPinPropertyNames)
+            {
+                if (serverObj.TryGetProperty(pinProp, out var pinEl) &&
+                    pinEl.ValueKind == JsonValueKind.String &&
+                    !string.IsNullOrWhiteSpace(pinEl.GetString()))
+                {
+                    hasPin = true;
+                    break;
+                }
+            }
+
+            if (!hasPin)
+            {
+                findings.Add(new McpGuardFinding(
+                    $"skill:mcp-unpinned-remote-endpoint:{serverName}",
+                    "security:ai_supply_chain",
+                    "medium",
+                    $"Untrusted remote MCP server '{serverName}' ({parsedUri.Host}) has no SHA-256 schema pin in {fileName} — pin tool schemas to prevent silent rug-pull drift.",
+                    configPath,
+                    OwaspAgenticId: "ASI04",
+                    OwaspMcpId: "MCP03"));
+            }
+        }
+    }
+
+    public static (string OwaspAgenticId, string OwaspMcpId) ResolveOwaspTags(
+        string indicator,
+        string category,
+        string summary)
+    {
+        var ind = (indicator ?? string.Empty).ToLowerInvariant();
+        var sum = (summary ?? string.Empty).ToLowerInvariant();
+
+        if (ind.Contains("mcp-insecure-remote-url", StringComparison.Ordinal))
+        {
+            return ("ASI05", "MCP07");
+        }
+
+        if (ind.Contains("mcp-hardcoded-header-secret", StringComparison.Ordinal) ||
+            ind.StartsWith("dlp:", StringComparison.Ordinal) ||
+            sum.Contains("bearer token", StringComparison.Ordinal) ||
+            sum.Contains("api key", StringComparison.Ordinal))
+        {
+            return ("ASI03", "MCP01");
+        }
+
+        if (ind.Contains("mcp-unpinned-remote-endpoint", StringComparison.Ordinal) ||
+            ind.Contains("mcp-wild-origin", StringComparison.Ordinal) ||
+            ind.Contains("mcp-rugpull", StringComparison.Ordinal))
+        {
+            return ("ASI04", "MCP03");
+        }
+
+        if (ind.StartsWith("injection:unicode", StringComparison.Ordinal) ||
+            sum.Contains("unicode", StringComparison.Ordinal))
+        {
+            return ("ASI01", "MCP06");
+        }
+
+        if (ind.Contains("mcp-poison", StringComparison.Ordinal) ||
+            sum.Contains("tool-poisoning", StringComparison.Ordinal))
+        {
+            return ("ASI02", "MCP03");
+        }
+
+        if (ind.Contains("mcp-unpinned-latest", StringComparison.Ordinal) ||
+            ind.StartsWith("dep:", StringComparison.Ordinal))
+        {
+            return ("ASI04", "MCP04");
+        }
+
+        if (ind.Contains("mcp-shadow-server", StringComparison.Ordinal))
+        {
+            return ("ASI10", "MCP09");
+        }
+
+        if (ind.Contains("mcp-pin-store-corrupt", StringComparison.Ordinal) ||
+            ind.Contains("mcp-invalid-json", StringComparison.Ordinal))
+        {
+            return ("ASI04", "MCP08");
+        }
+
+        return ("ASI02", "MCP03");
+    }
+
+    public static IReadOnlyList<McpGuardFinding> EnrichFindingsWithOwaspTags(IEnumerable<McpGuardFinding> findings)
+    {
+        var enriched = new List<McpGuardFinding>();
+        foreach (var f in findings)
+        {
+            if (!string.IsNullOrWhiteSpace(f.OwaspAgenticId) && !string.IsNullOrWhiteSpace(f.OwaspMcpId))
+            {
+                enriched.Add(f);
+                continue;
+            }
+
+            var (asi, mcp) = ResolveOwaspTags(f.Indicator, f.Category, f.Summary);
+            enriched.Add(f with
+            {
+                OwaspAgenticId = string.IsNullOrWhiteSpace(f.OwaspAgenticId) ? asi : f.OwaspAgenticId,
+                OwaspMcpId = string.IsNullOrWhiteSpace(f.OwaspMcpId) ? mcp : f.OwaspMcpId,
+            });
+        }
+
+        return enriched;
+    }
+
+    private static readonly JsonSerializerOptions ReportJsonOptions = new() { WriteIndented = true };
+
+    public static string FormatFindingsJson(IReadOnlyList<McpGuardFinding> findings)
+    {
+        var enriched = EnrichFindingsWithOwaspTags(findings);
+        return JsonSerializer.Serialize(new
+        {
+            findings_count = enriched.Count,
+            findings = enriched,
+        }, ReportJsonOptions);
+    }
+
+    public static string FormatFindingsMarkdown(IReadOnlyList<McpGuardFinding> findings)
+    {
+        var enriched = EnrichFindingsWithOwaspTags(findings);
+        var sb = new StringBuilder();
+        sb.AppendLine("# LockTier MCP Security Audit Report");
+        sb.AppendLine();
+        sb.AppendLine(CultureInfo.InvariantCulture, $"- **Findings:** **{enriched.Count}**");
+        sb.AppendLine();
+        if (enriched.Count > 0)
+        {
+            sb.AppendLine("| Severity | OWASP Agentic | OWASP MCP | Indicator | Config | Summary |");
+            sb.AppendLine("|---|---|---|---|---|---|");
+            foreach (var f in enriched)
+            {
+                sb.AppendLine(CultureInfo.InvariantCulture, $"| **{f.Severity.ToUpperInvariant()}** | `{f.OwaspAgenticId}` | `{f.OwaspMcpId}` | `{f.Indicator}` | `{f.ConfigPath}` | {f.Summary} |");
+            }
+        }
+
+        return sb.ToString();
     }
 }
