@@ -548,7 +548,7 @@ public sealed class NftFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwnedRul
     public async Task<RuleApplyResult> UpsertOwnedRuleAsync(RuleSpec spec, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(spec);
-        EnsureWriteGate();
+        EnsureWriteGate(allowServiceInternalRule: LockTier.Core.Protection.EncryptedDnsBypassPolicy.IsEncryptedDnsBypassRule(spec));
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -856,7 +856,19 @@ public sealed class NftFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwnedRul
     private bool CgroupPresent(NftCompilation compilation, Guid ruleId)
     {
         var compiled = compilation.Applied.FirstOrDefault(applied => applied.RuleId == ruleId);
-        return compiled is not null && _cgroups.Exists(compiled.CgroupPath);
+        if (compiled is null)
+        {
+            return false;
+        }
+
+        // Wildcard "*" denotes a host-wide rule (e.g. LockTier's port-853 DoT/DoQ bypass guard)
+        // that does not depend on a per-application cgroup directory.
+        if (string.Equals(compiled.CgroupPath, "*", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        return _cgroups.Exists(compiled.CgroupPath);
     }
 
     public async Task<RuleApplyResult> RemoveOwnedRuleAsync(Guid managedRuleId, CancellationToken ct)
@@ -866,7 +878,7 @@ public sealed class NftFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwnedRul
             throw new ArgumentException("Managed rule id must not be empty.", nameof(managedRuleId));
         }
 
-        EnsureWriteGate();
+        EnsureWriteGate(allowServiceInternalRule: LockTier.Core.Protection.EncryptedDnsBypassPolicy.IsEncryptedDnsBypassRuleId(managedRuleId));
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -1511,8 +1523,13 @@ public sealed class NftFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwnedRul
         }
     }
 
-    private void EnsureWriteGate()
+    private void EnsureWriteGate(bool allowServiceInternalRule = false)
     {
+        if (allowServiceInternalRule && ProtectionWriteConsent.IsServiceHost)
+        {
+            return;
+        }
+
         if (!_writeGate())
         {
             throw new NotSupportedException(

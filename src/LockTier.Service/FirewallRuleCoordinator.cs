@@ -182,7 +182,11 @@ public sealed partial class FirewallRuleCoordinator(
             {
                 var stored = (await store.ListFirewallRulesAsync(cancellationToken).ConfigureAwait(false))
                     .FirstOrDefault(rule => rule.ManagedRuleId == managedRuleId);
-                if (stored is null || !IsInternalOsBoundaryCanary(stored.Spec))
+                var isInternalRule = EncryptedDnsBypassPolicy.IsEncryptedDnsBypassRuleId(managedRuleId)
+                    || (stored is not null &&
+                        (IsInternalOsBoundaryCanary(stored.Spec) ||
+                         EncryptedDnsBypassPolicy.IsEncryptedDnsBypassRule(stored.Spec)));
+                if (!isInternalRule)
                 {
                     return Failed(
                         managedRuleId,

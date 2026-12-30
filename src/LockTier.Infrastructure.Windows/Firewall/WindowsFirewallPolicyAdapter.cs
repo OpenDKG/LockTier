@@ -41,7 +41,18 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
     // Firewall COM identities may be shared across adapter instances. Keep their calls in one
     // process-lifetime STA so disposing an adapter cannot tear down an apartment another uses.
     private static readonly Lazy<StaComExecutor> Com = new();
+    private readonly IWindowsEncryptedDnsBypassEnforcer _port853Enforcer;
     private volatile bool _disposed;
+
+    public WindowsFirewallPolicyAdapter()
+        : this(WfpEncryptedDnsBypassEnforcer.Instance)
+    {
+    }
+
+    internal WindowsFirewallPolicyAdapter(IWindowsEncryptedDnsBypassEnforcer port853Enforcer)
+    {
+        _port853Enforcer = port853Enforcer ?? throw new ArgumentNullException(nameof(port853Enforcer));
+    }
 
     public Task<FirewallCapabilityReport> GetCapabilitiesAsync(CancellationToken ct) =>
         InvokeComAsync(ProbeCapabilities, ct);
@@ -52,7 +63,13 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
     public Task<RuleApplyResult> UpsertOwnedRuleAsync(RuleSpec spec, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(spec);
-        EnsureWriteGate();
+        var isPort853 = LockTier.Core.Protection.EncryptedDnsBypassPolicy.IsEncryptedDnsBypassRule(spec);
+        EnsureWriteGate(allowServiceInternalRule: isPort853);
+        if (isPort853)
+        {
+            return InvokeComAsync(() => ApplyPort853Rule(spec), ct);
+        }
+
         return InvokeComAsync(() => ApplyRule(spec), ct);
     }
 
@@ -63,7 +80,13 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
             throw new ArgumentException("Managed rule id must not be empty.", nameof(managedRuleId));
         }
 
-        EnsureWriteGate();
+        var isPort853 = LockTier.Core.Protection.EncryptedDnsBypassPolicy.IsEncryptedDnsBypassRuleId(managedRuleId);
+        EnsureWriteGate(allowServiceInternalRule: isPort853);
+        if (isPort853)
+        {
+            return InvokeComAsync(() => RemovePort853Rule(managedRuleId), ct);
+        }
+
         return InvokeComAsync(() => RemoveRule(managedRuleId), ct);
     }
 
@@ -73,6 +96,12 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
         if (spec.ManagedRuleId == Guid.Empty)
         {
             throw new ArgumentException("Managed rule id must not be empty.", nameof(spec));
+        }
+
+        if (LockTier.Core.Protection.EncryptedDnsBypassPolicy.IsEncryptedDnsBypassRule(spec))
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return Task.FromResult(_port853Enforcer.Verify(spec));
         }
 
         return InvokeComAsync(() => VerifyRule(spec), ct);
@@ -155,8 +184,13 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
     /// <summary>Explicit test/debug override; both variables must be present.</summary>
     public static bool EnvironmentGateOpen => FirewallWriteGate.EnvironmentGateOpen;
 
-    private static void EnsureWriteGate()
+    private static void EnsureWriteGate(bool allowServiceInternalRule = false)
     {
+        if (allowServiceInternalRule && ProtectionWriteConsent.IsServiceHost)
+        {
+            return;
+        }
+
         if (!IsWriteGateOpen)
         {
             throw new NotSupportedException(
@@ -165,6 +199,36 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
                     : $"Firewall writes are disabled. Enable LockTier Shield in the app, or set " +
                       $"{WriteEnableVariable}=1 and {WriteConfirmVariable}=yes on an isolated test VM.");
         }
+    }
+
+    private RuleApplyResult ApplyPort853Rule(RuleSpec spec)
+    {
+        // Clean up any legacy global COM Block rule left by older builds so it cannot override
+        // Windows Firewall Allow rules for locktierd, svchost.exe (dnscache), or VPN processes.
+        try
+        {
+            _ = RemoveRule(spec.ManagedRuleId);
+        }
+        catch
+        {
+            // Best-effort cleanup of legacy COM rule.
+        }
+
+        return _port853Enforcer.Apply(spec);
+    }
+
+    private RuleApplyResult RemovePort853Rule(Guid managedRuleId)
+    {
+        try
+        {
+            _ = RemoveRule(managedRuleId);
+        }
+        catch
+        {
+            // Best-effort cleanup of legacy COM rule.
+        }
+
+        return _port853Enforcer.Remove(managedRuleId);
     }
 
     private static dynamic CreatePolicy() =>
@@ -514,12 +578,15 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
 
     internal static void ApplyFields(dynamic rule, RuleSpec spec, string name)
     {
+        if (LockTier.Core.Protection.EncryptedDnsBypassPolicy.IsEncryptedDnsBypassRule(spec))
+        {
+            throw new InvalidOperationException(
+                "Port-853 encrypted DNS bypass rules must be enforced via WFP with process exemptions, never as a global Windows Firewall COM Block rule.");
+        }
+
         SetField(() => rule.Name = name, "Name");
         SetField(() => rule.Description = spec.Description ?? $"LockTier managed rule {spec.ManagedRuleId:D}", "Description");
-        if (!LockTier.Core.Protection.EncryptedDnsBypassPolicy.IsEncryptedDnsBypassRule(spec))
-        {
-            SetField(() => rule.ApplicationName = spec.AppPath, "ApplicationName");
-        }
+        SetField(() => rule.ApplicationName = spec.AppPath, "ApplicationName");
         SetField(
             () => rule.Direction = spec.Direction == FirewallDirection.Outbound ? NetFwDirectionOut : NetFwDirectionIn,
             "Direction");

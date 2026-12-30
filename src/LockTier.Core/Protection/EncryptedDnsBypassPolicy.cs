@@ -19,11 +19,17 @@ public static class EncryptedDnsBypassPolicy
     public static readonly Guid OutboundUdpRuleId = new("85300002-4c4f-434b-5449-4552444f5132");
 
     /// <summary>
+    /// Returns true strictly for LockTier's deterministic outbound DoT/DoQ (port 853) rule IDs.
+    /// </summary>
+    public static bool IsEncryptedDnsBypassRuleId(Guid managedRuleId) =>
+        managedRuleId == OutboundTcpRuleId || managedRuleId == OutboundUdpRuleId;
+
+    /// <summary>
     /// Returns true strictly for LockTier's deterministic outbound DoT/DoQ (port 853) bypass block rules.
     /// </summary>
     public static bool IsEncryptedDnsBypassRule(RuleSpec? spec) =>
         spec is not null &&
-        (spec.ManagedRuleId == OutboundTcpRuleId || spec.ManagedRuleId == OutboundUdpRuleId) &&
+        IsEncryptedDnsBypassRuleId(spec.ManagedRuleId) &&
         string.Equals(spec.AppPath?.Trim(), GlobalAppPathMarker, StringComparison.Ordinal) &&
         spec.Direction == FirewallDirection.Outbound &&
         spec.Action == FirewallAction.Block &&

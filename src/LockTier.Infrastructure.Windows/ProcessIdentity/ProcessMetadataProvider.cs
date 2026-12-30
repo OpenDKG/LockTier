@@ -39,9 +39,28 @@ public sealed partial class ProcessMetadataProvider
     private IReadOnlyDictionary<int, ProcessNode> _parents = new Dictionary<int, ProcessNode>();
     private DateTimeOffset _parentsUtc = DateTimeOffset.MinValue;
 
+    private readonly Func<int, long> _queryCreationTimeTicks;
+    private readonly Func<int, string, ProcessMetadata>? _queryMetadataOverride;
+
+    public ProcessMetadataProvider()
+        : this(TryQueryProcessCreationTimeTicks, null)
+    {
+    }
+
+    internal ProcessMetadataProvider(
+        Func<int, long>? queryCreationTimeTicks = null,
+        Func<int, string, ProcessMetadata>? queryMetadataOverride = null)
+    {
+        _queryCreationTimeTicks = queryCreationTimeTicks ?? TryQueryProcessCreationTimeTicks;
+        _queryMetadataOverride = queryMetadataOverride;
+    }
+
     public ProcessMetadata Resolve(int processId, string executablePath)
     {
-        var key = $"{processId}|{executablePath}";
+        // Include process CreationTime in the cache key so Windows PID reuse never serves a stale
+        // CommandLine or parent chain from an earlier process with the same PID.
+        var creationTimeTicks = _queryCreationTimeTicks(processId);
+        var key = BuildMetadataCacheKey(processId, creationTimeTicks, executablePath);
         var now = DateTimeOffset.UtcNow;
         if (_metadataCache.TryGetValue(key, out var cached) &&
             now - cached.ResolvedUtc < MetadataLifetime)
@@ -49,7 +68,9 @@ public sealed partial class ProcessMetadataProvider
             return cached.Metadata;
         }
 
-        var metadata = Query(processId, executablePath);
+        var metadata = _queryMetadataOverride is not null
+            ? _queryMetadataOverride(processId, executablePath)
+            : Query(processId, executablePath);
         _metadataCache[key] = new CachedMetadata(metadata, now);
 
         if (_metadataCache.Count > 512)
@@ -64,6 +85,34 @@ public sealed partial class ProcessMetadataProvider
         }
 
         return metadata;
+    }
+
+    internal static string BuildMetadataCacheKey(int processId, long creationTimeTicks, string executablePath) =>
+        string.Create(CultureInfo.InvariantCulture, $"{processId}|{creationTimeTicks}|{executablePath}");
+
+    private static long TryQueryProcessCreationTimeTicks(int processId)
+    {
+        if (processId <= 4)
+        {
+            return 0;
+        }
+
+        var handle = OpenProcess(ProcessQueryLimitedInformation, false, (uint)processId);
+        if (handle == IntPtr.Zero)
+        {
+            return 0;
+        }
+
+        try
+        {
+            return GetProcessTimes(handle, out var creationTime, out _, out _, out _)
+                ? creationTime
+                : 0;
+        }
+        finally
+        {
+            _ = CloseHandle(handle);
+        }
     }
 
     private ProcessMetadata Query(int processId, string executablePath)
@@ -567,6 +616,15 @@ public sealed partial class ProcessMetadataProvider
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetProcessTimes(
+        IntPtr hProcess,
+        out long lpCreationTime,
+        out long lpExitTime,
+        out long lpKernelTime,
+        out long lpUserTime);
 
     private sealed record ProcessNode(int ParentProcessId, string ProcessName);
 

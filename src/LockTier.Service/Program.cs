@@ -79,8 +79,14 @@ builder.Services.AddSingleton<PipeServerWorker>();
 builder.Services.AddHostedService(provider => provider.GetRequiredService<PipeServerWorker>());
 
 // Establish the persisted consent before the first request can read the capabilities.
+// Under an enforced MDM deploymentProfile=ai-only policy, never enable OS Firewall write consent
+// even if a pre-existing protection.json has enabled=true.
+var initialManagedPolicy = LockTier.Core.EnterpriseManagedPolicy.Load(
+    LockTier.Core.LockTierLicenseVerifier.LoadFromMachineOrEnvironment());
 var initialProtectionSettings = new ProtectionSettingsStore().Load();
-ProtectionWriteConsent.Set(initialProtectionSettings.Enabled);
+var allowInitialProtection = initialProtectionSettings.Enabled &&
+    !(initialManagedPolicy.IsEnforced && initialManagedPolicy.IsAiOnlyDeployment);
+ProtectionWriteConsent.Set(allowInitialProtection);
 
 // Ensure the background SYSTEM/root service honors both machine-wide service-offline-mode.json
 // and the interactive desktop owner's Strict Offline Mode toggle (locktierguard-mode.json).

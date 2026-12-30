@@ -302,6 +302,10 @@ struct CompiledRule {
     /// `NonLoopbackRanges` or `0.0.0.0/0` / `::/0`) rather than a narrow IP block. Only broad
     /// lockdown rules fail-closed when `remoteAddress` is nil (unconnected UDP or `.name(...)`).
     let isBroadNonLoopbackScope: Bool
+    /// True for LockTier's host-wide outbound DoT/DoQ (TCP/UDP port 853) bypass block rules.
+    /// These rules exempt locktierd, mDNSResponder, and VPN daemons, and NEVER trigger global
+    /// unresolved-UDP fail-closed drops.
+    let isEncryptedDnsBypassRule: Bool
 
     init(id: String, action: RuleAction, appPath: String?, inbound: Bool, outbound: Bool, proto: FlowProtocol?,
          addresses: [AddressMatcher]?, ports: PortSet?, rawAppPath: String? = nil) {
@@ -317,6 +321,17 @@ struct CompiledRule {
         self.ports = ports
         self.coversLoopback = addresses?.contains(where: \.namesLoopback) ?? false
         self.isBroadNonLoopbackScope = CompiledRule.computeIsBroadNonLoopbackScope(addresses)
+        self.isEncryptedDnsBypassRule = CompiledRule.computeIsEncryptedDnsBypassRule(
+            action: action, appPath: appPath, inbound: inbound, outbound: outbound, proto: proto, ports: ports)
+    }
+
+    private static func computeIsEncryptedDnsBypassRule(
+        action: RuleAction, appPath: String?, inbound: Bool, outbound: Bool, proto: FlowProtocol?, ports: PortSet?
+    ) -> Bool {
+        guard action == .block, outbound, !inbound, appPath == nil else { return false }
+        guard proto == .tcp || proto == .udp else { return false }
+        guard let ports, ports.ranges == [853...853] else { return false }
+        return true
     }
 
     private static func computeIsBroadNonLoopbackScope(_ addresses: [AddressMatcher]?) -> Bool {
@@ -334,13 +349,16 @@ struct CompiledRule {
         return coversBroadV4 && coversBroadV6
     }
 
-    func matches(_ flow: FlowKey) -> Bool {
+    func matches(_ flow: FlowKey, owner: SocketOwner? = nil) -> Bool {
         switch flow.direction {
         case .inbound where !inbound: return false
         case .outbound where !outbound: return false
         default: break
         }
         if let proto, proto != flow.proto { return false }
+        if isEncryptedDnsBypassRule && EncryptedDnsBypassExemption.isExempt(flow, owner: owner) {
+            return false
+        }
         if let foldedAppPath {
             guard flow.foldedPaths.contains(where: { PathMatch.matches(rule: foldedAppPath, candidate: $0) }) else {
                 return false
@@ -360,13 +378,16 @@ struct CompiledRule {
     /// evaluated yet because `remoteAddress` or `remotePort` is missing. Returns true for ANY
     /// matching block rule (including narrow IP-scoped rules) so `handleNewFlow` defers
     /// `URLSession`/`NWConnection` flows to `handleOutboundData`/`handleInboundData` after resolution.
-    func needsDeferredInspection(_ flow: FlowKey) -> Bool {
+    func needsDeferredInspection(_ flow: FlowKey, owner: SocketOwner? = nil) -> Bool {
         switch flow.direction {
         case .inbound where !inbound: return false
         case .outbound where !outbound: return false
         default: break
         }
         if let proto, proto != flow.proto { return false }
+        if isEncryptedDnsBypassRule && EncryptedDnsBypassExemption.isExempt(flow, owner: owner) {
+            return false
+        }
         if let foldedAppPath {
             guard flow.foldedPaths.contains(where: { PathMatch.matches(rule: foldedAppPath, candidate: $0) }) else {
                 return false
@@ -387,9 +408,13 @@ struct CompiledRule {
 
     /// True when an endpoint that is STILL unresolved at data transmission time should fail-closed
     /// drop: only broad non-loopback lockdown rules (missing address) or port-scoped rules (missing
-    /// port) fail closed; narrow IP-scoped rules do not drop unresolved UDP/QUIC flows.
-    func shouldFailClosedWhenStillUnresolved(_ flow: FlowKey) -> Bool {
-        guard needsDeferredInspection(flow) else { return false }
+    /// port) fail closed; narrow IP-scoped rules and host-wide port-853 DoT/DoQ bypass rules do NOT
+    /// drop unresolved UDP/QUIC flows OS-wide.
+    func shouldFailClosedWhenStillUnresolved(_ flow: FlowKey, owner: SocketOwner? = nil) -> Bool {
+        if isEncryptedDnsBypassRule {
+            return false
+        }
+        guard needsDeferredInspection(flow, owner: owner) else { return false }
         let missingAddress = addresses != nil && flow.remoteAddress == nil
         if missingAddress && !isBroadNonLoopbackScope {
             return false
@@ -471,11 +496,11 @@ final class RuleTable: @unchecked Sendable {
     var warnings: [String] { rejected.map { "rule \($0.id): \($0.reason) (skipped)" } }
 
     /// Block wins; then allow; then default allow.
-    func evaluate(_ flow: FlowKey) -> RuleDecision {
-        if let rule = blockRules.first(where: { $0.matches(flow) }) {
+    func evaluate(_ flow: FlowKey, owner: SocketOwner? = nil) -> RuleDecision {
+        if let rule = blockRules.first(where: { $0.matches(flow, owner: owner) }) {
             return RuleDecision(action: .block, ruleId: rule.id)
         }
-        if let rule = allowRules.first(where: { $0.matches(flow) }) {
+        if let rule = allowRules.first(where: { $0.matches(flow, owner: owner) }) {
             return RuleDecision(action: .allow, ruleId: rule.id)
         }
         return RuleDecision(action: .allow, ruleId: nil)
@@ -692,6 +717,64 @@ enum ResolverDelegation {
     }
 }
 
+/// Process exemptions for LockTier's host-wide outbound DoT/DoQ (port 853) bypass guard:
+/// locktierd, mDNSResponder (OS DNS resolver), and active VPN daemons/clients.
+enum EncryptedDnsBypassExemption {
+    static let exemptProcessNames: Set<String> = [
+        // LockTier own binaries / system extension
+        "locktierd",
+        "locktier",
+        "locktier.service",
+        "locktier.desktop",
+        "locktier.cli",
+        "locktierfilter",
+        "com.locktier.filter",
+        // macOS / Unix DNS resolvers
+        "mdnsresponder",
+        "mdnsresponderhelper",
+        "dnscache",
+        "dnsmasq",
+        "unbound",
+        "named",
+        // Active VPN daemons / NetworkExtension agents
+        "wireguard",
+        "wireguard-go",
+        "wg-quick",
+        "openvpn",
+        "tailscaled",
+        "tailscale",
+        "mullvad-daemon",
+        "protonvpn",
+        "protonvpnservice",
+        "nordvpnd",
+        "nordvpn",
+        "warp-svc",
+        "cloudflare-warp",
+        "expressvpnd",
+        "expressvpn",
+        "surfshark",
+        "ivpn-service",
+        "cyberghost",
+        "zerotier-one",
+        "windscribe",
+        "nesessionmanager",
+        "neagent",
+    ]
+
+    static func isExempt(_ flow: FlowKey, owner: SocketOwner? = nil) -> Bool {
+        if let owner {
+            if owner.isSystemResolver { return true }
+            if let ownerPath = owner.path, isExemptPath(ownerPath) { return true }
+        }
+        return flow.foldedPaths.contains(where: { isExemptPath($0) })
+    }
+
+    private static func isExemptPath(_ path: String) -> Bool {
+        let base = URL(fileURLWithPath: path).lastPathComponent.lowercased()
+        return exemptProcessNames.contains(base)
+    }
+}
+
 extension RuleTable {
     /// Verdict for a new flow. `flow` carries the attributed identity (the app); `owner` the real
     /// socket owner when it is known. A resolver-delegated DNS flow is evaluated as the socket
@@ -700,13 +783,13 @@ extension RuleTable {
     /// dropping the shared resolver socket stalls the same name for every app (see
     /// docs/MACOS_ARCHITECTURE.md "Resolver-delegated DNS flows"). Everything else is `evaluate(flow)`.
     func decide(_ flow: FlowKey, attributedPid: Int32, owner: SocketOwner?) -> FlowDecision {
-        let asApp = evaluate(flow)
+        let asApp = evaluate(flow, owner: owner)
         guard let owner, ResolverDelegation.isDelegatedResolverDNS(flow, attributedPid: attributedPid, owner: owner) else {
             return FlowDecision(action: asApp.action, ruleId: asApp.ruleId, resolverDelegated: false, exemptedRuleId: nil)
         }
         let ownerKey = FlowKey(appPath: owner.path, direction: flow.direction, proto: flow.proto,
                                remoteAddress: flow.remoteAddress, remotePort: flow.remotePort, responsiblePath: nil)
-        let asOwner = evaluate(ownerKey)
+        let asOwner = evaluate(ownerKey, owner: owner)
         let exempted = (asApp.action == .block && asOwner.action != .block) ? asApp.ruleId : nil
         return FlowDecision(action: asOwner.action, ruleId: asOwner.ruleId, resolverDelegated: true, exemptedRuleId: exempted)
     }
@@ -718,20 +801,21 @@ extension RuleTable {
         if let owner, ResolverDelegation.isDelegatedResolverDNS(flow, attributedPid: attributedPid, owner: owner) {
             let ownerKey = FlowKey(appPath: owner.path, direction: flow.direction, proto: flow.proto,
                                    remoteAddress: flow.remoteAddress, remotePort: flow.remotePort, responsiblePath: nil)
-            return blockRules.first(where: { $0.needsDeferredInspection(ownerKey) })?.id
+            return blockRules.first(where: { $0.needsDeferredInspection(ownerKey, owner: owner) })?.id
         }
-        return blockRules.first(where: { $0.needsDeferredInspection(flow) })?.id
+        return blockRules.first(where: { $0.needsDeferredInspection(flow, owner: owner) })?.id
     }
 
     /// Returns the id of the first block rule that should fail-closed drop when `remoteAddress` or
     /// `remotePort` is STILL unresolved at data transmission time (only broad non-loopback lockdown
-    /// rules or port-missing rules). Preserves the resolver-delegated DNS exemption.
+    /// rules or port-missing rules). Preserves the resolver-delegated DNS exemption and never
+    /// fail-closed drops unresolved UDP packets for port-853 DoT/DoQ bypass rules.
     func unresolvedFailClosedBlockRuleId(_ flow: FlowKey, attributedPid: Int32, owner: SocketOwner?) -> String? {
         if let owner, ResolverDelegation.isDelegatedResolverDNS(flow, attributedPid: attributedPid, owner: owner) {
             let ownerKey = FlowKey(appPath: owner.path, direction: flow.direction, proto: flow.proto,
                                    remoteAddress: flow.remoteAddress, remotePort: flow.remotePort, responsiblePath: nil)
-            return blockRules.first(where: { $0.shouldFailClosedWhenStillUnresolved(ownerKey) })?.id
+            return blockRules.first(where: { $0.shouldFailClosedWhenStillUnresolved(ownerKey, owner: owner) })?.id
         }
-        return blockRules.first(where: { $0.shouldFailClosedWhenStillUnresolved(flow) })?.id
+        return blockRules.first(where: { $0.shouldFailClosedWhenStillUnresolved(flow, owner: owner) })?.id
     }
 }

@@ -13,9 +13,14 @@ namespace LockTier.Service;
 public sealed partial class ProtectionWorker(
     ProtectionSettingsStore store,
     ProtectionController controller,
-    ILogger<ProtectionWorker> logger) : BackgroundService
+    ILogger<ProtectionWorker> logger,
+    Func<LockTier.Core.EnterpriseManagedPolicy>? loadManagedPolicy = null) : BackgroundService
 {
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(5);
+
+    private readonly Func<LockTier.Core.EnterpriseManagedPolicy> _loadManagedPolicy = loadManagedPolicy ??
+        (() => LockTier.Core.EnterpriseManagedPolicy.Load(
+            LockTier.Core.LockTierLicenseVerifier.LoadFromMachineOrEnvironment()));
 
     [LoggerMessage(EventId = 4201, Level = LogLevel.Information, Message = "LockTier Shield consent granted: {Enabled}")]
     private static partial void LogConsent(ILogger logger, bool enabled);
@@ -36,32 +41,36 @@ public sealed partial class ProtectionWorker(
             try
             {
                 var settings = store.Load();
+                var managedPolicy = _loadManagedPolicy();
+                var aiOnlyBlocked = managedPolicy.IsEnforced && managedPolicy.IsAiOnlyDeployment;
+                var effectiveEnabled = settings.Enabled && !aiOnlyBlocked;
+                var effectiveLockdown = effectiveEnabled && settings.AgentLockdown;
 
-                if (settings.Enabled != lastEnabled)
+                if (effectiveEnabled != lastEnabled)
                 {
-                    ProtectionWriteConsent.Set(settings.Enabled);
-                    lastEnabled = settings.Enabled;
-                    LogConsent(logger, settings.Enabled);
+                    ProtectionWriteConsent.Set(effectiveEnabled);
+                    lastEnabled = effectiveEnabled;
+                    LogConsent(logger, effectiveEnabled);
                 }
 
-                if (settings.Enabled)
+                if (effectiveEnabled)
                 {
                     await controller
                         .ReconcileDecisionsAsync("LockTier Shield", stoppingToken)
                         .ConfigureAwait(false);
                 }
 
-                if (settings.Enabled && settings.AgentLockdown)
+                if (effectiveLockdown)
                 {
                     await controller
                         .ReconcileAgentLockdownAsync("LockTier Shield", stoppingToken)
                         .ConfigureAwait(false);
                 }
 
-                if (settings.AgentLockdown != lastLockdown)
+                if (effectiveLockdown != lastLockdown)
                 {
-                    lastLockdown = settings.AgentLockdown;
-                    LogLockdown(logger, settings.AgentLockdown);
+                    lastLockdown = effectiveLockdown;
+                    LogLockdown(logger, effectiveLockdown);
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

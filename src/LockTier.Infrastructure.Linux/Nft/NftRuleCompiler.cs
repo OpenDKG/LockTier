@@ -68,7 +68,34 @@ public static class NftRuleCompiler
         "localsubnet", "dns", "dhcp", "wins", "defaultgateway", "internet", "intranet", "ply2renders", "remoteaccess", "any",
     ];
 
-    public static NftCompilation Compile(IEnumerable<RuleSpec> specs, long generation, IAppCgroupResolver cgroups)
+    private static readonly HashSet<string> ExemptPort853SystemUsers = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "root",
+        "locktier",
+        "locktierd",
+        "systemd-resolve",
+        "dnsmasq",
+        "unbound",
+        "bind",
+        "named",
+        "openvpn",
+        "nm-openvpn",
+        "wireguard",
+        "tailscale",
+        "tailscaled",
+        "mullvad",
+        "nordvpn",
+        "protonvpn",
+        "warp",
+        "zerotier-one",
+        "windscribe",
+    };
+
+    public static NftCompilation Compile(
+        IEnumerable<RuleSpec> specs,
+        long generation,
+        IAppCgroupResolver cgroups,
+        IReadOnlyCollection<uint>? exemptPort853Uids = null)
     {
         ArgumentNullException.ThrowIfNull(specs);
         ArgumentNullException.ThrowIfNull(cgroups);
@@ -89,7 +116,7 @@ public static class NftRuleCompiler
 
         foreach (var spec in ordered)
         {
-            if (!TryCompileRule(spec, cgroups, out var compiled, out var reason, out var loopbackLines))
+            if (!TryCompileRule(spec, cgroups, exemptPort853Uids, out var compiled, out var reason, out var loopbackLines))
             {
                 rejected.Add(new NftRejectedRule(spec.ManagedRuleId, reason));
                 continue;
@@ -202,6 +229,7 @@ public static class NftRuleCompiler
     private static bool TryCompileRule(
         RuleSpec spec,
         IAppCgroupResolver cgroups,
+        IReadOnlyCollection<uint>? exemptPort853Uids,
         out NftCompiledRule compiled,
         out string reason,
         out List<string> loopbackLines)
@@ -218,10 +246,15 @@ public static class NftRuleCompiler
         if (LockTier.Core.Protection.EncryptedDnsBypassPolicy.IsEncryptedDnsBypassRule(spec))
         {
             var proto = spec.Protocol == NetworkProtocol.Udp ? "udp" : "tcp";
+            var verdict = spec.Protocol == NetworkProtocol.Tcp ? "reject with tcp reset" : "drop";
             var ruleId = spec.ManagedRuleId.ToString("D", CultureInfo.InvariantCulture);
+            var exemptUids = exemptPort853Uids is { Count: > 0 }
+                ? NormalizeExemptUids(exemptPort853Uids)
+                : ResolvePort853ExemptUids();
+            var uidMatch = FormatExemptUidMatch(exemptUids);
             var line = string.Create(
                 CultureInfo.InvariantCulture,
-                $"meta skuid != 0 {proto} dport {LockTier.Core.Protection.EncryptedDnsBypassPolicy.EncryptedDnsPort} counter reject comment \"{CommentPrefix}{ruleId}:1\"");
+                $"{uidMatch} {proto} dport {LockTier.Core.Protection.EncryptedDnsBypassPolicy.EncryptedDnsPort} counter meta nftrace set 1 {verdict} comment \"{CommentPrefix}{ruleId}:1\"");
             compiled = new NftCompiledRule(spec.ManagedRuleId, "*", [line]);
             reason = string.Empty;
             return true;
@@ -706,5 +739,69 @@ public static class NftRuleCompiler
             address.AddressFamily == AddressFamily.InterNetwork
                 ? address.GetAddressBytes()[0] == 127
                 : address.Equals(IPAddress.IPv6Loopback);
+    }
+
+    /// <summary>
+    /// Resolves system UIDs that must be exempt from port-853 DoT/DoQ bypass blocking:
+    /// root (UID 0), locktierd, non-root DNS resolvers (<c>systemd-resolve</c>, <c>dnsmasq</c>,
+    /// <c>unbound</c>, <c>bind</c>/<c>named</c>), and known VPN daemon service accounts.
+    /// </summary>
+    public static IReadOnlyList<uint> ResolvePort853ExemptUids(string? passwdPath = null)
+    {
+        var uids = new SortedSet<uint> { 0 };
+        var path = string.IsNullOrWhiteSpace(passwdPath) ? "/etc/passwd" : passwdPath;
+        try
+        {
+            if (File.Exists(path))
+            {
+                foreach (var line in File.ReadLines(path))
+                {
+                    if (string.IsNullOrWhiteSpace(line) || line.StartsWith('#'))
+                    {
+                        continue;
+                    }
+
+                    var parts = line.Split(':');
+                    if (parts.Length < 3)
+                    {
+                        continue;
+                    }
+
+                    var user = parts[0].Trim();
+                    if (!ExemptPort853SystemUsers.Contains(user))
+                    {
+                        continue;
+                    }
+
+                    if (uint.TryParse(parts[2].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var uid))
+                    {
+                        uids.Add(uid);
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Keep root UID 0 exemption if /etc/passwd cannot be read.
+        }
+
+        return uids.ToList();
+    }
+
+    private static List<uint> NormalizeExemptUids(IReadOnlyCollection<uint> uids)
+    {
+        var set = new SortedSet<uint>(uids) { 0 };
+        return set.ToList();
+    }
+
+    public static string FormatExemptUidMatch(IReadOnlyCollection<uint> exemptUids)
+    {
+        var normalized = NormalizeExemptUids(exemptUids);
+        if (normalized.Count == 1)
+        {
+            return "meta skuid != 0";
+        }
+
+        return $"meta skuid != {{ {string.Join(", ", normalized.Select(u => u.ToString(CultureInfo.InvariantCulture)))} }}";
     }
 }

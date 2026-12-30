@@ -350,8 +350,8 @@ public sealed class Wave3DnsProcessAndFirewallTests
         var filterProvider = File.ReadAllText(Path.Combine(repoRoot, "macos", "LockTierFilter", "FilterDataProvider.swift"));
         var flowInspector = File.ReadAllText(Path.Combine(repoRoot, "macos", "LockTierFilter", "FlowInspector.swift"));
 
-        Assert.Contains("func needsDeferredInspection(_ flow: FlowKey) -> Bool", ruleTable);
-        Assert.Contains("func shouldFailClosedWhenStillUnresolved(_ flow: FlowKey) -> Bool", ruleTable);
+        Assert.Contains("func needsDeferredInspection(_ flow: FlowKey", ruleTable);
+        Assert.Contains("func shouldFailClosedWhenStillUnresolved(_ flow: FlowKey", ruleTable);
         Assert.Contains("invalid remoteAddress \\(text)", ruleTable);
 
         Assert.Contains("table.deferredInspectionBlockRuleId(", filterProvider);

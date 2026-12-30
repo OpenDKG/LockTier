@@ -211,6 +211,272 @@ public sealed class Wave1AHardeningTests
         }
     }
 
+    [Fact]
+    public async Task Port853_lifecycle_syncs_on_start_retries_failed_skips_redundant_removes_and_cleans_on_dispose()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"lt-w1a-853-life-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var settingsPath = Path.Combine(dir, "privacy.json");
+        var rulesPath = Path.Combine(dir, "rules.json");
+        var dbPath = Path.Combine(dir, "history.db");
+        var port = ReserveUdpPort();
+
+        try
+        {
+            var settingsStore = new PrivacyShieldSettingsStore(settingsPath);
+            settingsStore.Save(new PrivacyShieldSettings
+            {
+                Enabled = true,
+                Port = port,
+                BlockEncryptedDnsBypass = true,
+                Categories = PrivacyCategory.Malware,
+            });
+
+            var trackingAdapter = new TrackingPort853FirewallAdapter { FailNextUpsertCount = 1 };
+            using var history = new HistoryStore(dbPath);
+            using var coordinator = new FirewallRuleCoordinator(
+                trackingAdapter,
+                history,
+                NullLogger<FirewallRuleCoordinator>.Instance,
+                loadManagedPolicy: () => new LockTier.Core.EnterpriseManagedPolicy
+                {
+                    IsEnforced = true,
+                    LockProtectionOn = true,
+                });
+
+            var controller = new PrivacyShieldController(
+                settingsStore,
+                new PrivacyShieldRuleStore(rulesPath),
+                firewallCoordinator: coordinator,
+                loadManagedPolicy: () => LockTier.Core.EnterpriseManagedPolicy.Inactive());
+
+            // 1. StartAsync syncs port-853 rules; first rule fails (RuleState.Failed), second succeeds.
+            await controller.StartAsync(CancellationToken.None);
+            var storedAfterStart = await coordinator.ListAsync(CancellationToken.None);
+            Assert.Contains(storedAfterStart, r =>
+                r.ManagedRuleId == EncryptedDnsBypassPolicy.OutboundTcpRuleId && r.State == RuleState.Failed);
+            Assert.Contains(storedAfterStart, r =>
+                r.ManagedRuleId == EncryptedDnsBypassPolicy.OutboundUdpRuleId && r.State == RuleState.Applied);
+
+            // 2. Re-syncing retries the Failed rule without re-applying the already Applied rule.
+            var upsertsBeforeRetry = trackingAdapter.UpsertCount;
+            await controller.ConfigureAsync(
+                new PrivacyShieldSettings
+                {
+                    Enabled = true,
+                    Port = port,
+                    BlockEncryptedDnsBypass = true,
+                    Categories = PrivacyCategory.Malware,
+                },
+                CancellationToken.None);
+            Assert.Equal(upsertsBeforeRetry + 1, trackingAdapter.UpsertCount);
+            var storedAfterRetry = await coordinator.ListAsync(CancellationToken.None);
+            Assert.All(storedAfterRetry, r => Assert.Equal(RuleState.Applied, r.State));
+
+            // 3. Disabling removes port-853 rules even when MDM lockProtectionOn is active.
+            await controller.ConfigureAsync(
+                new PrivacyShieldSettings
+                {
+                    Enabled = true,
+                    Port = port,
+                    BlockEncryptedDnsBypass = false,
+                    Categories = PrivacyCategory.Malware,
+                },
+                CancellationToken.None);
+            Assert.Equal(2, trackingAdapter.RemoveCount);
+            Assert.Empty(trackingAdapter.Rules);
+
+            // 4. Subsequent sync when rules do not exist must NOT call unnecessary RemoveAsync.
+            await controller.ConfigureAsync(
+                new PrivacyShieldSettings
+                {
+                    Enabled = true,
+                    Port = port,
+                    BlockEncryptedDnsBypass = false,
+                    Categories = PrivacyCategory.Malware,
+                },
+                CancellationToken.None);
+            Assert.Equal(2, trackingAdapter.RemoveCount);
+
+            // 5. Re-enable port-853, then DisposeAsync cleans them up automatically.
+            await controller.ConfigureAsync(
+                new PrivacyShieldSettings
+                {
+                    Enabled = true,
+                    Port = port,
+                    BlockEncryptedDnsBypass = true,
+                    Categories = PrivacyCategory.Malware,
+                },
+                CancellationToken.None);
+            Assert.Equal(2, trackingAdapter.Rules.Count);
+
+            await controller.DisposeAsync();
+            Assert.Empty(trackingAdapter.Rules);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task StartAsync_does_not_start_resolver_under_enforced_mdm_ai_only_policy()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"lt-w1a-aionly-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var settingsPath = Path.Combine(dir, "privacy.json");
+        var rulesPath = Path.Combine(dir, "rules.json");
+        var port = ReserveUdpPort();
+
+        try
+        {
+            var settingsStore = new PrivacyShieldSettingsStore(settingsPath);
+            settingsStore.Save(new PrivacyShieldSettings
+            {
+                Enabled = true,
+                Port = port,
+                BlockEncryptedDnsBypass = true,
+                Categories = PrivacyCategory.Malware,
+            });
+
+            await using var controller = new PrivacyShieldController(
+                settingsStore,
+                new PrivacyShieldRuleStore(rulesPath),
+                loadManagedPolicy: () => new LockTier.Core.EnterpriseManagedPolicy
+                {
+                    IsEnforced = true,
+                    DeploymentProfile = "ai-only",
+                });
+
+            await controller.StartAsync(CancellationToken.None);
+
+            Assert.False(controller.IsResolverRunning);
+            var status = await controller.GetStatusAsync(CancellationToken.None);
+            Assert.Contains("ai-only", status.LastError ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void OsDnsFlush_triggers_on_allow_unblock_category_disable_or_shield_off_and_uses_platform_commands()
+    {
+        var baseSettings = new PrivacyShieldSettings
+        {
+            Enabled = true,
+            Categories = PrivacyCategory.Malware | PrivacyCategory.Phishing,
+            AllowedDomains = ["safe.example"],
+            BlockedDomains = ["ads.example", "telemetry.example"],
+        };
+
+        // Unchanged -> no flush
+        Assert.False(PrivacyShieldController.ShouldFlushOsDnsCache(baseSettings, baseSettings));
+
+        // Newly added AllowedDomain -> flush
+        Assert.True(PrivacyShieldController.ShouldFlushOsDnsCache(
+            baseSettings,
+            baseSettings with { AllowedDomains = ["safe.example", "new.example"] }));
+
+        // Removed custom BlockedDomain -> flush
+        Assert.True(PrivacyShieldController.ShouldFlushOsDnsCache(
+            baseSettings,
+            baseSettings with { BlockedDomains = ["ads.example"] }));
+
+        // Disabled blocking category -> flush
+        Assert.True(PrivacyShieldController.ShouldFlushOsDnsCache(
+            baseSettings,
+            baseSettings with { Categories = PrivacyCategory.Malware }));
+
+        // Turned Privacy Shield off -> flush
+        Assert.True(PrivacyShieldController.ShouldFlushOsDnsCache(
+            baseSettings,
+            baseSettings with { Enabled = false }));
+
+        // Platform commands: macOS runs both dscacheutil and killall -HUP mDNSResponder; Linux uses /usr/bin/resolvectl
+        var macCmds = PrivacyShieldController.BuildOsDnsFlushCommands(isWindows: false, isMacOs: true);
+        Assert.Equal(2, macCmds.Count);
+        Assert.Equal("/usr/bin/dscacheutil", macCmds[0].FileName);
+        Assert.Equal(["-flushcache"], macCmds[0].Arguments);
+        Assert.Equal("/usr/bin/killall", macCmds[1].FileName);
+        Assert.Equal(["-HUP", "mDNSResponder"], macCmds[1].Arguments);
+
+        var linuxCmds = PrivacyShieldController.BuildOsDnsFlushCommands(isWindows: false, isMacOs: false);
+        var linuxOnly = Assert.Single(linuxCmds);
+        Assert.Equal("/usr/bin/resolvectl", linuxOnly.FileName);
+        Assert.Equal(["flush-caches"], linuxOnly.Arguments);
+    }
+
+    private sealed class TrackingPort853FirewallAdapter : IFirewallPolicyAdapter
+    {
+        public List<ManagedRule> Rules { get; } = [];
+        public int UpsertCount { get; private set; }
+        public int RemoveCount { get; private set; }
+        public int FailNextUpsertCount { get; set; }
+
+        public Task<FirewallCapabilityReport> GetCapabilitiesAsync(CancellationToken ct) =>
+            Task.FromResult(new FirewallCapabilityReport { Status = FirewallCapabilityStatus.Available });
+
+        public Task<IReadOnlyList<ManagedRule>> ListOwnedRulesAsync(CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<ManagedRule>>(Rules.ToList());
+
+        public Task<RuleApplyResult> UpsertOwnedRuleAsync(RuleSpec spec, CancellationToken ct)
+        {
+            UpsertCount++;
+            if (FailNextUpsertCount > 0)
+            {
+                FailNextUpsertCount--;
+                return Task.FromResult(new RuleApplyResult
+                {
+                    Success = false,
+                    ManagedRuleId = spec.ManagedRuleId,
+                    State = RuleState.Failed,
+                    ErrorCode = "test.transient_fail",
+                    ErrorMessage = "Simulated transient apply failure.",
+                });
+            }
+
+            Rules.RemoveAll(r => r.ManagedRuleId == spec.ManagedRuleId);
+            Rules.Add(new ManagedRule
+            {
+                ManagedRuleId = spec.ManagedRuleId,
+                OsRuleName = OwnedRuleName.Create(spec.ManagedRuleId, spec.Direction),
+                Spec = spec,
+                State = RuleState.Applied,
+            });
+            return Task.FromResult(new RuleApplyResult
+            {
+                Success = true,
+                ManagedRuleId = spec.ManagedRuleId,
+                State = RuleState.Applied,
+                VerifiedUtc = DateTimeOffset.UtcNow,
+            });
+        }
+
+        public Task<RuleApplyResult> RemoveOwnedRuleAsync(Guid managedRuleId, CancellationToken ct)
+        {
+            RemoveCount++;
+            Rules.RemoveAll(r => r.ManagedRuleId == managedRuleId);
+            return Task.FromResult(new RuleApplyResult
+            {
+                Success = true,
+                ManagedRuleId = managedRuleId,
+                State = RuleState.Desired,
+                VerifiedUtc = DateTimeOffset.UtcNow,
+            });
+        }
+
+        public Task<EffectiveRuleReport> VerifyAsync(RuleSpec spec, CancellationToken ct) =>
+            Task.FromResult(new EffectiveRuleReport
+            {
+                ManagedRuleId = spec.ManagedRuleId,
+                PresentInOs = Rules.Any(r => r.ManagedRuleId == spec.ManagedRuleId),
+                MatchesSpec = true,
+                EffectiveAction = spec.Action,
+            });
+    }
+
     private static int ReserveUdpPort()
     {
         using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));

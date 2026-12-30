@@ -124,6 +124,7 @@ public sealed class PrivacyShieldWorker(
             }
         }
 
+        await controller.StopAsync(cancellationToken).ConfigureAwait(false);
         controller.FlushBlockedHistory();
         dnsPlatform.RestoreIfNeeded();
     }
