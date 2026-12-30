@@ -53,7 +53,10 @@ public sealed record RuntimeGuardsStatusDto(
     long LatestSequence,
     DateTimeOffset? LastPersistenceCheckUtc,
     string? LastError,
-    Guid InstanceId = default);
+    Guid InstanceId = default,
+    bool EtwReconSentinelAvailable = false,
+    bool EtwReconSentinelRunning = false,
+    string EtwReconSentinelStatus = "Unavailable");
 
 /// <summary>
 /// Query parameters for polling buffered runtime guard events from the service.

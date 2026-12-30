@@ -66,6 +66,7 @@ public sealed partial class RuntimeGuardsController : IDisposable
     private readonly Func<string?>? _userProfileResolver;
     private readonly Func<string?>? _userSidResolver;
     private readonly ILogger<RuntimeGuardsController>? _logger;
+    private readonly ILocalReconSentinel? _reconSentinel;
 
     private readonly WormLateralMovementGuard _wormGuard = new();
     private readonly ConcurrentDictionary<string, DateTimeOffset> _seenLanAttempts = new(StringComparer.OrdinalIgnoreCase);
@@ -90,10 +91,16 @@ public sealed partial class RuntimeGuardsController : IDisposable
         Func<EnterpriseManagedPolicy>? loadManagedPolicy = null,
         Func<bool>? isAiOnlyOverride = null,
         Func<string?>? userProfileResolver = null,
-        Func<string?>? userSidResolver = null)
+        Func<string?>? userSidResolver = null,
+        ILocalReconSentinel? reconSentinel = null)
     {
         _protectionSettingsStore = protectionSettingsStore;
         _logger = logger;
+        _reconSentinel = reconSentinel;
+        if (_reconSentinel is not null)
+        {
+            _reconSentinel.AlertRaised += OnLocalReconBurstAlert;
+        }
         _stateDirectory = string.IsNullOrWhiteSpace(stateDirectory)
             ? LockTierPaths.MachineDataDirectory
             : stateDirectory;
@@ -147,7 +154,10 @@ public sealed partial class RuntimeGuardsController : IDisposable
                 LatestSequence: _sequence,
                 LastPersistenceCheckUtc: _lastPersistenceCheckUtc,
                 LastError: _lastError,
-                InstanceId: _instanceId);
+                InstanceId: _instanceId,
+                EtwReconSentinelAvailable: _reconSentinel?.IsAvailable ?? false,
+                EtwReconSentinelRunning: _reconSentinel?.IsRunning ?? false,
+                EtwReconSentinelStatus: _reconSentinel?.StatusText ?? "Unavailable");
         }
     }
 
@@ -424,10 +434,18 @@ public sealed partial class RuntimeGuardsController : IDisposable
                     return Array.Empty<RuntimeGuardEventDto>();
                 }
 
-                // If MDM flips deployment profile to ai-only (or guards are disabled), dispose active watchers.
-                if (EvaluateIsAiOnly() || !_config.Enabled)
+                // If guards are disabled, dispose all watchers (including ETW recon sentinel).
+                if (!_config.Enabled)
                 {
                     DisposeWatchersLocked();
+                    return Array.Empty<RuntimeGuardEventDto>();
+                }
+
+                // If MDM flips deployment profile to ai-only, dispose host watchers
+                // (ransomware/downloads/persistence) while keeping AI-safe ETW recon sentinel active.
+                if (EvaluateIsAiOnly())
+                {
+                    DisposeHostWatchersLocked();
                     return Array.Empty<RuntimeGuardEventDto>();
                 }
 
@@ -605,15 +623,76 @@ public sealed partial class RuntimeGuardsController : IDisposable
 
             _disposed = true;
             DisposeWatchersLocked();
+            if (_reconSentinel is not null)
+            {
+                _reconSentinel.AlertRaised -= OnLocalReconBurstAlert;
+                try { _reconSentinel.Dispose(); } catch { }
+            }
         }
+    }
+
+    internal RuntimeGuardEventDto? IngestReconBurstAlert(LocalReconBurstAlert alert)
+    {
+        if (_disposed || alert is null)
+        {
+            return null;
+        }
+
+        lock (_sync)
+        {
+            if (_disposed || !_config.Enabled)
+            {
+                return null;
+            }
+        }
+
+        var normalizedProc = string.IsNullOrWhiteSpace(alert.ProcessName)
+            ? "unknown"
+            : alert.ProcessName.Trim().ToLowerInvariant();
+        var sourceLabel = alert.IsAiHarnessOrRuntime
+            ? $"ETW Recon Sentinel (AI Runtime: {alert.ProcessName})"
+            : $"ETW Recon Sentinel ({alert.ProcessName})";
+
+        // Strictly advisory/alert only (FLAGGED) — never auto-kill benign IDEs or runtimes.
+        return RecordEvent(
+            guard: "recon",
+            indicator: $"ioc:behavior:local-recon:{normalizedProc}",
+            category: "recon",
+            decision: "FLAGGED",
+            sourceLabel: sourceLabel,
+            detail: alert.Summary,
+            filePath: string.IsNullOrWhiteSpace(alert.ProcessPath) ? null : alert.ProcessPath,
+            sha256: null,
+            severity: string.IsNullOrWhiteSpace(alert.Severity) ? "medium" : alert.Severity);
+    }
+
+    private void OnLocalReconBurstAlert(LocalReconBurstAlert alert)
+    {
+        _ = IngestReconBurstAlert(alert);
     }
 
     private void RebuildWatchersLocked()
     {
-        DisposeWatchersLocked();
+        DisposeHostWatchersLocked();
         _lastError = null;
 
-        if (!_config.Enabled || EvaluateIsAiOnly())
+        if (!_config.Enabled)
+        {
+            try { _reconSentinel?.Stop(); } catch { }
+            return;
+        }
+
+        // Start ETW Local Recon Sentinel in both full service mode and ai-only profile
+        // (advisory host/AI-harness recon telemetry does not touch OS firewall or ransomware watchers).
+        try
+        {
+            _reconSentinel?.Start();
+        }
+        catch
+        {
+        }
+
+        if (EvaluateIsAiOnly())
         {
             return;
         }
@@ -690,6 +769,12 @@ public sealed partial class RuntimeGuardsController : IDisposable
     }
 
     private void DisposeWatchersLocked()
+    {
+        DisposeHostWatchersLocked();
+        try { _reconSentinel?.Stop(); } catch { }
+    }
+
+    private void DisposeHostWatchersLocked()
     {
         try { _ransomwareWatcher?.Dispose(); } catch { }
         _ransomwareWatcher = null;

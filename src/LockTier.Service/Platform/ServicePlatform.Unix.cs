@@ -2,6 +2,7 @@
 using LockTier.Contracts.NetworkRecovery;
 using LockTier.Core.Firewall;
 using LockTier.Core.Protection;
+using LockTier.Core.RuntimeGuards;
 using LockTier.Contracts.Monitoring;
 using LockTier.Infrastructure.MacOS;
 using LockTier.Infrastructure.MacOS.Diagnostics;
@@ -213,6 +214,7 @@ internal static class ServicePlatform
         services.AddSingleton<INetworkRecoveryDnsAdapter>(provider => MacDnsRecoveryAdapter.Create(
             provider.GetRequiredService<MacServicePaths>()));
         services.AddSingleton<IPrivacyDnsPlatform>(_ => CreateDefaultPrivacyDnsPlatform());
+        services.AddSingleton<ILocalReconSentinel>(_ => new UnavailableLocalReconSentinel("Unavailable (Windows ETW only)"));
         services.AddSingleton<IIpcTransport>(provider => new UnixSocketIpcTransport(
             provider.GetRequiredService<MacServicePaths>(),
             provider.GetRequiredService<ProtectionSettingsStore>()));

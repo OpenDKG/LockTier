@@ -1645,6 +1645,16 @@ public sealed partial class ThreatShieldPageViewModel
                                 page: typeof(ThreatShieldPageViewModel),
                                 critical: isCritical);
                         }
+                        else if (string.Equals(ev.Guard, "recon", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(ev.Category, "recon", StringComparison.OrdinalIgnoreCase))
+                        {
+                            LockTierAlertService.Show(
+                                "Local recon burst detected",
+                                $"{ev.SourceLabel}: {ev.Detail} Click to inspect.",
+                                onOpen: () => SelectLatestMatchingHit(matchedIndicator),
+                                page: typeof(ThreatShieldPageViewModel),
+                                critical: isCritical);
+                        }
                     }
                 }
 
@@ -1703,6 +1713,27 @@ public sealed partial class ThreatShieldPageViewModel
         }
     }
 
+    public bool EtwReconSentinelAvailable => _lastServiceRuntimeGuardsStatus?.EtwReconSentinelAvailable ?? false;
+
+    public bool EtwReconSentinelRunning => _lastServiceRuntimeGuardsStatus?.EtwReconSentinelRunning ?? false;
+
+    public string EtwReconSentinelStatusText
+    {
+        get
+        {
+            var status = _lastServiceRuntimeGuardsStatus;
+            if (status is null)
+            {
+                return "ETW Local Recon Sentinel: Unavailable (service offline)";
+            }
+
+            var detail = string.IsNullOrWhiteSpace(status.EtwReconSentinelStatus)
+                ? (status.EtwReconSentinelRunning ? "Active (ETW real-time)" : "Unavailable")
+                : status.EtwReconSentinelStatus;
+            return $"ETW Local Recon Sentinel: {detail}";
+        }
+    }
+
     private void NotifyRuntimeGuardsStatusChanged()
     {
         if (Dispatcher.UIThread.CheckAccess())
@@ -1712,6 +1743,9 @@ public sealed partial class ThreatShieldPageViewModel
             OnPropertyChanged(nameof(RuntimeGuardsHostBadge));
             OnPropertyChanged(nameof(IsDownloadsWatching));
             OnPropertyChanged(nameof(RealtimeGuardBadge));
+            OnPropertyChanged(nameof(EtwReconSentinelAvailable));
+            OnPropertyChanged(nameof(EtwReconSentinelRunning));
+            OnPropertyChanged(nameof(EtwReconSentinelStatusText));
         }
         else
         {
@@ -1723,6 +1757,9 @@ public sealed partial class ThreatShieldPageViewModel
                 OnPropertyChanged(nameof(RuntimeGuardsHostBadge));
                 OnPropertyChanged(nameof(IsDownloadsWatching));
                 OnPropertyChanged(nameof(RealtimeGuardBadge));
+                OnPropertyChanged(nameof(EtwReconSentinelAvailable));
+                OnPropertyChanged(nameof(EtwReconSentinelRunning));
+                OnPropertyChanged(nameof(EtwReconSentinelStatusText));
             });
         }
     }
