@@ -166,7 +166,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: a-51-50/LockTier-Enterprise
-          ref: 544ff50225cf9e798bdbe670efb07ec9749305c1
+          ref: f3a663f9243277098bfe6b398d24c412dde63ea0
           path: enterprise
           ssh-key: ${{ secrets.ENTERPRISE_DEPLOY_KEY }}
           persist-credentials: false
@@ -434,7 +434,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: a-51-50/LockTier-Enterprise
-          ref: 544ff50225cf9e798bdbe670efb07ec9749305c1
+          ref: f3a663f9243277098bfe6b398d24c412dde63ea0
           path: enterprise
           ssh-key: ${{ secrets.ENTERPRISE_DEPLOY_KEY }}
           persist-credentials: false
@@ -557,7 +557,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: a-51-50/LockTier-Enterprise
-          ref: 544ff50225cf9e798bdbe670efb07ec9749305c1
+          ref: f3a663f9243277098bfe6b398d24c412dde63ea0
           path: enterprise
           ssh-key: ${{ secrets.ENTERPRISE_DEPLOY_KEY }}
           persist-credentials: false
