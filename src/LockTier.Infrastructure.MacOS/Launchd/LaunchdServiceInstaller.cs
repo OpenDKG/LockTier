@@ -461,6 +461,71 @@ public sealed class LaunchdServiceInstaller
         output.WriteLine($"Log rotation: {_options.NewsyslogConfPath} ({LogRotateSizeKiB / 1024} MB, keep {LogRotateKeep}, compressed).");
     }
 
+    private static readonly string[] ExcludedExactHelperFiles =
+    [
+        "LockTier",
+        "LockTier.dll",
+        "LockTier.deps.json",
+        "LockTier.runtimeconfig.json",
+        "locktier-neurald",
+        "locktier-sysext",
+    ];
+
+    private static readonly string[] ExcludedHelperFilePrefixes =
+    [
+        "Avalonia.",
+        "libAvaloniaNative",
+        "libSkiaSharp",
+        "SkiaSharp",
+        "libHarfBuzzSharp",
+        "HarfBuzzSharp",
+        "libonnxruntime",
+        "libLockTierSysext",
+        "LockTier.McpGuard",
+        "LockTier.UI.",
+        "LockTier.Desktop.",
+        "membridge",
+    ];
+
+    /// <summary>
+    /// Filters the shared-runtime macOS bundle (<c>Contents/MacOS</c>) down to <c>locktierd</c>,
+    /// its sidecars, and required service/shared-runtime libraries — excluding Desktop UI,
+    /// Avalonia/Skia/HarfBuzz, neurald/ONNX, sysext, CLI, McpGuard, and membridge bloat from the
+    /// root-owned helper directory.
+    /// </summary>
+    internal static bool ShouldStageHelperFile(string relativePath)
+    {
+        var fileName = Path.GetFileName(relativePath);
+        if (string.IsNullOrEmpty(fileName))
+        {
+            return false;
+        }
+
+        if (string.Equals(fileName, PrivilegedHelperLayout.DaemonFileName, StringComparison.OrdinalIgnoreCase) ||
+            fileName.StartsWith(PrivilegedHelperLayout.DaemonFileName + ".", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        foreach (var exact in ExcludedExactHelperFiles)
+        {
+            if (string.Equals(fileName, exact, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        foreach (var prefix in ExcludedHelperFilePrefixes)
+        {
+            if (fileName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     /// <summary>Copies the publish tree next to the helper directory with final modes and root ownership.</summary>
     private string Stage(string sourceDirectory)
     {
@@ -479,6 +544,11 @@ public sealed class LaunchdServiceInstaller
             {
                 Directory.CreateDirectory(target);
                 SetMode(target, PrivilegedHelperLayout.DirectoryMode);
+                continue;
+            }
+
+            if (!ShouldStageHelperFile(relative))
+            {
                 continue;
             }
 

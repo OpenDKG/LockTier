@@ -40,10 +40,29 @@ fi
 systemctl is-enabled --quiet locktierd || fail "locktierd.service is not enabled"
 [[ -S /run/locktier/locktier.sock ]] || fail "the locktierd IPC socket /run/locktier/locktier.sock is missing"
 
-log "locktierd --doctor (informational)"
+log "locktierd --doctor (asserting zero FAIL checks)"
 sudo /usr/lib/locktier-firewall/locktierd --doctor --json >"$OUT/locktierd-doctor.json" || doctor_status=$?
 grep -q '"checks"' "$OUT/locktierd-doctor.json" || fail "locktierd --doctor did not print JSON"
 log "doctor exit status: ${doctor_status:-0}"
+if command -v python3 >/dev/null 2>&1; then
+  if ! python3 -I - "$OUT/locktierd-doctor.json" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    report = json.load(fh)
+fails = [c for c in report.get("checks", []) if str(c.get("status", "")).upper() == "FAIL"]
+if fails:
+    for c in fails:
+        print(f"FAIL [{c.get('name')}]: {c.get('detail')}", file=sys.stderr)
+    sys.exit(1)
+PY
+  then
+    cat "$OUT/locktierd-doctor.json" >&2 || true
+    fail "locktierd --doctor reported one or more FAIL checks"
+  fi
+elif grep -Eiq '"status"[[:space:]]*:[[:space:]]*"fail"' "$OUT/locktierd-doctor.json"; then
+  cat "$OUT/locktierd-doctor.json" >&2 || true
+  fail "locktierd --doctor reported one or more FAIL checks"
+fi
 
 log "verifying shared-runtime CLI and companion binaries in /usr/lib/locktier-firewall/"
 if [[ -x /usr/lib/locktier-firewall/locktier ]]; then

@@ -25,6 +25,9 @@ public sealed record LinuxDoctorTargets(
     /// <summary>systemd <c>LogsDirectory=</c>; checked for root 0700 / 0600 files when it exists.</summary>
     public string LogDirectory { get; init; } = LinuxServicePaths.LogDirectory;
 
+    /// <summary>Package-managed shared-runtime directory (<c>/usr/lib/locktier-firewall</c>); accepted when <c>ExecStart</c> points there and passes <see cref="ProtectedImageLayout.Audit"/>.</summary>
+    public string PackageImageDirectory { get; init; } = "/usr/lib/locktier-firewall";
+
     /// <summary>mountinfo read by the "bpf exe key" check (the doctor's own mount namespace).</summary>
     public string MountInfoPath { get; init; } = "/proc/self/mountinfo";
 
@@ -217,7 +220,7 @@ public sealed class LinuxDoctor
             return Bpf.BpfKernelKeyCheck.Unverified($"{pin} is not readable (daemon not running, layer inactive, or an ABI 1 object)");
         }
 
-        var daemon = Path.Combine(_targets.ImageDirectory, ProtectedImageLayout.DaemonFileName);
+        var daemon = Path.Combine(ResolveActiveImageDirectory(), ProtectedImageLayout.DaemonFileName);
         var real = reader.RealPath(daemon);
         var stat = real is null ? null : reader.Stat(real);
         return Bpf.BpfKernelKeyCheck.Compare(record with { TargetTgid = 0 }, 0, real ?? daemon, btrfs => real is null || stat is null
@@ -254,7 +257,7 @@ public sealed class LinuxDoctor
             return;
         }
 
-        var objectFile = Path.Combine(_targets.ImageDirectory, "bpf", Bpf.BpfEnginePaths.ObjectFileName);
+        var objectFile = Path.Combine(ResolveActiveImageDirectory(), "bpf", Bpf.BpfEnginePaths.ObjectFileName);
         if (!File.Exists(objectFile))
         {
             checks.Add(new DoctorCheck(DoctorCheck.Warn, "bpf layer", $"{version}; {objectFile} is not shipped (build Bpf/native with clang + libbpf-dev); the connect-time layer is off."));
@@ -451,6 +454,29 @@ public sealed class LinuxDoctor
             : new DoctorCheck(DoctorCheck.Warn, "live enforcement", $"capability {capability.Status.ToString().ToLowerInvariant()}, enforcement {state}: {capability.Reason ?? "no reason given"}"));
     }
 
+    private string ResolveActiveImageDirectory()
+    {
+        if (!string.IsNullOrWhiteSpace(_targets.PackageImageDirectory) && File.Exists(_targets.UnitPath))
+        {
+            var execStart = SystemdUnit.ReadExecStart(File.ReadAllText(_targets.UnitPath));
+            var packageDaemon = Path.Combine(_targets.PackageImageDirectory, ProtectedImageLayout.DaemonFileName);
+            if (string.Equals(execStart, packageDaemon, StringComparison.Ordinal))
+            {
+                return _targets.PackageImageDirectory;
+            }
+        }
+
+        return _targets.ImageDirectory;
+    }
+
+    private IReadOnlyList<string> AuditImageDirectory(string directory, out int entryCount)
+    {
+        var paths = ProtectedImageLayout.EnumerateTree(directory);
+        var entries = UnixFileStat.List(_runner, paths, StatFlavor.Gnu);
+        entryCount = entries.Count;
+        return ProtectedImageLayout.Audit(directory, entries);
+    }
+
     private void CheckUnit(List<DoctorCheck> checks)
     {
         if (!File.Exists(_targets.UnitPath))
@@ -460,10 +486,30 @@ public sealed class LinuxDoctor
         }
 
         var execStart = SystemdUnit.ReadExecStart(File.ReadAllText(_targets.UnitPath));
-        var expected = Path.Combine(_targets.ImageDirectory, ProtectedImageLayout.DaemonFileName);
-        checks.Add(string.Equals(execStart, expected, StringComparison.Ordinal)
-            ? new DoctorCheck(DoctorCheck.Pass, "systemd unit", $"{_targets.UnitPath} starts {expected}.")
-            : new DoctorCheck(DoctorCheck.Fail, "systemd unit", $"ExecStart is '{execStart}', expected {expected}."));
+        var expectedStaged = Path.Combine(_targets.ImageDirectory, ProtectedImageLayout.DaemonFileName);
+        var expectedPackage = string.IsNullOrWhiteSpace(_targets.PackageImageDirectory)
+            ? null
+            : Path.Combine(_targets.PackageImageDirectory, ProtectedImageLayout.DaemonFileName);
+        if (string.Equals(execStart, expectedStaged, StringComparison.Ordinal))
+        {
+            checks.Add(new DoctorCheck(DoctorCheck.Pass, "systemd unit", $"{_targets.UnitPath} starts {expectedStaged}."));
+        }
+        else if (expectedPackage is not null && string.Equals(execStart, expectedPackage, StringComparison.Ordinal))
+        {
+            var packageProblems = Directory.Exists(_targets.PackageImageDirectory)
+                ? AuditImageDirectory(_targets.PackageImageDirectory, out _)
+                : [$"{_targets.PackageImageDirectory} does not exist."];
+            checks.Add(packageProblems.Count == 0
+                ? new DoctorCheck(DoctorCheck.Pass, "systemd unit", $"{_targets.UnitPath} starts {expectedPackage}.")
+                : new DoctorCheck(DoctorCheck.Fail, "systemd unit", $"ExecStart is '{execStart}', but {_targets.PackageImageDirectory} failed protected image audit: {string.Join(" ", packageProblems)}"));
+        }
+        else
+        {
+            var expectedDescription = expectedPackage is not null
+                ? $"{expectedStaged} or {expectedPackage}"
+                : expectedStaged;
+            checks.Add(new DoctorCheck(DoctorCheck.Fail, "systemd unit", $"ExecStart is '{execStart}', expected {expectedDescription}."));
+        }
 
         var active = _runner.Run(SystemdServiceInstaller.Systemctl, ["is-active", SystemdServiceInstaller.ServiceTarget], ToolTimeout).StandardOutput.Trim();
         var enabled = _runner.Run(SystemdServiceInstaller.Systemctl, ["is-enabled", SystemdServiceInstaller.ServiceTarget], ToolTimeout).StandardOutput.Trim();
@@ -474,17 +520,16 @@ public sealed class LinuxDoctor
 
     private void CheckImage(List<DoctorCheck> checks)
     {
-        if (!Directory.Exists(_targets.ImageDirectory))
+        var imageDirectory = ResolveActiveImageDirectory();
+        if (!Directory.Exists(imageDirectory))
         {
-            checks.Add(new DoctorCheck(DoctorCheck.Warn, "protected image", $"{_targets.ImageDirectory} does not exist."));
+            checks.Add(new DoctorCheck(DoctorCheck.Warn, "protected image", $"{imageDirectory} does not exist."));
             return;
         }
 
-        var paths = ProtectedImageLayout.EnumerateTree(_targets.ImageDirectory);
-        var entries = UnixFileStat.List(_runner, paths, StatFlavor.Gnu);
-        var problems = ProtectedImageLayout.Audit(_targets.ImageDirectory, entries);
+        var problems = AuditImageDirectory(imageDirectory, out var entryCount);
         checks.Add(problems.Count == 0
-            ? new DoctorCheck(DoctorCheck.Pass, "protected image", $"{_targets.ImageDirectory}: {entries.Count.ToString(CultureInfo.InvariantCulture)} entries root-owned and read-only.")
+            ? new DoctorCheck(DoctorCheck.Pass, "protected image", $"{imageDirectory}: {entryCount.ToString(CultureInfo.InvariantCulture)} entries root-owned and read-only.")
             : new DoctorCheck(DoctorCheck.Fail, "protected image", string.Join(" ", problems)));
     }
 

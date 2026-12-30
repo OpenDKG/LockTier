@@ -14,7 +14,6 @@ locktier-firewall: embedded-library freetype *libSkiaSharp.so*
 locktier-firewall: embedded-library libjpeg *libSkiaSharp.so*
 locktier-firewall: embedded-library libpng *libSkiaSharp.so*
 
-# The .NET runtime compression shim statically links zlib in the same way (window and daemon
-# copies). Replacing it would require rebuilding the runtime's native library.
-locktier-firewall: embedded-library zlib *locktierd/libSystem.IO.Compression.Native.so*
+# The .NET runtime compression shim statically links zlib in the same way (shared runtime copy).
+# Replacing it would require rebuilding the runtime's native library.
 locktier-firewall: embedded-library zlib *firewall/libSystem.IO.Compression.Native.so*

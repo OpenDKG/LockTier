@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# RPM %pretrans: runs before transaction file unpack (nfpm/rpmpack executes %pretrans with /bin/sh).
+# Upgrades from v1.4.1 and earlier replace the legacy /usr/lib/locktier-firewall/locktierd/
+# directory with the shared-runtime /usr/lib/locktier-firewall/locktierd regular executable.
+# RPM cannot replace a non-empty directory with a regular file during unpack, so remove the legacy
+# directory safely before unpack when it is a real directory (never a symlink).
+set -e
+LEGACY_DAEMON_DIR=/usr/lib/locktier-firewall/locktierd
+if [ -d "$LEGACY_DAEMON_DIR" ] && [ ! -L "$LEGACY_DAEMON_DIR" ]; then
+    rm -rf -- "$LEGACY_DAEMON_DIR"
+fi
+exit 0

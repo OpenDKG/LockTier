@@ -1,0 +1,39 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# locktier preinst. Upgrades from v1.4.1 and earlier replace the legacy
+# /usr/lib/locktier-firewall/locktierd/ directory with the shared-runtime
+# /usr/lib/locktier-firewall/locktierd regular executable. dpkg cannot replace
+# a non-empty directory with a regular file during unpack, so remove the legacy
+# directory safely before unpack when it is a real directory (never a symlink).
+set -e
+
+if [ -n "${LOCKTIER_MAINTAINER_TEST_ROOT:-}" ]; then
+    LOCKTIER_UID=$(/usr/bin/id -u 2>/dev/null || /bin/id -u 2>/dev/null || true)
+    case "$LOCKTIER_UID" in
+        ''|0|*[!0-9]*)
+            echo "locktier preinst: refusing LOCKTIER_MAINTAINER_TEST_ROOT when running as root." >&2
+            exit 1
+            ;;
+    esac
+    LOCKTIER_ROOT=$LOCKTIER_MAINTAINER_TEST_ROOT
+else
+    LOCKTIER_ROOT=''
+fi
+
+LEGACY_DAEMON_DIR=$LOCKTIER_ROOT/usr/lib/locktier-firewall/locktierd
+
+case "$1" in
+    install|upgrade)
+        if [ -d "$LEGACY_DAEMON_DIR" ] && [ ! -L "$LEGACY_DAEMON_DIR" ]; then
+            rm -rf -- "$LEGACY_DAEMON_DIR"
+        fi
+        ;;
+    abort-upgrade)
+        ;;
+    *)
+        echo "locktier preinst: unknown argument '$1'" >&2
+        exit 1
+        ;;
+esac
+
+exit 0
