@@ -270,7 +270,7 @@ public sealed class OpenCodeProtection
             var packageJson = """
                 {
                   "name": "locktier-blackbox",
-                  "version": "1.5.0",
+                  "version": "1.4.1",
                   "description": "Managed by LockTier. Native pre-execution AI agent guard plugin for OpenCode and OpenChamber.",
                   "type": "module",
                   "main": "./index.ts"

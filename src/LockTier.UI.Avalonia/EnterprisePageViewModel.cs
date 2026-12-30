@@ -477,7 +477,7 @@ public sealed partial class EnterprisePageViewModel : PageViewModel, IDisposable
         {
             var endpoint = new Uri(baseUri, "/api/v1/heartbeat");
             var posture = _getLivePosture?.Invoke() ?? (FirewallOn: false, PrivacyOn: false, ThreatBlockOn: false, Blocks24h: 0);
-            var appVersion = typeof(EnterprisePageViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.5.0";
+            var appVersion = typeof(EnterprisePageViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.4.1";
             var neuralOn = new NeuralGuardSettingsStore().Load().Enabled || _managedPolicy.ForceNeuralGuardOn;
             var userHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Environment.UserName ?? string.Empty)))[..8];
             var payload = new
@@ -547,7 +547,7 @@ public sealed partial class EnterprisePageViewModel : PageViewModel, IDisposable
 
         try
         {
-            var appVersion = typeof(EnterprisePageViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.5.0";
+            var appVersion = typeof(EnterprisePageViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.4.1";
             var now = DateTimeOffset.UtcNow;
             var testEvent = new
             {
