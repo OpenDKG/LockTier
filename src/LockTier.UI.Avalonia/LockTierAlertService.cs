@@ -421,7 +421,7 @@ public static class LockTierAlertService
             };
         }
 
-        var toast = BuildWindow(next);
+        var (toast, startTimers) = BuildWindow(next);
         _current = toast;
         _currentIsForced = next.Force;
         _currentShownAtTicks = Environment.TickCount64;
@@ -439,6 +439,7 @@ public static class LockTierAlertService
         try
         {
             toast.Show();
+            startTimers();
         }
         catch
         {
@@ -459,7 +460,7 @@ public static class LockTierAlertService
 
     private static readonly Lazy<Cursor> HandCursor = new(static () => new Cursor(StandardCursorType.Hand));
 
-    private static Window BuildWindow(AlertRequest request)
+    private static (Window Toast, Action StartTimers) BuildWindow(AlertRequest request)
     {
         var toast = new Window
         {
@@ -621,8 +622,16 @@ public static class LockTierAlertService
             timer.Stop();
             toast.Close();
         };
-        timer.Start();
-        maxWatchdog.Start();
+        // Start timers only after toast.Show() succeeds so a failed Show() never leaks active DispatcherTimers.
+        void StartTimers()
+        {
+            if (!closed)
+            {
+                timer.Start();
+                maxWatchdog.Start();
+            }
+        }
+
         toast.PointerEntered += (_, _) => timer.Stop();
         toast.PointerExited += (_, _) =>
         {
@@ -637,7 +646,7 @@ public static class LockTierAlertService
             timer.Stop();
             maxWatchdog.Stop();
         };
-        return toast;
+        return (toast, StartTimers);
     }
 
     private static void Position(Window toast)

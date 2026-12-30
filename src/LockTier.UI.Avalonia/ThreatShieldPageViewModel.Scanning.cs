@@ -78,9 +78,26 @@ public sealed partial class ThreatShieldPageViewModel
         return await _http.SendAsync(request, ct).ConfigureAwait(false);
     }
 
+    private void EnsureStartupLocalAuditsScheduled()
+    {
+        if (_enableBackgroundGuards && Interlocked.Exchange(ref _mcpAuditRan, 1) == 0)
+        {
+            _ = Task.Run(() =>
+            {
+                RunLocalMcpAudit();
+                RunLocalExtensionAudit();
+            });
+        }
+    }
+
     [RelayCommand]
     private async Task RefreshStatusAsync()
     {
+        PruneSeenLanAttempts(DateTimeOffset.UtcNow);
+        // Local MCP & browser extension audits require zero network access — always run on startup,
+        // including in Strict Offline / Airplane Mode.
+        EnsureStartupLocalAuditsScheduled();
+
         if (_modeStore.GetOfflineMode())
         {
             StatusBadge = "OFFLINE (LOCAL ONLY)";
@@ -283,14 +300,7 @@ public sealed partial class ThreatShieldPageViewModel
                 }
             }
 
-            if (_enableBackgroundGuards && Interlocked.Exchange(ref _mcpAuditRan, 1) == 0)
-            {
-                _ = Task.Run(() =>
-                {
-                    RunLocalMcpAudit();
-                    RunLocalExtensionAudit();
-                });
-            }
+            EnsureStartupLocalAuditsScheduled();
         }
         catch
         {

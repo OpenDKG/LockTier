@@ -73,6 +73,25 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
         @"(?<![A-Za-z0-9_:\\/])/home/([^\\/\s""'`,;}\]]+)",
         RegexOptions.Compiled);
 
+    private static readonly HttpClient PooledRelayHttpClient = CreatePooledRelayHttpClient();
+
+    private static HttpClient CreatePooledRelayHttpClient()
+    {
+        var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            ConnectTimeout = TimeSpan.FromSeconds(4),
+        };
+        return new HttpClient(handler, disposeHandler: true)
+        {
+            Timeout = TimeSpan.FromSeconds(15),
+        };
+    }
+
+    private long _nextMembridgeProbeAtMs;
+    private int _consecutiveMembridgeMisses;
+
     private readonly BlackboxDashboardClient _client;
 
     private readonly BlackboxAutoSyncStore _autoSyncStore;
@@ -903,11 +922,28 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
         {
             var mcp = !string.IsNullOrWhiteSpace(LiteModuleRuntime.FindMcpGuardExecutable());
             var native = mcp || LiteModuleRuntime.IsNativeAgentGuardAvailable();
-            var up = LocalModuleRuntime.IsPortListening(LiteModuleRuntime.DefaultMembridgePort, timeoutMilliseconds: 200);
-            if (!up && !isOffline)
+            var nowMs = Environment.TickCount64;
+            var up = false;
+            if (nowMs >= Interlocked.Read(ref _nextMembridgeProbeAtMs))
             {
-                _ = LiteModuleRuntime.TryEnsureMembridgedStarted();
-                up = LocalModuleRuntime.IsPortListening(LiteModuleRuntime.DefaultMembridgePort, timeoutMilliseconds: 250);
+                up = LocalModuleRuntime.IsPortListening(LiteModuleRuntime.DefaultMembridgePort, timeoutMilliseconds: 200);
+                if (!up && !isOffline)
+                {
+                    _ = LiteModuleRuntime.TryEnsureMembridgedStarted();
+                    up = LocalModuleRuntime.IsPortListening(LiteModuleRuntime.DefaultMembridgePort, timeoutMilliseconds: 250);
+                }
+
+                if (up)
+                {
+                    Interlocked.Exchange(ref _consecutiveMembridgeMisses, 0);
+                    Interlocked.Exchange(ref _nextMembridgeProbeAtMs, 0);
+                }
+                else
+                {
+                    var misses = Interlocked.Increment(ref _consecutiveMembridgeMisses);
+                    var backoffSec = Math.Min(120, 30 * (1 << Math.Min(misses - 1, 2)));
+                    Interlocked.Exchange(ref _nextMembridgeProbeAtMs, nowMs + (backoffSec * 1000L));
+                }
             }
 
             return (mcp, native, up);
@@ -919,7 +955,7 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
         {
             try
             {
-                using var relay = new LockTier.Contracts.Dkg.OpenDkgRelayClient();
+                using var relay = new LockTier.Contracts.Dkg.OpenDkgRelayClient(httpClient: PooledRelayHttpClient);
                 relayHealth = await relay.GetHealthAsync(token).ConfigureAwait(true);
                 if (relayHealth.Ok)
                 {

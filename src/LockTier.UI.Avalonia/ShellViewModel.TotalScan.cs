@@ -115,6 +115,36 @@ public sealed partial class ShellViewModel
     private readonly HashSet<string> _dismissedTotalScanIds = new(StringComparer.OrdinalIgnoreCase);
     private bool _isEnablingAllTotalScanShields;
 
+    /// <summary>True while a modal confirmation dialog launched from TotalScanPopup is open.</summary>
+    [ObservableProperty]
+    private bool _isTotalScanModalActive;
+
+    /// <summary>Raised after a TotalScan modal dialog closes so the host window can keep TotalScanPopup visible.</summary>
+    public event EventHandler? TotalScanReopenRequested;
+
+    private async Task<bool> ConfirmTotalScanActionAsync(
+        string title,
+        string message,
+        string confirmLabel,
+        bool destructive)
+    {
+        IsTotalScanModalActive = true;
+        try
+        {
+            return await _ui.ConfirmAsync(
+                title,
+                message,
+                confirmLabel,
+                destructive,
+                CancellationToken.None).ConfigureAwait(true);
+        }
+        finally
+        {
+            IsTotalScanModalActive = false;
+            TotalScanReopenRequested?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
     public ObservableCollection<TotalScanFindingItem> TotalScanFindings { get; } = [];
 
     public ObservableCollection<TotalScanFindingItem> VisibleTotalScanFindings { get; } = [];
@@ -512,15 +542,14 @@ public sealed partial class ShellViewModel
                     actionAsync: hasQuarantinableFile
                         ? async () =>
                         {
-                            var ok = await _ui.ConfirmAsync(
+                            var ok = await ConfirmTotalScanActionAsync(
                                 "Confirm Safe Quarantine",
                                 $"Move this detected file into LockTier's Safe Quarantine Vault (.quar, non-executable)?\n\n" +
                                 $"File: {filePath}\n" +
                                 $"Reason: {hit.Category} ({hit.Indicator})\n\n" +
                                 "Nothing is deleted — you can restore & trust it anytime from Guard Dashboard.",
                                 "Quarantine File",
-                                destructive: true,
-                                CancellationToken.None).ConfigureAwait(true);
+                                destructive: true).ConfigureAwait(true);
                             if (!ok) return;
 
                             var res = _totalScanQuarantine.QuarantineFile(filePath!, $"Total Scan ({hit.Category}): {hit.Indicator}");
@@ -565,15 +594,14 @@ public sealed partial class ShellViewModel
                     actionAsync: hasQuarantinableFile
                         ? async () =>
                         {
-                            var ok = await _ui.ConfirmAsync(
+                            var ok = await ConfirmTotalScanActionAsync(
                                 "Confirm Safe Quarantine",
                                 $"Move this flagged file into LockTier's Safe Quarantine Vault (.quar, non-executable)?\n\n" +
                                 $"File: {filePath}\n" +
                                 $"Reason: {hit.Category} ({hit.Indicator})\n\n" +
                                 "Nothing is deleted — you can restore & trust it anytime from Guard Dashboard.",
                                 "Quarantine File",
-                                destructive: true,
-                                CancellationToken.None).ConfigureAwait(true);
+                                destructive: true).ConfigureAwait(true);
                             if (!ok) return;
 
                             var res = _totalScanQuarantine.QuarantineFile(filePath!, $"Total Scan Review ({hit.Category}): {hit.Indicator}");

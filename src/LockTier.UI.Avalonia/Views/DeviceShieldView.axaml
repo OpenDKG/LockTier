@@ -214,8 +214,8 @@
                                                               Foreground="{DynamicResource LockTier.Accent}" />
                     </Border>
                   </StackPanel>
-                  <controls:LockTierSelectableTextBlock Text="Encrypts API keys locally (AES-256-GCM + DPAPI) and exposes safe lt_vault_ placeholders to agents (hover for details)."
-                                                          ToolTip.Tip="Stores your real API keys encrypted locally using AES-256-GCM + Windows DPAPI. Give AI coding agents only the safe placeholder (lt_vault_alias) — the real key is injected strictly at outbound HTTPS egress by the Local AI Gateway and scrubbed from responses."
+                  <controls:LockTierSelectableTextBlock Text="{Binding VaultDescriptionText}"
+                                                          ToolTip.Tip="{Binding VaultTooltipText}"
                                                           FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
                 </StackPanel>
               </Grid>

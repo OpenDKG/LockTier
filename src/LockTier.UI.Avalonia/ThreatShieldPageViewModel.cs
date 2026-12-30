@@ -186,7 +186,35 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
     private readonly LocalExtensionGuard _extensionGuard = new();
     private readonly PersistenceAndHostsGuard _persistenceAndHostsGuard;
     private readonly WormLateralMovementGuard _wormLateralMovementGuard = new();
+    internal const int MaxSeenLanAttemptsEntries = 2048;
+
     private readonly ConcurrentDictionary<string, DateTimeOffset> _seenLanAttempts = new(StringComparer.OrdinalIgnoreCase);
+
+    internal int PruneSeenLanAttempts(DateTimeOffset now)
+    {
+        var removed = 0;
+        foreach (var entry in _seenLanAttempts)
+        {
+            if (entry.Value <= now && _seenLanAttempts.TryRemove(entry.Key, out _))
+            {
+                removed++;
+            }
+        }
+
+        if (_seenLanAttempts.Count > MaxSeenLanAttemptsEntries)
+        {
+            var excess = _seenLanAttempts.Count - (MaxSeenLanAttemptsEntries / 2);
+            foreach (var oldest in _seenLanAttempts.OrderBy(static kv => kv.Value).Take(excess))
+            {
+                if (_seenLanAttempts.TryRemove(oldest.Key, out _))
+                {
+                    removed++;
+                }
+            }
+        }
+
+        return removed;
+    }
     private readonly ConcurrentDictionary<string, DateTimeOffset> _wormAlertCooldown = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, bool> _authenticodeCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly RuntimeShieldsCatalog _runtimeShields = new();
@@ -786,6 +814,8 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
         _ransomwareWatcher?.Dispose();
         _auditStore.Updated -= OnAuditStoreUpdated;
         _quarantineStore.Updated -= OnQuarantineStoreUpdated;
+        _seenLanAttempts.Clear();
+        _wormAlertCooldown.Clear();
         _http.Dispose();
     }
 }

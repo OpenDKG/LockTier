@@ -63,7 +63,7 @@
             <WrapPanel Orientation="Horizontal">
               <Button Content="Set up optional modules…" Click="OnRunOnboardingClick"
                       Padding="12,6" Margin="0,0,8,6"
-                      ToolTip.Tip="Reopens the first-run component picker: DKG, Blackbox, Neural AI and optional sharing." />
+                      ToolTip.Tip="Reopens the first-run optional component picker: OriginTrail DKG testnet, Blackbox, starter community feed, and optional sharing." />
               <Button Content="Restore network settings" Command="{Binding RestoreNetworkSettingsCommand}"
                       IsVisible="{Binding HasNetworkRecovery}" Padding="12,6" Margin="0,0,0,6"
                       ToolTip.Tip="Restores the DNS servers saved before the last protection change and removes only LockTier-owned firewall rules." />

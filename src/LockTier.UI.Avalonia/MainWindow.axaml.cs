@@ -171,6 +171,7 @@ public partial class MainWindow : Window
         {
             _shell = shell;
             _shell.PropertyChanged += OnShellPropertyChanged;
+            _shell.TotalScanReopenRequested += OnTotalScanReopenRequested;
             _shell.Settings.UiScaleChanged += OnUiScaleChanged;
             _effects = shell.VisualEffects;
             _effects.Changed += OnVisualEffectsChanged;
@@ -196,6 +197,7 @@ public partial class MainWindow : Window
         if (_shell is not null)
         {
             _shell.PropertyChanged -= OnShellPropertyChanged;
+            _shell.TotalScanReopenRequested -= OnTotalScanReopenRequested;
             _shell.Settings.UiScaleChanged -= OnUiScaleChanged;
             _shell = null;
         }
@@ -300,7 +302,27 @@ public partial class MainWindow : Window
         }
 
         var logicalWidth = width / Math.Max(0.5, _activeUiScaleFactor);
+        var height = Bounds.Height > 0 ? Bounds.Height : Height;
+        var logicalHeight = !double.IsNaN(height) && height > 0
+            ? height / Math.Max(0.5, _activeUiScaleFactor)
+            : 640;
         var isMini = _shell?.IsMiniMode == true;
+
+        var availablePopupHeight = Math.Max(300, logicalHeight - 96);
+        if (TotalScanPopupBorder is not null)
+        {
+            TotalScanPopupBorder.MaxHeight = Math.Min(560, availablePopupHeight);
+        }
+
+        if (AlertsPopupBorder is not null)
+        {
+            AlertsPopupBorder.MaxHeight = Math.Min(470, availablePopupHeight);
+        }
+
+        if (QuickJumpPopupBorder is not null)
+        {
+            QuickJumpPopupBorder.MaxHeight = Math.Min(440, availablePopupHeight);
+        }
 
         if (TitleBarSubtitle is not null)
         {
@@ -776,6 +798,11 @@ public partial class MainWindow : Window
     private void UseNativeCaption()
     {
         WindowDecorations = WindowDecorations.Full;
+        if (CaptionDivider is not null)
+        {
+            CaptionDivider.IsVisible = false;
+        }
+
         MinimizeButton.IsVisible = false;
         MaximizeButton.IsVisible = false;
         CloseButton.IsVisible = false;
@@ -861,6 +888,17 @@ public partial class MainWindow : Window
 
     private void OnTotalScanCloseClicked(object? sender, RoutedEventArgs e) =>
         TotalScanPopup.IsOpen = false;
+
+    private void OnTotalScanReopenRequested(object? sender, EventArgs e)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (IsVisible && WindowState != WindowState.Minimized && TotalScanPopup is not null)
+            {
+                TotalScanPopup.IsOpen = true;
+            }
+        }, DispatcherPriority.Input);
+    }
 
     private void OnTotalScanInspectClicked(object? sender, RoutedEventArgs e)
     {

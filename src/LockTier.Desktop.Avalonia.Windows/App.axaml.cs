@@ -28,11 +28,15 @@ public partial class App : Application
 {
     internal static SingleInstanceGuard? SingleInstance { get; set; }
 
+    internal static readonly int[] TrayRetryBackoffSeconds = [1, 2, 4, 8, 15, 15, 15];
+
+    private IClassicDesktopStyleApplicationLifetime? _desktop;
     private ShellViewModel? _shell;
     private BundledServiceHost? _serviceHost;
     private MainWindow? _window;
     private TrayNanoFlyoutWindow? _trayFlyout;
     private TrayIcon? _tray;
+    private NativeMenuItem? _notificationsItem;
     private ModuleWindowHider? _moduleWindowHider;
     private IDisposable? _storageMaintenance;
     private SingleInstanceGuard? _ownedFallbackInstance;
@@ -117,6 +121,8 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
+            _desktop = desktop;
+            desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
             var arguments = desktop.Args ?? [];
 
             // Program.Main acquires SingleInstance before starting Avalonia so a second launch never
@@ -147,9 +153,8 @@ public partial class App : Application
                 }
 
                 // LockTier-managed hooks for detected harnesses, off the UI thread so the window is not held
-                // back. User-authored hooks are preserved. It still finishes before protection is provisioned.
-                AgentHookMaintenance.RunInBackground(
-                    AgentHookMaintenance.ProvisionDetectedHooks).GetAwaiter().GetResult();
+                // back. User-authored hooks are preserved.
+                _ = AgentHookMaintenance.RunInBackground(AgentHookMaintenance.ProvisionDetectedHooks);
 
                 try
                 {
@@ -202,8 +207,7 @@ public partial class App : Application
                 source = new IpHelperConnectionSource();
             }
 
-            MainWindow? window = null;
-            var interaction = new AvaloniaUserInteraction(() => window);
+            var interaction = new AvaloniaUserInteraction(() => _window);
             var theme = new WindowsThemeService();
             RequestedThemeVariant = theme.Current switch
             {
@@ -242,94 +246,126 @@ public partial class App : Application
                 autostart,
                 protector,
                 new WindowsDnsAdapterHelper(),
-                new AvaloniaSecurityDialogs(() => window),
+                new AvaloniaSecurityDialogs(() => _window),
                 new AvaloniaShellActions(() => desktop.Shutdown(), ReleaseSingleInstance),
-                new AvaloniaBlackboxDialogs(() => window),
+                new AvaloniaBlackboxDialogs(() => _window),
                 new LockTier.Persistence.AgentSessionReader(),
                 visualEffects,
                 networkRecovery is null ? null : networkRecovery.RestoreAsync,
                 listenerInspector,
                 uiModeService: new WindowsUiModeService());
 
-            window = new MainWindow { DataContext = _shell };
-            _window = window;
             _shell.RequestShowMainWindow = ShowWindow;
-            desktop.MainWindow = window;
-            window.Activated += (_, _) => _trayFlyout?.HideFlyout();
-            window.PropertyChanged += (_, change) =>
-            {
-                if (change.Property == Visual.IsVisibleProperty || change.Property == Window.WindowStateProperty)
-                {
-                    var isVisible = window.IsVisible && window.WindowState != WindowState.Minimized;
-                    _isWindowHiddenOrMinimized = !isVisible;
-                    _shell?.SetPresentationVisible(isVisible);
-                    if (!isVisible)
-                    {
-                        ScheduleTrayMemoryTrim();
-                    }
-                }
-            };
+            _shell.PropertyChanged += OnShellPropertyChanged;
+            NotificationSettingsStore.Changed += OnNotificationSettingsChanged;
             LockTierAlertService.Configure(
                 () => _window,
                 ShowWindow,
                 (page, focusApps) => _shell?.NavigateToPage(page, focusApps));
             desktop.ShutdownRequested += (_, _) => _allowExit = true;
-            window.Closing += (_, args) =>
-            {
-                if (_allowExit || _tray is null || !TraySettingsStore.Enabled)
-                {
-                    return;
-                }
-
-                // Closing with tray notifications enabled keeps LockTier in the notification area so
-                // an alert can still be shown next to the clock.
-                args.Cancel = true;
-                window.Hide();
-            };
-
-            _shell.SetPresentationVisible(window.IsVisible && window.WindowState != WindowState.Minimized);
-            _shell.Start();
-            StartNetworkRecovery(networkRecovery);
 
             var autostartArgument = HasArgument(arguments, "--autostart");
             var startMinimized = HasArgument(arguments, "--start-minimized") ||
                                  (autostartArgument && new StartupSettingsStore().Load().StartMinimized);
 
-            window.Show();
-            CreateTrayIcon(desktop);
+            StartNetworkRecovery(networkRecovery);
+
+            if (startMinimized)
+            {
+                // True zero-flash silent boot: skip MainWindow XAML parsing and theme JPEG decoding
+                // until the user explicitly opens the window from the tray or a second launch.
+                _isWindowHiddenOrMinimized = true;
+                _shell.SetPresentationVisible(false);
+                _shell.Start();
+                CreateTrayIcon(desktop);
+            }
+            else
+            {
+                var window = EnsureMainWindow(desktop);
+                _isWindowHiddenOrMinimized = false;
+                _shell.SetPresentationVisible(true);
+                _shell.Start();
+                window.Show();
+                CreateTrayIcon(desktop);
+            }
+
             (SingleInstance ?? _ownedFallbackInstance)?.StartListening(ShowWindow);
-            _moduleWindowHider = new ModuleWindowHider();
-            _moduleWindowHider.Start();
+            if (HasOptionalModuleDirectories())
+            {
+                _moduleWindowHider = new ModuleWindowHider();
+                _moduleWindowHider.Start();
+            }
+
             _storageMaintenance = ModuleStorageMaintenance.StartPeriodic();
             StartPeriodicTrayMemoryTrim();
 
-            if (_tray is null)
+            if (!string.IsNullOrWhiteSpace(_serviceHost.FallbackNotice))
             {
-                // Some shells need the main window to exist before a tray icon can register.
-                Dispatcher.UIThread.Post(async () =>
+                var fallbackNotice = _serviceHost.FallbackNotice;
+                Dispatcher.UIThread.Post(() =>
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(3)).ConfigureAwait(true);
-                    if (_tray is null && !_exiting)
+                    if (!_exiting)
                     {
-                        CreateTrayIcon(desktop);
+                        LockTierAlertService.Show(
+                            "Read-only monitor mode",
+                            fallbackNotice,
+                            force: true,
+                            page: typeof(SettingsPageViewModel));
                     }
                 });
             }
 
-            if (startMinimized && _tray is not null)
+            if (_tray is null)
             {
-                // The desktop lifetime shows MainWindow right after framework initialization, so
-                // hiding here would be undone. Post the hide to run once startup has finished.
-                Dispatcher.UIThread.Post(window.Hide, DispatcherPriority.Loaded);
+                // Explorer/shell startup race: retry with bounded exponential backoff up to 60s.
+                // Only if the tray is still unavailable after 60s, show the window so the app is never unreachable.
+                Dispatcher.UIThread.Post(async () =>
+                {
+                    try
+                    {
+                        foreach (var delaySeconds in TrayRetryBackoffSeconds)
+                        {
+                            await Task.Delay(TimeSpan.FromSeconds(delaySeconds)).ConfigureAwait(true);
+                            if (_exiting || _tray is not null)
+                            {
+                                return;
+                            }
+
+                            CreateTrayIcon(desktop);
+                            if (_tray is not null)
+                            {
+                                return;
+                            }
+                        }
+
+                        if (_tray is null && !_exiting)
+                        {
+                            ShowWindow();
+                        }
+                    }
+#pragma warning disable CA1031 // Guard async UI-thread dispatch from unobserved crashes.
+                    catch (Exception)
+#pragma warning restore CA1031
+                    {
+                    }
+                });
             }
 
-            if (!startMinimized && !autostartArgument && !OnboardingStore.IsCompleted)
+            if (!startMinimized && !autostartArgument && !OnboardingStore.IsCompleted && _window is { } firstRunWindow)
             {
                 Dispatcher.UIThread.Post(async () =>
                 {
-                    if (!_exiting)
+                    try
                     {
-                        await FirstRunDialog.ShowAsync(window, protector, listenerInspector).ConfigureAwait(true);
+                        if (!_exiting)
+                        {
+                            await FirstRunDialog.ShowAsync(firstRunWindow, protector, listenerInspector).ConfigureAwait(true);
+                        }
+                    }
+#pragma warning disable CA1031 // Guard async UI-thread dispatch from unobserved crashes.
+                    catch (Exception)
+#pragma warning restore CA1031
+                    {
                     }
                 });
             }
@@ -392,22 +428,146 @@ public partial class App : Application
         arguments.Any(argument =>
             string.Equals(argument, expected, StringComparison.OrdinalIgnoreCase));
 
-    private void ShowWindow() => Dispatcher.UIThread.Post(() =>
+    private static bool HasOptionalModuleDirectories()
     {
-        if (_window is null || _exiting)
+        try
+        {
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrWhiteSpace(localAppData))
+            {
+                return false;
+            }
+
+            var modulesRoot = Path.Combine(localAppData, "LockTier", "modules");
+            var hermesRoot = Path.Combine(localAppData, "hermes");
+            return Directory.Exists(modulesRoot) || Directory.Exists(hermesRoot);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private MainWindow EnsureMainWindow(IClassicDesktopStyleApplicationLifetime desktop)
+    {
+        if (_window is not null)
+        {
+            return _window;
+        }
+
+        var window = new MainWindow { DataContext = _shell };
+        _window = window;
+        desktop.MainWindow = window;
+        window.Activated += (_, _) => _trayFlyout?.HideFlyout();
+        window.PropertyChanged += (_, change) =>
+        {
+            if (change.Property == Visual.IsVisibleProperty || change.Property == Window.WindowStateProperty)
+            {
+                var isVisible = window.IsVisible && window.WindowState != WindowState.Minimized;
+                _isWindowHiddenOrMinimized = !isVisible;
+                _shell?.SetPresentationVisible(isVisible);
+                if (!isVisible)
+                {
+                    ScheduleTrayMemoryTrim();
+                }
+            }
+        };
+        window.Closing += (_, args) =>
+        {
+            if (_allowExit)
+            {
+                return;
+            }
+
+            if (_tray is null || !TraySettingsStore.Enabled)
+            {
+                _allowExit = true;
+                desktop.Shutdown();
+                return;
+            }
+
+            // Closing with Close-to-Tray enabled keeps LockTier in the notification area so
+            // an alert can still be shown next to the clock.
+            args.Cancel = true;
+            window.Hide();
+        };
+        return window;
+    }
+
+    private void OnShellPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(ShellViewModel.DefenseVisualState))
+        {
+            Dispatcher.UIThread.Post(UpdateTrayIconVisual);
+        }
+    }
+
+    private void OnNotificationSettingsChanged(object? sender, EventArgs e)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_notificationsItem is not null)
+            {
+                _notificationsItem.IsChecked = NotificationSettingsStore.Enabled;
+            }
+        });
+    }
+
+    private void UpdateTrayIconVisual()
+    {
+        if (_tray is null || _exiting)
         {
             return;
         }
 
-        _trayFlyout?.HideFlyout();
-
-        if (!_window.IsVisible)
+        try
         {
-            _window.Show();
+            var visualState = _shell?.DefenseVisualState ?? 0;
+            var variant = ActualThemeVariant;
+            var isLightTheme = variant == ThemeVariant.Light
+                || variant.InheritVariant == ThemeVariant.Light;
+            var iconUri = (isLightTheme, visualState) switch
+            {
+                (true, 2) => new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-light-active.ico"),
+                (true, 1) => new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-light-partial.ico"),
+                (true, _) => new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-light-inactive.ico"),
+                (false, 2) => new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-active.ico"),
+                (false, 1) => new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-partial.ico"),
+                _ => new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-inactive.ico"),
+            };
+            _tray.Icon = new WindowIcon(AssetLoader.Open(iconUri));
+            _tray.ToolTipText = visualState switch
+            {
+                2 => "LockTier — All Defenses Active",
+                1 => "LockTier — Partial / Degraded Protection",
+                _ => "LockTier — All Defenses Off",
+            };
+        }
+#pragma warning disable CA1031
+        catch (Exception)
+#pragma warning restore CA1031
+        {
+        }
+    }
+
+    private void ShowWindow() => Dispatcher.UIThread.Post(() =>
+    {
+        if (_exiting || _desktop is null || _shell is null)
+        {
+            return;
         }
 
-        _window.WindowState = WindowState.Normal;
-        _window.Activate();
+        var window = EnsureMainWindow(_desktop);
+        _desktop.MainWindow = window;
+        _trayFlyout?.HideFlyout();
+
+        if (!window.IsVisible)
+        {
+            window.Show();
+        }
+
+        window.WindowState = WindowState.Normal;
+        window.Activate();
     });
 
     private void ToggleTrayFlyout() => Dispatcher.UIThread.Post(() =>
@@ -496,10 +656,11 @@ public partial class App : Application
             var notificationsItem = new NativeMenuItem("Show problem notifications")
             {
                 ToggleType = MenuItemToggleType.CheckBox,
-                IsChecked = TraySettingsStore.Enabled,
+                IsChecked = NotificationSettingsStore.Enabled,
             };
             notificationsItem.Click += (_, _) =>
-                TraySettingsStore.SetEnabled(notificationsItem.IsChecked);
+                NotificationSettingsStore.SetEnabled(notificationsItem.IsChecked);
+            _notificationsItem = notificationsItem;
 
             var exitItem = new NativeMenuItem("Exit LockTier");
             exitItem.Click += (_, _) =>
@@ -561,6 +722,11 @@ public partial class App : Application
     private void Cleanup()
     {
         _exiting = true;
+        NotificationSettingsStore.Changed -= OnNotificationSettingsChanged;
+        if (_shell is not null)
+        {
+            _shell.PropertyChanged -= OnShellPropertyChanged;
+        }
         ReleaseSingleInstance();
 
         _trayFlyout?.CloseForShutdown();

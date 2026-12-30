@@ -639,8 +639,10 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
     [RelayCommand]
     private async Task BrowseNewRuleExecutableAsync()
     {
+        var extension = OperatingSystem.IsWindows() ? ".exe" : "*";
+        var filterLabel = OperatingSystem.IsWindows() ? "Executables" : "All files";
         var path = await _ui
-            .PickOpenFileAsync("Select an executable for the LockTier firewall rule", ".exe", "Executables", CancellationToken.None)
+            .PickOpenFileAsync("Select an executable for the LockTier firewall rule", extension, filterLabel, CancellationToken.None)
             .ConfigureAwait(true);
         if (path is not null)
         {

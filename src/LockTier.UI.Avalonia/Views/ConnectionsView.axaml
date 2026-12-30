@@ -125,7 +125,7 @@
                    HorizontalAlignment="Center" VerticalAlignment="Center" IsVisible="{Binding IsEmpty}" />
 
         <ScrollViewer Grid.Row="1" Grid.RowSpan="2" IsVisible="{Binding IsGroupedByApp}"
-                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
           <ItemsControl ItemsSource="{Binding Groups}">
             <ItemsControl.ItemTemplate>
               <DataTemplate>
@@ -160,10 +160,10 @@
                              controls:DataListSelection.SharedSelectedItem="{Binding $parent[UserControl].DataContext.SelectedConnection, Mode=TwoWay}"
                              MaxHeight="240"
                              Background="Transparent" BorderThickness="0"
-                             ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                             ScrollViewer.HorizontalScrollBarVisibility="Auto">
                       <ListBox.ItemTemplate>
                         <DataTemplate>
-                          <Grid ColumnDefinitions="56,52,1.1*,1.1*,110,40,82,68" Margin="0,2"
+                          <Grid ColumnDefinitions="56,52,1.1*,1.1*,110,40,82,68" MinWidth="640" Margin="0,2"
                                 Background="Transparent"
                                 ToolTip.Tip="{Binding RowTooltip}"
                                 Tag="{Binding $parent[UserControl].DataContext}">

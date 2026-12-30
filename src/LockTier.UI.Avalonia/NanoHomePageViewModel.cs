@@ -22,6 +22,7 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
     private readonly Action? _prepareForInspect;
     private bool _disposed;
     private bool _isTogglingPauseAll;
+    private bool _clipboardWasEnabledBeforePause;
 
     public NanoHomePageViewModel(
         MiniHomePageViewModel mini,
@@ -357,9 +358,16 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
                     Mini.ToggleThreatShieldModeCommand.Execute(null);
                 }
 
-                if (!Mini.IsAgentGuardBlock && Mini.ToggleAgentGuardModeCommand.CanExecute(null))
+                if (!Mini.IsSlimInstallProfile && !Mini.IsAgentGuardBlock)
                 {
-                    Mini.ToggleAgentGuardModeCommand.Execute(null);
+                    if (Mini.Agents.Security.SetBlackboxModeCommand.CanExecute("block"))
+                    {
+                        await Mini.Agents.Security.SetBlackboxModeCommand.ExecuteAsync("block").ConfigureAwait(true);
+                    }
+                    else if (Mini.ToggleAgentGuardModeCommand.CanExecute(null))
+                    {
+                        Mini.ToggleAgentGuardModeCommand.Execute(null);
+                    }
                 }
 
                 if (Mini.HasNeural && !Mini.IsNeuralOn && Mini.ToggleNeuralCommand.CanExecute(null))
@@ -371,9 +379,17 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
                 {
                     Mini.ToggleDeviceShieldCommand.Execute(null);
                 }
+                else if (_clipboardWasEnabledBeforePause && Mini.ThreatShield is { ClipboardShieldEnabled: false })
+                {
+                    Mini.ThreatShield.ClipboardShieldEnabled = true;
+                }
+
+                _clipboardWasEnabledBeforePause = false;
             }
             else
             {
+                _clipboardWasEnabledBeforePause = Mini.ThreatShield?.ClipboardShieldEnabled == true;
+
                 if (Mini.Firewall.ShieldEnabled && Mini.ToggleShieldCommand.CanExecute(null))
                 {
                     await Mini.ToggleShieldCommand.ExecuteAsync(null).ConfigureAwait(true);
@@ -383,15 +399,26 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
                 {
                     await Mini.TogglePrivacyCommand.ExecuteAsync(null).ConfigureAwait(true);
                 }
+                else if (Mini.PrivacyShield.IsProtectionOn && Mini.PrivacyShield.SetProtectionOffCommand.CanExecute(null))
+                {
+                    await Mini.PrivacyShield.SetProtectionOffCommand.ExecuteAsync(null).ConfigureAwait(true);
+                }
 
                 if (Mini.ThreatShield is { IsBlockMode: true } && Mini.ToggleThreatShieldModeCommand.CanExecute(null))
                 {
                     Mini.ToggleThreatShieldModeCommand.Execute(null);
                 }
 
-                if (Mini.IsAgentGuardBlock && Mini.ToggleAgentGuardModeCommand.CanExecute(null))
+                if (!Mini.IsSlimInstallProfile && !Mini.Agents.Security.BlackboxModeIsOff)
                 {
-                    Mini.ToggleAgentGuardModeCommand.Execute(null);
+                    if (Mini.Agents.Security.SetBlackboxModeCommand.CanExecute("off"))
+                    {
+                        await Mini.Agents.Security.SetBlackboxModeCommand.ExecuteAsync("off").ConfigureAwait(true);
+                    }
+                    else if (Mini.IsAgentGuardBlock && Mini.ToggleAgentGuardModeCommand.CanExecute(null))
+                    {
+                        Mini.ToggleAgentGuardModeCommand.Execute(null);
+                    }
                 }
 
                 if (Mini.HasNeural && Mini.IsNeuralOn && Mini.ToggleNeuralCommand.CanExecute(null))
@@ -403,7 +430,14 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
                 {
                     Mini.ToggleDeviceShieldCommand.Execute(null);
                 }
+
+                if (Mini.ThreatShield is { ClipboardShieldEnabled: true })
+                {
+                    Mini.ThreatShield.ClipboardShieldEnabled = false;
+                }
             }
+
+            Mini.SyncRadialCockpitState();
         }
         finally
         {

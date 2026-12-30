@@ -95,6 +95,14 @@ public sealed partial class DeviceShieldPageViewModel : PageViewModel, IDisposab
         LoadInitialOsPostureAsync();
     }
 
+    public string SecretStoreLabel => PlatformText.SecretStoreShort;
+
+    public string VaultDescriptionText =>
+        $"Encrypts API keys locally (AES-256-GCM + {PlatformText.SecretStoreShort}) and exposes safe lt_vault_ placeholders to agents (hover for details).";
+
+    public string VaultTooltipText =>
+        $"Stores your real API keys encrypted locally using AES-256-GCM + {PlatformText.SecretStore}. Give AI coding agents only the safe placeholder (lt_vault_alias) — the real key is injected strictly at outbound HTTPS egress by the Local AI Gateway and scrubbed from responses.";
+
     [ObservableProperty]
     private int _selectedTabIndex;
 
@@ -914,24 +922,47 @@ public sealed partial class DeviceShieldPageViewModel : PageViewModel, IDisposab
             _gatewayEngine = engine;
             _gatewayCts = cts;
             GatewayAuthToken = token;
-            IsGatewayRunning = true;
-            GatewayStatusMessage =
-                $"Running on {listen} → {upstreamUri.Host} (DLP, Secret Vault, Payment Guard & Runtime Shields active).";
+            IsGatewayRunning = false;
+            GatewayStatusMessage = $"Starting local AI Gateway on {listen}…";
 
             _gatewayTask = Task.Run(async () =>
             {
                 try
                 {
-                    await engine.RunHttpListenerAsync(listen, TextWriter.Null, cts.Token).ConfigureAwait(false);
+                    await engine.RunHttpListenerAsync(
+                        listen,
+                        TextWriter.Null,
+                        onListening: () => Dispatcher.UIThread.Post(() =>
+                        {
+                            if (_disposed || !ReferenceEquals(_gatewayEngine, engine))
+                            {
+                                return;
+                            }
+
+                            IsGatewayRunning = true;
+                            GatewayStatusMessage =
+                                $"Running on {listen} → {upstreamUri.Host} (DLP, Secret Vault, Payment Guard & Runtime Shields active).";
+                        }),
+                        cts.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
                 }
                 catch (Exception ex)
                 {
+                    try { engine.Dispose(); } catch { }
+                    try { cts.Dispose(); } catch { }
                     Dispatcher.UIThread.Post(() =>
                     {
                         if (_disposed) return;
+                        if (ReferenceEquals(_gatewayEngine, engine))
+                        {
+                            _gatewayEngine = null;
+                            _gatewayCts = null;
+                            _gatewayTask = null;
+                            GatewayAuthToken = string.Empty;
+                        }
+
                         IsGatewayRunning = false;
                         GatewayStatusMessage = $"Gateway stopped: {ex.Message}";
                     });

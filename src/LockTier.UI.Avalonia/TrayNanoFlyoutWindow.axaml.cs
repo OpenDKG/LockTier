@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Platform;
 
 namespace LockTier.UI.Avalonia;
 
@@ -157,7 +159,7 @@ public partial class TrayNanoFlyoutWindow : Window
     {
         try
         {
-            var screen = Screens?.Primary;
+            var screen = ResolveTargetScreen();
             if (screen is null)
             {
                 return;
@@ -184,6 +186,47 @@ public partial class TrayNanoFlyoutWindow : Window
             // Headless test host or unavailable screen bounds.
         }
     }
+
+    private Screen? ResolveTargetScreen()
+    {
+        if (Screens is null)
+        {
+            return null;
+        }
+
+        if (TryGetCursorPixelPoint(out var cursorPoint))
+        {
+            var cursorScreen = Screens.ScreenFromPoint(cursorPoint);
+            if (cursorScreen is not null)
+            {
+                return cursorScreen;
+            }
+        }
+
+        return Screens.ScreenFromWindow(this) ?? Screens.Primary;
+    }
+
+    private static bool TryGetCursorPixelPoint(out PixelPoint point)
+    {
+        if (OperatingSystem.IsWindows() && GetCursorPos(out var nativePoint))
+        {
+            point = new PixelPoint(nativePoint.X, nativePoint.Y);
+            return true;
+        }
+
+        point = default;
+        return false;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out NativePoint lpPoint);
 
     private void OnFlyoutDeactivated(object? sender, EventArgs e)
     {

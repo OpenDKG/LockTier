@@ -17,6 +17,7 @@ public sealed partial class SimpleHomePageViewModel : PageViewModel, IActivatabl
     private const int MaxRecentAgentEntries = 15;
     private bool _isActive = true;
     private bool _agentActivitySyncQueued;
+    private InstallProfileSnapshot _installProfile = InstallProfileStore.Load();
 
     private readonly Action _openFirewall;
     private readonly Action _openPrivacyOverview;
@@ -110,28 +111,69 @@ public sealed partial class SimpleHomePageViewModel : PageViewModel, IActivatabl
 
     public bool HasAgentActivity => RecentAgentActivity.Count > 0;
 
+    public bool IsSlimInstallProfile => _installProfile.IsSlim;
+
+    public bool IsAiOnlyInstallProfile => _installProfile.IsAiOnly;
+
+    public bool ShowAgentShieldCard => !IsSlimInstallProfile;
+
+    public bool ShowFirewallAndPrivacyCards => !IsAiOnlyInstallProfile;
+
+    internal void RefreshInstallProfile(InstallProfileSnapshot? snapshot = null)
+    {
+        _installProfile = snapshot ?? InstallProfileStore.Load();
+        OnPropertyChanged(nameof(IsSlimInstallProfile));
+        OnPropertyChanged(nameof(IsAiOnlyInstallProfile));
+        OnPropertyChanged(nameof(ShowAgentShieldCard));
+        OnPropertyChanged(nameof(ShowFirewallAndPrivacyCards));
+        if (IsSlimInstallProfile && string.Equals(SelectedShieldId, "agent", StringComparison.OrdinalIgnoreCase))
+        {
+            SelectedShieldId = null;
+        }
+        else if (IsAiOnlyInstallProfile &&
+                 (string.Equals(SelectedShieldId, "firewall", StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(SelectedShieldId, "privacy", StringComparison.OrdinalIgnoreCase)))
+        {
+            SelectedShieldId = null;
+        }
+
+        BroadcastAllChildProperties();
+    }
+
     public bool IsShieldActive => Firewall.ProtectionKnown && Firewall.ShieldEnabled;
 
-    public bool IsFullyProtected => Firewall.ShieldLevel == EnforcementLevel.Protected && PrivacyShield.Enabled;
+    public bool IsFullyProtected => IsAiOnlyInstallProfile
+        ? Agents.Security.BlackboxModeIsBlock &&
+          (ThreatShield is null || ThreatShield.IsBlockMode) &&
+          (Neural is null || Neural.IsNeuralOn)
+        : Firewall.ShieldLevel == EnforcementLevel.Protected && PrivacyShield.Enabled;
 
     /// <summary>Shield on, but the platform filter has not proven enforcement (off Windows only).</summary>
-    public bool IsShieldUnverified => Firewall.ShieldLevel == EnforcementLevel.Degraded;
+    public bool IsShieldUnverified => !IsAiOnlyInstallProfile && Firewall.ShieldLevel == EnforcementLevel.Degraded;
 
-    public string HeroBadgeText => !Firewall.ProtectionKnown
-        ? "STATUS UNKNOWN"
-        : IsShieldUnverified
-            ? "NOT VERIFIED"
-            : Firewall.ShieldEnabled
-            ? ShieldOnTitle(Firewall.VerifiedByOs, PrivacyShield.Enabled).Badge
-            : "MONITORING ONLY";
+    public string HeroBadgeText => IsAiOnlyInstallProfile
+        ? (IsFullyProtected ? "AI-ONLY ACTIVE" : RingActiveCount > 0 ? "AI-ONLY PARTIAL" : "AI-ONLY PAUSED")
+        : !Firewall.ProtectionKnown
+            ? "STATUS UNKNOWN"
+            : IsShieldUnverified
+                ? "NOT VERIFIED"
+                : Firewall.ShieldEnabled
+                    ? ShieldOnTitle(Firewall.VerifiedByOs, PrivacyShield.Enabled).Badge
+                    : "MONITORING ONLY";
 
-    public string HeroHeadlineText => !Firewall.ProtectionKnown
-        ? "Protection status is unknown"
-        : IsShieldUnverified
-            ? "Shield is on, blocking is not verified"
-            : Firewall.ShieldEnabled
-            ? ShieldOnTitle(Firewall.VerifiedByOs, PrivacyShield.Enabled).Headline
-            : "Firewall protection is off";
+    public string HeroHeadlineText => IsAiOnlyInstallProfile
+        ? (IsFullyProtected
+            ? "AI Security Suite is active"
+            : RingActiveCount > 0
+                ? "AI-Only protection is partially active"
+                : "AI-Only protection is paused")
+        : !Firewall.ProtectionKnown
+            ? "Protection status is unknown"
+            : IsShieldUnverified
+                ? "Shield is on, blocking is not verified"
+                : Firewall.ShieldEnabled
+                    ? ShieldOnTitle(Firewall.VerifiedByOs, PrivacyShield.Enabled).Headline
+                    : "Firewall protection is off";
 
     /// <summary>Badge and headline while the shield is on. "Protected" needs a verified OS result.</summary>
     internal static (string Badge, string Headline) ShieldOnTitle(bool? verified, bool privacyShield) =>
@@ -141,15 +183,19 @@ public sealed partial class SimpleHomePageViewModel : PageViewModel, IActivatabl
                 : ("SHIELD ACTIVE", "Firewall Shield is protecting your apps")
             : (privacyShield ? "SETTINGS ON" : "SHIELD ACTIVE", "Protection settings on");
 
-    public string HeroSummaryText => !Firewall.ProtectionKnown
-        ? "LockTier could not read the local service, so it cannot confirm whether Shield is on. Open Firewall to check."
-        : IsShieldUnverified
-            ? $"LockTier Shield is on, but {PlatformText.FilterName} has not confirmed enforcement yet ({Firewall.Enforcement.NotVerifiedReason}). Open Firewall to check."
-            : Firewall.ShieldEnabled
-            ? (PrivacyShield.Enabled
-                ? "LockTier Shield monitors outbound apps (blocked apps stay blocked on future attempts) and Privacy Shield is actively filtering ads and trackers."
-                : "LockTier Shield monitors outbound apps and enforces your Allow or Block rules. You can also turn on the Ad & Tracker Blocker below.")
-            : "LockTier is monitoring internet usage in read-only mode. Turn on Firewall Shield to control which apps may connect.";
+    public string HeroSummaryText => IsAiOnlyInstallProfile
+        ? (IsFullyProtected
+            ? "AI-Only profile is active: AI Agent Guard, Threat Guard, Neural AI, and Device Shield are protecting your workstation. OS Firewall and system DNS edits remain disabled for zero EDR conflict."
+            : "AI-Only profile omits OS Firewall and system DNS edits for zero EDR conflict. Enable AI Agent Guard, Threat Guard, and Neural AI below for full AI-Only protection.")
+        : !Firewall.ProtectionKnown
+            ? "LockTier could not read the local service, so it cannot confirm whether Shield is on. Open Firewall to check."
+            : IsShieldUnverified
+                ? $"LockTier Shield is on, but {PlatformText.FilterName} has not confirmed enforcement yet ({Firewall.Enforcement.NotVerifiedReason}). Open Firewall to check."
+                : Firewall.ShieldEnabled
+                    ? (PrivacyShield.Enabled
+                        ? "LockTier Shield monitors outbound apps (blocked apps stay blocked on future attempts) and Privacy Shield is actively filtering ads and trackers."
+                        : "LockTier Shield monitors outbound apps and enforces your Allow or Block rules. You can also turn on the Ad & Tracker Blocker below.")
+                    : "LockTier is monitoring internet usage in read-only mode. Turn on Firewall Shield to control which apps may connect.";
 
     public string ShieldButtonText => !Firewall.ProtectionKnown
         ? "Check Firewall"

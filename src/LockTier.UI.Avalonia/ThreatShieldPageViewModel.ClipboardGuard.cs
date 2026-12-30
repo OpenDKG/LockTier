@@ -96,6 +96,44 @@ public sealed partial class ThreatShieldPageViewModel
         return TimeSpan.FromSeconds(2);
     }
 
+    internal static TimeSpan GetLinuxClipboardPollDelay(bool isWindowVisible, int consecutiveUnchangedReads)
+    {
+        if (!isWindowVisible)
+        {
+            return consecutiveUnchangedReads >= 5
+                ? TimeSpan.FromSeconds(10)
+                : TimeSpan.FromSeconds(5);
+        }
+
+        return consecutiveUnchangedReads switch
+        {
+            < 5 => TimeSpan.FromSeconds(1),
+            < 15 => TimeSpan.FromSeconds(2),
+            < 30 => TimeSpan.FromSeconds(4),
+            _ => TimeSpan.FromSeconds(5),
+        };
+    }
+
+    private static bool IsDesktopWindowVisible()
+    {
+        try
+        {
+            if (global::Avalonia.Application.Current?.ApplicationLifetime is
+                global::Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop)
+            {
+                var main = desktop.MainWindow;
+                return main is not null &&
+                       main.IsVisible &&
+                       main.WindowState != global::Avalonia.Controls.WindowState.Minimized;
+            }
+        }
+        catch
+        {
+        }
+
+        return true;
+    }
+
     internal static TimeSpan GetCryptoClipperWindow(bool isLinux) =>
         isLinux ? TimeSpan.FromSeconds(3) : TimeSpan.FromSeconds(5);
 
@@ -155,12 +193,16 @@ public sealed partial class ThreatShieldPageViewModel
             OperatingSystem.IsMacOS(),
             OperatingSystem.IsLinux());
         var clipperWindow = GetCryptoClipperWindow(OperatingSystem.IsLinux());
+        var linuxConsecutiveUnchanged = 0;
 
         while (!ct.IsCancellationRequested && !_disposed)
         {
             try
             {
-                await Task.Delay(pollDelay, ct).ConfigureAwait(false);
+                var currentDelay = OperatingSystem.IsLinux()
+                    ? GetLinuxClipboardPollDelay(IsDesktopWindowVisible(), linuxConsecutiveUnchanged)
+                    : pollDelay;
+                await Task.Delay(currentDelay, ct).ConfigureAwait(false);
                 if (_disposed || ct.IsCancellationRequested) break;
                 if (!ClipboardShieldEnabled) continue;
 
@@ -183,8 +225,14 @@ public sealed partial class ThreatShieldPageViewModel
                 var current = ClipboardClickFixGuard.TryReadOsClipboardText();
                 if (string.IsNullOrWhiteSpace(current) || string.Equals(current, lastText, StringComparison.Ordinal))
                 {
+                    if (OperatingSystem.IsLinux() && linuxConsecutiveUnchanged < 100)
+                    {
+                        linuxConsecutiveUnchanged++;
+                    }
                     continue;
                 }
+
+                linuxConsecutiveUnchanged = 0;
 
                 lastText = current;
                 if (ClipboardClickFixGuard.ConsumeInternalUiCopyOnce(current) ||

@@ -71,6 +71,8 @@ public sealed partial class SettingsPageViewModel : PageViewModel, IDisposable
 
         _theme.Changed += OnThemeChanged;
         FontPresetStore.Changed += OnFontPresetStoreChanged;
+        TraySettingsStore.Changed += OnTraySettingsStoreChanged;
+        NotificationSettingsStore.Changed += OnNotificationSettingsStoreChanged;
         CurrentThemeText = ThemeLabel(_theme.Current);
         _visualEffects.Changed += OnVisualEffectsChanged;
         CurrentVisualEffectsText = VisualEffectsText();
@@ -512,9 +514,61 @@ public sealed partial class SettingsPageViewModel : PageViewModel, IDisposable
         UpdateStartupStatus();
     }
 
+    private void OnTraySettingsStoreChanged(object? sender, EventArgs e)
+    {
+        void Sync()
+        {
+            _updatingStartup = true;
+            try
+            {
+                TrayNotificationsEnabled = TraySettingsStore.Enabled;
+            }
+            finally
+            {
+                _updatingStartup = false;
+            }
+        }
+
+        if (global::Avalonia.Application.Current is not null && !global::Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+        {
+            global::Avalonia.Threading.Dispatcher.UIThread.Post(Sync);
+        }
+        else
+        {
+            Sync();
+        }
+    }
+
+    private void OnNotificationSettingsStoreChanged(object? sender, EventArgs e)
+    {
+        void Sync()
+        {
+            _updatingStartup = true;
+            try
+            {
+                NotificationsEnabled = NotificationSettingsStore.Enabled;
+            }
+            finally
+            {
+                _updatingStartup = false;
+            }
+        }
+
+        if (global::Avalonia.Application.Current is not null && !global::Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+        {
+            global::Avalonia.Threading.Dispatcher.UIThread.Post(Sync);
+        }
+        else
+        {
+            Sync();
+        }
+    }
+
     public void Dispose()
     {
         FontPresetStore.Changed -= OnFontPresetStoreChanged;
+        TraySettingsStore.Changed -= OnTraySettingsStoreChanged;
+        NotificationSettingsStore.Changed -= OnNotificationSettingsStoreChanged;
         _theme.Changed -= OnThemeChanged;
         _visualEffects.Changed -= OnVisualEffectsChanged;
         if (_ownsUpdateChecker)

@@ -344,12 +344,11 @@
               </DataTemplate>
             </ListBox.ItemTemplate>
           </ListBox>
+              <controls:LockTierSelectableTextBlock Grid.Row="2" Text="{Binding EmptyRulesText}" TextWrapping="Wrap" Foreground="{DynamicResource LockTier.TextMuted}"
+                         FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="16,20"
+                         IsVisible="{Binding IsEmpty}" />
             </Grid>
           </ScrollViewer>
-
-          <controls:LockTierSelectableTextBlock Grid.Row="1" Text="{Binding EmptyRulesText}" TextWrapping="Wrap" Foreground="{DynamicResource LockTier.TextMuted}"
-                     FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center"
-                     IsVisible="{Binding IsEmpty}" />
         </Grid>
       </Border>
 
@@ -360,7 +359,7 @@
         <StackPanel Spacing="10">
             <controls:LockTierSelectableTextBlock Text="Rule defaults" Classes="section-title" />
             <controls:LockTierSelectableTextBlock Text="{Binding DefaultsStatusText}" FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
-            <WrapPanel>
+            <WrapPanel IsVisible="{Binding ShowProfiles}">
               <CheckBox Content="Domain" Margin="0,0,12,0" IsVisible="{Binding ShowProfiles}" IsChecked="{Binding DefaultDomain}" Foreground="{DynamicResource LockTier.TextPrimary}" />
               <CheckBox Content="Private" Margin="0,0,12,0" IsVisible="{Binding ShowProfiles}" IsChecked="{Binding DefaultPrivate}" Foreground="{DynamicResource LockTier.TextPrimary}" />
               <CheckBox Content="Public" IsVisible="{Binding ShowProfiles}" IsChecked="{Binding DefaultPublic}" Foreground="{DynamicResource LockTier.TextPrimary}" />

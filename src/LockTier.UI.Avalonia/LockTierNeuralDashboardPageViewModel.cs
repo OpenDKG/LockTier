@@ -2847,7 +2847,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     private string _latencyP50Text = "—";
 
     [ObservableProperty]
-    private string _modelBundleSummaryText = "ECDSA P-256 signed behavioral model not synced yet. Click 'Update Model' to fetch the signed v1.1.0 package (~4.9 MB).";
+    private string _modelBundleSummaryText = "ECDSA P-256 signed behavioral model not synced yet. Click 'Update Model' to fetch the signed Dual-Specialist v2 package (~6.2 MB).";
 
     [ObservableProperty]
     private string _copyStatusText = string.Empty;
@@ -3106,6 +3106,8 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         SaveSettings();
         if (value)
         {
+            _consecutiveCrashRestarts = 0;
+            _sidecarUnavailableForSession = false;
             StatusBadge = "STARTING";
             _ = StartNeuralAsync();
         }
@@ -3406,7 +3408,32 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         }
     }
 
+    internal const int MaxConsecutiveCrashRestarts = 3;
+
     private int _autoRestartInFlight;
+    private int _consecutiveCrashRestarts;
+    private bool _sidecarUnavailableForSession;
+
+    internal int ConsecutiveCrashRestarts => _consecutiveCrashRestarts;
+
+    internal static TimeSpan GetCrashRestartBackoff(int attemptNumber) =>
+        TimeSpan.FromSeconds(Math.Pow(2, Math.Clamp(attemptNumber, 1, MaxConsecutiveCrashRestarts)));
+
+    internal static bool IsPermanentUnavailableMessage(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return false;
+        }
+
+        return message.Contains("not found", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("missing", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("signed bundle", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("model bundle", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("binary", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("sidecar", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("signature", StringComparison.OrdinalIgnoreCase);
+    }
 
     [RelayCommand]
     private async Task RefreshHealthAsync()
@@ -3457,6 +3484,8 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         var health = await _client.GetHealthAsync().ConfigureAwait(true);
         if (health.Running)
         {
+            _consecutiveCrashRestarts = 0;
+            _sidecarUnavailableForSession = false;
             _activeModelVersion = string.IsNullOrWhiteSpace(health.ModelVersion) ? _activeModelVersion : health.ModelVersion;
             StatusBadge = $"RUNNING · v{_activeModelVersion}";
             StatusText = EdgeJudgeEnabled
@@ -3472,6 +3501,11 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         else if (!NeuralEnabled)
         {
             StatusBadge = "OFF";
+            LatencyP50Text = "—";
+        }
+        else if (_sidecarUnavailableForSession || _consecutiveCrashRestarts >= MaxConsecutiveCrashRestarts)
+        {
+            StatusBadge = "UNAVAILABLE";
             LatencyP50Text = "—";
         }
         else
@@ -3492,7 +3526,25 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     {
         try
         {
-            if (!_settingsStore.Load().Enabled)
+            if (_disposed || _sidecarUnavailableForSession || !_settingsStore.Load().Enabled)
+            {
+                return;
+            }
+
+            if (_consecutiveCrashRestarts >= MaxConsecutiveCrashRestarts)
+            {
+                StatusBadge = "UNAVAILABLE";
+                LatencyP50Text = "—";
+                StatusText = $"LockTier Neural stopped after {MaxConsecutiveCrashRestarts} consecutive restart attempts. Click Test or toggle Neural off/on to retry.";
+                RaiseModeProperties();
+                return;
+            }
+
+            var attempt = ++_consecutiveCrashRestarts;
+            var backoff = GetCrashRestartBackoff(attempt);
+            await Task.Delay(backoff).ConfigureAwait(true);
+
+            if (_disposed || !NeuralEnabled || !_settingsStore.Load().Enabled)
             {
                 return;
             }
@@ -3997,9 +4049,27 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
                 return;
             }
 
-            StatusBadge = started ? $"RUNNING · v{_activeModelVersion}" : "UNAVAILABLE";
+            if (!started)
+            {
+                StatusBadge = "UNAVAILABLE";
+                ActionStatus = message;
+                HasActionStatus = true;
+                LatencyP50Text = "—";
+                StatusText = message;
+                if (IsPermanentUnavailableMessage(message))
+                {
+                    _sidecarUnavailableForSession = true;
+                }
+
+                RaiseModeProperties();
+                return;
+            }
+
+            _consecutiveCrashRestarts = 0;
+            _sidecarUnavailableForSession = false;
+            StatusBadge = $"RUNNING · v{_activeModelVersion}";
             ActionStatus = message;
-            HasActionStatus = !started;
+            HasActionStatus = false;
             await RefreshHealthAsync().ConfigureAwait(true);
         }
         catch (Exception ex)
@@ -4007,6 +4077,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             StatusBadge = "UNAVAILABLE";
             ActionStatus = $"Could not start LockTier Neural: {ex.Message}";
             HasActionStatus = true;
+            LatencyP50Text = "—";
             RaiseModeProperties();
         }
     }

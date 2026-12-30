@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using Microsoft.Win32;
 
 namespace LockTier.Desktop.Avalonia.Windows;
 
@@ -12,10 +13,19 @@ namespace LockTier.Desktop.Avalonia.Windows;
 /// </summary>
 internal sealed class BundledServiceHost : IDisposable
 {
+    private const string ServiceRegistryKeyPath = @"SYSTEM\CurrentControlSet\Services\LockTier";
+
     private Process? _owned;
+
+    /// <summary>
+    /// Non-null when the desktop fell back to read-only in-process monitoring because the installed
+    /// Windows service is stopped or starting the bundled service was not permitted for this user.
+    /// </summary>
+    public string? FallbackNotice { get; private set; }
 
     public bool TryStart()
     {
+        FallbackNotice = null;
         var servicePath = Path.Combine(AppContext.BaseDirectory, "LockTier.Service.exe");
         if (!File.Exists(servicePath))
         {
@@ -26,9 +36,20 @@ internal sealed class BundledServiceHost : IDisposable
 
         // An installed Windows service owns the pipe. Starting a second, interactive copy next to
         // it would create two pipe servers and two history writers, so never spawn in that case.
+        // Check via fast Registry lookup (~0.1 ms) instead of spawning sc.exe on the UI thread.
         if (IsServiceRegistered())
         {
-            return true;
+            if (HasRunningServiceProcess())
+            {
+                return true;
+            }
+
+            // Installed service is currently stopped; a non-admin standard user cannot start it
+            // without UAC, so fall back gracefully to read-only IpHelperConnectionSource.
+            FallbackNotice =
+                "LockTier Windows service is installed but stopped — running in read-only monitor mode. " +
+                "Start the LockTier service as administrator for full firewall enforcement.";
+            return false;
         }
 
         if (HasRunningServiceProcess())
@@ -48,10 +69,12 @@ internal sealed class BundledServiceHost : IDisposable
 
             return _owned is not null;
         }
-#pragma warning disable CA1031 // A missing service must fall back to in-process monitoring.
+#pragma warning disable CA1031 // A missing or unauthorized service must fall back to in-process monitoring.
         catch (Exception)
 #pragma warning restore CA1031
         {
+            FallbackNotice =
+                "LockTier background service could not be started under this account — running in read-only monitor mode.";
             return false;
         }
     }
@@ -72,23 +95,13 @@ internal sealed class BundledServiceHost : IDisposable
     {
         try
         {
-            using var process = Process.Start(new ProcessStartInfo
-            {
-                FileName = Path.Combine(Environment.SystemDirectory, "sc.exe"),
-                Arguments = "query LockTier",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            });
-
-            if (process is null)
+            if (!OperatingSystem.IsWindows())
             {
                 return false;
             }
 
-            process.WaitForExit(5000);
-            return process.ExitCode == 0;
+            using var key = Registry.LocalMachine.OpenSubKey(ServiceRegistryKeyPath, writable: false);
+            return key is not null;
         }
 #pragma warning disable CA1031 // Detection is best-effort; a failure means "not installed".
         catch (Exception)

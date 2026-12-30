@@ -16,7 +16,7 @@ namespace LockTier.UI.Avalonia;
 /// First-run component picker. Nothing is downloaded or installed until the operator accepts the
 /// terms and presses Apply; Skip changes no component and only records the onboarding decision.
 /// </summary>
-public sealed class FirstRunDialog : Window
+public sealed class FirstRunDialog : Window, IDisposable
 {
     private static IBrush BackgroundBrush => LockTierDialogTheme.WindowBackground;
     private static IBrush SurfaceBrush => LockTierDialogTheme.Surface;
@@ -45,7 +45,10 @@ public sealed class FirstRunDialog : Window
         Classes = { "primary" },
     };
     private readonly IApiKeyProtector _protector;
+    private Bitmap? _logoBitmap;
+    private Image? _logoImage;
     private bool _accepted;
+    private bool _skipped;
 
     public FirstRunDialog(IApiKeyProtector protector)
     {
@@ -86,12 +89,18 @@ public sealed class FirstRunDialog : Window
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(6),
         };
-        skip.Click += (_, _) => Close();
+        skip.Click += (_, _) =>
+        {
+            _skipped = true;
+            Close();
+        };
 
         Content = BuildContent(skip);
     }
 
     public bool Accepted => _accepted;
+
+    public bool Skipped => _skipped;
 
     internal CheckBox BlackboxOption => _blackbox;
 
@@ -119,6 +128,24 @@ public sealed class FirstRunDialog : Window
         }
     }
 
+    protected override void OnClosed(EventArgs e)
+    {
+        Dispose();
+        base.OnClosed(e);
+    }
+
+    public void Dispose()
+    {
+        if (_logoImage is not null)
+        {
+            _logoImage.Source = null;
+            _logoImage = null;
+        }
+
+        _logoBitmap?.Dispose();
+        _logoBitmap = null;
+    }
+
     public static async Task<bool> ShowAsync(
         Window owner,
         IApiKeyProtector protector,
@@ -128,7 +155,11 @@ public sealed class FirstRunDialog : Window
         await dialog.ShowDialog(owner).ConfigureAwait(true);
         if (!dialog.Accepted)
         {
-            OnboardingStore.Save(new OnboardingSettings(true, true, false, false));
+            if (dialog.Skipped)
+            {
+                OnboardingStore.Save(new OnboardingSettings(true, true, false, false));
+            }
+
             return false;
         }
 
@@ -179,22 +210,22 @@ public sealed class FirstRunDialog : Window
         return true;
     }
 
-    private ScrollViewer BuildContent(Button skip)
+    private Grid BuildContent(Button skip)
     {
-        var panel = new StackPanel { Spacing = 12, Margin = new Thickness(24) };
-        Bitmap logoBitmap;
+        var panel = new StackPanel { Spacing = 12, Margin = new Thickness(24, 24, 24, 16) };
         using (var logoStream = AssetLoader.Open(new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-lockup-active.png")))
         {
-            logoBitmap = new Bitmap(logoStream);
+            _logoBitmap = new Bitmap(logoStream);
         }
 
-        panel.Children.Add(new Image
+        _logoImage = new Image
         {
-            Source = logoBitmap,
+            Source = _logoBitmap,
             Width = 220,
             HorizontalAlignment = HorizontalAlignment.Left,
             Margin = new Thickness(0, 0, 0, 4),
-        });
+        };
+        panel.Children.Add(_logoImage);
         panel.Children.Add(new SelectableTextBlock
         {
             Text = "Set up LockTier",
@@ -232,16 +263,43 @@ public sealed class FirstRunDialog : Window
                 FontSize = 11,
                 TextWrapping = TextWrapping.Wrap,
             }));
-        panel.Children.Add(_accept);
-        panel.Children.Add(new StackPanel
+        var bodyScroll = new ScrollViewer
         {
-            Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Spacing = 8,
-            Children = { skip, _apply },
-        });
+            Content = panel,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        };
+        Grid.SetRow(bodyScroll, 0);
 
-        return new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var footer = new Border
+        {
+            BorderBrush = BorderBrushStatic,
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Background = BackgroundBrush,
+            Padding = new Thickness(24, 12, 24, 16),
+            Child = new StackPanel
+            {
+                Spacing = 10,
+                Children =
+                {
+                    _accept,
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        HorizontalAlignment = HorizontalAlignment.Right,
+                        Spacing = 8,
+                        Children = { skip, _apply },
+                    },
+                },
+            },
+        };
+        Grid.SetRow(footer, 1);
+
+        return new Grid
+        {
+            RowDefinitions = new RowDefinitions("*,Auto"),
+            Children = { bodyScroll, footer },
+        };
     }
 
     private static Border Card(string title, params Control[] children)
