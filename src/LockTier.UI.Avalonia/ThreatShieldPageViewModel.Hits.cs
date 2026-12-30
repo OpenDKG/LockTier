@@ -368,6 +368,10 @@ public sealed partial class ThreatShieldPageViewModel
         OnPropertyChanged(nameof(ModeBadge));
         OnPropertyChanged(nameof(ModeDescription));
         OnPropertyChanged(nameof(CompactSummaryText));
+        if (_isServiceRuntimeGuardsActive && !_disposed)
+        {
+            _ = PushUserRuntimeGuardsConfigAsync(_backgroundCts.Token);
+        }
     }
 
     internal void SelectLatestMatchingHit(string? indicator)
