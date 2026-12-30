@@ -179,7 +179,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     private readonly NeuralGuardClient _client;
     private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
     private static readonly Regex LocalFilePathRx = new(
-        @"(?<path>(?:[A-Za-z]:\\[^\r\n""'<>|]+?\.(?:exe|dll|ps1|bat|cmd|vbs|js|msi|scr|sh|py))|(?:/(?:Users|home|tmp|var/tmp)/[^\s""'<>|]+?\.(?:ps1|sh|py|bin|elf|app|dmg|pkg)))",
+        @"(?<path>(?:[A-Za-z]:\\[^\r\n""'<>|]+?\.(?:exe|dll|ps1|bat|cmd|vbs|js|msi|scr|sh|py))|(?:/(?:Users|home|tmp|private/tmp|var/tmp|var/folders|opt)/[^\s""'<>|]+?\.(?:ps1|sh|py|bin|elf|app|dmg|pkg)))",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         TimeSpan.FromMilliseconds(100));
     private bool _initializing;
