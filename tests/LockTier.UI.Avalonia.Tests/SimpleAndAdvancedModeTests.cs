@@ -66,7 +66,7 @@ public sealed class SimpleAndAdvancedModeTests : IDisposable
             // Starts in Simple mode cleanly with 7 clear 1:1 HOME items (including Neural AI; Settings/Guide/About pinned in footer)
             Assert.True(shell.IsSimpleMode);
             Assert.False(shell.IsAdvancedMode);
-            Assert.Equal(7, shell.NavigationPages.Count);
+            Assert.Equal(8, shell.NavigationPages.Count);
             Assert.Contains(shell.LockTierNeural, shell.NavigationPages);
             Assert.DoesNotContain(shell.Enterprise, shell.NavigationPages);
             Assert.Same(shell.SimpleHome, shell.SelectedPage);
@@ -76,7 +76,7 @@ public sealed class SimpleAndAdvancedModeTests : IDisposable
             shell.SwitchToAdvancedModeCommand.Execute(null);
             Dispatcher.UIThread.RunJobs();
             Assert.True(shell.IsAdvancedMode);
-            Assert.Equal(8, shell.NavigationPages.Count);
+            Assert.Equal(9, shell.NavigationPages.Count);
             Assert.Same(shell.AgentDashboard, shell.SelectedPage);
             Assert.True(shell.HasActiveDomainSubTabs);
             Assert.Equal(4, shell.ActiveDomainSubTabs.Count);
@@ -100,7 +100,7 @@ public sealed class SimpleAndAdvancedModeTests : IDisposable
             shell.SwitchToSimpleModeCommand.Execute(null);
             Dispatcher.UIThread.RunJobs();
             Assert.True(shell.IsSimpleMode);
-            Assert.Equal(7, shell.NavigationPages.Count);
+            Assert.Equal(8, shell.NavigationPages.Count);
             Assert.Same(shell.SimpleHome, shell.SelectedPage);
 
             // SimpleHome surfaces AI agent activity cleanly and OpenAgents switches to Advanced -> Agents

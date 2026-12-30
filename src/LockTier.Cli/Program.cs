@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using LockTier.Contracts.Neural;
 using LockTier.Contracts.Threat;
@@ -40,6 +41,8 @@ internal static class Program
             "scan-mcp" => await RunScanMcpAsync(rest),
             "scan-org" => RunScanOrg(rest),
             "scan-extensions" => await RunScanExtensionsAsync(rest),
+            "scan-file" => await RunScanFileAsync(rest),
+            "scan-deps" => await RunScanDepsAsync(rest),
             "policy-check" => RunPolicyCheck(rest),
             "clipboard-check" => RunClipboardCheck(rest),
             "vault" => RunVaultCommand(rest),
@@ -64,6 +67,182 @@ internal static class Program
         var ver = ResolveVersion();
         Console.WriteLine($"locktier {ver} (cross-platform CLI & AI Security Gateway)");
         return 0;
+    }
+
+    internal static readonly JsonSerializerOptions DeepScanJsonOptions = new()
+    {
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() },
+    };
+
+    internal static bool TryParseScanTargetArgs(
+        string[] args,
+        bool targetRequired,
+        out string? target,
+        out bool jsonMode,
+        out string? error)
+    {
+        target = null;
+        jsonMode = false;
+        error = null;
+        var afterDoubleDash = false;
+
+        foreach (var raw in args)
+        {
+            if (!afterDoubleDash)
+            {
+                if (raw == "--")
+                {
+                    afterDoubleDash = true;
+                    continue;
+                }
+
+                if (raw is "--json" or "-j")
+                {
+                    jsonMode = true;
+                    continue;
+                }
+
+                if (raw.StartsWith('-'))
+                {
+                    error = $"Unknown option '{raw}'.";
+                    return false;
+                }
+            }
+
+            if (target is null)
+            {
+                target = raw;
+            }
+            else
+            {
+                error = $"Unexpected extra argument '{raw}'.";
+                return false;
+            }
+        }
+
+        if (targetRequired && string.IsNullOrWhiteSpace(target))
+        {
+            error = "Missing target path.";
+            return false;
+        }
+
+        return true;
+    }
+
+    internal static async Task<int> RunScanFileAsync(string[] args)
+    {
+        if (!TryParseScanTargetArgs(args, targetRequired: true, out var target, out var jsonMode, out var parseError))
+        {
+            Console.Error.WriteLine($"[ERROR] {parseError} Usage: locktier scan-file [--json] [--] <path>");
+            return 64;
+        }
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(target!);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            Console.Error.WriteLine($"[ERROR] Invalid path '{target}': {ex.Message}");
+            return 64;
+        }
+
+        using var neuralClient = new NeuralGuardClient();
+        using var engine = new LockTier.Presentation.Scanning.DeepFileScannerEngine(
+            neuralScanOverride: async (path, entityId, ct) =>
+            {
+                var warm = await NeuralGuardClient
+                    .TryScanFileViaRunningSidecarAsync(path, entityId, ct: ct)
+                    .ConfigureAwait(false);
+                if (warm is not null)
+                {
+                    return warm;
+                }
+
+                if (!neuralClient.IsRunning)
+                {
+                    var (started, _) = await neuralClient.StartAsync(ct).ConfigureAwait(false);
+                    if (!started)
+                    {
+                        return null;
+                    }
+                }
+
+                return await neuralClient.ScanFileAsync(path, entityId, ct).ConfigureAwait(false);
+            });
+        var result = await engine.ScanFileAsync(fullPath).ConfigureAwait(false);
+        if (jsonMode)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(result, DeepScanJsonOptions));
+        }
+        else
+        {
+            Console.WriteLine($"Verdict:     {result.Verdict}");
+            Console.WriteLine($"File:        {result.TargetPath}");
+            if (!string.IsNullOrWhiteSpace(result.Sha256))
+            {
+                Console.WriteLine($"SHA-256:     {result.Sha256}");
+            }
+            Console.WriteLine($"Signature:   {result.SignatureSummary}");
+            Console.WriteLine($"Engines:     {result.EngineChipsSummary}");
+            Console.WriteLine($"Explanation: {result.Explanation}");
+        }
+
+        return result.Verdict switch
+        {
+            LockTier.Presentation.Scanning.DeepScanVerdict.Malicious => 2,
+            LockTier.Presentation.Scanning.DeepScanVerdict.Suspicious => 1,
+            LockTier.Presentation.Scanning.DeepScanVerdict.Error => 3,
+            _ => 0,
+        };
+    }
+
+    internal static async Task<int> RunScanDepsAsync(string[] args)
+    {
+        if (!TryParseScanTargetArgs(args, targetRequired: false, out var target, out var jsonMode, out var parseError))
+        {
+            Console.Error.WriteLine($"[ERROR] {parseError} Usage: locktier scan-deps [--json] [--] [<path>]");
+            return 64;
+        }
+
+        target ??= Directory.GetCurrentDirectory();
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(target);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            Console.Error.WriteLine($"[ERROR] Invalid path '{target}': {ex.Message}");
+            return 64;
+        }
+
+        using var engine = new LockTier.Presentation.Scanning.DeepFileScannerEngine();
+        var results = await engine.ScanDependenciesAsync(fullPath).ConfigureAwait(false);
+        var vulnCount = results.Count(r => r.Verdict == LockTier.Presentation.Scanning.DeepScanVerdict.Vulnerable);
+        var hasError = results.Any(r => r.Verdict == LockTier.Presentation.Scanning.DeepScanVerdict.Error);
+
+        if (jsonMode)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new { target = fullPath, vulnerabilities = vulnCount, results }, DeepScanJsonOptions));
+        }
+        else
+        {
+            Console.WriteLine($"Dependency scan: {fullPath} ({vulnCount} vulnerability match(es))");
+            foreach (var r in results)
+            {
+                Console.WriteLine($"  [{r.Verdict}] {r.DisplayName} — {r.Explanation}");
+            }
+        }
+
+        if (vulnCount > 0)
+        {
+            return 2;
+        }
+
+        return hasError ? 3 : 0;
     }
 
     private static int RunRemoveHooks()
@@ -118,6 +297,8 @@ internal static class Program
               scan-mcp [<dir|file>] [--json]    Audit local AI/MCP configs or a specific workspace folder/file (Claude, Cursor, Windsurf, VS Code)
               scan-org <dir> [--json|--format md] Shadow AI, MCP, Git/DevContainer/Workflow & Workstation Scanner (LT-AI-001..011; --local-audit, --verify-registries)
               scan-extensions [--json]          Audit installed browser (12 browsers) & IDE (VS Code, VS Code Insiders, Cursor, Windsurf) extensions
+              scan-file <path> [--json]         Deep zero-key file scan (SHA-256, signature, CIRCL NSRL, YARA-X, EMBER2024 & OS AV)
+              scan-deps <path> [--json]         Scan project lockfiles (npm, Cargo, NuGet, PyPI, Go) against OSV.dev for known CVEs
               policy-check [opts] [--json]      Evaluate an AI agent tool call (--tool, --cmd, --path, --content) via native Policy Engine
               clipboard-check [--text <v>]      Layer 10: Inspect clipboard (or --text) for ClickFix lures, crypto-clippers & exposed secrets
               vault <set|list|delete> [opts]    Layer 11: Manage encrypted Agent Secret Vault placeholders (lt_vault_<alias>) for Zero-Knowledge Gateway

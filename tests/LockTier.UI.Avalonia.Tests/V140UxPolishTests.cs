@@ -96,14 +96,15 @@ public sealed class V140UxPolishTests
                 new FakeTimerFactory(),
                 uiModeService: new FixedUiModeService(UiMode.Simple));
 
-            // Simple order matches Advanced domain order: Home, AI Agents, Threat Guard, Neural AI, Device, Privacy, Network
+            // Simple order matches Advanced domain order: Home, AI Agents, Threat Guard, Deep Scanner, Neural AI, Device, Privacy, Network
             Assert.Same(shell.SimpleHome, shell.NavigationPages[0]);
             Assert.Same(shell.AgentDashboard, shell.NavigationPages[1]);
             Assert.Same(shell.ThreatShield, shell.NavigationPages[2]);
-            Assert.Same(shell.LockTierNeural, shell.NavigationPages[3]);
-            Assert.Same(shell.DeviceDashboard, shell.NavigationPages[4]);
-            Assert.Same(shell.PrivacyOverview, shell.NavigationPages[5]);
-            Assert.Same(shell.Firewall, shell.NavigationPages[6]);
+            Assert.Same(shell.DeepScanner, shell.NavigationPages[3]);
+            Assert.Same(shell.LockTierNeural, shell.NavigationPages[4]);
+            Assert.Same(shell.DeviceDashboard, shell.NavigationPages[5]);
+            Assert.Same(shell.PrivacyOverview, shell.NavigationPages[6]);
+            Assert.Same(shell.Firewall, shell.NavigationPages[7]);
 
             // Navigate to PrivacyOverview in Simple -> switch to Advanced -> stays on PrivacyOverview
             shell.SelectedPage = shell.PrivacyOverview;

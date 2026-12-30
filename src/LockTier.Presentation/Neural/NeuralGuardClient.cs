@@ -31,6 +31,8 @@ public sealed class NeuralGuardClient : IDisposable
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private const int MaxEdgeResponseBytes = 16384;
     private static readonly TimeSpan EdgeJudgeTimeout = TimeSpan.FromMilliseconds(2500);
+    private static readonly TimeSpan ScanFileTimeout = TimeSpan.FromSeconds(15);
+    private const int MaxScanFileResponseBytes = 256 * 1024;
     private static readonly HttpClient WarmSidecarHttpClient = new(new SocketsHttpHandler
     {
         AllowAutoRedirect = false,
@@ -612,6 +614,318 @@ public sealed class NeuralGuardClient : IDisposable
         _settingsStore.Save(current with { AllowlistedAppFamilies = updatedList });
     }
 
+    public bool LastEmberLoaded { get; private set; }
+    public string LastYaraRulesSource { get; private set; } = "built-in";
+
+    /// <summary>
+    /// Calls <c>POST /scan-file</c> on the local <c>locktier-neurald</c> sidecar to run compiled
+    /// YARA-X rules, pure-Rust PE/ELF/Mach-O static feature extraction, and optional lazy-loaded
+    /// EMBER2024 ONNX scoring (with 60s idle auto-unload and automatic CrossSurfaceTaintCache injection).
+    /// </summary>
+    public async Task<LockTier.Presentation.Scanning.NeuralStaticScanResult?> ScanFileAsync(
+        string filePath,
+        string? entityId = null,
+        CancellationToken ct = default)
+    {
+        if (!IsRunning || string.IsNullOrWhiteSpace(filePath))
+        {
+            return null;
+        }
+
+        int port;
+        string token;
+        lock (_sync)
+        {
+            port = _port;
+            token = _sessionToken;
+        }
+
+        if (port <= 0)
+        {
+            return null;
+        }
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(ScanFileTimeout);
+
+        try
+        {
+            var result = await ScanFileAgainstEndpointAsync(
+                WarmSidecarHttpClient,
+                new Uri($"http://127.0.0.1:{port}"),
+                token,
+                filePath,
+                entityId,
+                LastYaraRulesSource,
+                LastEmberLoaded,
+                timeoutCts.Token).ConfigureAwait(false);
+            if (result is not null && result.Available)
+            {
+                LastEmberLoaded = result.EmberLoaded;
+                LastYaraRulesSource = result.YaraRulesSource;
+            }
+
+            return result;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or InvalidDataException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Connects to an already-warm <c>locktier-neurald</c> loopback sidecar discovered via
+    /// <c>neurald-endpoint.json</c> and runs <c>POST /scan-file</c> with a bounded per-request timeout.
+    /// </summary>
+    public static async Task<LockTier.Presentation.Scanning.NeuralStaticScanResult?> TryScanFileViaRunningSidecarAsync(
+        string filePath,
+        string? entityId = null,
+        int timeoutMs = 15000,
+        string? descriptorPath = null,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            return null;
+        }
+
+        ct.ThrowIfCancellationRequested();
+
+        string path;
+        try
+        {
+            path = string.IsNullOrWhiteSpace(descriptorPath)
+                ? DefaultEndpointDescriptorPath()
+                : Path.GetFullPath(descriptorPath);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+
+        if (!File.Exists(path) || StorageSafety.IsReparsePointInPath(path))
+        {
+            return null;
+        }
+
+        if (!TryReadBoundedUtf8File(path, EndpointDescriptorMaxBytes, out var rawDescriptor) ||
+            !TryParseEndpointDescriptor(rawDescriptor, out var desc) ||
+            desc is null)
+        {
+            return null;
+        }
+
+        if (!TryValidateEndpointProcess(desc.ProcessId, desc.StartedUtc, DateTimeOffset.UtcNow))
+        {
+            return null;
+        }
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        linked.CancelAfter(Math.Clamp(timeoutMs, 1000, 30000));
+
+        try
+        {
+            return await ScanFileAgainstEndpointAsync(
+                WarmSidecarHttpClient,
+                new Uri($"http://127.0.0.1:{desc.Port}"),
+                desc.Token,
+                filePath,
+                entityId,
+                fallbackYaraRulesSource: "built-in",
+                fallbackEmberLoaded: false,
+                linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or IOException or InvalidDataException)
+        {
+            return null;
+        }
+    }
+
+    internal static async Task<LockTier.Presentation.Scanning.NeuralStaticScanResult?> ScanFileAgainstEndpointAsync(
+        HttpClient http,
+        Uri baseUri,
+        string token,
+        string filePath,
+        string? entityId,
+        string fallbackYaraRulesSource,
+        bool fallbackEmberLoaded,
+        CancellationToken ct)
+    {
+        var payload = JsonSerializer.Serialize(new { path = filePath, entity_id = entityId });
+        using var req = new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, "/scan-file"))
+        {
+            Content = new StringContent(payload, Encoding.UTF8, "application/json"),
+        };
+        if (!string.IsNullOrEmpty(token))
+        {
+            req.Headers.TryAddWithoutValidation("X-LockTier-Neural-Token", token);
+        }
+
+        using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        var json = await ReadBoundedResponseStringAsync(resp.Content, MaxScanFileResponseBytes, ct).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode)
+        {
+            string? err = null;
+            try
+            {
+                using var errDoc = JsonDocument.Parse(json);
+                if (errDoc.RootElement.TryGetProperty("error", out var eEl))
+                {
+                    err = eEl.GetString();
+                }
+            }
+            catch
+            {
+            }
+
+            return new LockTier.Presentation.Scanning.NeuralStaticScanResult(
+                Available: false,
+                Sha256: null,
+                FileSize: 0,
+                Format: "unknown",
+                YaraMatches: Array.Empty<LockTier.Presentation.Scanning.YaraMatchInfo>(),
+                YaraRulesSource: fallbackYaraRulesSource,
+                EmberScore: null,
+                EmberModelVersion: null,
+                EmberLoaded: fallbackEmberLoaded,
+                Entropy: 0f,
+                MaxSectionEntropy: 0f,
+                HasRwxSection: false,
+                TopFeatures: Array.Empty<string>(),
+                Malicious: false,
+                Suspicious: false,
+                TaintInjected: false,
+                Error: err ?? $"HTTP {(int)resp.StatusCode}");
+        }
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        var yaraMatches = new List<LockTier.Presentation.Scanning.YaraMatchInfo>();
+        if (root.TryGetProperty("yaraMatches", out var ymArr) && ymArr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in ymArr.EnumerateArray())
+            {
+                var rule = item.TryGetProperty("rule", out var rEl) ? (rEl.GetString() ?? "unknown") : "unknown";
+                var ns = item.TryGetProperty("namespace", out var nEl) ? (nEl.GetString() ?? "default") : "default";
+                var tags = new List<string>();
+                if (item.TryGetProperty("tags", out var tArr) && tArr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var t in tArr.EnumerateArray())
+                    {
+                        var ts = t.GetString();
+                        if (!string.IsNullOrWhiteSpace(ts))
+                        {
+                            tags.Add(ts);
+                        }
+                    }
+                }
+
+                yaraMatches.Add(new LockTier.Presentation.Scanning.YaraMatchInfo(rule, ns, tags));
+            }
+        }
+
+        var topFeatures = new List<string>();
+        if (root.TryGetProperty("topFeatures", out var tfArr) && tfArr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var f in tfArr.EnumerateArray())
+            {
+                var fs = f.GetString();
+                if (!string.IsNullOrWhiteSpace(fs))
+                {
+                    topFeatures.Add(fs);
+                }
+            }
+        }
+
+        float? emberScore = root.TryGetProperty("emberScore", out var esEl) && esEl.ValueKind == JsonValueKind.Number
+            ? esEl.GetSingle()
+            : null;
+        var emberModelVersion = root.TryGetProperty("emberModelVersion", out var emvEl) && emvEl.ValueKind == JsonValueKind.String
+            ? emvEl.GetString()
+            : null;
+        var emberLoaded = root.TryGetProperty("emberLoaded", out var elEl) && elEl.ValueKind == JsonValueKind.True;
+        var yaraSource = root.TryGetProperty("yaraRulesSource", out var yrsEl) && yrsEl.ValueKind == JsonValueKind.String
+            ? (yrsEl.GetString() ?? "built-in")
+            : "built-in";
+
+        var entropy = 0f;
+        var maxSectionEntropy = 0f;
+        var hasRwx = false;
+        if (root.TryGetProperty("staticFeatures", out var sfEl) && sfEl.ValueKind == JsonValueKind.Object)
+        {
+            if (sfEl.TryGetProperty("entropy", out var eVal) && eVal.ValueKind == JsonValueKind.Number)
+            {
+                entropy = eVal.GetSingle();
+            }
+            if (sfEl.TryGetProperty("maxSectionEntropy", out var mseVal) && mseVal.ValueKind == JsonValueKind.Number)
+            {
+                maxSectionEntropy = mseVal.GetSingle();
+            }
+            if (sfEl.TryGetProperty("hasRwxSection", out var rwxVal) && rwxVal.ValueKind == JsonValueKind.True)
+            {
+                hasRwx = true;
+            }
+        }
+
+        return new LockTier.Presentation.Scanning.NeuralStaticScanResult(
+            Available: true,
+            Sha256: root.TryGetProperty("sha256", out var shaEl) ? shaEl.GetString() : null,
+            FileSize: root.TryGetProperty("fileSize", out var fsEl) && fsEl.ValueKind == JsonValueKind.Number ? fsEl.GetInt64() : 0,
+            Format: root.TryGetProperty("format", out var fmtEl) ? (fmtEl.GetString() ?? "other") : "other",
+            YaraMatches: yaraMatches,
+            YaraRulesSource: yaraSource,
+            EmberScore: emberScore,
+            EmberModelVersion: emberModelVersion,
+            EmberLoaded: emberLoaded,
+            Entropy: entropy,
+            MaxSectionEntropy: maxSectionEntropy,
+            HasRwxSection: hasRwx,
+            TopFeatures: topFeatures,
+            Malicious: root.TryGetProperty("malicious", out var malEl) && malEl.ValueKind == JsonValueKind.True,
+            Suspicious: root.TryGetProperty("suspicious", out var susEl) && susEl.ValueKind == JsonValueKind.True,
+            TaintInjected: root.TryGetProperty("taintInjected", out var tntEl) && tntEl.ValueKind == JsonValueKind.True);
+    }
+
+    private static async Task<string> ReadBoundedResponseStringAsync(HttpContent content, int maxBytes, CancellationToken ct)
+    {
+        if (content.Headers.ContentLength is long len && len > maxBytes)
+        {
+            throw new InvalidDataException($"Sidecar response exceeded {maxBytes} byte limit.");
+        }
+
+        await using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var ms = new MemoryStream();
+        var buffer = new byte[8192];
+        var total = 0;
+        while (true)
+        {
+            var toRead = Math.Min(buffer.Length, (maxBytes - total) + 1);
+            var read = await stream.ReadAsync(buffer.AsMemory(0, toRead), ct).ConfigureAwait(false);
+            if (read == 0)
+            {
+                break;
+            }
+
+            total += read;
+            if (total > maxBytes)
+            {
+                throw new InvalidDataException($"Sidecar response exceeded {maxBytes} byte limit.");
+            }
+
+            ms.Write(buffer, 0, read);
+        }
+
+        return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
     public async Task<NeuralGuardHealth> GetHealthAsync(CancellationToken ct = default)
     {
         if (!IsRunning)
@@ -636,6 +950,10 @@ public sealed class NeuralGuardClient : IDisposable
                 ? "2"
                 : "1";
             _activeSchemaVersion = schemaVersion;
+            LastEmberLoaded = root.TryGetProperty("emberLoaded", out var embEl) && embEl.ValueKind == JsonValueKind.True;
+            LastYaraRulesSource = root.TryGetProperty("yaraRulesSource", out var yrEl) && yrEl.ValueKind == JsonValueKind.String
+                ? (yrEl.GetString() ?? "built-in")
+                : "built-in";
             return new NeuralGuardHealth(
                 Running: true,
                 ModelVersion: root.TryGetProperty("modelVersion", out var mv) ? (mv.GetString() ?? "1.0.0") : "1.0.0",

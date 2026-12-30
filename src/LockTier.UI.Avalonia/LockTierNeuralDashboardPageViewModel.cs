@@ -13,6 +13,7 @@ using CommunityToolkit.Mvvm.Input;
 using LockTier.Contracts;
 using LockTier.Contracts.Neural;
 using LockTier.Presentation;
+using LockTier.Presentation.Scanning;
 
 namespace LockTier.UI.Avalonia;
 
@@ -198,7 +199,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         "wscript", "wscript.exe", "cscript", "cscript.exe", "mshta", "mshta.exe",
     };
     private bool _initializing;
-    private bool _disposed;
+    private volatile bool _disposed;
     private string _activeModelVersion = "1.1.0";
     private Func<NeuralFindingRow, string, string>? _enterpriseOcsfFormatter;
     private Func<bool>? _enterpriseOcsfLicenseCheck;
@@ -219,6 +220,12 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     private readonly ConcurrentDictionary<string, string> _entityAppPaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, ObservedProcessIdentity> _entityProcessIdentities = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _autoBlockCooldowns = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _advisoryCorroborationCooldowns = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim _advisoryCorroborationGate = new(1, 1);
+    private readonly CancellationTokenSource _advisoryCorroborationCts = new();
+    private DeepFileScannerEngine? _advisoryDeepScanner;
+    private readonly object _advisoryScannerSync = new();
+    internal Func<string, DeepScanOptions, CancellationToken, Task<DeepScanResult>>? AdvisoryDeepScanOverrideForTests { get; set; }
     private static readonly HashSet<string> KnownLockTierDaemonProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "locktier", "locktierd", "locktier.desktop", "locktier.service", "locktier.cli",
@@ -2748,6 +2755,27 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             return;
         }
 
+        if (_deepScanContextHandler is not null)
+        {
+            _deepScanContextHandler(
+                targetPath,
+                row?.ProcessId,
+                row?.RecordedProcessName ?? row?.AppFamily,
+                row?.EntityId,
+                row?.ProcessStartTimeUtc?.UtcDateTime);
+            ActionStatus = $"Opened Deep Scanner for '{Path.GetFileName(targetPath)}'.";
+            HasActionStatus = true;
+            return;
+        }
+
+        if (_deepScanHandler is not null)
+        {
+            await _deepScanHandler(targetPath).ConfigureAwait(true);
+            ActionStatus = $"Opened Deep Scanner for '{Path.GetFileName(targetPath)}'.";
+            HasActionStatus = true;
+            return;
+        }
+
         var summary = await Task.Run(() =>
         {
             try
@@ -2772,8 +2800,28 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     }
 
     private Func<string, Task<bool>>? _blockOutboundApp;
+    private Func<string, Task>? _deepScanHandler;
+    private Action<string, int?, string?, string?, DateTime?>? _deepScanContextHandler;
 
     public void AttachOutboundBlockHandler(Func<string, Task<bool>> handler) => _blockOutboundApp = handler;
+    public void AttachDeepScanHandler(Func<string, Task> handler)
+    {
+        _deepScanHandler = handler;
+        _deepScanContextHandler = null;
+    }
+
+    public void AttachDeepScanHandler(Action<string, int?, string?, string?> handler)
+    {
+        _deepScanContextHandler = (path, pid, procName, entityId, _) => handler(path, pid, procName, entityId);
+        _deepScanHandler = null;
+    }
+
+    public void AttachDeepScanHandler(Action<string, int?, string?, string?, DateTime?> handler)
+    {
+        _deepScanContextHandler = handler;
+        _deepScanHandler = null;
+    }
+    internal NeuralGuardClient NeuralClientForDeepScan => _client;
 
     [ObservableProperty]
     private bool _sharingEnabled;
@@ -4440,6 +4488,11 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
                 }
             }
 
+            else if (score.RiskScore >= 0.55f && score.RiskScore < 0.85f)
+            {
+                _ = TryScheduleAdvisoryCorroborationAsync(ev, score, row);
+            }
+
             if (nowUtc - _lastFindingHealthRefreshUtc >= TimeSpan.FromSeconds(5))
             {
                 _lastFindingHealthRefreshUtc = nowUtc;
@@ -4727,12 +4780,204 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     {
     }
 
+    internal static bool IsDisallowedUncOrDevicePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return true;
+        }
+
+        var trimmed = path.Trim();
+        if (trimmed.Length >= 2 && (trimmed[0] is '\\' or '/') && (trimmed[1] is '\\' or '/'))
+        {
+            return true;
+        }
+
+        if (trimmed.Length >= 3 && (trimmed[0] is '\\' or '/') && trimmed[1] == '?' && trimmed[2] == '?')
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    internal Task? TryScheduleAdvisoryCorroborationAsync(
+        NormalizedBehaviorEvent ev,
+        NeuralScoreResult score,
+        NeuralFindingRow row,
+        DateTimeOffset? nowOverrideUtc = null)
+    {
+        if (_disposed || score.HighConfidence || score.RiskScore < 0.55f || score.RiskScore >= 0.85f)
+        {
+            return null;
+        }
+
+        var candidatePath = !string.IsNullOrWhiteSpace(row.FilePath) ? row.FilePath : row.AppPath;
+        if (string.IsNullOrWhiteSpace(candidatePath) ||
+            IsDisallowedUncOrDevicePath(candidatePath) ||
+            !Path.IsPathFullyQualified(candidatePath))
+        {
+            return null;
+        }
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(candidatePath);
+        }
+        catch
+        {
+            return null;
+        }
+
+        if (IsDisallowedUncOrDevicePath(fullPath) || !Path.IsPathFullyQualified(fullPath))
+        {
+            return null;
+        }
+
+        if (LockTier.Core.Protection.ProtectedProcesses.IsOwnLockTierBinary(fullPath, row.ProcessId ?? 0) ||
+            LockTier.Core.Protection.ProtectedProcesses.IsCriticalSystemProcess(row.AppFamily, fullPath) ||
+            (ev.IsSignedBinary && (ev.IsSystemDir || IsSystemDirectoryPath(fullPath))))
+        {
+            return null;
+        }
+
+        var nowUtc = nowOverrideUtc ?? DateTimeOffset.UtcNow;
+        if (_advisoryCorroborationCooldowns.TryGetValue(fullPath, out var until) && until > nowUtc)
+        {
+            return null;
+        }
+
+        // Concurrency 1: drop immediately if another advisory corroboration scan is already running.
+        bool acquired;
+        try
+        {
+            acquired = _advisoryCorroborationGate.Wait(0);
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
+
+        if (!acquired)
+        {
+            return null;
+        }
+
+        if (_advisoryCorroborationCooldowns.Count > 256)
+        {
+            foreach (var kv in _advisoryCorroborationCooldowns)
+            {
+                if (kv.Value <= nowUtc)
+                {
+                    _advisoryCorroborationCooldowns.TryRemove(kv.Key, out _);
+                }
+            }
+        }
+
+        _advisoryCorroborationCooldowns[fullPath] = nowUtc.AddMinutes(10);
+
+        var options = new DeepScanOptions
+        {
+            EntityId = ev.EntityId,
+            ProcessId = row.ProcessId,
+            ProcessName = row.RecordedProcessName ?? row.AppFamily,
+            EnableCirclNsrl = true,
+            EnableYaraAndEmber = true,
+            EnableOsAv = false,
+        };
+
+        return Task.Run(async () =>
+        {
+            try
+            {
+                if (_disposed ||
+                    StorageSafety.IsReparsePointInPath(fullPath) ||
+                    !File.Exists(fullPath) ||
+                    LockTier.Core.Protection.ProtectedProcesses.IsIgnored(fullPath))
+                {
+                    return;
+                }
+
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(_advisoryCorroborationCts.Token);
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(20));
+
+                DeepScanResult result;
+                if (AdvisoryDeepScanOverrideForTests is not null)
+                {
+                    result = await AdvisoryDeepScanOverrideForTests(fullPath, options, timeoutCts.Token).ConfigureAwait(false);
+                }
+                else
+                {
+                    var scanner = GetOrCreateAdvisoryDeepScanner();
+                    if (scanner is null)
+                    {
+                        return;
+                    }
+
+                    result = await scanner.ScanFileAsync(fullPath, options, timeoutCts.Token).ConfigureAwait(false);
+                }
+
+                if (!_disposed && result.Verdict == DeepScanVerdict.Malicious)
+                {
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (_disposed) return;
+                        LockTierAlertService.Show(
+                            $"Deep Scanner corroborated threat ({Path.GetFileName(fullPath)})",
+                            result.Explanation,
+                            onOpen: () => OpenFindingFromAlert(row),
+                            page: typeof(LockTierNeuralDashboardPageViewModel),
+                            critical: true);
+                    });
+                }
+            }
+            catch
+            {
+                // Background corroboration is strictly best-effort and must never surface unhandled exceptions.
+            }
+            finally
+            {
+                try
+                {
+                    _advisoryCorroborationGate.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+        });
+    }
+
+    private DeepFileScannerEngine? GetOrCreateAdvisoryDeepScanner()
+    {
+        lock (_advisoryScannerSync)
+        {
+            if (_disposed)
+            {
+                return null;
+            }
+
+            return _advisoryDeepScanner ??= new DeepFileScannerEngine(
+                neuralClient: _client,
+                isAllowedSha256: _quarantine.IsAllowedHash);
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
         _client.FindingRaised -= OnFindingRaised;
         _client.EventScored -= OnEventScored;
+        try { _advisoryCorroborationCts.Cancel(); } catch { }
+        try { _advisoryCorroborationCts.Dispose(); } catch { }
+        lock (_advisoryScannerSync)
+        {
+            _advisoryDeepScanner?.Dispose();
+            _advisoryDeepScanner = null;
+        }
+        try { _advisoryCorroborationGate.Dispose(); } catch { }
         _client.Dispose();
     }
 }

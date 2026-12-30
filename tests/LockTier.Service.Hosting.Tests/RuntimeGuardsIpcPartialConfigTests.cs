@@ -52,7 +52,10 @@ public sealed class RuntimeGuardsIpcPartialConfigTests
             },
         };
 
-        var dispatcher = new IpcRequestDispatcher(handlers, () => false);
+        var dispatcher = new IpcRequestDispatcher(
+            handlers,
+            () => false,
+            runtimeGuardsConfigProvider: _ => Task.FromResult<RuntimeGuardsConfigDto?>(null));
         var caller = new IpcCaller("S-1-5-21-test", CanWrite: true, CanReadPrivate: true);
 
         // Partial JSON specifying only {"mode":"block"} must preserve omitted booleans
@@ -113,7 +116,10 @@ public sealed class RuntimeGuardsIpcPartialConfigTests
             },
         };
 
-        var dispatcher = new IpcRequestDispatcher(handlers, () => false);
+        var dispatcher = new IpcRequestDispatcher(
+            handlers,
+            () => false,
+            runtimeGuardsConfigProvider: _ => Task.FromResult<RuntimeGuardsConfigDto?>(null));
         var caller = new IpcCaller("S-1-5-21-test", CanWrite: true, CanReadPrivate: true);
 
         var resp = await SendRawAsync(
@@ -146,7 +152,10 @@ public sealed class RuntimeGuardsIpcPartialConfigTests
             RuntimeGuardsConfigure = (_, _, _) => throw new ArgumentException("Invalid watchedPath."),
         };
 
-        var dispatcher = new IpcRequestDispatcher(handlers, () => false);
+        var dispatcher = new IpcRequestDispatcher(
+            handlers,
+            () => false,
+            runtimeGuardsConfigProvider: _ => Task.FromResult<RuntimeGuardsConfigDto?>(null));
         var caller = new IpcCaller("S-1-5-21-test", CanWrite: true, CanReadPrivate: true);
 
         var resp = await SendRawAsync(
@@ -157,6 +166,111 @@ public sealed class RuntimeGuardsIpcPartialConfigTests
 
         Assert.False(resp.Ok);
         Assert.Equal(IpcErrorCodes.InvalidRequest, resp.Error?.Code);
+    }
+
+    [Fact]
+    public async Task Partial_json_runtimeGuards_configure_backfills_from_persisted_config_even_when_disabled_or_ai_only_or_missing_downloads()
+    {
+        var persistedConfig = new RuntimeGuardsConfigDto(
+            Enabled: false,
+            AntiRansomwareEnabled: true,
+            WormGuardEnabled: false,
+            PersistenceGuardEnabled: true,
+            DownloadsWatcherEnabled: true,
+            Mode: "audit",
+            WatchedPaths: [@"C:\Users\Alice\Documents"],
+            DownloadsPath: @"C:\Users\Alice\Downloads");
+
+        // Live status reports all sub-guards false (disabled / IsAiOnly / missing Downloads dir).
+        var liveStatus = new RuntimeGuardsStatusDto(
+            Active: false,
+            IsAiOnly: true,
+            Mode: "audit",
+            AntiRansomwareWatching: false,
+            DownloadsWatching: false,
+            PersistenceActive: false,
+            WormGuardActive: false,
+            WatchedPaths: [],
+            DownloadsPath: null,
+            UnacknowledgedCount: 0,
+            LatestSequence: 0,
+            LastPersistenceCheckUtc: null,
+            LastError: null,
+            InstanceId: Guid.NewGuid());
+
+        RuntimeGuardsConfigDto? received = null;
+        var handlers = new IpcRequestHandlers
+        {
+            SnapshotProvider = () => null,
+            HealthProvider = () => new ServiceHealth
+            {
+                Status = "running",
+                UptimeSeconds = 1,
+                SourceName = "Test",
+                PollIntervalSeconds = 1,
+                ConnectionCount = 0,
+                ProcessCount = 0,
+            },
+            RuntimeGuardsStatus = _ => Task.FromResult(liveStatus),
+            RuntimeGuardsConfigure = (cfg, _, _) =>
+            {
+                received = cfg;
+                return Task.FromResult(liveStatus with { Mode = cfg.Mode });
+            },
+        };
+
+        var dispatcher = new IpcRequestDispatcher(
+            handlers,
+            () => false,
+            runtimeGuardsConfigProvider: _ => Task.FromResult<RuntimeGuardsConfigDto?>(persistedConfig));
+        var caller = new IpcCaller("S-1-5-21-test", CanWrite: true, CanReadPrivate: true);
+
+        var resp = await SendRawAsync(
+            dispatcher,
+            caller,
+            IpcCommandTypes.RuntimeGuardsConfigure,
+            JsonDocument.Parse("{\"mode\":\"block\"}").RootElement);
+
+        Assert.True(resp.Ok, resp.Error?.Message);
+        Assert.NotNull(received);
+        Assert.Equal("block", received!.Mode);
+        Assert.False(received.Enabled);
+        Assert.True(received.AntiRansomwareEnabled);
+        Assert.False(received.WormGuardEnabled);
+        Assert.True(received.PersistenceGuardEnabled);
+        Assert.True(received.DownloadsWatcherEnabled);
+    }
+
+    [Fact]
+    public void TryLoadPersistedRuntimeGuardsConfig_reads_persisted_json_file()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "locktier-rg-cfg-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var cfgPath = Path.Combine(tempDir, "runtime-guards.json");
+            var expected = new RuntimeGuardsConfigDto(
+                Enabled: false,
+                AntiRansomwareEnabled: true,
+                WormGuardEnabled: false,
+                PersistenceGuardEnabled: true,
+                DownloadsWatcherEnabled: false,
+                Mode: "block");
+            File.WriteAllText(cfgPath, JsonSerializer.Serialize(expected, IpcJson.Options));
+
+            var loaded = IpcRequestDispatcher.TryLoadPersistedRuntimeGuardsConfig(cfgPath);
+            Assert.NotNull(loaded);
+            Assert.Equal("block", loaded!.Mode);
+            Assert.False(loaded.Enabled);
+            Assert.True(loaded.AntiRansomwareEnabled);
+            Assert.False(loaded.WormGuardEnabled);
+            Assert.True(loaded.PersistenceGuardEnabled);
+            Assert.False(loaded.DownloadsWatcherEnabled);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
     }
 
     private static async Task<IpcResponse> SendRawAsync(

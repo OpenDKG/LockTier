@@ -7,6 +7,7 @@ using System.Security.Principal;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using LockTier.Contracts;
+using LockTier.Core.RuntimeGuards;
 
 namespace LockTier.Presentation;
 
@@ -494,14 +495,25 @@ public static class ProtectionServiceInstall
 
     private static bool IsSubPathOf(string fullPath, string? rootDir)
     {
-        if (string.IsNullOrWhiteSpace(rootDir))
+        if (string.IsNullOrWhiteSpace(fullPath) ||
+            string.IsNullOrWhiteSpace(rootDir) ||
+            RuntimeGuardFileSafety.IsDisallowedUncOrDevicePath(fullPath) ||
+            RuntimeGuardFileSafety.IsDisallowedUncOrDevicePath(rootDir))
         {
             return false;
         }
 
-        var normalizedRoot = Path.GetFullPath(rootDir)
-            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        return fullPath.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase);
+        try
+        {
+            var normalizedPath = Path.GetFullPath(fullPath);
+            var normalizedRoot = Path.GetFullPath(rootDir)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            return normalizedPath.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
     }
 
     /// <summary>

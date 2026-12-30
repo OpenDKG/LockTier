@@ -97,7 +97,12 @@ public sealed class IpcRequestDispatcher
 
     private readonly Func<McpVerifyPinRequest, string, CancellationToken, Task<McpVerifyPinResponse>>? _mcpVerifyPin;
 
+    private static readonly string DefaultRuntimeGuardsConfigPath =
+        Path.Combine(LockTierPaths.MachineDataDirectory, "runtime-guards.json");
+
     private readonly Func<CancellationToken, Task<RuntimeGuardsStatusDto>>? _runtimeGuardsStatus;
+
+    private readonly Func<CancellationToken, Task<RuntimeGuardsConfigDto?>> _runtimeGuardsConfigProvider;
 
     private readonly Func<RuntimeGuardsEventsRequest, CancellationToken, Task<RuntimeGuardsEventsResponse>>? _runtimeGuardsEvents;
 
@@ -112,10 +117,12 @@ public sealed class IpcRequestDispatcher
     /// <param name="handlers">Command handlers.</param>
     /// <param name="writeGateOpen">Firewall write gate; defaults to <see cref="LockTier.Core.Firewall.FirewallWriteGate.IsOpen"/>.</param>
     /// <param name="log">Optional diagnostic sink.</param>
+    /// <param name="runtimeGuardsConfigProvider">Optional provider for persisted <see cref="RuntimeGuardsConfigDto"/>; defaults to reading <c>runtime-guards.json</c> from machine state.</param>
     public IpcRequestDispatcher(
         IpcRequestHandlers handlers,
         Func<bool>? writeGateOpen = null,
-        Action<string>? log = null)
+        Action<string>? log = null,
+        Func<CancellationToken, Task<RuntimeGuardsConfigDto?>>? runtimeGuardsConfigProvider = null)
     {
         ArgumentNullException.ThrowIfNull(handlers);
 
@@ -150,6 +157,8 @@ public sealed class IpcRequestDispatcher
         _enforcementReceipts = handlers.EnforcementReceipts;
         _mcpVerifyPin = handlers.McpVerifyPin;
         _runtimeGuardsStatus = handlers.RuntimeGuardsStatus;
+        _runtimeGuardsConfigProvider = runtimeGuardsConfigProvider
+            ?? (_ => Task.FromResult(TryLoadPersistedRuntimeGuardsConfig(DefaultRuntimeGuardsConfigPath)));
         _runtimeGuardsEvents = handlers.RuntimeGuardsEvents;
         _runtimeGuardsConfigure = handlers.RuntimeGuardsConfigure;
         _runtimeGuardsAcknowledge = handlers.RuntimeGuardsAcknowledge;
@@ -1199,43 +1208,61 @@ public sealed class IpcRequestDispatcher
                     var hasWatchedPaths = HasJsonPropertyIgnoreCase(rgConfigObj, nameof(RuntimeGuardsConfigDto.WatchedPaths));
                     var hasDownloadsPath = HasJsonPropertyIgnoreCase(rgConfigObj, nameof(RuntimeGuardsConfigDto.DownloadsPath));
 
-                    if (_runtimeGuardsStatus is not null &&
-                        (!hasMode || !hasEnabled || !hasAntiRansomware || !hasWorm || !hasPersistence || !hasDownloads))
+                    if (!hasMode || !hasEnabled || !hasAntiRansomware || !hasWorm || !hasPersistence || !hasDownloads)
                     {
-                        var currentRgStatus = await _runtimeGuardsStatus(cancellationToken).ConfigureAwait(false);
-                        if (currentRgStatus is not null)
+                        var persistedConfig = await _runtimeGuardsConfigProvider(cancellationToken).ConfigureAwait(false);
+                        if (persistedConfig is not null)
                         {
-                            var preservedMode = !hasMode && !string.IsNullOrWhiteSpace(currentRgStatus.Mode)
-                                ? currentRgStatus.Mode
+                            var preservedMode = !hasMode && !string.IsNullOrWhiteSpace(persistedConfig.Mode)
+                                ? persistedConfig.Mode
                                 : (rgConfig.Mode ?? "audit");
-                            var preservedEnabled = hasEnabled || currentRgStatus.IsAiOnly
-                                ? rgConfig.Enabled
-                                : currentRgStatus.Active;
-                            var preserveSubGuards = currentRgStatus.Active && !currentRgStatus.IsAiOnly;
-                            var preservedAntiRansomware = hasAntiRansomware || !preserveSubGuards ||
-                                                          (hasWatchedPaths && currentRgStatus.WatchedPaths.Count == 0)
-                                ? rgConfig.AntiRansomwareEnabled
-                                : currentRgStatus.AntiRansomwareWatching;
-                            var preservedWorm = hasWorm || !preserveSubGuards
-                                ? rgConfig.WormGuardEnabled
-                                : currentRgStatus.WormGuardActive;
-                            var preservedPersistence = hasPersistence || !preserveSubGuards
-                                ? rgConfig.PersistenceGuardEnabled
-                                : currentRgStatus.PersistenceActive;
-                            var preservedDownloads = hasDownloads || !preserveSubGuards ||
-                                                     (hasDownloadsPath && string.IsNullOrWhiteSpace(currentRgStatus.DownloadsPath))
-                                ? rgConfig.DownloadsWatcherEnabled
-                                : currentRgStatus.DownloadsWatching;
-
                             rgConfig = rgConfig with
                             {
                                 Mode = preservedMode,
-                                Enabled = preservedEnabled,
-                                AntiRansomwareEnabled = preservedAntiRansomware,
-                                WormGuardEnabled = preservedWorm,
-                                PersistenceGuardEnabled = preservedPersistence,
-                                DownloadsWatcherEnabled = preservedDownloads,
+                                Enabled = hasEnabled ? rgConfig.Enabled : persistedConfig.Enabled,
+                                AntiRansomwareEnabled = hasAntiRansomware ? rgConfig.AntiRansomwareEnabled : persistedConfig.AntiRansomwareEnabled,
+                                WormGuardEnabled = hasWorm ? rgConfig.WormGuardEnabled : persistedConfig.WormGuardEnabled,
+                                PersistenceGuardEnabled = hasPersistence ? rgConfig.PersistenceGuardEnabled : persistedConfig.PersistenceGuardEnabled,
+                                DownloadsWatcherEnabled = hasDownloads ? rgConfig.DownloadsWatcherEnabled : persistedConfig.DownloadsWatcherEnabled,
                             };
+                        }
+                        else if (_runtimeGuardsStatus is not null)
+                        {
+                            var currentRgStatus = await _runtimeGuardsStatus(cancellationToken).ConfigureAwait(false);
+                            if (currentRgStatus is not null)
+                            {
+                                var preservedMode = !hasMode && !string.IsNullOrWhiteSpace(currentRgStatus.Mode)
+                                    ? currentRgStatus.Mode
+                                    : (rgConfig.Mode ?? "audit");
+                                var preservedEnabled = hasEnabled || currentRgStatus.IsAiOnly
+                                    ? rgConfig.Enabled
+                                    : currentRgStatus.Active;
+                                var preserveSubGuards = currentRgStatus.Active && !currentRgStatus.IsAiOnly;
+                                var preservedAntiRansomware = hasAntiRansomware || !preserveSubGuards ||
+                                                              (hasWatchedPaths && currentRgStatus.WatchedPaths.Count == 0)
+                                    ? rgConfig.AntiRansomwareEnabled
+                                    : currentRgStatus.AntiRansomwareWatching;
+                                var preservedWorm = hasWorm || !preserveSubGuards
+                                    ? rgConfig.WormGuardEnabled
+                                    : currentRgStatus.WormGuardActive;
+                                var preservedPersistence = hasPersistence || !preserveSubGuards
+                                    ? rgConfig.PersistenceGuardEnabled
+                                    : currentRgStatus.PersistenceActive;
+                                var preservedDownloads = hasDownloads || !preserveSubGuards ||
+                                                         (hasDownloadsPath && string.IsNullOrWhiteSpace(currentRgStatus.DownloadsPath))
+                                    ? rgConfig.DownloadsWatcherEnabled
+                                    : currentRgStatus.DownloadsWatching;
+
+                                rgConfig = rgConfig with
+                                {
+                                    Mode = preservedMode,
+                                    Enabled = preservedEnabled,
+                                    AntiRansomwareEnabled = preservedAntiRansomware,
+                                    WormGuardEnabled = preservedWorm,
+                                    PersistenceGuardEnabled = preservedPersistence,
+                                    DownloadsWatcherEnabled = preservedDownloads,
+                                };
+                            }
                         }
                     }
 
@@ -1862,6 +1889,35 @@ public sealed class IpcRequestDispatcher
 
         await WriteLineBoundedAsync(stream, JsonSerializer.Serialize(response, IpcJson.Options), cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    internal static RuntimeGuardsConfigDto? TryLoadPersistedRuntimeGuardsConfig(string configPath)
+    {
+        if (string.IsNullOrWhiteSpace(configPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            if (!File.Exists(configPath) || PathSafety.IsReparsePointInPath(configPath))
+            {
+                return null;
+            }
+
+            var info = new FileInfo(configPath);
+            if (info.Length <= 0 || info.Length > 64 * 1024)
+            {
+                return null;
+            }
+
+            var json = File.ReadAllText(configPath);
+            return JsonSerializer.Deserialize<RuntimeGuardsConfigDto>(json, IpcJson.Options);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
     }
 
     private static PrivacyShieldSettings MergePrivacySettings(

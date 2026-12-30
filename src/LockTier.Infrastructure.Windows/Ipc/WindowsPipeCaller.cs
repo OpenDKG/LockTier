@@ -56,17 +56,21 @@ public static class WindowsPipeCaller
         0xee, 0x3b, 0x2d, 0xce, 0xc2, 0xc9, 0x87, 0x72,
     ];
 
-    private static readonly string[] TrustedLockTierPublisherTokens =
-    [
+    private static readonly HashSet<string> TrustedLockTierPublisherNames = new(StringComparer.OrdinalIgnoreCase)
+    {
         "LockTier",
+        "LockTier Security",
         "Ironshroud",
+        "Ironshroud Security",
         "OpenDKG",
-    ];
+    };
 
-    private static readonly string[] TrustedMicrosoftRuntimePublisherTokens =
-    [
+    private static readonly HashSet<string> TrustedMicrosoftRuntimePublisherNames = new(StringComparer.OrdinalIgnoreCase)
+    {
         "Microsoft Corporation",
-    ];
+    };
+
+    private static readonly HashSet<string> TrustedLockTierCertThumbprints = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Stable on-disk fingerprint of a pinned client executable: NTFS volume serial + file index +
@@ -263,7 +267,8 @@ public static class WindowsPipeCaller
                         fullClientPath,
                         fileName,
                         trustedClientsManifestPath,
-                        requireRuntimeConfigPins: false);
+                        requireRuntimeConfigPins: false,
+                        allowMissingManifest: IsDebugBuildDirectory(clientDir));
                 }
 #endif
                 if (!VerifyNonSingleFileAppHostAuthenticode(
@@ -308,7 +313,8 @@ public static class WindowsPipeCaller
         string fullClientPath,
         string fileName,
         string? manifestPath,
-        bool requireRuntimeConfigPins = false)
+        bool requireRuntimeConfigPins = false,
+        bool allowMissingManifest = false)
     {
         if (string.IsNullOrWhiteSpace(manifestPath))
         {
@@ -320,8 +326,9 @@ public static class WindowsPipeCaller
 
         if (!File.Exists(manifestPath))
         {
-            // Fail closed for user-writable install paths when the ProgramData pin manifest is missing.
-            return isProtectedDir;
+            // Fail closed for user-writable install paths when the ProgramData pin manifest is missing,
+            // unless explicitly allowed by the DEBUG bin\Debug dev opt-in path.
+            return isProtectedDir || allowMissingManifest;
         }
 
         try
@@ -502,7 +509,7 @@ public static class WindowsPipeCaller
     /// single-file bundle as determined by inspecting its PE single-file bundle header (never by
     /// mutable sibling <c>File.Exists</c> checks).
     /// </summary>
-    internal static bool IsNonSingleFileAppHost(string fullClientPath) =>
+    public static bool IsNonSingleFileAppHost(string fullClientPath) =>
         !IsSingleFileDotNetBundle(fullClientPath);
 
     /// <summary>
@@ -510,7 +517,7 @@ public static class WindowsPipeCaller
     /// signature preceded by a non-zero in-bounds Int64 bundle header offset pointing to a valid
     /// bundle header (<c>majorVersion</c> in [1..10], <c>minorVersion == 0</c>, <c>fileCount &gt; 0</c>).
     /// </summary>
-    internal static bool IsSingleFileDotNetBundle(string fullClientPath)
+    public static bool IsSingleFileDotNetBundle(string fullClientPath)
     {
         if (string.IsNullOrWhiteSpace(fullClientPath) || !File.Exists(fullClientPath))
         {
@@ -671,7 +678,10 @@ public static class WindowsPipeCaller
                 Path.GetFileName(filePath),
                 "hostfxr.dll",
                 StringComparison.OrdinalIgnoreCase);
-            return IsTrustedPublisherSubject(cert.Subject, allowMicrosoftRuntimePublisher: isMicrosoftRuntime);
+            return IsTrustedPublisherSubject(
+                cert.Subject,
+                allowMicrosoftRuntimePublisher: isMicrosoftRuntime,
+                thumbprint: cert.Thumbprint);
         }
         catch (Exception exception) when (exception is CryptographicException or IOException or UnauthorizedAccessException)
         {
@@ -679,29 +689,81 @@ public static class WindowsPipeCaller
         }
     }
 
-    internal static bool IsTrustedPublisherSubject(string? subject, bool allowMicrosoftRuntimePublisher = false)
+    internal static bool IsTrustedPublisherSubject(
+        string? subject,
+        bool allowMicrosoftRuntimePublisher = false,
+        string? thumbprint = null)
     {
+        if (!string.IsNullOrWhiteSpace(thumbprint) &&
+            TrustedLockTierCertThumbprints.Contains(thumbprint.Trim()))
+        {
+            return true;
+        }
+
         if (string.IsNullOrWhiteSpace(subject))
         {
             return false;
         }
 
-        foreach (var token in TrustedLockTierPublisherTokens)
+        X500DistinguishedName dn;
+        try
         {
-            if (subject.Contains(token, StringComparison.OrdinalIgnoreCase))
+            dn = new X500DistinguishedName(subject);
+        }
+        catch (CryptographicException)
+        {
+            return false;
+        }
+
+        foreach (var rdn in dn.EnumerateRelativeDistinguishedNames())
+        {
+            if (rdn.HasMultipleElements)
+            {
+                continue;
+            }
+
+            var oid = rdn.GetSingleElementType().Value;
+            // Only match parsed Common Name (CN = 2.5.4.3) or Organization (O = 2.5.4.10) RDNs.
+            if (oid is not ("2.5.4.3" or "2.5.4.10"))
+            {
+                continue;
+            }
+
+            var value = rdn.GetSingleElementValue()?.Trim();
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                continue;
+            }
+
+            if (TrustedLockTierPublisherNames.Contains(value))
+            {
+                return true;
+            }
+
+            if (allowMicrosoftRuntimePublisher && TrustedMicrosoftRuntimePublisherNames.Contains(value))
             {
                 return true;
             }
         }
 
-        if (allowMicrosoftRuntimePublisher)
+        return false;
+    }
+
+    private static bool IsDebugBuildDirectory(string? directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory))
         {
-            foreach (var token in TrustedMicrosoftRuntimePublisherTokens)
+            return false;
+        }
+
+        var normalized = directory.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar);
+        var parts = normalized.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i < parts.Length - 1; i++)
+        {
+            if (parts[i].Equals("bin", StringComparison.OrdinalIgnoreCase) &&
+                parts[i + 1].Equals("Debug", StringComparison.OrdinalIgnoreCase))
             {
-                if (subject.Contains(token, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
+                return true;
             }
         }
 

@@ -12,213 +12,164 @@
     <Style Selector=":is(TextBlock).tone-idle">
       <Setter Property="Foreground" Value="{DynamicResource LockTier.TextMuted}" />
     </Style>
-    <Style Selector="Border.vt-drop-zone">
-      <Setter Property="Background" Value="{DynamicResource LockTier.SurfaceAlt}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource LockTier.BorderStrong}" />
-      <Setter Property="BorderThickness" Value="1.5" />
-    </Style>
-    <Style Selector="Border.vt-drop-zone.drag-over">
-      <Setter Property="Background" Value="{DynamicResource LockTier.AccentSoft}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource LockTier.Accent}" />
-      <Setter Property="BorderThickness" Value="2" />
-    </Style>
   </UserControl.Styles>
   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
     <StackPanel Margin="24,18,24,24" Spacing="14">
 
-      <Border Classes="card" Padding="16">
-        <Grid ColumnDefinitions="*,Auto">
-          <StackPanel Grid.Column="0" Spacing="4">
-            <controls:LockTierSelectableTextBlock Text="{Binding SecurityStatusTitle}" Classes="section-title" />
-            <controls:LockTierSelectableTextBlock Text="{Binding SecurityStatusText}" FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
-          </StackPanel>
-          <Border Grid.Column="1" Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="5" Padding="8,3" VerticalAlignment="Top">
-            <controls:LockTierSelectableTextBlock Text="{Binding SecurityStatusBadge}" FontSize="10" FontWeight="Bold"
-                                               Classes.tone-ok="{Binding IsSecurityConnected}"
-                                               Classes.tone-fail="{Binding !IsSecurityConnected}" />
-          </Border>
-        </Grid>
-      </Border>
-
-      <Border Classes="card" Padding="0">
-        <ItemsControl ItemsSource="{Binding Modules}">
-          <ItemsControl.ItemTemplate>
-            <DataTemplate>
-              <Border Padding="16,12" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="0,0,0,1"
-                      IsVisible="{Binding IsSecurityModule}">
-                <Grid ColumnDefinitions="Auto,*,Auto">
-                  <Border Grid.Column="0" Width="34" Height="34" CornerRadius="8" Background="{DynamicResource LockTier.SurfaceAlt}" Margin="0,0,12,0">
-                    <controls:LockTierSelectableTextBlock Text="{Binding DisplayGlyph}" FontSize="14" Foreground="{DynamicResource LockTier.TextSecondary}"
-                               HorizontalAlignment="Center" VerticalAlignment="Center" />
-                  </Border>
-                  <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                    <controls:LockTierSelectableTextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
-                    <controls:LockTierSelectableTextBlock Text="{Binding Detail}" FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
-                  </StackPanel>
-                  <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Spacing="6">
-                    <Button Content="{Binding ActionLabel}" Padding="10,4" FontSize="11.5"
-                            IsVisible="{Binding CanAct}"
-                            Command="{Binding $parent[ItemsControl].DataContext.ActOnModuleCommand}"
-                            CommandParameter="{Binding Name}" />
-                    <Button Content="Uninstall" Padding="10,4" FontSize="11.5"
-                            IsVisible="{Binding CanUninstall}"
-                            Command="{Binding $parent[ItemsControl].DataContext.UninstallModuleCommand}"
-                            CommandParameter="{Binding Name}" />
-                    <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="5" Padding="8,3" VerticalAlignment="Center">
-                      <controls:LockTierSelectableTextBlock Text="{Binding Status}" FontSize="10" FontWeight="SemiBold"
-                                 Classes.tone-ok="{Binding IsConnected}"
-                                 Classes.tone-fail="{Binding IsDisconnected}"
-                                 Classes.tone-idle="{Binding IsChecking}" />
-                    </Border>
-                  </StackPanel>
-                </Grid>
-              </Border>
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
-      </Border>
-
-      <Border Classes="card" Padding="16">
-        <StackPanel Spacing="10">
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Grid.Column="0" Spacing="2">
-              <controls:LockTierSelectableTextBlock Text="Local file scan" Classes="section-title" />
-              <controls:LockTierSelectableTextBlock Text="SHA-256 only; files are never uploaded, deleted or quarantined."
-                         FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" />
-            </StackPanel>
-            <controls:LockTierSelectableTextBlock Grid.Column="1" Text="{Binding FileScanStatus}" FontSize="11" Foreground="{DynamicResource LockTier.TextSecondary}"
-                       VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="360" />
-          </Grid>
-
-          <!-- Drag & Drop + Choose File / Choose Folder (SHA-256 only, zero file uploads) -->
-          <Border x:Name="FileDropZone"
-                  Classes="vt-drop-zone"
-                  CornerRadius="8"
-                  Padding="14,12"
-                  DragDrop.AllowDrop="True">
-            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
-              <Border Grid.Column="0" Width="34" Height="34" CornerRadius="8" Background="{DynamicResource LockTier.AccentSoft}" VerticalAlignment="Center">
-                <PathIcon Width="16" Height="16" Foreground="{DynamicResource LockTier.Accent}" Data="{DynamicResource LockTier.Icon.Integrations}" />
-              </Border>
-              <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                <controls:LockTierSelectableTextBlock Text="Drop file or folder to inspect (VirusTotal hash-only)"
-                                                        FontSize="12" FontWeight="SemiBold"
-                                                        Foreground="{DynamicResource LockTier.TextPrimary}" />
-                <controls:LockTierSelectableTextBlock Text="{Binding ReputationDropHint}"
-                                                        FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
-              </StackPanel>
-              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                <Button Content="Choose file…" Command="{Binding ScanSingleFileCommand}"
-                        Classes="primary" Padding="11,5" FontSize="11.5" Cursor="Hand"
-                        ToolTip.Tip="Pick any file to hash locally (SHA-256) and check on VirusTotal / Community feed." />
-                <Button Content="Choose folder…" Command="{Binding ScanFilesCommand}"
-                        Padding="11,5" FontSize="11.5" Cursor="Hand"
-                        ToolTip.Tip="Pick a folder to hash up to 200 files locally (SHA-256)." />
-              </StackPanel>
-            </Grid>
-          </Border>
-          <Border IsVisible="{Binding HasCommunityMatches}"
-                  Background="{DynamicResource LockTier.DangerBackground}"
-                  BorderBrush="{DynamicResource LockTier.Critical}"
-                  BorderThickness="1"
-                  CornerRadius="8"
-                  Padding="12">
-            <controls:LockTierSelectableTextBlock Text="{Binding CommunityMatchesText}"
-                       FontSize="11" FontWeight="SemiBold"
-                       Foreground="{DynamicResource LockTier.DangerForeground}" TextWrapping="Wrap" />
-          </Border>
-          <Border IsVisible="{Binding HasScanCommunityNotice}"
-                  Background="{DynamicResource LockTier.SurfaceAlt}"
-                  BorderBrush="{DynamicResource LockTier.Border}"
-                  BorderThickness="1"
-                  CornerRadius="8"
-                  Padding="10,8">
-            <controls:LockTierSelectableTextBlock Text="{Binding CommunityMatchesText}"
-                       FontSize="11"
-                       Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
-          </Border>
-          <ListBox Classes="flat-list" MaxHeight="240" ItemsSource="{Binding FileScanResults}">
-            <ListBox.ItemTemplate>
-                <DataTemplate>
-                  <Border Padding="8,6" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="0,0,0,1"
-                          Tag="{Binding $parent[ItemsControl].DataContext}">
-                    <Border.ContextMenu>
-                      <ContextMenu>
-                        <MenuItem Header="Check hash on VirusTotal"
-                                  IsEnabled="{Binding $parent[ContextMenu].PlacementTarget.DataContext.HasHash}"
-                                  Command="{Binding $parent[ContextMenu].PlacementTarget.Tag.CheckHashCommand}"
-                                  CommandParameter="{Binding $parent[ContextMenu].PlacementTarget.DataContext}" />
-                        <MenuItem Header="Block executable"
-                                  IsVisible="{Binding $parent[ContextMenu].PlacementTarget.DataContext.CanBlockFromCommunity}"
-                                  Command="{Binding $parent[ContextMenu].PlacementTarget.Tag.BlockCommunityMatchCommand}"
-                                  CommandParameter="{Binding $parent[ContextMenu].PlacementTarget.DataContext}" />
-                        <Separator />
-                        <MenuItem Header="Copy SHA-256 hash"
-                                  IsEnabled="{Binding $parent[ContextMenu].PlacementTarget.DataContext.HasHash}"
-                                  Command="{Binding $parent[ContextMenu].PlacementTarget.Tag.CopyScanHashCommand}"
-                                  CommandParameter="{Binding $parent[ContextMenu].PlacementTarget.DataContext}" />
-                        <MenuItem Header="Copy file path"
-                                  Command="{Binding $parent[ContextMenu].PlacementTarget.Tag.CopyScanPathCommand}"
-                                  CommandParameter="{Binding $parent[ContextMenu].PlacementTarget.DataContext}" />
-                      </ContextMenu>
-                    </Border.ContextMenu>
-                    <StackPanel Spacing="4">
-                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
-                        <StackPanel Grid.Column="0" Spacing="2">
-                          <controls:LockTierSelectableTextBlock Text="{Binding Name}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
-                          <controls:LockTierSelectableTextBlock Text="{Binding Path}" Classes="mono" FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
-                          <controls:LockTierSelectableTextBlock Text="{Binding CommunityText}" IsVisible="{Binding IsCommunityMatch}"
-                                     FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.Critical}" TextWrapping="Wrap" />
-                        </StackPanel>
-                        <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                          <Button Content="VT Check" Padding="8,3" FontSize="11" Margin="0,2,6,2"
-                                  IsEnabled="{Binding HasHash}"
-                                  ToolTip.Tip="Look up this SHA-256 hash online via VirusTotal (free personal API key supported — configure under Reputation provider). Local Community feed hashes are checked automatically on scan."
-                                  Command="{Binding $parent[ItemsControl].DataContext.CheckHashCommand}"
-                                  CommandParameter="{Binding}" />
-                          <Button Content="Block" Classes="danger" Padding="8,3" FontSize="11" Margin="0,2,0,2"
-                                  IsVisible="{Binding CanBlockFromCommunity}"
-                                  ToolTip.Tip="Create an outbound LockTier firewall block rule for this executable"
-                                  Command="{Binding $parent[ItemsControl].DataContext.BlockCommunityMatchCommand}"
-                                  CommandParameter="{Binding}" />
-                        </WrapPanel>
-                      </Grid>
-                      <WrapPanel Orientation="Horizontal">
-                        <controls:LockTierSelectableTextBlock Text="{Binding HashText}" Classes="mono" FontSize="10" Foreground="{DynamicResource LockTier.TextSecondary}" MaxWidth="240" TextTrimming="CharacterEllipsis" Margin="0,0,12,0" />
-                        <controls:LockTierSelectableTextBlock Text="{Binding SizeText}" Classes="mono" FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" Margin="0,0,12,0" />
-                        <controls:LockTierSelectableTextBlock Text="{Binding StatusText}" FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" Margin="0,0,12,0" />
-                        <controls:LockTierSelectableTextBlock Text="{Binding VerdictText}" FontSize="10.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextTrimming="CharacterEllipsis" />
-                      </WrapPanel>
-                    </StackPanel>
-                  </Border>
-                </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-        </StackPanel>
-      </Border>
-
+      <!-- Header Banner & Sub-Tabs -->
       <Border Classes="card" Padding="16">
         <StackPanel Spacing="10">
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel Grid.Column="0" Spacing="4">
-              <controls:LockTierSelectableTextBlock Text="Community feed" Classes="section-title" />
-              <Border Background="{DynamicResource LockTier.SurfaceAlt}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="4" Padding="8,4" HorizontalAlignment="Left">
-                <controls:LockTierSelectableTextBlock Text="{Binding CommunityStatusText}" FontSize="11" Foreground="{DynamicResource LockTier.TextPrimary}" TextWrapping="Wrap" />
-              </Border>
+              <controls:LockTierSelectableTextBlock Text="{Binding SecurityStatusTitle}" Classes="section-title" />
+              <controls:LockTierSelectableTextBlock Text="{Binding SecurityStatusText}" FontSize="11.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
             </StackPanel>
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-              <Button Content="Test feed" Command="{Binding TestCommunityCommand}" Padding="10,4" />
-              <Button Content="Refresh feed" Command="{Binding RefreshCommunityCommand}" Padding="10,4" />
+            <Border Grid.Column="1" Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="5" Padding="8,3" VerticalAlignment="Top">
+              <controls:LockTierSelectableTextBlock Text="{Binding SecurityStatusBadge}" FontSize="10" FontWeight="Bold"
+                                                 Classes.tone-ok="{Binding IsSecurityConnected}"
+                                                 Classes.tone-fail="{Binding !IsSecurityConnected}" />
+            </Border>
+          </Grid>
+
+          <Border IsVisible="{Binding HasInstallStatus}" Background="{DynamicResource LockTier.SurfaceAlt}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="6" Padding="10,6">
+            <controls:LockTierSelectableTextBlock Text="{Binding InstallStatusText}" FontSize="11" Foreground="{DynamicResource LockTier.TextPrimary}" TextWrapping="Wrap" />
+          </Border>
+
+          <Grid ColumnDefinitions="*,Auto">
+            <Border Grid.Column="0" Classes="segmented-control" HorizontalAlignment="Left">
+              <StackPanel Orientation="Horizontal" Spacing="2">
+                <Button Content="Modules &amp; Relays" Classes="segment" Classes.primary="{Binding IsModulesTab}"
+                        Command="{Binding ShowModulesTabCommand}" Padding="12,5" FontSize="11" />
+                <Button Content="Feeds &amp; API Keys" Classes="segment" Classes.primary="{Binding IsFeedsTab}"
+                        Command="{Binding ShowFeedsTabCommand}" Padding="12,5" FontSize="11" />
+              </StackPanel>
+            </Border>
+            <Button Grid.Column="1" Content="Open Deep Scanner →" Classes="primary"
+                    Command="{Binding OpenDeepScannerCommand}" Padding="12,5" FontSize="11" />
+          </Grid>
+        </StackPanel>
+      </Border>
+
+      <!-- SUB-TAB 1: Modules & Relays (OpenDKG Guard Relay, Umanitek Blackbox, OriginTrail DKG, membridge) -->
+      <StackPanel IsVisible="{Binding IsModulesTab}" Spacing="14">
+        <Border Classes="card" Padding="0">
+          <ItemsControl ItemsSource="{Binding Modules}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <Border Padding="16,12" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="0,0,0,1"
+                        IsVisible="{Binding IsIntegrationsTabModule}">
+                  <Grid ColumnDefinitions="Auto,*,Auto">
+                    <Border Grid.Column="0" Width="34" Height="34" CornerRadius="8" Background="{DynamicResource LockTier.SurfaceAlt}" Margin="0,0,12,0">
+                      <controls:LockTierSelectableTextBlock Text="{Binding DisplayGlyph}" FontSize="14" Foreground="{DynamicResource LockTier.TextSecondary}"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                      <controls:LockTierSelectableTextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
+                      <controls:LockTierSelectableTextBlock Text="{Binding Detail}" FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Spacing="6">
+                      <Button Content="{Binding ActionLabel}" Padding="10,4" FontSize="11.5"
+                              IsVisible="{Binding CanAct}"
+                              Command="{Binding $parent[ItemsControl].DataContext.ActOnModuleCommand}"
+                              CommandParameter="{Binding Name}" />
+                      <Button Content="Uninstall" Padding="10,4" FontSize="11.5"
+                              IsVisible="{Binding CanUninstall}"
+                              Command="{Binding $parent[ItemsControl].DataContext.UninstallModuleCommand}"
+                              CommandParameter="{Binding Name}" />
+                      <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="5" Padding="8,3" VerticalAlignment="Center">
+                        <controls:LockTierSelectableTextBlock Text="{Binding Status}" FontSize="10" FontWeight="SemiBold"
+                                   Classes.tone-ok="{Binding IsConnected}"
+                                   Classes.tone-fail="{Binding IsDisconnected}"
+                                   Classes.tone-idle="{Binding IsChecking}" />
+                      </Border>
+                    </StackPanel>
+                  </Grid>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </Border>
+
+        <!-- Deep Scanner migration pointer card -->
+        <Border Classes="card" Padding="14">
+          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+            <Border Grid.Column="0" Width="34" Height="34" CornerRadius="8" Background="{DynamicResource LockTier.AccentSoft}" VerticalAlignment="Center">
+              <PathIcon Width="16" Height="16" Foreground="{DynamicResource LockTier.Accent}" Data="{DynamicResource LockTier.Icon.DeepScanner}" />
+            </Border>
+            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+              <controls:LockTierSelectableTextBlock Text="Local file, process &amp; dependency scanning moved to Deep Scanner"
+                                                      FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
+              <controls:LockTierSelectableTextBlock Text="Inspect files, folders, running processes, and project lockfiles with zero-key YARA-X, lazy EMBER2024 ML (0 MB idle), CIRCL NSRL, native OS AV, and OSV.dev."
+                                                      FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
             </StackPanel>
+            <Button Grid.Column="2" Content="Open Deep Scanner →" Command="{Binding OpenDeepScannerCommand}" Padding="11,5" FontSize="11" VerticalAlignment="Center" />
           </Grid>
-          <Grid ColumnDefinitions="200,*,110,110" Margin="0,6,0,2">
-            <controls:LockTierSelectableTextBlock Grid.Column="0" Text="SHA-256" Classes="table-header" />
-            <controls:LockTierSelectableTextBlock Grid.Column="1" Text="NAME" Classes="table-header" />
-            <controls:LockTierSelectableTextBlock Grid.Column="2" Text="VERDICT" Classes="table-header" />
-            <controls:LockTierSelectableTextBlock Grid.Column="3" Text="SOURCE" Classes="table-header" />
-          </Grid>
-          <ListBox Classes="flat-list" MaxHeight="210" ItemsSource="{Binding CommunityEntries}">
-            <ListBox.ItemTemplate>
+        </Border>
+      </StackPanel>
+
+      <!-- SUB-TAB 2: Feeds & API Keys (YARA Forge Core, EMBER2024, CIRCL NSRL, OSV.dev, Community Hash Feed, optional VirusTotal) -->
+      <StackPanel IsVisible="{Binding IsFeedsTab}" Spacing="14">
+        <Border Classes="card" Padding="16">
+          <StackPanel Spacing="10">
+            <controls:LockTierSelectableTextBlock Text="Zero-Key Local &amp; Threat Feeds" Classes="section-title" />
+            <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="6" Padding="10,8">
+              <StackPanel Spacing="2">
+                <TextBlock Text="YARA Forge Core (YARA-X)" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
+                <controls:LockTierSelectableTextBlock Text="{Binding YaraForgeStatusText}" FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
+            <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="6" Padding="10,8">
+              <StackPanel Spacing="2">
+                <TextBlock Text="EMBER2024 Signed Bundle (ONNX)" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
+                <controls:LockTierSelectableTextBlock Text="{Binding Ember2024StatusText}" FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
+            <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="6" Padding="10,8">
+              <StackPanel Spacing="2">
+                <TextBlock Text="CIRCL NSRL Hashlookup" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
+                <controls:LockTierSelectableTextBlock Text="{Binding CirclNsrlStatusText}" FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
+            <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="6" Padding="10,8">
+              <StackPanel Spacing="2">
+                <TextBlock Text="OSV.dev Dependency Advisories" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
+                <controls:LockTierSelectableTextBlock Text="{Binding OsvFeedStatusText}" FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
+            <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="6" Padding="10,8">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <StackPanel Grid.Column="0" Spacing="2">
+                  <TextBlock Text="VirusTotal (Optional Hash-Only API Key)" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
+                  <controls:LockTierSelectableTextBlock Text="{Binding ReputationDetail}" FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+                </StackPanel>
+                <Button Grid.Column="1" Content="Configure API Key" Command="{Binding ActOnModuleCommand}" CommandParameter="Reputation provider" Padding="10,4" FontSize="11" VerticalAlignment="Center" />
+              </Grid>
+            </Border>
+          </StackPanel>
+        </Border>
+
+        <Border Classes="card" Padding="16">
+          <StackPanel Spacing="10">
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Grid.Column="0" Spacing="4">
+                <controls:LockTierSelectableTextBlock Text="Community Hash Feed" Classes="section-title" />
+                <Border Background="{DynamicResource LockTier.SurfaceAlt}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="4" Padding="8,4" HorizontalAlignment="Left">
+                  <controls:LockTierSelectableTextBlock Text="{Binding CommunityStatusText}" FontSize="11" Foreground="{DynamicResource LockTier.TextPrimary}" TextWrapping="Wrap" />
+                </Border>
+              </StackPanel>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Button Content="Test feed" Command="{Binding TestCommunityCommand}" Padding="10,4" />
+                <Button Content="Refresh feed" Command="{Binding RefreshCommunityCommand}" Padding="10,4" />
+              </StackPanel>
+            </Grid>
+            <Grid ColumnDefinitions="200,*,110,110" Margin="0,6,0,2">
+              <controls:LockTierSelectableTextBlock Grid.Column="0" Text="SHA-256" Classes="table-header" />
+              <controls:LockTierSelectableTextBlock Grid.Column="1" Text="NAME" Classes="table-header" />
+              <controls:LockTierSelectableTextBlock Grid.Column="2" Text="VERDICT" Classes="table-header" />
+              <controls:LockTierSelectableTextBlock Grid.Column="3" Text="SOURCE" Classes="table-header" />
+            </Grid>
+            <ListBox Classes="flat-list" MaxHeight="210" ItemsSource="{Binding CommunityEntries}">
+              <ListBox.ItemTemplate>
                 <DataTemplate>
                   <Grid ColumnDefinitions="200,*,110,110" Margin="0,3"
                         Tag="{Binding $parent[ItemsControl].DataContext}">
@@ -235,12 +186,13 @@
                     <controls:LockTierSelectableTextBlock Grid.Column="3" Text="{Binding Source}" FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
                   </Grid>
                 </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-          <controls:LockTierSelectableTextBlock Text="Reputation and community lookups are opt-in; the local file scan never uploads files. Agent installers and protection live on the Agents page."
-                     FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
-        </StackPanel>
-      </Border>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            <controls:LockTierSelectableTextBlock Text="All threat lookups are opt-in hash/version-only; files never leave this device. Agent installers and protection live on the AI Agents page."
+                       FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+          </StackPanel>
+        </Border>
+      </StackPanel>
     </StackPanel>
   </ScrollViewer>
 </UserControl>

@@ -46,6 +46,7 @@ public sealed class PageIconConverter : IValueConverter
             "Home" or "Mini" => "LockTier.Icon.Home",
             "Agent Dashboard" => "LockTier.Icon.AgentDashboard",
             "Guard Dashboard" or "ThreatShield Dashboard" => "LockTier.Icon.GuardDashboard",
+            "Deep Scanner" => "LockTier.Icon.DeepScanner",
             "Neural Dashboard" => "LockTier.Icon.NeuralDashboard",
             "Device Dashboard" => "LockTier.Icon.DeviceDashboard",
             "Privacy Dashboard" => "LockTier.Icon.PrivacyDashboard",

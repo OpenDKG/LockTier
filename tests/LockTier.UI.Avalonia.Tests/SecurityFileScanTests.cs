@@ -81,11 +81,11 @@ public sealed class SecurityFileScanTests
                 window.Show();
                 Dispatcher.UIThread.RunJobs();
 
-                var vtButtons = view.GetVisualDescendants()
+                var openDeepScannerButtons = view.GetVisualDescendants()
                     .OfType<Button>()
-                    .Where(button => Equals(button.Content, "VT Check"))
+                    .Where(button => Equals(button.Content, "Open Deep Scanner →"))
                     .ToList();
-                Assert.Single(vtButtons);
+                Assert.NotEmpty(openDeepScannerButtons);
 
                 window.Close();
             });

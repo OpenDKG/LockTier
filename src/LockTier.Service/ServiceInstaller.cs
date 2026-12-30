@@ -177,6 +177,7 @@ internal static class ServiceInstaller
         var target = isProtectedAdminInstall
             ? Path.GetFullPath(source)
             : MachineStateSecurity.ServiceImagePath;
+        IReadOnlyDictionary<string, string>? verifiedPayloadManifest = null;
 
         try
         {
@@ -223,6 +224,7 @@ internal static class ServiceInstaller
                     ? payloadManifestPath
                     : Path.Combine(sourceDir, "payload-sha256.json");
 
+                verifiedPayloadManifest = LoadVerifiedPayloadManifest(manifestPath, expectedManifestSha256);
                 var stagedCount = StageVerifiedServiceRuntime(
                     sourceDir,
                     MachineStateSecurity.ServiceDirectory,
@@ -256,7 +258,7 @@ internal static class ServiceInstaller
                             !MachineStateSecurity.IsReparsePointInPath(clientDirectory)
             ? clientDirectory
             : Path.GetDirectoryName(source);
-        WriteTrustedClientHashes(clientHashDir, target);
+        WriteTrustedClientHashes(clientHashDir, target, verifiedPayloadManifest);
 
         if (RunSc($"query {ServiceInfo.ServiceName}") != 0)
         {
@@ -813,7 +815,11 @@ internal static class ServiceInstaller
         }
     }
 
-    private static void WriteTrustedClientHashes(string? sourceDirectory, string serviceTargetPath)
+    internal static void WriteTrustedClientHashes(
+        string? sourceDirectory,
+        string serviceTargetPath,
+        IReadOnlyDictionary<string, string>? verifiedPayloadManifest = null,
+        string? manifestPathOverride = null)
     {
         try
         {
@@ -826,24 +832,50 @@ internal static class ServiceInstaller
                 "LockTier.Service.exe",
             };
 
-            if (!string.IsNullOrWhiteSpace(sourceDirectory) && Directory.Exists(sourceDirectory))
+            if (!string.IsNullOrWhiteSpace(sourceDirectory) &&
+                Directory.Exists(sourceDirectory) &&
+                !MachineStateSecurity.IsReparsePointInPath(sourceDirectory))
             {
                 foreach (var name in candidates)
                 {
                     var fullPath = Path.Combine(sourceDirectory, name);
-                    if (File.Exists(fullPath))
+                    if (!File.Exists(fullPath))
                     {
-                        using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                        hashes[name] = Convert.ToHexString(SHA256.HashData(stream));
-                        if (WindowsPipeCaller.TryGetFilePinningFingerprint(fullPath) is { Length: > 0 } pin)
+                        continue;
+                    }
+
+                    if (!TryPinTrustedClientFile(fullPath, name, hashes, verifiedPayloadManifest))
+                    {
+                        continue;
+                    }
+
+                    // For non-single-file client apphosts (default shared-runtime per-user layout),
+                    // WindowsPipeCaller.IsAuthorizedWriteClient also requires SYSTEM-protected
+                    // ProgramData SHA-256 + #pin entries for the managed entry assembly,
+                    // .runtimeconfig.json, .deps.json, and hostfxr.dll whenever present.
+                    if (WindowsPipeCaller.IsNonSingleFileAppHost(fullPath))
+                    {
+                        var baseName = Path.GetFileNameWithoutExtension(name);
+                        var siblings = new[]
                         {
-                            hashes[name + "#pin"] = pin;
+                            baseName + ".dll",
+                            baseName + ".runtimeconfig.json",
+                            baseName + ".deps.json",
+                            "hostfxr.dll",
+                        };
+                        foreach (var siblingName in siblings)
+                        {
+                            var siblingPath = Path.Combine(sourceDirectory, siblingName);
+                            if (File.Exists(siblingPath))
+                            {
+                                TryPinTrustedClientFile(siblingPath, siblingName, hashes, verifiedPayloadManifest);
+                            }
                         }
                     }
                 }
             }
 
-            if (File.Exists(serviceTargetPath))
+            if (File.Exists(serviceTargetPath) && !MachineStateSecurity.IsReparsePointInPath(serviceTargetPath))
             {
                 using var stream = new FileStream(serviceTargetPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 hashes["LockTier.Service.exe"] = Convert.ToHexString(SHA256.HashData(stream));
@@ -858,21 +890,86 @@ internal static class ServiceInstaller
                 return;
             }
 
-            var manifestPath = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-                "LockTier",
-                "trusted-clients.json");
+            var isDefaultProgramDataPath = string.IsNullOrWhiteSpace(manifestPathOverride);
+            var manifestPath = isDefaultProgramDataPath
+                ? Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                    "LockTier",
+                    "trusted-clients.json")
+                : manifestPathOverride!;
+            var manifestDir = Path.GetDirectoryName(manifestPath);
+            if (!isDefaultProgramDataPath && !string.IsNullOrWhiteSpace(manifestDir))
+            {
+                Directory.CreateDirectory(manifestDir);
+            }
+
             var tempPath = manifestPath + ".tmp-" + Guid.NewGuid().ToString("N");
             File.WriteAllText(tempPath, JsonSerializer.Serialize(hashes));
-            MachineStateSecurity.EnsureFile(tempPath, usersMayRead: false);
+            if (isDefaultProgramDataPath)
+            {
+                MachineStateSecurity.EnsureFile(tempPath, usersMayRead: false);
+            }
+
             File.Move(tempPath, manifestPath, overwrite: true);
-            MachineStateSecurity.EnsureFile(manifestPath, usersMayRead: false);
+            if (isDefaultProgramDataPath)
+            {
+                MachineStateSecurity.EnsureFile(manifestPath, usersMayRead: false);
+            }
+
             ServiceInstallLog.Write($"install: pinned {hashes.Count} trusted client SHA-256 hash(es) in ProgramData");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             ServiceInstallLog.Write($"install warning: could not write trusted-clients.json: {exception.Message}");
         }
+    }
+
+    private static bool TryPinTrustedClientFile(
+        string fullPath,
+        string manifestKey,
+        Dictionary<string, string> hashes,
+        IReadOnlyDictionary<string, string>? verifiedPayloadManifest)
+    {
+        if (hashes.ContainsKey(manifestKey))
+        {
+            return true;
+        }
+
+        if (!File.Exists(fullPath) || MachineStateSecurity.IsReparsePointInPath(fullPath))
+        {
+            return false;
+        }
+
+        byte[] actualBytes;
+        using (var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            actualBytes = SHA256.HashData(stream);
+        }
+
+        if (verifiedPayloadManifest is not null)
+        {
+            if (!verifiedPayloadManifest.TryGetValue(manifestKey, out var expectedHex))
+            {
+                ServiceInstallLog.Write($"install warning: refusing to pin '{manifestKey}' because it is absent from payload-sha256.json");
+                return false;
+            }
+
+            var expectedBytes = Convert.FromHexString(expectedHex);
+            if (actualBytes.Length != expectedBytes.Length ||
+                !CryptographicOperations.FixedTimeEquals(actualBytes, expectedBytes))
+            {
+                ServiceInstallLog.Write($"install warning: refusing to pin '{manifestKey}' because it failed payload-sha256.json verification");
+                return false;
+            }
+        }
+
+        hashes[manifestKey] = Convert.ToHexString(actualBytes);
+        if (WindowsPipeCaller.TryGetFilePinningFingerprint(fullPath) is { Length: > 0 } pin)
+        {
+            hashes[manifestKey + "#pin"] = pin;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -978,62 +1075,7 @@ internal static class ServiceInstaller
             throw new IOException("Refusing to stage service runtime through a junction or symbolic link.");
         }
 
-        if (string.IsNullOrWhiteSpace(manifestPath) ||
-            !File.Exists(manifestPath) ||
-            MachineStateSecurity.IsReparsePointInPath(manifestPath))
-        {
-            throw new IOException(
-                "Verified payload-sha256.json manifest is missing or unsafe; refusing to copy unverified DLLs from a user-writable directory into Program Files.");
-        }
-
-        // P0-1: NEVER trust an unauthenticated payload-sha256.json in a user-writable directory.
-        // Fail closed when the caller did not supply an expected SHA-256 digest for the manifest.
-        if (string.IsNullOrWhiteSpace(expectedManifestSha256))
-        {
-            throw new IOException(
-                "Expected SHA-256 digest for payload-sha256.json is missing; refusing to trust an unauthenticated manifest in a user-writable directory.");
-        }
-
-        var trimmedExpectedManifestHash = expectedManifestSha256.Trim();
-        if (trimmedExpectedManifestHash.Length != 64 || !trimmedExpectedManifestHash.All(Uri.IsHexDigit))
-        {
-            throw new IOException("Expected SHA-256 digest for payload-sha256.json is malformed.");
-        }
-
-        byte[] manifestBytes = File.ReadAllBytes(manifestPath);
-        var expectedHash = Convert.FromHexString(trimmedExpectedManifestHash);
-        var actualHash = SHA256.HashData(manifestBytes);
-        if (actualHash.Length != expectedHash.Length ||
-            !CryptographicOperations.FixedTimeEquals(actualHash, expectedHash))
-        {
-            throw new IOException("payload-sha256.json failed SHA-256 verification against the installer digest.");
-        }
-
-        var rawManifest = JsonSerializer.Deserialize<Dictionary<string, string>>(manifestBytes);
-        if (rawManifest is null || rawManifest.Count == 0)
-        {
-            throw new IOException("payload-sha256.json is empty or malformed.");
-        }
-
-        var manifest = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (rawKey, rawVal) in rawManifest)
-        {
-            var rel = (rawKey ?? string.Empty).Replace('\\', '/').TrimStart('/');
-            var hex = (rawVal ?? string.Empty).Trim();
-            if (rel.Length == 0 ||
-                rel.Contains("..", StringComparison.Ordinal) ||
-                hex.Length != 64 ||
-                !hex.All(Uri.IsHexDigit) ||
-                !manifest.TryAdd(rel, hex))
-            {
-                throw new IOException($"Malformed payload-sha256.json entry: '{rawKey}'.");
-            }
-        }
-
-        if (!manifest.ContainsKey("LockTier.Service.exe"))
-        {
-            throw new IOException("payload-sha256.json does not include LockTier.Service.exe.");
-        }
+        var manifest = LoadVerifiedPayloadManifest(manifestPath, expectedManifestSha256);
 
         var fullSourceRoot = Path.GetFullPath(sourceDirectory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         var fullTargetRoot = Path.GetFullPath(targetDirectory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
@@ -1105,6 +1147,70 @@ internal static class ServiceInstaller
         }
 
         return stagedRelativeFiles.Count;
+    }
+
+    internal static Dictionary<string, string> LoadVerifiedPayloadManifest(
+        string? manifestPath,
+        string? expectedManifestSha256)
+    {
+        if (string.IsNullOrWhiteSpace(manifestPath) ||
+            !File.Exists(manifestPath) ||
+            MachineStateSecurity.IsReparsePointInPath(manifestPath))
+        {
+            throw new IOException(
+                "Verified payload-sha256.json manifest is missing or unsafe; refusing to copy unverified DLLs from a user-writable directory into Program Files.");
+        }
+
+        // P0-1: NEVER trust an unauthenticated payload-sha256.json in a user-writable directory.
+        // Fail closed when the caller did not supply an expected SHA-256 digest for the manifest.
+        if (string.IsNullOrWhiteSpace(expectedManifestSha256))
+        {
+            throw new IOException(
+                "Expected SHA-256 digest for payload-sha256.json is missing; refusing to trust an unauthenticated manifest in a user-writable directory.");
+        }
+
+        var trimmedExpectedManifestHash = expectedManifestSha256.Trim();
+        if (trimmedExpectedManifestHash.Length != 64 || !trimmedExpectedManifestHash.All(Uri.IsHexDigit))
+        {
+            throw new IOException("Expected SHA-256 digest for payload-sha256.json is malformed.");
+        }
+
+        byte[] manifestBytes = File.ReadAllBytes(manifestPath);
+        var expectedHash = Convert.FromHexString(trimmedExpectedManifestHash);
+        var actualHash = SHA256.HashData(manifestBytes);
+        if (actualHash.Length != expectedHash.Length ||
+            !CryptographicOperations.FixedTimeEquals(actualHash, expectedHash))
+        {
+            throw new IOException("payload-sha256.json failed SHA-256 verification against the installer digest.");
+        }
+
+        var rawManifest = JsonSerializer.Deserialize<Dictionary<string, string>>(manifestBytes);
+        if (rawManifest is null || rawManifest.Count == 0)
+        {
+            throw new IOException("payload-sha256.json is empty or malformed.");
+        }
+
+        var manifest = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (rawKey, rawVal) in rawManifest)
+        {
+            var rel = (rawKey ?? string.Empty).Replace('\\', '/').TrimStart('/');
+            var hex = (rawVal ?? string.Empty).Trim();
+            if (rel.Length == 0 ||
+                rel.Contains("..", StringComparison.Ordinal) ||
+                hex.Length != 64 ||
+                !hex.All(Uri.IsHexDigit) ||
+                !manifest.TryAdd(rel, hex))
+            {
+                throw new IOException($"Malformed payload-sha256.json entry: '{rawKey}'.");
+            }
+        }
+
+        if (!manifest.ContainsKey("LockTier.Service.exe"))
+        {
+            throw new IOException("payload-sha256.json does not include LockTier.Service.exe.");
+        }
+
+        return manifest;
     }
 
     private static bool ShouldStageForWindowsService(string relativeForwardPath)

@@ -117,6 +117,9 @@
     <DataTemplate DataType="local:ThreatShieldPageViewModel">
       <views:ThreatShieldView />
     </DataTemplate>
+    <DataTemplate DataType="local:DeepScannerPageViewModel">
+      <views:DeepScannerView />
+    </DataTemplate>
     <DataTemplate DataType="local:DeviceDashboardPageViewModel">
       <views:DeviceDashboardView />
     </DataTemplate>

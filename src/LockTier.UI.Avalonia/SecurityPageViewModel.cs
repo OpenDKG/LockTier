@@ -50,7 +50,9 @@ public sealed record SecurityModule(
 {
     public bool IsAgentModule => Name is "Blackbox" or "OriginTrail DKG";
 
-    public bool IsSecurityModule => Name is "Reputation provider" or "Community feed" or "File scanning";
+    public bool IsSecurityModule => Name is "Reputation provider" or "Community feed";
+
+    public bool IsIntegrationsTabModule => IsAgentModule || IsSecurityModule;
 
     /// <summary>
     /// The Segoe MDL2 glyph on Windows. Other platforms have no font with those private-use code
@@ -312,6 +314,197 @@ public sealed partial class SecurityPageViewModel : PageViewModel, IDisposable
     private readonly CancellationTokenSource _lifetime = new();
     private readonly IUiTimer _moduleTimer;
     private bool _presentationVisible = true;
+    private Action? _openDeepScanner;
+    private NeuralGuardClient? _neuralClient;
+
+    public void AttachOpenDeepScanner(Action openDeepScanner) => _openDeepScanner = openDeepScanner;
+
+    public void AttachNeuralClient(NeuralGuardClient? neuralClient)
+    {
+        _neuralClient = neuralClient;
+        NotifyFeedStatuses();
+    }
+
+    [ObservableProperty]
+    private int _selectedIntegrationsTab;
+
+    public bool IsModulesTab => SelectedIntegrationsTab == 0;
+    public bool IsFeedsTab => SelectedIntegrationsTab == 1;
+
+    partial void OnSelectedIntegrationsTabChanged(int value)
+    {
+        OnPropertyChanged(nameof(IsModulesTab));
+        OnPropertyChanged(nameof(IsFeedsTab));
+        if (value == 1)
+        {
+            NotifyFeedStatuses();
+        }
+    }
+
+    [RelayCommand]
+    private void ShowModulesTab() => SelectedIntegrationsTab = 0;
+
+    [RelayCommand]
+    private void ShowFeedsTab() => SelectedIntegrationsTab = 1;
+
+    [RelayCommand]
+    private void OpenDeepScanner() => _openDeepScanner?.Invoke();
+
+    public string YaraForgeStatusText
+    {
+        get
+        {
+            if (_neuralClient is { IsRunning: true })
+            {
+                var source = string.IsNullOrWhiteSpace(_neuralClient.LastYaraRulesSource)
+                    ? "built-in"
+                    : _neuralClient.LastYaraRulesSource;
+                return $"Active via locktier-neurald (YARA-X · rules source: {source}) · 0 API keys.";
+            }
+
+            if (HasLocalYaraBundle())
+            {
+                return "Local YARA-X rules bundle found on disk · sidecar idle (starts on demand for Deep Scanner, 0 API keys).";
+            }
+
+            return "YARA-X built-in high-signal rules ready (sidecar idle) · optional signed YARA Forge Core supported in local data directory (0 API keys).";
+        }
+    }
+
+    public string Ember2024StatusText
+    {
+        get
+        {
+            if (_neuralClient?.LastEmberLoaded == true)
+            {
+                return "Active in memory — EMBER2024 ONNX loaded in locktier-neurald (auto-unloads to 0 MB idle after 60s).";
+            }
+
+            if (HasLocalEmberBundle())
+            {
+                return "Installed locally (0 MB idle RSS — lazy-loaded on demand during Deep Scanner runs).";
+            }
+
+            return "Not installed locally (0 MB idle RSS; optional signed EMBER2024 ONNX bundle supported at guard.opendkg.org/v1/scanner/ember2024/).";
+        }
+    }
+
+    public string CirclNsrlStatusText => IsStrictOfflineActive()
+        ? "Paused — Strict Offline Mode is active (zero outbound CIRCL NSRL hash lookups)."
+        : "Active — CIRCL Hashlookup (NSRL) zero-key hash-only known-good FP killer (strictly honors LOCKTIER_OFFLINE=1 & MDM ForceStrictOffline).";
+
+    public string OsvFeedStatusText => IsStrictOfflineActive()
+        ? "Paused — Strict Offline Mode is active (zero outbound OSV.dev advisory queries)."
+        : "Active — OSV.dev Batch API zero-key lockfile CVE scanner (package name + version only, Strict-Offline safe).";
+
+    private void NotifyFeedStatuses()
+    {
+        OnPropertyChanged(nameof(YaraForgeStatusText));
+        OnPropertyChanged(nameof(Ember2024StatusText));
+        OnPropertyChanged(nameof(CirclNsrlStatusText));
+        OnPropertyChanged(nameof(OsvFeedStatusText));
+    }
+
+    internal static IReadOnlyList<string> GetLocalLockTierDataRoots(
+        string? localAppDataOverride = null,
+        string? homeOverride = null,
+        bool? isMacOsOverride = null)
+    {
+        var roots = new List<string>(2);
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+        var localAppData = localAppDataOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrWhiteSpace(localAppData))
+        {
+            roots.Add(Path.Combine(localAppData, "LockTier"));
+        }
+
+        var isMacOs = isMacOsOverride ?? OperatingSystem.IsMacOS();
+        if (isMacOs)
+        {
+            var home = homeOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (string.IsNullOrWhiteSpace(home))
+            {
+                home = Environment.GetEnvironmentVariable("HOME");
+            }
+
+            if (!string.IsNullOrWhiteSpace(home))
+            {
+                var macRoot = Path.Combine(home, "Library", "Application Support", "LockTier");
+                if (!roots.Any(r => string.Equals(r, macRoot, comparison)))
+                {
+                    roots.Add(macRoot);
+                }
+            }
+        }
+
+        return roots;
+    }
+
+    internal bool HasLocalYaraBundle(
+        string? localAppDataOverride = null,
+        string? homeOverride = null,
+        bool? isMacOsOverride = null)
+    {
+        try
+        {
+            var roots = GetLocalLockTierDataRoots(localAppDataOverride, homeOverride, isMacOsOverride);
+            foreach (var root in roots)
+            {
+                var yaraDirs = new[]
+                {
+                    Path.Combine(root, "yara-rules"),
+                    Path.Combine(root, "yara"),
+                    Path.Combine(root, "scanner", "yara"),
+                };
+
+                foreach (var dir in yaraDirs)
+                {
+                    if (Directory.Exists(dir) &&
+                        (Directory.EnumerateFiles(dir, "*.yar", SearchOption.TopDirectoryOnly).Any() ||
+                         Directory.EnumerateFiles(dir, "*.yara", SearchOption.TopDirectoryOnly).Any()))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return false;
+    }
+
+    internal bool HasLocalEmberBundle(
+        string? localAppDataOverride = null,
+        string? homeOverride = null,
+        bool? isMacOsOverride = null)
+    {
+        try
+        {
+            var candidates = new List<string>();
+            foreach (var root in GetLocalLockTierDataRoots(localAppDataOverride, homeOverride, isMacOsOverride))
+            {
+                candidates.Add(Path.Combine(root, "scanner", "ember2024", "ember2024.onnx"));
+                candidates.Add(Path.Combine(root, "models", "ember2024", "ember2024.onnx"));
+            }
+
+            var modelDir = _neuralClient?.ResolveModelDirectory();
+            if (!string.IsNullOrWhiteSpace(modelDir))
+            {
+                candidates.Add(Path.Combine(modelDir, "ember2024.onnx"));
+                candidates.Add(Path.Combine(modelDir, "ember2024", "ember2024.onnx"));
+            }
+
+            return candidates.Any(File.Exists);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private bool _disposed;
     private readonly IUserInteraction _ui;
     private readonly ISecurityDialogService _dialogs;
@@ -464,7 +657,7 @@ public sealed partial class SecurityPageViewModel : PageViewModel, IDisposable
         ? "CONFIGURED"
         : "NOT CONFIGURED";
 
-    private string ReputationDetail => IsReputationConfigured
+    public string ReputationDetail => IsReputationConfigured
         ? $"Hash-only VirusTotal lookups enabled; the API key is stored with {PlatformText.SecretStore}."
         : "Optional hash-only VirusTotal lookups. You can get a free personal API key at virustotal.com and paste it via Configure.";
 
@@ -503,7 +696,10 @@ public sealed partial class SecurityPageViewModel : PageViewModel, IDisposable
     private string _lastCheckedText = "Not checked yet";
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasInstallStatus))]
     private string _installStatusText = string.Empty;
+
+    public bool HasInstallStatus => !string.IsNullOrWhiteSpace(InstallStatusText);
 
     [ObservableProperty]
     private string _blackboxModeText = "audit";
@@ -597,25 +793,25 @@ public sealed partial class SecurityPageViewModel : PageViewModel, IDisposable
     {
         get
         {
-            var configured = Modules.Count(module => module.IsSecurityModule && module.IsConnected);
-            return configured switch
+            var connected = Modules.Count(module => module.IsIntegrationsTabModule && module.IsConnected);
+            return connected switch
             {
-                0 => "Security modules are not configured",
-                1 => "1 security module configured",
-                _ => $"{configured} security modules configured",
+                0 => "Optional integrations are offline",
+                1 => "1 integration connected",
+                _ => $"{connected} integrations connected",
             };
         }
     }
 
-    public bool IsSecurityConnected => Modules.Any(module => module.IsSecurityModule && module.IsConnected);
+    public bool IsSecurityConnected => Modules.Any(module => module.IsIntegrationsTabModule && module.IsConnected);
 
     public string SecurityStatusBadge => IsSecurityConnected
-        ? "CONFIGURED"
+        ? "CONNECTED"
         : "OFFLINE";
 
     public string SecurityStatusText => DistributionContext.IsStorePackage
-        ? "Reputation, community feed and local file scan. Agent protection is not included in the Microsoft Store build."
-        : "Reputation, community feed and local file scan. Agent protection lives on the Agents page.";
+        ? "Optional threat feeds and hash-only API keys. Local file, process & dependency scanning lives in Deep Scanner; agent protection is not included in the Microsoft Store build."
+        : "Optional modules, relays, threat feeds and hash-only API keys. Local file, process & dependency scanning lives in Deep Scanner.";
 
     public void Dispose()
     {

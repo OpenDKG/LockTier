@@ -111,7 +111,15 @@ public sealed partial class SecurityPageViewModel
 
         if (module.Equals("File scanning", StringComparison.Ordinal))
         {
-            await ScanFilesAsync().ConfigureAwait(true);
+            if (_openDeepScanner is not null)
+            {
+                _openDeepScanner.Invoke();
+            }
+            else
+            {
+                await ScanFilesAsync().ConfigureAwait(true);
+            }
+
             return;
         }
 
@@ -650,7 +658,7 @@ public sealed partial class SecurityPageViewModel
                 _reputationSettings = new ReputationSettings(false, string.Empty);
                 OnPropertyChanged(nameof(IsReputationConfigured));
                 OnPropertyChanged(nameof(ReputationDropHint));
-                _reputationSettings = new ReputationSettings(false, string.Empty);
+                OnPropertyChanged(nameof(ReputationDetail));
                 InstallStatusText = "VirusTotal key removed.";
                 break;
             case "Community feed":
@@ -723,7 +731,6 @@ public sealed partial class SecurityPageViewModel
         }
 
         Modules.Add(CreateCommunityModule());
-        Modules.Add(CreateFileScanningModule());
     }
 
     private SecurityModule CreateReputationModule()
@@ -739,15 +746,6 @@ public sealed partial class SecurityPageViewModel
             "Setup",
             _reputationSettings.Enabled || !string.IsNullOrWhiteSpace(_reputationSettings.ApiKey));
     }
-
-    private SecurityModule CreateFileScanningModule() => new(
-        "File scanning",
-        "ON DEMAND",
-        "Hashes folders locally (SHA-256) and checks them against your Community feed; VirusTotal VT Check is optional.",
-        "\uE8A5",
-        false,
-        true,
-        "Scan");
 
     private SecurityModule CreateCommunityModule() => new(
         "Community feed",
@@ -786,6 +784,7 @@ public sealed partial class SecurityPageViewModel
         OnPropertyChanged(nameof(IsSecurityConnected));
         OnPropertyChanged(nameof(SecurityStatusBadge));
         OnPropertyChanged(nameof(SecurityStatusText));
+        NotifyFeedStatuses();
     }
 
     private void Rebuild(OptionalModuleStatus dkg, OptionalModuleStatus blackbox)
@@ -822,7 +821,6 @@ public sealed partial class SecurityPageViewModel
         }
 
         Modules.Add(CreateCommunityModule());
-        Modules.Add(CreateFileScanningModule());
     }
 
     private static string RelayPrefsPath() =>

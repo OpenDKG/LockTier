@@ -281,11 +281,73 @@ public sealed class WindowsPipeCallerPeerTests
 
         Assert.True(WindowsPipeCaller.IsTrustedPublisherSubject("CN=LockTier, O=OpenDKG"));
         Assert.True(WindowsPipeCaller.IsTrustedPublisherSubject("CN=Ironshroud Security"));
+        Assert.True(WindowsPipeCaller.IsTrustedPublisherSubject("O=LockTier, CN=Code Signing"));
         Assert.False(WindowsPipeCaller.IsTrustedPublisherSubject("CN=Microsoft Corporation", allowMicrosoftRuntimePublisher: false));
         Assert.True(WindowsPipeCaller.IsTrustedPublisherSubject("CN=Microsoft Corporation", allowMicrosoftRuntimePublisher: true));
         Assert.False(WindowsPipeCaller.IsTrustedPublisherSubject("CN=Evil Corp, O=Attacker"));
+        // Spoofed non-CN/O RDNs and substring-spoofed CN/O values MUST fail closed.
+        Assert.False(WindowsPipeCaller.IsTrustedPublisherSubject("L=LockTier, CN=Evil Corp"));
+        Assert.False(WindowsPipeCaller.IsTrustedPublisherSubject("OU=LockTier, O=Attacker"));
+        Assert.False(WindowsPipeCaller.IsTrustedPublisherSubject("ST=OpenDKG, CN=Attacker"));
+        Assert.False(WindowsPipeCaller.IsTrustedPublisherSubject("CN=Evil LockTier Corp"));
+        Assert.False(WindowsPipeCaller.IsTrustedPublisherSubject("O=NotIronshroud"));
+        Assert.False(WindowsPipeCaller.IsTrustedPublisherSubject("CN=Fake Microsoft Corporation", allowMicrosoftRuntimePublisher: true));
+        Assert.False(WindowsPipeCaller.IsTrustedPublisherSubject("not a valid x500 dn"));
         Assert.False(WindowsPipeCaller.IsTrustedPublisherSubject(null));
     }
+
+#if DEBUG
+    [Fact]
+    public void Debug_dev_unsigned_apphost_opt_in_succeeds_from_bin_Debug_without_trusted_clients_manifest()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "locktier-pipe-dev-" + Guid.NewGuid().ToString("N"));
+        var debugDir = Directory.CreateDirectory(Path.Combine(tempRoot, "bin", "Debug", "net10.0-windows")).FullName;
+        var otherDir = Directory.CreateDirectory(Path.Combine(tempRoot, "bin", "Release", "net10.0-windows")).FullName;
+        var missingManifest = Path.Combine(tempRoot, "does-not-exist-trusted-clients.json");
+        var previousEnv = Environment.GetEnvironmentVariable("LOCKTIER_DEV_ALLOW_UNSIGNED_APPHOST");
+        try
+        {
+            var debugClient = Path.Combine(debugDir, "LockTier.Desktop.exe");
+            File.WriteAllBytes(debugClient, BuildMinimalSingleFilePeBundle(bundleHeaderOffset: 0));
+            var releaseClient = Path.Combine(otherDir, "LockTier.Desktop.exe");
+            File.WriteAllBytes(releaseClient, BuildMinimalSingleFilePeBundle(bundleHeaderOffset: 0));
+
+            Environment.SetEnvironmentVariable("LOCKTIER_DEV_ALLOW_UNSIGNED_APPHOST", "1");
+
+            var debugCaller = WindowsPipeCaller.ForPeer(
+                Sid,
+                debugClient,
+                debugDir,
+                isElevatedAdmin: false,
+                trustedClientsManifestPath: missingManifest);
+            Assert.True(debugCaller.CanWrite);
+
+            // Outside bin\Debug (e.g. bin\Release) must still fail closed when trusted-clients.json is missing.
+            var releaseCaller = WindowsPipeCaller.ForPeer(
+                Sid,
+                releaseClient,
+                otherDir,
+                isElevatedAdmin: false,
+                trustedClientsManifestPath: missingManifest);
+            Assert.False(releaseCaller.CanWrite);
+
+            // Unset env var must fail closed even in bin\Debug.
+            Environment.SetEnvironmentVariable("LOCKTIER_DEV_ALLOW_UNSIGNED_APPHOST", null);
+            var deniedDebugCaller = WindowsPipeCaller.ForPeer(
+                Sid,
+                debugClient,
+                debugDir,
+                isElevatedAdmin: false,
+                trustedClientsManifestPath: missingManifest);
+            Assert.False(deniedDebugCaller.CanWrite);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("LOCKTIER_DEV_ALLOW_UNSIGNED_APPHOST", previousEnv);
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+#endif
 
     private static byte[] BuildMinimalSingleFilePeBundle(long? bundleHeaderOffset = null, int fileCount = 1)
     {

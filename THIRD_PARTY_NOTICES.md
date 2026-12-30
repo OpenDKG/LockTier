@@ -34,6 +34,7 @@ Native libraries packed inside the programs, besides the host:
 | `libSkiaSharp.dll` | SkiaSharp.NativeAssets.Win32 | MIT, with third-party notices |
 | `e_sqlite3.dll` | SQLitePCLRaw.lib.e_sqlite3 | Apache-2.0 package; SQLite itself is public domain |
 | `onnxruntime.dll` | Microsoft ONNX Runtime (win-x64 v1.32.0, companion for `locktier-neurald`) | MIT |
+| `yara-x` (Rust crate in `locktier-neurald`) | VirusTotal YARA-X pure-Rust pattern matching engine | BSD-3-Clause |
 | `vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll`, `msvcp140_1.dll` | Microsoft Visual C++ Redistributable App-Local CRT (Windows System Libraries for `onnxruntime.dll`) | Microsoft Visual Studio Redistributable Terms (GPL-3.0 Section 1 System Library) |
 
 The license texts of these native libraries are not yet all bundled in the release archive; Avalonia UI packages, Rust crates in `tools/locktier-neurald`, and Windows companion binaries (`LockTier.McpGuard`, `membridged`) should be included when regenerating this inventory.
