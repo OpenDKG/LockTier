@@ -280,6 +280,9 @@ public sealed partial class SecurityPageViewModel : PageViewModel, IDisposable
     /// <summary>Agents whose test proved the hook reaches the guard; kept green as CONNECTED.</summary>
     private readonly HashSet<string> _loadedHookAgents = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>True when the local Blackbox probe detected v1.10+ session_gate (HTTP 401/403 on graph-status with /api/health 200).</summary>
+    public bool IsBlackboxApiLocked { get; private set; }
+
     private bool IsAuditOnly => string.Equals(BlackboxModeText, "audit", StringComparison.OrdinalIgnoreCase);
 
     private bool IsGuardOff => string.Equals(BlackboxModeText, "off", StringComparison.OrdinalIgnoreCase);
@@ -709,6 +712,7 @@ public sealed partial class SecurityPageViewModel : PageViewModel, IDisposable
             var legacyDkgConnected = dkg.IsConnected;
             _blackboxLegacyConnected = legacyBlackboxConnected;
             _dkgLegacyConnected = legacyDkgConnected;
+            IsBlackboxApiLocked = string.Equals(blackbox.Status, "LOCKED_API", StringComparison.Ordinal);
             if (!_blackboxRelayEnabled)
             {
                 _consecutiveBlackboxFailures = 0;

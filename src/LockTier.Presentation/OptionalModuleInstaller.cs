@@ -40,14 +40,15 @@ public sealed class OptionalModuleInstaller
 
     private const string DkgPackageLockResource = "LockTier.Presentation.Resources.dkg.package-lock.json";
 
-    // Pinned vendor installer commit and digest. Update only after reviewing a new official release.
-    private const string BlackboxPinnedRevision = "6df9193f8ba1d0a7adb39701d67c59b560408f8d";
+    // Pinned vendor installer commit, branch, and digest. Update only after reviewing a new official release.
+    internal const string BlackboxPinnedBranch = "blackbox-v1.5.0";
+    internal const string BlackboxPinnedRevision = "6df9193f8ba1d0a7adb39701d67c59b560408f8d";
     private const string BlackboxInstallerUrl =
         "https://raw.githubusercontent.com/umanitek/agent-blackbox/" + BlackboxPinnedRevision + "/scripts/blackbox-install.ps1";
-    private const string BlackboxInstallerSha256 = "261122F5E879596E88D63C30D5D36D12B4E155986F83AA3EB83ADEB406E41179";
+    internal const string BlackboxInstallerSha256 = "261122F5E879596E88D63C30D5D36D12B4E155986F83AA3EB83ADEB406E41179";
 
     /// <summary>Marker recording which pinned vendor build is installed in this tree.</summary>
-    private const string InstalledBuildMarker = ".locktier-blackbox-build";
+    internal const string InstalledBuildMarker = ".locktier-blackbox-build";
     internal const string BlackboxRequirementsResource =
         "LockTier.Presentation.Resources.blackbox.requirements.lock.txt";
     private const string BlackboxRequirementsFileName = "locktier-requirements.lock.txt";
@@ -661,55 +662,116 @@ public sealed class OptionalModuleInstaller
             # Older builds left a py.cmd shim here that could point at an incompatible interpreter.
             Remove-Item (Join-Path $dir 'py.cmd') -Force -ErrorAction SilentlyContinue
 
-            Write-Host 'Downloading the official Umanitek Blackbox installer...' -ForegroundColor Cyan
-            if (Test-Path -LiteralPath $installer) {
-              $existingHash = try { (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToUpperInvariant() } catch { '' }
-              if ($existingHash -ne '{{BlackboxInstallerSha256}}') {
-                Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
-              }
-            }
-            if (-not (Test-Path -LiteralPath $installer) -or (Get-Item -LiteralPath $installer).Length -eq 0) {
-              for ($attempt = 1; $attempt -le 3; $attempt++) {
+            # Pre-clone/checkout the pinned v1.5.0 commit into $dir\agent-blackbox (matching Linux/macOS)
+            # and invoke its in-repo scripts\blackbox-install.ps1 so Resolve-Repo detects pyproject.toml +
+            # plugins\blackbox and keeps the pinned v1.5.0 checkout untouched instead of pulling main (v1.10+).
+            $agentRepo = Join-Path $dir 'agent-blackbox'
+            $buildMarker = Join-Path $dir '{{InstalledBuildMarker}}'
+            $inRepoInstaller = Join-Path $agentRepo 'scripts\blackbox-install.ps1'
+            if (Get-Command git -ErrorAction SilentlyContinue) {
+              if (-not (Test-Path -LiteralPath (Join-Path $agentRepo '.git'))) {
+                if (Test-Path -LiteralPath $agentRepo) {
+                  $isManaged = Test-Path -LiteralPath $buildMarker
+                  $hasEntries = @(Get-ChildItem -LiteralPath $agentRepo -Force -ErrorAction SilentlyContinue).Count -gt 0
+                  if ($isManaged -or -not $hasEntries) {
+                    Remove-Item -LiteralPath $agentRepo -Recurse -Force -ErrorAction SilentlyContinue
+                  }
+                }
+                if (-not (Test-Path -LiteralPath $agentRepo)) {
+                  $prevErrorAction = $ErrorActionPreference
+                  $ErrorActionPreference = 'Continue'
+                  try {
+                    Write-Host 'Cloning pinned Umanitek Blackbox repository ({{BlackboxPinnedBranch}})...' -ForegroundColor Cyan
+                    & git init -q $agentRepo 2>&1 | Out-Null
+                    & git -c core.autocrlf=false -C $agentRepo fetch -q --depth 1 https://github.com/umanitek/agent-blackbox.git '{{BlackboxPinnedRevision}}' 2>&1 | Out-Null
+                    & git -c core.autocrlf=false -C $agentRepo checkout -q --detach FETCH_HEAD 2>&1 | Out-Null
+                  } finally {
+                    $ErrorActionPreference = $prevErrorAction
+                  }
+                }
+              } else {
+                $prevErrorAction = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
                 try {
-                  Invoke-WebRequest -UseBasicParsing -Uri '{{BlackboxInstallerUrl}}' -Headers @{ 'User-Agent' = 'LockTier-Installer' } -OutFile $installer
-                  if ((Test-Path -LiteralPath $installer) -and (Get-Item -LiteralPath $installer).Length -gt 0) { break }
-                } catch {
-                  Write-Warning "Vendor download attempt $attempt failed: $($_.Exception.Message)"
+                  $currentRev = (& git -C $agentRepo rev-parse HEAD 2>$null)
+                  if ($LASTEXITCODE -eq 0) { $currentRev = ([string]$currentRev).Trim() } else { $currentRev = '' }
+                  if ($currentRev -ne '{{BlackboxPinnedRevision}}') {
+                    if (Test-Path -LiteralPath $buildMarker) {
+                      Write-Host 'Resetting LockTier-managed Blackbox checkout to pinned revision ({{BlackboxPinnedBranch}})...' -ForegroundColor Yellow
+                      & git -c core.autocrlf=false -C $agentRepo fetch -q --depth 1 https://github.com/umanitek/agent-blackbox.git '{{BlackboxPinnedRevision}}' 2>&1 | Out-Null
+                      & git -c core.autocrlf=false -C $agentRepo checkout -q --force --detach FETCH_HEAD 2>&1 | Out-Null
+                    } else {
+                      Write-Warning 'Existing agent-blackbox checkout differs from the pinned revision; preserving user state and pinning BLACKBOX_REPO_BRANCH.'
+                    }
+                  } else {
+                    # Discard CRLF/tracked-file drift without triggering PS 5.1 NativeCommandError on stderr.
+                    & git -c core.autocrlf=false -C $agentRepo checkout -- . 2>&1 | Out-Null
+                  }
+                } finally {
+                  $ErrorActionPreference = $prevErrorAction
+                }
+              }
+            }
+
+            if (Test-Path -LiteralPath $inRepoInstaller) {
+              $inRepoHash = try { (Get-FileHash -LiteralPath $inRepoInstaller -Algorithm SHA256).Hash.ToUpperInvariant() } catch { '' }
+              if ($inRepoHash -ne '{{BlackboxInstallerSha256}}') {
+                throw "Blackbox in-repo installer hash mismatch ($inRepoInstaller). Expected {{BlackboxInstallerSha256}}, got $inRepoHash. Refusing to run an unpinned installer."
+              }
+              $installer = $inRepoInstaller
+              Write-Host "In-repo installer SHA256: $inRepoHash" -ForegroundColor Yellow
+              Write-Host 'In-repo installer hash matches the pinned LockTier digest.' -ForegroundColor Green
+            } else {
+              Write-Host 'Downloading the official Umanitek Blackbox installer...' -ForegroundColor Cyan
+              if (Test-Path -LiteralPath $installer) {
+                $existingHash = try { (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToUpperInvariant() } catch { '' }
+                if ($existingHash -ne '{{BlackboxInstallerSha256}}') {
                   Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
-                  if ($attempt -lt 3) { Start-Sleep -Seconds ($attempt * 2) }
                 }
               }
-            }
-            if ((-not (Test-Path -LiteralPath $installer) -or (Get-Item -LiteralPath $installer).Length -eq 0) -and (Get-Command git -ErrorAction SilentlyContinue)) {
-              $bbStage = Join-Path $env:TEMP ('locktier-bb-' + [Guid]::NewGuid().ToString('N'))
-              $prevErrorAction = $ErrorActionPreference
-              $ErrorActionPreference = 'Continue'
-              try {
-                Write-Host 'Fetching pinned Umanitek Blackbox installer via git fallback...' -ForegroundColor Yellow
-                & git init -q $bbStage 2>&1 | Out-Null
-                & git -C $bbStage fetch -q --depth 1 https://github.com/umanitek/agent-blackbox.git '{{BlackboxPinnedRevision}}' 2>&1 | Out-Null
-                & git -C $bbStage checkout -q --detach FETCH_HEAD 2>&1 | Out-Null
-                $gitInstaller = Join-Path $bbStage 'scripts\blackbox-install.ps1'
-                if (Test-Path -LiteralPath $gitInstaller) {
-                  Copy-Item -LiteralPath $gitInstaller -Destination $installer -Force
-                }
-              } finally {
-                $ErrorActionPreference = $prevErrorAction
-                if (Test-Path -LiteralPath $bbStage) {
-                  Remove-Item -LiteralPath $bbStage -Recurse -Force -ErrorAction SilentlyContinue
+              if (-not (Test-Path -LiteralPath $installer) -or (Get-Item -LiteralPath $installer).Length -eq 0) {
+                for ($attempt = 1; $attempt -le 3; $attempt++) {
+                  try {
+                    Invoke-WebRequest -UseBasicParsing -Uri '{{BlackboxInstallerUrl}}' -Headers @{ 'User-Agent' = 'LockTier-Installer' } -OutFile $installer
+                    if ((Test-Path -LiteralPath $installer) -and (Get-Item -LiteralPath $installer).Length -gt 0) { break }
+                  } catch {
+                    Write-Warning "Vendor download attempt $attempt failed: $($_.Exception.Message)"
+                    Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
+                    if ($attempt -lt 3) { Start-Sleep -Seconds ($attempt * 2) }
+                  }
                 }
               }
+              if ((-not (Test-Path -LiteralPath $installer) -or (Get-Item -LiteralPath $installer).Length -eq 0) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+                $bbStage = Join-Path $env:TEMP ('locktier-bb-' + [Guid]::NewGuid().ToString('N'))
+                $prevErrorAction = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try {
+                  Write-Host 'Fetching pinned Umanitek Blackbox installer via git fallback...' -ForegroundColor Yellow
+                  & git init -q $bbStage 2>&1 | Out-Null
+                  & git -C $bbStage fetch -q --depth 1 https://github.com/umanitek/agent-blackbox.git '{{BlackboxPinnedRevision}}' 2>&1 | Out-Null
+                  & git -C $bbStage checkout -q --detach FETCH_HEAD 2>&1 | Out-Null
+                  $gitInstaller = Join-Path $bbStage 'scripts\blackbox-install.ps1'
+                  if (Test-Path -LiteralPath $gitInstaller) {
+                    Copy-Item -LiteralPath $gitInstaller -Destination $installer -Force
+                  }
+                } finally {
+                  $ErrorActionPreference = $prevErrorAction
+                  if (Test-Path -LiteralPath $bbStage) {
+                    Remove-Item -LiteralPath $bbStage -Recurse -Force -ErrorAction SilentlyContinue
+                  }
+                }
+              }
+              if (-not (Test-Path -LiteralPath $installer) -or (Get-Item -LiteralPath $installer).Length -eq 0) {
+                throw 'Could not download the Umanitek Blackbox installer ({{BlackboxInstallerUrl}}).'
+              }
+              $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToUpperInvariant()
+              Write-Host "Installer SHA256: $hash" -ForegroundColor Yellow
+              if ($hash -ne '{{BlackboxInstallerSha256}}') {
+                Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
+                throw "Blackbox installer hash mismatch. Expected {{BlackboxInstallerSha256}}, got $hash. Refusing to run an unpinned installer."
+              }
+              Write-Host 'Installer hash matches the pinned LockTier digest.' -ForegroundColor Green
             }
-            if (-not (Test-Path -LiteralPath $installer) -or (Get-Item -LiteralPath $installer).Length -eq 0) {
-              throw 'Could not download the Umanitek Blackbox installer ({{BlackboxInstallerUrl}}).'
-            }
-            $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToUpperInvariant()
-            Write-Host "Installer SHA256: $hash" -ForegroundColor Yellow
-            if ($hash -ne '{{BlackboxInstallerSha256}}') {
-              Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
-              throw "Blackbox installer hash mismatch. Expected {{BlackboxInstallerSha256}}, got $hash. Refusing to run an unpinned installer."
-            }
-            Write-Host 'Installer hash matches the pinned LockTier digest.' -ForegroundColor Green
             $sys32 = Join-Path $env:SystemRoot 'System32'
             $hasVcRuntime = (Test-Path (Join-Path $sys32 'vcruntime140.dll')) -and (Test-Path (Join-Path $sys32 'msvcp140.dll'))
             $storeBackend = if ($hasVcRuntime) { 'oxigraph' } else { 'auto' }
@@ -720,20 +782,14 @@ public sealed class OptionalModuleInstaller
             }
             $env:BLACKBOX_MODE = 'block'
             $env:BLACKBOX_ATTACH_ALL = '1'
+            # Defense-in-depth: pin the branch so even fallback paths can never pull main (v1.10+).
+            $env:BLACKBOX_REPO_BRANCH = '{{BlackboxPinnedBranch}}'
             # LockTier always wants the vendored Blackbox tree. Telling the vendor not to reuse an
             # existing Hermes also skips its `hermes.exe --version` probe, which prints a Python
             # traceback when the user's Hermes runtime is broken (issue #370 follow-up).
             $env:BLACKBOX_USE_EXISTING_HERMES = '0'
-            $agentRepo = Join-Path $dir 'agent-blackbox'
-            if ((Test-Path (Join-Path $agentRepo '.git')) -and (Get-Command git -ErrorAction SilentlyContinue)) {
-                # Discard CRLF/tracked-file drift without triggering PS 5.1 NativeCommandError on stderr.
-                $prevErrorAction = $ErrorActionPreference
-                $ErrorActionPreference = 'Continue'
-                try {
-                    & git -c core.autocrlf=false -C $agentRepo checkout -- . 2>&1 | Out-Null
-                } finally {
-                    $ErrorActionPreference = $prevErrorAction
-                }
+            if ((Test-Path -LiteralPath (Join-Path $agentRepo 'pyproject.toml')) -and (Test-Path -LiteralPath (Join-Path $agentRepo 'plugins\blackbox'))) {
+              Set-Location $agentRepo
             }
             # Everything from the vendor installer onward is best-effort repair. Native tools write
             # progress and warnings to stderr; with ErrorActionPreference=Stop Windows PowerShell 5.1

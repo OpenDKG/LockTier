@@ -283,6 +283,34 @@ public sealed class OptionalModuleProbe : IDisposable
                 .GetAsync(new Uri(baseUri, "/api/graph-status"), cancellationToken)
                 .ConfigureAwait(false);
 
+            if (response.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+            {
+                using var healthResponse = await _http
+                    .GetAsync(new Uri(baseUri, "/api/health"), cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (healthResponse.StatusCode == System.Net.HttpStatusCode.OK)
+                {
+                    var lockedIdentity = VerifyIdentity(baseUri, dkg: false);
+                    if (lockedIdentity.Level == ModuleEndpointIdentityLevel.ProcessMismatch)
+                    {
+                        return Unknown(
+                            $"Port {baseUri.Port} answered the Blackbox health endpoint but is owned by {lockedIdentity.Detail}; " +
+                            "it is not treated as the dashboard.",
+                            baseUri) with { Identity = lockedIdentity };
+                    }
+
+                    return new OptionalModuleStatus
+                    {
+                        Status = "LOCKED_API",
+                        Detail = "Blackbox v1.10+ is running locally, but its dashboard API is locked by session_gate (401/403). LockTier Native Guard, local Bloom filter, and OpenDKG Relay remain fully active.",
+                        IsConnected = false,
+                        Endpoint = baseUri.ToString(),
+                        Identity = lockedIdentity,
+                    };
+                }
+            }
+
             if (!response.IsSuccessStatusCode)
             {
                 return Unknown(

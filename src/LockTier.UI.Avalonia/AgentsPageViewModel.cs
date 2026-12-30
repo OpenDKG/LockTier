@@ -39,6 +39,39 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
 
     private static readonly TimeSpan VerifiedGraphRefreshInterval = TimeSpan.FromSeconds(60);
 
+    private static readonly TimeSpan BlackboxLockedBackoffInterval = TimeSpan.FromMinutes(5);
+
+    private bool _blackboxApiLocked;
+
+    private DateTimeOffset _blackboxLockedUntilUtc = DateTimeOffset.MinValue;
+
+    private static bool IsSessionLockedException(Exception exception) =>
+        exception is BlackboxSessionLockedException ||
+        (exception is HttpRequestException httpEx &&
+         httpEx.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden);
+
+    private void MarkBlackboxApiLocked(DateTimeOffset now)
+    {
+        _blackboxApiLocked = true;
+        _blackboxLockedUntilUtc = now + BlackboxLockedBackoffInterval;
+    }
+
+    private void ClearBlackboxApiLocked()
+    {
+        _blackboxApiLocked = false;
+        _blackboxLockedUntilUtc = DateTimeOffset.MinValue;
+    }
+
+    private bool IsBlackboxApiLockedActive(DateTimeOffset now)
+    {
+        if (Security.IsBlackboxApiLocked && !_blackboxApiLocked)
+        {
+            MarkBlackboxApiLocked(now);
+        }
+
+        return _blackboxApiLocked && now < _blackboxLockedUntilUtc;
+    }
+
     private static readonly JsonSerializerOptions IndentedJsonOptions = new()
     {
         WriteIndented = true,
@@ -742,6 +775,19 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
         var now = DateTimeOffset.UtcNow;
         try
         {
+            if (IsBlackboxApiLockedActive(now))
+            {
+                await RefreshLightweightModeAsync(
+                    "Blackbox v1.10+ dashboard API is locked by session_gate (401/403). LockTier Native Guard, local Bloom filter, and OpenDKG Relay remain fully active.",
+                    token).ConfigureAwait(true);
+                if (!_disposed)
+                {
+                    await RefreshThreatShareAsync().ConfigureAwait(true);
+                }
+
+                return;
+            }
+
             try
             {
                 var shouldRefreshActivity = !_activityInitialized ||
@@ -860,6 +906,7 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
                     }
                 }
 
+                ClearBlackboxApiLocked();
                 ApplyHealth(effectiveSettings, graphTask.Result);
                 ApplyHookEvidence();
                 await RefreshEnforcementAsync(
@@ -882,6 +929,11 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
                 if (_disposed)
                 {
                     return;
+                }
+
+                if (IsSessionLockedException(exception))
+                {
+                    MarkBlackboxApiLocked(now);
                 }
 
                 await RefreshLightweightModeAsync(exception.Message, token).ConfigureAwait(true);
@@ -1270,8 +1322,20 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
 
         _refreshing = true;
         var token = _lifetime.Token;
+        var now = DateTimeOffset.UtcNow;
         try
         {
+            if (IsBlackboxApiLockedActive(now))
+            {
+                if (!_disposed && _trayMonitoring && _useLightweightFallback)
+                {
+                    ApplyHookEvidence();
+                    ApplyLightweightActivityAndFindings(now);
+                }
+
+                return;
+            }
+
             var audit = await LoadActivityAsync(full: false, token).ConfigureAwait(true);
             if (!_disposed && _trayMonitoring && audit is not null)
             {
@@ -1283,6 +1347,11 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
                      (_disposed && exception is OperationCanceledException or ObjectDisposedException) ||
                      (exception is ObjectDisposedException && !_trayMonitoring))
         {
+            if (IsSessionLockedException(exception))
+            {
+                MarkBlackboxApiLocked(now);
+            }
+
             if (!_disposed && _trayMonitoring && _useLightweightFallback)
             {
                 ApplyHookEvidence();
@@ -1313,6 +1382,7 @@ public sealed partial class AgentsPageViewModel : PageViewModel, IActivatablePag
     [RelayCommand]
     private async Task RefreshAllAsync()
     {
+        ClearBlackboxApiLocked();
         await Security.RefreshCommand.ExecuteAsync(null).ConfigureAwait(true);
         _activityInitialized = false;
         _lastActivityRefresh = DateTimeOffset.MinValue;
