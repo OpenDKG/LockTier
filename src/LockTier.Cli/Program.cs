@@ -13,6 +13,7 @@ using LockTier.Contracts.Neural;
 using LockTier.Contracts.Threat;
 using LockTier.Core;
 using LockTier.Presentation;
+using LockTier.Presentation.Sandbox;
 
 namespace LockTier.Cli;
 
@@ -52,6 +53,7 @@ internal static class Program
             "inspect" => await RunInspectCommandAsync(rest),
             "gateway" => await RunGatewayAsync(rest),
             "mcp-wrap" => await RunMcpWrapAsync(rest),
+            "run" => await RunSandboxCommandAsync(rest),
             "license-info" => RunLicenseInfo(rest),
             "diagnostics" => RunDiagnosticsCommand(rest),
             "remove-hooks" => RunRemoveHooks(),
@@ -309,6 +311,8 @@ internal static class Program
               inspect <harness> [opts]          Layers 04/09: Passive canary & telemetry audit (claude|opencode|codex|gemini|cursor|custom; exit 2 on leak)
               gateway --upstream <url> [opts]   Run LockTier AI Security Gateway (HTTP reverse proxy for Azure AI / OpenAI / Anthropic)
               mcp-wrap --server <id> -- <cmd>   Fail-closed stdio MCP wrapper with SHA-256 schema pinning, PreToolUse guard & signed action receipts
+              run [opts] -- <cmd> [args...]     Tier 1 OS-native fail-closed sandbox (Linux bwrap, macOS sandbox-exec, Windows AppContainer + Job Object)
+              run --check [--json]              Report available OS-native sandbox primitives & isolation capabilities on this host
               license-info [--license <key>]    Verify an offline ECDSA-signed LockTier Enterprise license key (or LOCKTIER_LICENSE_KEY env)
               diagnostics [--redact] [--last N] Print a paste-ready, strictly redacted JSON diagnostics report (default: --last 20)
               version                           Print CLI version
@@ -332,10 +336,21 @@ internal static class Program
               --dlp-rules <path.json>           [Enterprise] Load custom organization DLP regex rules from JSON policy file
               --siem-webhook <url>              [Enterprise] Stream secret-free JSON security events to Microsoft Sentinel / Splunk / Datadog
 
+            Sandbox (locktier run) options:
+              --check                           Probe & report OS sandbox primitives on this host without executing a command
+              --workspace <dir>                 Workspace directory to bind read/write (default: current directory; roots/HOME/symlinks rejected)
+              --net <none|gateway>              Network isolation mode (default: none)
+              --gateway-url <url>               Loopback LockTier gateway URL required for --net gateway (e.g. http://127.0.0.1:8787)
+              --allow-env <NAME>                Repeatable: whitelist a sensitive env var to pass into the sandbox
+              --timeout <sec>                   Maximum execution time in seconds before terminating the process tree
+              --allow-job-only                  Windows only: explicitly opt into degraded JobObjectOnly mode if AppContainer isolation fails
+              --json                            Emit structured JSON output
+
             Exit codes:
               0 = Clean / OK
               1 = Usage or runtime error
-              2 = Security finding / threat detected (CI/CD gate)
+              2 = Security finding / threat detected / sandbox fail-closed (CI/CD gate)
+              64 = CLI argument / usage error
             """);
     }
 
@@ -343,6 +358,349 @@ internal static class Program
     {
         Console.Error.WriteLine($"Unknown command: '{raw}'. Run 'locktier --help' for usage.");
         return 1;
+    }
+
+    internal sealed record RunCommandOptions(
+        bool CheckOnly,
+        bool ShowHelp,
+        bool JsonOutput,
+        string? Workspace,
+        SandboxNetworkMode NetworkMode,
+        string? GatewayUrl,
+        IReadOnlyList<string> AllowEnv,
+        int? TimeoutSeconds,
+        bool AllowJobOnly,
+        string? Command,
+        IReadOnlyList<string> CommandArgs);
+
+    internal static bool TryParseRunArgs(
+        string[] args,
+        out RunCommandOptions options,
+        out string? error)
+    {
+        var checkOnly = false;
+        var showHelp = false;
+        var jsonOut = false;
+        string? workspace = null;
+        var netMode = SandboxNetworkMode.None;
+        string? gatewayUrl = null;
+        var allowEnv = new List<string>();
+        int? timeoutSeconds = null;
+        var allowJobOnly = false;
+        string? command = null;
+        var commandArgs = new List<string>();
+        error = null;
+
+        var idx = 0;
+        var sawDoubleDash = false;
+        while (idx < args.Length)
+        {
+            var token = args[idx];
+            if (token == "--")
+            {
+                sawDoubleDash = true;
+                idx++;
+                break;
+            }
+
+            if (token is "-h" or "--help")
+            {
+                showHelp = true;
+                idx++;
+                continue;
+            }
+
+            if (token == "--check")
+            {
+                checkOnly = true;
+                idx++;
+                continue;
+            }
+
+            if (token is "--json" or "-j")
+            {
+                jsonOut = true;
+                idx++;
+                continue;
+            }
+
+            if (token == "--allow-job-only")
+            {
+                allowJobOnly = true;
+                idx++;
+                continue;
+            }
+
+            if (token == "--workspace")
+            {
+                if (idx + 1 >= args.Length)
+                {
+                    error = "Missing value for --workspace.";
+                    options = default!;
+                    return false;
+                }
+
+                workspace = args[++idx];
+                idx++;
+                continue;
+            }
+
+            if (token == "--net")
+            {
+                if (idx + 1 >= args.Length)
+                {
+                    error = "Missing value for --net (expected 'none' or 'gateway').";
+                    options = default!;
+                    return false;
+                }
+
+                var rawNet = args[++idx].Trim().ToLowerInvariant();
+                if (rawNet == "none")
+                {
+                    netMode = SandboxNetworkMode.None;
+                }
+                else if (rawNet == "gateway")
+                {
+                    netMode = SandboxNetworkMode.Gateway;
+                }
+                else
+                {
+                    error = $"Invalid --net value '{rawNet}'. Expected 'none' or 'gateway'.";
+                    options = default!;
+                    return false;
+                }
+
+                idx++;
+                continue;
+            }
+
+            if (token == "--gateway-url")
+            {
+                if (idx + 1 >= args.Length)
+                {
+                    error = "Missing value for --gateway-url.";
+                    options = default!;
+                    return false;
+                }
+
+                gatewayUrl = args[++idx];
+                idx++;
+                continue;
+            }
+
+            if (token == "--allow-env")
+            {
+                if (idx + 1 >= args.Length)
+                {
+                    error = "Missing variable name for --allow-env.";
+                    options = default!;
+                    return false;
+                }
+
+                var envName = args[++idx].Trim();
+                if (string.IsNullOrWhiteSpace(envName))
+                {
+                    error = "Empty variable name for --allow-env.";
+                    options = default!;
+                    return false;
+                }
+
+                allowEnv.Add(envName);
+                idx++;
+                continue;
+            }
+
+            if (token == "--timeout")
+            {
+                if (idx + 1 >= args.Length ||
+                    !int.TryParse(args[++idx], NumberStyles.Integer, CultureInfo.InvariantCulture, out var secs) ||
+                    secs < 1 ||
+                    secs > 86400)
+                {
+                    error = "Invalid --timeout value. Expected an integer between 1 and 86400 seconds.";
+                    options = default!;
+                    return false;
+                }
+
+                timeoutSeconds = secs;
+                idx++;
+                continue;
+            }
+
+            error = $"Unknown option or unexpected argument before '--': '{token}'.";
+            options = default!;
+            return false;
+        }
+
+        if (sawDoubleDash && idx < args.Length)
+        {
+            command = args[idx++];
+            while (idx < args.Length)
+            {
+                commandArgs.Add(args[idx++]);
+            }
+        }
+
+        if (!showHelp && !checkOnly)
+        {
+            if (string.IsNullOrWhiteSpace(command))
+            {
+                error = "Missing command. Pass '-- <command> [args...]' or '--check'.";
+                options = default!;
+                return false;
+            }
+
+            if (netMode == SandboxNetworkMode.Gateway && string.IsNullOrWhiteSpace(gatewayUrl))
+            {
+                error = "--gateway-url <url> is required when --net gateway is active.";
+                options = default!;
+                return false;
+            }
+        }
+
+        options = new RunCommandOptions(
+            CheckOnly: checkOnly,
+            ShowHelp: showHelp,
+            JsonOutput: jsonOut,
+            Workspace: workspace,
+            NetworkMode: netMode,
+            GatewayUrl: gatewayUrl,
+            AllowEnv: allowEnv,
+            TimeoutSeconds: timeoutSeconds,
+            AllowJobOnly: allowJobOnly,
+            Command: command,
+            CommandArgs: commandArgs);
+        return true;
+    }
+
+    internal static async Task<int> RunSandboxCommandAsync(
+        string[] args,
+        OsNativeSandboxRunner? runnerOverride = null)
+    {
+        if (!TryParseRunArgs(args, out var opts, out var parseError))
+        {
+            Console.Error.WriteLine($"[ERROR] {parseError}");
+            Console.Error.WriteLine("Usage: locktier run [--workspace <dir>] [--net none|gateway] [--gateway-url <url>] [--allow-env <NAME>] [--timeout <sec>] [--allow-job-only] [--json] -- <command> [args...]");
+            Console.Error.WriteLine("       locktier run --check [--json]");
+            return SandboxPolicyValidator.UsageErrorExitCode;
+        }
+
+        if (opts.ShowHelp)
+        {
+            Console.WriteLine("""
+                Usage:
+                  locktier run [--workspace <dir>] [--net none|gateway] [--gateway-url <url>] [--allow-env <NAME>] [--timeout <sec>] [--allow-job-only] [--json] -- <command> [args...]
+                  locktier run --check [--json]
+
+                Fail-closed OS-native sandbox for AI coding agents & untrusted tool invocations:
+                  - Linux:   bubblewrap (bwrap) with PID/IPC/UTS/NET namespaces, tmpfs $HOME, workspace-only bind
+                  - macOS:   sandbox-exec (SBPL) with (deny default), credential store denies, network pinning
+                  - Windows: Win32 AppContainer + Job Object (KILL_ON_JOB_CLOSE, process & memory cap)
+
+                Exit codes:
+                  0   = Child exited 0 (or --check reports sandbox available)
+                  2   = Fail-closed: OS sandbox unavailable or policy violation (NEVER runs unsandboxed)
+                  64  = Usage / argument error
+                  124 = Child exceeded --timeout
+                """);
+            return 0;
+        }
+
+        var runner = runnerOverride ?? new OsNativeSandboxRunner();
+
+        if (opts.CheckOnly)
+        {
+            var report = runner.ProbeCapabilities();
+            if (opts.JsonOutput)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(report, DeepScanJsonOptions));
+            }
+            else
+            {
+                Console.WriteLine($"LockTier OS-Native Sandbox Capability Check ({report.Platform}):");
+                Console.WriteLine($"  Available:       {(report.SandboxAvailable ? "YES" : "NO (fail-closed)")}");
+                Console.WriteLine($"  Primitive:       {report.PrimaryPrimitive}");
+                Console.WriteLine($"  Isolation Tier:  {report.IsolationTier}");
+                Console.WriteLine($"  Net None:        {(report.SupportsNetworkNone ? "supported" : "unsupported")}");
+                Console.WriteLine($"  Net Gateway:     {(report.SupportsNetworkGateway ? "supported" : "unsupported")}");
+                foreach (var detail in report.Details)
+                {
+                    Console.WriteLine($"  - {detail}");
+                }
+
+                if (!string.IsNullOrWhiteSpace(report.Remediation))
+                {
+                    Console.WriteLine($"  Remediation:     {report.Remediation}");
+                }
+            }
+
+            return report.SandboxAvailable ? 0 : SandboxPolicyValidator.FailClosedExitCode;
+        }
+
+        var workspace = opts.Workspace ?? Directory.GetCurrentDirectory();
+        Uri? gatewayUri = null;
+        if (opts.NetworkMode == SandboxNetworkMode.Gateway)
+        {
+            if (!SandboxPolicyValidator.TryValidateGatewayUrl(opts.GatewayUrl, out gatewayUri, out var gwError))
+            {
+                var failed = new SandboxExecutionResult(
+                    ExitCode: SandboxPolicyValidator.FailClosedExitCode,
+                    Sandboxed: false,
+                    FailedClosed: true,
+                    TimedOut: false,
+                    Platform: OsNativeSandboxRunner.CurrentPlatformId(),
+                    IsolationTier: "Unavailable",
+                    WorkspaceDirectory: workspace,
+                    NetworkMode: "gateway",
+                    ErrorMessage: gwError,
+                    Remediation: "Provide a loopback --gateway-url such as http://127.0.0.1:8787.",
+                    ChildProcessId: null,
+                    DurationMs: 0);
+
+                if (opts.JsonOutput)
+                {
+                    Console.WriteLine(JsonSerializer.Serialize(failed, DeepScanJsonOptions));
+                }
+                else
+                {
+                    Console.Error.WriteLine($"[SANDBOX BLOCKED] {gwError}");
+                }
+
+                return SandboxPolicyValidator.FailClosedExitCode;
+            }
+        }
+
+        var policy = new SandboxPolicy(
+            WorkspaceDirectory: workspace,
+            Command: opts.Command!,
+            Arguments: opts.CommandArgs,
+            NetworkMode: opts.NetworkMode,
+            GatewayUri: gatewayUri,
+            AllowedEnvironmentVariables: opts.AllowEnv,
+            Timeout: opts.TimeoutSeconds.HasValue ? TimeSpan.FromSeconds(opts.TimeoutSeconds.Value) : null,
+            AllowWindowsJobOnly: opts.AllowJobOnly,
+            CaptureOutput: opts.JsonOutput);
+
+        var result = await runner.RunAsync(policy).ConfigureAwait(false);
+
+        if (opts.JsonOutput)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(result, DeepScanJsonOptions));
+        }
+        else if (result.FailedClosed)
+        {
+            Console.Error.WriteLine($"[SANDBOX BLOCKED] {result.ErrorMessage}");
+            if (!string.IsNullOrWhiteSpace(result.Remediation))
+            {
+                Console.Error.WriteLine($"  Remediation: {result.Remediation}");
+            }
+        }
+        else if (string.Equals(result.IsolationTier, WindowsJobSandboxBackend.TierJobObjectOnly, StringComparison.Ordinal))
+        {
+            Console.Error.WriteLine("[SANDBOX WARN] Executed in degraded Windows JobObjectOnly mode (--allow-job-only).");
+        }
+
+        return result.ExitCode;
     }
 
     private static int RunPolicyCheck(string[] args)

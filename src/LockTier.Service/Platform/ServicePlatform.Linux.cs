@@ -3,6 +3,7 @@ using LockTier.Contracts.Monitoring;
 using LockTier.Contracts.NetworkRecovery;
 using LockTier.Core.Firewall;
 using LockTier.Core.Protection;
+using LockTier.Core.RuntimeGuards;
 using LockTier.Infrastructure.Linux;
 using LockTier.Infrastructure.Linux.Bpf;
 using LockTier.Infrastructure.Linux.Diagnostics;
@@ -134,6 +135,7 @@ internal static class LinuxServicePlatform
         builder.Services.AddHostedService<NftEnforcementWorker>();
         builder.Services.AddSingleton<INetworkRecoveryDnsAdapter>(_ => LinuxDnsRecoveryAdapter.Create());
         builder.Services.AddSingleton<IPrivacyDnsPlatform>(_ => CreateDefaultPrivacyDnsPlatform());
+        builder.Services.AddSingleton<ILocalReconSentinel>(_ => new UnavailableLocalReconSentinel("Unavailable (Windows ETW only)"));
         builder.Services.AddSingleton<IIpcTransport>(provider => new UnixSocketIpcTransport(
             provider.GetRequiredService<LinuxServicePaths>(),
             uid => PeerAuthorization.Decide(

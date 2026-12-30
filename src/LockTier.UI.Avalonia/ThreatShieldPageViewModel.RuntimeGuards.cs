@@ -1282,6 +1282,12 @@ public sealed partial class ThreatShieldPageViewModel
                 await PushUserRuntimeGuardsConfigAsync(ct).ConfigureAwait(false);
                 await PollServiceRuntimeGuardEventsOnceAsync(ct).ConfigureAwait(false);
             }
+            else if (status.EtwReconSentinelRunning)
+            {
+                // In --profile ai-only, skip host watcher config push and host fallback,
+                // but still poll service events when the AI-safe ETW recon sentinel is running.
+                await PollServiceRuntimeGuardEventsOnceAsync(ct).ConfigureAwait(false);
+            }
 
             EnsureServiceRuntimeGuardsLoopRunning();
         }
@@ -1407,15 +1413,18 @@ public sealed partial class ThreatShieldPageViewModel
         }
     }
 
+    private bool ShouldPollServiceRuntimeGuardEvents =>
+        _isServiceRuntimeGuardsActive || (_isServiceRuntimeGuardsAiOnly && EtwReconSentinelRunning);
+
     private async Task RunServiceRuntimeGuardsPollLoopAsync(CancellationToken ct)
     {
         try
         {
             while (!_disposed && !ct.IsCancellationRequested)
             {
-                // Pause the 5s event polling loop when in AI-Only profile or Local Fallback;
-                // instead re-probe service status every 60s.
-                var activePolling = _isServiceRuntimeGuardsActive && !_isServiceRuntimeGuardsAiOnly;
+                // Poll every 5s when full service guards are active OR when in AI-Only profile
+                // with ETW recon sentinel running; otherwise re-probe service status every 60s.
+                var activePolling = ShouldPollServiceRuntimeGuardEvents;
                 var delay = activePolling ? TimeSpan.FromSeconds(5) : TimeSpan.FromSeconds(60);
                 await Task.Delay(delay, ct).ConfigureAwait(false);
 
@@ -1424,7 +1433,7 @@ public sealed partial class ThreatShieldPageViewModel
                     break;
                 }
 
-                if (_isServiceRuntimeGuardsActive && !_isServiceRuntimeGuardsAiOnly)
+                if (ShouldPollServiceRuntimeGuardEvents)
                 {
                     await PollServiceRuntimeGuardEventsOnceAsync(ct).ConfigureAwait(false);
                 }
@@ -1475,7 +1484,7 @@ public sealed partial class ThreatShieldPageViewModel
 
     internal async Task PollServiceRuntimeGuardEventsOnceAsync(CancellationToken ct)
     {
-        if (_serviceClient is null || _disposed || !_isServiceRuntimeGuardsActive || _isServiceRuntimeGuardsAiOnly)
+        if (_serviceClient is null || _disposed || !ShouldPollServiceRuntimeGuardEvents)
         {
             return;
         }
@@ -1486,14 +1495,14 @@ public sealed partial class ThreatShieldPageViewModel
             await _serviceRuntimeGuardsPollGate.WaitAsync(ct).ConfigureAwait(false);
             acquired = true;
 
-            if (_serviceClient is null || _disposed || !_isServiceRuntimeGuardsActive || _isServiceRuntimeGuardsAiOnly)
+            if (_serviceClient is null || _disposed || !ShouldPollServiceRuntimeGuardEvents)
             {
                 return;
             }
 
             for (var iteration = 0; iteration < MaxRuntimeGuardDrainIterations; iteration++)
             {
-                if (_disposed || !_isServiceRuntimeGuardsActive || _isServiceRuntimeGuardsAiOnly)
+                if (_disposed || !ShouldPollServiceRuntimeGuardEvents)
                 {
                     return;
                 }
@@ -1645,6 +1654,16 @@ public sealed partial class ThreatShieldPageViewModel
                                 page: typeof(ThreatShieldPageViewModel),
                                 critical: isCritical);
                         }
+                        else if (string.Equals(ev.Guard, "recon", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(ev.Category, "recon", StringComparison.OrdinalIgnoreCase))
+                        {
+                            LockTierAlertService.Show(
+                                "Local recon burst detected",
+                                $"{ev.SourceLabel}: {ev.Detail} Click to inspect.",
+                                onOpen: () => SelectLatestMatchingHit(matchedIndicator),
+                                page: typeof(ThreatShieldPageViewModel),
+                                critical: isCritical);
+                        }
                     }
                 }
 
@@ -1703,6 +1722,27 @@ public sealed partial class ThreatShieldPageViewModel
         }
     }
 
+    public bool EtwReconSentinelAvailable => _lastServiceRuntimeGuardsStatus?.EtwReconSentinelAvailable ?? false;
+
+    public bool EtwReconSentinelRunning => _lastServiceRuntimeGuardsStatus?.EtwReconSentinelRunning ?? false;
+
+    public string EtwReconSentinelStatusText
+    {
+        get
+        {
+            var status = _lastServiceRuntimeGuardsStatus;
+            if (status is null)
+            {
+                return "ETW Local Recon Sentinel: Unavailable (service offline)";
+            }
+
+            var detail = string.IsNullOrWhiteSpace(status.EtwReconSentinelStatus)
+                ? (status.EtwReconSentinelRunning ? "Active (ETW real-time)" : "Unavailable")
+                : status.EtwReconSentinelStatus;
+            return $"ETW Local Recon Sentinel: {detail}";
+        }
+    }
+
     private void NotifyRuntimeGuardsStatusChanged()
     {
         if (Dispatcher.UIThread.CheckAccess())
@@ -1712,6 +1752,9 @@ public sealed partial class ThreatShieldPageViewModel
             OnPropertyChanged(nameof(RuntimeGuardsHostBadge));
             OnPropertyChanged(nameof(IsDownloadsWatching));
             OnPropertyChanged(nameof(RealtimeGuardBadge));
+            OnPropertyChanged(nameof(EtwReconSentinelAvailable));
+            OnPropertyChanged(nameof(EtwReconSentinelRunning));
+            OnPropertyChanged(nameof(EtwReconSentinelStatusText));
         }
         else
         {
@@ -1723,6 +1766,9 @@ public sealed partial class ThreatShieldPageViewModel
                 OnPropertyChanged(nameof(RuntimeGuardsHostBadge));
                 OnPropertyChanged(nameof(IsDownloadsWatching));
                 OnPropertyChanged(nameof(RealtimeGuardBadge));
+                OnPropertyChanged(nameof(EtwReconSentinelAvailable));
+                OnPropertyChanged(nameof(EtwReconSentinelRunning));
+                OnPropertyChanged(nameof(EtwReconSentinelStatusText));
             });
         }
     }

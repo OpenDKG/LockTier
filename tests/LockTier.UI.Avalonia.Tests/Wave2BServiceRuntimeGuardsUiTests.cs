@@ -323,6 +323,63 @@ public sealed class Wave2BServiceRuntimeGuardsUiTests : IDisposable
     }
 
     [Fact]
+    public async Task AiOnly_profile_polls_and_ingests_recon_events_when_etw_recon_sentinel_is_running()
+    {
+        var fakeClient = new FakeRuntimeGuardsServiceClient
+        {
+            IsAiOnly = true,
+            EtwReconSentinelAvailable = true,
+            EtwReconSentinelRunning = true,
+            EtwReconSentinelStatus = "Active (ETW real-time)",
+        };
+        fakeClient.PendingEvents.Add(new RuntimeGuardEventDto(
+            Id: "recon-ai-1",
+            TimestampUtc: DateTimeOffset.UtcNow,
+            Guard: "recon",
+            Indicator: "ioc:behavior:local-recon:node.exe",
+            Category: "recon",
+            Decision: "FLAGGED",
+            SourceLabel: "ETW Recon Sentinel (AI Runtime: node.exe)",
+            Detail: "AI harness/runtime 'node.exe' (PID 4242) performed 14 sensitive local recon queries within 10s.",
+            FilePath: @"C:\Users\dev\.cursor\node.exe",
+            Sha256: null,
+            Severity: "high",
+            Acknowledged: false,
+            Sequence: 1));
+
+        var modeStore = new LockTierGuardModeStore(Path.Combine(_dir, "mode-aionly-etw.json"));
+        var auditStore = new ThreatShieldAuditStore(Path.Combine(_dir, "audit-aionly-etw.json"));
+        var quarantineStore = new LocalQuarantineStore(Path.Combine(_dir, "quarantine-aionly-etw"));
+        var clipboardStore = new ClipboardShieldSettingsStore(Path.Combine(_dir, "clipboard-aionly-etw.json"));
+
+        using var vm = new ThreatShieldPageViewModel(
+            modeStore: modeStore,
+            auditStore: auditStore,
+            enableDownloadsWatcher: true,
+            downloadsPath: _dir,
+            quarantineStore: quarantineStore,
+            clipboardSettingsStore: clipboardStore,
+            serviceClient: fakeClient);
+
+        await vm.RuntimeGuardsInitializationTask;
+
+        Assert.True(vm.IsServiceRuntimeGuardsAiOnly);
+        Assert.False(vm.IsServiceRuntimeGuardsActive);
+        Assert.True(vm.EtwReconSentinelRunning);
+        Assert.Contains("Active (ETW real-time)", vm.EtwReconSentinelStatusText, StringComparison.Ordinal);
+        Assert.Null(vm.DownloadsWatcherForTests);
+        Assert.Null(vm.RansomwareWatcherForTests);
+        Assert.DoesNotContain(IpcCommandTypes.RuntimeGuardsConfigure, fakeClient.CommandsSent);
+        Assert.Contains(IpcCommandTypes.RuntimeGuardsEvents, fakeClient.CommandsSent);
+        Assert.Contains("recon-ai-1", fakeClient.AcknowledgedIds);
+
+        var snapshot = auditStore.GetSnapshot();
+        Assert.Contains(snapshot.RecentHits, h =>
+            string.Equals(h.Indicator, "ioc:behavior:local-recon:node.exe", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(h.Decision, "FLAGGED", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public async Task Service_ransomware_event_dispatches_through_OnRansomwareAlert_and_contains_ransom_note_in_block_mode()
     {
         var notePath = Path.Combine(_dir, "README_FOR_DECRYPT.txt");
@@ -470,6 +527,9 @@ public sealed class Wave2BServiceRuntimeGuardsUiTests : IDisposable
     {
         public Guid InstanceId { get; set; } = Guid.NewGuid();
         public bool IsAiOnly { get; set; }
+        public bool EtwReconSentinelAvailable { get; set; }
+        public bool EtwReconSentinelRunning { get; set; }
+        public string EtwReconSentinelStatus { get; set; } = "Unavailable";
         public bool FailEventsCalls { get; set; }
         public bool ForceReplayPendingEvents { get; set; }
         public IReadOnlyList<string> PreconfiguredWatchedPaths { get; set; } = [];
@@ -512,7 +572,10 @@ public sealed class Wave2BServiceRuntimeGuardsUiTests : IDisposable
                     LatestSequence: latest,
                     LastPersistenceCheckUtc: DateTimeOffset.UtcNow,
                     LastError: null,
-                    InstanceId: InstanceId);
+                    InstanceId: InstanceId,
+                    EtwReconSentinelAvailable: EtwReconSentinelAvailable,
+                    EtwReconSentinelRunning: EtwReconSentinelRunning,
+                    EtwReconSentinelStatus: EtwReconSentinelStatus);
                 return Task.FromResult((T)(object)status);
             }
 

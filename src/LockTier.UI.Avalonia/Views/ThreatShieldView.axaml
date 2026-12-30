@@ -52,6 +52,10 @@
                 </Border>
               </WrapPanel>
               <controls:LockTierSelectableTextBlock Text="{Binding StatusSummary}" FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+              <controls:LockTierSelectableTextBlock Text="{Binding EtwReconSentinelStatusText}" FontSize="10.5"
+                                                 Classes.tone-ok="{Binding EtwReconSentinelRunning}"
+                                                 Classes.tone-idle="{Binding !EtwReconSentinelRunning}"
+                                                 TextWrapping="Wrap" />
             </StackPanel>
           </Grid>
 

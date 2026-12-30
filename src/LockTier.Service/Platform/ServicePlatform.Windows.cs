@@ -3,9 +3,11 @@ using System.Runtime.InteropServices;
 using System.Security.Principal;
 using LockTier.Contracts.NetworkRecovery;
 using LockTier.Core.Firewall;
+using LockTier.Core.RuntimeGuards;
 using LockTier.Contracts.Ipc;
 using LockTier.Contracts.Monitoring;
 using LockTier.Infrastructure.Windows.Dns;
+using LockTier.Infrastructure.Windows.Etw;
 using LockTier.Infrastructure.Windows.Firewall;
 using LockTier.Infrastructure.Windows.IpHelper;
 using LockTier.Infrastructure.Windows.Ipc;
@@ -14,6 +16,7 @@ using LockTier.Service.Hosting.Dns;
 using LockTier.Service.Hosting.Ipc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace LockTier.Service;
 
@@ -21,6 +24,8 @@ namespace LockTier.Service;
 internal static class ServicePlatform
 {
     private const string ServiceProcessName = "LockTier.Service";
+    private static readonly Action<ILogger, string, Exception?> LogEtwReconSentinelMessage =
+        LoggerMessage.Define<string>(LogLevel.Information, new EventId(6301, "EtwReconSentinel"), "{Message}");
 
     public static bool TryRunCommand(string[] args, out int exitCode)
     {
@@ -147,6 +152,11 @@ internal static class ServicePlatform
         builder.Services.AddSingleton<IOwnedRuleRecoveryAdapter>(provider => provider.GetRequiredService<WindowsFirewallPolicyAdapter>());
         builder.Services.AddSingleton<INetworkRecoveryDnsAdapter, WindowsDnsRecoveryAdapter>();
         builder.Services.AddSingleton<IPrivacyDnsPlatform>(_ => CreateDefaultPrivacyDnsPlatform());
+        builder.Services.AddSingleton<ILocalReconSentinel>(provider =>
+        {
+            var logger = provider.GetService<ILoggerFactory>()?.CreateLogger("LockTier.EtwReconSentinel");
+            return new WindowsEtwReconSentinel(logMessage: logger is null ? null : msg => LogEtwReconSentinelMessage(logger, msg, null));
+        });
         builder.Services.AddSingleton<IIpcTransport>(_ => new NamedPipeIpcTransport(IpcPipe.Name, ServiceInfo.ResolveAllowedSid));
     }
 
