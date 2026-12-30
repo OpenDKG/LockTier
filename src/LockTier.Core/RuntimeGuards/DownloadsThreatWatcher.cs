@@ -2,6 +2,8 @@
 using System.Collections.Concurrent;
 using System.IO;
 using System.Security.Cryptography;
+using LockTier.Contracts;
+using LockTier.Core.RuntimeGuards;
 
 namespace LockTier.Presentation;
 
@@ -14,6 +16,8 @@ namespace LockTier.Presentation;
 public sealed class DownloadsThreatWatcher : IDisposable
 {
     private const long MaxFileSizeBytes = 150L * 1024 * 1024; // Skip huge ISOs/installers > 150 MB
+    private const int MaxConcurrentHashes = 2;
+    private static readonly TimeSpan PerFileHashTimeout = TimeSpan.FromSeconds(15);
 
     private static readonly HashSet<string> WatchedExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -27,6 +31,8 @@ public sealed class DownloadsThreatWatcher : IDisposable
 
     private readonly Func<string, string, Task> _onFileHashed;
     private readonly ConcurrentDictionary<string, long> _versions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim _hashSemaphore = new(MaxConcurrentHashes, MaxConcurrentHashes);
+    private readonly CancellationTokenSource _disposeCts = new();
     private long _nextVersion;
     private readonly FileSystemWatcher? _watcher;
     private bool _disposed;
@@ -35,7 +41,9 @@ public sealed class DownloadsThreatWatcher : IDisposable
     {
         _onFileHashed = onFileHashed ?? throw new ArgumentNullException(nameof(onFileHashed));
         WatchedPath = ResolveDownloadsPath(downloadsPath);
-        if (string.IsNullOrWhiteSpace(WatchedPath) || !Directory.Exists(WatchedPath))
+        if (string.IsNullOrWhiteSpace(WatchedPath) ||
+            !Directory.Exists(WatchedPath) ||
+            PathSafety.IsReparsePointInPath(WatchedPath))
         {
             return;
         }
@@ -68,7 +76,7 @@ public sealed class DownloadsThreatWatcher : IDisposable
 
     public static bool IsWatchedFile(string? path)
     {
-        if (string.IsNullOrWhiteSpace(path))
+        if (string.IsNullOrWhiteSpace(path) || PathSafety.IsReparsePointInPath(path))
         {
             return false;
         }
@@ -89,6 +97,11 @@ public sealed class DownloadsThreatWatcher : IDisposable
         {
             try
             {
+                if (RuntimeGuardFileSafety.IsUnsafeOrCloudPlaceholderPath(path))
+                {
+                    return false;
+                }
+
                 var info = new FileInfo(path);
                 return info.Exists && info.Length > 0 && info.Length <= 1024;
             }
@@ -105,19 +118,17 @@ public sealed class DownloadsThreatWatcher : IDisposable
     {
         try
         {
-            var info = new FileInfo(filePath);
-            if (!info.Exists || info.Length == 0 || info.Length > MaxFileSizeBytes)
+            await using var stream = RuntimeGuardFileSafety.TryOpenSafeReadStream(
+                filePath,
+                MaxFileSizeBytes,
+                allowEmpty: false,
+                bufferSize: 65536,
+                useAsync: true);
+            if (stream is null)
             {
                 return null;
             }
 
-            await using var stream = new FileStream(
-                filePath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete,
-                bufferSize: 65536,
-                useAsync: true);
             var hash = await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);
             return Convert.ToHexStringLower(hash);
         }
@@ -169,18 +180,31 @@ public sealed class DownloadsThreatWatcher : IDisposable
             }
         }
 
+        var disposeToken = _disposeCts.Token;
         _ = Task.Run(async () =>
         {
+            var acquired = false;
             try
             {
                 // Brief settle delay so browsers finish flushing/renaming the download.
-                await Task.Delay(450).ConfigureAwait(false);
+                await Task.Delay(450, disposeToken).ConfigureAwait(false);
+                if (_disposed || !IsCurrentVersion(fullPath, version) || RuntimeGuardFileSafety.IsUnsafeOrCloudPlaceholderPath(fullPath))
+                {
+                    return;
+                }
+
+                await _hashSemaphore.WaitAsync(disposeToken).ConfigureAwait(false);
+                acquired = true;
+
                 if (_disposed || !IsCurrentVersion(fullPath, version))
                 {
                     return;
                 }
 
-                var sha256 = await ComputeSha256Async(fullPath).ConfigureAwait(false);
+                using var fileTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(disposeToken);
+                fileTimeoutCts.CancelAfter(PerFileHashTimeout);
+
+                var sha256 = await ComputeSha256Async(fullPath, fileTimeoutCts.Token).ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(sha256) && !_disposed && IsCurrentVersion(fullPath, version))
                 {
                     await _onFileHashed(fullPath, sha256).ConfigureAwait(false);
@@ -190,7 +214,14 @@ public sealed class DownloadsThreatWatcher : IDisposable
             {
                 // Never crash background watcher.
             }
-        });
+            finally
+            {
+                if (acquired)
+                {
+                    try { _hashSemaphore.Release(); } catch { }
+                }
+            }
+        }, disposeToken);
     }
 
     private bool IsCurrentVersion(string fullPath, long version) =>
@@ -215,6 +246,8 @@ public sealed class DownloadsThreatWatcher : IDisposable
         }
 
         _disposed = true;
+        try { _disposeCts.Cancel(); } catch { }
+        try { _disposeCts.Dispose(); } catch { }
         if (_watcher is not null)
         {
             _watcher.EnableRaisingEvents = false;

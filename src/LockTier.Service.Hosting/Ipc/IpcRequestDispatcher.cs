@@ -1119,6 +1119,17 @@ public sealed class IpcRequestDispatcher
                         break;
                     }
 
+                    if (rgEventsRequest.SinceSequence is < 0)
+                    {
+                        await WriteErrorAsync(
+                            stream,
+                            envelope.Id,
+                            IpcErrorCodes.InvalidRequest,
+                            "Runtime guards sinceSequence must be non-negative.",
+                            cancellationToken).ConfigureAwait(false);
+                        break;
+                    }
+
                     var rgEventsResponse = await _runtimeGuardsEvents(rgEventsRequest, cancellationToken)
                         .ConfigureAwait(false);
                     await WriteResultAsync(stream, envelope.Id, rgEventsResponse, cancellationToken)
@@ -1137,6 +1148,18 @@ public sealed class IpcRequestDispatcher
                         break;
                     }
 
+                    if (envelope.Payload is not { ValueKind: JsonValueKind.Object } rgConfigObj ||
+                        !HasAnyJsonProperty(rgConfigObj))
+                    {
+                        await WriteErrorAsync(
+                            stream,
+                            envelope.Id,
+                            IpcErrorCodes.InvalidRequest,
+                            "Runtime guards configuration payload must be a non-empty JSON object.",
+                            cancellationToken).ConfigureAwait(false);
+                        break;
+                    }
+
                     var rgConfig = DeserializePayload<RuntimeGuardsConfigDto>(envelope.Payload);
                     if (rgConfig is null)
                     {
@@ -1145,6 +1168,42 @@ public sealed class IpcRequestDispatcher
                             envelope.Id,
                             IpcErrorCodes.InvalidRequest,
                             "Runtime guards configuration payload is invalid.",
+                            cancellationToken).ConfigureAwait(false);
+                        break;
+                    }
+
+                    if (HasJsonPropertyIgnoreCase(rgConfigObj, nameof(RuntimeGuardsConfigDto.Mode)))
+                    {
+                        var trimmedMode = rgConfig.Mode?.Trim();
+                        if (!string.Equals(trimmedMode, "audit", StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(trimmedMode, "block", StringComparison.OrdinalIgnoreCase))
+                        {
+                            await WriteErrorAsync(
+                                stream,
+                                envelope.Id,
+                                IpcErrorCodes.InvalidRequest,
+                                "Runtime guards mode must be 'audit' or 'block'.",
+                                cancellationToken).ConfigureAwait(false);
+                            break;
+                        }
+                    }
+                    else if (_runtimeGuardsStatus is not null)
+                    {
+                        var currentRgStatus = await _runtimeGuardsStatus(cancellationToken).ConfigureAwait(false);
+                        if (currentRgStatus is not null && !string.IsNullOrWhiteSpace(currentRgStatus.Mode))
+                        {
+                            rgConfig = rgConfig with { Mode = currentRgStatus.Mode };
+                        }
+                    }
+
+                    var rgConfigValidationError = ValidateRuntimeGuardsConfigBounds(rgConfig);
+                    if (rgConfigValidationError is not null)
+                    {
+                        await WriteErrorAsync(
+                            stream,
+                            envelope.Id,
+                            IpcErrorCodes.InvalidRequest,
+                            rgConfigValidationError,
                             cancellationToken).ConfigureAwait(false);
                         break;
                     }
@@ -1177,6 +1236,52 @@ public sealed class IpcRequestDispatcher
                             "Runtime guards acknowledge payload is invalid.",
                             cancellationToken).ConfigureAwait(false);
                         break;
+                    }
+
+                    if (!rgAck.AcknowledgeAll && (rgAck.EventIds is null || rgAck.EventIds.Count == 0))
+                    {
+                        await WriteErrorAsync(
+                            stream,
+                            envelope.Id,
+                            IpcErrorCodes.InvalidRequest,
+                            "Runtime guards acknowledge requires acknowledgeAll=true or at least one eventId.",
+                            cancellationToken).ConfigureAwait(false);
+                        break;
+                    }
+
+                    if (rgAck.EventIds is not null)
+                    {
+                        if (rgAck.EventIds.Count > 500)
+                        {
+                            await WriteErrorAsync(
+                                stream,
+                                envelope.Id,
+                                IpcErrorCodes.InvalidRequest,
+                                "Runtime guards acknowledge eventIds cannot exceed 500 entries.",
+                                cancellationToken).ConfigureAwait(false);
+                            break;
+                        }
+
+                        var invalidId = false;
+                        foreach (var id in rgAck.EventIds)
+                        {
+                            if (string.IsNullOrWhiteSpace(id) || id.Length > 64)
+                            {
+                                invalidId = true;
+                                break;
+                            }
+                        }
+
+                        if (invalidId)
+                        {
+                            await WriteErrorAsync(
+                                stream,
+                                envelope.Id,
+                                IpcErrorCodes.InvalidRequest,
+                                "Each runtime guards eventId must be non-empty and at most 64 characters.",
+                                cancellationToken).ConfigureAwait(false);
+                            break;
+                        }
                     }
 
                     var rgAcked = await _runtimeGuardsAcknowledge(rgAck, actorSid, cancellationToken)
@@ -1551,6 +1656,90 @@ public sealed class IpcRequestDispatcher
         {
             return null;
         }
+    }
+
+    private static bool HasAnyJsonProperty(JsonElement obj)
+    {
+        foreach (var _ in obj.EnumerateObject())
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static string? ValidateRuntimeGuardsConfigBounds(RuntimeGuardsConfigDto config)
+    {
+        if (config.WatchedPaths is not null)
+        {
+            if (config.WatchedPaths.Count > 16)
+            {
+                return "Runtime guards watchedPaths cannot exceed 16 entries.";
+            }
+
+            foreach (var p in config.WatchedPaths)
+            {
+                if (p is not null && p.Length > 1024)
+                {
+                    return "Each runtime guards watchedPath must be at most 1024 characters.";
+                }
+            }
+        }
+
+        if (config.StartupDirs is not null)
+        {
+            if (config.StartupDirs.Count > 16)
+            {
+                return "Runtime guards startupDirs cannot exceed 16 entries.";
+            }
+
+            foreach (var p in config.StartupDirs)
+            {
+                if (p is not null && p.Length > 1024)
+                {
+                    return "Each runtime guards startupDir must be at most 1024 characters.";
+                }
+            }
+        }
+
+        if (config.DownloadsPath is not null && config.DownloadsPath.Length > 1024)
+        {
+            return "Runtime guards downloadsPath must be at most 1024 characters.";
+        }
+
+        if (config.RansomwareExtensions is not null)
+        {
+            if (config.RansomwareExtensions.Count > 256)
+            {
+                return "Runtime guards ransomwareExtensions cannot exceed 256 entries.";
+            }
+
+            foreach (var ext in config.RansomwareExtensions)
+            {
+                if (ext is not null && ext.Length > 64)
+                {
+                    return "Each runtime guards ransomwareExtension must be at most 64 characters.";
+                }
+            }
+        }
+
+        if (config.RansomwareNoteMarkers is not null)
+        {
+            if (config.RansomwareNoteMarkers.Count > 256)
+            {
+                return "Runtime guards ransomwareNoteMarkers cannot exceed 256 entries.";
+            }
+
+            foreach (var marker in config.RansomwareNoteMarkers)
+            {
+                if (marker is not null && marker.Length > 128)
+                {
+                    return "Each runtime guards ransomwareNoteMarker must be at most 128 characters.";
+                }
+            }
+        }
+
+        return null;
     }
 
     private static bool HasJsonPropertyIgnoreCase(JsonElement obj, string propertyName)

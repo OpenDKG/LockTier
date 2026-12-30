@@ -219,16 +219,20 @@ public sealed class RuntimeGuardsControllerTests : IDisposable
     [Fact]
     public async Task IpcRequestDispatcher_roundtrips_all_four_runtimeGuards_commands_and_advertises_capabilities()
     {
-        var docsDir = Path.Combine(_dir, "Docs");
-        var dlDir = Path.Combine(_dir, "Downloads");
+        var profileDir = Path.Combine(_dir, "UserProfile");
+        var stateDir = Path.Combine(_dir, "State");
+        var docsDir = Path.Combine(profileDir, "Docs");
+        var dlDir = Path.Combine(profileDir, "Downloads");
+        Directory.CreateDirectory(stateDir);
         Directory.CreateDirectory(docsDir);
         Directory.CreateDirectory(dlDir);
 
         using var controller = new RuntimeGuardsController(
             logger: NullLogger<RuntimeGuardsController>.Instance,
-            stateDirectory: _dir,
+            stateDirectory: stateDir,
             loadManagedPolicy: () => EnterpriseManagedPolicy.Inactive(),
-            isAiOnlyOverride: () => false);
+            isAiOnlyOverride: () => false,
+            userProfileResolver: () => profileDir);
         controller.StartWatchers();
 
         var handlers = new IpcRequestHandlers
@@ -273,11 +277,13 @@ public sealed class RuntimeGuardsControllerTests : IDisposable
         Assert.Equal("block", configured.Mode);
         Assert.True(configured.AntiRansomwareWatching);
         Assert.True(configured.DownloadsWatching);
+        Assert.NotEqual(Guid.Empty, configured.InstanceId);
 
         // 3. runtimeGuards.status
         var status = await SendAsync<RuntimeGuardsStatusDto>(dispatcher, caller, IpcCommandTypes.RuntimeGuardsStatus, null);
         Assert.True(status.Active);
         Assert.Equal("block", status.Mode);
+        Assert.Equal(configured.InstanceId, status.InstanceId);
 
         // 4. runtimeGuards.events + runtimeGuards.acknowledge
         controller.RecordEvent("ransomware", "ioc:behavior:ransomware-ext:lockbit", "security:ransomware", "DETECTED", "Ransomware Extension Guard", "Test alert", Path.Combine(docsDir, "a.lockbit"), null, "critical");
@@ -288,8 +294,10 @@ public sealed class RuntimeGuardsControllerTests : IDisposable
             IpcCommandTypes.RuntimeGuardsEvents,
             new RuntimeGuardsEventsRequest(SinceSequence: null, Limit: 50, IncludeAcknowledged: false));
         Assert.Equal(1, eventsResp.LatestSequence);
+        Assert.Equal(configured.InstanceId, eventsResp.InstanceId);
         var single = Assert.Single(eventsResp.Events);
         Assert.Equal("ransomware", single.Guard);
+        Assert.Equal(1, single.Sequence);
 
         var ackStatus = await SendAsync<RuntimeGuardsStatusDto>(
             dispatcher,
@@ -357,6 +365,369 @@ public sealed class RuntimeGuardsControllerTests : IDisposable
         var value = response.Result!.Value.Deserialize<T>(IpcJson.Options);
         Assert.NotNull(value);
         return value!;
+    }
+
+    private static async Task<IpcResponse> SendRawAsync(
+        IpcRequestDispatcher dispatcher,
+        IpcCaller caller,
+        string commandType,
+        JsonElement? payload)
+    {
+        var envelope = new IpcEnvelope
+        {
+            Version = IpcProtocol.CurrentVersion,
+            Id = Guid.NewGuid(),
+            Type = commandType,
+            Payload = payload,
+        };
+        var requestLine = JsonSerializer.Serialize(envelope, IpcJson.Options) + "\n";
+
+        var clientToServer = new Pipe();
+        var serverToClient = new Pipe();
+
+        await using var duplex = new DuplexPipeStream(clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream());
+        var serverTask = dispatcher.HandleConnectionAsync(duplex, caller, CancellationToken.None);
+
+        var bytes = Encoding.UTF8.GetBytes(requestLine);
+        await clientToServer.Writer.WriteAsync(bytes);
+        await clientToServer.Writer.CompleteAsync();
+
+        using var reader = new StreamReader(serverToClient.Reader.AsStream(), Encoding.UTF8);
+        var responseLine = await reader.ReadLineAsync();
+        await serverTask;
+
+        Assert.False(string.IsNullOrWhiteSpace(responseLine));
+        var response = JsonSerializer.Deserialize<IpcResponse>(responseLine!, IpcJson.Options);
+        Assert.NotNull(response);
+        return response!;
+    }
+
+    [Fact]
+    public void ValidateExistingDirectory_rejects_unc_device_roots_system_dirs_and_paths_outside_user_profile()
+    {
+        var profileDir = Path.Combine(_dir, "AliceProfile");
+        var docsDir = Path.Combine(profileDir, "Documents");
+        var outsideDir = Path.Combine(_dir, "Outside");
+        Directory.CreateDirectory(docsDir);
+        Directory.CreateDirectory(outsideDir);
+
+        // UNC and device paths must be rejected before any filesystem access
+        Assert.Null(RuntimeGuardsController.ValidateExistingDirectory(@"\\attacker.example\share", profileDir, requireUnderUserProfile: true));
+        Assert.Null(RuntimeGuardsController.ValidateExistingDirectory("//attacker.example/share", profileDir, requireUnderUserProfile: true));
+        Assert.Null(RuntimeGuardsController.ValidateExistingDirectory(@"\\.\C:\Users", profileDir, requireUnderUserProfile: true));
+        Assert.Null(RuntimeGuardsController.ValidateExistingDirectory(@"\\?\C:\Users", profileDir, requireUnderUserProfile: true));
+
+        // Relative / drive-relative / filesystem root
+        Assert.Null(RuntimeGuardsController.ValidateExistingDirectory("Documents", profileDir, requireUnderUserProfile: true));
+        Assert.Null(RuntimeGuardsController.ValidateExistingDirectory(@"\Documents", profileDir, requireUnderUserProfile: true));
+        var fsRoot = Path.GetPathRoot(profileDir);
+        Assert.Null(RuntimeGuardsController.ValidateExistingDirectory(fsRoot, profileDir, requireUnderUserProfile: false));
+
+        // System / machine directories
+        Assert.Null(RuntimeGuardsController.ValidateExistingDirectory(LockTier.Contracts.LockTierPaths.MachineDataDirectory, profileDir, requireUnderUserProfile: false));
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Null(RuntimeGuardsController.ValidateExistingDirectory(Environment.GetFolderPath(Environment.SpecialFolder.Windows), profileDir, requireUnderUserProfile: false));
+            Assert.Null(RuntimeGuardsController.ValidateExistingDirectory(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), profileDir, requireUnderUserProfile: false));
+            var commonStartup = Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup);
+            if (!string.IsNullOrWhiteSpace(commonStartup) && Directory.Exists(commonStartup))
+            {
+                Assert.Null(RuntimeGuardsController.ValidateExistingDirectory(commonStartup, profileDir, requireUnderUserProfile: false, allowCommonStartup: false));
+                Assert.NotNull(RuntimeGuardsController.ValidateExistingDirectory(commonStartup, profileDir, requireUnderUserProfile: false, allowCommonStartup: true));
+            }
+        }
+        else
+        {
+            Assert.Null(RuntimeGuardsController.ValidateExistingDirectory("/etc", profileDir, requireUnderUserProfile: false));
+            Assert.Null(RuntimeGuardsController.ValidateExistingDirectory("/proc", profileDir, requireUnderUserProfile: false));
+            Assert.Null(RuntimeGuardsController.ValidateExistingDirectory("/sys", profileDir, requireUnderUserProfile: false));
+            Assert.Null(RuntimeGuardsController.ValidateExistingDirectory("/dev", profileDir, requireUnderUserProfile: false));
+        }
+
+        // User profile root itself and sibling outside userProfile must be rejected when requireUnderUserProfile=true
+        Assert.Null(RuntimeGuardsController.ValidateExistingDirectory(profileDir, profileDir, requireUnderUserProfile: true));
+        Assert.Null(RuntimeGuardsController.ValidateExistingDirectory(outsideDir, profileDir, requireUnderUserProfile: true));
+        Assert.Null(RuntimeGuardsController.ValidateExistingDirectory(docsDir, userProfile: null, requireUnderUserProfile: true));
+
+        // Proper subdirectory under userProfile is accepted
+        Assert.Equal(docsDir, RuntimeGuardsController.ValidateExistingDirectory(docsDir, profileDir, requireUnderUserProfile: true));
+    }
+
+    [Fact]
+    public async Task IpcRequestDispatcher_rejects_malformed_and_oversized_runtimeGuards_requests()
+    {
+        var profileDir = Path.Combine(_dir, "IpcValProfile");
+        var stateDir = Path.Combine(_dir, "IpcValState");
+        Directory.CreateDirectory(profileDir);
+        Directory.CreateDirectory(stateDir);
+
+        using var controller = new RuntimeGuardsController(
+            logger: NullLogger<RuntimeGuardsController>.Instance,
+            stateDirectory: stateDir,
+            loadManagedPolicy: () => EnterpriseManagedPolicy.Inactive(),
+            isAiOnlyOverride: () => false,
+            userProfileResolver: () => profileDir);
+        controller.StartWatchers();
+
+        var handlers = new IpcRequestHandlers
+        {
+            SnapshotProvider = () => null,
+            HealthProvider = () => new ServiceHealth
+            {
+                Status = "running",
+                UptimeSeconds = 1,
+                SourceName = "Test",
+                PollIntervalSeconds = 1,
+                ConnectionCount = 0,
+                ProcessCount = 0,
+            },
+            RuntimeGuardsStatus = _ => Task.FromResult(controller.GetStatus()),
+            RuntimeGuardsEvents = (req, _) => Task.FromResult(controller.GetEvents(req)),
+            RuntimeGuardsConfigure = (cfg, actor, _) => Task.FromResult(controller.Configure(cfg, actor)),
+            RuntimeGuardsAcknowledge = (req, actor, _) => Task.FromResult(controller.Acknowledge(req, actor)),
+        };
+
+        var dispatcher = new IpcRequestDispatcher(handlers, () => false);
+        var caller = new IpcCaller("S-1-5-21-test", CanWrite: true, CanReadPrivate: true);
+
+        // 1. Empty {} on runtimeGuards.configure -> InvalidRequest
+        var emptyCfg = await SendRawAsync(dispatcher, caller, IpcCommandTypes.RuntimeGuardsConfigure, JsonDocument.Parse("{}").RootElement);
+        Assert.False(emptyCfg.Ok);
+        Assert.Equal(IpcErrorCodes.InvalidRequest, emptyCfg.Error?.Code);
+
+        // 2. Invalid mode -> InvalidRequest (never silently coerced)
+        var badMode = await SendRawAsync(dispatcher, caller, IpcCommandTypes.RuntimeGuardsConfigure, JsonDocument.Parse("{\"mode\":\"turbo\"}").RootElement);
+        Assert.False(badMode.Ok);
+        Assert.Equal(IpcErrorCodes.InvalidRequest, badMode.Error?.Code);
+
+        // 3. > 16 WatchedPaths -> InvalidRequest
+        var tooManyWatched = Enumerable.Range(0, 17).Select(i => Path.Combine(profileDir, $"d{i}")).ToArray();
+        var tooManyWatchedResp = await SendRawAsync(
+            dispatcher,
+            caller,
+            IpcCommandTypes.RuntimeGuardsConfigure,
+            JsonSerializer.SerializeToElement(new RuntimeGuardsConfigDto(WatchedPaths: tooManyWatched), IpcJson.Options));
+        Assert.False(tooManyWatchedResp.Ok);
+        Assert.Equal(IpcErrorCodes.InvalidRequest, tooManyWatchedResp.Error?.Code);
+
+        // 4. > 16 StartupDirs -> InvalidRequest
+        var tooManyStartupsResp = await SendRawAsync(
+            dispatcher,
+            caller,
+            IpcCommandTypes.RuntimeGuardsConfigure,
+            JsonSerializer.SerializeToElement(new RuntimeGuardsConfigDto(StartupDirs: tooManyWatched), IpcJson.Options));
+        Assert.False(tooManyStartupsResp.Ok);
+        Assert.Equal(IpcErrorCodes.InvalidRequest, tooManyStartupsResp.Error?.Code);
+
+        // 5. Path length > 1024 -> InvalidRequest
+        var overlongPathResp = await SendRawAsync(
+            dispatcher,
+            caller,
+            IpcCommandTypes.RuntimeGuardsConfigure,
+            JsonSerializer.SerializeToElement(new RuntimeGuardsConfigDto(DownloadsPath: new string('a', 1025)), IpcJson.Options));
+        Assert.False(overlongPathResp.Ok);
+        Assert.Equal(IpcErrorCodes.InvalidRequest, overlongPathResp.Error?.Code);
+
+        // 6. SinceSequence < 0 -> InvalidRequest
+        var negSeqResp = await SendRawAsync(
+            dispatcher,
+            caller,
+            IpcCommandTypes.RuntimeGuardsEvents,
+            JsonSerializer.SerializeToElement(new RuntimeGuardsEventsRequest(SinceSequence: -1), IpcJson.Options));
+        Assert.False(negSeqResp.Ok);
+        Assert.Equal(IpcErrorCodes.InvalidRequest, negSeqResp.Error?.Code);
+
+        // 7. Empty acknowledge -> InvalidRequest
+        var emptyAckResp = await SendRawAsync(
+            dispatcher,
+            caller,
+            IpcCommandTypes.RuntimeGuardsAcknowledge,
+            JsonSerializer.SerializeToElement(new RuntimeGuardsAcknowledgeRequest(EventIds: [], AcknowledgeAll: false), IpcJson.Options));
+        Assert.False(emptyAckResp.Ok);
+        Assert.Equal(IpcErrorCodes.InvalidRequest, emptyAckResp.Error?.Code);
+
+        // 8. > 500 EventIds -> InvalidRequest
+        var tooManyIds = Enumerable.Range(0, 501).Select(i => $"rg-{i}").ToArray();
+        var tooManyIdsResp = await SendRawAsync(
+            dispatcher,
+            caller,
+            IpcCommandTypes.RuntimeGuardsAcknowledge,
+            JsonSerializer.SerializeToElement(new RuntimeGuardsAcknowledgeRequest(EventIds: tooManyIds, AcknowledgeAll: false), IpcJson.Options));
+        Assert.False(tooManyIdsResp.Ok);
+        Assert.Equal(IpcErrorCodes.InvalidRequest, tooManyIdsResp.Error?.Code);
+
+        // 9. EventId > 64 chars -> InvalidRequest
+        var overlongIdResp = await SendRawAsync(
+            dispatcher,
+            caller,
+            IpcCommandTypes.RuntimeGuardsAcknowledge,
+            JsonSerializer.SerializeToElement(new RuntimeGuardsAcknowledgeRequest(EventIds: [new string('x', 65)], AcknowledgeAll: false), IpcJson.Options));
+        Assert.False(overlongIdResp.Ok);
+        Assert.Equal(IpcErrorCodes.InvalidRequest, overlongIdResp.Error?.Code);
+    }
+
+    [Fact]
+    public async Task DownloadsHashed_events_never_evict_security_alerts_or_inflate_unacknowledged_count()
+    {
+        using var controller = new RuntimeGuardsController(
+            logger: NullLogger<RuntimeGuardsController>.Instance,
+            stateDirectory: _dir,
+            loadManagedPolicy: () => EnterpriseManagedPolicy.Inactive(),
+            isAiOnlyOverride: () => false);
+        controller.StartWatchers();
+
+        var criticalAlert = controller.RecordEvent(
+            guard: "ransomware",
+            indicator: "ioc:behavior:ransomware-ext:lockbit",
+            category: "security:ransomware",
+            decision: "DETECTED",
+            sourceLabel: "Ransomware Extension Guard",
+            detail: "Critical alert must survive clean download flood",
+            filePath: Path.Combine(_dir, "secret.lockbit"),
+            sha256: null,
+            severity: "critical");
+        Assert.Equal(1, criticalAlert.Sequence);
+
+        // Flood clean downloads past MaxBufferedDownloadHashEvents (250) and past MaxBufferedEvents (500).
+        for (var i = 0; i < 600; i++)
+        {
+            var fakeHash = i.ToString("x64", System.Globalization.CultureInfo.InvariantCulture);
+            await controller.OnDownloadedFileHashedAsync(Path.Combine(_dir, $"clean-{i}.zip"), fakeHash);
+        }
+
+        var status = controller.GetStatus();
+        Assert.Equal(1, status.UnacknowledgedCount);
+        Assert.Equal(601, status.LatestSequence);
+
+        var events = controller.GetEvents(new RuntimeGuardsEventsRequest(SinceSequence: 0, Limit: 500, IncludeAcknowledged: false));
+        Assert.Contains(events.Events, e => e.Id == criticalAlert.Id && e.Sequence == 1);
+        Assert.Contains(events.Events, e => e.Category == "downloads:hashed");
+    }
+
+    [Fact]
+    public void RunPersistenceCheck_disposes_active_watchers_when_mdm_flips_to_ai_only()
+    {
+        var profileDir = Path.Combine(_dir, "MdmFlipProfile");
+        var stateDir = Path.Combine(_dir, "MdmFlipState");
+        var docsDir = Path.Combine(profileDir, "Documents");
+        var dlDir = Path.Combine(profileDir, "Downloads");
+        Directory.CreateDirectory(stateDir);
+        Directory.CreateDirectory(docsDir);
+        Directory.CreateDirectory(dlDir);
+
+        var isAiOnly = false;
+        using var controller = new RuntimeGuardsController(
+            logger: NullLogger<RuntimeGuardsController>.Instance,
+            stateDirectory: stateDir,
+            loadManagedPolicy: () => EnterpriseManagedPolicy.Inactive(),
+            isAiOnlyOverride: () => isAiOnly,
+            userProfileResolver: () => profileDir);
+        controller.Configure(
+            new RuntimeGuardsConfigDto(Enabled: true, Mode: "block", WatchedPaths: [docsDir], DownloadsPath: dlDir),
+            "S-1-5-21-test");
+        controller.StartWatchers();
+
+        var before = controller.GetStatus();
+        Assert.True(before.Active);
+        Assert.True(before.AntiRansomwareWatching);
+        Assert.True(before.DownloadsWatching);
+
+        // MDM flips deployment profile to ai-only; next 60s worker tick disposes active watchers.
+        isAiOnly = true;
+        var findings = controller.RunPersistenceCheck();
+        Assert.Empty(findings);
+
+        var after = controller.GetStatus();
+        Assert.True(after.IsAiOnly);
+        Assert.False(after.Active);
+        Assert.False(after.AntiRansomwareWatching);
+        Assert.False(after.DownloadsWatching);
+        Assert.False(after.PersistenceActive);
+    }
+
+    [Fact]
+    public void Configure_syncs_dynamic_ransomware_markers_without_clobbering_existing_paths()
+    {
+        var profileDir = Path.Combine(_dir, "DynMarkersProfile");
+        var stateDir = Path.Combine(_dir, "DynMarkersState");
+        var docsDir = Path.Combine(profileDir, "Documents");
+        var dlDir = Path.Combine(profileDir, "Downloads");
+        Directory.CreateDirectory(stateDir);
+        Directory.CreateDirectory(docsDir);
+        Directory.CreateDirectory(dlDir);
+
+        using var controller = new RuntimeGuardsController(
+            logger: NullLogger<RuntimeGuardsController>.Instance,
+            stateDirectory: stateDir,
+            loadManagedPolicy: () => EnterpriseManagedPolicy.Inactive(),
+            isAiOnlyOverride: () => false,
+            userProfileResolver: () => profileDir);
+        controller.StartWatchers();
+
+        controller.Configure(
+            new RuntimeGuardsConfigDto(Enabled: true, Mode: "block", WatchedPaths: [docsDir], DownloadsPath: dlDir),
+            "S-1-5-21-admin");
+
+        // Sync dynamic ransomware markers with null paths -> must preserve existing custom paths.
+        var ext = ".wave2sync" + Guid.NewGuid().ToString("N")[..6];
+        var note = "wave2_note_" + Guid.NewGuid().ToString("N")[..6];
+        var status = controller.Configure(
+            new RuntimeGuardsConfigDto(
+                Enabled: true,
+                Mode: "block",
+                WatchedPaths: null,
+                DownloadsPath: null,
+                RansomwareExtensions: [ext],
+                RansomwareNoteMarkers: [note]),
+            "S-1-5-21-ui");
+
+        Assert.Contains(docsDir, status.WatchedPaths);
+        Assert.Equal(dlDir, status.DownloadsPath);
+        Assert.True(AntiRansomwareWatcher.IsKnownRansomwareExtension($"report.docx{ext}"));
+        Assert.True(AntiRansomwareWatcher.IsRansomNoteFileName($"{note}.txt"));
+    }
+
+    [Fact]
+    public void InspectSnapshot_evicts_oldest_half_when_seen_lan_attempts_exceed_cap()
+    {
+        using var controller = new RuntimeGuardsController(
+            logger: NullLogger<RuntimeGuardsController>.Instance,
+            stateDirectory: _dir,
+            loadManagedPolicy: () => EnterpriseManagedPolicy.Inactive(),
+            isAiOnlyOverride: () => false);
+        controller.StartWatchers();
+
+        var now = DateTimeOffset.UtcNow;
+        var connections = new List<LiveConnection>(2100);
+        for (var i = 0; i < 2100; i++)
+        {
+            var oct3 = (i / 250) % 255;
+            var oct4 = (i % 250) + 1;
+            connections.Add(MakeOutboundConn(
+                $"benign-{i}",
+                $@"C:\Program Files\App{i}\app.exe",
+                50000 + i,
+                $"10.1.{oct3}.{oct4}:445",
+                now));
+        }
+
+        // First call populates 2100 entries; second call at +1s triggers oldest-half eviction without throwing.
+        controller.InspectSnapshot(new ConnectionSnapshot
+        {
+            CapturedUtc = now,
+            ProcessCount = 2100,
+            SourceName = "Test",
+            Connections = connections,
+        });
+        controller.InspectSnapshot(new ConnectionSnapshot
+        {
+            CapturedUtc = now.AddSeconds(1),
+            ProcessCount = 1,
+            SourceName = "Test",
+            Connections = [MakeOutboundConn("after-evict", @"C:\Program Files\App\app.exe", 99999, "10.2.0.1:445", now.AddSeconds(1))],
+        });
+
+        Assert.Empty(controller.GetEvents().Events);
     }
 
     [Fact]

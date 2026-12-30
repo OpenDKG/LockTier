@@ -3,6 +3,8 @@ using System.Collections.Concurrent;
 using System.IO;
 using System.Text.RegularExpressions;
 using System.Threading.Channels;
+using LockTier.Contracts;
+using LockTier.Core.RuntimeGuards;
 
 namespace LockTier.Presentation;
 
@@ -295,7 +297,12 @@ public sealed class AntiRansomwareWatcher : IDisposable
                 return true;
             }
 
-            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var fs = RuntimeGuardFileSafety.TryOpenSafeReadStream(fullPath, maxBytes: 65_536, allowEmpty: false);
+            if (fs is null)
+            {
+                return false;
+            }
+
             using var reader = new StreamReader(fs, detectEncodingFromByteOrderMarks: true);
             var content = reader.ReadToEnd();
             var indicators = 0;
@@ -332,7 +339,12 @@ public sealed class AntiRansomwareWatcher : IDisposable
             }
 
             Span<byte> magic = stackalloc byte[8];
-            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var fs = RuntimeGuardFileSafety.TryOpenSafeReadStream(fullPath, maxBytes: long.MaxValue, allowEmpty: false);
+            if (fs is null)
+            {
+                return false;
+            }
+
             var read = fs.Read(magic);
             return read == 8 &&
                    magic[0] == (byte)'A' && magic[1] == (byte)'T' && magic[2] == (byte)'&' && magic[3] == (byte)'T' &&
@@ -380,7 +392,12 @@ public sealed class AntiRansomwareWatcher : IDisposable
 
             var toRead = (int)Math.Min(info.Length, EntropyProbeBytes);
             var probe = new byte[toRead];
-            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var fs = RuntimeGuardFileSafety.TryOpenSafeReadStream(fullPath, maxBytes: long.MaxValue, allowEmpty: false);
+            if (fs is null)
+            {
+                return true;
+            }
+
             var read = fs.Read(probe, 0, toRead);
             if (read == 0)
             {
@@ -1003,33 +1020,8 @@ public sealed class AntiRansomwareWatcher : IDisposable
         return distinct.Count;
     }
 
-    private static bool ShouldSkipUnsafeOrCloudPlaceholderFile(string fullPath)
-    {
-        try
-        {
-            var attrs = File.GetAttributes(fullPath);
-            const FileAttributes SkipAttributes =
-                FileAttributes.ReparsePoint |
-                FileAttributes.Offline |
-                FileAttributes.Device |
-                FileAttributes.Directory;
-            if ((attrs & SkipAttributes) != 0)
-            {
-                return true;
-            }
-
-            if (OperatingSystem.IsWindows() && (((uint)attrs & WindowsCloudPlaceholderFlags) != 0))
-            {
-                return true;
-            }
-
-            return false;
-        }
-        catch
-        {
-            return true;
-        }
-    }
+    private static bool ShouldSkipUnsafeOrCloudPlaceholderFile(string fullPath) =>
+        RuntimeGuardFileSafety.IsUnsafeOrCloudPlaceholderPath(fullPath);
 
     internal static bool TrySampleFileEntropyForContainment(string fullPath, out double entropy)
     {
@@ -1184,7 +1176,12 @@ public sealed class AntiRansomwareWatcher : IDisposable
 
             var toRead = (int)Math.Min(info.Length, EntropyProbeBytes);
             var buffer = new byte[toRead];
-            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var fs = RuntimeGuardFileSafety.TryOpenSafeReadStream(fullPath, maxBytes: long.MaxValue, allowEmpty: false);
+            if (fs is null)
+            {
+                return false;
+            }
+
             var read = fs.Read(buffer, 0, toRead);
             if (read < MinEntropyFileBytes)
             {
@@ -1493,7 +1490,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
             }
 
             var normalized = NormalizeRootPath(raw);
-            if (string.IsNullOrWhiteSpace(normalized))
+            if (string.IsNullOrWhiteSpace(normalized) || PathSafety.IsReparsePointInPath(normalized))
             {
                 continue;
             }

@@ -14,7 +14,9 @@ public sealed record RuntimeGuardsConfigDto(
     string Mode = "audit",
     IReadOnlyList<string>? WatchedPaths = null,
     string? DownloadsPath = null,
-    IReadOnlyList<string>? StartupDirs = null);
+    IReadOnlyList<string>? StartupDirs = null,
+    IReadOnlyList<string>? RansomwareExtensions = null,
+    IReadOnlyList<string>? RansomwareNoteMarkers = null);
 
 /// <summary>
 /// Single runtime guard alert or finding buffered in <c>locktierd</c> for Desktop/Tray consumption.
@@ -31,7 +33,8 @@ public sealed record RuntimeGuardEventDto(
     string? FilePath,
     string? Sha256,
     string Severity,
-    bool Acknowledged);
+    bool Acknowledged,
+    long Sequence = 0);
 
 /// <summary>
 /// Live health and coverage snapshot of the service-hosted Layers 5–8 runtime guards.
@@ -49,7 +52,8 @@ public sealed record RuntimeGuardsStatusDto(
     int UnacknowledgedCount,
     long LatestSequence,
     DateTimeOffset? LastPersistenceCheckUtc,
-    string? LastError);
+    string? LastError,
+    Guid InstanceId = default);
 
 /// <summary>
 /// Query parameters for polling buffered runtime guard events from the service.
@@ -64,7 +68,8 @@ public sealed record RuntimeGuardsEventsRequest(
 /// </summary>
 public sealed record RuntimeGuardsEventsResponse(
     long LatestSequence,
-    IReadOnlyList<RuntimeGuardEventDto> Events);
+    IReadOnlyList<RuntimeGuardEventDto> Events,
+    Guid InstanceId = default);
 
 /// <summary>
 /// Request to mark specific buffered runtime guard events (or all of them) as acknowledged.

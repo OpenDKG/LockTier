@@ -45,6 +45,7 @@ public sealed partial class RuntimeGuardsController : IDisposable
     [LoggerMessage(EventId = 6106, Level = LogLevel.Warning, Message = "Failed to persist runtime-guards.json.")]
     private static partial void LogPersistConfigFailed(ILogger logger, Exception exception);
     public const int MaxBufferedEvents = 500;
+    public const int MaxBufferedDownloadHashEvents = 250;
     private const string ConfigFileName = "runtime-guards.json";
     private const string PersistenceBaselineFileName = "persistence_hosts_baseline.json";
 
@@ -54,6 +55,8 @@ public sealed partial class RuntimeGuardsController : IDisposable
     };
 
     private readonly object _sync = new();
+    private readonly object _persistenceCheckLock = new();
+    private readonly Guid _instanceId = Guid.NewGuid();
     private readonly string _stateDirectory;
     private readonly string _configPath;
     private readonly string _persistenceBaselinePath;
@@ -61,14 +64,15 @@ public sealed partial class RuntimeGuardsController : IDisposable
     private readonly Func<EnterpriseManagedPolicy> _loadManagedPolicy;
     private readonly Func<bool>? _isAiOnlyOverride;
     private readonly Func<string?>? _userProfileResolver;
+    private readonly Func<string?>? _userSidResolver;
     private readonly ILogger<RuntimeGuardsController>? _logger;
 
     private readonly WormLateralMovementGuard _wormGuard = new();
     private readonly ConcurrentDictionary<string, DateTimeOffset> _seenLanAttempts = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _wormAlertCooldown = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, bool> _signatureCache = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly List<BufferedEvent> _events = new();
+    private readonly List<BufferedEvent> _downloadHashEvents = new();
     private long _sequence;
     private RuntimeGuardsConfigDto _config;
     private AntiRansomwareWatcher? _ransomwareWatcher;
@@ -85,7 +89,8 @@ public sealed partial class RuntimeGuardsController : IDisposable
         string? stateDirectory = null,
         Func<EnterpriseManagedPolicy>? loadManagedPolicy = null,
         Func<bool>? isAiOnlyOverride = null,
-        Func<string?>? userProfileResolver = null)
+        Func<string?>? userProfileResolver = null,
+        Func<string?>? userSidResolver = null)
     {
         _protectionSettingsStore = protectionSettingsStore;
         _logger = logger;
@@ -98,7 +103,9 @@ public sealed partial class RuntimeGuardsController : IDisposable
             EnterpriseManagedPolicy.Load(LockTierLicenseVerifier.LoadFromMachineOrEnvironment()));
         _isAiOnlyOverride = isAiOnlyOverride;
         _userProfileResolver = userProfileResolver;
+        _userSidResolver = userSidResolver;
         _config = LoadConfig();
+        ApplyDynamicRansomwareMarkers(_config);
     }
 
     public RuntimeGuardsStatusDto GetStatus()
@@ -139,7 +146,8 @@ public sealed partial class RuntimeGuardsController : IDisposable
                 UnacknowledgedCount: unacknowledged,
                 LatestSequence: _sequence,
                 LastPersistenceCheckUtc: _lastPersistenceCheckUtc,
-                LastError: _lastError);
+                LastError: _lastError,
+                InstanceId: _instanceId);
         }
     }
 
@@ -153,8 +161,21 @@ public sealed partial class RuntimeGuardsController : IDisposable
         lock (_sync)
         {
             var matched = new List<RuntimeGuardEventDto>();
-            foreach (var entry in _events)
+            var i = 0;
+            var j = 0;
+            while (matched.Count < limit && (i < _events.Count || j < _downloadHashEvents.Count))
             {
+                BufferedEvent entry;
+                if (i < _events.Count &&
+                    (j >= _downloadHashEvents.Count || _events[i].Sequence <= _downloadHashEvents[j].Sequence))
+                {
+                    entry = _events[i++];
+                }
+                else
+                {
+                    entry = _downloadHashEvents[j++];
+                }
+
                 if (since.HasValue && entry.Sequence <= since.Value)
                 {
                     continue;
@@ -166,13 +187,9 @@ public sealed partial class RuntimeGuardsController : IDisposable
                 }
 
                 matched.Add(entry.Event);
-                if (matched.Count >= limit)
-                {
-                    break;
-                }
             }
 
-            return new RuntimeGuardsEventsResponse(_sequence, matched);
+            return new RuntimeGuardsEventsResponse(_sequence, matched, _instanceId);
         }
     }
 
@@ -187,8 +204,10 @@ public sealed partial class RuntimeGuardsController : IDisposable
                 return GetStatus();
             }
 
-            var normalized = NormalizeConfig(config);
+            var merged = MergeConfig(_config, config);
+            var normalized = NormalizeConfig(merged);
             _config = normalized;
+            ApplyDynamicRansomwareMarkers(normalized);
             SaveConfig(normalized);
 
             if (_started)
@@ -221,30 +240,42 @@ public sealed partial class RuntimeGuardsController : IDisposable
         {
             if (request.AcknowledgeAll)
             {
-                for (var i = 0; i < _events.Count; i++)
-                {
-                    if (!_events[i].Event.Acknowledged)
-                    {
-                        _events[i] = _events[i] with { Event = _events[i].Event with { Acknowledged = true } };
-                    }
-                }
+                AcknowledgeAllInList(_events);
+                AcknowledgeAllInList(_downloadHashEvents);
             }
             else if (request.EventIds is { Count: > 0 })
             {
                 var ids = new HashSet<string>(request.EventIds.Where(id => !string.IsNullOrWhiteSpace(id)), StringComparer.Ordinal);
                 if (ids.Count > 0)
                 {
-                    for (var i = 0; i < _events.Count; i++)
-                    {
-                        if (!_events[i].Event.Acknowledged && ids.Contains(_events[i].Event.Id))
-                        {
-                            _events[i] = _events[i] with { Event = _events[i].Event with { Acknowledged = true } };
-                        }
-                    }
+                    AcknowledgeMatchingInList(_events, ids);
+                    AcknowledgeMatchingInList(_downloadHashEvents, ids);
                 }
             }
 
             return GetStatus();
+        }
+    }
+
+    private static void AcknowledgeAllInList(List<BufferedEvent> list)
+    {
+        for (var i = 0; i < list.Count; i++)
+        {
+            if (!list[i].Event.Acknowledged)
+            {
+                list[i] = list[i] with { Event = list[i].Event with { Acknowledged = true } };
+            }
+        }
+    }
+
+    private static void AcknowledgeMatchingInList(List<BufferedEvent> list, HashSet<string> ids)
+    {
+        for (var i = 0; i < list.Count; i++)
+        {
+            if (!list[i].Event.Acknowledged && ids.Contains(list[i].Event.Id))
+            {
+                list[i] = list[i] with { Event = list[i].Event with { Acknowledged = true } };
+            }
         }
     }
 
@@ -288,6 +319,19 @@ public sealed partial class RuntimeGuardsController : IDisposable
                 if (entry.Value <= now)
                 {
                     _seenLanAttempts.TryRemove(entry.Key, out _);
+                }
+            }
+
+            if (_seenLanAttempts.Count > 2048)
+            {
+                var toEvict = _seenLanAttempts
+                    .OrderBy(kv => kv.Value)
+                    .Take(_seenLanAttempts.Count / 2)
+                    .Select(kv => kv.Key)
+                    .ToArray();
+                foreach (var key in toEvict)
+                {
+                    _seenLanAttempts.TryRemove(key, out _);
                 }
             }
         }
@@ -365,66 +409,82 @@ public sealed partial class RuntimeGuardsController : IDisposable
 
     public IReadOnlyList<RuntimeGuardEventDto> RunPersistenceCheck()
     {
-        PersistenceAndHostsGuard? guard;
-        lock (_sync)
+        lock (_persistenceCheckLock)
         {
-            if (_disposed || !_config.Enabled || !_config.PersistenceGuardEnabled || EvaluateIsAiOnly())
+            PersistenceAndHostsGuard? guard;
+            lock (_sync)
+            {
+                if (_disposed)
+                {
+                    return Array.Empty<RuntimeGuardEventDto>();
+                }
+
+                // If MDM flips deployment profile to ai-only (or guards are disabled), dispose active watchers.
+                if (EvaluateIsAiOnly() || !_config.Enabled)
+                {
+                    DisposeWatchersLocked();
+                    return Array.Empty<RuntimeGuardEventDto>();
+                }
+
+                if (!_config.PersistenceGuardEnabled)
+                {
+                    return Array.Empty<RuntimeGuardEventDto>();
+                }
+
+                guard = _persistenceGuard;
+            }
+
+            if (guard is null)
             {
                 return Array.Empty<RuntimeGuardEventDto>();
             }
 
-            guard = _persistenceGuard;
-        }
-
-        if (guard is null)
-        {
-            return Array.Empty<RuntimeGuardEventDto>();
-        }
-
-        try
-        {
-            var findings = guard.CheckForChanges();
-            var recorded = new List<RuntimeGuardEventDto>();
-            lock (_sync)
+            try
             {
-                _lastPersistenceCheckUtc = DateTimeOffset.UtcNow;
-                _lastError = null;
-            }
-
-            foreach (var finding in findings)
-            {
-                if (finding.Category.StartsWith("info:", StringComparison.OrdinalIgnoreCase))
+                var findings = guard.CheckForChanges();
+                var recorded = new List<RuntimeGuardEventDto>();
+                lock (_sync)
                 {
-                    continue;
+                    _lastPersistenceCheckUtc = DateTimeOffset.UtcNow;
+                    _lastError = null;
                 }
 
-                var evt = RecordEvent(
-                    guard: "persistence",
-                    indicator: finding.Indicator,
-                    category: finding.Category,
-                    decision: "FLAGGED",
-                    sourceLabel: finding.SourceLabel,
-                    detail: finding.Summary,
-                    filePath: finding.FilePath,
-                    sha256: null,
-                    severity: finding.Severity);
-                recorded.Add(evt);
-            }
+                foreach (var finding in findings)
+                {
+                    if (finding.Category.StartsWith("info:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
 
-            return recorded;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            lock (_sync)
-            {
-                _lastError = ex.Message;
-            }
+                    var evt = RecordEvent(
+                        guard: "persistence",
+                        indicator: finding.Indicator,
+                        category: finding.Category,
+                        decision: "FLAGGED",
+                        sourceLabel: finding.SourceLabel,
+                        detail: finding.Summary,
+                        filePath: finding.FilePath,
+                        sha256: null,
+                        severity: finding.Severity);
+                    recorded.Add(evt);
+                }
 
-            if (_logger is not null)
-            {
-                LogPersistenceCheckFailed(_logger, ex);
+                return recorded;
             }
-            return Array.Empty<RuntimeGuardEventDto>();
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                lock (_sync)
+                {
+                    _lastError = ex.Message;
+                }
+
+                if (_logger is not null)
+                {
+                    LogPersistenceCheckFailed(_logger, ex);
+                }
+
+                return Array.Empty<RuntimeGuardEventDto>();
+            }
         }
     }
 
@@ -505,12 +565,24 @@ public sealed partial class RuntimeGuardsController : IDisposable
                 FilePath: filePath,
                 Sha256: sha256,
                 Severity: severity,
-                Acknowledged: false);
+                Acknowledged: false,
+                Sequence: seq);
 
-            _events.Add(new BufferedEvent(seq, dto));
-            if (_events.Count > MaxBufferedEvents)
+            if (string.Equals(category, "downloads:hashed", StringComparison.OrdinalIgnoreCase))
             {
-                _events.RemoveRange(0, _events.Count - MaxBufferedEvents);
+                _downloadHashEvents.Add(new BufferedEvent(seq, dto));
+                if (_downloadHashEvents.Count > MaxBufferedDownloadHashEvents)
+                {
+                    _downloadHashEvents.RemoveRange(0, _downloadHashEvents.Count - MaxBufferedDownloadHashEvents);
+                }
+            }
+            else
+            {
+                _events.Add(new BufferedEvent(seq, dto));
+                if (_events.Count > MaxBufferedEvents)
+                {
+                    _events.RemoveRange(0, _events.Count - MaxBufferedEvents);
+                }
             }
 
             return dto;
@@ -589,12 +661,15 @@ public sealed partial class RuntimeGuardsController : IDisposable
         if (_config.PersistenceGuardEnabled)
         {
             var startupDirs = ResolveEffectiveStartupDirs(_config.StartupDirs, userProfile);
+            var targetUserSid = ResolveInteractiveUserSid();
             try
             {
                 _persistenceGuard = new PersistenceAndHostsGuard(
                     statePath: _persistenceBaselinePath,
                     startupDirs: startupDirs,
-                    includeRegistryRunKeys: OperatingSystem.IsWindows());
+                    includeRegistryRunKeys: OperatingSystem.IsWindows(),
+                    targetUserSid: targetUserSid,
+                    targetUserProfile: userProfile);
             }
             catch (Exception ex)
             {
@@ -720,6 +795,30 @@ public sealed partial class RuntimeGuardsController : IDisposable
         }
     }
 
+    private string? ResolveInteractiveUserSid()
+    {
+        if (_userSidResolver is not null)
+        {
+            var resolved = _userSidResolver();
+            return string.IsNullOrWhiteSpace(resolved) ? null : resolved.Trim();
+        }
+
+        if (!OperatingSystem.IsWindows() || _protectionSettingsStore is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var sid = _protectionSettingsStore.Load().AllowedSid;
+            return string.IsNullOrWhiteSpace(sid) ? null : sid.Trim();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private string? ResolveInteractiveUserProfileDir()
     {
         if (_userProfileResolver is not null)
@@ -751,24 +850,58 @@ public sealed partial class RuntimeGuardsController : IDisposable
             }
 
             var allowedUid = settings.AllowedUid;
-            if (allowedUid is { } ownerUid && ownerUid > 0 && File.Exists("/etc/passwd"))
+            if (allowedUid is { } ownerUid && ownerUid > 0)
             {
-                var uidText = ownerUid.ToString(CultureInfo.InvariantCulture);
-                foreach (var line in File.ReadLines("/etc/passwd"))
+                if (File.Exists("/etc/passwd") && !PathSafety.IsReparsePointInPath("/etc/passwd"))
                 {
-                    if (string.IsNullOrWhiteSpace(line) || line.StartsWith('#'))
+                    var uidText = ownerUid.ToString(CultureInfo.InvariantCulture);
+                    foreach (var line in File.ReadLines("/etc/passwd"))
                     {
-                        continue;
-                    }
+                        if (string.IsNullOrWhiteSpace(line) || line.StartsWith('#'))
+                        {
+                            continue;
+                        }
 
-                    var parts = line.Split(':');
-                    if (parts.Length >= 6 &&
-                        string.Equals(parts[2], uidText, StringComparison.Ordinal) &&
-                        !string.IsNullOrWhiteSpace(parts[5]))
-                    {
-                        return SanitizeUserProfileDir(parts[5]);
+                        var parts = line.Split(':');
+                        if (parts.Length >= 6 &&
+                            string.Equals(parts[2], uidText, StringComparison.Ordinal) &&
+                            !string.IsNullOrWhiteSpace(parts[5]))
+                        {
+                            var sanitized = SanitizeUserProfileDir(parts[5]);
+                            if (sanitized is not null)
+                            {
+                                return sanitized;
+                            }
+                        }
                     }
                 }
+
+#if !WINDOWS
+                // macOS console users live in Open Directory rather than /etc/passwd; match /Users/* by stat UID.
+                if (OperatingSystem.IsMacOS() && Directory.Exists("/Users"))
+                {
+                    foreach (var dir in Directory.EnumerateDirectories("/Users"))
+                    {
+                        if (PathSafety.IsReparsePointInPath(dir))
+                        {
+                            continue;
+                        }
+
+                        var dirStat = LockTier.Infrastructure.Unix.Interop.UnixFileStat.Stat(
+                            LockTier.Infrastructure.Unix.Interop.ProcessRunner.Instance,
+                            dir,
+                            LockTier.Infrastructure.Unix.Interop.StatFlavor.Bsd);
+                        if (dirStat is not null && dirStat.Uid == ownerUid)
+                        {
+                            var sanitized = SanitizeUserProfileDir(dir);
+                            if (sanitized is not null)
+                            {
+                                return sanitized;
+                            }
+                        }
+                    }
+                }
+#endif
             }
         }
         catch
@@ -817,7 +950,7 @@ public sealed partial class RuntimeGuardsController : IDisposable
         {
             foreach (var raw in configured)
             {
-                var valid = ValidateExistingDirectory(raw);
+                var valid = ValidateExistingDirectory(raw, userProfile, requireUnderUserProfile: true);
                 if (valid is not null)
                 {
                     results.Add(valid);
@@ -831,7 +964,7 @@ public sealed partial class RuntimeGuardsController : IDisposable
         {
             foreach (var sub in new[] { "Documents", "Desktop" })
             {
-                var candidate = ValidateExistingDirectory(Path.Combine(userProfile, sub));
+                var candidate = ValidateExistingDirectory(Path.Combine(userProfile, sub), userProfile, requireUnderUserProfile: true);
                 if (candidate is not null)
                 {
                     results.Add(candidate);
@@ -844,7 +977,7 @@ public sealed partial class RuntimeGuardsController : IDisposable
 
     private static string? ResolveEffectiveDownloadsPath(string? configured, string? userProfile)
     {
-        var validConfigured = ValidateExistingDirectory(configured);
+        var validConfigured = ValidateExistingDirectory(configured, userProfile, requireUnderUserProfile: true);
         if (validConfigured is not null)
         {
             return validConfigured;
@@ -852,7 +985,7 @@ public sealed partial class RuntimeGuardsController : IDisposable
 
         if (!string.IsNullOrWhiteSpace(userProfile))
         {
-            return ValidateExistingDirectory(Path.Combine(userProfile, "Downloads"));
+            return ValidateExistingDirectory(Path.Combine(userProfile, "Downloads"), userProfile, requireUnderUserProfile: true);
         }
 
         return null;
@@ -865,7 +998,7 @@ public sealed partial class RuntimeGuardsController : IDisposable
         {
             foreach (var raw in configured)
             {
-                var valid = ValidateExistingDirectory(raw);
+                var valid = ValidateExistingDirectory(raw, userProfile, requireUnderUserProfile: true);
                 if (valid is not null)
                 {
                     dirs.Add(valid);
@@ -877,7 +1010,11 @@ public sealed partial class RuntimeGuardsController : IDisposable
 
         if (OperatingSystem.IsWindows())
         {
-            var commonStartup = ValidateExistingDirectory(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup));
+            var commonStartup = ValidateExistingDirectory(
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup),
+                userProfile,
+                requireUnderUserProfile: false,
+                allowCommonStartup: true);
             if (commonStartup is not null)
             {
                 dirs.Add(commonStartup);
@@ -886,7 +1023,9 @@ public sealed partial class RuntimeGuardsController : IDisposable
             if (!string.IsNullOrWhiteSpace(userProfile))
             {
                 var userStartup = ValidateExistingDirectory(
-                    Path.Combine(userProfile, "AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup"));
+                    Path.Combine(userProfile, "AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup"),
+                    userProfile,
+                    requireUnderUserProfile: true);
                 if (userStartup is not null)
                 {
                     dirs.Add(userStartup);
@@ -897,7 +1036,10 @@ public sealed partial class RuntimeGuardsController : IDisposable
         {
             if (!string.IsNullOrWhiteSpace(userProfile))
             {
-                var launchAgents = ValidateExistingDirectory(Path.Combine(userProfile, "Library", "LaunchAgents"));
+                var launchAgents = ValidateExistingDirectory(
+                    Path.Combine(userProfile, "Library", "LaunchAgents"),
+                    userProfile,
+                    requireUnderUserProfile: true);
                 if (launchAgents is not null)
                 {
                     dirs.Add(launchAgents);
@@ -908,13 +1050,19 @@ public sealed partial class RuntimeGuardsController : IDisposable
         {
             if (!string.IsNullOrWhiteSpace(userProfile))
             {
-                var autostart = ValidateExistingDirectory(Path.Combine(userProfile, ".config", "autostart"));
+                var autostart = ValidateExistingDirectory(
+                    Path.Combine(userProfile, ".config", "autostart"),
+                    userProfile,
+                    requireUnderUserProfile: true);
                 if (autostart is not null)
                 {
                     dirs.Add(autostart);
                 }
 
-                var systemdUser = ValidateExistingDirectory(Path.Combine(userProfile, ".config", "systemd", "user"));
+                var systemdUser = ValidateExistingDirectory(
+                    Path.Combine(userProfile, ".config", "systemd", "user"),
+                    userProfile,
+                    requireUnderUserProfile: true);
                 if (systemdUser is not null)
                 {
                     dirs.Add(systemdUser);
@@ -925,7 +1073,11 @@ public sealed partial class RuntimeGuardsController : IDisposable
         return dirs.ToArray();
     }
 
-    private static string? ValidateExistingDirectory(string? raw)
+    internal static string? ValidateExistingDirectory(
+        string? raw,
+        string? userProfile = null,
+        bool requireUnderUserProfile = false,
+        bool allowCommonStartup = false)
     {
         if (string.IsNullOrWhiteSpace(raw))
         {
@@ -935,12 +1087,43 @@ public sealed partial class RuntimeGuardsController : IDisposable
         try
         {
             var trimmed = raw.Trim();
-            if (!Path.IsPathRooted(trimmed))
+            // Reject UNC paths (\\server\share or //server/share) and Windows device paths (\\.\, \\?\)
+            // BEFORE touching the filesystem so Windows SYSTEM never leaks Net-NTLMv2 credentials.
+            if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) ||
+                trimmed.StartsWith("//", StringComparison.Ordinal) ||
+                !Path.IsPathFullyQualified(trimmed))
             {
                 return null;
             }
 
-            var full = Path.GetFullPath(trimmed);
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var full = Path.GetFullPath(trimmed).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var root = Path.GetPathRoot(full)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (string.IsNullOrEmpty(full) || string.Equals(full, root, comparison))
+            {
+                return null;
+            }
+
+            if (IsForbiddenSystemOrMachineDirectory(full, allowCommonStartup, comparison))
+            {
+                return null;
+            }
+
+            if (requireUnderUserProfile)
+            {
+                if (string.IsNullOrWhiteSpace(userProfile))
+                {
+                    return null;
+                }
+
+                var normalizedProfile = Path.GetFullPath(userProfile.Trim())
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (!IsProperSubdirectoryOf(full, normalizedProfile, comparison))
+                {
+                    return null;
+                }
+            }
+
             if (!Directory.Exists(full) || PathSafety.IsReparsePointInPath(full))
             {
                 return null;
@@ -952,6 +1135,87 @@ public sealed partial class RuntimeGuardsController : IDisposable
         {
             return null;
         }
+    }
+
+    private static bool IsForbiddenSystemOrMachineDirectory(
+        string full,
+        bool allowCommonStartup,
+        StringComparison comparison)
+    {
+        var machineDir = NormalizeDirectoryForCompare(LockTierPaths.MachineDataDirectory);
+        if (!string.IsNullOrEmpty(machineDir) && IsSameOrSubdirectoryOf(full, machineDir, comparison))
+        {
+            return true;
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            var windowsDir = NormalizeDirectoryForCompare(Environment.GetFolderPath(Environment.SpecialFolder.Windows));
+            if (!string.IsNullOrEmpty(windowsDir) && IsSameOrSubdirectoryOf(full, windowsDir, comparison))
+            {
+                return true;
+            }
+
+            var programDataDir = NormalizeDirectoryForCompare(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData));
+            if (!string.IsNullOrEmpty(programDataDir) && IsSameOrSubdirectoryOf(full, programDataDir, comparison))
+            {
+                if (allowCommonStartup)
+                {
+                    var commonStartup = NormalizeDirectoryForCompare(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup));
+                    if (!string.IsNullOrEmpty(commonStartup) && string.Equals(full, commonStartup, comparison))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+        }
+        else
+        {
+            ReadOnlySpan<string> forbiddenUnixRoots = ["/etc", "/proc", "/sys", "/dev", "/private/etc"];
+            foreach (var forbidden in forbiddenUnixRoots)
+            {
+                if (IsSameOrSubdirectoryOf(full, forbidden, comparison))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static string? NormalizeDirectoryForCompare(string? dir)
+    {
+        if (string.IsNullOrWhiteSpace(dir))
+        {
+            return null;
+        }
+
+        try
+        {
+            return Path.GetFullPath(dir.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool IsSameOrSubdirectoryOf(string candidate, string parent, StringComparison comparison) =>
+        string.Equals(candidate, parent, comparison) ||
+        IsProperSubdirectoryOf(candidate, parent, comparison);
+
+    private static bool IsProperSubdirectoryOf(string candidate, string parent, StringComparison comparison)
+    {
+        if (string.IsNullOrEmpty(candidate) || string.IsNullOrEmpty(parent) || string.Equals(candidate, parent, comparison))
+        {
+            return false;
+        }
+
+        var prefix = parent + Path.DirectorySeparatorChar;
+        return candidate.StartsWith(prefix, comparison);
     }
 
     private RuntimeGuardsConfigDto LoadConfig()
@@ -1012,13 +1276,31 @@ public sealed partial class RuntimeGuardsController : IDisposable
 
     private void SaveConfig(RuntimeGuardsConfigDto config)
     {
+        string? tempPath = null;
         try
         {
+            if (PathSafety.IsReparsePointInPath(_stateDirectory))
+            {
+                return;
+            }
+
             Directory.CreateDirectory(_stateDirectory);
-            var tempPath = _configPath + ".tmp";
-            File.WriteAllText(tempPath, JsonSerializer.Serialize(config, JsonOptions));
+            if (PathSafety.IsReparsePointInPath(_configPath))
+            {
+                return;
+            }
+
+            tempPath = $"{_configPath}.{Guid.NewGuid():N}.tmp";
+            var payload = System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(config, JsonOptions));
+            using (var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(payload, 0, payload.Length);
+                fs.Flush(flushToDisk: true);
+            }
+
             ServiceFiles.SetOwnerOnly(tempPath);
             File.Move(tempPath, _configPath, overwrite: true);
+            tempPath = null;
             ServiceFiles.SetOwnerOnly(_configPath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -1029,7 +1311,24 @@ public sealed partial class RuntimeGuardsController : IDisposable
                 LogPersistConfigFailed(_logger, ex);
             }
         }
+        finally
+        {
+            if (tempPath is not null)
+            {
+                try { File.Delete(tempPath); } catch { }
+            }
+        }
     }
+
+    private static RuntimeGuardsConfigDto MergeConfig(RuntimeGuardsConfigDto existing, RuntimeGuardsConfigDto incoming) =>
+        incoming with
+        {
+            WatchedPaths = incoming.WatchedPaths is null ? existing.WatchedPaths : incoming.WatchedPaths,
+            DownloadsPath = incoming.DownloadsPath is null ? existing.DownloadsPath : incoming.DownloadsPath,
+            StartupDirs = incoming.StartupDirs is null ? existing.StartupDirs : incoming.StartupDirs,
+            RansomwareExtensions = incoming.RansomwareExtensions is null ? existing.RansomwareExtensions : incoming.RansomwareExtensions,
+            RansomwareNoteMarkers = incoming.RansomwareNoteMarkers is null ? existing.RansomwareNoteMarkers : incoming.RansomwareNoteMarkers,
+        };
 
     private static RuntimeGuardsConfigDto NormalizeConfig(RuntimeGuardsConfigDto config)
     {
@@ -1043,6 +1342,20 @@ public sealed partial class RuntimeGuardsController : IDisposable
             .Select(p => p.Trim())
             .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
             .ToArray();
+        var dynamicExts = config.RansomwareExtensions?
+            .Where(e => !string.IsNullOrWhiteSpace(e))
+            .Select(e => e.Trim().ToLowerInvariant())
+            .Where(e => e.StartsWith('.') && e.Length is >= 3 and <= 24)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(256)
+            .ToArray();
+        var dynamicNotes = config.RansomwareNoteMarkers?
+            .Where(m => !string.IsNullOrWhiteSpace(m))
+            .Select(m => m.Trim().ToLowerInvariant())
+            .Where(m => m.Length is >= 6 and <= 64)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(256)
+            .ToArray();
 
         return config with
         {
@@ -1050,13 +1363,28 @@ public sealed partial class RuntimeGuardsController : IDisposable
             WatchedPaths = watched is { Length: > 0 } ? watched : null,
             DownloadsPath = string.IsNullOrWhiteSpace(config.DownloadsPath) ? null : config.DownloadsPath.Trim(),
             StartupDirs = startups is { Length: > 0 } ? startups : null,
+            RansomwareExtensions = dynamicExts is { Length: > 0 } ? dynamicExts : null,
+            RansomwareNoteMarkers = dynamicNotes is { Length: > 0 } ? dynamicNotes : null,
         };
+    }
+
+    private static void ApplyDynamicRansomwareMarkers(RuntimeGuardsConfigDto config)
+    {
+        if (config.RansomwareExtensions is { Count: > 0 })
+        {
+            AntiRansomwareWatcher.RegisterDynamicExtensions(config.RansomwareExtensions);
+        }
+
+        if (config.RansomwareNoteMarkers is { Count: > 0 })
+        {
+            AntiRansomwareWatcher.RegisterDynamicNoteMarkers(config.RansomwareNoteMarkers);
+        }
     }
 
     private static string NormalizeMode(string? mode) =>
         string.Equals(mode?.Trim(), "block", StringComparison.OrdinalIgnoreCase) ? "block" : "audit";
 
-    private bool ResolveTrustedBinary(string appPath, string? signatureStatus)
+    private static bool ResolveTrustedBinary(string appPath, string? signatureStatus)
     {
         if (string.Equals(signatureStatus, "Valid", StringComparison.OrdinalIgnoreCase))
         {
@@ -1069,20 +1397,8 @@ public sealed partial class RuntimeGuardsController : IDisposable
         }
 
         var trimmed = appPath.Trim();
-        if (_signatureCache.TryGetValue(trimmed, out var cached))
-        {
-            return cached;
-        }
-
-        var verified = BinarySignatureVerifier.HasTrustedAuthenticodeSignature(trimmed) ||
-                       WormLateralMovementGuard.IsTrustedLinuxInstalledBinary(trimmed);
-        if (_signatureCache.Count >= 1024)
-        {
-            _signatureCache.Clear();
-        }
-
-        _signatureCache[trimmed] = verified;
-        return verified;
+        return BinarySignatureVerifier.HasTrustedAuthenticodeSignature(trimmed) ||
+               WormLateralMovementGuard.IsTrustedLinuxInstalledBinary(trimmed);
     }
 
     private static bool TryExtractRemoteHostAndPort(string? remoteEndpoint, out string host, out int port)
