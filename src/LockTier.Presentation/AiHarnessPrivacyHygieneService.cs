@@ -118,7 +118,7 @@ public sealed class AiHarnessPrivacyHygieneService
                 $"{spec.DisplayName} is not detected on this machine (expected directory '{parentDir}').");
         }
 
-        if (existed && (File.GetAttributes(spec.ConfigPath) & FileAttributes.ReadOnly) != 0)
+        if (existed && IsConfigReadOnlyOrUnwritable(spec.ConfigPath))
         {
             return new AiHarnessHygieneResult(
                 false,
@@ -217,13 +217,30 @@ public sealed class AiHarnessPrivacyHygieneService
                 $"Refused to restore '{spec.DisplayName}' because a symlink or reparse point was detected on the backup or metadata file.");
         }
 
+        if (File.Exists(spec.ConfigPath) && IsConfigReadOnlyOrUnwritable(spec.ConfigPath))
+        {
+            return new AiHarnessHygieneResult(
+                false,
+                spec.Id,
+                $"{spec.DisplayName} config is read-only (possibly MDM-managed); LockTier refused to overwrite it.",
+                latestBackup);
+        }
+
+        if (!File.Exists(metaPath))
+        {
+            return new AiHarnessHygieneResult(
+                false,
+                spec.Id,
+                $"Refused to restore '{spec.DisplayName}': backup metadata file (.meta.json) is missing (fail-closed).",
+                latestBackup);
+        }
+
         try
         {
             var existedBefore = true;
             string? expectedSha256 = null;
-            if (File.Exists(metaPath))
+            using (var doc = JsonDocument.Parse(File.ReadAllText(metaPath, Encoding.UTF8)))
             {
-                using var doc = JsonDocument.Parse(File.ReadAllText(metaPath, Encoding.UTF8));
                 if (doc.RootElement.TryGetProperty("existedBefore", out var existedProp) &&
                     existedProp.ValueKind == JsonValueKind.False)
                 {
@@ -246,18 +263,24 @@ public sealed class AiHarnessPrivacyHygieneService
             }
             else
             {
-                var backupContent = File.ReadAllText(latestBackup, Encoding.UTF8);
-                if (!string.IsNullOrWhiteSpace(expectedSha256))
+                if (string.IsNullOrWhiteSpace(expectedSha256))
                 {
-                    var actualSha256 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(backupContent))).ToLowerInvariant();
-                    if (!string.Equals(actualSha256, expectedSha256.Trim(), StringComparison.OrdinalIgnoreCase))
-                    {
-                        return new AiHarnessHygieneResult(
-                            false,
-                            spec.Id,
-                            $"Refused to restore '{spec.DisplayName}': backup SHA-256 integrity check failed (expected {expectedSha256[..Math.Min(12, expectedSha256.Length)]}, got {actualSha256[..12]}).",
-                            latestBackup);
-                    }
+                    return new AiHarnessHygieneResult(
+                        false,
+                        spec.Id,
+                        $"Refused to restore '{spec.DisplayName}': backup metadata is missing required SHA-256 digest (fail-closed).",
+                        latestBackup);
+                }
+
+                var backupContent = File.ReadAllText(latestBackup, Encoding.UTF8);
+                var actualSha256 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(backupContent))).ToLowerInvariant();
+                if (!string.Equals(actualSha256, expectedSha256.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    return new AiHarnessHygieneResult(
+                        false,
+                        spec.Id,
+                        $"Refused to restore '{spec.DisplayName}': backup SHA-256 integrity check failed (expected {expectedSha256[..Math.Min(12, expectedSha256.Length)]}, got {actualSha256[..12]}).",
+                        latestBackup);
                 }
 
                 WriteAtomicText(spec.ConfigPath, backupContent);
@@ -489,8 +512,89 @@ public sealed class AiHarnessPrivacyHygieneService
             : preservedCommentHeader + serialized;
     }
 
-    private static bool ContainsJsoncComment(string content) =>
-        content.Contains("//", StringComparison.Ordinal) || content.Contains("/*", StringComparison.Ordinal);
+    private static bool IsConfigReadOnlyOrUnwritable(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReadOnly) != 0)
+            {
+                return true;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            try
+            {
+                var mode = File.GetUnixFileMode(path);
+                if ((mode & (UnixFileMode.UserWrite | UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) == 0)
+                {
+                    return true;
+                }
+
+                // Also verify effective write access (catches root-owned 0644 MDM files for non-root users).
+                using var _ = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return true;
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ContainsJsoncComment(string content)
+    {
+        var inString = false;
+        var escaped = false;
+        for (var i = 0; i < content.Length; i++)
+        {
+            var c = content[i];
+            if (inString)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                }
+                else if (c == '\\')
+                {
+                    escaped = true;
+                }
+                else if (c == '"')
+                {
+                    inString = false;
+                }
+                continue;
+            }
+
+            if (c == '"')
+            {
+                inString = true;
+                continue;
+            }
+
+            if (c == '/' && i + 1 < content.Length && (content[i + 1] == '/' || content[i + 1] == '*'))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static string ExtractLeadingJsoncComments(string content)
     {
@@ -538,15 +642,219 @@ public sealed class AiHarnessPrivacyHygieneService
     private static string? ApplySurgicalJsoncUpdates(string originalContent, IReadOnlyList<(string Key, string JsonLiteral)> updates)
     {
         var text = originalContent;
+        var len = text.Length;
+        var rootProps = new Dictionary<string, (int ValueStart, int ValueEnd, bool IsPrimitive)>(StringComparer.Ordinal);
+        var rootCloseIdx = -1;
+        var lastTokenBeforeRootCloseEnd = -1;
+        var lastTokenBeforeRootCloseChar = '\0';
+
+        var idx = 0;
+        var braceDepth = 0;
+        var bracketDepth = 0;
+
+        static int SkipWsAndComments(string s, int pos)
+        {
+            var n = s.Length;
+            while (pos < n)
+            {
+                if (char.IsWhiteSpace(s[pos]))
+                {
+                    pos++;
+                    continue;
+                }
+                if (s[pos] == '/' && pos + 1 < n && s[pos + 1] == '/')
+                {
+                    pos += 2;
+                    while (pos < n && s[pos] != '\n') pos++;
+                    continue;
+                }
+                if (s[pos] == '/' && pos + 1 < n && s[pos + 1] == '*')
+                {
+                    var end = s.IndexOf("*/", pos + 2, StringComparison.Ordinal);
+                    pos = end >= 0 ? end + 2 : n;
+                    continue;
+                }
+                break;
+            }
+            return pos;
+        }
+
+        static int ScanJsonStringEnd(string s, int startQuote)
+        {
+            var p = startQuote + 1;
+            var esc = false;
+            while (p < s.Length)
+            {
+                var ch = s[p];
+                if (esc)
+                {
+                    esc = false;
+                }
+                else if (ch == '\\')
+                {
+                    esc = true;
+                }
+                else if (ch == '"')
+                {
+                    return p + 1;
+                }
+                p++;
+            }
+            return -1;
+        }
+
+        while (idx < len)
+        {
+            idx = SkipWsAndComments(text, idx);
+            if (idx >= len)
+            {
+                break;
+            }
+
+            var ch = text[idx];
+            if (ch == '{')
+            {
+                braceDepth++;
+                if (braceDepth == 1 && bracketDepth == 0)
+                {
+                    lastTokenBeforeRootCloseEnd = idx + 1;
+                    lastTokenBeforeRootCloseChar = '{';
+                }
+                idx++;
+                continue;
+            }
+
+            if (ch == '}')
+            {
+                if (braceDepth == 1 && bracketDepth == 0)
+                {
+                    rootCloseIdx = idx;
+                    braceDepth = 0;
+                    break;
+                }
+                if (braceDepth > 0) braceDepth--;
+                if (braceDepth == 1 && bracketDepth == 0)
+                {
+                    lastTokenBeforeRootCloseEnd = idx + 1;
+                    lastTokenBeforeRootCloseChar = '}';
+                }
+                idx++;
+                continue;
+            }
+
+            if (ch == '[')
+            {
+                bracketDepth++;
+                idx++;
+                continue;
+            }
+
+            if (ch == ']')
+            {
+                if (bracketDepth > 0) bracketDepth--;
+                if (braceDepth == 1 && bracketDepth == 0)
+                {
+                    lastTokenBeforeRootCloseEnd = idx + 1;
+                    lastTokenBeforeRootCloseChar = ']';
+                }
+                idx++;
+                continue;
+            }
+
+            if (ch == '"')
+            {
+                var strEnd = ScanJsonStringEnd(text, idx);
+                if (strEnd < 0)
+                {
+                    return null;
+                }
+
+                if (braceDepth == 1 && bracketDepth == 0)
+                {
+                    var afterKey = SkipWsAndComments(text, strEnd);
+                    if (afterKey < len && text[afterKey] == ':')
+                    {
+                        string? keyName;
+                        try
+                        {
+                            keyName = JsonSerializer.Deserialize<string>(text[idx..strEnd]);
+                        }
+                        catch (JsonException)
+                        {
+                            return null;
+                        }
+
+                        var valStart = SkipWsAndComments(text, afterKey + 1);
+                        if (valStart >= len || keyName is null)
+                        {
+                            return null;
+                        }
+
+                        var vch = text[valStart];
+                        if (vch == '"')
+                        {
+                            var valEnd = ScanJsonStringEnd(text, valStart);
+                            if (valEnd < 0) return null;
+                            rootProps[keyName] = (valStart, valEnd, true);
+                            lastTokenBeforeRootCloseEnd = valEnd;
+                            lastTokenBeforeRootCloseChar = '"';
+                            idx = valEnd;
+                            continue;
+                        }
+                        if (vch is '{' or '[')
+                        {
+                            rootProps[keyName] = (valStart, valStart, false);
+                            idx = valStart;
+                            continue;
+                        }
+
+                        var valEndPrim = valStart;
+                        while (valEndPrim < len &&
+                               !char.IsWhiteSpace(text[valEndPrim]) &&
+                               text[valEndPrim] is not ',' and not '}' and not ']' and not '/')
+                        {
+                            valEndPrim++;
+                        }
+                        rootProps[keyName] = (valStart, valEndPrim, true);
+                        lastTokenBeforeRootCloseEnd = valEndPrim;
+                        lastTokenBeforeRootCloseChar = text[valEndPrim - 1];
+                        idx = valEndPrim;
+                        continue;
+                    }
+
+                    lastTokenBeforeRootCloseEnd = strEnd;
+                    lastTokenBeforeRootCloseChar = '"';
+                }
+
+                idx = strEnd;
+                continue;
+            }
+
+            if (braceDepth == 1 && bracketDepth == 0)
+            {
+                lastTokenBeforeRootCloseEnd = idx + 1;
+                lastTokenBeforeRootCloseChar = ch;
+            }
+            idx++;
+        }
+
+        if (rootCloseIdx < 0)
+        {
+            return null;
+        }
+
+        var edits = new List<(int Start, int End, string Replacement)>();
         var missing = new List<(string Key, string JsonLiteral)>();
 
         foreach (var (key, literal) in updates)
         {
-            var escapedKey = Regex.Escape(key);
-            var propRegex = new Regex($"(\"{escapedKey}\"\\s*:\\s*)(\"[^\"]*\"|true|false|null|-?\\d+(?:\\.\\d+)?)", RegexOptions.None, TimeSpan.FromMilliseconds(250));
-            if (propRegex.IsMatch(text))
+            if (rootProps.TryGetValue(key, out var span))
             {
-                text = propRegex.Replace(text, $"$1{literal}", 1);
+                if (!span.IsPrimitive)
+                {
+                    return null;
+                }
+                edits.Add((span.ValueStart, span.ValueEnd, literal));
             }
             else
             {
@@ -556,34 +864,43 @@ public sealed class AiHarnessPrivacyHygieneService
 
         if (missing.Count > 0)
         {
-            var closeIdx = text.LastIndexOf('}');
-            if (closeIdx < 0)
-            {
-                return null;
-            }
-
-            var beforeClose = text[..closeIdx].TrimEnd();
-            var needsComma = beforeClose.Length > 0 && beforeClose[^1] != '{' && beforeClose[^1] != ',';
-            var sb = new StringBuilder(beforeClose);
+            var needsComma = lastTokenBeforeRootCloseEnd > 0 &&
+                             lastTokenBeforeRootCloseChar != '{' &&
+                             lastTokenBeforeRootCloseChar != ',';
             if (needsComma)
             {
-                sb.Append(',');
+                edits.Add((lastTokenBeforeRootCloseEnd, lastTokenBeforeRootCloseEnd, ","));
             }
-            sb.AppendLine();
+
+            var insertSb = new StringBuilder();
+            var hasPrecedingNewline = rootCloseIdx > 0 && text[rootCloseIdx - 1] == '\n';
+            if (!hasPrecedingNewline)
+            {
+                insertSb.AppendLine();
+            }
             for (var i = 0; i < missing.Count; i++)
             {
                 var comma = i < missing.Count - 1 ? "," : string.Empty;
-                sb.AppendLine(CultureInfo.InvariantCulture, $"  \"{missing[i].Key}\": {missing[i].JsonLiteral}{comma}");
+                insertSb.AppendLine(CultureInfo.InvariantCulture, $"  \"{missing[i].Key}\": {missing[i].JsonLiteral}{comma}");
             }
-            sb.Append(text[closeIdx..]);
-            text = sb.ToString();
+            edits.Add((rootCloseIdx, rootCloseIdx, insertSb.ToString()));
         }
+
+        // Apply edits from right to left so earlier offsets remain exact.
+        var resultSb = new StringBuilder(text);
+        foreach (var edit in edits.OrderByDescending(e => e.Start).ThenByDescending(e => e.End))
+        {
+            resultSb.Remove(edit.Start, edit.End - edit.Start);
+            resultSb.Insert(edit.Start, edit.Replacement);
+        }
+
+        var updated = resultSb.ToString();
 
         // Validate the resulting JSONC still parses cleanly
         try
         {
-            _ = JsonNode.Parse(text, null, ReadJsonOptions);
-            return text;
+            _ = JsonNode.Parse(updated, null, ReadJsonOptions);
+            return updated;
         }
         catch
         {
@@ -639,54 +956,40 @@ public sealed class AiHarnessPrivacyHygieneService
         var lines = originalContent.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').ToList();
         var inMultilineDouble = false;
         var inMultilineSingle = false;
+        var seenAnySection = false;
         var inAnalyticsSection = false;
         var analyticsHeaderIdx = -1;
-        var analyticsEndIdx = lines.Count;
         var enabledLineIdx = -1;
         var dottedEnabledIdx = -1;
+        var inlineAnalyticsIdx = -1;
 
         for (var i = 0; i < lines.Count; i++)
         {
-            var line = lines[i];
-            var trimmed = line.Trim();
-
-            // Track TOML multiline strings (""" or ''') so headers inside strings are ignored
-            if (inMultilineDouble)
+            var wasMultiline = inMultilineDouble || inMultilineSingle;
+            var commentStrip = StripTomlCommentAndAdvanceState(lines[i], ref inMultilineDouble, ref inMultilineSingle).Trim();
+            if (wasMultiline || string.IsNullOrEmpty(commentStrip))
             {
-                if (trimmed.Contains("\"\"\"", StringComparison.Ordinal)) inMultilineDouble = false;
-                continue;
-            }
-            if (inMultilineSingle)
-            {
-                if (trimmed.Contains("'''", StringComparison.Ordinal)) inMultilineSingle = false;
                 continue;
             }
 
-            var commentStrip = StripTomlComment(line).Trim();
-            if (commentStrip.Contains("\"\"\"", StringComparison.Ordinal))
+            if (commentStrip.StartsWith("[[", StringComparison.Ordinal) && commentStrip.EndsWith("]]", StringComparison.Ordinal))
             {
-                var first = commentStrip.IndexOf("\"\"\"", StringComparison.Ordinal);
-                var second = commentStrip.IndexOf("\"\"\"", first + 3, StringComparison.Ordinal);
-                if (second < 0) inMultilineDouble = true;
-            }
-            else if (commentStrip.Contains("'''", StringComparison.Ordinal))
-            {
-                var first = commentStrip.IndexOf("'''", StringComparison.Ordinal);
-                var second = commentStrip.IndexOf("'''", first + 3, StringComparison.Ordinal);
-                if (second < 0) inMultilineSingle = true;
+                seenAnySection = true;
+                inAnalyticsSection = false;
+                continue;
             }
 
-            if (commentStrip.StartsWith('[') && commentStrip.EndsWith(']') && !commentStrip.StartsWith("[[", StringComparison.Ordinal))
+            if (commentStrip.StartsWith('[') && commentStrip.EndsWith(']'))
             {
+                seenAnySection = true;
                 var sectionName = commentStrip[1..^1].Trim();
                 if (string.Equals(sectionName, "analytics", StringComparison.OrdinalIgnoreCase))
                 {
                     inAnalyticsSection = true;
                     analyticsHeaderIdx = i;
                 }
-                else if (inAnalyticsSection)
+                else
                 {
-                    analyticsEndIdx = i;
                     inAnalyticsSection = false;
                 }
                 continue;
@@ -697,10 +1000,15 @@ public sealed class AiHarnessPrivacyHygieneService
             {
                 enabledLineIdx = i;
             }
-            else if (!inAnalyticsSection && analyticsHeaderIdx < 0 && dottedEnabledIdx < 0 &&
+            else if (!seenAnySection && dottedEnabledIdx < 0 &&
                      Regex.IsMatch(commentStrip, @"^analytics\.enabled\s*=", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200)))
             {
                 dottedEnabledIdx = i;
+            }
+            else if (!seenAnySection && inlineAnalyticsIdx < 0 &&
+                     Regex.IsMatch(commentStrip, @"^analytics\s*=\s*\{.*\}\s*$", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200)))
+            {
+                inlineAnalyticsIdx = i;
             }
         }
 
@@ -715,6 +1023,36 @@ public sealed class AiHarnessPrivacyHygieneService
         else if (dottedEnabledIdx >= 0)
         {
             lines[dottedEnabledIdx] = "analytics.enabled = false";
+        }
+        else if (inlineAnalyticsIdx >= 0)
+        {
+            var rawLine = lines[inlineAnalyticsIdx];
+            var openBrace = rawLine.IndexOf('{');
+            var closeBrace = rawLine.LastIndexOf('}');
+            if (openBrace >= 0 && closeBrace > openBrace)
+            {
+                var inner = rawLine[(openBrace + 1)..closeBrace];
+                string updatedInner;
+                if (Regex.IsMatch(inner, @"\benabled\s*=\s*(?:true|false)\b", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200)))
+                {
+                    updatedInner = Regex.Replace(
+                        inner,
+                        @"\benabled\s*=\s*(?:true|false)\b",
+                        "enabled = false",
+                        RegexOptions.IgnoreCase,
+                        TimeSpan.FromMilliseconds(200));
+                }
+                else if (string.IsNullOrWhiteSpace(inner))
+                {
+                    updatedInner = " enabled = false ";
+                }
+                else
+                {
+                    updatedInner = inner.TrimEnd() + ", enabled = false ";
+                }
+
+                lines[inlineAnalyticsIdx] = rawLine[..(openBrace + 1)] + updatedInner + rawLine[closeBrace..];
+            }
         }
         else
         {
@@ -739,38 +1077,28 @@ public sealed class AiHarnessPrivacyHygieneService
         var lines = content.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
         var inMultilineDouble = false;
         var inMultilineSingle = false;
+        var seenAnySection = false;
         var inAnalyticsSection = false;
 
         foreach (var line in lines)
         {
-            var trimmed = line.Trim();
-            if (inMultilineDouble)
+            var wasMultiline = inMultilineDouble || inMultilineSingle;
+            var commentStrip = StripTomlCommentAndAdvanceState(line, ref inMultilineDouble, ref inMultilineSingle).Trim();
+            if (wasMultiline || string.IsNullOrEmpty(commentStrip))
             {
-                if (trimmed.Contains("\"\"\"", StringComparison.Ordinal)) inMultilineDouble = false;
-                continue;
-            }
-            if (inMultilineSingle)
-            {
-                if (trimmed.Contains("'''", StringComparison.Ordinal)) inMultilineSingle = false;
                 continue;
             }
 
-            var commentStrip = StripTomlComment(line).Trim();
-            if (commentStrip.Contains("\"\"\"", StringComparison.Ordinal))
+            if (commentStrip.StartsWith("[[", StringComparison.Ordinal) && commentStrip.EndsWith("]]", StringComparison.Ordinal))
             {
-                var first = commentStrip.IndexOf("\"\"\"", StringComparison.Ordinal);
-                var second = commentStrip.IndexOf("\"\"\"", first + 3, StringComparison.Ordinal);
-                if (second < 0) inMultilineDouble = true;
-            }
-            else if (commentStrip.Contains("'''", StringComparison.Ordinal))
-            {
-                var first = commentStrip.IndexOf("'''", StringComparison.Ordinal);
-                var second = commentStrip.IndexOf("'''", first + 3, StringComparison.Ordinal);
-                if (second < 0) inMultilineSingle = true;
+                seenAnySection = true;
+                inAnalyticsSection = false;
+                continue;
             }
 
-            if (commentStrip.StartsWith('[') && commentStrip.EndsWith(']') && !commentStrip.StartsWith("[[", StringComparison.Ordinal))
+            if (commentStrip.StartsWith('[') && commentStrip.EndsWith(']'))
             {
+                seenAnySection = true;
                 var sectionName = commentStrip[1..^1].Trim();
                 inAnalyticsSection = string.Equals(sectionName, "analytics", StringComparison.OrdinalIgnoreCase);
                 continue;
@@ -782,26 +1110,135 @@ public sealed class AiHarnessPrivacyHygieneService
                 return true;
             }
 
-            if (!inAnalyticsSection &&
+            if (!seenAnySection &&
                 Regex.IsMatch(commentStrip, @"^analytics\.enabled\s*=\s*false\s*$", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200)))
             {
                 return true;
+            }
+
+            if (!seenAnySection)
+            {
+                var inlineMatch = Regex.Match(commentStrip, @"^analytics\s*=\s*\{(?<body>.*)\}\s*$", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200));
+                if (inlineMatch.Success &&
+                    Regex.IsMatch(inlineMatch.Groups["body"].Value, @"\benabled\s*=\s*false\b", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200)))
+                {
+                    return true;
+                }
             }
         }
 
         return false;
     }
 
-    private static string StripTomlComment(string line)
+    private static string StripTomlCommentAndAdvanceState(string line, ref bool inMultilineDouble, ref bool inMultilineSingle)
     {
         var inDouble = false;
         var inSingle = false;
-        for (var i = 0; i < line.Length; i++)
+        var escaped = false;
+        var i = 0;
+
+        while (i < line.Length)
         {
             var c = line[i];
-            if (c == '"' && !inSingle && (i == 0 || line[i - 1] != '\\')) inDouble = !inDouble;
-            else if (c == '\'' && !inDouble) inSingle = !inSingle;
-            else if (c == '#' && !inDouble && !inSingle) return line[..i];
+
+            if (inMultilineDouble)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                    i++;
+                    continue;
+                }
+                if (c == '\\')
+                {
+                    escaped = true;
+                    i++;
+                    continue;
+                }
+                if (c == '"' && i + 2 < line.Length && line[i + 1] == '"' && line[i + 2] == '"')
+                {
+                    inMultilineDouble = false;
+                    i += 3;
+                    continue;
+                }
+                i++;
+                continue;
+            }
+
+            if (inMultilineSingle)
+            {
+                if (c == '\'' && i + 2 < line.Length && line[i + 1] == '\'' && line[i + 2] == '\'')
+                {
+                    inMultilineSingle = false;
+                    i += 3;
+                    continue;
+                }
+                i++;
+                continue;
+            }
+
+            if (inDouble)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                }
+                else if (c == '\\')
+                {
+                    escaped = true;
+                }
+                else if (c == '"')
+                {
+                    inDouble = false;
+                }
+                i++;
+                continue;
+            }
+
+            if (inSingle)
+            {
+                if (c == '\'')
+                {
+                    inSingle = false;
+                }
+                i++;
+                continue;
+            }
+
+            if (c == '#')
+            {
+                return line[..i];
+            }
+
+            if (c == '"' && i + 2 < line.Length && line[i + 1] == '"' && line[i + 2] == '"')
+            {
+                inMultilineDouble = true;
+                i += 3;
+                continue;
+            }
+
+            if (c == '\'' && i + 2 < line.Length && line[i + 1] == '\'' && line[i + 2] == '\'')
+            {
+                inMultilineSingle = true;
+                i += 3;
+                continue;
+            }
+
+            if (c == '"')
+            {
+                inDouble = true;
+                i++;
+                continue;
+            }
+
+            if (c == '\'')
+            {
+                inSingle = true;
+                i++;
+                continue;
+            }
+
+            i++;
         }
 
         return line;

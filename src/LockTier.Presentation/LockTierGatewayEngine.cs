@@ -372,6 +372,7 @@ public sealed class LockTierGatewayEngine : IDisposable
     private readonly RuntimeShieldsCatalog _runtimeShields;
     private readonly LockTierGuardBloomFilter? _bloom;
     private readonly Func<string, bool>? _bloomHitConfirmer;
+    private readonly Action<string, string, string>? _onObservedRequestBody;
     private readonly LockTierLicenseInfo _license;
     private readonly bool _enableOutboundPiiDlp;
     private readonly bool _enableInboundPiiDlp;
@@ -457,7 +458,8 @@ public sealed class LockTierGatewayEngine : IDisposable
         bool blockDeviceCheck = true,
         bool pseudonymizeTelemetryIds = false,
         int sseKeepAliveIntervalSeconds = 15,
-        Func<string, bool>? bloomHitConfirmer = null)
+        Func<string, bool>? bloomHitConfirmer = null,
+        Action<string, string, string>? onObservedRequestBody = null)
     {
         _upstreamBaseUri = upstreamBaseUri ?? throw new ArgumentNullException(nameof(upstreamBaseUri));
         _mode = string.Equals(mode, "audit", StringComparison.OrdinalIgnoreCase) ? "audit" : "block";
@@ -465,6 +467,7 @@ public sealed class LockTierGatewayEngine : IDisposable
         _runtimeShields = runtimeShields ?? new RuntimeShieldsCatalog();
         _bloom = bloom;
         _bloomHitConfirmer = bloomHitConfirmer;
+        _onObservedRequestBody = onObservedRequestBody;
         _license = license ?? LockTierLicenseInfo.Community();
         _enableOutboundPiiDlp = enablePiiDlp && _license.HasFeature("pii-dlp");
         _enableInboundPiiDlp = (enableInboundPiiDlp ?? enablePiiDlp) && _license.HasFeature("pii-dlp");
@@ -2464,7 +2467,10 @@ public sealed class LockTierGatewayEngine : IDisposable
         return false;
     }
 
-    public async Task RunHttpListenerAsync(string listenPrefix, TextWriter logOutput, CancellationToken ct)
+    public Task RunHttpListenerAsync(string listenPrefix, TextWriter logOutput, CancellationToken ct) =>
+        RunHttpListenerAsync(listenPrefix, logOutput, onListening: null, ct);
+
+    public async Task RunHttpListenerAsync(string listenPrefix, TextWriter logOutput, Action? onListening, CancellationToken ct)
     {
         if (!listenPrefix.EndsWith('/'))
         {
@@ -2490,6 +2496,7 @@ public sealed class LockTierGatewayEngine : IDisposable
                 }
             }
             listener.Start();
+            onListening?.Invoke();
 
             await logOutput.WriteLineAsync(
                 $"[LockTier Gateway] Listening on {listenPrefix} -> {_upstreamBaseUri} (mode={_mode}, redact={_redactSecrets}, tier={_license.Tier}, pii_dlp_out={_enableOutboundPiiDlp}, pii_dlp_in={_enableInboundPiiDlp}, semantic={_enableSemanticShield}, custom_rules={_customDlpRules.Count}, siem={_siemWebhookUri is not null}, shields={_runtimeShields.ActiveCount}, bloom={_bloom?.Count ?? 0UL})")
@@ -3059,6 +3066,17 @@ public sealed class LockTierGatewayEngine : IDisposable
                 }
 
                 reqBody = readOutbound.Text;
+
+                if (_onObservedRequestBody is not null)
+                {
+                    try
+                    {
+                        _onObservedRequestBody(req.HttpMethod, rawPath, reqBody);
+                    }
+                    catch
+                    {
+                    }
+                }
 
                 var outbound = InspectOutboundPayload(reqBody, rawPath);
                 if (outbound.SecretsRedacted > 0)

@@ -91,12 +91,17 @@ public sealed class AiHarnessBinaryWatcher
                 ScannedUtc: now);
         }
 
-        var baselineMap = baseline.Entries.ToDictionary(
-            e => MakeKey(e.HarnessName, e.RelativePath),
-            StringComparer.OrdinalIgnoreCase);
-        var currentMap = current.ToDictionary(
-            e => MakeKey(e.HarnessName, e.RelativePath),
-            StringComparer.OrdinalIgnoreCase);
+        var baselineMap = new Dictionary<string, AiHarnessBinaryEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in baseline.Entries)
+        {
+            baselineMap[MakeKey(e)] = e;
+        }
+
+        var currentMap = new Dictionary<string, AiHarnessBinaryEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in current)
+        {
+            currentMap[MakeKey(e)] = e;
+        }
 
         var added = new List<AiHarnessBinaryEntry>();
         var modified = new List<AiHarnessBinaryEntry>();
@@ -105,9 +110,8 @@ public sealed class AiHarnessBinaryWatcher
         const long workerSizeJumpThresholdBytes = 50 * 1024;
         var largeSizeJumps = new List<(AiHarnessBinaryEntry Current, long DeltaBytes)>();
 
-        foreach (var entry in current)
+        foreach (var (key, entry) in currentMap)
         {
-            var key = MakeKey(entry.HarnessName, entry.RelativePath);
             if (!baselineMap.TryGetValue(key, out var prev))
             {
                 added.Add(entry);
@@ -116,16 +120,16 @@ public sealed class AiHarnessBinaryWatcher
             {
                 modified.Add(entry);
                 var delta = entry.SizeBytes - prev.SizeBytes;
-                if (Math.Abs(delta) > workerSizeJumpThresholdBytes)
+                if (AdvisoryExtensions.Contains(entry.Extension) &&
+                    Math.Abs(delta) > workerSizeJumpThresholdBytes)
                 {
                     largeSizeJumps.Add((entry, delta));
                 }
             }
         }
 
-        foreach (var prev in baseline.Entries)
+        foreach (var (key, prev) in baselineMap)
         {
-            var key = MakeKey(prev.HarnessName, prev.RelativePath);
             if (!currentMap.ContainsKey(key))
             {
                 removed.Add($"{prev.HarnessName}: {prev.RelativePath}");
@@ -330,8 +334,13 @@ public sealed class AiHarnessBinaryWatcher
         return Convert.ToHexStringLower(SHA256.HashData(fs));
     }
 
-    private static string MakeKey(string harnessName, string relativePath) =>
-        $"{harnessName}::{relativePath}";
+    private static string MakeKey(AiHarnessBinaryEntry entry)
+    {
+        var location = !string.IsNullOrWhiteSpace(entry.FullPath)
+            ? entry.FullPath.Replace('\\', '/')
+            : entry.RelativePath.Replace('\\', '/');
+        return $"{entry.HarnessName}::{location}";
+    }
 
     private static List<(string Name, string RootDir)> DiscoverDefaultRoots(string localAppData)
     {

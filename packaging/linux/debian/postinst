@@ -52,9 +52,27 @@ disarm_old_package_purge() {
     echo "locktier-firewall: the replaced 'locktier' package can no longer delete /var/lib/locktier on purge."
 }
 
+is_ai_only_profile() {
+    case "${LOCKTIER_PROFILE:-}" in
+        ai-only|ai-devsecops) return 0 ;;
+    esac
+    if [ -f "$LOCKTIER_ROOT/etc/locktier/ai-only" ] || [ -f "$LOCKTIER_ROOT/var/lib/locktier/ai-only" ]; then
+        return 0
+    fi
+    if [ -f "$LOCKTIER_ROOT/etc/locktier/install-profile.json" ] && \
+       grep -Eq '"profile"[[:space:]]*:[[:space:]]*"(ai-only|ai-devsecops)"' "$LOCKTIER_ROOT/etc/locktier/install-profile.json" 2>/dev/null; then
+        return 0
+    fi
+    return 1
+}
+
 case "$1" in
     configure)
         disarm_old_package_purge
+        if is_ai_only_profile; then
+            echo "locktier: ai-only profile active; skipping firewall/DNS daemon service install." >&2
+            exit 0
+        fi
         if [ ! -x "$LOCKTIER_BUNDLED_DAEMON" ]; then
             echo "locktier: $LOCKTIER_BUNDLED_DAEMON is missing; the package is damaged." >&2
             exit 1

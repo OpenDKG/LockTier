@@ -157,7 +157,7 @@ public static class ClipboardClickFixGuard
         RegexTimeout);
 
     private static readonly Regex CodeOrStackTraceLineRegex = new(
-        @"(?:^\s*at\s+[\w.$<>]+\s*\(|^\s*(?:import|export|const|let|var|function|class|interface|type|return)\s+|^\s*[-drwx]{10}\s+\d+\s+)",
+        @"(?:^\s*at\s+[\w.$<>]+\s*\(|^\s*(?:import|export|const|let|var|function|class|interface|return)\s+|^\s*type\s+[A-Za-z_$][\w$]*(?:<[^>\r\n]+>)?\s*=|^\s*[-drwx]{10}\s+\d+\s+)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant,
         RegexTimeout);
 
@@ -204,12 +204,14 @@ public static class ClipboardClickFixGuard
 
         // Guard against developer code, JS/TS imports, ls -la listings, and Node.js stack traces:
         // whitespace-padded FileFix lures are single-line Explorer/Run-box padding payloads (>=20 spaces).
-        var isSingleLine = !trimmed.Contains('\n', StringComparison.Ordinal) &&
-                           !trimmed.Contains('\r', StringComparison.Ordinal);
+        // Strip trailing CR/LF so a trailing newline never bypasses single-line detection.
+        var trimmedEnd = trimmed.TrimEnd('\r', '\n');
+        var isSingleLine = !trimmedEnd.Contains('\n', StringComparison.Ordinal) &&
+                           !trimmedEnd.Contains('\r', StringComparison.Ordinal);
         if (isSingleLine &&
-            !SafeIsMatch(CodeOrStackTraceLineRegex, trimmed) &&
-            (SafeIsMatch(FileFixWhitespacePaddingLureRegex, trimmed) ||
-             SafeIsMatch(FileFixWhitespacePaddingLureRegex, normalized)))
+            !SafeIsMatch(CodeOrStackTraceLineRegex, trimmedEnd) &&
+            (SafeIsMatch(FileFixWhitespacePaddingLureRegex, trimmedEnd) ||
+             SafeIsMatch(FileFixWhitespacePaddingLureRegex, normalized.TrimEnd('\r', '\n'))))
         {
             return new ClipboardInspectionResult(
                 ClipboardVerdict.Block,
@@ -250,8 +252,15 @@ public static class ClipboardClickFixGuard
                     continue;
                 }
 
-                var tokenMatch = OAuthTokenParamRegex.Match(queryAndFragment);
-                var hasCodeOrToken = tokenMatch.Success && tokenMatch.Groups[1].Value.Length >= 8;
+                var hasCodeOrToken = false;
+                foreach (Match tokenMatch in OAuthTokenParamRegex.Matches(queryAndFragment))
+                {
+                    if (tokenMatch.Success && tokenMatch.Groups[1].Value.Length >= 8)
+                    {
+                        hasCodeOrToken = true;
+                        break;
+                    }
+                }
                 var hasStateAndClient = OAuthStateParamRegex.IsMatch(queryAndFragment) &&
                                         OAuthClientIdParamRegex.IsMatch(queryAndFragment);
                 if (!hasCodeOrToken && !hasStateAndClient)

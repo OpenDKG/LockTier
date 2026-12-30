@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -282,11 +283,26 @@ public sealed class AiHarnessCanaryInspector
 
         var hostCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var leaks = new List<CanaryLeakFinding>();
+        var observedRequestBodies = new ConcurrentQueue<(string Method, string RawPath, string Body)>();
         LockTierGatewayEngine? ephemeralGateway = null;
         CancellationTokenSource? gatewayCts = null;
         Task? gatewayTask = null;
-        StringWriter? gatewayLogWriter = null;
+        StringWriter? gatewayLogBuffer = null;
+        TextWriter? gatewayLogWriter = null;
         var gatewayBaseUrl = "http://127.0.0.1:8787";
+
+        async Task StopEphemeralGatewayAsync()
+        {
+            if (gatewayCts is not null)
+            {
+                try { gatewayCts.Cancel(); } catch { }
+            }
+            if (gatewayTask is not null)
+            {
+                try { await gatewayTask.WaitAsync(TimeSpan.FromSeconds(2), CancellationToken.None).ConfigureAwait(false); } catch { }
+                gatewayTask = null;
+            }
+        }
 
         try
         {
@@ -305,14 +321,26 @@ public sealed class AiHarnessCanaryInspector
                     mode: "audit",
                     sinkholeTelemetry: true,
                     blockDeviceCheck: true,
-                    pseudonymizeTelemetryIds: true);
+                    pseudonymizeTelemetryIds: true,
+                    onObservedRequestBody: (method, rawPath, body) =>
+                        observedRequestBodies.Enqueue((method, rawPath, body)));
                 gatewayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                gatewayLogWriter = new StringWriter();
+                gatewayLogBuffer = new StringWriter();
+                gatewayLogWriter = TextWriter.Synchronized(gatewayLogBuffer);
+                var listeningTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 gatewayTask = ephemeralGateway.RunHttpListenerAsync(
                     $"http://127.0.0.1:{freePort}/",
                     gatewayLogWriter,
+                    onListening: () => listeningTcs.TrySetResult(),
                     gatewayCts.Token);
-                await Task.Delay(150, ct).ConfigureAwait(false);
+                var readyTask = await Task.WhenAny(
+                    listeningTcs.Task,
+                    gatewayTask,
+                    Task.Delay(TimeSpan.FromSeconds(5), ct)).ConfigureAwait(false);
+                if (readyTask == gatewayTask)
+                {
+                    await gatewayTask.ConfigureAwait(false);
+                }
             }
 
             var psi = new ProcessStartInfo(exe)
@@ -335,6 +363,8 @@ public sealed class AiHarnessCanaryInspector
             {
                 psi.Environment["ANTHROPIC_BASE_URL"] = gatewayBaseUrl;
                 psi.Environment["OPENAI_BASE_URL"] = gatewayBaseUrl + "/v1";
+                psi.Environment["GEMINI_API_BASE_URL"] = gatewayBaseUrl;
+                psi.Environment["GOOGLE_GEMINI_BASE_URL"] = gatewayBaseUrl;
             }
 
             using var proc = Process.Start(psi);
@@ -376,10 +406,15 @@ public sealed class AiHarnessCanaryInspector
                 {
                 }
 
+                // Stop and await the ephemeral gateway BEFORE reading its log buffer or observed bodies
+                // so no concurrent writes race with snapshot reads.
+                await StopEphemeralGatewayAsync().ConfigureAwait(false);
+
                 var stdout = stdoutTask.IsCompletedSuccessfully ? stdoutTask.Result : string.Empty;
                 var stderr = stderrTask.IsCompletedSuccessfully ? stderrTask.Result : string.Empty;
-                var gatewayLog = gatewayLogWriter?.ToString() ?? string.Empty;
-                var combined = stdout + "\n" + stderr + "\n" + gatewayLog;
+                var gatewayLog = gatewayLogBuffer?.ToString() ?? string.Empty;
+                var filteredGatewayLog = FilterGatewayStartupBanner(gatewayLog);
+                var combined = stdout + "\n" + stderr + "\n" + filteredGatewayLog;
 
                 foreach (Match m in HostInTextRegex.Matches(combined))
                 {
@@ -392,22 +427,28 @@ public sealed class AiHarnessCanaryInspector
 
                 leaks.AddRange(ScanTextForCanaryLeaks(stdout, decoys, "harness-stdout"));
                 leaks.AddRange(ScanTextForCanaryLeaks(stderr, decoys, "harness-stderr"));
-                leaks.AddRange(ScanTextForCanaryLeaks(gatewayLog, decoys, "gateway-log"));
+                leaks.AddRange(ScanTextForCanaryLeaks(filteredGatewayLog, decoys, "gateway-log"));
+
+                while (observedRequestBodies.TryDequeue(out var observed))
+                {
+                    leaks.AddRange(ScanTextForCanaryLeaks(
+                        observed.RawPath,
+                        decoys,
+                        $"gateway-request-path ({observed.Method})"));
+                    leaks.AddRange(ScanTextForCanaryLeaks(
+                        observed.Body,
+                        decoys,
+                        $"gateway-request-body ({observed.Method} {observed.RawPath})"));
+                }
             }
         }
         finally
         {
-            if (gatewayCts is not null)
-            {
-                try { gatewayCts.Cancel(); } catch { }
-            }
-            if (gatewayTask is not null)
-            {
-                try { await gatewayTask.WaitAsync(TimeSpan.FromSeconds(2), CancellationToken.None).ConfigureAwait(false); } catch { }
-            }
+            await StopEphemeralGatewayAsync().ConfigureAwait(false);
             ephemeralGateway?.Dispose();
             gatewayCts?.Dispose();
             gatewayLogWriter?.Dispose();
+            gatewayLogBuffer?.Dispose();
 
             CleanupTempCanaryRepo(decoys);
             if (ownsKeylog)
@@ -456,9 +497,15 @@ public sealed class AiHarnessCanaryInspector
         var sb = new StringBuilder();
         if (string.Equals(format, "md", StringComparison.OrdinalIgnoreCase))
         {
+            var verdictText = report.Status switch
+            {
+                "not_installed" => $"NOT INSTALLED (exit {report.ExitCode})",
+                "rejected_path" => $"REJECTED PATH (exit {report.ExitCode})",
+                _ => report.Clean ? $"CLEAN (exit {report.ExitCode})" : $"CANARY LEAK (exit {report.ExitCode})",
+            };
             sb.AppendLine(CultureInfo.InvariantCulture, $"# LockTier Canary Audit — `{report.Harness}`");
             sb.AppendLine();
-            sb.AppendLine(CultureInfo.InvariantCulture, $"- **Verdict:** {(report.Clean ? "CLEAN (exit 0)" : "CANARY LEAK (exit 2)")}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"- **Verdict:** {verdictText}");
             sb.AppendLine(CultureInfo.InvariantCulture, $"- **Idle Window:** {report.IdleSeconds}s");
             sb.AppendLine(CultureInfo.InvariantCulture, $"- **Via Gateway:** {report.ViaGateway}");
             sb.AppendLine(CultureInfo.InvariantCulture, $"- **Completed (UTC):** {report.CompletedUtc.ToString("O", CultureInfo.InvariantCulture)}");
@@ -500,6 +547,29 @@ public sealed class AiHarnessCanaryInspector
         {
             sb.AppendLine(CultureInfo.InvariantCulture, $"  [CANARY LEAK] {l.CanaryKind} via {l.Source}: {l.Detail}");
         }
+        return sb.ToString();
+    }
+
+    private static string FilterGatewayStartupBanner(string gatewayLog)
+    {
+        if (string.IsNullOrEmpty(gatewayLog))
+        {
+            return string.Empty;
+        }
+
+        var lines = gatewayLog.Split('\n');
+        var sb = new StringBuilder(gatewayLog.Length);
+        foreach (var rawLine in lines)
+        {
+            var line = rawLine.TrimEnd('\r');
+            if (line.TrimStart().StartsWith("[LockTier Gateway] Listening on", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            sb.AppendLine(line);
+        }
+
         return sb.ToString();
     }
 

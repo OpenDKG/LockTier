@@ -147,11 +147,6 @@ public static class ProtectionProvisioner
         }
 
         var root = localAppData ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (InstallProfileStore.Load(Path.Combine(root, "LockTier", InstallProfileStore.FileName)).IsOsFirewallAndDnsDisabled)
-        {
-            return null;
-        }
-
         if (!IsCompleteProfile(root))
         {
             return null;
@@ -447,7 +442,9 @@ public static class ProtectionProvisioner
             var profile = node?["profile"]?.GetValue<string>();
             return string.Equals(profile, "complete", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(profile, "full", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(profile, "enterprise", StringComparison.OrdinalIgnoreCase);
+                   string.Equals(profile, "enterprise", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(profile, InstallProfileStore.AiOnlyProfile, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(profile, "ai-devsecops", StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception exception) when (exception is IOException or JsonException or InvalidOperationException)
         {

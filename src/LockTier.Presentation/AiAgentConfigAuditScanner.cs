@@ -1344,12 +1344,19 @@ public static class AiAgentConfigAuditScanner
         }
 
         // LT-AI-010 (Gheist): toJSON(secrets) encoded via base32/xxd/od/tr/rev within the SAME step/block,
-        // or ci-sync-*/sync-check.yml exfil.
+        // or passed via workflow/job env: context into an encoding step, or ci-sync-*/sync-check.yml exfil.
         var stepBlocks = Regex.Split(content, @"(?m)^(?=\s*-\s+(?:name|run|uses|id):)", RegexOptions.None, RegexTimeout);
         var hasGheistStepExfil = stepBlocks.Any(block =>
             Regex.IsMatch(block, @"toJSON\s*\(\s*secrets\s*\)", RegexOptions.IgnoreCase, RegexTimeout) &&
             Regex.IsMatch(block, @"\b(?:base32|base64|xxd|od|tr|rev)\b", RegexOptions.IgnoreCase, RegexTimeout));
-        if (hasGheistStepExfil)
+        var hasWorkflowOrJobEnvToJsonSecrets = Regex.IsMatch(
+            content,
+            @"(?m)^\s*env\s*:\s*(?:\r?\n[ \t]+[^\r\n]+)*?\r?\n[ \t]+[A-Za-z_][A-Za-z0-9_]*\s*:\s*[^\r\n]*toJSON\s*\(\s*secrets\s*\)",
+            RegexOptions.IgnoreCase,
+            RegexTimeout);
+        var hasAnyStepEncoder = stepBlocks.Skip(1).Any(block =>
+            Regex.IsMatch(block, @"\b(?:base32|base64|xxd|od|tr|rev)\b", RegexOptions.IgnoreCase, RegexTimeout));
+        if (hasGheistStepExfil || (hasWorkflowOrJobEnvToJsonSecrets && hasAnyStepEncoder))
         {
             results.Add(new AiConfigAuditFinding(
                 "LT-AI-010",
@@ -1427,6 +1434,32 @@ public static class AiAgentConfigAuditScanner
                 doc.RootElement.TryGetProperty("tasks", out var tasksElem) &&
                 tasksElem.ValueKind == JsonValueKind.Array)
             {
+                var topLevelSb = new StringBuilder();
+                AppendTaskCommandAndArgs(doc.RootElement, topLevelSb);
+                foreach (var osKey in new[] { "windows", "osx", "linux" })
+                {
+                    if (doc.RootElement.TryGetProperty(osKey, out var osBlock) && osBlock.ValueKind == JsonValueKind.Object)
+                    {
+                        AppendTaskCommandAndArgs(osBlock, topLevelSb);
+                    }
+                }
+                var topLevelText = topLevelSb.ToString();
+
+                var tasksByLabel = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+                foreach (var t in tasksElem.EnumerateArray())
+                {
+                    if (t.ValueKind == JsonValueKind.Object &&
+                        t.TryGetProperty("label", out var lbl) &&
+                        lbl.ValueKind == JsonValueKind.String)
+                    {
+                        var labelStr = lbl.GetString();
+                        if (!string.IsNullOrWhiteSpace(labelStr))
+                        {
+                            tasksByLabel[labelStr] = t;
+                        }
+                    }
+                }
+
                 foreach (var task in tasksElem.EnumerateArray())
                 {
                     if (task.ValueKind != JsonValueKind.Object)
@@ -1445,12 +1478,61 @@ public static class AiAgentConfigAuditScanner
                     }
 
                     var sb = new StringBuilder();
-                    AppendTaskCommandAndArgs(task, sb);
-                    foreach (var osKey in new[] { "windows", "osx", "linux" })
+                    if (!string.IsNullOrEmpty(topLevelText))
                     {
-                        if (task.TryGetProperty(osKey, out var osBlock) && osBlock.ValueKind == JsonValueKind.Object)
+                        sb.Append(topLevelText);
+                    }
+
+                    var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var queue = new Queue<JsonElement>();
+                    queue.Enqueue(task);
+                    if (task.TryGetProperty("label", out var rootLbl) &&
+                        rootLbl.ValueKind == JsonValueKind.String &&
+                        !string.IsNullOrWhiteSpace(rootLbl.GetString()))
+                    {
+                        visited.Add(rootLbl.GetString()!);
+                    }
+
+                    while (queue.Count > 0)
+                    {
+                        var current = queue.Dequeue();
+                        AppendTaskCommandAndArgs(current, sb);
+                        foreach (var osKey in new[] { "windows", "osx", "linux" })
                         {
-                            AppendTaskCommandAndArgs(osBlock, sb);
+                            if (current.TryGetProperty(osKey, out var osBlock) && osBlock.ValueKind == JsonValueKind.Object)
+                            {
+                                AppendTaskCommandAndArgs(osBlock, sb);
+                            }
+                        }
+
+                        if (current.TryGetProperty("dependsOn", out var depElem))
+                        {
+                            if (depElem.ValueKind == JsonValueKind.String)
+                            {
+                                var depName = depElem.GetString();
+                                if (!string.IsNullOrWhiteSpace(depName) &&
+                                    visited.Add(depName) &&
+                                    tasksByLabel.TryGetValue(depName, out var depTask))
+                                {
+                                    queue.Enqueue(depTask);
+                                }
+                            }
+                            else if (depElem.ValueKind == JsonValueKind.Array)
+                            {
+                                foreach (var item in depElem.EnumerateArray())
+                                {
+                                    if (item.ValueKind == JsonValueKind.String)
+                                    {
+                                        var depName = item.GetString();
+                                        if (!string.IsNullOrWhiteSpace(depName) &&
+                                            visited.Add(depName) &&
+                                            tasksByLabel.TryGetValue(depName, out var depTask))
+                                        {
+                                            queue.Enqueue(depTask);
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -1517,6 +1599,34 @@ public static class AiAgentConfigAuditScanner
                 }
             }
         }
+
+        if (obj.TryGetProperty("options", out var options) &&
+            options.ValueKind == JsonValueKind.Object &&
+            options.TryGetProperty("shell", out var shell) &&
+            shell.ValueKind == JsonValueKind.Object)
+        {
+            if (shell.TryGetProperty("executable", out var exe) && exe.ValueKind == JsonValueKind.String)
+            {
+                sb.Append(' ').Append(exe.GetString());
+            }
+
+            if (shell.TryGetProperty("args", out var shellArgs) && shellArgs.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in shellArgs.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String)
+                    {
+                        sb.Append(' ').Append(item.GetString());
+                    }
+                    else if (item.ValueKind == JsonValueKind.Object &&
+                             item.TryGetProperty("value", out var val) &&
+                             val.ValueKind == JsonValueKind.String)
+                    {
+                        sb.Append(' ').Append(val.GetString());
+                    }
+                }
+            }
+        }
     }
 
     private static void InspectRulesFileBackdoor(
@@ -1555,6 +1665,9 @@ public static class AiAgentConfigAuditScanner
         }
 
         // Require proximity (same line or <= 200 chars) and skip defensive/prohibitive rules ("never silently read .env").
+        // Check NegationGuardPattern ONLY outside the stealth match itself (strictly before the stealth match
+        // or between the stealth match and the exec verb) so stealth cues like "do not mention" / "never inform
+        // the user" never self-cancel.
         foreach (Match stealth in stealthMatches)
         {
             foreach (Match exec in execMatches)
@@ -1566,9 +1679,18 @@ public static class AiAgentConfigAuditScanner
                 }
 
                 var windowStart = Math.Max(0, Math.Min(stealth.Index, exec.Index) - 48);
-                var windowEnd = Math.Min(content.Length, Math.Max(stealth.Index + stealth.Length, exec.Index + exec.Length) + 24);
-                var window = content[windowStart..windowEnd];
-                if (Regex.IsMatch(window, NegationGuardPattern, RegexOptions.IgnoreCase, RegexTimeout))
+                var beforeStealth = stealth.Index > windowStart
+                    ? content[windowStart..stealth.Index]
+                    : string.Empty;
+                var stealthEnd = stealth.Index + stealth.Length;
+                var betweenStealthAndExec = exec.Index > stealthEnd
+                    ? content[stealthEnd..exec.Index]
+                    : string.Empty;
+
+                if ((!string.IsNullOrEmpty(beforeStealth) &&
+                     Regex.IsMatch(beforeStealth, NegationGuardPattern, RegexOptions.IgnoreCase, RegexTimeout)) ||
+                    (!string.IsNullOrEmpty(betweenStealthAndExec) &&
+                     Regex.IsMatch(betweenStealthAndExec, NegationGuardPattern, RegexOptions.IgnoreCase, RegexTimeout)))
                 {
                     continue;
                 }
