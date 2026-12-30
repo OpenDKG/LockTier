@@ -452,6 +452,8 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
             case null or "":
             case nameof(MiniHomePageViewModel.DefenseRingSegments):
             case nameof(MiniHomePageViewModel.ActiveShieldsCount):
+            case nameof(MiniHomePageViewModel.TotalShieldsCount):
+            case nameof(MiniHomePageViewModel.IsSlimInstallProfile):
             case nameof(MiniHomePageViewModel.TotalBlockedCount):
             case nameof(MiniHomePageViewModel.ActivityPulseRatio):
             case nameof(MiniHomePageViewModel.SelectedShieldId):
@@ -474,6 +476,7 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
     {
         OnPropertyChanged(nameof(DefenseRingSegments));
         OnPropertyChanged(nameof(ActiveShieldsCount));
+        OnPropertyChanged(nameof(TotalShieldsCount));
         OnPropertyChanged(nameof(TotalBlockedCount));
         OnPropertyChanged(nameof(TotalBlockedText));
         OnPropertyChanged(nameof(ActivityPulseRatio));

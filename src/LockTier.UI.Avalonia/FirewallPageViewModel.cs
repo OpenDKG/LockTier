@@ -729,6 +729,7 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
         var path = (appPath ?? string.Empty).Trim();
         if (string.IsNullOrWhiteSpace(path) ||
             !Path.IsPathFullyQualified(path) ||
+            LockTier.Core.Protection.ProtectedProcesses.IsOwnLockTierBinary(path) ||
             LockTier.Core.Protection.ProtectedProcesses.IsCriticalSystemProcess(null, path))
         {
             return false;
@@ -754,7 +755,14 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
                 .ConfigureAwait(false);
             if (result.Success)
             {
-                _ = RefreshAsync();
+                if (Dispatcher.UIThread.CheckAccess())
+                {
+                    _ = RefreshAsync();
+                }
+                else
+                {
+                    Dispatcher.UIThread.Post(() => _ = RefreshAsync());
+                }
             }
 
             return result.Success;

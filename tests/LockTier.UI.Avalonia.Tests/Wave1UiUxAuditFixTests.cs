@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -162,8 +163,132 @@ public sealed class Wave1UiUxAuditFixTests
         Assert.Contains(shell.MiniHome.AttentionItems, item => item.Title.Contains("Binary Watch", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public async Task Firewall_TryBlockOutboundAppAsync_guards_own_binary_and_marshals_refresh_off_ui_thread()
+    {
+        var client = new FakeFirewallClient(
+            new FirewallRulesSnapshot
+            {
+                Capability = new FirewallCapabilityReport
+                {
+                    Status = FirewallCapabilityStatus.Available,
+                    ManagedRulesReadable = true,
+                    ManagedRuleCount = 0,
+                },
+                WritesEnabled = true,
+                Rules = [],
+            },
+            new ProtectionStatus
+            {
+                Enabled = true,
+                WriteGateOpen = true,
+                ServiceElevated = true,
+                AccountName = "SYSTEM",
+                DefaultPolicy = "ask",
+                OwnedRuleCount = 0,
+                Pending = [],
+                Decisions = [],
+                AgentPaths = [],
+            });
+
+        using var vm = new FirewallPageViewModel(client, new NullUserInteraction());
+
+        // Portable LockTier binary under AppContext.BaseDirectory must be refused before any RuleApply IPC is sent
+        var ownPortablePath = Path.Combine(AppContext.BaseDirectory, "LockTier.Desktop.exe");
+        var blockedOwn = await vm.TryBlockOutboundAppAsync(ownPortablePath, "self-test");
+        Assert.False(blockedOwn);
+        Assert.Equal(0, client.RuleApplyCount);
+
+        // Non-LockTier absolute binary called from a background thread must succeed without crashing off the UI thread
+        var targetAppPath = Path.Combine(Path.GetTempPath(), "sample-untrusted-app.exe");
+        var blockedOffUiThread = await Task.Run(() => vm.TryBlockOutboundAppAsync(targetAppPath, "bg-thread-test"));
+        Assert.True(blockedOffUiThread);
+        Assert.Equal(1, client.RuleApplyCount);
+    }
+
+    [Fact]
+    public void NanoHome_forwards_TotalShieldsCount_on_install_profile_change()
+    {
+        using var shell = new ShellViewModel(new EmptySnapshotSource(), new ManualUiTimerFactory());
+        var raisedProperties = new List<string>();
+        shell.NanoHome.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is not null)
+            {
+                raisedProperties.Add(e.PropertyName);
+            }
+        };
+
+        shell.RefreshInstallProfile(new InstallProfileSnapshot(InstallProfileStore.SlimProfile, false, false, false));
+        Assert.Equal(5, shell.NanoHome.TotalShieldsCount);
+        Assert.Contains(nameof(NanoHomePageViewModel.TotalShieldsCount), raisedProperties);
+
+        raisedProperties.Clear();
+        shell.RefreshInstallProfile(new InstallProfileSnapshot(InstallProfileStore.FullProfile, true, true, true));
+        Assert.Equal(6, shell.NanoHome.TotalShieldsCount);
+        Assert.Contains(nameof(NanoHomePageViewModel.TotalShieldsCount), raisedProperties);
+    }
+
+    [Fact]
+    public void MiniHome_Slim_profile_defaults_right_panel_and_tiles_to_Firewall_with_dynamic_back_button()
+    {
+        using var shell = new ShellViewModel(new EmptySnapshotSource(), new ManualUiTimerFactory());
+
+        shell.RefreshInstallProfile(new InstallProfileSnapshot(InstallProfileStore.SlimProfile, false, false, false));
+        shell.MiniHome.SelectedShieldId = null;
+
+        Assert.True(shell.MiniHome.IsSlimInstallProfile);
+        Assert.False(shell.MiniHome.IsRightPanelAgent);
+        Assert.True(shell.MiniHome.IsRightPanelFirewall);
+        Assert.StartsWith("FIREWALL", shell.MiniHome.RightPanelHeaderTitle, StringComparison.Ordinal);
+        Assert.Equal("Open Firewall", shell.MiniHome.RightPanelOpenButtonText);
+        Assert.Equal("ALL 5 SHIELDS", shell.MiniHome.SelectedShieldTitle);
+        Assert.Equal("← All 5", shell.MiniHome.ClearSelectedShieldButtonText);
+        Assert.DoesNotContain(shell.MiniHome.SelectedShieldMetrics, tile => string.Equals(tile.TargetShieldId, "agent", StringComparison.OrdinalIgnoreCase));
+
+        shell.RefreshInstallProfile(new InstallProfileSnapshot(InstallProfileStore.FullProfile, true, true, true));
+        Assert.False(shell.MiniHome.IsSlimInstallProfile);
+        Assert.True(shell.MiniHome.IsRightPanelAgent);
+        Assert.False(shell.MiniHome.IsRightPanelFirewall);
+        Assert.Equal("ALL 6 SHIELDS", shell.MiniHome.SelectedShieldTitle);
+        Assert.Equal("← All 6", shell.MiniHome.ClearSelectedShieldButtonText);
+    }
+
+    [Fact]
+    public void AiHarnessPrivacySection_preserves_action_error_message_after_RefreshHygiene()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"lt-hygiene-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var hygiene = new AiHarnessPrivacyHygieneService(
+                homeDirectory: tempRoot,
+                appDataDirectory: tempRoot,
+                localAppDataDirectory: tempRoot);
+            var vm = new AiHarnessPrivacySectionViewModel(hygiene);
+            var firstRow = Assert.Single(vm.HygieneRows.Take(1));
+
+            // Restoring a harness with no backup returns a specific failure message; RefreshHygiene must not overwrite it.
+            vm.RestoreHarnessCommand.Execute(firstRow);
+            Assert.Contains("No privacy hygiene backup found", vm.HygieneStatusText, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("No supported AI harness config directories detected yet.", vm.HygieneStatusText, StringComparison.Ordinal);
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+            catch
+            {
+            }
+        }
+    }
+
     private sealed class FakeFirewallClient(FirewallRulesSnapshot rulesSnapshot, ProtectionStatus protectionStatus) : IServiceRequestClient
     {
+        public int RuleApplyCount { get; private set; }
+
         public Task<TResponse> SendAsync<TResponse>(string commandType, object? payload, CancellationToken cancellationToken)
         {
             if (commandType == IpcCommandTypes.RulesQuery && rulesSnapshot is TResponse r)
@@ -174,6 +299,22 @@ public sealed class Wave1UiUxAuditFixTests
             if (commandType == IpcCommandTypes.ProtectionStatus && protectionStatus is TResponse p)
             {
                 return Task.FromResult(p);
+            }
+
+            if (commandType == IpcCommandTypes.RuleApply && payload is RuleSpec spec)
+            {
+                RuleApplyCount++;
+                object applyResult = new RuleApplyResult
+                {
+                    Success = true,
+                    ManagedRuleId = spec.ManagedRuleId,
+                    State = RuleState.Applied,
+                    OsRuleName = "LockTier::test-outbound",
+                };
+                if (applyResult is TResponse a)
+                {
+                    return Task.FromResult(a);
+                }
             }
 
             throw new InvalidOperationException($"Unexpected command: {commandType}");

@@ -434,14 +434,17 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         }
     }
 
-    public bool IsRightPanelAgent => _selectedShieldId is null or "agent";
-    public bool IsRightPanelFirewall => string.Equals(_selectedShieldId, "firewall", StringComparison.Ordinal);
-    public bool IsRightPanelPrivacy => string.Equals(_selectedShieldId, "privacy", StringComparison.Ordinal);
-    public bool IsRightPanelNeural => string.Equals(_selectedShieldId, "neural", StringComparison.Ordinal);
-    public bool IsRightPanelGuard => string.Equals(_selectedShieldId, "guard", StringComparison.Ordinal);
-    public bool IsRightPanelDevice => string.Equals(_selectedShieldId, "device", StringComparison.Ordinal);
+    private string EffectiveRightPanelShieldId =>
+        _selectedShieldId ?? (IsSlimInstallProfile ? "firewall" : "agent");
 
-    private string RightPanelTone => _selectedShieldId switch
+    public bool IsRightPanelAgent => string.Equals(EffectiveRightPanelShieldId, "agent", StringComparison.Ordinal);
+    public bool IsRightPanelFirewall => string.Equals(EffectiveRightPanelShieldId, "firewall", StringComparison.Ordinal);
+    public bool IsRightPanelPrivacy => string.Equals(EffectiveRightPanelShieldId, "privacy", StringComparison.Ordinal);
+    public bool IsRightPanelNeural => string.Equals(EffectiveRightPanelShieldId, "neural", StringComparison.Ordinal);
+    public bool IsRightPanelGuard => string.Equals(EffectiveRightPanelShieldId, "guard", StringComparison.Ordinal);
+    public bool IsRightPanelDevice => string.Equals(EffectiveRightPanelShieldId, "device", StringComparison.Ordinal);
+
+    private string RightPanelTone => EffectiveRightPanelShieldId switch
     {
         "firewall" => IsShieldToneOk
             ? "ok"
@@ -472,7 +475,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
     public bool IsRightPanelToneFail => string.Equals(RightPanelTone, "fail", StringComparison.Ordinal);
     public bool IsRightPanelToneIdle => string.Equals(RightPanelTone, "idle", StringComparison.Ordinal);
 
-    public string RightPanelHeaderTitle => _selectedShieldId switch
+    public string RightPanelHeaderTitle => EffectiveRightPanelShieldId switch
     {
         "firewall" => _firewallSubView switch
         {
@@ -508,7 +511,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         _ => "LIVE AGENT ACTIVITY",
     };
 
-    public string RightPanelFooterSummary => _selectedShieldId switch
+    public string RightPanelFooterSummary => EffectiveRightPanelShieldId switch
     {
         "firewall" => _firewallSubView switch
         {
@@ -541,7 +544,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         _ => FilteredAgentActivityCountText,
     };
 
-    public string RightPanelOpenButtonText => _selectedShieldId switch
+    public string RightPanelOpenButtonText => EffectiveRightPanelShieldId switch
     {
         "firewall" => "Open Firewall",
         "privacy" => "Open Privacy",
@@ -817,6 +820,10 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         {
             OpenSelectedShield();
         }
+        else if (IsSlimInstallProfile)
+        {
+            OpenFirewall();
+        }
         else
         {
             OpenAgents();
@@ -871,8 +878,10 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         "firewall" => "FIREWALL",
         "privacy" => "PRIVACY DNS",
         "device" => "DEVICE SHIELD",
-        _ => "ALL 6 SHIELDS",
+        _ => $"ALL {TotalShieldsCount} SHIELDS",
     };
+
+    public string ClearSelectedShieldButtonText => $"← All {TotalShieldsCount}";
 
     public string OpenSelectedShieldButtonText => _selectedShieldId switch
     {
@@ -1955,6 +1964,8 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         OnPropertyChanged(nameof(DefenseRingSegments));
         OnPropertyChanged(nameof(ActiveShieldsCount));
         OnPropertyChanged(nameof(TotalShieldsCount));
+        OnPropertyChanged(nameof(SelectedShieldTitle));
+        OnPropertyChanged(nameof(ClearSelectedShieldButtonText));
         OnPropertyChanged(nameof(TotalBlockedCount));
         OnPropertyChanged(nameof(ActivityPulseRatio));
         RaiseRightPanelProperties();
@@ -2029,15 +2040,23 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
                 new("Checks pass", DeviceShield is null ? "0" : $"{DeviceShield.OsPostureChecks.Count(c => c.IsPass)}/{DeviceShield.OsPostureChecks.Count}", "default"),
                 new("Warnings", DeviceShield is null ? "0" : DeviceShield.OsPostureChecks.Count(c => !c.IsPass).ToString("N0", CultureInfo.InvariantCulture), DeviceShield?.OsPostureChecks.Any(c => !c.IsPass) == true ? "warn" : "ok", "device", TargetSubView: "warnings", IsClickable: true),
             ],
-            _ =>
-            [
-                new("Blocked", TotalBlockedCount.ToString("N0", CultureInfo.InvariantCulture), TotalBlockedCount > 0 ? "critical" : "ok", "agent", "blocked", IsClickable: true),
-                new("Agent calls", Agents.ToolCallCount.ToString("N0", CultureInfo.InvariantCulture), "default", "agent", "all", IsClickable: true),
-                new("Neural p50", Neural?.LatencyP50Text ?? "—", "ok"),
-                new("DNS blocked", PrivacyShield.BlockedCountText, ParseMetricCount(PrivacyShield.BlockedCountText) > 0 ? "warn" : "default", "privacy", TargetSubView: "blocked", IsClickable: true),
-                new("Active sockets", Overview.ConnectionsText, "default", "firewall", TargetSubView: "all", IsClickable: true),
-                new("OS posture", DeviceShield?.OsPostureScoreBadge ?? "—", "ok", "device", TargetSubView: "posture", IsClickable: true),
-            ],
+            _ => IsSlimInstallProfile
+                ? [
+                    new("Blocked", TotalBlockedCount.ToString("N0", CultureInfo.InvariantCulture), TotalBlockedCount > 0 ? "critical" : "ok", "firewall", "blocked", IsClickable: true),
+                    new("Firewall", FirewallModeShort, Firewall.ShieldEnabled ? "ok" : "warn", "firewall", "all", IsClickable: true),
+                    new("Neural p50", Neural?.LatencyP50Text ?? "—", "ok"),
+                    new("DNS blocked", PrivacyShield.BlockedCountText, ParseMetricCount(PrivacyShield.BlockedCountText) > 0 ? "warn" : "default", "privacy", TargetSubView: "blocked", IsClickable: true),
+                    new("Active sockets", Overview.ConnectionsText, "default", "firewall", TargetSubView: "all", IsClickable: true),
+                    new("OS posture", DeviceShield?.OsPostureScoreBadge ?? "—", "ok", "device", TargetSubView: "posture", IsClickable: true),
+                ]
+                : [
+                    new("Blocked", TotalBlockedCount.ToString("N0", CultureInfo.InvariantCulture), TotalBlockedCount > 0 ? "critical" : "ok", "agent", "blocked", IsClickable: true),
+                    new("Agent calls", Agents.ToolCallCount.ToString("N0", CultureInfo.InvariantCulture), "default", "agent", "all", IsClickable: true),
+                    new("Neural p50", Neural?.LatencyP50Text ?? "—", "ok"),
+                    new("DNS blocked", PrivacyShield.BlockedCountText, ParseMetricCount(PrivacyShield.BlockedCountText) > 0 ? "warn" : "default", "privacy", TargetSubView: "blocked", IsClickable: true),
+                    new("Active sockets", Overview.ConnectionsText, "default", "firewall", TargetSubView: "all", IsClickable: true),
+                    new("OS posture", DeviceShield?.OsPostureScoreBadge ?? "—", "ok", "device", TargetSubView: "posture", IsClickable: true),
+                ],
         };
 
         if (SelectedShieldMetrics.Count == tiles.Length)

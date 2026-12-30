@@ -1124,7 +1124,11 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             return;
         }
 
-        await SyncSelectionAndUpdateAsync(triggerSourceUpdate: IsProtectionOn).ConfigureAwait(true);
+        var shouldUpdateSources = IsProtectionOn &&
+            AutoUpdateSources &&
+            !LockTier.Contracts.StrictOfflineGate.IsActive() &&
+            !LockTierGuardModeStore.IsStrictOfflineActive();
+        await SyncSelectionAndUpdateAsync(triggerSourceUpdate: shouldUpdateSources).ConfigureAwait(true);
     }
 
     private async Task SyncSelectionAndUpdateAsync(bool triggerSourceUpdate)

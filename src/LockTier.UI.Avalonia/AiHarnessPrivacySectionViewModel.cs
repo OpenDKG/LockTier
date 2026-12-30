@@ -270,8 +270,8 @@ public sealed partial class AiHarnessPrivacySectionViewModel : ObservableObject
         }
 
         var res = _hygiene.Apply(row.HarnessId);
-        HygieneStatusText = res.Message;
         RefreshHygiene();
+        HygieneStatusText = res.Message;
     }
 
     [RelayCommand]
@@ -283,26 +283,44 @@ public sealed partial class AiHarnessPrivacySectionViewModel : ObservableObject
         }
 
         var res = _hygiene.Restore(row.HarnessId);
-        HygieneStatusText = res.Message;
         RefreshHygiene();
+        HygieneStatusText = res.Message;
     }
 
     [RelayCommand]
     private async Task ScanBinariesAsync()
     {
-        var scan = await Task.Run(() => _binaryWatcher.Scan(initializeBaselineIfMissing: true)).ConfigureAwait(true);
-        HasBinaryAdvisory = scan.HasAdvisory;
-        BinaryWatchBadgeText = scan.HasAdvisory ? "ADVISORY" : "CLEAN";
-        BinaryWatchSummaryText = scan.Summary;
+        try
+        {
+            var scan = await Task.Run(() => _binaryWatcher.Scan(initializeBaselineIfMissing: true)).ConfigureAwait(true);
+            HasBinaryAdvisory = scan.HasAdvisory;
+            BinaryWatchBadgeText = scan.HasAdvisory ? "ADVISORY" : "CLEAN";
+            BinaryWatchSummaryText = scan.Summary;
+        }
+        catch (Exception ex)
+        {
+            HasBinaryAdvisory = true;
+            BinaryWatchBadgeText = "ERROR";
+            BinaryWatchSummaryText = $"Binary scan failed: {ex.Message}";
+        }
     }
 
     [RelayCommand]
     private async Task AcceptBaselineAsync()
     {
-        var accepted = await Task.Run(() => _binaryWatcher.AcceptBaseline()).ConfigureAwait(true);
-        HasBinaryAdvisory = false;
-        BinaryWatchBadgeText = "CLEAN";
-        BinaryWatchSummaryText = accepted.Summary;
+        try
+        {
+            var accepted = await Task.Run(() => _binaryWatcher.AcceptBaseline()).ConfigureAwait(true);
+            HasBinaryAdvisory = false;
+            BinaryWatchBadgeText = "CLEAN";
+            BinaryWatchSummaryText = accepted.Summary;
+        }
+        catch (Exception ex)
+        {
+            HasBinaryAdvisory = true;
+            BinaryWatchBadgeText = "ERROR";
+            BinaryWatchSummaryText = $"Accept baseline failed: {ex.Message}";
+        }
     }
 
     [RelayCommand]

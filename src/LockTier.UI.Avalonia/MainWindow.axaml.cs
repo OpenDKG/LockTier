@@ -64,6 +64,7 @@ public partial class MainWindow : Window
         }
 
         UpdateCaptionGlyph();
+        ApplyPlatformShortcutHints();
         Controls.ScrollWheelChaining.Attach(this);
         SizeChanged += OnWindowSizeChanged;
         AddHandler(PointerPressedEvent, OnWindowPointerPressed, RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -464,6 +465,8 @@ public partial class MainWindow : Window
             return;
         }
 
+        CloseAllPopups();
+
         if (_appliedWindowMode == UiMode.Advanced && Width >= FullWindowMinWidth && Height >= FullWindowMinHeight)
         {
             _expandedWindowSize = new Size(Width, Height);
@@ -797,6 +800,25 @@ public partial class MainWindow : Window
             {
                 NanoTitleContent.Margin = new Thickness(62, 0, 0, 0);
             }
+        }
+    }
+
+    private void ApplyPlatformShortcutHints()
+    {
+        var quickJumpShortcut = OperatingSystem.IsMacOS() ? "⌘K" : "Ctrl+K";
+        if (QuickJumpShortcutHintText is not null)
+        {
+            QuickJumpShortcutHintText.Text = quickJumpShortcut;
+        }
+
+        if (QuickJumpFooterHintText is not null)
+        {
+            QuickJumpFooterHintText.Text = $"Enter to jump · Esc to close · {quickJumpShortcut}";
+        }
+
+        if (QuickJumpButton is not null)
+        {
+            ToolTip.SetTip(QuickJumpButton, $"Quick jump to any domain, sub-tab, or tool ({quickJumpShortcut})");
         }
     }
 

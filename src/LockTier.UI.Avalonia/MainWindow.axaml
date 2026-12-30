@@ -831,7 +831,7 @@
               </DataTemplate>
             </ListBox.ItemTemplate>
           </ListBox>
-          <TextBlock Grid.Row="2" Text="Enter to jump · Esc to close · Ctrl+K"
+          <TextBlock x:Name="QuickJumpFooterHintText" Grid.Row="2" Text="Enter to jump · Esc to close · Ctrl+K"
                      FontSize="9.5" Foreground="{DynamicResource LockTier.TextMuted}" />
         </Grid>
       </Border>
@@ -967,7 +967,7 @@
                 <TextBlock Text="Quick jump" FontSize="11" Foreground="{DynamicResource LockTier.TextSecondary}" VerticalAlignment="Center" />
                 <Border Background="{DynamicResource LockTier.SurfaceAlt}" BorderBrush="{DynamicResource LockTier.Border}"
                         BorderThickness="1" CornerRadius="3" Padding="5,1" VerticalAlignment="Center">
-                  <TextBlock Text="Ctrl+K" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextMuted}" />
+                  <TextBlock x:Name="QuickJumpShortcutHintText" Text="Ctrl+K" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextMuted}" />
                 </Border>
               </StackPanel>
             </Button>
