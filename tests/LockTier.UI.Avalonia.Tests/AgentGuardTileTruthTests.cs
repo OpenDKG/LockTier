@@ -14,6 +14,7 @@ namespace LockTier.UI.Avalonia.Tests;
 /// firewall reports, and only a verified host or OS deny may read ACTIVE. Windows keeps its
 /// existing READY / DETECTED / ACTIVE wording.
 /// </summary>
+[Collection("LocalGuardMode")]
 public sealed class AgentGuardTileTruthTests
 {
     [Fact]
