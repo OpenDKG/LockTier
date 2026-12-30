@@ -1941,6 +1941,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
 
         RefreshStatus();
+        ThreatShield.OnServiceReconnected();
         _ = ProbeServiceAsync(force: true);
         _ = ProbeProtectionAsync(force: true);
     }
