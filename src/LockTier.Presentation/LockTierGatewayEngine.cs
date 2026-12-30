@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Collections.Concurrent;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
@@ -2478,6 +2479,8 @@ public sealed class LockTierGatewayEngine : IDisposable
         }
 
         var listener = new HttpListener();
+        var inFlight = new ConcurrentDictionary<long, Task>();
+        long nextRequestId = 0;
         try
         {
             listener.Prefixes.Add(listenPrefix);
@@ -2523,11 +2526,38 @@ public sealed class LockTierGatewayEngine : IDisposable
                     break;
                 }
 
-                _ = Task.Run(() => HandleContextAsync(ctx, logOutput, ct), ct);
+                var reqId = Interlocked.Increment(ref nextRequestId);
+                var handlerTask = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await HandleContextAsync(ctx, logOutput, ct).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        inFlight.TryRemove(reqId, out _);
+                    }
+                }, CancellationToken.None);
+                inFlight[reqId] = handlerTask;
+                if (handlerTask.IsCompleted)
+                {
+                    inFlight.TryRemove(reqId, out _);
+                }
             }
         }
         finally
         {
+            var pending = inFlight.Values.ToArray();
+            if (pending.Length > 0)
+            {
+                try
+                {
+                    await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(2), CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                {
+                }
+            }
             try { listener.Close(); } catch (HttpListenerException) { } catch (ObjectDisposedException) { }
         }
     }
@@ -2704,8 +2734,10 @@ public sealed class LockTierGatewayEngine : IDisposable
                         {
                             try
                             {
+                                using var drainCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                                drainCts.CancelAfter(TimeSpan.FromSeconds(2));
                                 var drainBuf = new byte[4096];
-                                while (await req.InputStream.ReadAsync(drainBuf, ct).ConfigureAwait(false) > 0) { }
+                                while (await req.InputStream.ReadAsync(drainBuf, drainCts.Token).ConfigureAwait(false) > 0) { }
                             }
                             catch
                             {
@@ -3118,6 +3150,16 @@ public sealed class LockTierGatewayEngine : IDisposable
                 reqBody = outbound.ProcessedBody;
                 outboundAction = outbound.Action;
                 outboundFindingsCount = outbound.Findings.Count;
+            }
+            else if (_onObservedRequestBody is not null)
+            {
+                try
+                {
+                    _onObservedRequestBody(req.HttpMethod, rawPath, string.Empty);
+                }
+                catch
+                {
+                }
             }
 
             // Opt-in Layer 05 hourly token budget cap (--max-tokens-hour):

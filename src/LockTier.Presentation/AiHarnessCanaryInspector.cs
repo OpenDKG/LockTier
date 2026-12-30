@@ -306,7 +306,7 @@ public sealed class AiHarnessCanaryInspector
 
         try
         {
-            if (viaGateway && !IsTcpPortListening(8787))
+            if (viaGateway)
             {
                 var freePort = ReserveLoopbackTcpPort();
                 gatewayBaseUrl = $"http://127.0.0.1:{freePort}";
@@ -625,20 +625,6 @@ public sealed class AiHarnessCanaryInspector
             Directory.CreateDirectory(path);
         }
         return path;
-    }
-
-    private static bool IsTcpPortListening(int port)
-    {
-        try
-        {
-            using var client = new System.Net.Sockets.TcpClient();
-            var task = client.ConnectAsync(IPAddress.Loopback, port);
-            return task.Wait(150) && client.Connected;
-        }
-        catch
-        {
-            return false;
-        }
     }
 
     private static int ReserveLoopbackTcpPort()

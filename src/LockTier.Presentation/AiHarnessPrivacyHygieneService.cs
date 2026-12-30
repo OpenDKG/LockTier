@@ -540,9 +540,6 @@ public sealed class AiHarnessPrivacyHygieneService
                 {
                     return true;
                 }
-
-                // Also verify effective write access (catches root-owned 0644 MDM files for non-root users).
-                using var _ = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
             }
             catch (UnauthorizedAccessException)
             {
@@ -552,6 +549,20 @@ public sealed class AiHarnessPrivacyHygieneService
             {
                 return false;
             }
+        }
+
+        // Verify effective write access (catches Windows NTFS/MDM Deny-Write ACLs and root-owned 0644 Unix files).
+        try
+        {
+            using var _ = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return true;
+        }
+        catch (IOException)
+        {
+            return false;
         }
 
         return false;
@@ -867,12 +878,19 @@ public sealed class AiHarnessPrivacyHygieneService
             var needsComma = lastTokenBeforeRootCloseEnd > 0 &&
                              lastTokenBeforeRootCloseChar != '{' &&
                              lastTokenBeforeRootCloseChar != ',';
+            var insertSb = new StringBuilder();
             if (needsComma)
             {
-                edits.Add((lastTokenBeforeRootCloseEnd, lastTokenBeforeRootCloseEnd, ","));
+                if (lastTokenBeforeRootCloseEnd == rootCloseIdx)
+                {
+                    insertSb.Append(',');
+                }
+                else
+                {
+                    edits.Add((lastTokenBeforeRootCloseEnd, lastTokenBeforeRootCloseEnd, ","));
+                }
             }
 
-            var insertSb = new StringBuilder();
             var hasPrecedingNewline = rootCloseIdx > 0 && text[rootCloseIdx - 1] == '\n';
             if (!hasPrecedingNewline)
             {
@@ -1027,8 +1045,11 @@ public sealed class AiHarnessPrivacyHygieneService
         else if (inlineAnalyticsIdx >= 0)
         {
             var rawLine = lines[inlineAnalyticsIdx];
-            var openBrace = rawLine.IndexOf('{');
-            var closeBrace = rawLine.LastIndexOf('}');
+            var dummyDouble = false;
+            var dummySingle = false;
+            var codePart = StripTomlCommentAndAdvanceState(rawLine, ref dummyDouble, ref dummySingle);
+            var openBrace = codePart.IndexOf('{');
+            var closeBrace = codePart.LastIndexOf('}');
             if (openBrace >= 0 && closeBrace > openBrace)
             {
                 var inner = rawLine[(openBrace + 1)..closeBrace];

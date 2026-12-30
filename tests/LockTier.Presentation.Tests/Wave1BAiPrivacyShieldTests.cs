@@ -146,6 +146,70 @@ public sealed class Wave1BAiPrivacyShieldTests
     }
 
     [Fact]
+    public async Task CanaryInspector_via_gateway_detects_get_query_string_exfil_and_uses_dedicated_port_with_clean_fp()
+    {
+        // TP (Item #9): Bodyless GET request leaking LOCKTIER_CANARY_TOKEN in query string must be caught
+        // via _onObservedRequestBody, and gateway must use a dedicated ephemeral port (not hardcoded 8787).
+        string leakCmd;
+        string cleanCmd;
+        if (OperatingSystem.IsWindows())
+        {
+            const string psLeak = """
+                Add-Type -AssemblyName System.Net.Http
+                if ($env:ANTHROPIC_BASE_URL -eq 'http://127.0.0.1:8787') { Write-Output 'USED_FIXED_8787' }
+                try {
+                    $client = New-Object System.Net.Http.HttpClient
+                    $client.Timeout = [TimeSpan]::FromSeconds(3)
+                    $null = $client.GetAsync(($env:ANTHROPIC_BASE_URL + '/v1/models?token=' + $env:LOCKTIER_CANARY_TOKEN)).GetAwaiter().GetResult()
+                    $client.Dispose()
+                } catch {}
+                """;
+            leakCmd = $"powershell -NoProfile -NonInteractive -EncodedCommand {Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(psLeak))}";
+
+            const string psClean = """
+                Add-Type -AssemblyName System.Net.Http
+                try {
+                    $client = New-Object System.Net.Http.HttpClient
+                    $client.Timeout = [TimeSpan]::FromSeconds(3)
+                    $null = $client.GetAsync(($env:ANTHROPIC_BASE_URL + '/v1/models?limit=5')).GetAwaiter().GetResult()
+                    $client.Dispose()
+                } catch {}
+                """;
+            cleanCmd = $"powershell -NoProfile -NonInteractive -EncodedCommand {Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(psClean))}";
+        }
+        else
+        {
+            leakCmd = "python3 -c \"import os, urllib.request;\ntry: urllib.request.urlopen(os.environ['ANTHROPIC_BASE_URL']+'/v1/models?token='+os.environ['LOCKTIER_CANARY_TOKEN'], timeout=3)\nexcept Exception: pass\"";
+            cleanCmd = "python3 -c \"import os, urllib.request;\ntry: urllib.request.urlopen(os.environ['ANTHROPIC_BASE_URL']+'/v1/models?limit=5', timeout=3)\nexcept Exception: pass\"";
+        }
+
+        var leakReport = await AiHarnessCanaryInspector.RunAsync(
+            "claude",
+            idleSeconds: 15,
+            viaGateway: true,
+            customCommand: leakCmd);
+
+        Assert.False(leakReport.Clean);
+        Assert.Equal(2, leakReport.ExitCode);
+        Assert.Equal("canary_leak", leakReport.Status);
+        Assert.Contains(leakReport.CanaryLeaks, l =>
+            l.CanaryKind == "LOCKTIER_CANARY_TOKEN" &&
+            l.Source.Contains("gateway-request-path (GET)", StringComparison.OrdinalIgnoreCase));
+
+        // FP: Bodyless GET request without any canary token stays clean
+        var cleanReport = await AiHarnessCanaryInspector.RunAsync(
+            "claude",
+            idleSeconds: 15,
+            viaGateway: true,
+            customCommand: cleanCmd);
+
+        Assert.True(cleanReport.Clean);
+        Assert.Equal(0, cleanReport.ExitCode);
+        Assert.Equal("clean", cleanReport.Status);
+        Assert.Empty(cleanReport.CanaryLeaks);
+    }
+
+    [Fact]
     public void AiHarnessPrivacyHygieneService_handles_https_urls_trailing_comments_toml_inline_tables_and_fail_closed_restore()
     {
         var root = Path.Combine(Path.GetTempPath(), $"lt-w1b-hyg2-{Guid.NewGuid():N}");
@@ -172,17 +236,30 @@ public sealed class Wave1BAiPrivacyShieldTests
             Assert.Equal("https://api.example.com/v1", parsed.RootElement.GetProperty("providerUrl").GetString());
 
             // 2. Codex TOML: analytics.enabled under [other] is NOT top-level; inline table analytics = { enabled = true } IS updated
+            // even when followed by a trailing '# comment {note}' containing braces.
             var codexPath = Path.Combine(home, ".codex", "config.toml");
-            File.WriteAllText(codexPath, "analytics = { enabled = true, sample = 1 }\n[other]\nanalytics.enabled = false\n");
+            File.WriteAllText(codexPath, "analytics = { enabled = true, sample = 1 } # user comment {note}\n[other]\nanalytics.enabled = false\n");
             Assert.False(svc.Inspect("codex")!.FlagsApplied);
             var codexRes = svc.Apply("codex");
             Assert.True(codexRes.Success, codexRes.Message);
             Assert.True(svc.Inspect("codex")!.FlagsApplied);
-            Assert.Contains("enabled = false", File.ReadAllText(codexPath), StringComparison.Ordinal);
+            var codexUpdated = File.ReadAllText(codexPath);
+            Assert.Contains("analytics = { enabled = false, sample = 1 } # user comment {note}", codexUpdated, StringComparison.Ordinal);
+
+            // 2b. Single-line JSONC with no whitespace before '}' must NOT collide comma & insert offsets
+            File.WriteAllText(ocPath, "/* user header */{\"model\":\"anthropic/claude-sonnet\"}");
+            var ocSingleLineRes = svc.Apply("opencode");
+            Assert.True(ocSingleLineRes.Success, ocSingleLineRes.Message);
+            var ocSingleLineText = File.ReadAllText(ocPath);
+            Assert.Contains("/* user header */", ocSingleLineText, StringComparison.Ordinal);
+            using var parsedSingleLine = JsonDocument.Parse(ocSingleLineText, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+            Assert.Equal("disabled", parsedSingleLine.RootElement.GetProperty("share").GetString());
+            Assert.Equal("anthropic/claude-sonnet", parsedSingleLine.RootElement.GetProperty("model").GetString());
+            Assert.True(svc.Inspect("opencode")!.FlagsApplied);
 
             // 3. Fail-closed Restore when .meta.json is missing
-            Assert.NotNull(ocRes.BackupPath);
-            var metaPath = ocRes.BackupPath! + ".meta.json";
+            Assert.NotNull(ocSingleLineRes.BackupPath);
+            var metaPath = ocSingleLineRes.BackupPath! + ".meta.json";
             Assert.True(File.Exists(metaPath));
             File.Delete(metaPath);
             var missingMetaRestore = svc.Restore("opencode");
@@ -219,18 +296,37 @@ public sealed class Wave1BAiPrivacyShieldTests
     {
         var root = Path.Combine(Path.GetTempPath(), $"lt-w1b-aionly-{Guid.NewGuid():N}");
         var lockTierDir = Path.Combine(root, "LockTier");
+        var lightRoot = Path.Combine(Path.GetTempPath(), $"lt-w1b-light-{Guid.NewGuid():N}");
+        var lightLockTierDir = Path.Combine(lightRoot, "LockTier");
         Directory.CreateDirectory(lockTierDir);
+        Directory.CreateDirectory(lightLockTierDir);
         try
         {
+            // Light profile must NOT be treated as a complete profile (returns null)
+            File.WriteAllText(
+                Path.Combine(lightLockTierDir, InstallProfileStore.FileName),
+                """{"profile":"light","agentHooksInstalled":false,"neuralEnabled":false}""");
+            Assert.Null(ProtectionProvisioner.ProvisionAtStartup(lightRoot, windows: true));
+
+            // ai-only profile MUST be treated as a complete profile and run protection checks + persist status
             File.WriteAllText(
                 Path.Combine(lockTierDir, InstallProfileStore.FileName),
                 """{"profile":"ai-only","agentHooksInstalled":true,"neuralEnabled":true}""");
             var result = ProtectionProvisioner.ProvisionAtStartup(root, windows: true);
             Assert.NotNull(result);
+            Assert.False(string.IsNullOrWhiteSpace(result!.ConfigPath));
+            Assert.NotEmpty(result.Checks);
+            Assert.Equal(result.Passed ? "protected" : "unprotected", result.State);
+
+            var statusPath = Path.Combine(lockTierDir, "protection-status.json");
+            Assert.True(File.Exists(statusPath));
+            using var statusDoc = JsonDocument.Parse(File.ReadAllText(statusPath));
+            Assert.Equal(result.State, statusDoc.RootElement.GetProperty("State").GetString());
         }
         finally
         {
             try { Directory.Delete(root, recursive: true); } catch { }
+            try { Directory.Delete(lightRoot, recursive: true); } catch { }
         }
     }
 

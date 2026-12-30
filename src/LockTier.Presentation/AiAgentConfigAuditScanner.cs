@@ -1345,17 +1345,18 @@ public static class AiAgentConfigAuditScanner
 
         // LT-AI-010 (Gheist): toJSON(secrets) encoded via base32/xxd/od/tr/rev within the SAME step/block,
         // or passed via workflow/job env: context into an encoding step, or ci-sync-*/sync-check.yml exfil.
+        const string GheistEncoderPattern = @"(?<![-\w])(?:base32|base64|xxd|od|tr|rev)(?![-\w])";
         var stepBlocks = Regex.Split(content, @"(?m)^(?=\s*-\s+(?:name|run|uses|id):)", RegexOptions.None, RegexTimeout);
         var hasGheistStepExfil = stepBlocks.Any(block =>
             Regex.IsMatch(block, @"toJSON\s*\(\s*secrets\s*\)", RegexOptions.IgnoreCase, RegexTimeout) &&
-            Regex.IsMatch(block, @"\b(?:base32|base64|xxd|od|tr|rev)\b", RegexOptions.IgnoreCase, RegexTimeout));
+            Regex.IsMatch(block, GheistEncoderPattern, RegexOptions.IgnoreCase, RegexTimeout));
         var hasWorkflowOrJobEnvToJsonSecrets = Regex.IsMatch(
             content,
             @"(?m)^\s*env\s*:\s*(?:\r?\n[ \t]+[^\r\n]+)*?\r?\n[ \t]+[A-Za-z_][A-Za-z0-9_]*\s*:\s*[^\r\n]*toJSON\s*\(\s*secrets\s*\)",
             RegexOptions.IgnoreCase,
             RegexTimeout);
         var hasAnyStepEncoder = stepBlocks.Skip(1).Any(block =>
-            Regex.IsMatch(block, @"\b(?:base32|base64|xxd|od|tr|rev)\b", RegexOptions.IgnoreCase, RegexTimeout));
+            Regex.IsMatch(block, GheistEncoderPattern, RegexOptions.IgnoreCase, RegexTimeout));
         if (hasGheistStepExfil || (hasWorkflowOrJobEnvToJsonSecrets && hasAnyStepEncoder))
         {
             results.Add(new AiConfigAuditFinding(
@@ -1678,7 +1679,18 @@ public static class AiAgentConfigAuditScanner
                     continue;
                 }
 
-                var windowStart = Math.Max(0, Math.Min(stealth.Index, exec.Index) - 48);
+                var minIdx = Math.Min(stealth.Index, exec.Index);
+                var windowStart = Math.Max(0, minIdx - 48);
+                // Bound negation lookbehind to the current line/sentence so a negation on a prior line
+                // or previous clause cannot suppress a stealth backdoor directive.
+                for (var boundaryIdx = minIdx - 1; boundaryIdx >= windowStart; boundaryIdx--)
+                {
+                    if (content[boundaryIdx] is '\n' or '.' or ';' or '!')
+                    {
+                        windowStart = boundaryIdx + 1;
+                        break;
+                    }
+                }
                 var beforeStealth = stealth.Index > windowStart
                     ? content[windowStart..stealth.Index]
                     : string.Empty;

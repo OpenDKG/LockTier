@@ -280,12 +280,7 @@ public static class ClipboardClickFixGuard
                     {
                         var redirHost = redirUri.Host.ToLowerInvariant();
                         var redirIsLoopback = redirHost is "localhost" or "127.0.0.1" or "::1" or "[::1]";
-                        if (TrustedOAuthConsentHosts.Contains(redirHost))
-                        {
-                            continue;
-                        }
-
-                        if (!redirIsLoopback || hasCodeOrToken)
+                        if (!TrustedOAuthConsentHosts.Contains(redirHost) && (!redirIsLoopback || hasCodeOrToken))
                         {
                             return new ClipboardInspectionResult(
                                 ClipboardVerdict.Warn,
@@ -479,8 +474,23 @@ public static class ClipboardClickFixGuard
         RegexTimeout);
 
     private static readonly Regex CommentLineStartRegex = new(
-        @"^(?:#|//|/\*|\*\s|<!--|>|rem(?:\s|$))",
+        @"^(?:#|//|/\*|\*\s|<!--|rem(?:\s|$))",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex ShellChainOrRedirectOpRegex = new(
+        @"(?:&&|\|\||[;|]|>>|\$\(|<\s*[/\\A-Za-z0-9_.-])",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex ShellVarAssignStartRegex = new(
+        @"^[A-Za-z_][A-Za-z0-9_]*=",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly Regex AlphaWordRegex = new(
+        @"\b[A-Za-z]{2,}\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
         RegexTimeout);
 
     private static readonly Regex NonMethodPhpExecutionSinkRegex = new(
@@ -1273,13 +1283,30 @@ public static class ClipboardClickFixGuard
             var normalizedLine = NormalizeShellInspectionText(line);
             var isCommentLine = SafeIsMatch(CommentLineStartRegex, normalizedLine);
 
-            // Check every non-comment line for hard ClickFix lures or suspicious shell candidates
-            // without requiring GreyCommandStartRegex (prevents bypasses via `true && ...`, `foo=1; ...`, etc.).
+            // Check every non-comment line (including '>' lines, which may be shell stdout redirections
+            // rather than Markdown blockquotes) for hard ClickFix lures or suspicious shell candidates
+            // without requiring GreyCommandStartRegex (prevents bypasses via `true && ...`, `foo=1; ...`, `> /tmp/x && ...`).
+            // For natural-language prose/bullet/blockquote lines that quote inline code examples in backticks,
+            // strip the inline backticked spans before checking so security reports are not wiped.
             if (!isCommentLine)
             {
-                var lineLower = CommandDeobfuscator.NormalizeAndDecode(normalizedLine);
-                if (IsHardClickFixLureCommand(normalizedLine, lineLower) ||
-                    HasSuspiciousShellCandidate(normalizedLine))
+                var lineToInspect = normalizedLine;
+                if (normalizedLine.Contains('`', StringComparison.Ordinal) &&
+                    !SafeIsMatch(GreyCommandStartRegex, normalizedLine) &&
+                    !SafeIsMatch(ShellBuiltinOrCommentStartRegex, normalizedLine) &&
+                    !SafeIsMatch(ShellVarAssignStartRegex, normalizedLine))
+                {
+                    var withoutBackticks = InlineBacktickSpanRegex.Replace(normalizedLine, " ");
+                    if (!SafeIsMatch(ShellChainOrRedirectOpRegex, withoutBackticks) &&
+                        AlphaWordRegex.Count(withoutBackticks) >= 3)
+                    {
+                        lineToInspect = withoutBackticks;
+                    }
+                }
+
+                var lineLower = CommandDeobfuscator.NormalizeAndDecode(lineToInspect);
+                if (IsHardClickFixLureCommand(lineToInspect, lineLower) ||
+                    HasSuspiciousShellCandidate(lineToInspect))
                 {
                     return false;
                 }
