@@ -71,20 +71,38 @@ public sealed class NeuralMarkBenignCleanupTests
         var ui = new RecordingUi(confirmResult: false);
         using var vm = new LockTierNeuralDashboardPageViewModel(ui);
         var now = DateTimeOffset.UtcNow;
-        var lolFinding = new NeuralFindingRow(now, "proc:powershell", "powershell", "clickfix_lure", 0.94f, true, ["hidden_exec"], "hidden_exec", "ps");
-        vm.Findings.Add(lolFinding);
-        vm.SelectedFinding = lolFinding;
+        var hadPowershell = vm.AllowlistedApps.Contains("powershell", StringComparer.OrdinalIgnoreCase);
+        if (hadPowershell)
+        {
+            vm.RemoveAllowlistedAppCommand.Execute("powershell");
+        }
 
-        // Declining confirmation leaves finding untouched and does NOT allowlist powershell.
-        await vm.MarkFindingBenignCommand.ExecuteAsync(lolFinding);
-        Assert.Equal(1, ui.ConfirmCalls);
-        Assert.Single(vm.Findings);
-        Assert.DoesNotContain("powershell", vm.AllowlistedApps, StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var lolFinding = new NeuralFindingRow(now, "proc:powershell", "powershell", "clickfix_lure", 0.94f, true, ["hidden_exec"], "hidden_exec", "ps");
+            vm.Findings.Add(lolFinding);
+            vm.SelectedFinding = lolFinding;
 
-        // Dismissing removes the finding for this session without allowlisting.
-        vm.DismissFindingCommand.Execute(lolFinding);
-        Assert.Empty(vm.Findings);
-        Assert.Null(vm.SelectedFinding);
-        Assert.DoesNotContain("powershell", vm.AllowlistedApps, StringComparer.OrdinalIgnoreCase);
+            // Declining confirmation leaves finding untouched and does NOT allowlist powershell.
+            await vm.MarkFindingBenignCommand.ExecuteAsync(lolFinding);
+            Assert.Equal(1, ui.ConfirmCalls);
+            Assert.Single(vm.Findings);
+            Assert.DoesNotContain("powershell", vm.AllowlistedApps, StringComparer.OrdinalIgnoreCase);
+
+            // Dismissing removes the finding for this session without allowlisting.
+            vm.DismissFindingCommand.Execute(lolFinding);
+            Assert.Empty(vm.Findings);
+            Assert.Null(vm.SelectedFinding);
+            Assert.DoesNotContain("powershell", vm.AllowlistedApps, StringComparer.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (hadPowershell)
+            {
+                using var restoreVm = new LockTierNeuralDashboardPageViewModel(new RecordingUi(confirmResult: true));
+                var restoreFinding = new NeuralFindingRow(now, "proc:powershell", "powershell", "clickfix_lure", 0.94f, true, ["hidden_exec"], "hidden_exec", "ps");
+                await restoreVm.MarkFindingBenignCommand.ExecuteAsync(restoreFinding);
+            }
+        }
     }
 }

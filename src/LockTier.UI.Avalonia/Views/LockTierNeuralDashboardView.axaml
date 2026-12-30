@@ -575,8 +575,8 @@
 
                     <WrapPanel Orientation="Horizontal" Margin="0,4,0,0">
                       <Button Content="Allow Script (SHA-256)" Classes="primary" Padding="9,4" Margin="0,0,6,6" FontSize="10.5"
-                              IsVisible="{Binding SelectedFinding.CanAllowScriptSha256}"
-                              Command="{Binding AllowSelectedScriptSha256Command}" CommandParameter="{Binding SelectedFinding}"
+                              IsVisible="{Binding SelectedScoredEvent.CanAllowScriptSha256}"
+                              Command="{Binding AllowScoredEventScriptSha256Command}" CommandParameter="{Binding SelectedScoredEvent}"
                               ToolTip.Tip="Allow ONLY this exact unmodified script (verified by SHA-256) without globally allowlisting PowerShell/Python/Bash" />
                       <Button Content="Mark Benign (Allowlist)" Classes="primary" Padding="9,4" Margin="0,0,6,6" FontSize="10.5"
                               Command="{Binding AllowlistScoredEventCommand}" CommandParameter="{Binding SelectedScoredEvent}" />
@@ -719,8 +719,8 @@
 
                     <WrapPanel Orientation="Horizontal" Margin="0,4,0,0">
                       <Button Content="Allow Script (SHA-256)" Classes="primary" Padding="9,4" Margin="0,0,6,6" FontSize="10.5"
-                              IsVisible="{Binding SelectedFinding.CanAllowScriptSha256}"
-                              Command="{Binding AllowSelectedScriptSha256Command}" CommandParameter="{Binding SelectedFinding}"
+                              IsVisible="{Binding SelectedTrackedEntity.CanAllowScriptSha256}"
+                              Command="{Binding AllowTrackedEntityScriptSha256Command}" CommandParameter="{Binding SelectedTrackedEntity}"
                               ToolTip.Tip="Allow ONLY this exact unmodified script (verified by SHA-256) without globally allowlisting PowerShell/Python/Bash" />
                       <Button Content="Mark Benign (Allowlist)" Classes="primary" Padding="9,4" Margin="0,0,6,6" FontSize="10.5"
                               Command="{Binding AllowlistEntityCommand}" CommandParameter="{Binding SelectedTrackedEntity}" />

@@ -113,6 +113,8 @@ public sealed class NeuralGuardSettingsStore
                 PreExecutionAgentGuardEnabled = true,
                 PreExecutionMode = "block",
                 HybridClickFixEscalationEnabled = true,
+                TextAgentEnabled = true,
+                EndpointNetEnabled = true,
                 AllowlistedAppFamilies = Array.Empty<string>(),
                 AllowlistedMcpServers = Array.Empty<string>(),
                 AllowlistedTools = Array.Empty<string>(),
@@ -295,6 +297,7 @@ public sealed class NeuralGuardSettingsStore
         var textAgentEnabled = true;
         var endpointNetEnabled = true;
         var autoBlockUntrustedHighConf = false;
+        var siemFormat = "ocsf";
 
         foreach (var prop in doc.RootElement.EnumerateObject())
         {
@@ -402,6 +405,10 @@ public sealed class NeuralGuardSettingsStore
             {
                 autoBlockUntrustedHighConf = val.GetBoolean();
             }
+            else if (name.Equals("siemFormat", StringComparison.OrdinalIgnoreCase) && val.ValueKind == JsonValueKind.String && val.GetString() is { Length: > 0 } sf)
+            {
+                siemFormat = sf.Equals("cef", StringComparison.OrdinalIgnoreCase) ? "cef" : "ocsf";
+            }
         }
 
         settings = new NeuralGuardSettings(
@@ -421,7 +428,8 @@ public sealed class NeuralGuardSettingsStore
             AllowlistedTools: allowlistedTools,
             TextAgentEnabled: textAgentEnabled,
             EndpointNetEnabled: endpointNetEnabled,
-            AutoBlockUntrustedHighConf: autoBlockUntrustedHighConf);
+            AutoBlockUntrustedHighConf: autoBlockUntrustedHighConf,
+            SiemFormat: siemFormat);
         return true;
     }
 
@@ -462,6 +470,7 @@ public sealed class NeuralGuardSettingsStore
             writer.WriteBoolean("textAgentEnabled", settings.TextAgentEnabled);
             writer.WriteBoolean("endpointNetEnabled", settings.EndpointNetEnabled);
             writer.WriteBoolean("autoBlockUntrustedHighConf", settings.AutoBlockUntrustedHighConf);
+            writer.WriteString("siemFormat", string.Equals(settings.SiemFormat, "cef", StringComparison.OrdinalIgnoreCase) ? "cef" : "ocsf");
             if (settings.AllowlistedMcpServers is not null)
             {
                 writer.WriteStartArray("allowlistedMcpServers");

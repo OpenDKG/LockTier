@@ -60,8 +60,39 @@ public sealed class NeuralGuardClient : IDisposable
 
     private volatile string? _activeModelVersion;
     private volatile string _activeSchemaVersion = "1";
+    private volatile bool _textAgentEnabled = true;
+    private volatile bool _endpointNetEnabled = true;
 
     public string ActiveSchemaVersion => _activeSchemaVersion;
+
+    public bool TextAgentEnabled
+    {
+        get => _textAgentEnabled;
+        set => _textAgentEnabled = value;
+    }
+
+    public bool EndpointNetEnabled
+    {
+        get => _endpointNetEnabled;
+        set => _endpointNetEnabled = value;
+    }
+
+    public static bool IsTextAgentSurface(string? surface) =>
+        surface is not null &&
+        (surface.Equals("mcp_agent_tool", StringComparison.OrdinalIgnoreCase) ||
+         surface.Equals("clipboard_event", StringComparison.OrdinalIgnoreCase) ||
+         surface.Equals("gateway_dlp", StringComparison.OrdinalIgnoreCase) ||
+         surface.Equals("agent_command", StringComparison.OrdinalIgnoreCase));
+
+    public bool IsSurfaceEnabled(string? surface)
+    {
+        if (NeuralGuardSettingsStore.IsMdmForceOnActive())
+        {
+            return true;
+        }
+
+        return IsTextAgentSurface(surface) ? _textAgentEnabled : _endpointNetEnabled;
+    }
 
     internal string? SidecarPathOverrideForTests { get; set; }
 
@@ -83,6 +114,8 @@ public sealed class NeuralGuardClient : IDisposable
         });
 
         var saved = _settingsStore.Load();
+        _textAgentEnabled = saved.TextAgentEnabled;
+        _endpointNetEnabled = saved.EndpointNetEnabled;
         if (saved.AllowlistedAppFamilies is not null)
         {
             foreach (var app in saved.AllowlistedAppFamilies.Where(a => !string.IsNullOrWhiteSpace(a)))
@@ -424,6 +457,11 @@ public sealed class NeuralGuardClient : IDisposable
             return false;
         }
 
+        if (!IsSurfaceEnabled(ev.Surface))
+        {
+            return false;
+        }
+
         if (!NeuralGuardSettingsStore.IsMdmForceOnActive())
         {
             lock (_sync)
@@ -546,6 +584,11 @@ public sealed class NeuralGuardClient : IDisposable
     public async Task<NeuralScoreResult?> ScoreAsync(NormalizedBehaviorEvent ev, CancellationToken ct = default)
     {
         if (!IsRunning) return null;
+        if (!ev.EntityId.StartsWith("neural-self-test-", StringComparison.OrdinalIgnoreCase) &&
+            !IsSurfaceEnabled(ev.Surface))
+        {
+            return null;
+        }
         if (IsAllowlisted(ev.AppFamily)) return null;
 
         int port;
@@ -805,9 +848,11 @@ public sealed class NeuralGuardClient : IDisposable
         var appCategory = ClassifyAppCategory(appLower, parentLower);
 
         var signatureChecked = ev.IsSignedBinary || ev.IsSystemDir || ev.SignatureChecked;
-        var signatureTier = ev.IsSignedBinary
-            ? (ev.IsSystemDir ? "os_trusted" : "signed")
-            : (ev.UserTrustedApp ? "adhoc" : "unsigned");
+        var signatureTier = !signatureChecked
+            ? "unchecked"
+            : ev.IsSignedBinary
+                ? (ev.IsSystemDir ? "os_trusted" : "signed")
+                : (ev.UserTrustedApp ? "adhoc" : "unsigned");
 
         var pathTrustTier = ev.IsTempOrDownloads
             ? "temp"

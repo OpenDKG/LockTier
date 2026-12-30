@@ -41,7 +41,8 @@ public sealed record NormalizedBehaviorEvent(
     bool ClipboardClearedRecently = false,
     bool UserTrustedApp = false,
     bool SuppressPipeChains = false,
-    bool SignatureChecked = false);
+    bool SignatureChecked = false,
+    bool ActionWasBlocked = false);
 
 /// <summary>
 /// Strictly numeric, zero-PII quantized behavioral embedding sequence (1..12 steps x 128 int8)
@@ -92,7 +93,8 @@ public sealed record NeuralGuardSettings(
     IReadOnlyList<string>? AllowlistedTools = null,
     bool TextAgentEnabled = true,
     bool EndpointNetEnabled = true,
-    bool AutoBlockUntrustedHighConf = false);
+    bool AutoBlockUntrustedHighConf = false,
+    string SiemFormat = "ocsf");
 
 /// <summary>
 /// Loopback endpoint descriptor written atomically with user-only permissions so
@@ -146,6 +148,7 @@ public static class NeuralTelemetrySanitizer
         "clickfix_pipe_or_lure",
         "obfuscated_shell",
         "hidden_exec",
+        "hidden_powershell",
         "credential_harvest",
         "credential_target",
         "sensitive_path_access",
