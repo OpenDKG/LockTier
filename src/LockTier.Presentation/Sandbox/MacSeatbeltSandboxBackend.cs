@@ -63,6 +63,8 @@ public sealed class MacSeatbeltSandboxBackend
         var safeWorkspace = EscapeSbplString(policy.WorkspaceDirectory.TrimEnd('/'));
         var safeHome = EscapeSbplString(homeDirectory.TrimEnd('/'));
         var safeTemp = EscapeSbplString(tempDirectory.TrimEnd('/'));
+        var canonicalWorkspace = CanonicalizeMacOsSystemPrefix(safeWorkspace);
+        var canonicalTemp = CanonicalizeMacOsSystemPrefix(safeTemp);
 
         var sb = new StringBuilder(2048);
         sb.AppendLine("(version 1)");
@@ -71,6 +73,7 @@ public sealed class MacSeatbeltSandboxBackend
         sb.AppendLine(";; Process lifecycle & basic POSIX/Mach runtime");
         sb.AppendLine("(allow process-exec)");
         sb.AppendLine("(allow process-fork)");
+        sb.AppendLine("(allow process-info* (target self))");
         sb.AppendLine("(allow signal (target self))");
         sb.AppendLine("(allow sysctl-read)");
         sb.AppendLine("(allow mach-lookup)");
@@ -91,18 +94,42 @@ public sealed class MacSeatbeltSandboxBackend
         sb.AppendLine("    (literal \"/dev/random\")");
         sb.AppendLine("    (literal \"/dev/zero\")");
         sb.AppendLine("    (literal \"/dev/tty\"))");
+        sb.AppendLine("(allow file-map-executable");
+        sb.AppendLine("    (subpath \"/System\")");
+        sb.AppendLine("    (subpath \"/usr/lib\")");
+        sb.AppendLine("    (subpath \"/usr/bin\")");
+        sb.AppendLine("    (subpath \"/bin\")");
+        sb.AppendLine("    (subpath \"/sbin\")");
+        sb.AppendLine("    (subpath \"/Library/Frameworks\")");
+        sb.AppendLine("    (subpath \"/private/var/db/dyld\"))");
         sb.AppendLine("(allow file-write* (literal \"/dev/null\") (literal \"/dev/tty\"))");
         sb.AppendLine("(allow file-read-metadata");
         sb.AppendLine("    (literal \"/\")");
         sb.AppendLine("    (literal \"/Users\")");
+        sb.AppendLine("    (literal \"/var\")");
+        sb.AppendLine("    (literal \"/tmp\")");
+        sb.AppendLine("    (literal \"/etc\")");
         sb.AppendLine("    (literal \"/private\")");
         sb.AppendLine("    (literal \"/private/var\")");
-        sb.AppendLine("    (literal \"/private/tmp\"))");
+        sb.AppendLine("    (literal \"/private/var/folders\")");
+        sb.AppendLine("    (literal \"/private/tmp\")");
+        sb.AppendLine("    (literal \"/private/etc\"))");
         sb.AppendLine();
         sb.AppendLine(";; Read/write restricted strictly to workspace and dedicated temp directory");
         sb.AppendLine("(allow file-read* file-write*");
         sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeWorkspace}\")");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeTemp}\"))");
+        if (!string.Equals(canonicalWorkspace, safeWorkspace, StringComparison.Ordinal))
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{canonicalWorkspace}\")");
+        }
+
+        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeTemp}\")");
+        if (!string.Equals(canonicalTemp, safeTemp, StringComparison.Ordinal))
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{canonicalTemp}\")");
+        }
+
+        sb.AppendLine(")");
         sb.AppendLine();
         sb.AppendLine(";; Explicit deny on sensitive credential stores, keychains, and browser profiles");
         sb.AppendLine("(deny file-read* file-write*");
@@ -131,6 +158,21 @@ public sealed class MacSeatbeltSandboxBackend
         }
 
         return sb.ToString();
+    }
+
+    private static string CanonicalizeMacOsSystemPrefix(string path)
+    {
+        if (path.StartsWith("/var/", StringComparison.Ordinal))
+        {
+            return "/private" + path;
+        }
+
+        if (path.StartsWith("/tmp/", StringComparison.Ordinal))
+        {
+            return "/private" + path;
+        }
+
+        return path;
     }
 
     /// <summary>Probes macOS Seatbelt (<c>/usr/bin/sandbox-exec</c>) availability.</summary>
