@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Security.Cryptography;
@@ -235,6 +236,19 @@ public static class ProtectionServiceInstall
                 "Could not determine the LockTier.Service.exe directory.");
         }
 
+        // P0-1 / Wave 2: NEVER launch LockTier.Service.exe elevated from outside Admin-protected
+        // %ProgramFiles%\LockTier\. Relying on mutable sibling File.Exists checks in a
+        // user-writable directory (%LOCALAPPDATA%\Programs\LockTier\) is TOCTOU-vulnerable: a
+        // same-user process can drop or swap sibling hostfxr.dll / LockTier.Service.dll between
+        // verification and CreateProcess to gain Administrator/SYSTEM code execution.
+        if (!IsProtectedProgramFilesLockTierPath(fullExecutablePath))
+        {
+            return new ProtectionInstallResult(
+                false,
+                "Refusing to elevate LockTier.Service.exe outside protected Program Files\\LockTier. " +
+                "Run LockTier-Setup.exe to stage and register the Windows service securely in Program Files.");
+        }
+
         var manifestPath = Path.Combine(baseDir, "install.json");
         if (PathSafety.IsReparsePointInPath(manifestPath))
         {
@@ -325,6 +339,151 @@ public static class ProtectionServiceInstall
                 false,
                 $"Could not verify LockTier.Service.exe against install.json before elevation: {exception.Message}");
         }
+    }
+
+    // Standard 32-byte .NET single-file bundle signature (dotnet/runtime corehost/bundle/header.cpp).
+    // Immediately preceded by an 8-byte little-endian Int64 bundle header offset (> 0 when bundled).
+    private static ReadOnlySpan<byte> DotNetSingleFileBundleSignature =>
+    [
+        0x8b, 0x12, 0x02, 0xb9, 0x6a, 0x61, 0x20, 0x38,
+        0x72, 0x7b, 0x93, 0x02, 0x14, 0xd7, 0xa0, 0x32,
+        0x13, 0xf5, 0xb9, 0xe6, 0xef, 0xae, 0x33, 0x18,
+        0xee, 0x3b, 0x2d, 0xce, 0xc2, 0xc9, 0x87, 0x72,
+    ];
+
+    /// <summary>
+    /// Inspects the PE file itself for the .NET single-file bundle marker and a valid in-bounds
+    /// bundle header (never relies on mutable sibling <c>File.Exists</c> checks on disk).
+    /// </summary>
+    internal static bool IsSingleFileDotNetBundle(string executablePath)
+    {
+        if (string.IsNullOrWhiteSpace(executablePath) || !File.Exists(executablePath))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var stream = new FileStream(
+                executablePath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            var fileLength = stream.Length;
+            if (fileLength < 64)
+            {
+                return false;
+            }
+
+            Span<byte> mz = stackalloc byte[2];
+            if (stream.Read(mz) < 2 || mz[0] != (byte)'M' || mz[1] != (byte)'Z')
+            {
+                return false;
+            }
+
+            stream.Position = 0;
+            var signature = DotNetSingleFileBundleSignature;
+            const int chunkSize = 64 * 1024;
+            const int overlap = 40; // 8-byte Int64 offset + 32-byte signature
+            var buffer = new byte[chunkSize + overlap];
+            Span<byte> offBuf = stackalloc byte[8];
+            Span<byte> header = stackalloc byte[12];
+            var carry = 0;
+            long bufferStartOffset = 0;
+
+            while (true)
+            {
+                var bytesRead = stream.Read(buffer, carry, chunkSize);
+                if (bytesRead == 0)
+                {
+                    break;
+                }
+
+                var total = carry + bytesRead;
+                var searchSpan = buffer.AsSpan(0, total);
+                var searchFrom = 0;
+
+                while (searchFrom <= total - signature.Length)
+                {
+                    var rel = searchSpan[searchFrom..].IndexOf(signature);
+                    if (rel < 0)
+                    {
+                        break;
+                    }
+
+                    var matchIndex = searchFrom + rel;
+                    var sigFileOffset = bufferStartOffset + matchIndex;
+                    if (sigFileOffset >= 8)
+                    {
+                        long bundleHeaderOffset;
+                        if (matchIndex >= 8)
+                        {
+                            bundleHeaderOffset = BinaryPrimitives.ReadInt64LittleEndian(searchSpan.Slice(matchIndex - 8, 8));
+                        }
+                        else
+                        {
+                            var savedPos = stream.Position;
+                            stream.Position = sigFileOffset - 8;
+                            bundleHeaderOffset = stream.Read(offBuf) == 8
+                                ? BinaryPrimitives.ReadInt64LittleEndian(offBuf)
+                                : 0;
+                            stream.Position = savedPos;
+                        }
+
+                        if (bundleHeaderOffset > 0 && bundleHeaderOffset <= fileLength - 12)
+                        {
+                            var savedPos = stream.Position;
+                            stream.Position = bundleHeaderOffset;
+                            var readHeader = stream.Read(header);
+                            stream.Position = savedPos;
+
+                            if (readHeader == 12)
+                            {
+                                var majorVersion = BinaryPrimitives.ReadUInt32LittleEndian(header.Slice(0, 4));
+                                var minorVersion = BinaryPrimitives.ReadUInt32LittleEndian(header.Slice(4, 4));
+                                var fileCount = BinaryPrimitives.ReadInt32LittleEndian(header.Slice(8, 4));
+                                if (majorVersion >= 1 && majorVersion <= 10 && minorVersion == 0 && fileCount > 0)
+                                {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+
+                    searchFrom = matchIndex + 1;
+                }
+
+                if (total >= overlap)
+                {
+                    Buffer.BlockCopy(buffer, total - overlap, buffer, 0, overlap);
+                    bufferStartOffset += total - overlap;
+                    carry = overlap;
+                }
+                else
+                {
+                    carry = total;
+                }
+            }
+
+            return false;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    internal static bool IsProtectedProgramFilesLockTierPath(string fullPath)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath))
+        {
+            return false;
+        }
+
+        var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        return (!string.IsNullOrWhiteSpace(pf) && IsSubPathOf(fullPath, Path.Combine(pf, "LockTier"))) ||
+               (!string.IsNullOrWhiteSpace(pf86) && IsSubPathOf(fullPath, Path.Combine(pf86, "LockTier")));
     }
 
     private static bool IsUnderProgramFiles(string fullPath)

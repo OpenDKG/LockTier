@@ -221,12 +221,26 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
     private readonly ConcurrentDictionary<string, DateTimeOffset> _wormAlertCooldown = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, bool> _authenticodeCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly RuntimeShieldsCatalog _runtimeShields = new();
+    private readonly object _localWatchersGate = new();
+    private readonly object _ingestedEventsGate = new();
+    private readonly HashSet<string> _ingestedRuntimeGuardEventKeys = new(StringComparer.Ordinal);
+    private readonly Queue<string> _ingestedRuntimeGuardEventOrder = new();
+    private readonly SemaphoreSlim _serviceRuntimeGuardsProbeGate = new(1, 1);
+    private readonly SemaphoreSlim _serviceRuntimeGuardsPollGate = new(1, 1);
+    private CancellationTokenSource? _localWatchersCts;
     private Task _runtimeGuardsInitTask = Task.CompletedTask;
+    private Task _runtimeGuardsReconnectTask = Task.CompletedTask;
+    private Guid _serviceRuntimeGuardsInstanceId;
     private long _lastRuntimeGuardSequence;
+    private int _consecutiveRuntimeGuardPollFailures;
+    private int _serviceRuntimeGuardsLoopStarted;
+    private RuntimeGuardsStatusDto? _lastServiceRuntimeGuardsStatus;
     private volatile bool _isServiceRuntimeGuardsActive;
+    private volatile bool _isServiceRuntimeGuardsAiOnly;
     private volatile bool _serviceDownloadsWatching;
 
     internal Task RuntimeGuardsInitializationTask => _runtimeGuardsInitTask;
+    internal Task RuntimeGuardsReconnectTask => _runtimeGuardsReconnectTask;
     internal DownloadsThreatWatcher? DownloadsWatcherForTests => _downloadsWatcher;
     internal AntiRansomwareWatcher? RansomwareWatcherForTests => _ransomwareWatcher;
 
@@ -251,7 +265,7 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
     internal LockTierGuardBloomFilter? CurrentBloom => _bloom;
     private readonly bool _enableBackgroundGuards;
     private int _mcpAuditRan;
-    private bool _disposed;
+    private volatile bool _disposed;
     private string _mode;
 
     [ObservableProperty]
@@ -746,13 +760,19 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
 
     public bool IsServiceRuntimeGuardsActive => _isServiceRuntimeGuardsActive;
 
-    public string RuntimeGuardsHostBadge => _isServiceRuntimeGuardsActive
-        ? "24/7 Service Active"
-        : "Local Session Fallback";
+    public bool IsServiceRuntimeGuardsAiOnly => _isServiceRuntimeGuardsAiOnly;
 
-    public bool IsDownloadsWatching => _isServiceRuntimeGuardsActive
-        ? _serviceDownloadsWatching
-        : (_downloadsWatcher?.IsWatching ?? false);
+    public string RuntimeGuardsHostBadge => _isServiceRuntimeGuardsAiOnly
+        ? "AI-Only Profile (Host Guards Off)"
+        : _isServiceRuntimeGuardsActive
+            ? "24/7 Service Active"
+            : "Local Session Fallback";
+
+    public bool IsDownloadsWatching => _isServiceRuntimeGuardsAiOnly
+        ? false
+        : _isServiceRuntimeGuardsActive
+            ? _serviceDownloadsWatching
+            : (_downloadsWatcher?.IsWatching ?? false);
 
     public string RealtimeGuardBadge => IsDownloadsWatching
         ? "REALTIME: CONNECTIONS + DOWNLOADS + CLIPBOARD"
@@ -833,15 +853,16 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
     public void Dispose()
     {
         _disposed = true;
+        StopLocalRuntimeGuardWatchers();
         try { _backgroundCts.Cancel(); } catch { }
         _backgroundCts.Dispose();
         _tamperSentinel.MarkCleanShutdown();
-        _downloadsWatcher?.Dispose();
-        _ransomwareWatcher?.Dispose();
         _auditStore.Updated -= OnAuditStoreUpdated;
         _quarantineStore.Updated -= OnQuarantineStoreUpdated;
         _seenLanAttempts.Clear();
         _wormAlertCooldown.Clear();
+        _serviceRuntimeGuardsProbeGate.Dispose();
+        _serviceRuntimeGuardsPollGate.Dispose();
         _http.Dispose();
     }
 }

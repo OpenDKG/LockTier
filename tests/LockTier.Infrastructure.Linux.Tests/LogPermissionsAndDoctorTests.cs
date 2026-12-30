@@ -99,4 +99,61 @@ public sealed class LogPermissionsAndDoctorTests
         var ok = new LinuxDoctor(tight, targets, isRoot: true).Collect();
         Assert.Contains(ok, check => check.Name == "log directory" && check.Status == DoctorCheck.Pass && check.Detail.Contains("1 file(s) 0600", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void DoctorAcceptsVerifiedPackageManagedImageWhenExecStartPointsThere()
+    {
+        using var temp = new TempDirectory();
+        var unitPath = Path.Combine(temp.Path, "etc", "systemd", "system", "locktierd.service");
+        var stagedDir = Path.Combine(temp.Path, "usr", "libexec", "locktier");
+        var packageDir = Path.Combine(temp.Path, "usr", "lib", "locktier-firewall");
+        Directory.CreateDirectory(Path.GetDirectoryName(unitPath)!);
+        Directory.CreateDirectory(packageDir);
+        var packageDaemon = Path.Combine(packageDir, "locktierd");
+        File.WriteAllText(packageDaemon, "#!/bin/sh\n");
+        File.WriteAllText(unitPath, SystemdUnit.Build(packageDaemon, Path.Combine(temp.Path, "data"), Path.Combine(temp.Path, "run")));
+
+        var targets = new LinuxDoctorTargets(
+            unitPath,
+            stagedDir,
+            Path.Combine(temp.Path, "data"),
+            Path.Combine(temp.Path, "run", "locktier.sock"),
+            Path.Combine(temp.Path, "data", "backup.json"),
+            Path.Combine(temp.Path, "data", "protection.json"))
+        {
+            PackageImageDirectory = packageDir,
+        };
+
+        // Verified root-owned read-only package image -> both systemd unit and protected image PASS.
+        var verifiedRunner = new FakeRunner()
+            .On("stat -c", arguments => new ProcessResult(0, string.Join('\n', arguments.Skip(2).Select(path =>
+                $"0 0 {(Directory.Exists(path) ? "41ed" : path.EndsWith("locktierd", StringComparison.Ordinal) ? "81ed" : "81a4")} {path}")) + "\n", string.Empty))
+            .On("systemctl is-active", "active\n")
+            .On("systemctl is-enabled", "enabled\n");
+
+        var passChecks = new LinuxDoctor(verifiedRunner, targets, isRoot: false).Collect();
+        Assert.Contains(passChecks, check => check.Name == "systemd unit" && check.Status == DoctorCheck.Pass && check.Detail.Contains(packageDaemon, StringComparison.Ordinal));
+        Assert.Contains(passChecks, check => check.Name == "protected image" && check.Status == DoctorCheck.Pass && check.Detail.Contains(packageDir, StringComparison.Ordinal));
+
+        // Non-root package image -> both systemd unit and protected image FAIL.
+        var badOwnerRunner = new FakeRunner()
+            .On("stat -c", arguments => new ProcessResult(0, string.Join('\n', arguments.Skip(2).Select(path =>
+                $"1000 1000 {(Directory.Exists(path) ? "41ed" : "81ed")} {path}")) + "\n", string.Empty))
+            .On("systemctl is-active", "active\n")
+            .On("systemctl is-enabled", "enabled\n");
+
+        var failChecks = new LinuxDoctor(badOwnerRunner, targets, isRoot: false).Collect();
+        Assert.Contains(failChecks, check => check.Name == "systemd unit" && check.Status == DoctorCheck.Fail);
+        Assert.Contains(failChecks, check => check.Name == "protected image" && check.Status == DoctorCheck.Fail);
+
+        // Staged /usr/libexec/locktier install continues to PASS when ExecStart points there.
+        Directory.CreateDirectory(stagedDir);
+        var stagedDaemon = Path.Combine(stagedDir, "locktierd");
+        File.WriteAllText(stagedDaemon, "#!/bin/sh\n");
+        File.WriteAllText(unitPath, SystemdUnit.Build(stagedDaemon, Path.Combine(temp.Path, "data"), Path.Combine(temp.Path, "run")));
+
+        var stagedChecks = new LinuxDoctor(verifiedRunner, targets, isRoot: false).Collect();
+        Assert.Contains(stagedChecks, check => check.Name == "systemd unit" && check.Status == DoctorCheck.Pass && check.Detail.Contains(stagedDaemon, StringComparison.Ordinal));
+        Assert.Contains(stagedChecks, check => check.Name == "protected image" && check.Status == DoctorCheck.Pass && check.Detail.Contains(stagedDir, StringComparison.Ordinal));
+    }
 }

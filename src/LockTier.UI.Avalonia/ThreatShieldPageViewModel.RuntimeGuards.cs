@@ -70,6 +70,7 @@ public sealed partial class ThreatShieldPageViewModel
             var appName = string.IsNullOrWhiteSpace(row.AppDisplayName) ? "Unknown process" : row.AppDisplayName;
 
             if (!_isServiceRuntimeGuardsActive &&
+                !_isServiceRuntimeGuardsAiOnly &&
                 row.Source.Direction == ConnectionDirection.Outbound &&
                 TryExtractRemoteHostAndPort(row.RemoteEndpoint, out var lanHost, out var lanPort) &&
                 WormLateralMovementGuard.IsRfc1918PrivateIp(lanHost) &&
@@ -948,6 +949,10 @@ public sealed partial class ThreatShieldPageViewModel
         if (_runtimeShields.ActiveCount <= 0) return;
         AntiRansomwareWatcher.RegisterDynamicExtensions(_runtimeShields.GetRansomwareExtensions());
         AntiRansomwareWatcher.RegisterDynamicNoteMarkers(_runtimeShields.GetRansomwareNoteMarkers());
+        if (_isServiceRuntimeGuardsActive && !_isServiceRuntimeGuardsAiOnly && !_disposed)
+        {
+            _ = PushUserRuntimeGuardsConfigAsync(_backgroundCts.Token);
+        }
     }
 
     private static bool IsProtectedSystemProcess(string processName)
@@ -1138,41 +1143,138 @@ public sealed partial class ThreatShieldPageViewModel
         int processInformationLength,
         out int returnLength);
 
+    internal const int RuntimeGuardEventsPageLimit = 200;
+    private const int MaxRuntimeGuardDrainIterations = 5;
+    private const int MaxIngestedRuntimeGuardEventKeys = 4096;
+    internal const int ConsecutivePollFailureFallbackThreshold = 3;
+
     private void StartLocalRuntimeGuardWatchers()
     {
-        if (_disposed || !_enableBackgroundGuards)
+        bool startLoop;
+        CancellationToken localToken = default;
+        lock (_localWatchersGate)
+        {
+            if (_disposed || !_enableBackgroundGuards)
+            {
+                return;
+            }
+
+            startLoop = _localWatchersCts is null || _localWatchersCts.IsCancellationRequested;
+            if (startLoop)
+            {
+                try { _localWatchersCts?.Dispose(); } catch { }
+                _localWatchersCts = CancellationTokenSource.CreateLinkedTokenSource(_backgroundCts.Token);
+                localToken = _localWatchersCts.Token;
+            }
+
+            _downloadsWatcher ??= new DownloadsThreatWatcher(InspectDownloadedFileHashAsync, _downloadsPathOverride);
+            _ransomwareWatcher ??= new AntiRansomwareWatcher(OnRansomwareAlert);
+        }
+
+        SyncRuntimeShieldsToWatchers();
+        if (startLoop)
+        {
+            _ = RunPersistenceAndHostsGuardLoopAsync(localToken);
+        }
+
+        NotifyRuntimeGuardsStatusChanged();
+    }
+
+    private void StopLocalRuntimeGuardWatchers()
+    {
+        CancellationTokenSource? ctsToDispose;
+        DownloadsThreatWatcher? downloadsToDispose;
+        AntiRansomwareWatcher? ransomwareToDispose;
+        lock (_localWatchersGate)
+        {
+            ctsToDispose = _localWatchersCts;
+            _localWatchersCts = null;
+            downloadsToDispose = _downloadsWatcher;
+            _downloadsWatcher = null;
+            ransomwareToDispose = _ransomwareWatcher;
+            _ransomwareWatcher = null;
+        }
+
+        if (ctsToDispose is not null)
+        {
+            try { ctsToDispose.Cancel(); } catch { }
+            try { ctsToDispose.Dispose(); } catch { }
+        }
+
+        try { downloadsToDispose?.Dispose(); } catch { }
+        try { ransomwareToDispose?.Dispose(); } catch { }
+
+        if (!_disposed)
+        {
+            NotifyRuntimeGuardsStatusChanged();
+        }
+    }
+
+    public void OnServiceReconnected()
+    {
+        if (_disposed || _serviceClient is null || !_enableBackgroundGuards)
         {
             return;
         }
 
-        _downloadsWatcher ??= new DownloadsThreatWatcher(InspectDownloadedFileHashAsync, _downloadsPathOverride);
-        _ransomwareWatcher ??= new AntiRansomwareWatcher(OnRansomwareAlert);
-        SyncRuntimeShieldsToWatchers();
-        _ = RunPersistenceAndHostsGuardLoopAsync(_backgroundCts.Token);
-        NotifyRuntimeGuardsStatusChanged();
+        _runtimeGuardsReconnectTask = ProbeServiceRuntimeGuardsAsync(startFallbackOnFailure: false, _backgroundCts.Token);
     }
 
-    private async Task InitializeServiceRuntimeGuardsAsync(CancellationToken ct)
+    private Task InitializeServiceRuntimeGuardsAsync(CancellationToken ct) =>
+        ProbeServiceRuntimeGuardsAsync(startFallbackOnFailure: true, ct);
+
+    private async Task ProbeServiceRuntimeGuardsAsync(bool startFallbackOnFailure, CancellationToken ct)
     {
         if (_serviceClient is null || _disposed)
         {
             return;
         }
 
+        var acquired = false;
         try
         {
+            await _serviceRuntimeGuardsProbeGate.WaitAsync(ct).ConfigureAwait(false);
+            acquired = true;
+            if (_disposed)
+            {
+                return;
+            }
+
             var status = await _serviceClient
                 .SendAsync<RuntimeGuardsStatusDto>(IpcCommandTypes.RuntimeGuardsStatus, null, ct)
                 .ConfigureAwait(false);
 
             if (status is null)
             {
-                StartLocalRuntimeGuardWatchers();
+                if (startFallbackOnFailure && !_isServiceRuntimeGuardsActive && !_isServiceRuntimeGuardsAiOnly)
+                {
+                    StartLocalRuntimeGuardWatchers();
+                }
+
+                EnsureServiceRuntimeGuardsLoopRunning();
                 return;
             }
 
-            _isServiceRuntimeGuardsActive = true;
-            _serviceDownloadsWatching = status.DownloadsWatching;
+            _lastServiceRuntimeGuardsStatus = status;
+            Interlocked.Exchange(ref _consecutiveRuntimeGuardPollFailures, 0);
+
+            if (status.InstanceId != Guid.Empty)
+            {
+                if (_serviceRuntimeGuardsInstanceId != Guid.Empty &&
+                    status.InstanceId != _serviceRuntimeGuardsInstanceId)
+                {
+                    _lastRuntimeGuardSequence = 0;
+                }
+
+                _serviceRuntimeGuardsInstanceId = status.InstanceId;
+            }
+
+            _isServiceRuntimeGuardsAiOnly = status.IsAiOnly;
+            _isServiceRuntimeGuardsActive = !status.IsAiOnly;
+            _serviceDownloadsWatching = !status.IsAiOnly && status.DownloadsWatching;
+
+            // Hand ownership to the service (or disable host guards in AI-Only profile) with zero duplicate watchers.
+            StopLocalRuntimeGuardWatchers();
             NotifyRuntimeGuardsStatusChanged();
 
             if (!status.IsAiOnly)
@@ -1181,33 +1283,98 @@ public sealed partial class ThreatShieldPageViewModel
                 await PollServiceRuntimeGuardEventsOnceAsync(ct).ConfigureAwait(false);
             }
 
-            _ = RunServiceRuntimeGuardsPollLoopAsync(ct);
+            EnsureServiceRuntimeGuardsLoopRunning();
         }
         catch (OperationCanceledException)
         {
         }
         catch
         {
-            // Older service build or IPC unavailable -> fall back cleanly to local watchers.
-            _isServiceRuntimeGuardsActive = false;
-            StartLocalRuntimeGuardWatchers();
+            if (startFallbackOnFailure && !_disposed)
+            {
+                // Older service build or IPC unavailable -> fall back cleanly to local watchers.
+                _isServiceRuntimeGuardsActive = false;
+                _isServiceRuntimeGuardsAiOnly = false;
+                _serviceDownloadsWatching = false;
+                StartLocalRuntimeGuardWatchers();
+            }
+
+            EnsureServiceRuntimeGuardsLoopRunning();
+        }
+        finally
+        {
+            if (acquired)
+            {
+                try { _serviceRuntimeGuardsProbeGate.Release(); } catch (ObjectDisposedException) { }
+            }
+        }
+    }
+
+    private void EnsureServiceRuntimeGuardsLoopRunning()
+    {
+        if (_disposed || _serviceClient is null || !_enableBackgroundGuards)
+        {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _serviceRuntimeGuardsLoopStarted, 1, 0) == 0)
+        {
+            _ = RunServiceRuntimeGuardsPollLoopAsync(_backgroundCts.Token);
         }
     }
 
     private async Task PushUserRuntimeGuardsConfigAsync(CancellationToken ct)
     {
-        if (_serviceClient is null || _disposed)
+        if (_serviceClient is null || _disposed || _isServiceRuntimeGuardsAiOnly)
         {
             return;
         }
 
         try
         {
-            var watchedPaths = AntiRansomwareWatcher.ResolveDefaultProtectedPaths().ToArray();
-            var downloadsPath = !string.IsNullOrWhiteSpace(_downloadsPathOverride)
-                ? _downloadsPathOverride
-                : ResolveDefaultUserDownloadsPath();
-            var startupDirs = PersistenceAndHostsGuard.ResolveDefaultStartupDirs();
+            var existing = _lastServiceRuntimeGuardsStatus;
+            var hasConfiguredWatchedPaths = existing?.WatchedPaths is { Count: > 0 };
+            var hasConfiguredDownloadsPath = !string.IsNullOrWhiteSpace(existing?.DownloadsPath);
+            var hasExistingPathConfig = hasConfiguredWatchedPaths || hasConfiguredDownloadsPath;
+
+            IReadOnlyList<string>? watchedPaths = null;
+            if (!hasConfiguredWatchedPaths)
+            {
+                var defaults = AntiRansomwareWatcher.ResolveDefaultProtectedPaths().ToArray();
+                watchedPaths = defaults.Length > 0 ? defaults : null;
+            }
+
+            string? downloadsPath = null;
+            if (!hasConfiguredDownloadsPath)
+            {
+                downloadsPath = !string.IsNullOrWhiteSpace(_downloadsPathOverride)
+                    ? _downloadsPathOverride
+                    : ResolveDefaultUserDownloadsPath();
+            }
+
+            IReadOnlyList<string>? startupDirs = null;
+            if (!hasExistingPathConfig)
+            {
+                var defaults = PersistenceAndHostsGuard.ResolveDefaultStartupDirs();
+                startupDirs = defaults.Length > 0 ? defaults : null;
+            }
+
+            string[]? dynamicExtensions = null;
+            string[]? dynamicNoteMarkers = null;
+            if (_runtimeShields.ActiveCount > 0)
+            {
+                var exts = _runtimeShields.GetRansomwareExtensions().ToArray();
+                if (exts.Length > 0)
+                {
+                    dynamicExtensions = exts;
+                }
+
+                var notes = _runtimeShields.GetRansomwareNoteMarkers().ToArray();
+                if (notes.Length > 0)
+                {
+                    dynamicNoteMarkers = notes;
+                }
+            }
 
             var config = new RuntimeGuardsConfigDto(
                 Enabled: true,
@@ -1216,16 +1383,21 @@ public sealed partial class ThreatShieldPageViewModel
                 PersistenceGuardEnabled: true,
                 DownloadsWatcherEnabled: true,
                 Mode: _mode,
-                WatchedPaths: watchedPaths.Length > 0 ? watchedPaths : null,
+                WatchedPaths: watchedPaths,
                 DownloadsPath: downloadsPath,
-                StartupDirs: startupDirs.Length > 0 ? startupDirs : null);
+                StartupDirs: startupDirs,
+                RansomwareExtensions: dynamicExtensions,
+                RansomwareNoteMarkers: dynamicNoteMarkers);
 
             var updated = await _serviceClient
                 .SendAsync<RuntimeGuardsStatusDto>(IpcCommandTypes.RuntimeGuardsConfigure, config, ct)
                 .ConfigureAwait(false);
             if (updated is not null)
             {
-                _serviceDownloadsWatching = updated.DownloadsWatching;
+                _lastServiceRuntimeGuardsStatus = updated;
+                _isServiceRuntimeGuardsAiOnly = updated.IsAiOnly;
+                _isServiceRuntimeGuardsActive = !updated.IsAiOnly;
+                _serviceDownloadsWatching = !updated.IsAiOnly && updated.DownloadsWatching;
                 NotifyRuntimeGuardsStatusChanged();
             }
         }
@@ -1239,15 +1411,27 @@ public sealed partial class ThreatShieldPageViewModel
     {
         try
         {
-            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
-            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            while (!_disposed && !ct.IsCancellationRequested)
             {
+                // Pause the 5s event polling loop when in AI-Only profile or Local Fallback;
+                // instead re-probe service status every 60s.
+                var activePolling = _isServiceRuntimeGuardsActive && !_isServiceRuntimeGuardsAiOnly;
+                var delay = activePolling ? TimeSpan.FromSeconds(5) : TimeSpan.FromSeconds(60);
+                await Task.Delay(delay, ct).ConfigureAwait(false);
+
                 if (_disposed)
                 {
                     break;
                 }
 
-                await PollServiceRuntimeGuardEventsOnceAsync(ct).ConfigureAwait(false);
+                if (_isServiceRuntimeGuardsActive && !_isServiceRuntimeGuardsAiOnly)
+                {
+                    await PollServiceRuntimeGuardEventsOnceAsync(ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    await ProbeServiceRuntimeGuardsAsync(startFallbackOnFailure: false, ct).ConfigureAwait(false);
+                }
             }
         }
         catch (OperationCanceledException)
@@ -1255,106 +1439,267 @@ public sealed partial class ThreatShieldPageViewModel
         }
     }
 
+    private bool TryMarkRuntimeGuardEventIngested(Guid instanceId, string eventId)
+    {
+        var key = $"{instanceId:N}:{eventId}";
+        lock (_ingestedEventsGate)
+        {
+            if (!_ingestedRuntimeGuardEventKeys.Add(key))
+            {
+                return false;
+            }
+
+            _ingestedRuntimeGuardEventOrder.Enqueue(key);
+            while (_ingestedRuntimeGuardEventOrder.Count > MaxIngestedRuntimeGuardEventKeys)
+            {
+                var oldest = _ingestedRuntimeGuardEventOrder.Dequeue();
+                _ingestedRuntimeGuardEventKeys.Remove(oldest);
+            }
+
+            return true;
+        }
+    }
+
+    private void RecordRuntimeGuardPollFailure()
+    {
+        var failures = Interlocked.Increment(ref _consecutiveRuntimeGuardPollFailures);
+        if (failures >= ConsecutivePollFailureFallbackThreshold && _isServiceRuntimeGuardsActive && !_disposed)
+        {
+            _isServiceRuntimeGuardsActive = false;
+            _isServiceRuntimeGuardsAiOnly = false;
+            _serviceDownloadsWatching = false;
+            StartLocalRuntimeGuardWatchers();
+            EnsureServiceRuntimeGuardsLoopRunning();
+        }
+    }
+
     internal async Task PollServiceRuntimeGuardEventsOnceAsync(CancellationToken ct)
     {
-        if (_serviceClient is null || _disposed || !_isServiceRuntimeGuardsActive)
+        if (_serviceClient is null || _disposed || !_isServiceRuntimeGuardsActive || _isServiceRuntimeGuardsAiOnly)
         {
             return;
         }
 
+        var acquired = false;
         try
         {
-            var request = new RuntimeGuardsEventsRequest(
-                SinceSequence: _lastRuntimeGuardSequence > 0 ? _lastRuntimeGuardSequence : null,
-                Limit: 200,
-                IncludeAcknowledged: false);
-            var response = await _serviceClient
-                .SendAsync<RuntimeGuardsEventsResponse>(IpcCommandTypes.RuntimeGuardsEvents, request, ct)
-                .ConfigureAwait(false);
+            await _serviceRuntimeGuardsPollGate.WaitAsync(ct).ConfigureAwait(false);
+            acquired = true;
 
-            if (response is null)
+            if (_serviceClient is null || _disposed || !_isServiceRuntimeGuardsActive || _isServiceRuntimeGuardsAiOnly)
             {
                 return;
             }
 
-            if (response.LatestSequence > _lastRuntimeGuardSequence)
+            for (var iteration = 0; iteration < MaxRuntimeGuardDrainIterations; iteration++)
             {
-                _lastRuntimeGuardSequence = response.LatestSequence;
-            }
-
-            if (response.Events is null || response.Events.Count == 0)
-            {
-                return;
-            }
-
-            var ackIds = new List<string>(response.Events.Count);
-            foreach (var ev in response.Events)
-            {
-                if (_disposed)
+                if (_disposed || !_isServiceRuntimeGuardsActive || _isServiceRuntimeGuardsAiOnly)
                 {
-                    break;
+                    return;
                 }
 
-                if (!string.IsNullOrWhiteSpace(ev.Id))
+                var requestedSince = _lastRuntimeGuardSequence > 0 ? _lastRuntimeGuardSequence : (long?)null;
+                var request = new RuntimeGuardsEventsRequest(
+                    SinceSequence: requestedSince,
+                    Limit: RuntimeGuardEventsPageLimit,
+                    IncludeAcknowledged: false);
+                var response = await _serviceClient
+                    .SendAsync<RuntimeGuardsEventsResponse>(IpcCommandTypes.RuntimeGuardsEvents, request, ct)
+                    .ConfigureAwait(false);
+
+                if (response is null)
                 {
-                    ackIds.Add(ev.Id);
+                    RecordRuntimeGuardPollFailure();
+                    return;
                 }
 
-                if (string.Equals(ev.Guard, "downloads", StringComparison.OrdinalIgnoreCase) &&
-                    !string.IsNullOrWhiteSpace(ev.Sha256))
+                Interlocked.Exchange(ref _consecutiveRuntimeGuardPollFailures, 0);
+
+                var instanceChanged = response.InstanceId != Guid.Empty &&
+                                      _serviceRuntimeGuardsInstanceId != Guid.Empty &&
+                                      response.InstanceId != _serviceRuntimeGuardsInstanceId;
+                var sequenceRegressed = response.LatestSequence < _lastRuntimeGuardSequence;
+
+                if (response.InstanceId != Guid.Empty && _serviceRuntimeGuardsInstanceId == Guid.Empty)
                 {
-                    if (string.Equals(ev.Category, "downloads:hashed", StringComparison.OrdinalIgnoreCase) ||
-                        (!string.IsNullOrWhiteSpace(ev.FilePath) && File.Exists(ev.FilePath)))
+                    _serviceRuntimeGuardsInstanceId = response.InstanceId;
+                }
+
+                if (instanceChanged || sequenceRegressed)
+                {
+                    if (response.InstanceId != Guid.Empty)
                     {
-                        await InspectDownloadedFileHashAsync(ev.FilePath ?? string.Empty, ev.Sha256)
-                            .ConfigureAwait(false);
+                        _serviceRuntimeGuardsInstanceId = response.InstanceId;
+                    }
+
+                    _lastRuntimeGuardSequence = 0;
+
+                    // If we polled with a stale SinceSequence > 0, immediately re-query from 0
+                    // so events emitted after service restart are not missed.
+                    if (requestedSince is > 0)
+                    {
                         continue;
                     }
                 }
 
-                if (ev.Category.StartsWith("info:", StringComparison.OrdinalIgnoreCase))
+                var effectiveInstanceId = response.InstanceId != Guid.Empty
+                    ? response.InstanceId
+                    : _serviceRuntimeGuardsInstanceId;
+
+                if (response.Events is null || response.Events.Count == 0)
                 {
-                    _auditStore.RecordCleanCheck();
-                    continue;
+                    if (response.LatestSequence > _lastRuntimeGuardSequence)
+                    {
+                        _lastRuntimeGuardSequence = response.LatestSequence;
+                    }
+
+                    break;
                 }
 
-                if (_auditStore.IsTrusted(ev.Indicator))
+                var ackIds = new List<string>(response.Events.Count);
+                var highestProcessedSequence = _lastRuntimeGuardSequence;
+
+                foreach (var ev in response.Events)
                 {
-                    continue;
+                    if (_disposed)
+                    {
+                        break;
+                    }
+
+                    if (ev.Sequence > highestProcessedSequence)
+                    {
+                        highestProcessedSequence = ev.Sequence;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(ev.Id))
+                    {
+                        ackIds.Add(ev.Id);
+                        if (!TryMarkRuntimeGuardEventIngested(effectiveInstanceId, ev.Id))
+                        {
+                            continue;
+                        }
+                    }
+
+                    if (string.Equals(ev.Guard, "downloads", StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrWhiteSpace(ev.Sha256))
+                    {
+                        if (string.Equals(ev.Category, "downloads:hashed", StringComparison.OrdinalIgnoreCase) ||
+                            (!string.IsNullOrWhiteSpace(ev.FilePath) && File.Exists(ev.FilePath)))
+                        {
+                            await InspectDownloadedFileHashAsync(ev.FilePath ?? string.Empty, ev.Sha256)
+                                .ConfigureAwait(false);
+                            continue;
+                        }
+                    }
+
+                    if (string.Equals(ev.Guard, "ransomware", StringComparison.OrdinalIgnoreCase))
+                    {
+                        OnRansomwareAlert(new RansomwareAlert(
+                            ev.Indicator,
+                            ev.Detail,
+                            ev.FilePath ?? string.Empty,
+                            ev.SourceLabel));
+                        continue;
+                    }
+
+                    if (ev.Category.StartsWith("info:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _auditStore.RecordCleanCheck();
+                        continue;
+                    }
+
+                    if (_auditStore.IsTrusted(ev.Indicator))
+                    {
+                        continue;
+                    }
+
+                    _auditStore.RecordHit(
+                        ev.Indicator,
+                        ev.Category,
+                        ev.Decision,
+                        ev.SourceLabel,
+                        ev.Detail,
+                        ev.FilePath);
+
+                    var isCritical = string.Equals(ev.Severity, "critical", StringComparison.OrdinalIgnoreCase);
+                    var isHighOrCritical = isCritical ||
+                                           string.Equals(ev.Severity, "high", StringComparison.OrdinalIgnoreCase);
+                    if (isHighOrCritical)
+                    {
+                        var matchedIndicator = ev.Indicator;
+                        if (string.Equals(ev.Guard, "worm", StringComparison.OrdinalIgnoreCase))
+                        {
+                            LockTierAlertService.Show(
+                                "Suspected LAN lateral movement",
+                                $"{ev.SourceLabel}: {ev.Detail} Click to inspect.",
+                                onOpen: () => SelectLatestMatchingHit(matchedIndicator),
+                                page: typeof(ThreatShieldPageViewModel),
+                                critical: isCritical);
+                        }
+                        else if (string.Equals(ev.Guard, "persistence", StringComparison.OrdinalIgnoreCase))
+                        {
+                            LockTierAlertService.Show(
+                                "Persistence or hosts tamper detected",
+                                $"{ev.SourceLabel}: {ev.Detail} Click to inspect.",
+                                onOpen: () => SelectLatestMatchingHit(matchedIndicator),
+                                page: typeof(ThreatShieldPageViewModel),
+                                critical: isCritical);
+                        }
+                    }
                 }
 
-                _auditStore.RecordHit(
-                    ev.Indicator,
-                    ev.Category,
-                    ev.Decision,
-                    ev.SourceLabel,
-                    ev.Detail,
-                    ev.FilePath);
+                // Advance sequence ONLY to the highest ev.Sequence actually processed (never skip past Limit).
+                var advancedByEvents = highestProcessedSequence > _lastRuntimeGuardSequence;
+                if (advancedByEvents)
+                {
+                    _lastRuntimeGuardSequence = highestProcessedSequence;
+                }
+                else if (response.Events.Count < RuntimeGuardEventsPageLimit &&
+                         response.LatestSequence > _lastRuntimeGuardSequence)
+                {
+                    _lastRuntimeGuardSequence = response.LatestSequence;
+                }
+
+                if (ackIds.Count > 0 && !_disposed)
+                {
+                    try
+                    {
+                        await _serviceClient
+                            .SendAsync<RuntimeGuardsStatusDto>(
+                                IpcCommandTypes.RuntimeGuardsAcknowledge,
+                                new RuntimeGuardsAcknowledgeRequest(EventIds: ackIds, AcknowledgeAll: false),
+                                ct)
+                            .ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // Non-fatal; events will be skipped next poll via SinceSequence / dedupe set.
+                    }
+                }
+
+                // Drain in a loop while a full page was returned and cursor actually advanced.
+                if (response.Events.Count < RuntimeGuardEventsPageLimit || !advancedByEvents)
+                {
+                    break;
+                }
             }
-
-            if (ackIds.Count > 0 && !_disposed)
-            {
-                try
-                {
-                    await _serviceClient
-                        .SendAsync<RuntimeGuardsStatusDto>(
-                            IpcCommandTypes.RuntimeGuardsAcknowledge,
-                            new RuntimeGuardsAcknowledgeRequest(EventIds: ackIds, AcknowledgeAll: false),
-                            ct)
-                        .ConfigureAwait(false);
-                }
-                catch
-                {
-                    // Non-fatal; events will be skipped next poll via SinceSequence.
-                }
-            }
+        }
+        catch (ObjectDisposedException)
+        {
         }
         catch (OperationCanceledException)
         {
         }
         catch
         {
-            // Keep polling loop alive across transient IPC errors.
+            RecordRuntimeGuardPollFailure();
+        }
+        finally
+        {
+            if (acquired)
+            {
+                try { _serviceRuntimeGuardsPollGate.Release(); } catch (ObjectDisposedException) { }
+            }
         }
     }
 
@@ -1363,6 +1708,7 @@ public sealed partial class ThreatShieldPageViewModel
         if (Dispatcher.UIThread.CheckAccess())
         {
             OnPropertyChanged(nameof(IsServiceRuntimeGuardsActive));
+            OnPropertyChanged(nameof(IsServiceRuntimeGuardsAiOnly));
             OnPropertyChanged(nameof(RuntimeGuardsHostBadge));
             OnPropertyChanged(nameof(IsDownloadsWatching));
             OnPropertyChanged(nameof(RealtimeGuardBadge));
@@ -1373,6 +1719,7 @@ public sealed partial class ThreatShieldPageViewModel
             {
                 if (_disposed) return;
                 OnPropertyChanged(nameof(IsServiceRuntimeGuardsActive));
+                OnPropertyChanged(nameof(IsServiceRuntimeGuardsAiOnly));
                 OnPropertyChanged(nameof(RuntimeGuardsHostBadge));
                 OnPropertyChanged(nameof(IsDownloadsWatching));
                 OnPropertyChanged(nameof(RealtimeGuardBadge));

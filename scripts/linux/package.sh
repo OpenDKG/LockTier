@@ -205,8 +205,34 @@ DOTNET_LIC_DIR="$STAGE/usr/share/doc/locktier-firewall/dotnet"
 mkdir -p "$DOTNET_LIC_DIR"
 [[ -f "$ROOT/packaging/licenses/dotnet/DOTNET-LIBRARY-LICENSE.txt" ]] && \
   install -m 0644 "$ROOT/packaging/licenses/dotnet/DOTNET-LIBRARY-LICENSE.txt" "$DOTNET_LIC_DIR/DOTNET-LIBRARY-LICENSE.txt"
+resolve_dotnet_runtime_pack_version() {
+  local deps_json=$1 rid=$2
+  [[ -f "$deps_json" ]] || return 0
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -I - "$deps_json" "$rid" <<'PY' 2>/dev/null || true
+import json, sys
+deps_path, rid = sys.argv[1], sys.argv[2].lower()
+prefix = f"runtimepack.microsoft.netcore.app.runtime.{rid}/"
+with open(deps_path, "r", encoding="utf-8") as fh:
+    data = json.load(fh)
+for key in data.get("libraries", {}):
+    if key.lower().startswith(prefix):
+        print(key.split("/", 1)[1])
+        break
+PY
+  else
+    sed -n -E "s/.*\"runtimepack\.Microsoft\.NETCore\.App\.Runtime\.${rid}\/([^\"]+)\".*/\1/p" "$deps_json" | head -n 1 || true
+  fi
+}
+
 NUGET_ROOT="${NUGET_PACKAGES:-$HOME/.nuget/packages}"
-DOTNET_PACK_DIR=$(find "$NUGET_ROOT/microsoft.netcore.app.runtime.${RID:-linux-x64}" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)
+DOTNET_RUNTIME_VER=$(resolve_dotnet_runtime_pack_version "$PAYLOAD/LockTier.deps.json" "${RID:-linux-x64}")
+DOTNET_PACK_DIR=""
+if [[ -n "$DOTNET_RUNTIME_VER" && -d "$NUGET_ROOT/microsoft.netcore.app.runtime.${RID:-linux-x64}/$DOTNET_RUNTIME_VER" ]]; then
+  DOTNET_PACK_DIR="$NUGET_ROOT/microsoft.netcore.app.runtime.${RID:-linux-x64}/$DOTNET_RUNTIME_VER"
+elif [[ -n "$DOTNET_RUNTIME_VER" ]]; then
+  DOTNET_PACK_DIR=$(find "$NUGET_ROOT" -maxdepth 2 -type d -iname "$DOTNET_RUNTIME_VER" -path "*microsoft.netcore.app.runtime.${RID:-linux-x64}*" 2>/dev/null | head -n 1 || true)
+fi
 for dotnet_notice in LICENSE.TXT THIRD-PARTY-NOTICES.TXT; do
   if [[ -n "$DOTNET_PACK_DIR" && -f "$DOTNET_PACK_DIR/$dotnet_notice" ]]; then
     install -m 0644 "$DOTNET_PACK_DIR/$dotnet_notice" "$DOTNET_LIC_DIR/$dotnet_notice"
@@ -291,7 +317,7 @@ build_deb() {
   installed_size=$(du -sk --exclude=DEBIAN "$STAGE" | cut -f1)
   sed -e "s#@VERSION@#$VERSION#" -e "s#@ARCH@#$DEB_ARCH#" -e "s#@INSTALLED_SIZE@#$installed_size#" \
       -e "s#@SHLIBS_DEPENDS@#$DEPENDS#" "$PKG/debian/control.in" >"$STAGE/DEBIAN/control"
-  for script in postinst prerm postrm; do
+  for script in preinst postinst prerm postrm; do
     sh -n "$PKG/debian/$script"
     install -m 0755 "$PKG/debian/$script" "$STAGE/DEBIAN/$script"
   done
@@ -328,7 +354,7 @@ build_rpm() {
   [[ -f "$PAYLOAD/bpf/locktier-bpf-events" ]] || bpf_line='/@IF_BPF@/d'
   sed -e "s|@VERSION@|${VERSION//\~/_}|" -e "s|@ARCH@|$DEB_ARCH|" -e "s|@STAGE@|$STAGE|" -e "s|@PKG@|$PKG|" \
       -e "$bpf_line" "$PKG/nfpm.yaml.in" >"$cfg"
-  for script in postinstall preremove postremove; do sh -n "$PKG/rpm/$script"; done
+  for script in pretrans postinstall preremove postremove; do sh -n "$PKG/rpm/$script"; done
   log "nfpm package -p rpm -> $OUT"
   nfpm package -f "$cfg" -p rpm -t "$OUT/"
 }

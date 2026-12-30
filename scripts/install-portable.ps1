@@ -97,11 +97,32 @@ if ([string]::IsNullOrWhiteSpace($version)) {
 }
 
 $packageRoot = Split-Path -Parent $sourceItem.FullName
+$serviceRoot = if ($hasService) { Split-Path -Parent (Get-Item -LiteralPath $ServiceSource).FullName } else { $null }
+$hasDistinctServiceRoot = $hasService -and (-not [string]::IsNullOrWhiteSpace($serviceRoot)) -and
+    (-not [string]::Equals(
+        [IO.Path]::GetFullPath($serviceRoot).TrimEnd('\', '/'),
+        [IO.Path]::GetFullPath($packageRoot).TrimEnd('\', '/'),
+        [StringComparison]::OrdinalIgnoreCase))
 
 $dllFiles = @(Get-ChildItem -LiteralPath $packageRoot -Filter "*.dll" -File -ErrorAction SilentlyContinue)
 $runtimeConfigFiles = @(Get-ChildItem -LiteralPath $packageRoot -File -ErrorAction SilentlyContinue | Where-Object {
     $_.Name -like "*.deps.json" -or $_.Name -like "*.runtimeconfig.json" -or $_.Name -ieq "payload-sha256.json"
 })
+$serviceDllFiles = @()
+$serviceRuntimeConfigFiles = @()
+if ($hasDistinctServiceRoot) {
+    $existingDllNames = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($d in $dllFiles) { [void]$existingDllNames.Add($d.Name) }
+    $serviceDllFiles = @(Get-ChildItem -LiteralPath $serviceRoot -Filter "*.dll" -File -ErrorAction SilentlyContinue | Where-Object {
+        $_.Name -like "LockTier.Service*" -or -not $existingDllNames.Contains($_.Name)
+    })
+    $existingCfgNames = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($c in $runtimeConfigFiles) { [void]$existingCfgNames.Add($c.Name) }
+    $serviceRuntimeConfigFiles = @(Get-ChildItem -LiteralPath $serviceRoot -File -ErrorAction SilentlyContinue | Where-Object {
+        ($_.Name -like "*.deps.json" -or $_.Name -like "*.runtimeconfig.json" -or $_.Name -ieq "payload-sha256.json") -and
+        ($_.Name -like "LockTier.Service*" -or -not $existingCfgNames.Contains($_.Name))
+    })
+}
 $companionExes = @()
 foreach ($companion in "locktier.exe", "locktier-neurald.exe", "LockTier.McpGuard.exe", "membridged.exe", "membridge-mcp.exe") {
     $companionSrc = Join-Path $packageRoot $companion
@@ -176,6 +197,9 @@ if ($RequireSignedRelease -or (Test-Path -LiteralPath $localSig -PathType Leaf))
         $allBinariesToVerify = @($sourceItem.FullName)
         if ($hasService) { $allBinariesToVerify += $ServiceSource }
         foreach ($dll in $dllFiles) { $allBinariesToVerify += $dll.FullName }
+        foreach ($cfg in $runtimeConfigFiles) { $allBinariesToVerify += $cfg.FullName }
+        foreach ($sDll in $serviceDllFiles) { $allBinariesToVerify += $sDll.FullName }
+        foreach ($sCfg in $serviceRuntimeConfigFiles) { $allBinariesToVerify += $sCfg.FullName }
         foreach ($comp in $companionExes) { $allBinariesToVerify += $comp.FullName }
 
         foreach ($binPath in $allBinariesToVerify) {
@@ -236,6 +260,14 @@ if ($hasService) {
     $serviceHash = (Get-FileHash $ServiceSource -Algorithm SHA256).Hash
     Copy-Item $ServiceSource $serviceTarget -Force
     [void]$managedFiles.Add("LockTier.Service.exe")
+    foreach ($sDll in $serviceDllFiles) {
+        Copy-Item -LiteralPath $sDll.FullName -Destination (Join-Path $InstallDir $sDll.Name) -Force
+        [void]$managedFiles.Add($sDll.Name)
+    }
+    foreach ($sCfg in $serviceRuntimeConfigFiles) {
+        Copy-Item -LiteralPath $sCfg.FullName -Destination (Join-Path $InstallDir $sCfg.Name) -Force
+        [void]$managedFiles.Add($sCfg.Name)
+    }
 }
 
 $manifest = [ordered]@{

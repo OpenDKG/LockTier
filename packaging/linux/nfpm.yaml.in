@@ -88,3 +88,5 @@ rpm:
   summary: Network and AI agent security (desktop app + locktierd service)
   group: Applications/Internet
   compression: xz
+  scripts:
+    pretrans: "@PKG@/rpm/pretrans"

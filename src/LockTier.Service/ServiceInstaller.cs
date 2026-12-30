@@ -27,7 +27,8 @@ internal static class ServiceInstaller
         bool enableShield = false,
         bool enablePrivacy = false,
         string? payloadManifestPath = null,
-        string? expectedManifestSha256 = null)
+        string? expectedManifestSha256 = null,
+        string? clientDirectory = null)
     {
         if (!IsAdministrator())
         {
@@ -250,7 +251,12 @@ internal static class ServiceInstaller
 
         // Pin trusted client + service hashes AFTER replacing target so trusted-clients.json always
         // records the newly installed LockTier.Service.exe SHA-256 instead of the previous version.
-        WriteTrustedClientHashes(Path.GetDirectoryName(source), target);
+        var clientHashDir = !string.IsNullOrWhiteSpace(clientDirectory) &&
+                            Directory.Exists(clientDirectory) &&
+                            !MachineStateSecurity.IsReparsePointInPath(clientDirectory)
+            ? clientDirectory
+            : Path.GetDirectoryName(source);
+        WriteTrustedClientHashes(clientHashDir, target);
 
         if (RunSc($"query {ServiceInfo.ServiceName}") != 0)
         {
@@ -980,16 +986,27 @@ internal static class ServiceInstaller
                 "Verified payload-sha256.json manifest is missing or unsafe; refusing to copy unverified DLLs from a user-writable directory into Program Files.");
         }
 
-        byte[] manifestBytes = File.ReadAllBytes(manifestPath);
-        if (!string.IsNullOrWhiteSpace(expectedManifestSha256))
+        // P0-1: NEVER trust an unauthenticated payload-sha256.json in a user-writable directory.
+        // Fail closed when the caller did not supply an expected SHA-256 digest for the manifest.
+        if (string.IsNullOrWhiteSpace(expectedManifestSha256))
         {
-            var expectedHash = Convert.FromHexString(expectedManifestSha256.Trim());
-            var actualHash = SHA256.HashData(manifestBytes);
-            if (actualHash.Length != expectedHash.Length ||
-                !CryptographicOperations.FixedTimeEquals(actualHash, expectedHash))
-            {
-                throw new IOException("payload-sha256.json failed SHA-256 verification against the installer digest.");
-            }
+            throw new IOException(
+                "Expected SHA-256 digest for payload-sha256.json is missing; refusing to trust an unauthenticated manifest in a user-writable directory.");
+        }
+
+        var trimmedExpectedManifestHash = expectedManifestSha256.Trim();
+        if (trimmedExpectedManifestHash.Length != 64 || !trimmedExpectedManifestHash.All(Uri.IsHexDigit))
+        {
+            throw new IOException("Expected SHA-256 digest for payload-sha256.json is malformed.");
+        }
+
+        byte[] manifestBytes = File.ReadAllBytes(manifestPath);
+        var expectedHash = Convert.FromHexString(trimmedExpectedManifestHash);
+        var actualHash = SHA256.HashData(manifestBytes);
+        if (actualHash.Length != expectedHash.Length ||
+            !CryptographicOperations.FixedTimeEquals(actualHash, expectedHash))
+        {
+            throw new IOException("payload-sha256.json failed SHA-256 verification against the installer digest.");
         }
 
         var rawManifest = JsonSerializer.Deserialize<Dictionary<string, string>>(manifestBytes);
@@ -1046,7 +1063,7 @@ internal static class ServiceInstaller
                 throw new IOException($"Manifest entry escapes root directory: '{relForward}'.");
             }
 
-            if (!File.Exists(srcFile) || IsReparsePoint(srcFile) || IsReparsePointInPath(dstFile))
+            if (!File.Exists(srcFile) || IsReparsePointInPath(srcFile) || IsReparsePointInPath(dstFile))
             {
                 throw new IOException($"Required service runtime file is missing or unsafe: '{relForward}'.");
             }
@@ -1081,7 +1098,7 @@ internal static class ServiceInstaller
         foreach (var existingFile in Directory.EnumerateFiles(targetDirectory, "*", SearchOption.AllDirectories))
         {
             var rel = Path.GetRelativePath(targetDirectory, existingFile);
-            if (!stagedRelativeFiles.Contains(rel) && !IsReparsePoint(existingFile))
+            if (!stagedRelativeFiles.Contains(rel) && !IsReparsePointInPath(existingFile))
             {
                 try { File.Delete(existingFile); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             }

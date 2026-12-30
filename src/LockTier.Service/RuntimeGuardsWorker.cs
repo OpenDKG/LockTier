@@ -28,26 +28,26 @@ public sealed partial class RuntimeGuardsWorker(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        controller.StartWatchers();
-
         try
         {
-            await Task.Run(() => controller.RunPersistenceCheck(), stoppingToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            return;
-        }
-        catch (Exception ex)
-        {
-            LogInitialPersistenceFailed(logger, ex);
-        }
+            controller.StartWatchers();
 
-        var lastRevision = -1L;
-        var lastPersistenceUtc = DateTimeOffset.UtcNow;
+            try
+            {
+                await Task.Run(() => controller.RunPersistenceCheck(), stoppingToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                LogInitialPersistenceFailed(logger, ex);
+            }
 
-        try
-        {
+            var lastRevision = -1L;
+            var lastPersistenceUtc = DateTimeOffset.UtcNow;
+
             using var timer = new PeriodicTimer(SnapshotPollInterval);
             while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
             {

@@ -73,7 +73,7 @@ public sealed class ThreatShieldDashboardTests
     public async Task DownloadsThreatWatcher_filters_extensions_and_computes_sha256()
     {
         Assert.True(DownloadsThreatWatcher.IsWatchedFile(@"C:\Users\demo\Downloads\installer.exe"));
-        Assert.True(DownloadsThreatWatcher.IsWatchedFile("/home/user/Downloads/payload.sh"));
+        Assert.True(DownloadsThreatWatcher.IsWatchedFile("/Users/demo/Downloads/payload.sh"));
         Assert.False(DownloadsThreatWatcher.IsWatchedFile(@"C:\Users\demo\Downloads\photo.png"));
         Assert.False(DownloadsThreatWatcher.IsWatchedFile(@"C:\Users\demo\Downloads\file.crdownload"));
 

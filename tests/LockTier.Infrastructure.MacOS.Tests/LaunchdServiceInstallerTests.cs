@@ -182,6 +182,122 @@ public sealed class LaunchdServiceInstallerTests
     }
 
     [Theory]
+    [InlineData("locktierd", true)]
+    [InlineData("locktierd.dll", true)]
+    [InlineData("locktierd.deps.json", true)]
+    [InlineData("locktierd.runtimeconfig.json", true)]
+    [InlineData("LockTier.Core.dll", true)]
+    [InlineData("LockTier.Contracts.dll", true)]
+    [InlineData("LockTier.Infrastructure.MacOS.dll", true)]
+    [InlineData("LockTier.Service.Hosting.dll", true)]
+    [InlineData("libcoreclr.dylib", true)]
+    [InlineData("libe_sqlite3.dylib", true)]
+    [InlineData("System.Private.CoreLib.dll", true)]
+    [InlineData("LockTier", false)]
+    [InlineData("LockTier.dll", false)]
+    [InlineData("LockTier.deps.json", false)]
+    [InlineData("LockTier.runtimeconfig.json", false)]
+    [InlineData("Avalonia.Base.dll", false)]
+    [InlineData("Avalonia.Controls.dll", false)]
+    [InlineData("libAvaloniaNative.dylib", false)]
+    [InlineData("libSkiaSharp.dylib", false)]
+    [InlineData("SkiaSharp.dll", false)]
+    [InlineData("libHarfBuzzSharp.dylib", false)]
+    [InlineData("HarfBuzzSharp.dll", false)]
+    [InlineData("locktier-neurald", false)]
+    [InlineData("libonnxruntime.dylib", false)]
+    [InlineData("libonnxruntime.1.20.0.dylib", false)]
+    [InlineData("locktier-sysext", false)]
+    [InlineData("libLockTierSysext.dylib", false)]
+    [InlineData("locktier", false)]
+    [InlineData("LockTier.McpGuard", false)]
+    [InlineData("LockTier.McpGuard.dll", false)]
+    [InlineData("LockTier.McpGuard.deps.json", false)]
+    [InlineData("membridge", false)]
+    [InlineData("membridge.dll", false)]
+    public void StageFilterExcludesDesktopAndCompanionBloatAndKeepsServiceRuntime(string fileName, bool expected)
+    {
+        Assert.Equal(expected, LaunchdServiceInstaller.ShouldStageHelperFile(fileName));
+    }
+
+    [Fact]
+    public void InstallStageExcludesAvaloniaDesktopNeuraldSysextAndCompanionBloat()
+    {
+        using var temp = new TempDirectory();
+        var layout = Layout(temp);
+        var bundle = Path.Combine(temp.Path, "LockTier.app", "Contents", "MacOS");
+        Directory.CreateDirectory(bundle);
+
+        var keptFiles = new[]
+        {
+            "locktierd",
+            "locktierd.dll",
+            "locktierd.deps.json",
+            "locktierd.runtimeconfig.json",
+            "LockTier.Core.dll",
+            "libcoreclr.dylib",
+        };
+        var excludedFiles = new[]
+        {
+            "LockTier",
+            "LockTier.dll",
+            "LockTier.deps.json",
+            "LockTier.runtimeconfig.json",
+            "Avalonia.Base.dll",
+            "libSkiaSharp.dylib",
+            "libHarfBuzzSharp.dylib",
+            "locktier-neurald",
+            "libonnxruntime.dylib",
+            "locktier-sysext",
+            "libLockTierSysext.dylib",
+            "LockTier.McpGuard",
+            "LockTier.McpGuard.dll",
+            "membridge",
+        };
+
+        foreach (var file in keptFiles.Concat(excludedFiles))
+        {
+            File.WriteAllText(Path.Combine(bundle, file), file);
+        }
+
+        var exe = Path.Combine(bundle, "locktierd");
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(exe, PrivilegedHelperLayout.ExecutableMode);
+        }
+
+        var runner = new FakeRunner()
+            .On("launchctl print", "Could not find service", 113)
+            .On("stat", arguments =>
+            {
+                var lines = arguments.Skip(2).Where(path => File.Exists(path) || Directory.Exists(path)).Select(path =>
+                {
+                    var isDir = Directory.Exists(path);
+                    var mode = isDir ? "40755" : path.EndsWith("locktierd", StringComparison.Ordinal) ? "100755" : "100644";
+                    return $"0 0 {mode} {path}";
+                });
+                return new ProcessResult(0, string.Join('\n', lines), string.Empty);
+            });
+
+        var installer = new LaunchdServiceInstaller(runner, layout, () => true, () => 501);
+        var error = new StringWriter();
+        var code = installer.Install(exe, TextWriter.Null, error);
+
+        Assert.Equal(0, code);
+        Assert.Equal(string.Empty, error.ToString());
+
+        foreach (var kept in keptFiles)
+        {
+            Assert.True(File.Exists(Path.Combine(layout.HelperDirectory, kept)), $"Expected {kept} to be staged in HelperDirectory.");
+        }
+
+        foreach (var excluded in excludedFiles)
+        {
+            Assert.False(File.Exists(Path.Combine(layout.HelperDirectory, excluded)), $"Expected {excluded} to be excluded from HelperDirectory.");
+        }
+    }
+
+    [Theory]
     [InlineData("501", null, 501u)]
     [InlineData(null, 502u, 502u)]
     [InlineData("0", 501u, 501u)]

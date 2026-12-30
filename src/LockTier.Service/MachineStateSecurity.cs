@@ -275,7 +275,7 @@ internal static class MachineStateSecurity
         }
     }
 
-    public static void EnsureProtectedInstallDirectory(string directoryPath)
+    public static void EnsureProtectedInstallDirectory(string directoryPath, bool deepAudit = true)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -288,11 +288,16 @@ internal static class MachineStateSecurity
                 $"Refusing to register or harden '{directoryPath}' as a protected service directory: it is outside Program Files\\LockTier or contains a reparse point.");
         }
 
+        if (!deepAudit && IsProtectedInstallRootHardened(directoryPath))
+        {
+            return;
+        }
+
         EnsureDirectory(directoryPath, usersMayRead: true);
         HardenDirectoryTree(directoryPath, usersMayRead: true);
     }
 
-    public static void EnsureServiceImage()
+    public static void EnsureServiceImage(bool deepAudit = true)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -304,11 +309,129 @@ internal static class MachineStateSecurity
             throw new IOException($"Refusing to harden '{ServiceDirectory}' because a junction or symbolic link was detected in its path.");
         }
 
+        if (!deepAudit && IsProtectedInstallRootHardened(ServiceDirectory))
+        {
+            return;
+        }
+
         // Users get ReadAndExecute only (NO write) so non-elevated uninstall-locktier.ps1 can
         // inspect C:\Program Files\LockTier\Service\LockTier.Service.exe instead of falling back
         // to user-writable %LOCALAPPDATA%.
         EnsureDirectory(ServiceDirectory, usersMayRead: true);
         HardenDirectoryTree(ServiceDirectory, usersMayRead: true);
+    }
+
+    /// <summary>
+    /// Fast synchronous boot check for a Program Files service/install root: verifies ACL
+    /// protection, SYSTEM/Administrators ownership, non-writable Users rights (ReadAndExecute
+    /// only), and zero top-level reparse points so the recursive ~300-file tree walk can be
+    /// deferred to <see cref="ServicePlatform.ScheduleDeepMachineStateAudit"/>.
+    /// </summary>
+    internal static bool IsProtectedInstallRootHardened(string directory)
+    {
+        if (!OperatingSystem.IsWindows() || !Directory.Exists(directory) || IsReparsePointInPath(directory))
+        {
+            return false;
+        }
+
+        try
+        {
+            var info = new DirectoryInfo(directory);
+            var security = info.GetAccessControl();
+            if (!security.AreAccessRulesProtected)
+            {
+                return false;
+            }
+
+            var owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            var systemSid = SystemSid();
+            var adminsSid = AdministratorsSid();
+            var usersSid = UsersSid();
+            if (owner is null || (!owner.Equals(systemSid) && !owner.Equals(adminsSid)))
+            {
+                return false;
+            }
+
+            var hasSystemFull = false;
+            var hasAdminsFull = false;
+            var allowedUsersRights = FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize;
+            var rules = security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier));
+            foreach (AuthorizationRule rawRule in rules)
+            {
+                if (rawRule is not FileSystemAccessRule rule)
+                {
+                    continue;
+                }
+
+                if (rule.AccessControlType != AccessControlType.Allow)
+                {
+                    return false;
+                }
+
+                var sid = rule.IdentityReference as SecurityIdentifier;
+                if (sid is null)
+                {
+                    return false;
+                }
+
+                if (sid.Equals(systemSid))
+                {
+                    if ((rule.FileSystemRights & FileSystemRights.FullControl) == FileSystemRights.FullControl)
+                    {
+                        hasSystemFull = true;
+                    }
+                }
+                else if (sid.Equals(adminsSid))
+                {
+                    if ((rule.FileSystemRights & FileSystemRights.FullControl) == FileSystemRights.FullControl)
+                    {
+                        hasAdminsFull = true;
+                    }
+                }
+                else if (sid.Equals(usersSid))
+                {
+                    if ((rule.FileSystemRights & ~allowedUsersRights) != 0)
+                    {
+                        return false;
+                    }
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            if (!hasSystemFull || !hasAdminsFull)
+            {
+                return false;
+            }
+
+            var options = new EnumerationOptions
+            {
+                RecurseSubdirectories = false,
+                AttributesToSkip = FileAttributes.None,
+                IgnoreInaccessible = false,
+            };
+            foreach (var entry in Directory.EnumerateFileSystemEntries(directory, "*", options))
+            {
+                try
+                {
+                    if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0)
+                    {
+                        return false;
+                    }
+                }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                {
+                }
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PrivilegeNotHeldException)
+        {
+            return false;
+        }
     }
 
     private static void HardenDirectoryTree(

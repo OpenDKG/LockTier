@@ -32,6 +32,33 @@ public sealed class PackagingManifestTests
         Assert.Contains(entry, line => Normalize(line) == "type: tree");
     }
 
+    [Fact]
+    public void Upgrade_scripts_safely_remove_legacy_locktierd_directory_without_following_symlinks()
+    {
+        var repoRoot = RepoRoot();
+        var preinst = File.ReadAllText(Path.Combine(repoRoot, "packaging", "linux", "debian", "preinst"));
+        var pretrans = File.ReadAllText(Path.Combine(repoRoot, "packaging", "linux", "rpm", "pretrans"));
+        var nfpm = File.ReadAllText(Path.Combine(repoRoot, "packaging", "linux", "nfpm.yaml.in"));
+        var lintian = File.ReadAllText(Path.Combine(repoRoot, "packaging", "linux", "debian", "lintian-overrides"));
+        var packageSh = File.ReadAllText(Path.Combine(repoRoot, "scripts", "linux", "package.sh"));
+        var smokeSh = File.ReadAllText(Path.Combine(repoRoot, "scripts", "linux", "smoke-install.sh"));
+
+        Assert.Contains("/usr/lib/locktier-firewall/locktierd", preinst, StringComparison.Ordinal);
+        Assert.Contains("[ -d \"$LEGACY_DAEMON_DIR\" ] && [ ! -L \"$LEGACY_DAEMON_DIR\" ]", preinst, StringComparison.Ordinal);
+        Assert.Contains("rm -rf -- \"$LEGACY_DAEMON_DIR\"", preinst, StringComparison.Ordinal);
+
+        Assert.Contains("/usr/lib/locktier-firewall/locktierd", pretrans, StringComparison.Ordinal);
+        Assert.Contains("[ -d \"$LEGACY_DAEMON_DIR\" ] && [ ! -L \"$LEGACY_DAEMON_DIR\" ]", pretrans, StringComparison.Ordinal);
+        Assert.Contains("rm -rf -- \"$LEGACY_DAEMON_DIR\"", pretrans, StringComparison.Ordinal);
+
+        Assert.Contains("pretrans: \"@PKG@/rpm/pretrans\"", nfpm, StringComparison.Ordinal);
+        Assert.DoesNotContain("*locktierd/libSystem.IO.Compression.Native.so*", lintian, StringComparison.Ordinal);
+        Assert.Contains("for script in preinst postinst prerm postrm;", packageSh, StringComparison.Ordinal);
+        Assert.Contains("LockTier.deps.json", packageSh, StringComparison.Ordinal);
+        Assert.DoesNotContain("sort -V | tail -n 1", packageSh, StringComparison.Ordinal);
+        Assert.Contains("reported one or more FAIL checks", smokeSh, StringComparison.Ordinal);
+    }
+
     private static string Normalize(string line) => line.Trim().TrimStart('-').Trim();
 
     private static List<string> FindContentsEntry(string[] lines, string dstLine)
@@ -49,7 +76,9 @@ public sealed class PackagingManifestTests
         return lines[start..Math.Min(index + 2, lines.Length - 1)].ToList();
     }
 
-    private static string ManifestPath()
+    private static string ManifestPath() => Path.Combine(RepoRoot(), "packaging", "linux", "nfpm.yaml.in");
+
+    private static string RepoRoot()
     {
         var directoryInfo = new DirectoryInfo(AppContext.BaseDirectory);
         while (directoryInfo is not null && !File.Exists(Path.Combine(directoryInfo.FullName, "LockTier.sln")))
@@ -58,6 +87,6 @@ public sealed class PackagingManifestTests
         }
 
         Assert.NotNull(directoryInfo);
-        return Path.Combine(directoryInfo!.FullName, "packaging", "linux", "nfpm.yaml.in");
+        return directoryInfo!.FullName;
     }
 }

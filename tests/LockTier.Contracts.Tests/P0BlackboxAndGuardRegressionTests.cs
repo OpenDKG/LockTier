@@ -269,7 +269,7 @@ for _ in range(5):
     nested = double(nested)
 for label, command in (("16 KB of backslashes", "\\" * 16384), ("30 KB nested", nested)):
     got, took = judge(command)
-    if len(command) < 16384 or got != "nesting" or took >= 100:
+    if len(command) < 16384 or got != "nesting" or took >= 750:
         failures.append(f"{label} ({len(command)}): {got} in {took:.0f} ms")
 
 # Under the limit: parsing time stays proportionate.

@@ -70,14 +70,17 @@ jobs:
           $guardProj = Get-ChildItem -Path $guardDir -Recurse -Filter "*McpGuard.csproj" | Select-Object -First 1
           if (-not $guardProj) { throw 'McpGuard csproj not found in companion repo' }
           dotnet publish $guardProj.FullName -c Release -r win-x64 --self-contained true `
+            -p:AssemblyName=LockTier.McpGuard `
             -p:PublishSingleFile=false -p:DebugType=None -p:DebugSymbols=false `
+            -p:AllowedReferenceRelatedFileExtensions=none `
             -o "$companionDir/mcp-guard"
           if ($LASTEXITCODE -ne 0) { throw 'Failed to publish LockTier.McpGuard' }
-          if (-not (Test-Path "$companionDir/mcp-guard/LockTier.McpGuard.exe")) {
-            $guardExe = Get-ChildItem -Path "$companionDir/mcp-guard" -Filter "*.exe" | Select-Object -First 1
-            if (-not $guardExe) { throw 'Published McpGuard executable not found' }
-            Rename-Item -LiteralPath $guardExe.FullName -NewName "LockTier.McpGuard.exe" -Force
+          Remove-Item -LiteralPath "$companionDir/mcp-guard/createdump.exe" -Force -ErrorAction SilentlyContinue
+          if (-not (Test-Path -LiteralPath "$companionDir/mcp-guard/LockTier.McpGuard.exe" -PathType Leaf)) {
+            throw 'Published LockTier.McpGuard.exe not found'
           }
+          & "$companionDir/mcp-guard/LockTier.McpGuard.exe" --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "LockTier.McpGuard.exe --help smoke test failed (exit $LASTEXITCODE)" }
       - name: Build bundled membridged companion (win-x64, SHA-pinned, isolated)
         run: |
           $companionDir = "$PWD/artifacts/publish/companions"
@@ -238,6 +241,17 @@ jobs:
             'artifacts/publish/companions/membridged.exe',
             'artifacts/publish/companions/membridge-mcp.exe'
           )
+          $firstPartyDlls = @(
+            'artifacts/publish/win-x64',
+            'artifacts/publish/service',
+            'artifacts/publish/companions/cli',
+            'artifacts/publish/companions/mcp-guard'
+          ) | Where-Object { Test-Path $_ } | ForEach-Object {
+            Get-ChildItem -LiteralPath $_ -File -Filter '*.dll' |
+              Where-Object { $_.Name -like 'LockTier*.dll' -or $_.Name -ieq 'locktier.dll' } |
+              Select-Object -ExpandProperty FullName
+          }
+          $targets = @($targets) + @($firstPartyDlls) | Select-Object -Unique
           foreach ($t in $targets) {
             if (Test-Path $t) {
               & $signtool sign /sha1 $thumb /fd sha256 /tr http://time.certum.pl /td sha256 /d 'LockTier' /du 'https://opendkg.org/locktier/' $t

@@ -45,7 +45,7 @@
                                                      Foreground="{DynamicResource LockTier.TextSecondary}" />
                 </Border>
                 <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="10" Padding="8,2" Margin="0,0,0,2" VerticalAlignment="Center"
-                        ToolTip.Tip="Indicates whether Layers 5-8 runtime guards run 24/7 inside the background LockTier service or locally inside this desktop session">
+                        ToolTip.Tip="Indicates whether Layers 5-8 runtime guards run 24/7 inside the background LockTier service, locally in this desktop session, or are disabled in the AI-Only profile">
                   <controls:LockTierSelectableTextBlock Text="{Binding RuntimeGuardsHostBadge}" FontSize="9" FontWeight="SemiBold"
                                                      Classes.tone-ok="{Binding IsServiceRuntimeGuardsActive}"
                                                      Classes.tone-idle="{Binding !IsServiceRuntimeGuardsActive}" />

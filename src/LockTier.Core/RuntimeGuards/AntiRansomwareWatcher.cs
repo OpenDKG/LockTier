@@ -3,6 +3,8 @@ using System.Collections.Concurrent;
 using System.IO;
 using System.Text.RegularExpressions;
 using System.Threading.Channels;
+using LockTier.Contracts;
+using LockTier.Core.RuntimeGuards;
 
 namespace LockTier.Presentation;
 
@@ -144,6 +146,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
     }
 
     private readonly Action<RansomwareAlert> _onAlert;
+    private readonly uint? _expectedUserUid;
     private readonly List<FileSystemWatcher> _watchers = new();
     private readonly ConcurrentQueue<DateTimeOffset> _renameTimestamps = new();
     private readonly ConcurrentQueue<DateTimeOffset> _genericExtTimestamps = new();
@@ -163,9 +166,13 @@ public sealed class AntiRansomwareWatcher : IDisposable
     private readonly Task? _changedWorkerTask;
     private bool _disposed;
 
-    public AntiRansomwareWatcher(Action<RansomwareAlert> onAlert, IEnumerable<string>? watchedPaths = null)
+    public AntiRansomwareWatcher(
+        Action<RansomwareAlert> onAlert,
+        IEnumerable<string>? watchedPaths = null,
+        uint? expectedUserUid = null)
     {
         _onAlert = onAlert ?? throw new ArgumentNullException(nameof(onAlert));
+        _expectedUserUid = expectedUserUid;
         var isDefaultRoots = watchedPaths is null;
         var roots = NormalizeAndDeduplicateRoots(
             watchedPaths ?? ResolveDefaultProtectedPaths(),
@@ -263,7 +270,40 @@ public sealed class AntiRansomwareWatcher : IDisposable
         return false;
     }
 
-    private static bool IsLikelyBenignRecoveryDoc(string fullPath)
+    private string? FindWatchedRootForPath(string fullPath)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath) || WatchedPaths.Count == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            var normalized = Path.GetFullPath(fullPath);
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            foreach (var root in WatchedPaths)
+            {
+                if (string.IsNullOrWhiteSpace(root))
+                {
+                    continue;
+                }
+
+                var trimmedRoot = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                var prefix = trimmedRoot + Path.DirectorySeparatorChar;
+                if (normalized.StartsWith(prefix, comparison))
+                {
+                    return trimmedRoot;
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return null;
+    }
+
+    private bool IsLikelyBenignRecoveryDoc(string fullPath)
     {
         if (IsUnmistakableRansomNoteFileName(fullPath))
         {
@@ -295,7 +335,17 @@ public sealed class AntiRansomwareWatcher : IDisposable
                 return true;
             }
 
-            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var fs = RuntimeGuardFileSafety.TryOpenSafeReadStream(
+                fullPath,
+                maxBytes: 65_536,
+                allowEmpty: false,
+                expectedRootDir: FindWatchedRootForPath(fullPath),
+                expectedUserUid: _expectedUserUid);
+            if (fs is null)
+            {
+                return false;
+            }
+
             using var reader = new StreamReader(fs, detectEncodingFromByteOrderMarks: true);
             var content = reader.ReadToEnd();
             var indicators = 0;
@@ -322,7 +372,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
         }
     }
 
-    private static bool IsValidDjvuDocument(string fullPath)
+    private bool IsValidDjvuDocument(string fullPath)
     {
         try
         {
@@ -332,7 +382,17 @@ public sealed class AntiRansomwareWatcher : IDisposable
             }
 
             Span<byte> magic = stackalloc byte[8];
-            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var fs = RuntimeGuardFileSafety.TryOpenSafeReadStream(
+                fullPath,
+                maxBytes: long.MaxValue,
+                allowEmpty: false,
+                expectedRootDir: FindWatchedRootForPath(fullPath),
+                expectedUserUid: _expectedUserUid);
+            if (fs is null)
+            {
+                return false;
+            }
+
             var read = fs.Read(magic);
             return read == 8 &&
                    magic[0] == (byte)'A' && magic[1] == (byte)'T' && magic[2] == (byte)'&' && magic[3] == (byte)'T' &&
@@ -380,7 +440,17 @@ public sealed class AntiRansomwareWatcher : IDisposable
 
             var toRead = (int)Math.Min(info.Length, EntropyProbeBytes);
             var probe = new byte[toRead];
-            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var fs = RuntimeGuardFileSafety.TryOpenSafeReadStream(
+                fullPath,
+                maxBytes: long.MaxValue,
+                allowEmpty: false,
+                expectedRootDir: FindWatchedRootForPath(fullPath),
+                expectedUserUid: _expectedUserUid);
+            if (fs is null)
+            {
+                return true;
+            }
+
             var read = fs.Read(probe, 0, toRead);
             if (read == 0)
             {
@@ -421,7 +491,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
         else if (!isRename && !IsBenignDevOrTempRename(fullPath))
         {
             if (IsKnownRansomwareExtension(fullPath) ||
-                (TrySampleFileEntropy(fullPath, out var createEntropy, out var createHeader, out var createHeaderLen, out _) &&
+                (TrySampleFileEntropy(fullPath, out var createEntropy, out var createHeader, out var createHeaderLen, out _, FindWatchedRootForPath(fullPath), _expectedUserUid) &&
                  createEntropy >= CorrelatedWriteEntropyFloor &&
                  !IsNaturallyCompressedWithValidHeader(fullPath, createHeader.AsSpan(0, createHeaderLen))))
             {
@@ -809,7 +879,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
             return null;
         }
 
-        if (!TrySampleFileEntropy(fullPath, out var entropy, out var headerBytes, out var headerLen, out var isValidText))
+        if (!TrySampleFileEntropy(fullPath, out var entropy, out var headerBytes, out var headerLen, out var isValidText, FindWatchedRootForPath(fullPath), _expectedUserUid))
         {
             return null;
         }
@@ -1003,33 +1073,8 @@ public sealed class AntiRansomwareWatcher : IDisposable
         return distinct.Count;
     }
 
-    private static bool ShouldSkipUnsafeOrCloudPlaceholderFile(string fullPath)
-    {
-        try
-        {
-            var attrs = File.GetAttributes(fullPath);
-            const FileAttributes SkipAttributes =
-                FileAttributes.ReparsePoint |
-                FileAttributes.Offline |
-                FileAttributes.Device |
-                FileAttributes.Directory;
-            if ((attrs & SkipAttributes) != 0)
-            {
-                return true;
-            }
-
-            if (OperatingSystem.IsWindows() && (((uint)attrs & WindowsCloudPlaceholderFlags) != 0))
-            {
-                return true;
-            }
-
-            return false;
-        }
-        catch
-        {
-            return true;
-        }
-    }
+    private static bool ShouldSkipUnsafeOrCloudPlaceholderFile(string fullPath) =>
+        RuntimeGuardFileSafety.IsUnsafeOrCloudPlaceholderPath(fullPath);
 
     internal static bool TrySampleFileEntropyForContainment(string fullPath, out double entropy)
     {
@@ -1163,7 +1208,14 @@ public sealed class AntiRansomwareWatcher : IDisposable
         return true;
     }
 
-    private static bool TrySampleFileEntropy(string fullPath, out double entropy, out byte[] header, out int headerLen, out bool isValidText)
+    private static bool TrySampleFileEntropy(
+        string fullPath,
+        out double entropy,
+        out byte[] header,
+        out int headerLen,
+        out bool isValidText,
+        string? expectedRootDir = null,
+        uint? expectedUserUid = null)
     {
         entropy = 0;
         header = Array.Empty<byte>();
@@ -1184,7 +1236,17 @@ public sealed class AntiRansomwareWatcher : IDisposable
 
             var toRead = (int)Math.Min(info.Length, EntropyProbeBytes);
             var buffer = new byte[toRead];
-            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var fs = RuntimeGuardFileSafety.TryOpenSafeReadStream(
+                fullPath,
+                maxBytes: long.MaxValue,
+                allowEmpty: false,
+                expectedRootDir: expectedRootDir,
+                expectedUserUid: expectedUserUid);
+            if (fs is null)
+            {
+                return false;
+            }
+
             var read = fs.Read(buffer, 0, toRead);
             if (read < MinEntropyFileBytes)
             {
@@ -1493,7 +1555,7 @@ public sealed class AntiRansomwareWatcher : IDisposable
             }
 
             var normalized = NormalizeRootPath(raw);
-            if (string.IsNullOrWhiteSpace(normalized))
+            if (string.IsNullOrWhiteSpace(normalized) || PathSafety.IsReparsePointInPath(normalized))
             {
                 continue;
             }

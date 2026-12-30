@@ -164,8 +164,18 @@ if (Test-Path $companionsOut) {
 }
 # Setup installs these into <install folder>\licenses.
 $payloadLicenses = Join-Path $payloadOut "licenses"
+$dotnetPrograms = @(
+    (Join-Path $payloadOut "LockTier.Desktop.exe"),
+    (Join-Path $payloadOut "LockTier.Service.exe")
+)
+foreach ($extraDotnetExe in "locktier.exe", "LockTier.McpGuard.exe") {
+    $cand = Join-Path $payloadOut $extraDotnetExe
+    if (Test-Path -LiteralPath $cand -PathType Leaf) {
+        $dotnetPrograms += $cand
+    }
+}
 & (Join-Path $PSScriptRoot "collect-dotnet-licenses.ps1") `
-    -Program (Join-Path $payloadOut "LockTier.Desktop.exe"), (Join-Path $payloadOut "LockTier.Service.exe") `
+    -Program $dotnetPrograms `
     -OutputDir $payloadLicenses
 foreach ($document in "LICENSE", "LICENSE-COMMERCIAL.md", "NOTICE", "AUTHORS.md", "THIRD_PARTY_NOTICES.md", "SECURITY.md") {
     Copy-Item (Join-Path $root $document) $payloadLicenses -Force
@@ -214,7 +224,7 @@ if ($LASTEXITCODE -ne 0) { throw "Publish lock verification failed." }
 $setupExe = Join-Path $OutputDir "LockTier.Setup.exe"
 if (-not (Test-Path $setupExe)) { throw "Setup executable not found: $setupExe" }
 
-& (Join-Path $PSScriptRoot "verify-publish-natives.ps1") -PublishDir $desktopOut, $serviceOut, $OutputDir
+& (Join-Path $PSScriptRoot "verify-publish-natives.ps1") -PublishDir $desktopOut, $serviceOut, $payloadOut, $OutputDir
 
 $size = [math]::Round((Get-Item $setupExe).Length / 1MB, 1)
 Write-Host "Done: $setupExe ($size MB, self-contained single-file setup)" -ForegroundColor Green

@@ -9,6 +9,8 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
+using LockTier.Contracts;
+using LockTier.Core.RuntimeGuards;
 using Microsoft.Win32;
 
 namespace LockTier.Presentation;
@@ -389,6 +391,9 @@ public sealed class PersistenceAndHostsGuard
     private readonly IReadOnlyList<string> _startupDirs;
     private readonly bool _includeRegistryRunKeys;
     private readonly Func<IReadOnlyDictionary<string, string>>? _registryRunProvider;
+    private readonly string? _targetUserSid;
+    private readonly string? _targetUserProfile;
+    private readonly uint? _targetUserUid;
     private readonly Dictionary<string, (long Length, long LastWriteUtcTicks, string Hash)> _startupHashCache =
         new(StringComparer.OrdinalIgnoreCase);
     private BaselineState? _cachedState;
@@ -399,7 +404,10 @@ public sealed class PersistenceAndHostsGuard
         string? hostsPath = null,
         IEnumerable<string>? startupDirs = null,
         bool? includeRegistryRunKeys = null,
-        Func<IReadOnlyDictionary<string, string>>? registryRunProvider = null)
+        Func<IReadOnlyDictionary<string, string>>? registryRunProvider = null,
+        string? targetUserSid = null,
+        string? targetUserProfile = null,
+        uint? targetUserUid = null)
     {
         if (!string.IsNullOrWhiteSpace(statePath))
         {
@@ -426,6 +434,9 @@ public sealed class PersistenceAndHostsGuard
 
         _registryRunProvider = registryRunProvider;
         _includeRegistryRunKeys = includeRegistryRunKeys ?? (registryRunProvider is not null || startupDirs is null);
+        _targetUserSid = string.IsNullOrWhiteSpace(targetUserSid) ? null : targetUserSid.Trim();
+        _targetUserProfile = string.IsNullOrWhiteSpace(targetUserProfile) ? null : targetUserProfile.Trim();
+        _targetUserUid = targetUserUid;
     }
 
     public IReadOnlyList<PersistenceOrHostsFinding> CheckForChanges()
@@ -447,61 +458,104 @@ public sealed class PersistenceAndHostsGuard
         {
             try
             {
-                var content = File.ReadAllText(_hostsPath, Encoding.UTF8);
-                var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(content)));
-                var currentMappings = ExtractHostsMappings(content);
-                var currentEntries = currentMappings.Keys.OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
-
-                if (string.IsNullOrWhiteSpace(state.HostsSha256))
+                using var hostsStream = RuntimeGuardFileSafety.TryOpenSafeReadStream(
+                    _hostsPath,
+                    maxBytes: 4 * 1024 * 1024,
+                    allowEmpty: true,
+                    expectedRootDir: Path.GetDirectoryName(_hostsPath));
+                if (hostsStream is not null)
                 {
-                    state.HostsSha256 = hash;
-                    state.KnownHostsDomains = currentEntries;
-                    state.KnownHostsEntries = currentMappings;
-                    changed = true;
-                }
-                else if (!string.Equals(state.HostsSha256, hash, StringComparison.OrdinalIgnoreCase))
-                {
-                    var knownSet = new HashSet<string>(state.KnownHostsDomains, StringComparer.OrdinalIgnoreCase);
-                    var knownMappings = state.KnownHostsEntries ??
-                        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    var securityReported = 0;
-                    var devInfoReported = 0;
+                    using var hostsReader = new StreamReader(hostsStream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                    var content = hostsReader.ReadToEnd();
+                    var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(content)));
+                    var currentMappings = ExtractHostsMappings(content);
+                    var currentEntries = currentMappings.Keys.OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
 
-                    foreach (var (domain, mapping) in currentMappings)
+                    if (string.IsNullOrWhiteSpace(state.HostsSha256))
                     {
-                        if (IsBenignHostsDomain(domain) || IsIgnoredSingleLabelLanEntry(domain, mapping))
+                        state.HostsSha256 = hash;
+                        state.KnownHostsDomains = currentEntries;
+                        state.KnownHostsEntries = currentMappings;
+                        changed = true;
+                    }
+                    else if (!string.Equals(state.HostsSha256, hash, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var knownSet = new HashSet<string>(state.KnownHostsDomains, StringComparer.OrdinalIgnoreCase);
+                        var knownMappings = state.KnownHostsEntries ??
+                            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        var securityReported = 0;
+                        var devInfoReported = 0;
+
+                        foreach (var (domain, mapping) in currentMappings)
                         {
-                            continue;
+                            if (IsBenignHostsDomain(domain) || IsIgnoredSingleLabelLanEntry(domain, mapping))
+                            {
+                                continue;
+                            }
+
+                            if (!knownSet.Contains(domain))
+                            {
+                                var isDevInfo = IsInformationalDevHostsEntry(domain, mapping);
+                                if (isDevInfo)
+                                {
+                                    if (devInfoReported >= 5) continue;
+                                    devInfoReported++;
+                                }
+                                else
+                                {
+                                    if (securityReported >= 5) continue;
+                                    securityReported++;
+                                }
+
+                                findings.Add(new PersistenceOrHostsFinding(
+                                    $"ioc:domain:{domain}",
+                                    isDevInfo ? "info:hosts_dev" : "security:phishing",
+                                    "Hosts Tamper Guard",
+                                    isDevInfo
+                                        ? $"Local dev hosts entry added for '{domain}' ({mapping})"
+                                        : $"System hosts file modified — unexpected redirect added for '{domain}'",
+                                    _hostsPath,
+                                    Severity: isDevInfo ? "info" : "high"));
+                            }
+                            else if (knownMappings.TryGetValue(domain, out var previousMapping) &&
+                                     !string.Equals(previousMapping, mapping, StringComparison.OrdinalIgnoreCase))
+                            {
+                                var isDevInfo = IsInformationalDevHostsEntry(domain, mapping);
+                                if (isDevInfo)
+                                {
+                                    if (devInfoReported >= 5) continue;
+                                    devInfoReported++;
+                                }
+                                else
+                                {
+                                    if (securityReported >= 5) continue;
+                                    securityReported++;
+                                }
+
+                                findings.Add(new PersistenceOrHostsFinding(
+                                    "ioc:behavior:hosts-file-tampered",
+                                    isDevInfo ? "info:hosts_dev" : "security:spyware",
+                                    "Hosts Tamper Guard",
+                                    $"System hosts file mapping changed unexpectedly for '{domain}' (was {previousMapping}, now {mapping})",
+                                    _hostsPath,
+                                    Severity: isDevInfo ? "info" : "high"));
+                            }
                         }
 
-                        if (!knownSet.Contains(domain))
+                        foreach (var domain in state.KnownHostsDomains)
                         {
-                            var isDevInfo = IsInformationalDevHostsEntry(domain, mapping);
-                            if (isDevInfo)
+                            if (IsBenignHostsDomain(domain) || currentMappings.ContainsKey(domain))
                             {
-                                if (devInfoReported >= 5) continue;
-                                devInfoReported++;
-                            }
-                            else
-                            {
-                                if (securityReported >= 5) continue;
-                                securityReported++;
+                                continue;
                             }
 
-                            findings.Add(new PersistenceOrHostsFinding(
-                                $"ioc:domain:{domain}",
-                                isDevInfo ? "info:hosts_dev" : "security:phishing",
-                                "Hosts Tamper Guard",
-                                isDevInfo
-                                    ? $"Local dev hosts entry added for '{domain}' ({mapping})"
-                                    : $"System hosts file modified — unexpected redirect added for '{domain}'",
-                                _hostsPath,
-                                Severity: isDevInfo ? "info" : "high"));
-                        }
-                        else if (knownMappings.TryGetValue(domain, out var previousMapping) &&
-                                 !string.Equals(previousMapping, mapping, StringComparison.OrdinalIgnoreCase))
-                        {
-                            var isDevInfo = IsInformationalDevHostsEntry(domain, mapping);
+                            knownMappings.TryGetValue(domain, out var previousMapping);
+                            if (IsIgnoredSingleLabelLanEntry(domain, previousMapping ?? string.Empty))
+                            {
+                                continue;
+                            }
+
+                            var isDevInfo = IsInformationalDevHostsEntry(domain, previousMapping ?? string.Empty);
                             if (isDevInfo)
                             {
                                 if (devInfoReported >= 5) continue;
@@ -517,51 +571,18 @@ public sealed class PersistenceAndHostsGuard
                                 "ioc:behavior:hosts-file-tampered",
                                 isDevInfo ? "info:hosts_dev" : "security:spyware",
                                 "Hosts Tamper Guard",
-                                $"System hosts file mapping changed unexpectedly for '{domain}' (was {previousMapping}, now {mapping})",
+                                isDevInfo
+                                    ? $"Local dev/sinkhole hosts entry removed for '{domain}'"
+                                    : $"System hosts file mapping removed unexpectedly for '{domain}'",
                                 _hostsPath,
                                 Severity: isDevInfo ? "info" : "high"));
                         }
+
+                        state.HostsSha256 = hash;
+                        state.KnownHostsDomains = currentEntries;
+                        state.KnownHostsEntries = currentMappings;
+                        changed = true;
                     }
-
-                    foreach (var domain in state.KnownHostsDomains)
-                    {
-                        if (IsBenignHostsDomain(domain) || currentMappings.ContainsKey(domain))
-                        {
-                            continue;
-                        }
-
-                        knownMappings.TryGetValue(domain, out var previousMapping);
-                        if (IsIgnoredSingleLabelLanEntry(domain, previousMapping ?? string.Empty))
-                        {
-                            continue;
-                        }
-                        var isDevInfo = IsInformationalDevHostsEntry(domain, previousMapping ?? string.Empty);
-                        if (isDevInfo)
-                        {
-                            if (devInfoReported >= 5) continue;
-                            devInfoReported++;
-                        }
-                        else
-                        {
-                            if (securityReported >= 5) continue;
-                            securityReported++;
-                        }
-
-                        findings.Add(new PersistenceOrHostsFinding(
-                            "ioc:behavior:hosts-file-tampered",
-                            isDevInfo ? "info:hosts_dev" : "security:spyware",
-                            "Hosts Tamper Guard",
-                            isDevInfo
-                                ? $"Local dev/sinkhole hosts entry removed for '{domain}'"
-                                : $"System hosts file mapping removed unexpectedly for '{domain}'",
-                            _hostsPath,
-                            Severity: isDevInfo ? "info" : "high"));
-                    }
-
-                    state.HostsSha256 = hash;
-                    state.KnownHostsDomains = currentEntries;
-                    state.KnownHostsEntries = currentMappings;
-                    changed = true;
                 }
             }
             catch
@@ -571,38 +592,74 @@ public sealed class PersistenceAndHostsGuard
         }
 
         // 2. Startup / persistence directory check (Startup, LaunchAgents .plist, systemd/user .service/.timer, autostart)
-        var currentStartup = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var dir in _startupDirs)
+        var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var initializedDirs = new HashSet<string>(state.InitializedStartupDirs, pathComparer);
+        // Migrate legacy baseline files that had StartupInitialized=true before per-directory tracking existed.
+        if (state.StartupInitialized && initializedDirs.Count == 0 && state.StartupEntries.Count > 0)
         {
-            if (!Directory.Exists(dir)) continue;
+            foreach (var existingEntryPath in state.StartupEntries.Keys)
+            {
+                var parent = Path.GetDirectoryName(existingEntryPath);
+                if (!string.IsNullOrWhiteSpace(parent))
+                {
+                    initializedDirs.Add(NormalizeDirKey(parent));
+                }
+            }
+        }
+
+        var startupEntriesUpdated = false;
+        foreach (var rawDir in _startupDirs)
+        {
+            if (string.IsNullOrWhiteSpace(rawDir) ||
+                !Directory.Exists(rawDir) ||
+                PathSafety.IsReparsePointInPath(rawDir))
+            {
+                continue;
+            }
+
+            var dirKey = NormalizeDirKey(rawDir);
+            var dirEntries = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             try
             {
-                foreach (var file in Directory.EnumerateFiles(dir))
+                foreach (var file in Directory.EnumerateFiles(rawDir))
                 {
                     var name = Path.GetFileName(file);
-                    if (!ShouldMonitorPersistenceFile(dir, name))
+                    if (!ShouldMonitorPersistenceFile(rawDir, name))
                     {
                         continue;
                     }
 
-                    currentStartup[file] = ComputeQuickHash(file) ?? "present";
+                    if (RuntimeGuardFileSafety.IsUnsafeOrCloudPlaceholderPath(file))
+                    {
+                        continue;
+                    }
+
+                    var expectedUidForDir = ResolveExpectedUidForStartupDir(rawDir);
+                    dirEntries[file] = ComputeQuickHash(file, rawDir, expectedUidForDir) ?? "present";
                 }
             }
             catch
             {
                 // Ignore permission errors
+                continue;
             }
-        }
 
-        if (!state.StartupInitialized)
-        {
-            state.StartupEntries = currentStartup;
-            state.StartupInitialized = true;
-            changed = true;
-        }
-        else
-        {
-            foreach (var (filePath, fileHash) in currentStartup)
+            var isDirInitialized = state.StartupInitialized && initializedDirs.Contains(dirKey);
+            if (!isDirInitialized)
+            {
+                // Capture clean baseline for newly added startup directory without emitting an FP storm.
+                foreach (var (filePath, fileHash) in dirEntries)
+                {
+                    state.StartupEntries[filePath] = fileHash;
+                }
+
+                initializedDirs.Add(dirKey);
+                startupEntriesUpdated = true;
+                continue;
+            }
+
+            var dirChanged = false;
+            foreach (var (filePath, fileHash) in dirEntries)
             {
                 if (state.StartupEntries.TryGetValue(filePath, out var prevHash) &&
                     string.Equals(prevHash, fileHash, StringComparison.OrdinalIgnoreCase))
@@ -610,23 +667,25 @@ public sealed class PersistenceAndHostsGuard
                     continue;
                 }
 
+                dirChanged = true;
                 var fileName = Path.GetFileName(filePath);
                 var indicator = fileHash.Length == 64
                     ? $"ioc:hash:{fileHash}"
                     : $"ioc:behavior:startup-persistence:{fileName.ToLowerInvariant()}";
-                var extractedCommands = TryExtractPersistenceCommands(filePath);
+                var expectedUidForDir = ResolveExpectedUidForStartupDir(rawDir);
+                var extractedCommands = TryExtractPersistenceCommands(filePath, rawDir, expectedUidForDir);
                 PersistenceClassification classification;
                 if (extractedCommands is { Count: > 0 })
                 {
                     classification = extractedCommands
-                        .Select(cmd => ClassifyPersistenceEntry(fileName, cmd, isSignedTrustedBinary: IsTargetBinarySigned(cmd)))
+                        .Select(cmd => ClassifyPersistenceEntry(fileName, cmd, isSignedTrustedBinary: IsTargetBinarySigned(cmd, _targetUserProfile)))
                         .OrderByDescending(c => c.RiskLevel)
                         .First();
                 }
                 else
                 {
                     var targetCommand = extractedCommands is not null ? string.Empty : filePath;
-                    var isSigned = IsTargetBinarySigned(targetCommand);
+                    var isSigned = IsTargetBinarySigned(targetCommand, _targetUserProfile);
                     classification = ClassifyPersistenceEntry(
                         fileName,
                         targetCommand,
@@ -652,12 +711,40 @@ public sealed class PersistenceAndHostsGuard
                     Severity: severity));
             }
 
-            if (findings.Any(f => f.SourceLabel == "Persistence Guard") ||
-                currentStartup.Count != state.StartupEntries.Count)
+            // Detect removals in this initialized directory so baseline stays accurate.
+            var keysToRemove = new List<string>();
+            foreach (var existingKey in state.StartupEntries.Keys)
             {
-                state.StartupEntries = currentStartup;
-                changed = true;
+                var parent = Path.GetDirectoryName(existingKey);
+                if (!string.IsNullOrWhiteSpace(parent) &&
+                    string.Equals(NormalizeDirKey(parent), dirKey, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) &&
+                    !dirEntries.ContainsKey(existingKey))
+                {
+                    keysToRemove.Add(existingKey);
+                }
             }
+
+            if (dirChanged || keysToRemove.Count > 0)
+            {
+                foreach (var key in keysToRemove)
+                {
+                    state.StartupEntries.Remove(key);
+                }
+
+                foreach (var (filePath, fileHash) in dirEntries)
+                {
+                    state.StartupEntries[filePath] = fileHash;
+                }
+
+                startupEntriesUpdated = true;
+            }
+        }
+
+        if (!state.StartupInitialized || startupEntriesUpdated)
+        {
+            state.StartupInitialized = true;
+            state.InitializedStartupDirs = initializedDirs.OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
+            changed = true;
         }
 
         // 3. Read-only Windows Registry Run / RunOnce baseline check
@@ -683,7 +770,7 @@ public sealed class PersistenceAndHostsGuard
 
                     registryChanged = true;
                     var valueName = ExtractRegistryValueName(entryKey);
-                    var isSigned = IsTargetBinarySigned(command);
+                    var isSigned = IsTargetBinarySigned(command, _targetUserProfile);
                     var classification = ClassifyPersistenceEntry(valueName, command, isSignedTrustedBinary: isSigned);
                     var isHighRisk = classification.RiskLevel >= PersistenceRiskLevel.High;
                     findings.Add(new PersistenceOrHostsFinding(
@@ -1031,10 +1118,39 @@ public sealed class PersistenceAndHostsGuard
         return result;
     }
 
-    private string? ComputeQuickHash(string filePath)
+    private uint? ResolveExpectedUidForStartupDir(string startupDir)
+    {
+        if (_targetUserUid is null || string.IsNullOrWhiteSpace(_targetUserProfile))
+        {
+            return null;
+        }
+
+        try
+        {
+            var normalizedDir = NormalizeDirKey(startupDir);
+            var normalizedProfile = NormalizeDirKey(_targetUserProfile);
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var prefix = normalizedProfile + Path.DirectorySeparatorChar;
+            return normalizedDir.StartsWith(prefix, comparison) ? _targetUserUid : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private string? ComputeQuickHash(
+        string filePath,
+        string? expectedRootDir = null,
+        uint? expectedUserUid = null)
     {
         try
         {
+            if (RuntimeGuardFileSafety.IsUnsafeOrCloudPlaceholderPath(filePath))
+            {
+                return null;
+            }
+
             var info = new FileInfo(filePath);
             if (!info.Exists || info.Length == 0 || info.Length > 32 * 1024 * 1024)
             {
@@ -1050,7 +1166,17 @@ public sealed class PersistenceAndHostsGuard
                 return cached.Hash;
             }
 
-            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = RuntimeGuardFileSafety.TryOpenSafeReadStream(
+                filePath,
+                32 * 1024 * 1024,
+                allowEmpty: false,
+                expectedRootDir: expectedRootDir,
+                expectedUserUid: expectedUserUid);
+            if (stream is null)
+            {
+                return null;
+            }
+
             var hash = Convert.ToHexStringLower(SHA256.HashData(stream));
             if (_startupHashCache.Count >= 512)
             {
@@ -1063,6 +1189,25 @@ public sealed class PersistenceAndHostsGuard
         catch
         {
             return null;
+        }
+    }
+
+    private static string NormalizeDirKey(string dir)
+    {
+        try
+        {
+            var full = Path.GetFullPath(dir.Trim());
+            var root = Path.GetPathRoot(full);
+            if (!string.IsNullOrEmpty(root) && string.Equals(full, root, StringComparison.OrdinalIgnoreCase))
+            {
+                return full;
+            }
+
+            return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+        catch
+        {
+            return dir.Trim();
         }
     }
 
@@ -1134,9 +1279,9 @@ public sealed class PersistenceAndHostsGuard
         return true;
     }
 
-    public static bool IsTargetBinarySigned(string? commandOrTarget)
+    public static bool IsTargetBinarySigned(string? commandOrTarget, string? userProfile = null)
     {
-        var binaryPath = TryExtractExecutablePath(commandOrTarget);
+        var binaryPath = TryExtractExecutablePath(commandOrTarget, userProfile);
         if (string.IsNullOrWhiteSpace(binaryPath))
         {
             return false;
@@ -1145,14 +1290,15 @@ public sealed class PersistenceAndHostsGuard
         return LockTier.Core.RuntimeGuards.BinarySignatureVerifier.HasTrustedAuthenticodeSignature(binaryPath);
     }
 
-    public static string? TryExtractExecutablePath(string? commandOrTarget)
+    public static string? TryExtractExecutablePath(string? commandOrTarget, string? userProfile = null)
     {
         if (string.IsNullOrWhiteSpace(commandOrTarget))
         {
             return null;
         }
 
-        var expanded = Environment.ExpandEnvironmentVariables(commandOrTarget.Trim());
+        var preExpanded = ExpandUserProfileEnvironmentVariables(commandOrTarget.Trim(), userProfile);
+        var expanded = Environment.ExpandEnvironmentVariables(preExpanded);
         if (string.IsNullOrWhiteSpace(expanded))
         {
             return null;
@@ -1193,7 +1339,32 @@ public sealed class PersistenceAndHostsGuard
         return parts.Length > 0 ? parts[0].Trim().Trim('"', '\'') : null;
     }
 
-    private static List<string>? TryExtractPersistenceCommands(string filePath)
+    internal static string ExpandUserProfileEnvironmentVariables(string input, string? userProfile)
+    {
+        if (string.IsNullOrWhiteSpace(input) ||
+            string.IsNullOrWhiteSpace(userProfile) ||
+            !input.Contains('%', StringComparison.Ordinal))
+        {
+            return input;
+        }
+
+        var cleanProfile = userProfile.Trim().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var localAppData = Path.Combine(cleanProfile, "AppData", "Local");
+        var roamingAppData = Path.Combine(cleanProfile, "AppData", "Roaming");
+        var tempDir = Path.Combine(localAppData, "Temp");
+
+        return input
+            .Replace("%USERPROFILE%", cleanProfile, StringComparison.OrdinalIgnoreCase)
+            .Replace("%LOCALAPPDATA%", localAppData, StringComparison.OrdinalIgnoreCase)
+            .Replace("%APPDATA%", roamingAppData, StringComparison.OrdinalIgnoreCase)
+            .Replace("%TEMP%", tempDir, StringComparison.OrdinalIgnoreCase)
+            .Replace("%TMP%", tempDir, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static List<string>? TryExtractPersistenceCommands(
+        string filePath,
+        string? expectedRootDir = null,
+        uint? expectedUserUid = null)
     {
         var ext = Path.GetExtension(filePath);
         if (!ext.Equals(".service", StringComparison.OrdinalIgnoreCase) &&
@@ -1207,36 +1378,47 @@ public sealed class PersistenceAndHostsGuard
 
         try
         {
-            var info = new FileInfo(filePath);
-            if (!info.Exists || info.Length == 0 || info.Length > 64 * 1024)
+            using var stream = RuntimeGuardFileSafety.TryOpenSafeReadStream(
+                filePath,
+                maxBytes: 64 * 1024,
+                allowEmpty: false,
+                expectedRootDir: expectedRootDir,
+                expectedUserUid: expectedUserUid);
+            if (stream is null)
+            {
+                return null;
+            }
+
+            using var ms = new MemoryStream((int)Math.Min(stream.Length, 64 * 1024));
+            stream.CopyTo(ms);
+            var rawBytes = ms.ToArray();
+            if (rawBytes.Length == 0 || rawBytes.Length > 64 * 1024)
             {
                 return null;
             }
 
             if (ext.Equals(".lnk", StringComparison.OrdinalIgnoreCase))
             {
-                var rawLnk = File.ReadAllBytes(filePath);
-                var lnkCmd = TryExtractLnkCommand(rawLnk);
+                var lnkCmd = TryExtractLnkCommand(rawBytes);
                 return string.IsNullOrWhiteSpace(lnkCmd) ? [] : [lnkCmd];
             }
 
             if (ext.Equals(".plist", StringComparison.OrdinalIgnoreCase))
             {
-                var rawPlist = File.ReadAllBytes(filePath);
                 string plistCmd;
-                if (IsBinaryPlist(rawPlist))
+                if (IsBinaryPlist(rawBytes))
                 {
-                    plistCmd = TryExtractBinaryPlistCommand(rawPlist, filePath);
+                    plistCmd = TryExtractBinaryPlistCommand(rawBytes, filePath);
                 }
                 else
                 {
-                    plistCmd = TryExtractPlistCommand(Encoding.UTF8.GetString(rawPlist));
+                    plistCmd = TryExtractPlistCommand(Encoding.UTF8.GetString(rawBytes));
                 }
 
                 return string.IsNullOrWhiteSpace(plistCmd) ? [] : [plistCmd];
             }
 
-            var text = File.ReadAllText(filePath, Encoding.UTF8);
+            var text = Encoding.UTF8.GetString(rawBytes);
             var commands = new List<string>();
             if (ext.Equals(".service", StringComparison.OrdinalIgnoreCase) ||
                 ext.Equals(".timer", StringComparison.OrdinalIgnoreCase) ||
@@ -1295,61 +1477,10 @@ public sealed class PersistenceAndHostsGuard
             return string.Empty;
         }
 
-        // On macOS, prefer native plutil conversion when a file path is available.
-        if (OperatingSystem.IsMacOS() && !string.IsNullOrWhiteSpace(filePath) && !filePath.StartsWith('-'))
-        {
-            var xml = TryConvertBinaryPlistWithPlutil(filePath);
-            if (!string.IsNullOrWhiteSpace(xml))
-            {
-                var parsed = TryExtractPlistCommand(xml);
-                if (!string.IsNullOrWhiteSpace(parsed))
-                {
-                    return parsed;
-                }
-            }
-        }
-
-        // Cross-platform bounded bplist00 parser fallback (parses Program / ProgramArguments directly).
+        // Parse the already-read bounded bplist00 byte buffer in-process without spawning /usr/bin/plutil
+        // as root on untrusted user-writable files (eliminates symlink/FIFO/child-process attack surface).
+        _ = filePath;
         return TryParseBinaryPlistCommandFallback(rawBytes);
-    }
-
-    private static string? TryConvertBinaryPlistWithPlutil(string filePath)
-    {
-        try
-        {
-            var psi = new System.Diagnostics.ProcessStartInfo("/usr/bin/plutil")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            psi.ArgumentList.Add("-convert");
-            psi.ArgumentList.Add("xml1");
-            psi.ArgumentList.Add("-o");
-            psi.ArgumentList.Add("-");
-            psi.ArgumentList.Add("--");
-            psi.ArgumentList.Add(filePath);
-
-            using var proc = System.Diagnostics.Process.Start(psi);
-            if (proc is null)
-            {
-                return null;
-            }
-
-            var output = proc.StandardOutput.ReadToEnd();
-            if (!proc.WaitForExit(1500))
-            {
-                try { proc.Kill(entireProcessTree: true); } catch { }
-                return null;
-            }
-
-            return proc.ExitCode == 0 && output.Length <= 128 * 1024 ? output : null;
-        }
-        catch
-        {
-            return null;
-        }
     }
 
     private static string TryParseBinaryPlistCommandFallback(byte[] bytes)
@@ -1846,22 +1977,22 @@ public sealed class PersistenceAndHostsGuard
             return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         }
 
-        return ReadWindowsRegistryRunEntries();
+        return ReadWindowsRegistryRunEntries(_targetUserSid);
     }
 
     [SupportedOSPlatform("windows")]
-    private static Dictionary<string, string> ReadWindowsRegistryRunEntries()
+    private static Dictionary<string, string> ReadWindowsRegistryRunEntries(string? targetUserSid = null)
     {
         var entries = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (hiveLabel, isLocalMachine, subKeyPath) in WindowsRunRegistryKeys)
+
+        static void ReadKey(RegistryKey root, string hiveLabel, string subKeyPath, Dictionary<string, string> target)
         {
             try
             {
-                var root = isLocalMachine ? Registry.LocalMachine : Registry.CurrentUser;
                 using var key = root.OpenSubKey(subKeyPath, writable: false);
                 if (key is null)
                 {
-                    continue;
+                    return;
                 }
 
                 foreach (var valueName in key.GetValueNames())
@@ -1877,7 +2008,7 @@ public sealed class PersistenceAndHostsGuard
                         continue;
                     }
 
-                    entries[$"{hiveLabel}\\{subKeyPath}\\{valueName}"] = rawValue.Trim();
+                    target[$"{hiveLabel}\\{subKeyPath}\\{valueName}"] = rawValue.Trim();
                 }
             }
             catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException or IOException or ObjectDisposedException)
@@ -1887,6 +2018,33 @@ public sealed class PersistenceAndHostsGuard
             catch
             {
                 // Non-fatal
+            }
+        }
+
+        // Always read machine-wide HKLM Run / RunOnce keys.
+        foreach (var (hiveLabel, isLocalMachine, subKeyPath) in WindowsRunRegistryKeys)
+        {
+            if (isLocalMachine)
+            {
+                ReadKey(Registry.LocalMachine, hiveLabel, subKeyPath, entries);
+            }
+        }
+
+        // In Windows Session 0 (SYSTEM service), HKCU points to S-1-5-18 rather than the interactive user.
+        // Read HKEY_USERS\{AllowedSid}\Software\Microsoft\Windows\CurrentVersion\Run[Once] when loaded.
+        if (!string.IsNullOrWhiteSpace(targetUserSid))
+        {
+            ReadKey(Registry.Users, "HKU", $@"{targetUserSid}\Software\Microsoft\Windows\CurrentVersion\Run", entries);
+            ReadKey(Registry.Users, "HKU", $@"{targetUserSid}\Software\Microsoft\Windows\CurrentVersion\RunOnce", entries);
+        }
+        else
+        {
+            foreach (var (hiveLabel, isLocalMachine, subKeyPath) in WindowsRunRegistryKeys)
+            {
+                if (!isLocalMachine)
+                {
+                    ReadKey(Registry.CurrentUser, hiveLabel, subKeyPath, entries);
+                }
             }
         }
 
@@ -1903,6 +2061,12 @@ public sealed class PersistenceAndHostsGuard
     {
         try
         {
+            if (PathSafety.IsReparsePointInPath(_statePath))
+            {
+                _cachedState = null;
+                return new BaselineState();
+            }
+
             var info = new FileInfo(_statePath);
             if (info.Exists)
             {
@@ -1916,6 +2080,7 @@ public sealed class PersistenceAndHostsGuard
                 if (parsed is not null)
                 {
                     parsed.StartupEntries ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    parsed.InitializedStartupDirs ??= new List<string>();
                     parsed.RegistryRunEntries ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     parsed.KnownHostsDomains ??= new List<string>();
                     parsed.KnownHostsEntries ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -1936,15 +2101,58 @@ public sealed class PersistenceAndHostsGuard
 
     private void SaveState(BaselineState state)
     {
+        string? tempPath = null;
         try
         {
             var dir = Path.GetDirectoryName(_statePath);
             if (!string.IsNullOrWhiteSpace(dir))
             {
+                if (PathSafety.IsReparsePointInPath(dir))
+                {
+                    return;
+                }
+
                 Directory.CreateDirectory(dir);
             }
 
-            File.WriteAllText(_statePath, JsonSerializer.Serialize(state));
+            if (PathSafety.IsReparsePointInPath(_statePath))
+            {
+                return;
+            }
+
+            tempPath = $"{_statePath}.{Guid.NewGuid():N}.tmp";
+            var payload = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(state));
+            using (var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(payload, 0, payload.Length);
+                fs.Flush(flushToDisk: true);
+            }
+
+            if (!OperatingSystem.IsWindows())
+            {
+                try
+                {
+                    File.SetUnixFileMode(tempPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                }
+                catch
+                {
+                }
+            }
+
+            File.Move(tempPath, _statePath, overwrite: true);
+            tempPath = null;
+
+            if (!OperatingSystem.IsWindows())
+            {
+                try
+                {
+                    File.SetUnixFileMode(_statePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                }
+                catch
+                {
+                }
+            }
+
             var info = new FileInfo(_statePath);
             if (info.Exists)
             {
@@ -1956,6 +2164,13 @@ public sealed class PersistenceAndHostsGuard
         {
             // Ignore write errors
         }
+        finally
+        {
+            if (tempPath is not null)
+            {
+                try { File.Delete(tempPath); } catch { }
+            }
+        }
     }
 
     private sealed class BaselineState
@@ -1964,6 +2179,7 @@ public sealed class PersistenceAndHostsGuard
         public List<string> KnownHostsDomains { get; set; } = new();
         public Dictionary<string, string> KnownHostsEntries { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public bool StartupInitialized { get; set; }
+        public List<string> InitializedStartupDirs { get; set; } = new();
         public Dictionary<string, string> StartupEntries { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public bool RegistryRunInitialized { get; set; }
         public Dictionary<string, string> RegistryRunEntries { get; set; } = new(StringComparer.OrdinalIgnoreCase);

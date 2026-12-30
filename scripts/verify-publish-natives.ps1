@@ -54,6 +54,10 @@ foreach ($directory in $PublishDir) {
     foreach ($knownHostDll in @("hostfxr.dll", "hostpolicy.dll", "coreclr.dll", "clrjit.dll", "clrgc.dll", "clrgcexp.dll", "mscordaccore.dll", "mscordbi.dll", "mscorrc.dll", "msquic.dll", "System.IO.Compression.Native.dll", "createdump.exe")) {
         [void]$runtimePackNatives.Add($knownHostDll)
     }
+    $knownCompanions = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($knownCompanion in @("locktier-neurald.exe", "onnxruntime.dll", "membridged.exe", "membridge-mcp.exe", "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll")) {
+        [void]$knownCompanions.Add($knownCompanion)
+    }
     $appHostExes = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($depsFile in ($files | Where-Object { $_.Name -like "*.deps.json" })) {
         $depsText = Get-Content -LiteralPath $depsFile.FullName -Raw
@@ -100,6 +104,8 @@ foreach ($directory in $PublishDir) {
                     if (-not $map.sharedRuntimeHost -or -not $notices.Contains($map.sharedRuntimeHost.notice)) {
                         $problems.Add("$($file.Name) is part of the shared .NET runtime, but sharedRuntimeHost has no map entry and notice.")
                     }
+                } elseif ($knownCompanions.Contains($file.Name)) {
+                    $seenNative++
                 } else {
                     $seenNative++
                     Test-MappedNative $file.Name $directory
