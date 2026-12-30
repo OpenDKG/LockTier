@@ -58,15 +58,13 @@ public sealed class LifecycleAndLeakRegressionTests
             Assert.True(GetTrayMonitoring(shell.Agents));
             Assert.True(agentTimer.IsEnabled);
 
-            // On Support (non-agent page), tray monitoring turns off.
+            // Even on non-agent pages (e.g. Support), tray monitoring stays enabled so agent alerts
+            // arrive promptly while minimized instead of bursting only when the window is reopened.
             shell.SetPresentationVisible(true);
             shell.SelectedPage = shell.Support;
             shell.SetPresentationVisible(false);
-            Assert.False(GetTrayMonitoring(shell.Agents));
-            if (!shell.Agents.IsAutoSyncEnabled)
-            {
-                Assert.False(agentTimer.IsEnabled);
-            }
+            Assert.True(GetTrayMonitoring(shell.Agents));
+            Assert.True(agentTimer.IsEnabled);
         });
     }
 
