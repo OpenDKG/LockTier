@@ -31,6 +31,10 @@
             </Border>
           </Grid>
 
+          <Border IsVisible="{Binding HasInstallStatus}" Background="{DynamicResource LockTier.SurfaceAlt}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="6" Padding="10,6">
+            <controls:LockTierSelectableTextBlock Text="{Binding InstallStatusText}" FontSize="11" Foreground="{DynamicResource LockTier.TextPrimary}" TextWrapping="Wrap" />
+          </Border>
+
           <Grid ColumnDefinitions="*,Auto">
             <Border Grid.Column="0" Classes="segmented-control" HorizontalAlignment="Left">
               <StackPanel Orientation="Horizontal" Spacing="2">

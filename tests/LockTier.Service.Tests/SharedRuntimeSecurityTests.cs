@@ -5,6 +5,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using LockTier.Infrastructure.Windows.Ipc;
 using LockTier.Presentation;
 using LockTier.Service;
 using LockTier.Setup;
@@ -289,6 +290,105 @@ public sealed class SharedRuntimeSecurityTests : IDisposable
         var runAsIndex = content.IndexOf("Start-Process -FilePath $svcExe -ArgumentList '--uninstall-service' -Verb RunAs", StringComparison.Ordinal);
         Assert.True(reparseCheckIndex > 0, "Expected reparse-point rejection check in uninstall-locktier.ps1");
         Assert.True(runAsIndex > reparseCheckIndex, "Reparse-point check must occur before Start-Process -Verb RunAs");
+    }
+
+    [Fact]
+    public void WriteTrustedClientHashes_pins_non_single_file_per_user_siblings_and_passes_WindowsPipeCaller()
+    {
+        var clientDir = Directory.CreateDirectory(Path.Combine(_tempDir.FullName, "per-user-client")).FullName;
+        var serviceDir = Directory.CreateDirectory(Path.Combine(_tempDir.FullName, "protected-svc")).FullName;
+        var trustedManifestPath = Path.Combine(_tempDir.FullName, "trusted-clients.json");
+
+        var desktopExe = Path.Combine(clientDir, "LockTier.Desktop.exe");
+        var desktopDll = Path.Combine(clientDir, "LockTier.Desktop.dll");
+        var desktopRuntimeConfig = Path.Combine(clientDir, "LockTier.Desktop.runtimeconfig.json");
+        var desktopDeps = Path.Combine(clientDir, "LockTier.Desktop.deps.json");
+        var hostFxr = Path.Combine(clientDir, "hostfxr.dll");
+        var serviceExe = Path.Combine(serviceDir, "LockTier.Service.exe");
+
+        // Non-single-file apphost (bundleHeaderOffset == 0) + shared-runtime siblings.
+        var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["LockTier.Desktop.exe"] = BuildMinimalSingleFilePeBundle(bundleHeaderOffset: 0),
+            ["LockTier.Desktop.dll"] = Encoding.UTF8.GetBytes("managed-desktop-dll"),
+            ["LockTier.Desktop.runtimeconfig.json"] = Encoding.UTF8.GetBytes("{\"runtimeOptions\":{}}"),
+            ["LockTier.Desktop.deps.json"] = Encoding.UTF8.GetBytes("{\"targets\":{}}"),
+            ["hostfxr.dll"] = Encoding.UTF8.GetBytes("hostfxr-native"),
+            ["LockTier.Service.exe"] = BuildMinimalSingleFilePeBundle(bundleHeaderOffset: 0),
+        };
+
+        var payloadManifest = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, bytes) in files)
+        {
+            var dest = string.Equals(name, "LockTier.Service.exe", StringComparison.OrdinalIgnoreCase)
+                ? serviceExe
+                : Path.Combine(clientDir, name);
+            File.WriteAllBytes(dest, bytes);
+            payloadManifest[name] = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        }
+
+        var payloadManifestPath = Path.Combine(clientDir, "payload-sha256.json");
+        var payloadManifestBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payloadManifest));
+        File.WriteAllBytes(payloadManifestPath, payloadManifestBytes);
+        var payloadManifestSha256 = Convert.ToHexString(SHA256.HashData(payloadManifestBytes)).ToLowerInvariant();
+
+        var verifiedPayload = ServiceInstaller.LoadVerifiedPayloadManifest(payloadManifestPath, payloadManifestSha256);
+        ServiceInstaller.WriteTrustedClientHashes(clientDir, serviceExe, verifiedPayload, trustedManifestPath);
+
+        Assert.True(File.Exists(trustedManifestPath));
+        var pinned = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(trustedManifestPath));
+        Assert.NotNull(pinned);
+        Assert.True(pinned!.ContainsKey("LockTier.Desktop.exe"));
+        Assert.True(pinned.ContainsKey("LockTier.Desktop.exe#pin"));
+        Assert.True(pinned.ContainsKey("LockTier.Desktop.dll"));
+        Assert.True(pinned.ContainsKey("LockTier.Desktop.dll#pin"));
+        Assert.True(pinned.ContainsKey("LockTier.Desktop.runtimeconfig.json"));
+        Assert.True(pinned.ContainsKey("LockTier.Desktop.runtimeconfig.json#pin"));
+        Assert.True(pinned.ContainsKey("LockTier.Desktop.deps.json"));
+        Assert.True(pinned.ContainsKey("LockTier.Desktop.deps.json#pin"));
+        Assert.True(pinned.ContainsKey("hostfxr.dll"));
+        Assert.True(pinned.ContainsKey("hostfxr.dll#pin"));
+
+        // Integration check: output of ServiceInstaller.WriteTrustedClientHashes MUST pass
+        // WindowsPipeCaller.IsAuthorizedWriteClient for a non-single-file per-user layout.
+        Assert.True(WindowsPipeCaller.IsAuthorizedWriteClient(
+            desktopExe,
+            clientDir,
+            trustedManifestPath,
+            authenticodeVerifier: _ => true));
+
+        // Tampering a sibling before WriteTrustedClientHashes must NOT be pinned when verified against payload-sha256.json.
+        File.WriteAllText(desktopRuntimeConfig, "{\"runtimeOptions\":{\"additionalProbingPaths\":[\"C:\\\\evil\"]}}");
+        var tamperedManifestPath = Path.Combine(_tempDir.FullName, "trusted-clients-tampered.json");
+        ServiceInstaller.WriteTrustedClientHashes(clientDir, serviceExe, verifiedPayload, tamperedManifestPath);
+
+        Assert.False(WindowsPipeCaller.IsAuthorizedWriteClient(
+            desktopExe,
+            clientDir,
+            tamperedManifestPath,
+            authenticodeVerifier: _ => true));
+    }
+
+    [Fact]
+    public void ProtectionServiceInstall_IsProtectedProgramFilesLockTierPath_canonicalizes_and_rejects_traversal_and_unc()
+    {
+        var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        Assert.True(ProtectionServiceInstall.IsProtectedProgramFilesLockTierPath(
+            Path.Combine(pf, "LockTier", "LockTier.Service.exe")));
+        Assert.True(ProtectionServiceInstall.IsProtectedProgramFilesLockTierPath(
+            Path.Combine(pf, "LockTier", "Service", "LockTier.Service.exe")));
+
+        // Directory traversal out of Program Files\LockTier MUST be rejected.
+        Assert.False(ProtectionServiceInstall.IsProtectedProgramFilesLockTierPath(
+            Path.Combine(pf, "LockTier", "..", "..", "Users", "evil", "LockTier.Service.exe")));
+
+        // UNC and device/NT object prefixes MUST be rejected.
+        Assert.False(ProtectionServiceInstall.IsProtectedProgramFilesLockTierPath(
+            @"\\?\C:\Program Files\LockTier\LockTier.Service.exe"));
+        Assert.False(ProtectionServiceInstall.IsProtectedProgramFilesLockTierPath(
+            @"\\server\share\LockTier\LockTier.Service.exe"));
+        Assert.False(ProtectionServiceInstall.IsProtectedProgramFilesLockTierPath(
+            @"\??\C:\Program Files\LockTier\LockTier.Service.exe"));
     }
 
     private static byte[] BuildMinimalSingleFilePeBundle(long? bundleHeaderOffset = null)

@@ -315,6 +315,156 @@ public sealed class Wave3DeepScannerUiTests : IDisposable
         Assert.False(string.IsNullOrWhiteSpace(missing.Message));
     }
 
+    [Fact]
+    public async Task DeepScannerPageViewModel_hashless_finding_disables_benign_and_vt_and_json_copy_uses_string_enums_and_catches_errors()
+    {
+        var copied = new List<string>();
+        var throwOnCopy = false;
+        var ui = new RecordingInteraction(text =>
+        {
+            if (throwOnCopy)
+            {
+                throw new InvalidOperationException("clipboard unavailable");
+            }
+
+            copied.Add(text);
+        });
+
+        using var vm = new DeepScannerPageViewModel(
+            ui: ui,
+            vtHashLookupHandler: _ => Task.FromResult<string?>("0/72"));
+
+        // Hashless OSV dependency finding: CanMarkSelectedBenign and CanCheckSelectedVirusTotal must be false.
+        vm.SelectedFinding = DeepScanFindingRow.FromResult(new DeepScanResult
+        {
+            TargetKind = DeepScanTargetKind.Dependency,
+            Verdict = DeepScanVerdict.Vulnerable,
+            DisplayName = "lodash@4.17.20",
+            TargetPath = Path.Combine(_dir, "package-lock.json"),
+            Sha256 = string.Empty,
+        });
+
+        Assert.False(vm.CanMarkSelectedBenign);
+        Assert.False(vm.CanCheckSelectedVirusTotal);
+
+        await vm.CheckSelectedVirusTotalCommand.ExecuteAsync(null);
+        Assert.Contains("SHA-256", vm.StatusMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("API key", vm.StatusMessage, StringComparison.OrdinalIgnoreCase);
+
+        // JSON report uses string enum names ("Vulnerable", "Dependency").
+        await vm.CopySelectedJsonReportCommand.ExecuteAsync(null);
+        Assert.Single(copied);
+        Assert.Contains("\"Vulnerable\"", copied[0]);
+        Assert.Contains("\"Dependency\"", copied[0]);
+
+        // Clipboard failure is caught and reported in StatusMessage.
+        throwOnCopy = true;
+        await vm.CopySelectedJsonReportCommand.ExecuteAsync(null);
+        Assert.Contains("clipboard unavailable", vm.StatusMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task DeepScannerPageViewModel_handle_dropped_paths_stops_remaining_items_on_cancellation()
+    {
+        var first = Path.Combine(_dir, "drop1.exe");
+        var second = Path.Combine(_dir, "drop2.exe");
+        File.WriteAllText(first, "one");
+        File.WriteAllText(second, "two");
+
+        var scannedPaths = new List<string>();
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var engine = new DeepFileScannerEngine(
+            nsrlClient: new CirclNsrlClient(isOfflineCheck: () => true),
+            osAvCorroborator: new OsAvCorroborator(
+                runner: (_, _, _) => Task.FromResult((0, "clean", "")),
+                defenderPathResolver: () => null,
+                clamPathResolver: () => null),
+            neuralScanOverride: async (path, _, ct) =>
+            {
+                scannedPaths.Add(path);
+                if (path.EndsWith("drop1.exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    firstStarted.TrySetResult();
+                    await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                }
+
+                return null;
+            },
+            signatureCheckOverride: _ => false);
+
+        using var vm = new DeepScannerPageViewModel(engine: engine);
+
+        var dropTask = vm.HandleDroppedPathsAsync([first, second]);
+        await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        vm.StopScanCommand.Execute(null);
+        await dropTask;
+
+        Assert.Single(scannedPaths);
+        Assert.EndsWith("drop1.exe", scannedPaths[0], StringComparison.OrdinalIgnoreCase);
+        Assert.False(vm.IsScanning);
+    }
+
+    [Fact]
+    public void SecurityPageViewModel_probes_yara_rules_and_macos_application_support_and_uses_integrations_tab_modules_for_status()
+    {
+        using var vm = new SecurityPageViewModel(
+            new NullUserInteraction(),
+            new UnsupportedSecurityDialogs(),
+            new UnsupportedApiKeyProtector(),
+            new LocalStubTimerFactory(),
+            new UnsupportedShellActions());
+
+        // 1. yara-rules directory under LocalAppData\LockTier is detected.
+        var fakeLocalAppData = Path.Combine(_dir, "localappdata");
+        var yaraRulesDir = Path.Combine(fakeLocalAppData, "LockTier", "yara-rules");
+        Directory.CreateDirectory(yaraRulesDir);
+        File.WriteAllText(Path.Combine(yaraRulesDir, "core.yar"), "rule test { condition: true }");
+
+        Assert.True(vm.HasLocalYaraBundle(localAppDataOverride: fakeLocalAppData, homeOverride: _dir, isMacOsOverride: false));
+
+        // 2. macOS ~/Library/Application Support/LockTier/yara-rules and scanner/ember2024/ember2024.onnx are detected.
+        var fakeHome = Path.Combine(_dir, "mac-home");
+        var macYaraDir = Path.Combine(fakeHome, "Library", "Application Support", "LockTier", "yara-rules");
+        var macEmberDir = Path.Combine(fakeHome, "Library", "Application Support", "LockTier", "scanner", "ember2024");
+        Directory.CreateDirectory(macYaraDir);
+        Directory.CreateDirectory(macEmberDir);
+        File.WriteAllText(Path.Combine(macYaraDir, "forge.yara"), "rule mac_test { condition: true }");
+        File.WriteAllText(Path.Combine(macEmberDir, "ember2024.onnx"), "fake-onnx");
+
+        var emptyLocalAppData = Path.Combine(_dir, "empty-local");
+        Assert.True(vm.HasLocalYaraBundle(localAppDataOverride: emptyLocalAppData, homeOverride: fakeHome, isMacOsOverride: true));
+        Assert.True(vm.HasLocalEmberBundle(localAppDataOverride: emptyLocalAppData, homeOverride: fakeHome, isMacOsOverride: true));
+
+        // 3. SecurityStatusTitle/IsSecurityConnected/SecurityStatusBadge reflect IsIntegrationsTabModule (e.g. Blackbox).
+        vm.Modules.Clear();
+        vm.Modules.Add(new SecurityModule("Blackbox", "CONNECTED", "running", "B", IsConnected: true));
+        Assert.True(vm.IsSecurityConnected);
+        Assert.Equal("CONNECTED", vm.SecurityStatusBadge);
+        Assert.Contains("1 integration connected", vm.SecurityStatusTitle);
+
+        // 4. HasInstallStatus tracks InstallStatusText.
+        Assert.False(vm.HasInstallStatus);
+        vm.InstallStatusText = "Installing prerequisites...";
+        Assert.True(vm.HasInstallStatus);
+    }
+
+    private sealed class RecordingInteraction(Action<string> onCopy) : IUserInteraction
+    {
+        public Task<bool> ConfirmAsync(string title, string message, string confirmLabel, bool destructive, CancellationToken cancellationToken) => Task.FromResult(true);
+        public Task ShowMessageAsync(string title, string message, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task ShowDocumentAsync(string title, string document, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task<string?> PickSaveFileAsync(string suggestedFileName, string extension, string typeName, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
+        public Task<string?> PickOpenFileAsync(string title, string extension, string typeName, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
+        public Task<string?> PickFolderAsync(string title, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
+        public Task CopyTextAsync(string text, CancellationToken cancellationToken)
+        {
+            onCopy(text);
+            return Task.CompletedTask;
+        }
+        public Task OpenExternalAsync(string url, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
     private static DeepFileScannerEngine CreateMaliciousEngine() => new(
         nsrlClient: new CirclNsrlClient(isOfflineCheck: () => true),
         osAvCorroborator: new OsAvCorroborator(

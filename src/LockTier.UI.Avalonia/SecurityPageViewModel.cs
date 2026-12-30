@@ -405,29 +405,67 @@ public sealed partial class SecurityPageViewModel : PageViewModel, IDisposable
         OnPropertyChanged(nameof(OsvFeedStatusText));
     }
 
-    private bool HasLocalYaraBundle()
+    internal static IReadOnlyList<string> GetLocalLockTierDataRoots(
+        string? localAppDataOverride = null,
+        string? homeOverride = null,
+        bool? isMacOsOverride = null)
+    {
+        var roots = new List<string>(2);
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+        var localAppData = localAppDataOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrWhiteSpace(localAppData))
+        {
+            roots.Add(Path.Combine(localAppData, "LockTier"));
+        }
+
+        var isMacOs = isMacOsOverride ?? OperatingSystem.IsMacOS();
+        if (isMacOs)
+        {
+            var home = homeOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (string.IsNullOrWhiteSpace(home))
+            {
+                home = Environment.GetEnvironmentVariable("HOME");
+            }
+
+            if (!string.IsNullOrWhiteSpace(home))
+            {
+                var macRoot = Path.Combine(home, "Library", "Application Support", "LockTier");
+                if (!roots.Any(r => string.Equals(r, macRoot, comparison)))
+                {
+                    roots.Add(macRoot);
+                }
+            }
+        }
+
+        return roots;
+    }
+
+    internal bool HasLocalYaraBundle(
+        string? localAppDataOverride = null,
+        string? homeOverride = null,
+        bool? isMacOsOverride = null)
     {
         try
         {
-            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            if (string.IsNullOrWhiteSpace(localAppData))
+            var roots = GetLocalLockTierDataRoots(localAppDataOverride, homeOverride, isMacOsOverride);
+            foreach (var root in roots)
             {
-                return false;
-            }
-
-            var yaraDirs = new[]
-            {
-                Path.Combine(localAppData, "LockTier", "yara"),
-                Path.Combine(localAppData, "LockTier", "scanner", "yara"),
-            };
-
-            foreach (var dir in yaraDirs)
-            {
-                if (Directory.Exists(dir) &&
-                    (Directory.EnumerateFiles(dir, "*.yar", SearchOption.TopDirectoryOnly).Any() ||
-                     Directory.EnumerateFiles(dir, "*.yara", SearchOption.TopDirectoryOnly).Any()))
+                var yaraDirs = new[]
                 {
-                    return true;
+                    Path.Combine(root, "yara-rules"),
+                    Path.Combine(root, "yara"),
+                    Path.Combine(root, "scanner", "yara"),
+                };
+
+                foreach (var dir in yaraDirs)
+                {
+                    if (Directory.Exists(dir) &&
+                        (Directory.EnumerateFiles(dir, "*.yar", SearchOption.TopDirectoryOnly).Any() ||
+                         Directory.EnumerateFiles(dir, "*.yara", SearchOption.TopDirectoryOnly).Any()))
+                    {
+                        return true;
+                    }
                 }
             }
         }
@@ -438,16 +476,18 @@ public sealed partial class SecurityPageViewModel : PageViewModel, IDisposable
         return false;
     }
 
-    private bool HasLocalEmberBundle()
+    internal bool HasLocalEmberBundle(
+        string? localAppDataOverride = null,
+        string? homeOverride = null,
+        bool? isMacOsOverride = null)
     {
         try
         {
-            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             var candidates = new List<string>();
-            if (!string.IsNullOrWhiteSpace(localAppData))
+            foreach (var root in GetLocalLockTierDataRoots(localAppDataOverride, homeOverride, isMacOsOverride))
             {
-                candidates.Add(Path.Combine(localAppData, "LockTier", "models", "ember2024", "ember2024.onnx"));
-                candidates.Add(Path.Combine(localAppData, "LockTier", "scanner", "ember2024", "ember2024.onnx"));
+                candidates.Add(Path.Combine(root, "scanner", "ember2024", "ember2024.onnx"));
+                candidates.Add(Path.Combine(root, "models", "ember2024", "ember2024.onnx"));
             }
 
             var modelDir = _neuralClient?.ResolveModelDirectory();
@@ -656,7 +696,10 @@ public sealed partial class SecurityPageViewModel : PageViewModel, IDisposable
     private string _lastCheckedText = "Not checked yet";
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasInstallStatus))]
     private string _installStatusText = string.Empty;
+
+    public bool HasInstallStatus => !string.IsNullOrWhiteSpace(InstallStatusText);
 
     [ObservableProperty]
     private string _blackboxModeText = "audit";
@@ -750,20 +793,20 @@ public sealed partial class SecurityPageViewModel : PageViewModel, IDisposable
     {
         get
         {
-            var configured = Modules.Count(module => module.IsSecurityModule && module.IsConnected);
-            return configured switch
+            var connected = Modules.Count(module => module.IsIntegrationsTabModule && module.IsConnected);
+            return connected switch
             {
-                0 => "Security modules are not configured",
-                1 => "1 security module configured",
-                _ => $"{configured} security modules configured",
+                0 => "Optional integrations are offline",
+                1 => "1 integration connected",
+                _ => $"{connected} integrations connected",
             };
         }
     }
 
-    public bool IsSecurityConnected => Modules.Any(module => module.IsSecurityModule && module.IsConnected);
+    public bool IsSecurityConnected => Modules.Any(module => module.IsIntegrationsTabModule && module.IsConnected);
 
     public string SecurityStatusBadge => IsSecurityConnected
-        ? "CONFIGURED"
+        ? "CONNECTED"
         : "OFFLINE";
 
     public string SecurityStatusText => DistributionContext.IsStorePackage

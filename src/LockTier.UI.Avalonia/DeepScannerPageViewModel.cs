@@ -3,6 +3,7 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -14,7 +15,11 @@ namespace LockTier.UI.Avalonia;
 
 public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposable
 {
-    private static readonly JsonSerializerOptions ReportJsonOptions = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions ReportJsonOptions = new()
+    {
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() },
+    };
     private readonly DeepFileScannerEngine _engine;
     private readonly bool _ownsEngine;
     private readonly IUserInteraction _ui;
@@ -35,7 +40,8 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
     private readonly List<DeepScanFindingRow> _allFindings = new();
     private readonly object _scanCtsLock = new();
     private CancellationTokenSource? _scanCts;
-    private bool _disposed;
+    private volatile bool _lastScanWasCancelled;
+    private volatile bool _disposed;
 
     public DeepScannerPageViewModel(
         IUserInteraction? ui = null,
@@ -131,7 +137,11 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
 
     public bool CanMarkSelectedBenign =>
         SelectedFinding is not null &&
-        (!string.IsNullOrWhiteSpace(SelectedFinding.Sha256) || !string.IsNullOrWhiteSpace(SelectedFinding.TargetPath));
+        !string.IsNullOrWhiteSpace(SelectedFinding.Sha256);
+
+    public bool CanCheckSelectedVirusTotal =>
+        SelectedFinding is not null &&
+        !string.IsNullOrWhiteSpace(SelectedFinding.Sha256);
 
     internal void ReportUiError(string message) =>
         SetStatus($"Scanner error: {message}");
@@ -157,6 +167,7 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
         OnPropertyChanged(nameof(CanQuarantineSelectedFile));
         OnPropertyChanged(nameof(CanBlockSelectedOutbound));
         OnPropertyChanged(nameof(CanMarkSelectedBenign));
+        OnPropertyChanged(nameof(CanCheckSelectedVirusTotal));
     }
 
     [RelayCommand]
@@ -172,6 +183,10 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
         lock (_scanCtsLock)
         {
             current = _scanCts;
+            if (current is not null)
+            {
+                _lastScanWasCancelled = true;
+            }
         }
 
         try
@@ -191,6 +206,7 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
         {
             previous = _scanCts;
             _scanCts = next;
+            _lastScanWasCancelled = false;
         }
 
         if (previous is not null)
@@ -229,7 +245,23 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
 
         if (wasCurrent)
         {
-            await SetBusyAsync(false, finalStatus).ConfigureAwait(false);
+            await RunOnUiAsync(() =>
+            {
+                bool stillNoActiveScan;
+                lock (_scanCtsLock)
+                {
+                    stillNoActiveScan = _scanCts is null;
+                }
+
+                if (stillNoActiveScan)
+                {
+                    IsScanning = false;
+                    if (finalStatus is not null)
+                    {
+                        StatusMessage = finalStatus;
+                    }
+                }
+            }).ConfigureAwait(false);
         }
 
         try
@@ -257,9 +289,9 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
         var ct = localCts.Token;
         string? finalStatus = null;
 
-        await SetBusyAsync(true, $"Scanning {Path.GetFileName(filePath)}…").ConfigureAwait(false);
         try
         {
+            await SetBusyIfCurrentAsync(localCts, $"Scanning {Path.GetFileName(filePath)}…").ConfigureAwait(false);
             var result = await Task.Run(
                 () => _engine.ScanFileAsync(filePath, BuildOptions(entityId, processId, processName), ct),
                 ct).ConfigureAwait(false);
@@ -271,6 +303,10 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
         }
         catch (OperationCanceledException)
         {
+            if (IsCurrentScan(localCts))
+            {
+                _lastScanWasCancelled = true;
+            }
             finalStatus = "Scan cancelled.";
             return null;
         }
@@ -297,13 +333,14 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
         var ct = localCts.Token;
         string? finalStatus = null;
 
-        await SetBusyAsync(true, $"Enumerating files in {folderPath}…").ConfigureAwait(false);
         try
         {
+            await SetBusyIfCurrentAsync(localCts, $"Enumerating files in {folderPath}…").ConfigureAwait(false);
             var files = await Task.Run(() =>
                 Directory.EnumerateFiles(folderPath, "*", SearchOption.TopDirectoryOnly)
                     .Take(100)
                     .ToList(), ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
 
             var scanned = new List<DeepScanFindingRow>(files.Count);
             var idx = 0;
@@ -311,10 +348,7 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
             {
                 ct.ThrowIfCancellationRequested();
                 idx++;
-                if (IsCurrentScan(localCts))
-                {
-                    SetBusy(true, $"Scanning file {idx}/{files.Count}: {Path.GetFileName(file)}…");
-                }
+                SetBusyIfCurrent(localCts, $"Scanning file {idx}/{files.Count}: {Path.GetFileName(file)}…");
 
                 var res = ApplyUserAllowlistIfNeeded(await _engine.ScanFileAsync(file, BuildOptions(), ct).ConfigureAwait(false));
                 scanned.Add(DeepScanFindingRow.FromResult(res));
@@ -325,6 +359,10 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
         }
         catch (OperationCanceledException)
         {
+            if (IsCurrentScan(localCts))
+            {
+                _lastScanWasCancelled = true;
+            }
             finalStatus = "Folder scan cancelled.";
         }
         catch (Exception ex)
@@ -345,9 +383,9 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
         var ct = localCts.Token;
         string? finalStatus = null;
 
-        await SetBusyAsync(true, "Enumerating running processes…").ConfigureAwait(false);
         try
         {
+            await SetBusyIfCurrentAsync(localCts, "Enumerating running processes…").ConfigureAwait(false);
             var targets = await Task.Run(() =>
             {
                 var seenPaths = new HashSet<string>(
@@ -408,6 +446,7 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
 
                 return list;
             }, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
 
             var scanned = new List<DeepScanFindingRow>(targets.Count);
             var idx = 0;
@@ -415,10 +454,7 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
             {
                 ct.ThrowIfCancellationRequested();
                 idx++;
-                if (IsCurrentScan(localCts))
-                {
-                    SetBusy(true, $"Scanning process {idx}/{targets.Count}: {name} (PID {pid})…");
-                }
+                SetBusyIfCurrent(localCts, $"Scanning process {idx}/{targets.Count}: {name} (PID {pid})…");
 
                 var res = ApplyUserAllowlistIfNeeded(await _engine.ScanFileAsync(path, BuildOptions(processId: pid, processName: name), ct).ConfigureAwait(false));
                 scanned.Add(DeepScanFindingRow.FromResult(res, startTimeUtc));
@@ -429,6 +465,10 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
         }
         catch (OperationCanceledException)
         {
+            if (IsCurrentScan(localCts))
+            {
+                _lastScanWasCancelled = true;
+            }
             finalStatus = "Process scan cancelled.";
         }
         catch (Exception ex)
@@ -459,10 +499,12 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
         var ct = localCts.Token;
         string? finalStatus = null;
 
-        await SetBusyAsync(true, $"Scanning lockfiles in {projectPath} via OSV.dev…").ConfigureAwait(false);
         try
         {
-            var results = await _engine.ScanDependenciesAsync(projectPath, ct).ConfigureAwait(false);
+            await SetBusyIfCurrentAsync(localCts, $"Scanning lockfiles in {projectPath} via OSV.dev…").ConfigureAwait(false);
+            var results = await Task.Run(
+                () => _engine.ScanDependenciesAsync(projectPath, ct),
+                ct).ConfigureAwait(false);
             var rows = results.Select(r => DeepScanFindingRow.FromResult(r)).ToList();
             await AddOrReplaceFindingsAsync(rows, selectFirst: true).ConfigureAwait(false);
             var vulns = rows.Count(r => r.Verdict == DeepScanVerdict.Vulnerable);
@@ -472,6 +514,10 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
         }
         catch (OperationCanceledException)
         {
+            if (IsCurrentScan(localCts))
+            {
+                _lastScanWasCancelled = true;
+            }
             finalStatus = "Dependency scan cancelled.";
         }
         catch (Exception ex)
@@ -488,6 +534,11 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
     {
         foreach (var path in paths)
         {
+            if (_disposed)
+            {
+                break;
+            }
+
             if (File.Exists(path))
             {
                 await ScanSingleFileAsync(path).ConfigureAwait(false);
@@ -495,6 +546,11 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
             else if (Directory.Exists(path))
             {
                 await ScanFolderAsync(path).ConfigureAwait(false);
+            }
+
+            if (_lastScanWasCancelled || _disposed)
+            {
+                break;
             }
         }
     }
@@ -740,7 +796,13 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
     private async Task CheckSelectedVirusTotalAsync()
     {
         var item = SelectedFinding;
-        if (item is null || string.IsNullOrWhiteSpace(item.Sha256) || _vtHashLookupHandler is null)
+        if (item is null || string.IsNullOrWhiteSpace(item.Sha256))
+        {
+            await SetStatusAsync("VirusTotal hash check requires a file SHA-256 hash.").ConfigureAwait(false);
+            return;
+        }
+
+        if (_vtHashLookupHandler is null)
         {
             await SetStatusAsync("Configure an optional VirusTotal API key under Integrations -> Feeds & API Keys to enable VT hash lookups.").ConfigureAwait(false);
             return;
@@ -769,9 +831,16 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
             return;
         }
 
-        var json = JsonSerializer.Serialize(item.RawResult, ReportJsonOptions);
-        await _ui.CopyTextAsync(json, CancellationToken.None).ConfigureAwait(false);
-        SetStatus($"Copied JSON report for {item.DisplayName} to clipboard.");
+        try
+        {
+            var json = JsonSerializer.Serialize(item.RawResult, ReportJsonOptions);
+            await _ui.CopyTextAsync(json, CancellationToken.None).ConfigureAwait(false);
+            await SetStatusAsync($"Copied JSON report for {item.DisplayName} to clipboard.").ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            await SetStatusAsync($"Could not copy JSON report: {ex.Message}").ConfigureAwait(false);
+        }
     }
 
     private DeepScanResult ApplyUserAllowlistIfNeeded(DeepScanResult result)
@@ -875,20 +944,26 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
         OnPropertyChanged(nameof(HasNoFindings));
     }
 
-    private void SetBusy(bool scanning, string message) =>
+    private void SetBusyIfCurrent(CancellationTokenSource localCts, string message) =>
         RunOnUi(() =>
         {
-            IsScanning = scanning;
-            StatusMessage = message;
+            if (IsCurrentScan(localCts))
+            {
+                IsScanning = true;
+                StatusMessage = message;
+            }
         });
 
-    private Task SetBusyAsync(bool scanning, string? message) =>
+    private Task SetBusyIfCurrentAsync(CancellationTokenSource localCts, string? message) =>
         RunOnUiAsync(() =>
         {
-            IsScanning = scanning;
-            if (message is not null)
+            if (IsCurrentScan(localCts))
             {
-                StatusMessage = message;
+                IsScanning = true;
+                if (message is not null)
+                {
+                    StatusMessage = message;
+                }
             }
         });
 
@@ -908,7 +983,7 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
             return;
         }
 
-        if (global::Avalonia.Application.Current is null || Dispatcher.UIThread.CheckAccess())
+        if (global::Avalonia.Application.Current?.ApplicationLifetime is null || Dispatcher.UIThread.CheckAccess())
         {
             action();
         }
@@ -931,7 +1006,7 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
             return;
         }
 
-        if (global::Avalonia.Application.Current is null || Dispatcher.UIThread.CheckAccess())
+        if (global::Avalonia.Application.Current?.ApplicationLifetime is null || Dispatcher.UIThread.CheckAccess())
         {
             action();
             return;

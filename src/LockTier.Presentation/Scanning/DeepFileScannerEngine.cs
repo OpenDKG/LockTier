@@ -71,12 +71,22 @@ public sealed class DeepFileScannerEngine : IDisposable
         string fullPath;
         try
         {
-            if (!Path.IsPathRooted(filePath))
+            if (RuntimeGuardFileSafety.IsDisallowedUncOrDevicePath(filePath))
+            {
+                return ErrorResult(displayName, filePath, targetKind, options.ProcessId, "UNC, device, or extended paths are not permitted.");
+            }
+
+            if (!Path.IsPathFullyQualified(filePath))
             {
                 return ErrorResult(displayName, filePath, targetKind, options.ProcessId, "File path must be absolute.");
             }
 
             fullPath = Path.GetFullPath(filePath);
+            if (RuntimeGuardFileSafety.IsDisallowedUncOrDevicePath(fullPath) || !Path.IsPathFullyQualified(fullPath))
+            {
+                return ErrorResult(displayName, fullPath, targetKind, options.ProcessId, "UNC, device, or extended paths are not permitted.");
+            }
+
             if (PathSafety.IsReparsePointInPath(fullPath))
             {
                 return ErrorResult(displayName, fullPath, targetKind, options.ProcessId, "Refusing to scan symlink or NTFS reparse point.");

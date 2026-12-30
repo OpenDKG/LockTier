@@ -226,7 +226,7 @@ public sealed class OsvDependencyScanner : IDisposable
                                         ? (sumEl.GetString() ?? "Known vulnerability reported by OSV.dev.")
                                         : "Known vulnerability reported by OSV.dev.";
                                     var severity = ExtractSeverity(vuln);
-                                    var (fixedVer, range) = ExtractAffectedInfo(vuln);
+                                    var (fixedVer, range) = ExtractAffectedInfo(vuln, current.Pkg.Name, current.Pkg.Ecosystem);
                                     rawMatches.Add((current.Pkg, id, summary, severity, fixedVer, range, false));
                                 }
                                 else
@@ -269,7 +269,7 @@ public sealed class OsvDependencyScanner : IDisposable
             .Take(MaxHydratedVulnsPerScan)
             .ToList();
 
-        var hydratedMap = new ConcurrentDictionary<string, (string Summary, string Severity, string? FixedVer, string? Range)>(StringComparer.OrdinalIgnoreCase);
+        var hydratedMap = new ConcurrentDictionary<string, (string Summary, string Severity, JsonElement VulnElement)>(StringComparer.OrdinalIgnoreCase);
         if (idsToHydrate.Count > 0)
         {
             using var gate = new SemaphoreSlim(MaxHydrationConcurrency, MaxHydrationConcurrency);
@@ -311,12 +311,10 @@ public sealed class OsvDependencyScanner : IDisposable
                     }
 
                     var severity = ExtractSeverity(root);
-                    var (fixedVer, range) = ExtractAffectedInfo(root);
                     hydratedMap[vulnId] = (
                         string.IsNullOrWhiteSpace(summary) ? "Known vulnerability reported by OSV.dev." : summary!,
                         severity,
-                        fixedVer,
-                        range);
+                        root.Clone());
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -350,8 +348,7 @@ public sealed class OsvDependencyScanner : IDisposable
             {
                 summary = hydrated.Summary;
                 severity = hydrated.Severity;
-                fixedVer = hydrated.FixedVer;
-                range = hydrated.Range;
+                (fixedVer, range) = ExtractAffectedInfo(hydrated.VulnElement, m.Pkg.Name, m.Pkg.Ecosystem);
             }
 
             findings.Add(new OsvVulnerabilityInfo(
@@ -756,46 +753,62 @@ public sealed class OsvDependencyScanner : IDisposable
         return "HIGH";
     }
 
-    private static (string? FixedVersion, string? AffectedRange) ExtractAffectedInfo(JsonElement vuln)
+    internal static (string? FixedVersion, string? AffectedRange) ExtractAffectedInfo(
+        JsonElement vuln,
+        string? packageName = null,
+        string? ecosystem = null)
     {
-        string? fixedVer = null;
-        string? introduced = null;
-
-        if (vuln.TryGetProperty("affected", out var affArr) && affArr.ValueKind == JsonValueKind.Array)
+        if (!vuln.TryGetProperty("affected", out var affArr) || affArr.ValueKind != JsonValueKind.Array)
         {
-            foreach (var aff in affArr.EnumerateArray())
-            {
-                if (!aff.TryGetProperty("ranges", out var ranges) || ranges.ValueKind != JsonValueKind.Array)
-                {
-                    continue;
-                }
+            return (null, null);
+        }
 
-                foreach (var range in ranges.EnumerateArray())
+        var hasTargetPackage = !string.IsNullOrWhiteSpace(packageName);
+        var hasAnyPackageObject = false;
+
+        string? matchedFixed = null;
+        string? matchedIntro = null;
+        string? fallbackFixed = null;
+        string? fallbackIntro = null;
+
+        foreach (var aff in affArr.EnumerateArray())
+        {
+            if (aff.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            var hasPkgObj = aff.TryGetProperty("package", out var pkgEl) && pkgEl.ValueKind == JsonValueKind.Object;
+            if (hasPkgObj)
+            {
+                hasAnyPackageObject = true;
+            }
+
+            if (hasTargetPackage)
+            {
+                if (hasPkgObj)
                 {
-                    if (!range.TryGetProperty("events", out var events) || events.ValueKind != JsonValueKind.Array)
+                    if (!AffectedPackageMatches(pkgEl, packageName!, ecosystem))
                     {
                         continue;
                     }
 
-                    foreach (var ev in events.EnumerateArray())
-                    {
-                        if (introduced is null &&
-                            ev.TryGetProperty("introduced", out var introEl) &&
-                            introEl.ValueKind == JsonValueKind.String)
-                        {
-                            introduced = introEl.GetString();
-                        }
-
-                        if (fixedVer is null &&
-                            ev.TryGetProperty("fixed", out var fixEl) &&
-                            fixEl.ValueKind == JsonValueKind.String)
-                        {
-                            fixedVer = fixEl.GetString();
-                        }
-                    }
+                    ExtractRangeEvents(aff, ref matchedIntro, ref matchedFixed);
+                }
+                else
+                {
+                    ExtractRangeEvents(aff, ref fallbackIntro, ref fallbackFixed);
                 }
             }
+            else
+            {
+                ExtractRangeEvents(aff, ref matchedIntro, ref matchedFixed);
+            }
         }
+
+        var useFallback = hasTargetPackage && matchedIntro is null && matchedFixed is null && !hasAnyPackageObject;
+        var introduced = useFallback ? fallbackIntro : matchedIntro;
+        var fixedVer = useFallback ? fallbackFixed : matchedFixed;
 
         var affectedRange = introduced is not null && fixedVer is not null
             ? $">={introduced}, <{fixedVer}"
@@ -803,6 +816,77 @@ public sealed class OsvDependencyScanner : IDisposable
                 ? $">={introduced}"
                 : null;
         return (fixedVer, affectedRange);
+    }
+
+    private static void ExtractRangeEvents(JsonElement aff, ref string? introduced, ref string? fixedVer)
+    {
+        if (!aff.TryGetProperty("ranges", out var ranges) || ranges.ValueKind != JsonValueKind.Array)
+        {
+            return;
+        }
+
+        foreach (var range in ranges.EnumerateArray())
+        {
+            if (!range.TryGetProperty("events", out var events) || events.ValueKind != JsonValueKind.Array)
+            {
+                continue;
+            }
+
+            foreach (var ev in events.EnumerateArray())
+            {
+                if (introduced is null &&
+                    ev.TryGetProperty("introduced", out var introEl) &&
+                    introEl.ValueKind == JsonValueKind.String)
+                {
+                    introduced = introEl.GetString();
+                }
+
+                if (fixedVer is null &&
+                    ev.TryGetProperty("fixed", out var fixEl) &&
+                    fixEl.ValueKind == JsonValueKind.String)
+                {
+                    fixedVer = fixEl.GetString();
+                }
+            }
+        }
+    }
+
+    private static bool AffectedPackageMatches(JsonElement pkgEl, string targetName, string? targetEcosystem)
+    {
+        var affName = pkgEl.TryGetProperty("name", out var nameEl) && nameEl.ValueKind == JsonValueKind.String
+            ? nameEl.GetString()?.Trim()
+            : null;
+        if (string.IsNullOrWhiteSpace(affName))
+        {
+            return false;
+        }
+
+        var affEco = pkgEl.TryGetProperty("ecosystem", out var ecoEl) && ecoEl.ValueKind == JsonValueKind.String
+            ? ecoEl.GetString()?.Trim()
+            : null;
+        if (!string.IsNullOrWhiteSpace(targetEcosystem) &&
+            !string.IsNullOrWhiteSpace(affEco) &&
+            !string.Equals(affEco, targetEcosystem.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var effectiveEco = !string.IsNullOrWhiteSpace(targetEcosystem) ? targetEcosystem : affEco;
+        return string.Equals(
+            NormalizeOsvPackageName(affName, effectiveEco),
+            NormalizeOsvPackageName(targetName, effectiveEco),
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string NormalizeOsvPackageName(string name, string? ecosystem)
+    {
+        var trimmed = name.Trim();
+        if (string.Equals(ecosystem?.Trim(), "PyPI", StringComparison.OrdinalIgnoreCase))
+        {
+            return trimmed.Replace('_', '-').Replace('.', '-');
+        }
+
+        return trimmed;
     }
 
     private static string DeriveVulnEndpointBase(string batchEndpoint)

@@ -199,7 +199,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         "wscript", "wscript.exe", "cscript", "cscript.exe", "mshta", "mshta.exe",
     };
     private bool _initializing;
-    private bool _disposed;
+    private volatile bool _disposed;
     private string _activeModelVersion = "1.1.0";
     private Func<NeuralFindingRow, string, string>? _enterpriseOcsfFormatter;
     private Func<bool>? _enterpriseOcsfLicenseCheck;
@@ -2761,7 +2761,8 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
                 targetPath,
                 row?.ProcessId,
                 row?.RecordedProcessName ?? row?.AppFamily,
-                row?.EntityId);
+                row?.EntityId,
+                row?.ProcessStartTimeUtc?.UtcDateTime);
             ActionStatus = $"Opened Deep Scanner for '{Path.GetFileName(targetPath)}'.";
             HasActionStatus = true;
             return;
@@ -2800,7 +2801,7 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
 
     private Func<string, Task<bool>>? _blockOutboundApp;
     private Func<string, Task>? _deepScanHandler;
-    private Action<string, int?, string?, string?>? _deepScanContextHandler;
+    private Action<string, int?, string?, string?, DateTime?>? _deepScanContextHandler;
 
     public void AttachOutboundBlockHandler(Func<string, Task<bool>> handler) => _blockOutboundApp = handler;
     public void AttachDeepScanHandler(Func<string, Task> handler)
@@ -2810,6 +2811,12 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     }
 
     public void AttachDeepScanHandler(Action<string, int?, string?, string?> handler)
+    {
+        _deepScanContextHandler = (path, pid, procName, entityId, _) => handler(path, pid, procName, entityId);
+        _deepScanHandler = null;
+    }
+
+    public void AttachDeepScanHandler(Action<string, int?, string?, string?, DateTime?> handler)
     {
         _deepScanContextHandler = handler;
         _deepScanHandler = null;
@@ -4773,6 +4780,27 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     {
     }
 
+    internal static bool IsDisallowedUncOrDevicePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return true;
+        }
+
+        var trimmed = path.Trim();
+        if (trimmed.Length >= 2 && (trimmed[0] is '\\' or '/') && (trimmed[1] is '\\' or '/'))
+        {
+            return true;
+        }
+
+        if (trimmed.Length >= 3 && (trimmed[0] is '\\' or '/') && trimmed[1] == '?' && trimmed[2] == '?')
+        {
+            return true;
+        }
+
+        return false;
+    }
+
     internal Task? TryScheduleAdvisoryCorroborationAsync(
         NormalizedBehaviorEvent ev,
         NeuralScoreResult score,
@@ -4784,20 +4812,32 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             return null;
         }
 
-        var candidatePath = !string.IsNullOrWhiteSpace(row.AppPath) ? row.AppPath : row.FilePath;
+        var candidatePath = !string.IsNullOrWhiteSpace(row.FilePath) ? row.FilePath : row.AppPath;
         if (string.IsNullOrWhiteSpace(candidatePath) ||
-            !Path.IsPathRooted(candidatePath) ||
-            StorageSafety.IsReparsePointInPath(candidatePath) ||
-            !File.Exists(candidatePath))
+            IsDisallowedUncOrDevicePath(candidatePath) ||
+            !Path.IsPathFullyQualified(candidatePath))
         {
             return null;
         }
 
-        var fullPath = Path.GetFullPath(candidatePath);
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(candidatePath);
+        }
+        catch
+        {
+            return null;
+        }
+
+        if (IsDisallowedUncOrDevicePath(fullPath) || !Path.IsPathFullyQualified(fullPath))
+        {
+            return null;
+        }
+
         if (LockTier.Core.Protection.ProtectedProcesses.IsOwnLockTierBinary(fullPath, row.ProcessId ?? 0) ||
             LockTier.Core.Protection.ProtectedProcesses.IsCriticalSystemProcess(row.AppFamily, fullPath) ||
-            (ev.IsSignedBinary && (ev.IsSystemDir || IsSystemDirectoryPath(fullPath))) ||
-            LockTier.Core.Protection.ProtectedProcesses.IsIgnored(fullPath))
+            (ev.IsSignedBinary && (ev.IsSystemDir || IsSystemDirectoryPath(fullPath))))
         {
             return null;
         }
@@ -4809,7 +4849,17 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         }
 
         // Concurrency 1: drop immediately if another advisory corroboration scan is already running.
-        if (!_advisoryCorroborationGate.Wait(0))
+        bool acquired;
+        try
+        {
+            acquired = _advisoryCorroborationGate.Wait(0);
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
+
+        if (!acquired)
         {
             return null;
         }
@@ -4841,6 +4891,14 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         {
             try
             {
+                if (_disposed ||
+                    StorageSafety.IsReparsePointInPath(fullPath) ||
+                    !File.Exists(fullPath) ||
+                    LockTier.Core.Protection.ProtectedProcesses.IsIgnored(fullPath))
+                {
+                    return;
+                }
+
                 using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(_advisoryCorroborationCts.Token);
                 timeoutCts.CancelAfter(TimeSpan.FromSeconds(20));
 
@@ -4852,6 +4910,11 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
                 else
                 {
                     var scanner = GetOrCreateAdvisoryDeepScanner();
+                    if (scanner is null)
+                    {
+                        return;
+                    }
+
                     result = await scanner.ScanFileAsync(fullPath, options, timeoutCts.Token).ConfigureAwait(false);
                 }
 
@@ -4886,11 +4949,18 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         });
     }
 
-    private DeepFileScannerEngine GetOrCreateAdvisoryDeepScanner()
+    private DeepFileScannerEngine? GetOrCreateAdvisoryDeepScanner()
     {
         lock (_advisoryScannerSync)
         {
-            return _advisoryDeepScanner ??= new DeepFileScannerEngine(neuralClient: _client);
+            if (_disposed)
+            {
+                return null;
+            }
+
+            return _advisoryDeepScanner ??= new DeepFileScannerEngine(
+                neuralClient: _client,
+                isAllowedSha256: _quarantine.IsAllowedHash);
         }
     }
 

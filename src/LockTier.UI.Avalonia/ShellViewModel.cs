@@ -203,10 +203,10 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             allowBenignFileHandler: (sha, name) => ThreatShield.AllowBenignHash(sha, name),
             vtHashLookupHandler: sha => Security.LookupHashOnVirusTotalAsync(sha),
             isAllowedSha256: ThreatShield.IsAllowedBenignHash);
-        LockTierNeural.AttachDeepScanHandler((path, pid, procName, entityId) =>
+        LockTierNeural.AttachDeepScanHandler((path, pid, procName, entityId, processStartTimeUtc) =>
         {
             NavigateToTarget(DeepScanner);
-            _ = DeepScanner.ScanSingleFileAsync(path, pid, procName, entityId);
+            _ = DeepScanner.ScanSingleFileAsync(path, pid, procName, entityId, processStartTimeUtc);
         });
         Security.AttachOpenDeepScanner(() => NavigateToTarget(DeepScanner));
         Security.AttachNeuralClient(LockTierNeural.NeuralClientForDeepScan);

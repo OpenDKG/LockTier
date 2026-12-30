@@ -185,7 +185,7 @@
                 <Button Content="Block Outbound (Firewall)" Command="{Binding BlockSelectedOutboundCommand}" IsEnabled="{Binding CanBlockSelectedOutbound}" Padding="9,5" Margin="0,2,6,4" FontSize="10.5" />
                 <Button Content="Kill Process (PID)" Command="{Binding KillSelectedProcessCommand}" IsVisible="{Binding CanKillSelectedProcess}" Padding="9,5" Margin="0,2,6,4" FontSize="10.5" />
                 <Button Content="Allow / Mark Benign (SHA-256)" Command="{Binding MarkSelectedBenignCommand}" IsEnabled="{Binding CanMarkSelectedBenign}" Padding="9,5" Margin="0,2,6,4" FontSize="10.5" />
-                <Button Content="VT Hash Check" Command="{Binding CheckSelectedVirusTotalCommand}" Padding="9,5" Margin="0,2,6,4" FontSize="10.5" />
+                <Button Content="VT Hash Check" Command="{Binding CheckSelectedVirusTotalCommand}" IsEnabled="{Binding CanCheckSelectedVirusTotal}" Padding="9,5" Margin="0,2,6,4" FontSize="10.5" />
                 <Button Content="Copy JSON Report" Command="{Binding CopySelectedJsonReportCommand}" Padding="9,5" Margin="0,2,0,4" FontSize="10.5" />
               </WrapPanel>
             </StackPanel>

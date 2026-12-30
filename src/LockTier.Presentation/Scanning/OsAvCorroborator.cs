@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 using LockTier.Contracts;
+using LockTier.Core.RuntimeGuards;
 
 namespace LockTier.Presentation.Scanning;
 
@@ -45,14 +46,29 @@ public sealed class OsAvCorroborator
     public async Task<OsAvResult> ScanFileAsync(string filePath, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(filePath) ||
-            !Path.IsPathRooted(filePath) ||
-            PathSafety.IsReparsePointInPath(filePath) ||
-            !File.Exists(filePath))
+            RuntimeGuardFileSafety.IsDisallowedUncOrDevicePath(filePath) ||
+            !Path.IsPathFullyQualified(filePath))
         {
             return new OsAvResult(false, false, "OS AV", null, "Skipped (invalid or inaccessible local file path).");
         }
 
-        var fullPath = Path.GetFullPath(filePath);
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(filePath);
+        }
+        catch (Exception)
+        {
+            return new OsAvResult(false, false, "OS AV", null, "Skipped (invalid or inaccessible local file path).");
+        }
+
+        if (RuntimeGuardFileSafety.IsDisallowedUncOrDevicePath(fullPath) ||
+            !Path.IsPathFullyQualified(fullPath) ||
+            PathSafety.IsReparsePointInPath(fullPath) ||
+            !File.Exists(fullPath))
+        {
+            return new OsAvResult(false, false, "OS AV", null, "Skipped (invalid or inaccessible local file path).");
+        }
 
         if (OperatingSystem.IsWindows())
         {

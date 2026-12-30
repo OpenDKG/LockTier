@@ -140,4 +140,95 @@ public sealed class Wave3NeuralAdvisoryCorroborationTests : IDisposable
 
         Assert.Equal(1, scanCalls);
     }
+
+    [Fact]
+    public async Task AttachDeepScanHandler_5arg_overload_forwards_process_start_time_utc()
+    {
+        var sample = Path.Combine(_dir, "suspect-ts.exe");
+        File.WriteAllText(sample, "payload");
+
+        using var vm = new LockTierNeuralDashboardPageViewModel(new NullUserInteraction(), new NeuralGuardSettingsStore(_dir));
+
+        DateTime? gotStartTimeUtc = null;
+        var expectedStart = new DateTimeOffset(2026, 7, 1, 10, 30, 0, TimeSpan.Zero);
+
+        vm.AttachDeepScanHandler((_, _, _, _, startTimeUtc) => gotStartTimeUtc = startTimeUtc);
+
+        var row = new NeuralFindingRow(
+            DateTimeOffset.UtcNow,
+            EntityId: "proc:suspect:5151",
+            AppFamily: "suspect",
+            Family: "c2_beacon",
+            RiskScore: 0.75f,
+            HighConfidence: false,
+            Concepts: ["beacon"],
+            ConceptsSummary: "beacon",
+            Detail: "advisory finding",
+            FilePath: null,
+            AppPath: sample,
+            ProcessId: 5151,
+            ProcessStartTimeUtc: expectedStart,
+            RecordedProcessName: "suspect-ts.exe");
+
+        await vm.DeepScanFindingBinaryCommand.ExecuteAsync(row);
+
+        Assert.Equal(expectedStart.UtcDateTime, gotStartTimeUtc);
+    }
+
+    [Fact]
+    public async Task AdvisoryCorroboration_rejects_unc_device_and_relative_paths_prefers_file_path_and_handles_dispose_safely()
+    {
+        var scriptPath = Path.Combine(_dir, "staged.ps1");
+        var interpreterPath = Path.Combine(_dir, "powershell.exe");
+        File.WriteAllText(scriptPath, "Write-Host 'test'");
+        File.WriteAllText(interpreterPath, "fake-exe");
+
+        using var vm = new LockTierNeuralDashboardPageViewModel(new NullUserInteraction(), new NeuralGuardSettingsStore(_dir));
+        string? scannedPath = null;
+        vm.AdvisoryDeepScanOverrideForTests = (path, _, _) =>
+        {
+            scannedPath = path;
+            return Task.FromResult(new DeepScanResult { TargetPath = path, Verdict = DeepScanVerdict.Clean });
+        };
+
+        var ev = new NormalizedBehaviorEvent(
+            EntityId: "proc:pwsh:999",
+            Surface: "process_spawn",
+            AppFamily: "powershell",
+            ParentClass: "user",
+            Text: "powershell -File staged.ps1",
+            IsSignedBinary: false,
+            IsSystemDir: false);
+        var advScore = new NeuralScoreResult(0.70f, true, false, "script_dropper", ["script"], 1.1f);
+        var baseRow = new NeuralFindingRow(
+            DateTimeOffset.UtcNow, ev.EntityId, ev.AppFamily, advScore.Family, advScore.RiskScore, false,
+            advScore.Concepts, "script", "detail", FilePath: null, AppPath: null, ProcessId: 999);
+
+        var now = DateTimeOffset.UtcNow;
+
+        // UNC, device, and non-fully-qualified paths are rejected synchronously (return null).
+        Assert.Null(vm.TryScheduleAdvisoryCorroborationAsync(ev, advScore, baseRow with { FilePath = @"\\evil-host\share\payload.exe" }, now));
+        Assert.Null(vm.TryScheduleAdvisoryCorroborationAsync(ev, advScore, baseRow with { FilePath = @"\\?\C:\payload.exe" }, now));
+        Assert.Null(vm.TryScheduleAdvisoryCorroborationAsync(ev, advScore, baseRow with { FilePath = @"\??\C:\payload.exe" }, now));
+        Assert.Null(vm.TryScheduleAdvisoryCorroborationAsync(ev, advScore, baseRow with { FilePath = @"relative\payload.exe" }, now));
+        Assert.Null(vm.TryScheduleAdvisoryCorroborationAsync(ev, advScore, baseRow with { FilePath = @"\drive-relative.exe" }, now));
+
+        // Prefers FilePath over AppPath so staged scripts are scanned instead of the interpreter.
+        var scriptTask = vm.TryScheduleAdvisoryCorroborationAsync(
+            ev,
+            advScore,
+            baseRow with { FilePath = scriptPath, AppPath = interpreterPath },
+            now);
+        Assert.NotNull(scriptTask);
+        await scriptTask!;
+        Assert.Equal(Path.GetFullPath(scriptPath), scannedPath);
+
+        // After Dispose(), scheduling returns null cleanly with no ObjectDisposedException.
+        vm.Dispose();
+        Assert.Null(vm.TryScheduleAdvisoryCorroborationAsync(
+            ev,
+            advScore,
+            baseRow with { FilePath = interpreterPath },
+            now.AddMinutes(15)));
+    }
 }

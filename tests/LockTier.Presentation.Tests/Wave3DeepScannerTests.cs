@@ -613,6 +613,165 @@ public sealed class Wave3DeepScannerTests : IDisposable
         Assert.Equal(64, await Program.RunScanFileAsync(["bad\0path.exe"]));
     }
 
+    [Theory]
+    [InlineData(@"\\server\share\payload.exe")]
+    [InlineData("//server/share/payload.exe")]
+    [InlineData(@"\/server\share\payload.exe")]
+    [InlineData(@"/\server\share\payload.exe")]
+    [InlineData(@"\??\C:\Windows\notepad.exe")]
+    [InlineData("/??/C:/Windows/notepad.exe")]
+    public async Task DeepFileScannerEngine_and_OsAvCorroborator_reject_mixed_slash_unc_and_nt_device_paths(string disallowedPath)
+    {
+        var runnerInvoked = 0;
+        var neuralInvoked = 0;
+        var osAv = new OsAvCorroborator(
+            runner: (_, _, _) =>
+            {
+                runnerInvoked++;
+                return Task.FromResult((0, "clean", ""));
+            },
+            defenderPathResolver: () => "MpCmdRun.exe",
+            clamPathResolver: () => "/usr/bin/clamscan");
+
+        var avResult = await osAv.ScanFileAsync(disallowedPath);
+        Assert.False(avResult.Available);
+        Assert.False(avResult.Malicious);
+        Assert.Equal(0, runnerInvoked);
+
+        using var nsrl = new CirclNsrlClient(isOfflineCheck: () => true);
+        using var engine = new DeepFileScannerEngine(
+            nsrlClient: nsrl,
+            osAvCorroborator: osAv,
+            neuralScanOverride: (_, _, _) =>
+            {
+                neuralInvoked++;
+                return Task.FromResult<NeuralStaticScanResult?>(null);
+            },
+            signatureCheckOverride: _ => false);
+
+        var scanResult = await engine.ScanFileAsync(disallowedPath);
+        Assert.Equal(DeepScanVerdict.Error, scanResult.Verdict);
+        Assert.Contains("UNC", scanResult.Explanation, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, neuralInvoked);
+        Assert.Equal(0, runnerInvoked);
+    }
+
+    [Fact]
+    public async Task OsvDependencyScanner_matches_affected_package_and_ecosystem_on_multi_package_advisories()
+    {
+        // Direct unit check on ExtractAffectedInfo: selects matching package & ecosystem, ignores unrelated packages,
+        // and falls back gracefully when affected entries omit a package object.
+        using (var multiDoc = JsonDocument.Parse(
+            """
+            {
+              "id": "GHSA-multi-0001",
+              "affected": [
+                {
+                  "package": { "name": "other-pkg", "ecosystem": "npm" },
+                  "ranges": [ { "events": [ { "introduced": "1.0.0" }, { "fixed": "1.9.9" } ] } ]
+                },
+                {
+                  "package": { "name": "target-pkg", "ecosystem": "PyPI" },
+                  "ranges": [ { "events": [ { "introduced": "0.1.0" }, { "fixed": "0.2.0" } ] } ]
+                },
+                {
+                  "package": { "name": "target-pkg", "ecosystem": "npm" },
+                  "ranges": [ { "events": [ { "introduced": "2.0.0" }, { "fixed": "2.4.1" } ] } ]
+                }
+              ]
+            }
+            """))
+        {
+            var (npmFixed, npmRange) = OsvDependencyScanner.ExtractAffectedInfo(multiDoc.RootElement, "target-pkg", "npm");
+            Assert.Equal("2.4.1", npmFixed);
+            Assert.Equal(">=2.0.0, <2.4.1", npmRange);
+
+            var (pypiFixed, pypiRange) = OsvDependencyScanner.ExtractAffectedInfo(multiDoc.RootElement, "target_pkg", "PyPI");
+            Assert.Equal("0.2.0", pypiFixed);
+            Assert.Equal(">=0.1.0, <0.2.0", pypiRange);
+
+            var (missingFixed, missingRange) = OsvDependencyScanner.ExtractAffectedInfo(multiDoc.RootElement, "unrelated", "npm");
+            Assert.Null(missingFixed);
+            Assert.Null(missingRange);
+        }
+
+        using (var noPkgDoc = JsonDocument.Parse(
+            """
+            {
+              "id": "GHSA-nopkg-0002",
+              "affected": [
+                { "ranges": [ { "events": [ { "introduced": "3.0.0" }, { "fixed": "3.1.0" } ] } ] }
+              ]
+            }
+            """))
+        {
+            var (fallbackFixed, fallbackRange) = OsvDependencyScanner.ExtractAffectedInfo(noPkgDoc.RootElement, "any-pkg", "npm");
+            Assert.Equal("3.1.0", fallbackFixed);
+            Assert.Equal(">=3.0.0, <3.1.0", fallbackRange);
+        }
+
+        // End-to-end hydration test: two packages sharing one multi-package advisory ID get their own fixed versions.
+        var pkgLock = Path.Combine(_dir, "package-lock.json");
+        File.WriteAllText(pkgLock, """
+            {
+              "packages": {
+                "node_modules/alpha": { "version": "1.0.0" },
+                "node_modules/beta": { "version": "2.0.0" }
+              }
+            }
+            """);
+
+        using var handler = new StubHttpHandler(req =>
+        {
+            if (req.Method == HttpMethod.Post)
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        """{"results":[{"vulns":[{"id":"GHSA-shared-9999"}]},{"vulns":[{"id":"GHSA-shared-9999"}]}]}""",
+                        Encoding.UTF8,
+                        "application/json"),
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """
+                    {
+                      "id": "GHSA-shared-9999",
+                      "summary": "Shared multi-package advisory",
+                      "database_specific": { "severity": "HIGH" },
+                      "affected": [
+                        {
+                          "package": { "name": "alpha", "ecosystem": "npm" },
+                          "ranges": [ { "events": [ { "introduced": "1.0.0" }, { "fixed": "1.2.3" } ] } ]
+                        },
+                        {
+                          "package": { "name": "beta", "ecosystem": "npm" },
+                          "ranges": [ { "events": [ { "introduced": "2.0.0" }, { "fixed": "2.5.0" } ] } ]
+                        }
+                      ]
+                    }
+                    """,
+                    Encoding.UTF8,
+                    "application/json"),
+            };
+        });
+
+        using var scanner = new OsvDependencyScanner(handler: handler, isOfflineCheck: () => false);
+        var report = await scanner.ScanPathAsync(_dir);
+
+        Assert.False(report.HasError);
+        Assert.Equal(2, report.Vulnerabilities.Count);
+        var alphaVuln = Assert.Single(report.Vulnerabilities, v => v.PackageName == "alpha");
+        var betaVuln = Assert.Single(report.Vulnerabilities, v => v.PackageName == "beta");
+        Assert.Equal("1.2.3", alphaVuln.FixedVersion);
+        Assert.Equal(">=1.0.0, <1.2.3", alphaVuln.AffectedRange);
+        Assert.Equal("2.5.0", betaVuln.FixedVersion);
+        Assert.Equal(">=2.0.0, <2.5.0", betaVuln.AffectedRange);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

@@ -417,7 +417,15 @@ pub fn read_bounded_regular_file(raw_path: &str, max_bytes: u64) -> Result<(Vec<
     if trimmed.is_empty() || trimmed.contains('\0') {
         return Err("invalid file path".to_string());
     }
-    if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+    let bytes = trimmed.as_bytes();
+    let is_unc_or_device = (bytes.len() >= 2
+        && matches!(bytes[0], b'\\' | b'/')
+        && matches!(bytes[1], b'\\' | b'/'))
+        || (bytes.len() >= 3
+            && matches!(bytes[0], b'\\' | b'/')
+            && bytes[1] == b'?'
+            && bytes[2] == b'?');
+    if is_unc_or_device {
         return Err("UNC, device, or extended paths are not permitted".to_string());
     }
     if trimmed.split(['/', '\\']).any(|seg| seg == "." || seg == "..") {
@@ -1555,6 +1563,10 @@ mod tests {
         assert!(read_bounded_regular_file(r"\\.\PhysicalDrive0", MAX_SCAN_FILE_BYTES).is_err());
         assert!(read_bounded_regular_file(r"\\server\share\file.exe", MAX_SCAN_FILE_BYTES).is_err());
         assert!(read_bounded_regular_file("//server/share/file.exe", MAX_SCAN_FILE_BYTES).is_err());
+        assert!(read_bounded_regular_file(r"\/server\share\file.exe", MAX_SCAN_FILE_BYTES).is_err());
+        assert!(read_bounded_regular_file(r"/\server\share\file.exe", MAX_SCAN_FILE_BYTES).is_err());
+        assert!(read_bounded_regular_file(r"\??\C:\Windows\notepad.exe", MAX_SCAN_FILE_BYTES).is_err());
+        assert!(read_bounded_regular_file("/??/C:/Windows/notepad.exe", MAX_SCAN_FILE_BYTES).is_err());
         assert!(read_bounded_regular_file("/./proc/self/cmdline", MAX_SCAN_FILE_BYTES).is_err());
         assert!(read_bounded_regular_file(r"C:\.\Windows\notepad.exe", MAX_SCAN_FILE_BYTES).is_err());
 
