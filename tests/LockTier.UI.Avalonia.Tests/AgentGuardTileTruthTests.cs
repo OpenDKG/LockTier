@@ -31,6 +31,9 @@ public sealed class AgentGuardTileTruthTests
             uiModeService: new FixedUiModeService(UiMode.Simple));
         try
         {
+            // SecurityPageViewModel starts a background RefreshAsync() in its constructor; reset
+            // BlackboxConnected explicitly so this test deterministically verifies all 4 badge transitions.
+            shell.Agents.Security.BlackboxConnected = false;
             var home = shell.SimpleHome;
             Assert.Equal("OFFLINE", home.AgentGuardBadgeText);
 
