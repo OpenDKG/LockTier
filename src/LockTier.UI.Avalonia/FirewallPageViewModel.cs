@@ -485,6 +485,8 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
     [NotifyCanExecuteChangedFor(nameof(BlockPendingCommand))]
     [NotifyCanExecuteChangedFor(nameof(AllowPendingCommand))]
     [NotifyCanExecuteChangedFor(nameof(DismissPendingCommand))]
+    [NotifyCanExecuteChangedFor(nameof(DismissInactivePendingCommand))]
+    [NotifyCanExecuteChangedFor(nameof(DismissAllPendingCommand))]
     [NotifyCanExecuteChangedFor(nameof(BlockFocusedCommand))]
     [NotifyCanExecuteChangedFor(nameof(AllowFocusedCommand))]
     [NotifyCanExecuteChangedFor(nameof(DismissFocusedCommand))]
@@ -496,6 +498,8 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
     [NotifyCanExecuteChangedFor(nameof(BlockPendingCommand))]
     [NotifyCanExecuteChangedFor(nameof(AllowPendingCommand))]
     [NotifyCanExecuteChangedFor(nameof(DismissPendingCommand))]
+    [NotifyCanExecuteChangedFor(nameof(DismissInactivePendingCommand))]
+    [NotifyCanExecuteChangedFor(nameof(DismissAllPendingCommand))]
     [NotifyCanExecuteChangedFor(nameof(BlockFocusedCommand))]
     [NotifyCanExecuteChangedFor(nameof(AllowFocusedCommand))]
     [NotifyCanExecuteChangedFor(nameof(DismissFocusedCommand))]
@@ -540,10 +544,28 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
     private string _serviceAccountText = "unknown";
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PendingSummaryText))]
     private int _pendingCount;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PendingSummaryText))]
+    private int _activePendingCount;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasInactivePending))]
+    [NotifyPropertyChangedFor(nameof(PendingSummaryText))]
+    [NotifyCanExecuteChangedFor(nameof(DismissInactivePendingCommand))]
+    private int _inactivePendingCount;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(DismissAllPendingCommand))]
     private bool _hasPending;
+
+    public bool HasInactivePending => InactivePendingCount > 0;
+
+    public string PendingSummaryText => InactivePendingCount > 0
+        ? $"{ActivePendingCount} active · {PendingCount} pending"
+        : $"{PendingCount} pending";
 
     [ObservableProperty]
     private bool _hasAlertFocus;
@@ -1134,6 +1156,8 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
         BlockPendingCommand.NotifyCanExecuteChanged();
         AllowPendingCommand.NotifyCanExecuteChanged();
         DismissPendingCommand.NotifyCanExecuteChanged();
+        DismissInactivePendingCommand.NotifyCanExecuteChanged();
+        DismissAllPendingCommand.NotifyCanExecuteChanged();
         BlockFocusedCommand.NotifyCanExecuteChanged();
         AllowFocusedCommand.NotifyCanExecuteChanged();
         DismissFocusedCommand.NotifyCanExecuteChanged();
@@ -1150,6 +1174,24 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
     [RelayCommand(CanExecute = nameof(CanDecidePending))]
     private Task DismissPendingAsync(PendingAppRow? row) =>
         row is null ? Task.CompletedTask : DismissPendingCoreAsync(row);
+
+    private bool CanDismissInactivePending() => CanDecidePending() && HasInactivePending;
+
+    private bool CanDismissAllPending() => CanDecidePending() && HasPending;
+
+    [RelayCommand(CanExecute = nameof(CanDismissInactivePending))]
+    private Task DismissInactivePendingAsync()
+    {
+        var targets = Pending.Where(row => !row.IsConnected).ToList();
+        return DismissPendingBatchAsync(targets, requireConfirmIfLarge: false, label: "inactive");
+    }
+
+    [RelayCommand(CanExecute = nameof(CanDismissAllPending))]
+    private Task DismissAllPendingAsync()
+    {
+        var targets = Pending.ToList();
+        return DismissPendingBatchAsync(targets, requireConfirmIfLarge: true, label: "pending");
+    }
 
     [RelayCommand(CanExecute = nameof(CanDecidePending))]
     private Task BlockFocusedAsync() =>
@@ -1602,6 +1644,99 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
         }
     }
 
+    private async Task DismissPendingBatchAsync(
+        List<PendingAppRow> targets,
+        bool requireConfirmIfLarge,
+        string label)
+    {
+        if (_client is null || targets.Count == 0)
+        {
+            return;
+        }
+
+        if (requireConfirmIfLarge && targets.Count > 5)
+        {
+            var confirmed = await _ui.ConfirmAsync(
+                "Dismiss all pending applications",
+                $"Dismiss all {targets.Count} pending outbound applications?\n\n" +
+                "Nothing is blocked or permanently allowed. Any application that opens a new outbound connection later will appear again.",
+                "Dismiss all",
+                destructive: false,
+                CancellationToken.None).ConfigureAwait(true);
+
+            if (!confirmed)
+            {
+                return;
+            }
+        }
+
+        IsShieldBusy = true;
+        StatusText = $"Dismissing {targets.Count} {label} application(s)...";
+        ProtectionStatus? lastStatus = null;
+        var dismissed = 0;
+        var failed = 0;
+        string? lastError = null;
+        var focusCleared = false;
+        try
+        {
+            foreach (var row in targets)
+            {
+                try
+                {
+                    var status = await _client
+                        .SendAsync<ProtectionStatus>(
+                            IpcCommandTypes.ProtectionDismiss,
+                            new ProtectionDismissRequest
+                            {
+                                AppPath = row.AppPath,
+                                AppName = row.AppName,
+                            },
+                            CancellationToken.None)
+                        .ConfigureAwait(true);
+
+                    lastStatus = status;
+                    dismissed++;
+                    if (_alertFocusPaths.Contains(row.AppPath, StringComparer.OrdinalIgnoreCase))
+                    {
+                        focusCleared = true;
+                    }
+                }
+                catch (ServiceUnavailableException exception)
+                {
+                    lastError = exception.Message;
+                    failed++;
+                    break;
+                }
+#pragma warning disable CA1031 // The page must show an IPC failure instead of crashing.
+                catch (Exception exception)
+#pragma warning restore CA1031
+                {
+                    lastError = exception.Message;
+                    failed++;
+                }
+            }
+
+            if (lastStatus is not null)
+            {
+                ApplyStatus(lastStatus);
+            }
+
+            if (focusCleared)
+            {
+                DismissAlertFocus();
+            }
+
+            await RefreshAsync().ConfigureAwait(true);
+            StatusText = failed == 0
+                ? $"Dismissed {dismissed} {label} application(s). They will appear again if they open a new connection."
+                : $"Dismissed {dismissed} {label} application(s); {failed} failed ({lastError}).";
+        }
+        finally
+        {
+            IsShieldBusy = false;
+        }
+    }
+
     private async Task DecidePendingAsync(PendingAppRow? row, ProtectionDecisionAction action)
     {
         if (_client is null || row is null)
@@ -1810,6 +1945,8 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
         }
 
         PendingCount = Pending.Count;
+        ActivePendingCount = Pending.Count(row => row.IsConnected);
+        InactivePendingCount = PendingCount - ActivePendingCount;
         IgnoredMicrosoftCount = ignoredMicrosoft;
         HasPending = PendingCount > 0;
 
@@ -2222,6 +2359,8 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
         MarkRulesLastKnown();
         Pending.Clear();
         PendingCount = 0;
+        ActivePendingCount = 0;
+        InactivePendingCount = 0;
         HasPending = false;
     }
 

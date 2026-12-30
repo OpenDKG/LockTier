@@ -64,12 +64,21 @@
                            FontSize="10.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
               </StackPanel>
             </Border>
-            <Grid ColumnDefinitions="*,Auto">
-              <controls:LockTierSelectableTextBlock Text="New outbound applications" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
-              <controls:LockTierSelectableTextBlock Grid.Column="1" Text="{Binding PendingCount, StringFormat={}{0} pending}" FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+              <controls:LockTierSelectableTextBlock Text="New outbound applications" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <controls:LockTierSelectableTextBlock Text="{Binding PendingSummaryText}" FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
+                <Button Content="Dismiss inactive" Padding="8,2" FontSize="11"
+                        IsVisible="{Binding HasInactivePending}"
+                        ToolTip.Tip="Dismiss all ended/disconnected pending applications in one click."
+                        Command="{Binding DismissInactivePendingCommand}" />
+                <Button Content="Dismiss all" Padding="8,2" FontSize="11"
+                        ToolTip.Tip="Dismiss all pending applications in one click. They will reappear if they open a new connection."
+                        Command="{Binding DismissAllPendingCommand}" />
+              </StackPanel>
             </Grid>
 
-            <ListBox Classes="flat-list" MaxHeight="170" ItemsSource="{Binding Pending}">
+            <ListBox Classes="flat-list" MaxHeight="240" ItemsSource="{Binding Pending}">
               <ListBox.ItemTemplate>
                   <DataTemplate>
                     <Border Classes="pending-row" Classes.focused="{Binding IsFocused}"

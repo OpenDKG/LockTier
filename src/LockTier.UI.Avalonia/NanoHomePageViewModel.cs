@@ -393,6 +393,13 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
                 if (!Mini.IsAiOnlyInstallProfile && Mini.Firewall.ShieldEnabled && Mini.ToggleShieldCommand.CanExecute(null))
                 {
                     await Mini.ToggleShieldCommand.ExecuteAsync(null).ConfigureAwait(true);
+                    // If the user clicked Cancel on the confirmation dialog (or MDM locked the shield),
+                    // abort Pause All immediately instead of shutting down the remaining shields into Partial Defense.
+                    if (Mini.Firewall.ShieldEnabled)
+                    {
+                        Mini.SyncRadialCockpitState();
+                        return;
+                    }
                 }
 
                 if (!Mini.IsAiOnlyInstallProfile)
@@ -400,10 +407,20 @@ public sealed partial class NanoHomePageViewModel : PageViewModel, IActivatableP
                     if (Mini.PrivacyShield.Enabled && Mini.CanTogglePrivacy && Mini.TogglePrivacyCommand.CanExecute(null))
                     {
                         await Mini.TogglePrivacyCommand.ExecuteAsync(null).ConfigureAwait(true);
+                        if (Mini.PrivacyShield.Enabled)
+                        {
+                            Mini.SyncRadialCockpitState();
+                            return;
+                        }
                     }
                     else if (Mini.PrivacyShield.IsProtectionOn && Mini.PrivacyShield.SetProtectionOffCommand.CanExecute(null))
                     {
                         await Mini.PrivacyShield.SetProtectionOffCommand.ExecuteAsync(null).ConfigureAwait(true);
+                        if (Mini.PrivacyShield.IsProtectionOn)
+                        {
+                            Mini.SyncRadialCockpitState();
+                            return;
+                        }
                     }
                 }
 

@@ -35,6 +35,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     private readonly UpdateCheckService _updateChecker;
     private readonly bool _ownsUpdateChecker;
     private readonly IUiTimer _updateTimer;
+    internal static readonly TimeSpan TrayProtectionPollInterval = TimeSpan.FromSeconds(15);
     private readonly IUiTimer _trayProtectionTimer;
     private readonly CancellationTokenSource _cancellation = new();
     private string? _announcedUpdateVersion;
@@ -101,7 +102,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         _updateChecker = updateChecker ?? new UpdateCheckService(
             typeof(ShellViewModel).Assembly.GetName().Version ?? new Version(0, 0, 0));
         _updateTimer = timers.Create(UpdateCheckService.MinimumCheckInterval);
-        _trayProtectionTimer = timers.Create(TimeSpan.FromSeconds(60));
+        _trayProtectionTimer = timers.Create(TrayProtectionPollInterval);
         var processes = processActions ?? new UnsupportedProcessActions();
         PrivacyShield = new PrivacyShieldPageViewModel(
             IsServiceMode ? serviceClient : null,
@@ -903,6 +904,26 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         if (!_presentationVisible && !_disposed)
         {
             _ = ProbeProtectionAsync(force: true);
+            if (ThreatShield.IsServiceRuntimeGuardsActive)
+            {
+                _ = PollTrayRuntimeGuardsSafeAsync();
+            }
+        }
+    }
+
+    private async Task PollTrayRuntimeGuardsSafeAsync()
+    {
+        try
+        {
+            await ThreatShield.PollServiceRuntimeGuardEventsOnceAsync(_cancellation.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_disposed || _cancellation.IsCancellationRequested)
+        {
+        }
+#pragma warning disable CA1031 // Background tray poll must never surface an unobserved exception.
+        catch (Exception)
+#pragma warning restore CA1031
+        {
         }
     }
 
@@ -1611,10 +1632,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
         else
         {
-            Agents.SetTrayMonitoring(
-                ReferenceEquals(_activePage, Agents) ||
-                _activePage is AgentDashboardPageViewModel or AgentStatsPageViewModel or
-                    AgentHealthPageViewModel or SimpleHomePageViewModel or MiniHomePageViewModel or NanoHomePageViewModel);
+            Agents.SetTrayMonitoring(true);
             if (!_trayFlyoutVisible)
             {
                 (_activePage as IActivatablePage)?.Deactivate();

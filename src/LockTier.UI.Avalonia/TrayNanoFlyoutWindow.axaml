@@ -40,7 +40,7 @@
                   Classes="primary"
                   Padding="10,4"
                   MinHeight="26">
-            <TextBlock Text="Open LockTier ↗" FontSize="10" FontWeight="SemiBold" />
+            <TextBlock Text="Open LockTier →" FontSize="10" FontWeight="SemiBold" />
           </Button>
         </Grid>
       </Border>
