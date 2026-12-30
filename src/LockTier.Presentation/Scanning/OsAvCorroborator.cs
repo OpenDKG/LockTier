@@ -83,7 +83,7 @@ public sealed class OsAvCorroborator
 
                 return new OsAvResult(true, false, "Windows Defender", null, $"Windows Defender returned exit code {exitCode}.");
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 throw;
             }
@@ -120,7 +120,7 @@ public sealed class OsAvCorroborator
 
             return new OsAvResult(true, false, "ClamAV", null, $"ClamAV returned exit code {exitCode}.");
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
@@ -180,9 +180,27 @@ public sealed class OsAvCorroborator
         }
 
         using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start OS AV scanner process.");
-        var stdoutTask = proc.StandardOutput.ReadToEndAsync(cts.Token);
-        var stderrTask = proc.StandardError.ReadToEndAsync(cts.Token);
-        await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false);
-        return (proc.ExitCode, await stdoutTask.ConfigureAwait(false), await stderrTask.ConfigureAwait(false));
+        try
+        {
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync(cts.Token);
+            var stderrTask = proc.StandardError.ReadToEndAsync(cts.Token);
+            await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false);
+            return (proc.ExitCode, await stdoutTask.ConfigureAwait(false), await stderrTask.ConfigureAwait(false));
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                if (!proc.HasExited)
+                {
+                    proc.Kill(entireProcessTree: true);
+                }
+            }
+            catch
+            {
+            }
+
+            throw;
+        }
     }
 }

@@ -2,6 +2,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http;
+using System.Text;
 using System.Text.Json;
 using LockTier.Contracts;
 
@@ -14,6 +15,7 @@ namespace LockTier.Presentation.Scanning;
 public sealed class CirclNsrlClient : IDisposable
 {
     public const string DefaultEndpointBase = "https://hashlookup.circl.lu/lookup/sha256/";
+    public const int MaxResponseBytes = 64 * 1024;
     private const int MaxCacheEntries = 4096;
 
     private readonly HttpClient _http;
@@ -30,7 +32,7 @@ public sealed class CirclNsrlClient : IDisposable
         _endpointBase = string.IsNullOrWhiteSpace(endpointBase)
             ? DefaultEndpointBase
             : endpointBase.TrimEnd('/') + "/";
-        _isOffline = isOfflineCheck ?? StrictOfflineGate.IsActive;
+        _isOffline = isOfflineCheck ?? (() => StrictOfflineGate.IsActive() || LockTierGuardModeStore.IsStrictOfflineActive());
 
         if (handler is not null)
         {
@@ -39,7 +41,13 @@ public sealed class CirclNsrlClient : IDisposable
         }
         else
         {
-            _http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
+            var socketsHandler = new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                ConnectTimeout = TimeSpan.FromSeconds(4),
+                PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            };
+            _http = new HttpClient(socketsHandler, disposeHandler: true) { Timeout = TimeSpan.FromSeconds(4) };
             _ownsHttp = true;
         }
 
@@ -104,7 +112,7 @@ public sealed class CirclNsrlClient : IDisposable
                     Summary: $"CIRCL NSRL lookup unavailable (HTTP {(int)resp.StatusCode}).");
             }
 
-            var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var json = await ReadBoundedUtf8Async(resp.Content, MaxResponseBytes, ct).ConfigureAwait(false);
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
@@ -113,13 +121,17 @@ public sealed class CirclNsrlClient : IDisposable
             }
 
             var fileName = TryGetString(root, "FileName");
+            var returnedSha256 = TryGetString(root, "SHA-256");
             var product = TryGetString(root, "ProductCode") ?? TryGetString(root, "OpSystemCode");
             var source = TryGetString(root, "source") ?? "NSRL";
             var trust = root.TryGetProperty("hashlookup:trust", out var trustEl) && trustEl.TryGetInt32(out var tVal)
                 ? tVal
-                : 50;
+                : 0;
 
-            var isKnownGood = trust >= 50 && (!string.IsNullOrWhiteSpace(fileName) || !string.IsNullOrWhiteSpace(source));
+            var sha256Present = !string.IsNullOrWhiteSpace(returnedSha256);
+            var sha256Matches = sha256Present && string.Equals(returnedSha256, normalized, StringComparison.OrdinalIgnoreCase);
+            var hasIdentity = !string.IsNullOrWhiteSpace(fileName) || sha256Matches;
+            var isKnownGood = trust >= 50 && hasIdentity && (!sha256Present || sha256Matches);
             var label = !string.IsNullOrWhiteSpace(fileName)
                 ? $"Known-good in CIRCL {source} ({fileName})"
                 : $"Known-good in CIRCL {source}";
@@ -131,15 +143,15 @@ public sealed class CirclNsrlClient : IDisposable
                 FileName: fileName,
                 ProductName: product,
                 Source: source,
-                Summary: isKnownGood ? label : "Listed in CIRCL Hashlookup with low trust.");
+                Summary: isKnownGood ? label : "Listed in CIRCL Hashlookup with low trust or missing identity.");
             PutCache(normalized, result, TimeSpan.FromHours(6));
             return result;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or InvalidDataException)
         {
             return new CirclNsrlResult(
                 Checked: false,
@@ -175,6 +187,38 @@ public sealed class CirclNsrlClient : IDisposable
         }
 
         _cache[key] = new CacheEntry(result, DateTimeOffset.UtcNow.Add(ttl));
+    }
+
+    private static async Task<string> ReadBoundedUtf8Async(HttpContent content, int maxBytes, CancellationToken ct)
+    {
+        if (content.Headers.ContentLength is long len && len > maxBytes)
+        {
+            throw new InvalidDataException($"Response exceeded {maxBytes} byte safety limit.");
+        }
+
+        await using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var ms = new MemoryStream();
+        var buffer = new byte[8192];
+        var total = 0;
+        while (true)
+        {
+            var toRead = Math.Min(buffer.Length, (maxBytes - total) + 1);
+            var read = await stream.ReadAsync(buffer.AsMemory(0, toRead), ct).ConfigureAwait(false);
+            if (read == 0)
+            {
+                break;
+            }
+
+            total += read;
+            if (total > maxBytes)
+            {
+                throw new InvalidDataException($"Response exceeded {maxBytes} byte safety limit.");
+            }
+
+            ms.Write(buffer, 0, read);
+        }
+
+        return Encoding.UTF8.GetString(ms.ToArray());
     }
 
     private static string? TryGetString(JsonElement obj, string name) =>

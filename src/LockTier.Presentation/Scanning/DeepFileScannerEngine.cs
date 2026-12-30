@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using LockTier.Contracts;
+using LockTier.Core.Protection;
 using LockTier.Core.RuntimeGuards;
 
 namespace LockTier.Presentation.Scanning;
@@ -27,13 +28,16 @@ public sealed class DeepFileScannerEngine : IDisposable
     private readonly bool _ownsNsrl;
     private readonly bool _ownsOsv;
 
+    public Func<string, bool>? IsAllowedSha256 { get; set; }
+
     public DeepFileScannerEngine(
         NeuralGuardClient? neuralClient = null,
         CirclNsrlClient? nsrlClient = null,
         OsAvCorroborator? osAvCorroborator = null,
         OsvDependencyScanner? osvScanner = null,
         Func<string, string?, CancellationToken, Task<NeuralStaticScanResult?>>? neuralScanOverride = null,
-        Func<string, bool>? signatureCheckOverride = null)
+        Func<string, bool>? signatureCheckOverride = null,
+        Func<string, bool>? isAllowedSha256 = null)
     {
         _ownsNsrl = nsrlClient is null;
         _ownsOsv = osvScanner is null;
@@ -41,6 +45,7 @@ public sealed class DeepFileScannerEngine : IDisposable
         _osAv = osAvCorroborator ?? new OsAvCorroborator();
         _osv = osvScanner ?? new OsvDependencyScanner();
         _signatureCheck = signatureCheckOverride ?? DefaultSignatureCheck;
+        IsAllowedSha256 = isAllowedSha256;
         _neuralScanFunc = neuralScanOverride ?? (async (path, entityId, ct) =>
             neuralClient is not null
                 ? await neuralClient.ScanFileAsync(path, entityId, ct).ConfigureAwait(false)
@@ -88,11 +93,50 @@ public sealed class DeepFileScannerEngine : IDisposable
                 return ErrorResult(displayName, fullPath, targetKind, options.ProcessId, "File exceeds the 64 MB deep scan limit.");
             }
 
-            var sha256 = await ComputeSha256Async(fullPath, ct).ConfigureAwait(false);
+            var (sha256, bytesRead) = await ComputeSha256BoundedAsync(fullPath, ct).ConfigureAwait(false);
             var isSigned = _signatureCheck(fullPath);
             var sigSummary = isSigned
                 ? "Valid OS / vendor signature verified"
                 : "Unsigned or untrusted signature";
+
+            var fileName = Path.GetFileName(fullPath);
+            var resolvedDisplayName = string.IsNullOrWhiteSpace(displayName) ? fileName : displayName;
+
+            if (ProtectedProcesses.IsOwnLockTierBinary(fullPath, options.ProcessId ?? 0))
+            {
+                return new DeepScanResult
+                {
+                    TargetKind = targetKind,
+                    Verdict = DeepScanVerdict.KnownGood,
+                    DisplayName = resolvedDisplayName,
+                    TargetPath = fullPath,
+                    Sha256 = sha256,
+                    FileSize = bytesRead,
+                    ProcessId = options.ProcessId,
+                    IsSignedTrusted = isSigned,
+                    SignatureSummary = isSigned ? sigSummary : "LockTier protected binary",
+                    EngineChipsSummary = isSigned ? "LockTier Protected · Signed" : "LockTier Protected",
+                    Explanation = $"{fileName} is LockTier's own protected binary and is confirmed Known Good so LockTier never flags itself.",
+                };
+            }
+
+            if (IsAllowedSha256?.Invoke(sha256) == true)
+            {
+                return new DeepScanResult
+                {
+                    TargetKind = targetKind,
+                    Verdict = DeepScanVerdict.KnownGood,
+                    DisplayName = resolvedDisplayName,
+                    TargetPath = fullPath,
+                    Sha256 = sha256,
+                    FileSize = bytesRead,
+                    ProcessId = options.ProcessId,
+                    IsSignedTrusted = isSigned,
+                    SignatureSummary = sigSummary,
+                    EngineChipsSummary = isSigned ? "Allowlisted · Signed" : "Allowlisted",
+                    Explanation = $"{fileName} is marked Known Good (Allowed) because its SHA-256 ({sha256[..16]}…) is in the local benign allowlist.",
+                };
+            }
 
             Task<CirclNsrlResult?> nsrlTask = options.EnableCirclNsrl
                 ? LookupNsrlNullableAsync(sha256, ct)
@@ -113,7 +157,7 @@ public sealed class DeepFileScannerEngine : IDisposable
             var osAv = await osAvTask.ConfigureAwait(false);
 
             var (verdict, chips, explanation) = SynthesizeVerdict(
-                Path.GetFileName(fullPath),
+                fileName,
                 isSigned,
                 nsrl,
                 neural,
@@ -123,10 +167,10 @@ public sealed class DeepFileScannerEngine : IDisposable
             {
                 TargetKind = targetKind,
                 Verdict = verdict,
-                DisplayName = string.IsNullOrWhiteSpace(displayName) ? Path.GetFileName(fullPath) : displayName,
+                DisplayName = resolvedDisplayName,
                 TargetPath = fullPath,
                 Sha256 = sha256,
-                FileSize = info.Length,
+                FileSize = bytesRead,
                 ProcessId = options.ProcessId,
                 IsSignedTrusted = isSigned,
                 SignatureSummary = sigSummary,
@@ -154,6 +198,24 @@ public sealed class DeepFileScannerEngine : IDisposable
         var report = await _osv.ScanPathAsync(projectPath, ct).ConfigureAwait(false);
         if (report.Vulnerabilities.Count == 0)
         {
+            if (report.HasError)
+            {
+                return
+                [
+                    new DeepScanResult
+                    {
+                        TargetKind = DeepScanTargetKind.Dependency,
+                        Verdict = DeepScanVerdict.Error,
+                        DisplayName = Path.GetFileName(projectPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)),
+                        TargetPath = Path.GetFullPath(projectPath),
+                        SignatureSummary = $"OSV.dev ({report.LockfilesParsed} lockfiles, {report.PackagesParsed} packages)",
+                        EngineChipsSummary = "OSV.dev Error",
+                        Explanation = report.Summary,
+                        ErrorMessage = report.ErrorMessage ?? report.Summary,
+                    },
+                ];
+            }
+
             return
             [
                 new DeepScanResult
@@ -169,7 +231,7 @@ public sealed class DeepFileScannerEngine : IDisposable
             ];
         }
 
-        var results = new List<DeepScanResult>(report.Vulnerabilities.Count);
+        var results = new List<DeepScanResult>(report.Vulnerabilities.Count + (report.HasError ? 1 : 0));
         foreach (var v in report.Vulnerabilities)
         {
             var fixNote = string.IsNullOrWhiteSpace(v.FixedVersion)
@@ -185,6 +247,21 @@ public sealed class DeepFileScannerEngine : IDisposable
                 Vulnerability = v,
                 EngineChipsSummary = $"OSV.dev · {v.VulnerabilityId} ({v.Severity})",
                 Explanation = $"{v.PackageName}@{v.PackageVersion} ({v.Ecosystem}) matches known vulnerability {v.VulnerabilityId} ({v.Severity}): {v.Summary} {fixNote}",
+            });
+        }
+
+        if (report.HasError)
+        {
+            results.Add(new DeepScanResult
+            {
+                TargetKind = DeepScanTargetKind.Dependency,
+                Verdict = DeepScanVerdict.Error,
+                DisplayName = Path.GetFileName(projectPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)),
+                TargetPath = Path.GetFullPath(projectPath),
+                SignatureSummary = $"OSV.dev partial error ({report.LockfilesParsed} lockfiles, {report.PackagesParsed} packages)",
+                EngineChipsSummary = "OSV.dev Partial Error",
+                Explanation = report.Summary,
+                ErrorMessage = report.ErrorMessage ?? report.Summary,
             });
         }
 
@@ -244,6 +321,12 @@ public sealed class DeepFileScannerEngine : IDisposable
         var emberHigh = emberScore is >= 0.85f;
         var emberMedium = emberScore is >= 0.55f and < 0.85f;
         var nsrlKnownGood = nsrl?.IsKnownGood == true;
+        var isBuiltInHeuristicYaraOnly = yaraHit &&
+            (string.Equals(neural?.YaraRulesSource, "built-in", StringComparison.OrdinalIgnoreCase) ||
+             neural!.YaraMatches.All(m =>
+                 m.Rule.StartsWith("LockTier_", StringComparison.OrdinalIgnoreCase) ||
+                 m.Tags.Any(t => string.Equals(t, "heuristic", StringComparison.OrdinalIgnoreCase))));
+        var yaraSuppressedByNsrlAndSignature = isBuiltInHeuristicYaraOnly && nsrlKnownGood && isSigned && !osAvHit;
 
         var chipParts = new List<string>();
         if (yaraHit)
@@ -274,7 +357,7 @@ public sealed class DeepFileScannerEngine : IDisposable
         var chips = string.Join(" · ", chipParts);
         var sb = new StringBuilder();
 
-        if (yaraHit || osAvHit || (emberHigh && !(nsrlKnownGood && isSigned)))
+        if ((yaraHit && !yaraSuppressedByNsrlAndSignature) || osAvHit || (emberHigh && !(nsrlKnownGood && isSigned)))
         {
             var reasons = new List<string>();
             if (yaraHit)
@@ -304,6 +387,28 @@ public sealed class DeepFileScannerEngine : IDisposable
 
         if (nsrlKnownGood && isSigned)
         {
+            if (yaraSuppressedByNsrlAndSignature)
+            {
+                var rules = string.Join(", ", neural!.YaraMatches.Take(3).Select(m => m.Rule));
+                return (
+                    DeepScanVerdict.KnownGood,
+                    chips,
+                    $"{fileName} is confirmed Known Good: its SHA-256 matches the CIRCL NSRL baseline ({nsrl!.Summary}) and its OS/vendor signature is valid. Heuristic built-in YARA-X rule match(es) ({rules}) were downgraded because both NSRL and signature verification succeeded and OS AV reported zero threats.");
+            }
+
+            if (emberHigh)
+            {
+                return (
+                    DeepScanVerdict.KnownGood,
+                    chips,
+                    string.Format(
+                        CultureInfo.InvariantCulture,
+                        "{0} is confirmed Known Good: its SHA-256 matches the CIRCL NSRL baseline ({1}) and its OS/vendor signature is valid. An elevated EMBER2024 static score ({2:0.00}) was downgraded because both NSRL and signature verification succeeded and YARA-X / OS AV reported zero threats.",
+                        fileName,
+                        nsrl!.Summary,
+                        emberScore!.Value));
+            }
+
             return (
                 DeepScanVerdict.KnownGood,
                 chips,
@@ -315,10 +420,13 @@ public sealed class DeepFileScannerEngine : IDisposable
             var detail = emberMedium
                 ? string.Format(CultureInfo.InvariantCulture, "EMBER2024 scored {0:0.00} (advisory range)", emberScore!.Value)
                 : "static PE/ELF analysis found RWX sections and suspicious API imports";
+            var trustContext = isSigned
+                ? "and was not found in the CIRCL NSRL known-good baseline (despite carrying a valid vendor signature)"
+                : "without a trusted vendor signature or CIRCL NSRL match";
             return (
                 DeepScanVerdict.Suspicious,
                 chips,
-                $"{fileName} is marked Suspicious because {detail} without a trusted vendor signature or CIRCL NSRL match. No YARA-X or OS AV signature matched yet — inspect the traits below or run an optional VirusTotal hash check before executing.");
+                $"{fileName} is marked Suspicious because {detail} {trustContext}. No YARA-X or OS AV signature matched yet — inspect the traits below or run an optional VirusTotal hash check before executing.");
         }
 
         if (nsrlKnownGood)
@@ -339,11 +447,39 @@ public sealed class DeepFileScannerEngine : IDisposable
         BinarySignatureVerifier.HasTrustedAuthenticodeSignature(fullPath) ||
         WormLateralMovementGuard.IsTrustedLinuxInstalledBinary(fullPath);
 
-    private static async Task<string> ComputeSha256Async(string fullPath, CancellationToken ct)
+    private static async Task<(string Sha256, long BytesRead)> ComputeSha256BoundedAsync(string fullPath, CancellationToken ct)
     {
-        await using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
-        var hash = await SHA256.HashDataAsync(stream, ct).ConfigureAwait(false);
-        return Convert.ToHexString(hash).ToLowerInvariant();
+        await using var stream = new FileStream(
+            fullPath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete,
+            65536,
+            useAsync: true);
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[65536];
+        long totalRead = 0;
+
+        while (true)
+        {
+            var remaining = MaxFileSizeBytes - totalRead;
+            var toRead = (int)Math.Min(buffer.Length, remaining + 1);
+            var read = await stream.ReadAsync(buffer.AsMemory(0, toRead), ct).ConfigureAwait(false);
+            if (read == 0)
+            {
+                break;
+            }
+
+            totalRead += read;
+            if (totalRead > MaxFileSizeBytes)
+            {
+                throw new InvalidOperationException("File exceeds the 64 MB deep scan limit.");
+            }
+
+            hasher.AppendData(buffer, 0, read);
+        }
+
+        return (Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant(), totalRead);
     }
 
     private static DeepScanResult ErrorResult(

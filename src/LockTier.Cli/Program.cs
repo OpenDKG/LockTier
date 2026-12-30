@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using LockTier.Contracts.Neural;
 using LockTier.Contracts.Threat;
@@ -68,20 +69,110 @@ internal static class Program
         return 0;
     }
 
-    private static readonly JsonSerializerOptions DeepScanJsonOptions = new() { WriteIndented = true };
-
-    private static async Task<int> RunScanFileAsync(string[] args)
+    internal static readonly JsonSerializerOptions DeepScanJsonOptions = new()
     {
-        var jsonMode = args.Any(a => a is "--json" or "-j");
-        var target = args.FirstOrDefault(a => !a.StartsWith('-'));
-        if (string.IsNullOrWhiteSpace(target))
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() },
+    };
+
+    internal static bool TryParseScanTargetArgs(
+        string[] args,
+        bool targetRequired,
+        out string? target,
+        out bool jsonMode,
+        out string? error)
+    {
+        target = null;
+        jsonMode = false;
+        error = null;
+        var afterDoubleDash = false;
+
+        foreach (var raw in args)
         {
-            Console.Error.WriteLine("Usage: locktier scan-file <path> [--json]");
-            return 2;
+            if (!afterDoubleDash)
+            {
+                if (raw == "--")
+                {
+                    afterDoubleDash = true;
+                    continue;
+                }
+
+                if (raw is "--json" or "-j")
+                {
+                    jsonMode = true;
+                    continue;
+                }
+
+                if (raw.StartsWith('-'))
+                {
+                    error = $"Unknown option '{raw}'.";
+                    return false;
+                }
+            }
+
+            if (target is null)
+            {
+                target = raw;
+            }
+            else
+            {
+                error = $"Unexpected extra argument '{raw}'.";
+                return false;
+            }
         }
 
-        using var engine = new LockTier.Presentation.Scanning.DeepFileScannerEngine();
-        var result = await engine.ScanFileAsync(Path.GetFullPath(target)).ConfigureAwait(false);
+        if (targetRequired && string.IsNullOrWhiteSpace(target))
+        {
+            error = "Missing target path.";
+            return false;
+        }
+
+        return true;
+    }
+
+    internal static async Task<int> RunScanFileAsync(string[] args)
+    {
+        if (!TryParseScanTargetArgs(args, targetRequired: true, out var target, out var jsonMode, out var parseError))
+        {
+            Console.Error.WriteLine($"[ERROR] {parseError} Usage: locktier scan-file [--json] [--] <path>");
+            return 64;
+        }
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(target!);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            Console.Error.WriteLine($"[ERROR] Invalid path '{target}': {ex.Message}");
+            return 64;
+        }
+
+        using var neuralClient = new NeuralGuardClient();
+        using var engine = new LockTier.Presentation.Scanning.DeepFileScannerEngine(
+            neuralScanOverride: async (path, entityId, ct) =>
+            {
+                var warm = await NeuralGuardClient
+                    .TryScanFileViaRunningSidecarAsync(path, entityId, ct: ct)
+                    .ConfigureAwait(false);
+                if (warm is not null)
+                {
+                    return warm;
+                }
+
+                if (!neuralClient.IsRunning)
+                {
+                    var (started, _) = await neuralClient.StartAsync(ct).ConfigureAwait(false);
+                    if (!started)
+                    {
+                        return null;
+                    }
+                }
+
+                return await neuralClient.ScanFileAsync(path, entityId, ct).ConfigureAwait(false);
+            });
+        var result = await engine.ScanFileAsync(fullPath).ConfigureAwait(false);
         if (jsonMode)
         {
             Console.WriteLine(JsonSerializer.Serialize(result, DeepScanJsonOptions));
@@ -108,29 +199,50 @@ internal static class Program
         };
     }
 
-    private static async Task<int> RunScanDepsAsync(string[] args)
+    internal static async Task<int> RunScanDepsAsync(string[] args)
     {
-        var jsonMode = args.Any(a => a is "--json" or "-j");
-        var target = args.FirstOrDefault(a => !a.StartsWith('-')) ?? Directory.GetCurrentDirectory();
+        if (!TryParseScanTargetArgs(args, targetRequired: false, out var target, out var jsonMode, out var parseError))
+        {
+            Console.Error.WriteLine($"[ERROR] {parseError} Usage: locktier scan-deps [--json] [--] [<path>]");
+            return 64;
+        }
+
+        target ??= Directory.GetCurrentDirectory();
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(target);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            Console.Error.WriteLine($"[ERROR] Invalid path '{target}': {ex.Message}");
+            return 64;
+        }
 
         using var engine = new LockTier.Presentation.Scanning.DeepFileScannerEngine();
-        var results = await engine.ScanDependenciesAsync(Path.GetFullPath(target)).ConfigureAwait(false);
+        var results = await engine.ScanDependenciesAsync(fullPath).ConfigureAwait(false);
         var vulnCount = results.Count(r => r.Verdict == LockTier.Presentation.Scanning.DeepScanVerdict.Vulnerable);
+        var hasError = results.Any(r => r.Verdict == LockTier.Presentation.Scanning.DeepScanVerdict.Error);
 
         if (jsonMode)
         {
-            Console.WriteLine(JsonSerializer.Serialize(new { target = Path.GetFullPath(target), vulnerabilities = vulnCount, results }, DeepScanJsonOptions));
+            Console.WriteLine(JsonSerializer.Serialize(new { target = fullPath, vulnerabilities = vulnCount, results }, DeepScanJsonOptions));
         }
         else
         {
-            Console.WriteLine($"Dependency scan: {Path.GetFullPath(target)} ({vulnCount} vulnerability match(es))");
+            Console.WriteLine($"Dependency scan: {fullPath} ({vulnCount} vulnerability match(es))");
             foreach (var r in results)
             {
                 Console.WriteLine($"  [{r.Verdict}] {r.DisplayName} — {r.Explanation}");
             }
         }
 
-        return vulnCount > 0 ? 2 : 0;
+        if (vulnCount > 0)
+        {
+            return 2;
+        }
+
+        return hasError ? 3 : 0;
     }
 
     private static int RunRemoveHooks()
