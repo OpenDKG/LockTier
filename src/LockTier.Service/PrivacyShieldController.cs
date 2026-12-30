@@ -143,6 +143,8 @@ public sealed class PrivacyShieldController : IAsyncDisposable
                     await StopServerLockedAsync().ConfigureAwait(false);
                 }
 
+                _dns.RestoreIfNeeded();
+
                 lock (_statusGate)
                 {
                     _lastError = "Privacy Shield DNS is disabled by Enterprise Managed Policy (deploymentProfile=ai-only).";
@@ -1336,7 +1338,17 @@ public sealed class PrivacyShieldController : IAsyncDisposable
                         .Select(r => r.ManagedRuleId));
                 foreach (var spec in specs)
                 {
-                    if (!appliedIds.Contains(spec.ManagedRuleId))
+                    // Non-persistent WFP filters vanish on reboot/BFE restart while SQLite still
+                    // records RuleState.Applied: verify live OS presence before skipping ApplyAsync.
+                    var presentInOs = false;
+                    if (appliedIds.Contains(spec.ManagedRuleId))
+                    {
+                        var report = await _firewallCoordinator.VerifyAsync(spec.ManagedRuleId, cancellationToken)
+                            .ConfigureAwait(false);
+                        presentInOs = report.PresentInOs;
+                    }
+
+                    if (!presentInOs)
                     {
                         _ = await _firewallCoordinator.ApplyAsync(spec, "locktier-privacy-shield", cancellationToken)
                             .ConfigureAwait(false);
@@ -1348,7 +1360,15 @@ public sealed class PrivacyShieldController : IAsyncDisposable
                 var existingIds = new HashSet<Guid>(existingRules.Select(r => r.ManagedRuleId));
                 foreach (var spec in specs)
                 {
-                    if (existingIds.Contains(spec.ManagedRuleId))
+                    var presentInOs = false;
+                    if (!existingIds.Contains(spec.ManagedRuleId))
+                    {
+                        var report = await _firewallCoordinator.VerifyAsync(spec.ManagedRuleId, cancellationToken)
+                            .ConfigureAwait(false);
+                        presentInOs = report.PresentInOs;
+                    }
+
+                    if (existingIds.Contains(spec.ManagedRuleId) || presentInOs)
                     {
                         _ = await _firewallCoordinator.RemoveAsync(spec.ManagedRuleId, "locktier-privacy-shield", cancellationToken)
                             .ConfigureAwait(false);

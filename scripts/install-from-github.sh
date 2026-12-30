@@ -410,7 +410,19 @@ install_linux() {
     download_package '^locktier-firewall_[0-9]+\.[0-9]+\.[0-9]+(\+linux\.preview[0-9]+)?_amd64\.deb$' sha256sum
     chmod a+rx "$scratch"
     chmod a+r "$package"
-    sudo apt-get install -y "$package"
+    if [[ $mode == 'ai-only' ]]; then
+        # Pre-seed root-owned ai-only markers before APT runs postinst so locktierd is not installed/started.
+        sudo install -d -m 0755 -o root -g root /etc/locktier
+        printf '{"profile":"ai-only"}\n' | sudo tee /etc/locktier/install-profile.json >/dev/null
+        sudo chown root:root /etc/locktier/install-profile.json
+        sudo chmod 0644 /etc/locktier/install-profile.json
+        sudo touch /etc/locktier/ai-only
+        sudo chown root:root /etc/locktier/ai-only
+        sudo chmod 0644 /etc/locktier/ai-only
+        sudo LOCKTIER_PROFILE=ai-only apt-get install -y "$package"
+    else
+        sudo apt-get install -y "$package"
+    fi
     [[ -x /usr/bin/locktier-firewall ]] || fail 'The LockTier desktop launcher is missing.'
     provision_enterprise_unix_files
     /usr/bin/locktier-firewall --locktier-unix-agent-setup profile "$mode" >/dev/null 2>&1 || true

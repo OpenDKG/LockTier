@@ -78,10 +78,24 @@ public sealed class IpHelperConnectionSource : IConnectionSnapshotSource, IDispo
 
         var connections = new List<LiveConnection>(tcp.Count + udp.Count);
         var unresolvedPaths = 0;
+        // Memoize PID identity resolution per Capture() snapshot so we execute at most one
+        // OpenProcess/GetProcessTimes per unique PID instead of once per socket row.
+        var snapshotIdentities = new Dictionary<int, ProcessIdentityInfo>();
+
+        ProcessIdentityInfo ResolveForSnapshot(int processId)
+        {
+            if (!snapshotIdentities.TryGetValue(processId, out var identity))
+            {
+                identity = _identities.Resolve(processId);
+                snapshotIdentities[processId] = identity;
+            }
+
+            return identity;
+        }
 
         foreach (var row in tcp)
         {
-            var connection = MapTcp(row, listeningPorts, capturedUtc);
+            var connection = MapTcp(row, ResolveForSnapshot(row.ProcessId), listeningPorts, capturedUtc);
             if (connection.AppPath.Length == 0)
             {
                 unresolvedPaths++;
@@ -92,7 +106,7 @@ public sealed class IpHelperConnectionSource : IConnectionSnapshotSource, IDispo
 
         foreach (var row in udp)
         {
-            var connection = MapUdp(row, capturedUtc);
+            var connection = MapUdp(row, ResolveForSnapshot(row.ProcessId), capturedUtc);
             if (connection.AppPath.Length == 0)
             {
                 unresolvedPaths++;
@@ -132,10 +146,10 @@ public sealed class IpHelperConnectionSource : IConnectionSnapshotSource, IDispo
 
     private LiveConnection MapTcp(
         TcpObservation row,
+        ProcessIdentityInfo identity,
         HashSet<(int ProcessId, ushort Port)> listeningPorts,
         DateTimeOffset capturedUtc)
     {
-        var identity = _identities.Resolve(row.ProcessId);
         var local = EndpointFormatter.FormatEndpoint(row.LocalAddress, row.LocalPort);
         var remote = EndpointFormatter.FormatRemote(row.RemoteAddress, row.RemotePort);
         var isListening = EndpointFormatter.IsListening(row.State);
@@ -164,10 +178,8 @@ public sealed class IpHelperConnectionSource : IConnectionSnapshotSource, IDispo
             row.Bytes);
     }
 
-    private LiveConnection MapUdp(UdpObservation row, DateTimeOffset capturedUtc)
+    private LiveConnection MapUdp(UdpObservation row, ProcessIdentityInfo identity, DateTimeOffset capturedUtc)
     {
-        var identity = _identities.Resolve(row.ProcessId);
-
         return Create(
             identity,
             row.ProcessId,

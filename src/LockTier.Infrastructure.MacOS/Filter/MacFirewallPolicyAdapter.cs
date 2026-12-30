@@ -204,7 +204,7 @@ public sealed class MacFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwnedRul
     public async Task<RuleApplyResult> UpsertOwnedRuleAsync(RuleSpec spec, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(spec);
-        EnsureWriteGate();
+        EnsureWriteGate(allowServiceInternalRule: EncryptedDnsBypassPolicy.IsEncryptedDnsBypassRule(spec));
 
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -363,7 +363,7 @@ public sealed class MacFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwnedRul
             throw new ArgumentException("Managed rule id must not be empty.", nameof(managedRuleId));
         }
 
-        EnsureWriteGate();
+        EnsureWriteGate(allowServiceInternalRule: EncryptedDnsBypassPolicy.IsEncryptedDnsBypassRuleId(managedRuleId));
 
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -796,8 +796,13 @@ public sealed class MacFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwnedRul
         }
     }
 
-    private void EnsureWriteGate()
+    private void EnsureWriteGate(bool allowServiceInternalRule = false)
     {
+        if (allowServiceInternalRule && ProtectionWriteConsent.IsServiceHost)
+        {
+            return;
+        }
+
         if (!_writeGate())
         {
             throw new NotSupportedException(

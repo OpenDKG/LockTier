@@ -69,7 +69,7 @@ public sealed class ProcessIdentityResolver
             }
         }
 
-        var identity = Query(processId);
+        var identity = Query(processId, creationTime);
 
         lock (_gate)
         {
@@ -134,7 +134,7 @@ public sealed class ProcessIdentityResolver
         [Out] char[] executableName,
         ref int size);
 
-    private ProcessIdentityInfo Query(int processId)
+    private ProcessIdentityInfo Query(int processId, long creationTime)
     {
         if (processId == 0)
         {
@@ -150,7 +150,7 @@ public sealed class ProcessIdentityResolver
         if (!string.IsNullOrEmpty(path))
         {
             var fileName = Path.GetFileName(path);
-            return WithMetadata(new ProcessIdentityInfo(processId, fileName, path, true), processId, path);
+            return WithMetadata(new ProcessIdentityInfo(processId, fileName, path, true), processId, path, creationTime);
         }
 
         var processName = TryQueryProcessName(processId);
@@ -159,21 +159,24 @@ public sealed class ProcessIdentityResolver
             return WithMetadata(
                 new ProcessIdentityInfo(processId, $"{processName}.exe", string.Empty, false),
                 processId,
-                string.Empty);
+                string.Empty,
+                creationTime);
         }
 
         return WithMetadata(
             new ProcessIdentityInfo(processId, $"PID {processId}", string.Empty, false),
             processId,
-            string.Empty);
+            string.Empty,
+            creationTime);
     }
 
     private ProcessIdentityInfo WithMetadata(
         ProcessIdentityInfo identity,
         int processId,
-        string path)
+        string path,
+        long creationTime)
     {
-        var metadata = _metadata.Resolve(processId, path);
+        var metadata = _metadata.Resolve(processId, path, creationTime);
         return identity with
         {
             ParentProcessId = metadata.ParentProcessId,

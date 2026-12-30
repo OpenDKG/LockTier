@@ -36,20 +36,12 @@ public static class EncryptedDnsBypassPolicy
         spec.Protocol is (NetworkProtocol.Tcp or NetworkProtocol.Udp) &&
         string.Equals(spec.RemotePorts?.Trim(), EncryptedDnsPortText, StringComparison.Ordinal);
 
-    private static readonly HashSet<string> ExemptProcessNames = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> ExemptVpnProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        // OS DNS resolvers
-        "svchost",
-        "svchost.exe",
-        "dnscache",
-        "systemd-resolved",
-        "mdnsresponder",
-        "dnsmasq",
-        "unbound",
-        "named",
         // Active VPN daemons / clients (matches Privacy Shield's 11-VPN coexistence matrix)
         "wireguard",
         "wireguard.exe",
+        "wireguard-go",
         "wg-quick",
         "openvpn",
         "openvpn.exe",
@@ -63,6 +55,7 @@ public static class EncryptedDnsBypassPolicy
         "protonvpnservice",
         "protonvpnservice.exe",
         "nordvpnd",
+        "nordvpn",
         "nordvpn-service",
         "nordvpn-service.exe",
         "warp-svc",
@@ -78,34 +71,148 @@ public static class EncryptedDnsBypassPolicy
         "windscribe",
     };
 
+    private static readonly HashSet<string> CanonicalUnixResolverPaths = new(StringComparer.Ordinal)
+    {
+        "/usr/sbin/mDNSResponder",
+        "/usr/sbin/mDNSResponderHelper",
+        "/usr/libexec/nesessionmanager",
+        "/usr/libexec/neagent",
+        "/usr/lib/systemd/systemd-resolved",
+        "/lib/systemd/systemd-resolved",
+        "/usr/sbin/dnsmasq",
+        "/usr/bin/dnsmasq",
+        "/usr/local/sbin/dnsmasq",
+        "/opt/homebrew/sbin/dnsmasq",
+        "/usr/sbin/unbound",
+        "/usr/bin/unbound",
+        "/usr/local/sbin/unbound",
+        "/opt/homebrew/sbin/unbound",
+        "/usr/sbin/named",
+        "/usr/bin/named",
+    };
+
+    private static readonly string[] TrustedUnixVpnRoots =
+    [
+        "/usr/bin/",
+        "/usr/sbin/",
+        "/usr/libexec/",
+        "/usr/local/bin/",
+        "/usr/local/sbin/",
+        "/opt/",
+        "/Applications/",
+        "/Library/",
+        "/System/",
+    ];
+
+    /// <summary>
+    /// Fast pre-filter for dynamic VPN process enumeration (does NOT include <c>svchost</c>,
+    /// OS resolvers, or LockTier binaries, which are anchored to canonical paths).
+    /// </summary>
+    public static bool IsKnownVpnProcessName(string? processName)
+    {
+        if (string.IsNullOrWhiteSpace(processName))
+        {
+            return false;
+        }
+
+        return ExemptVpnProcessNames.Contains(ExtractBaseFileName(processName));
+    }
+
     /// <summary>
     /// Returns true when the process must be exempt from port 853 DoT/DoQ blocking:
-    /// LockTier's own daemon/binaries, OS DNS resolvers, or known VPN daemons.
+    /// LockTier's own daemon/binaries, canonical OS DNS resolvers, or known VPN daemons installed
+    /// under trusted system/application directories. Bare filenames without a verified canonical
+    /// path are NEVER exempted.
     /// </summary>
     public static bool IsExemptProcess(string? processName, string? appPath = null)
     {
-        if (ProtectedProcesses.IsOwnLockTierBinary(appPath))
+        if (string.IsNullOrWhiteSpace(appPath))
+        {
+            return false;
+        }
+
+        var trimmedPath = appPath.Trim();
+        if (HasPathTraversal(trimmedPath))
+        {
+            return false;
+        }
+
+        // 1. LockTier's own binaries (canonical install roots or own base directory).
+        if (ProtectedProcesses.IsOwnLockTierBinary(trimmedPath))
         {
             return true;
         }
 
-        if (!string.IsNullOrWhiteSpace(processName) &&
-            ExemptProcessNames.Contains(ExtractBaseFileName(processName)))
+        // 2. Canonical OS DNS resolvers (exact anchored paths only — never bare svchost/mDNSResponder).
+        if (IsCanonicalOsResolverPath(trimmedPath))
         {
             return true;
         }
 
-        if (!string.IsNullOrWhiteSpace(appPath))
+        // 3. Known VPN daemons/clients installed under trusted system/program directories.
+        var baseName = ExtractBaseFileName(trimmedPath);
+        if (ExemptVpnProcessNames.Contains(baseName) && IsUnderTrustedVpnInstallRoot(trimmedPath))
         {
-            var baseName = ExtractBaseFileName(appPath);
-            if (ExemptProcessNames.Contains(baseName))
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsCanonicalOsResolverPath(string trimmedPath)
+    {
+        if (trimmedPath.StartsWith('/'))
+        {
+            return CanonicalUnixResolverPaths.Contains(trimmedPath);
+        }
+
+        // Windows canonical resolver: <WindowsRoot>\System32\svchost.exe (dnscache)
+        var windowsRoot = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (!string.IsNullOrWhiteSpace(windowsRoot))
+        {
+            var canonicalSvchost = Path.Combine(windowsRoot, "System32", "svchost.exe");
+            if (string.Equals(trimmedPath, canonicalSvchost, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
         }
 
-        return false;
+        return string.Equals(trimmedPath, @"C:\Windows\System32\svchost.exe", StringComparison.OrdinalIgnoreCase);
     }
+
+    private static bool IsUnderTrustedVpnInstallRoot(string trimmedPath)
+    {
+        if (trimmedPath.StartsWith('/'))
+        {
+            return TrustedUnixVpnRoots.Any(root =>
+                trimmedPath.StartsWith(root, StringComparison.Ordinal) && trimmedPath.Length > root.Length);
+        }
+
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+
+        return IsUnderWindowsRoot(trimmedPath, programFiles)
+            || IsUnderWindowsRoot(trimmedPath, programFilesX86)
+            || IsUnderWindowsRoot(trimmedPath, @"C:\Program Files")
+            || IsUnderWindowsRoot(trimmedPath, @"C:\Program Files (x86)");
+    }
+
+    private static bool IsUnderWindowsRoot(string path, string? root)
+    {
+        if (string.IsNullOrWhiteSpace(root))
+        {
+            return false;
+        }
+
+        var prefix = root.TrimEnd('\\', '/') + "\\";
+        return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && path.Length > prefix.Length;
+    }
+
+    private static bool HasPathTraversal(string path) =>
+        path.Contains("/../", StringComparison.Ordinal) ||
+        path.Contains("\\..\\", StringComparison.Ordinal) ||
+        path.EndsWith("/..", StringComparison.Ordinal) ||
+        path.EndsWith("\\..", StringComparison.Ordinal);
 
     /// <summary>
     /// Evaluates whether an outbound connection should be blocked by the encrypted-DNS bypass guard.
@@ -164,20 +271,6 @@ public static class EncryptedDnsBypassPolicy
                 Description = "LockTier Privacy Shield: block outbound DoQ bypass (UDP/853; UDP/443 untouched)",
             },
         ];
-    }
-
-    /// <summary>
-    /// Builds nftables rules for Linux blocking non-root/non-system outbound DoT/DoQ (port 853)
-    /// while exempting root/locktierd/systemd-resolved and never touching UDP 443.
-    /// </summary>
-    public static string BuildLinuxNftPort853Rules(uint? locktierDaemonUid = null)
-    {
-        var exemptUids = locktierDaemonUid is uint uid && uid > 0
-            ? $"meta skuid != 0 meta skuid != {uid} "
-            : "meta skuid != 0 ";
-        return
-            $"    {exemptUids}tcp dport {EncryptedDnsPort} counter reject comment \"locktier:dot-853\"\n" +
-            $"    {exemptUids}udp dport {EncryptedDnsPort} counter reject comment \"locktier:doq-853\"\n";
     }
 
     private static string ExtractBaseFileName(string value)

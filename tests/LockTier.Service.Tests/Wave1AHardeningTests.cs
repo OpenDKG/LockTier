@@ -143,13 +143,21 @@ public sealed class Wave1AHardeningTests
         Assert.False(EncryptedDnsBypassPolicy.ShouldBlockOutbound(443, NetworkProtocol.Udp, "chrome.exe"));
         Assert.False(EncryptedDnsBypassPolicy.ShouldBlockOutbound(443, NetworkProtocol.Tcp, "chrome.exe"));
 
-        // Exempt processes (OS DNS resolvers, VPN daemons, LockTier own daemon) -> allowed
-        Assert.False(EncryptedDnsBypassPolicy.ShouldBlockOutbound(853, NetworkProtocol.Tcp, "svchost.exe"));
-        Assert.False(EncryptedDnsBypassPolicy.ShouldBlockOutbound(853, NetworkProtocol.Udp, "systemd-resolved"));
-        Assert.False(EncryptedDnsBypassPolicy.ShouldBlockOutbound(853, NetworkProtocol.Tcp, "mDNSResponder"));
-        Assert.False(EncryptedDnsBypassPolicy.ShouldBlockOutbound(853, NetworkProtocol.Udp, "wireguard.exe"));
-        Assert.False(EncryptedDnsBypassPolicy.ShouldBlockOutbound(853, NetworkProtocol.Udp, "tailscaled"));
-        Assert.False(EncryptedDnsBypassPolicy.ShouldBlockOutbound(853, NetworkProtocol.Tcp, "warp-svc.exe"));
+        // Exempt processes require canonical verified paths (OS DNS resolvers, VPN daemons under trusted install dirs) -> allowed
+        Assert.False(EncryptedDnsBypassPolicy.ShouldBlockOutbound(853, NetworkProtocol.Tcp, "svchost.exe", @"C:\Windows\System32\svchost.exe"));
+        Assert.False(EncryptedDnsBypassPolicy.ShouldBlockOutbound(853, NetworkProtocol.Udp, "systemd-resolved", "/usr/lib/systemd/systemd-resolved"));
+        Assert.False(EncryptedDnsBypassPolicy.ShouldBlockOutbound(853, NetworkProtocol.Tcp, "mDNSResponder", "/usr/sbin/mDNSResponder"));
+        Assert.False(EncryptedDnsBypassPolicy.ShouldBlockOutbound(853, NetworkProtocol.Udp, "wireguard.exe", @"C:\Program Files\WireGuard\wireguard.exe"));
+        Assert.False(EncryptedDnsBypassPolicy.ShouldBlockOutbound(853, NetworkProtocol.Udp, "tailscaled", "/usr/sbin/tailscaled"));
+        Assert.False(EncryptedDnsBypassPolicy.ShouldBlockOutbound(853, NetworkProtocol.Tcp, "warp-svc.exe", @"C:\Program Files\Cloudflare\Cloudflare WARP\warp-svc.exe"));
+
+        // Bare filenames and spoofed untrusted paths are NEVER exempted -> blocked
+        Assert.True(EncryptedDnsBypassPolicy.ShouldBlockOutbound(853, NetworkProtocol.Tcp, "svchost.exe"));
+        Assert.True(EncryptedDnsBypassPolicy.ShouldBlockOutbound(853, NetworkProtocol.Tcp, "mDNSResponder"));
+        Assert.True(EncryptedDnsBypassPolicy.ShouldBlockOutbound(853, NetworkProtocol.Udp, "wireguard.exe"));
+        Assert.True(EncryptedDnsBypassPolicy.ShouldBlockOutbound(853, NetworkProtocol.Tcp, "svchost.exe", @"C:\Temp\svchost.exe"));
+        Assert.True(EncryptedDnsBypassPolicy.ShouldBlockOutbound(853, NetworkProtocol.Tcp, "mDNSResponder", "/tmp/mDNSResponder"));
+        Assert.True(EncryptedDnsBypassPolicy.ShouldBlockOutbound(853, NetworkProtocol.Udp, "tailscaled", "/tmp/tailscaled"));
 
         // RuleSpecValidator accepts deterministic port-853 specs
         var specs = EncryptedDnsBypassPolicy.BuildPort853BlockSpecs("test");
@@ -159,12 +167,6 @@ public sealed class Wave1AHardeningTests
             var validation = RuleSpecValidator.Validate(spec);
             Assert.True(validation.IsValid, string.Join("; ", validation.Errors.Select(e => e.Message)));
         }
-
-        // Linux nftables snippet exempts root/locktierd and never touches port 443
-        var nft = EncryptedDnsBypassPolicy.BuildLinuxNftPort853Rules(998);
-        Assert.Contains("meta skuid != 0 meta skuid != 998 tcp dport 853", nft, StringComparison.Ordinal);
-        Assert.Contains("meta skuid != 0 meta skuid != 998 udp dport 853", nft, StringComparison.Ordinal);
-        Assert.DoesNotContain("443", nft, StringComparison.Ordinal);
     }
 
     [Fact]

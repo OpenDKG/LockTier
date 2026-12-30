@@ -21,12 +21,14 @@ public sealed partial class ProcessMetadataProvider
     private static readonly TimeSpan MetadataLifetime = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan ServiceWmiLifetime = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan ParentLifetime = TimeSpan.FromSeconds(10);
+    private const int MaxMetadataCacheEntries = 512;
     private long _serviceWmiQueryCount;
 
     /// <summary>Total number of full Win32_Service WMI snapshots executed (for regression/perf testing).</summary>
     internal long ServiceWmiQueryCount => Interlocked.Read(ref _serviceWmiQueryCount);
     private readonly ConcurrentDictionary<string, CachedMetadata> _metadataCache =
         new(StringComparer.OrdinalIgnoreCase);
+    private readonly Lock _metadataPruneGate = new();
 
     private readonly ConcurrentDictionary<string, CachedImageMetadata> _imageCache =
         new(StringComparer.OrdinalIgnoreCase);
@@ -55,12 +57,15 @@ public sealed partial class ProcessMetadataProvider
         _queryMetadataOverride = queryMetadataOverride;
     }
 
-    public ProcessMetadata Resolve(int processId, string executablePath)
+    public ProcessMetadata Resolve(int processId, string executablePath) =>
+        Resolve(processId, executablePath, creationTimeTicks: null);
+
+    internal ProcessMetadata Resolve(int processId, string executablePath, long? creationTimeTicks)
     {
         // Include process CreationTime in the cache key so Windows PID reuse never serves a stale
         // CommandLine or parent chain from an earlier process with the same PID.
-        var creationTimeTicks = _queryCreationTimeTicks(processId);
-        var key = BuildMetadataCacheKey(processId, creationTimeTicks, executablePath);
+        var resolvedCreationTimeTicks = creationTimeTicks ?? _queryCreationTimeTicks(processId);
+        var key = BuildMetadataCacheKey(processId, resolvedCreationTimeTicks, executablePath);
         var now = DateTimeOffset.UtcNow;
         if (_metadataCache.TryGetValue(key, out var cached) &&
             now - cached.ResolvedUtc < MetadataLifetime)
@@ -73,18 +78,47 @@ public sealed partial class ProcessMetadataProvider
             : Query(processId, executablePath);
         _metadataCache[key] = new CachedMetadata(metadata, now);
 
-        if (_metadataCache.Count > 512)
+        if (_metadataCache.Count > MaxMetadataCacheEntries)
         {
+            PruneMetadataCache(now);
+        }
+
+        return metadata;
+    }
+
+    private void PruneMetadataCache(DateTimeOffset now)
+    {
+        lock (_metadataPruneGate)
+        {
+            if (_metadataCache.Count <= MaxMetadataCacheEntries)
+            {
+                return;
+            }
+
             foreach (var pair in _metadataCache)
             {
-                if (now - pair.Value.ResolvedUtc > MetadataLifetime)
+                if (now - pair.Value.ResolvedUtc >= MetadataLifetime)
                 {
                     _metadataCache.TryRemove(pair.Key, out _);
                 }
             }
-        }
 
-        return metadata;
+            if (_metadataCache.Count <= MaxMetadataCacheEntries)
+            {
+                return;
+            }
+
+            // Fall back to evicting oldest quarter when PID churn exceeds MaxMetadataCacheEntries within TTL.
+            var toRemove = _metadataCache.Count - (MaxMetadataCacheEntries * 3 / 4);
+            foreach (var key in _metadataCache
+                .OrderBy(static pair => pair.Value.ResolvedUtc)
+                .Take(toRemove)
+                .Select(static pair => pair.Key)
+                .ToList())
+            {
+                _metadataCache.TryRemove(key, out _);
+            }
+        }
     }
 
     internal static string BuildMetadataCacheKey(int processId, long creationTimeTicks, string executablePath) =>
@@ -490,8 +524,6 @@ public sealed partial class ProcessMetadataProvider
 
     private static WmiSnapshot ReadServicesWmi()
     {
-        var seenProcessIds = new HashSet<int>();
-        var commandLines = new Dictionary<int, string>();
         var services = new Dictionary<int, List<string>>();
 
         try
@@ -510,7 +542,6 @@ public sealed partial class ProcessMetadataProvider
                         continue;
                     }
 
-                    seenProcessIds.Add(processId);
                     if (!services.TryGetValue(processId, out var names))
                     {
                         names = [];
@@ -531,7 +562,7 @@ public sealed partial class ProcessMetadataProvider
             // Service ownership is optional.
         }
 
-        return new WmiSnapshot(seenProcessIds, commandLines, services);
+        return new WmiSnapshot(services);
     }
 
     private static int ToInt(object? value)
@@ -629,14 +660,9 @@ public sealed partial class ProcessMetadataProvider
     private sealed record ProcessNode(int ParentProcessId, string ProcessName);
 
     private sealed record WmiSnapshot(
-        HashSet<int> SeenProcessIds,
-        IReadOnlyDictionary<int, string> CommandLines,
         IReadOnlyDictionary<int, List<string>> Services)
     {
-        public static WmiSnapshot Empty { get; } = new(
-            [],
-            new Dictionary<int, string>(),
-            new Dictionary<int, List<string>>());
+        public static WmiSnapshot Empty { get; } = new(new Dictionary<int, List<string>>());
     }
 
     private sealed record CachedMetadata(ProcessMetadata Metadata, DateTimeOffset ResolvedUtc);

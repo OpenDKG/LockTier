@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Net;
+using System.Runtime.InteropServices;
 using LockTier.Contracts.Firewall;
 using LockTier.Core.Protection;
 using LockTier.Infrastructure.Windows.Dns;
@@ -150,5 +151,101 @@ public sealed class Wave1AuditFixesTests
         var reused = provider.Resolve(4242, @"C:\Python\python.exe");
         Assert.Equal("python.exe exfil.py --steal", reused.CommandLine);
         Assert.Equal(2, queryCount);
+    }
+
+    [Fact]
+    public void WfpEncryptedDnsBypassEnforcer_constants_match_windows_sdk_fwptypes()
+    {
+        Assert.Equal(1, WfpEncryptedDnsBypassEnforcer.FwpDataUint8);
+        Assert.Equal(2, WfpEncryptedDnsBypassEnforcer.FwpDataUint16);
+        Assert.Equal(4, WfpEncryptedDnsBypassEnforcer.FwpDataUint64);
+        Assert.Equal(12, WfpEncryptedDnsBypassEnforcer.FwpDataByteBlob);
+        Assert.Equal(0, WfpEncryptedDnsBypassEnforcer.FwpMatchEqual);
+        Assert.Equal(0x00001001u, WfpEncryptedDnsBypassEnforcer.FwpActionBlock);
+        Assert.Equal(0x00001002u, WfpEncryptedDnsBypassEnforcer.FwpActionPermit);
+    }
+
+    [Fact]
+    public void WfpEncryptedDnsBypassEnforcer_FwpmFilter0_matches_64bit_windows_sdk_200_byte_layout()
+    {
+        Assert.Equal(8, IntPtr.Size);
+        Assert.Equal(16, Marshal.SizeOf<WfpEncryptedDnsBypassEnforcer.FwpmFilterContext0>());
+        Assert.Equal(200, Marshal.SizeOf<WfpEncryptedDnsBypassEnforcer.FwpmFilter0>());
+
+        Assert.Equal(0, Marshal.OffsetOf<WfpEncryptedDnsBypassEnforcer.FwpmFilter0>("filterKey").ToInt32());
+        Assert.Equal(16, Marshal.OffsetOf<WfpEncryptedDnsBypassEnforcer.FwpmFilter0>("displayData").ToInt32());
+        Assert.Equal(32, Marshal.OffsetOf<WfpEncryptedDnsBypassEnforcer.FwpmFilter0>("flags").ToInt32());
+        Assert.Equal(40, Marshal.OffsetOf<WfpEncryptedDnsBypassEnforcer.FwpmFilter0>("providerKey").ToInt32());
+        Assert.Equal(48, Marshal.OffsetOf<WfpEncryptedDnsBypassEnforcer.FwpmFilter0>("providerData").ToInt32());
+        Assert.Equal(64, Marshal.OffsetOf<WfpEncryptedDnsBypassEnforcer.FwpmFilter0>("layerKey").ToInt32());
+        Assert.Equal(80, Marshal.OffsetOf<WfpEncryptedDnsBypassEnforcer.FwpmFilter0>("subLayerKey").ToInt32());
+        Assert.Equal(96, Marshal.OffsetOf<WfpEncryptedDnsBypassEnforcer.FwpmFilter0>("weight").ToInt32());
+        Assert.Equal(112, Marshal.OffsetOf<WfpEncryptedDnsBypassEnforcer.FwpmFilter0>("numFilterConditions").ToInt32());
+        Assert.Equal(120, Marshal.OffsetOf<WfpEncryptedDnsBypassEnforcer.FwpmFilter0>("filterCondition").ToInt32());
+        Assert.Equal(128, Marshal.OffsetOf<WfpEncryptedDnsBypassEnforcer.FwpmFilter0>("action").ToInt32());
+        Assert.Equal(152, Marshal.OffsetOf<WfpEncryptedDnsBypassEnforcer.FwpmFilter0>("context").ToInt32());
+        Assert.Equal(168, Marshal.OffsetOf<WfpEncryptedDnsBypassEnforcer.FwpmFilter0>("reserved").ToInt32());
+        Assert.Equal(176, Marshal.OffsetOf<WfpEncryptedDnsBypassEnforcer.FwpmFilter0>("filterId").ToInt32());
+        Assert.Equal(184, Marshal.OffsetOf<WfpEncryptedDnsBypassEnforcer.FwpmFilter0>("effectiveWeight").ToInt32());
+    }
+
+    [Fact]
+    public void Port853FilterPlan_rejects_bare_filenames_and_spoofed_untrusted_paths()
+    {
+        var tcpSpec = EncryptedDnsBypassPolicy.BuildPort853BlockSpecs("test")[0];
+        var spoofedRunning = new (string ProcessName, string? AppPath)[]
+        {
+            ("svchost.exe", @"C:\Users\Public\Downloads\svchost.exe"),
+            ("wireguard.exe", @"C:\Users\alice\AppData\Local\Temp\wireguard.exe"),
+            ("tailscaled.exe", null),
+            ("mDNSResponder", null),
+            ("locktierd", @"C:\Temp\locktierd.exe"),
+        };
+
+        var plan = Port853FilterPlan.Build(tcpSpec, spoofedRunning, staticExemptPaths: []);
+        Assert.Empty(plan.ExemptAppPaths);
+
+        Assert.Equal(FirewallAction.Block, plan.EvaluateOutbound(853, NetworkProtocol.Tcp, "svchost.exe", @"C:\Users\Public\Downloads\svchost.exe"));
+        Assert.Equal(FirewallAction.Block, plan.EvaluateOutbound(853, NetworkProtocol.Tcp, "wireguard.exe", @"C:\Users\alice\AppData\Local\Temp\wireguard.exe"));
+        Assert.Equal(FirewallAction.Block, plan.EvaluateOutbound(853, NetworkProtocol.Tcp, "svchost.exe", null));
+    }
+
+    [Fact]
+    public void ProcessMetadataProvider_evicts_oldest_entries_when_pid_churn_exceeds_512_within_ttl()
+    {
+        var queryCount = 0;
+        var provider = new ProcessMetadataProvider(
+            queryCreationTimeTicks: pid => pid * 1000L,
+            queryMetadataOverride: (pid, _) =>
+            {
+                queryCount++;
+                return new ProcessMetadata(
+                    ParentProcessId: 100,
+                    ParentProcessName: "cmd.exe",
+                    ParentChain: "cmd.exe (100)",
+                    CommandLine: $"proc-{pid}",
+                    SignerName: "",
+                    SignatureStatus: "Unsigned",
+                    ProductName: "Test",
+                    FileVersion: "1.0",
+                    ParentHostedServices: "",
+                    HostedServices: "");
+            });
+
+        // Insert 600 unique PIDs within TTL (exceeds 512 cap -> triggers oldest-quarter eviction).
+        for (var pid = 1000; pid < 1600; pid++)
+        {
+            _ = provider.Resolve(pid, @"C:\Apps\worker.exe");
+        }
+
+        Assert.Equal(600, queryCount);
+
+        // Oldest entry (pid 1000) was evicted so re-resolving it queries again.
+        _ = provider.Resolve(1000, @"C:\Apps\worker.exe");
+        Assert.Equal(601, queryCount);
+
+        // Most recent entry (pid 1599) is still cached.
+        _ = provider.Resolve(1599, @"C:\Apps\worker.exe");
+        Assert.Equal(601, queryCount);
     }
 }

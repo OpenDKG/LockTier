@@ -1392,9 +1392,12 @@ public static class ComplianceEvidencePackBuilder
     {
         // Only trust admin/root-owned machine-wide deployment profile (never user-writable
         // %LOCALAPPDATA%\LockTier\install-profile.json) when evaluating EU AI Act / DORA controls.
+        // When an Enterprise Managed Policy is enforced, it is authoritative — never let a stale
+        // machine install-profile.json waive Firewall compliance against an enforced standard MDM policy.
         var trustedMachineProfile = EnterpriseManagedPolicy.TryReadMachineDeploymentProfile();
-        var isTrustedAiOnly = input.ManagedPolicy.IsAiOnlyDeployment
-            || string.Equals(trustedMachineProfile, "ai-only", StringComparison.OrdinalIgnoreCase);
+        var isTrustedAiOnly = input.ManagedPolicy.IsEnforced
+            ? input.ManagedPolicy.IsAiOnlyDeployment
+            : string.Equals(trustedMachineProfile, "ai-only", StringComparison.OrdinalIgnoreCase);
         var effectiveProfile = isTrustedAiOnly
             ? "ai-only"
             : (input.ManagedPolicy.DeploymentProfile ?? trustedMachineProfile ?? "standard");

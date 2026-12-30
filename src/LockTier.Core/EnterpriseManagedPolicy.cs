@@ -432,6 +432,11 @@ public sealed record EnterpriseManagedPolicy
 
         try
         {
+            if (!TryGetUnixOwnerUid(path, out var fileUid) || fileUid != 0)
+            {
+                return false;
+            }
+
             const UnixFileMode writableByNonOwner = UnixFileMode.GroupWrite | UnixFileMode.OtherWrite;
             var fileMode = File.GetUnixFileMode(path);
             if ((fileMode & writableByNonOwner) != 0)
@@ -440,22 +445,72 @@ public sealed record EnterpriseManagedPolicy
             }
 
             var parentDir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrWhiteSpace(parentDir) && Directory.Exists(parentDir))
+            if (string.IsNullOrWhiteSpace(parentDir) || !Directory.Exists(parentDir))
             {
-                var dirMode = File.GetUnixFileMode(parentDir);
-                if ((dirMode & writableByNonOwner) != 0)
-                {
-                    return false;
-                }
+                return false;
+            }
+
+            if (!TryGetUnixOwnerUid(parentDir, out var dirUid) || dirUid != 0)
+            {
+                return false;
+            }
+
+            var dirMode = File.GetUnixFileMode(parentDir);
+            if ((dirMode & writableByNonOwner) != 0)
+            {
+                return false;
             }
 
             return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException or DllNotFoundException or EntryPointNotFoundException)
         {
             return false;
         }
     }
+
+    private static bool TryGetUnixOwnerUid(string path, out uint uid)
+    {
+        uid = uint.MaxValue;
+        var pathUtf8 = System.Text.Encoding.UTF8.GetBytes(path + '\0');
+        var buffer = new byte[256];
+        int status;
+        int uidOffset;
+
+        if (OperatingSystem.IsMacOS())
+        {
+            uidOffset = 16;
+            status = RuntimeInformation.ProcessArchitecture == Architecture.X64
+                ? MacOsLStatInode64(pathUtf8, buffer)
+                : MacOsLStat(pathUtf8, buffer);
+        }
+        else if (OperatingSystem.IsLinux())
+        {
+            uidOffset = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? 24 : 28;
+            status = LinuxLStat(pathUtf8, buffer);
+        }
+        else
+        {
+            return false;
+        }
+
+        if (status != 0)
+        {
+            return false;
+        }
+
+        uid = BitConverter.ToUInt32(buffer, uidOffset);
+        return true;
+    }
+
+    [DllImport("libSystem.dylib", EntryPoint = "lstat", SetLastError = true)]
+    private static extern int MacOsLStat(byte[] path, [Out] byte[] statBuf);
+
+    [DllImport("libSystem.dylib", EntryPoint = "lstat$INODE64", SetLastError = true)]
+    private static extern int MacOsLStatInode64(byte[] path, [Out] byte[] statBuf);
+
+    [DllImport("libc", EntryPoint = "lstat", SetLastError = true)]
+    private static extern int LinuxLStat(byte[] path, [Out] byte[] statBuf);
 
     private static bool IsWindowsAdminOrSystemOwned(string path)
     {

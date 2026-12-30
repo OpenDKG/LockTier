@@ -122,7 +122,8 @@ internal sealed record Port853FilterPlan(
         var processes = runningProcesses ?? EnumerateRunningProcessesBestEffort();
         foreach (var (procName, procPath) in processes)
         {
-            if (EncryptedDnsBypassPolicy.IsExemptProcess(procName, procPath))
+            if (!string.IsNullOrWhiteSpace(procPath) &&
+                EncryptedDnsBypassPolicy.IsExemptProcess(procName, procPath))
             {
                 AddPath(procPath);
             }
@@ -208,7 +209,9 @@ internal sealed record Port853FilterPlan(
                 try
                 {
                     var name = proc.ProcessName;
-                    if (!EncryptedDnsBypassPolicy.IsExemptProcess(name))
+                    // Only dynamically enumerate known VPN executables; LockTier binaries and
+                    // canonical System32\svchost.exe are anchored statically above.
+                    if (!EncryptedDnsBypassPolicy.IsKnownVpnProcessName(name))
                     {
                         continue;
                     }
@@ -223,7 +226,8 @@ internal sealed record Port853FilterPlan(
                         // Protected/elevated process whose MainModule is inaccessible.
                     }
 
-                    if (!string.IsNullOrWhiteSpace(path))
+                    if (!string.IsNullOrWhiteSpace(path) &&
+                        EncryptedDnsBypassPolicy.IsExemptProcess(name, path))
                     {
                         results.Add((name, path));
                     }
@@ -255,15 +259,15 @@ internal sealed class WfpEncryptedDnsBypassEnforcer : IWindowsEncryptedDnsBypass
     private const uint FwpESubLayerNotFound = 0x80320007;
     private const uint FwpEAlreadyExists = 0x80320009;
 
-    private const uint FwpActionBlock = 0x00000001 | 0x00001000;
-    private const uint FwpActionPermit = 0x00000002 | 0x00001000;
+    internal const uint FwpActionBlock = 0x00000001 | 0x00001000;
+    internal const uint FwpActionPermit = 0x00000002 | 0x00001000;
 
-    private const int FwpDataUint8 = 1;
-    private const int FwpDataUint16 = 2;
-    private const int FwpDataUint64 = 4;
-    private const int FwpDataByteBlob = 16;
+    internal const int FwpDataUint8 = 1;
+    internal const int FwpDataUint16 = 2;
+    internal const int FwpDataUint64 = 4;
+    internal const int FwpDataByteBlob = 12;
 
-    private const int FwpMatchEqual = 0;
+    internal const int FwpMatchEqual = 0;
 
     private const byte IpProtoTcp = 6;
     private const byte IpProtoUdp = 17;
@@ -312,12 +316,18 @@ internal sealed class WfpEncryptedDnsBypassEnforcer : IWindowsEncryptedDnsBypass
 
                 // 1. Add higher-weight PERMIT filters for every exempt executable path (IPv4 + IPv6).
                 var permitSlot = 0;
+                var ownLockTierPermitAdded = false;
                 foreach (var exemptPath in plan.ExemptAppPaths)
                 {
                     if (permitSlot >= MaxPermitSlotsPerRule)
                     {
                         break;
                     }
+
+                    var isOwnLockTier =
+                        (!string.IsNullOrWhiteSpace(Environment.ProcessPath) &&
+                         string.Equals(exemptPath, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase)) ||
+                        ProtectedProcesses.IsOwnLockTierBinary(exemptPath);
 
                     var appIdStatus = FwpmGetAppIdFromFileName0(exemptPath, out var appIdBlobPtr);
                     if (appIdStatus != ErrorSuccess || appIdBlobPtr == IntPtr.Zero)
@@ -337,12 +347,28 @@ internal sealed class WfpEncryptedDnsBypassEnforcer : IWindowsEncryptedDnsBypass
                             return Failed(spec.ManagedRuleId, "wfp.permit_add_failed", $"Failed adding WFP permit filter for '{exemptPath}' (v4=0x{s4:X8}, v6=0x{s6:X8}).");
                         }
 
+                        if (isOwnLockTier)
+                        {
+                            ownLockTierPermitAdded = true;
+                        }
+
                         permitSlot++;
                     }
                     finally
                     {
                         FwpmFreeMemory0(ref appIdBlobPtr);
                     }
+                }
+
+                // Never install a global port-853 block filter if LockTier's own AppId could not be
+                // resolved and permitted, as that would lock out LockTier's own upstream DNS traffic.
+                if (!ownLockTierPermitAdded)
+                {
+                    _ = FwpmTransactionAbort0(engine);
+                    return Failed(
+                        spec.ManagedRuleId,
+                        "wfp.own_appid_unresolved",
+                        "Refusing to install port-853 block filter because LockTier's own AppId could not be resolved for permit exemption.");
                 }
 
                 // 2. Add lower-weight BLOCK filter for TCP/UDP port 853 (IPv4 + IPv6).
@@ -653,7 +679,7 @@ internal sealed class WfpEncryptedDnsBypassEnforcer : IWindowsEncryptedDnsBypass
     };
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct FwpmDisplayData0
+    internal struct FwpmDisplayData0
     {
         [MarshalAs(UnmanagedType.LPWStr)]
         public string? name;
@@ -673,14 +699,14 @@ internal sealed class WfpEncryptedDnsBypassEnforcer : IWindowsEncryptedDnsBypass
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct FwpByteBlob
+    internal struct FwpByteBlob
     {
         public uint size;
         public IntPtr data;
     }
 
     [StructLayout(LayoutKind.Explicit)]
-    private struct FwpValue0
+    internal struct FwpValue0
     {
         [FieldOffset(0)]
         public int type;
@@ -689,7 +715,7 @@ internal sealed class WfpEncryptedDnsBypassEnforcer : IWindowsEncryptedDnsBypass
     }
 
     [StructLayout(LayoutKind.Explicit)]
-    private struct FwpConditionValue0
+    internal struct FwpConditionValue0
     {
         [FieldOffset(0)]
         public int type;
@@ -702,7 +728,7 @@ internal sealed class WfpEncryptedDnsBypassEnforcer : IWindowsEncryptedDnsBypass
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct FwpmFilterCondition0
+    internal struct FwpmFilterCondition0
     {
         public Guid fieldKey;
         public int matchType;
@@ -710,14 +736,23 @@ internal sealed class WfpEncryptedDnsBypassEnforcer : IWindowsEncryptedDnsBypass
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct FwpmAction0
+    internal struct FwpmAction0
     {
         public uint type;
         public Guid filterType;
     }
 
+    [StructLayout(LayoutKind.Explicit, Size = 16)]
+    internal struct FwpmFilterContext0
+    {
+        [FieldOffset(0)]
+        public ulong rawContext;
+        [FieldOffset(0)]
+        public Guid providerContextKey;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
-    private struct FwpmFilter0
+    internal struct FwpmFilter0
     {
         public Guid filterKey;
         public FwpmDisplayData0 displayData;
@@ -730,7 +765,7 @@ internal sealed class WfpEncryptedDnsBypassEnforcer : IWindowsEncryptedDnsBypass
         public uint numFilterConditions;
         public IntPtr filterCondition;
         public FwpmAction0 action;
-        public ulong rawContext;
+        public FwpmFilterContext0 context;
         public IntPtr reserved;
         public ulong filterId;
         public FwpValue0 effectiveWeight;

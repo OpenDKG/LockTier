@@ -718,25 +718,37 @@ enum ResolverDelegation {
 }
 
 /// Process exemptions for LockTier's host-wide outbound DoT/DoQ (port 853) bypass guard:
-/// locktierd, mDNSResponder (OS DNS resolver), and active VPN daemons/clients.
+/// canonical LockTier binaries, canonical macOS OS DNS resolvers, and active VPN daemons/clients
+/// installed under trusted system/application directories. Bare filenames are NEVER exempted.
 enum EncryptedDnsBypassExemption {
-    static let exemptProcessNames: Set<String> = [
-        // LockTier own binaries / system extension
-        "locktierd",
-        "locktier",
-        "locktier.service",
-        "locktier.desktop",
-        "locktier.cli",
-        "locktierfilter",
-        "com.locktier.filter",
-        // macOS / Unix DNS resolvers
-        "mdnsresponder",
-        "mdnsresponderhelper",
-        "dnscache",
-        "dnsmasq",
-        "unbound",
-        "named",
-        // Active VPN daemons / NetworkExtension agents
+    static let canonicalResolverPaths: Set<String> = [
+        "/usr/sbin/mDNSResponder",
+        "/usr/sbin/mDNSResponderHelper",
+        "/usr/libexec/nesessionmanager",
+        "/usr/libexec/neagent",
+        "/usr/sbin/dnsmasq",
+        "/usr/local/sbin/dnsmasq",
+        "/opt/homebrew/sbin/dnsmasq",
+        "/usr/sbin/unbound",
+        "/usr/local/sbin/unbound",
+        "/opt/homebrew/sbin/unbound",
+        "/usr/sbin/named",
+    ]
+
+    static let trustedVpnInstallPrefixes: [String] = [
+        "/Applications/",
+        "/Library/",
+        "/System/",
+        "/usr/bin/",
+        "/usr/sbin/",
+        "/usr/libexec/",
+        "/usr/local/bin/",
+        "/usr/local/sbin/",
+        "/opt/homebrew/",
+        "/opt/",
+    ]
+
+    static let exemptVpnProcessNames: Set<String> = [
         "wireguard",
         "wireguard-go",
         "wg-quick",
@@ -757,8 +769,6 @@ enum EncryptedDnsBypassExemption {
         "cyberghost",
         "zerotier-one",
         "windscribe",
-        "nesessionmanager",
-        "neagent",
     ]
 
     static func isExempt(_ flow: FlowKey, owner: SocketOwner? = nil) -> Bool {
@@ -770,8 +780,44 @@ enum EncryptedDnsBypassExemption {
     }
 
     private static func isExemptPath(_ path: String) -> Bool {
-        let base = URL(fileURLWithPath: path).lastPathComponent.lowercased()
-        return exemptProcessNames.contains(base)
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/"),
+              !trimmed.contains("/../"),
+              !trimmed.hasSuffix("/..") else {
+            return false
+        }
+
+        // 1. Canonical LockTier own binaries & system extension.
+        if isCanonicalLockTierPath(trimmed) {
+            return true
+        }
+
+        // 2. Canonical OS DNS resolvers and Apple NetworkExtension daemons.
+        if canonicalResolverPaths.contains(trimmed) {
+            return true
+        }
+
+        // 3. Known VPN daemons/clients installed under trusted root-owned / application directories.
+        let base = URL(fileURLWithPath: trimmed).lastPathComponent.lowercased()
+        guard exemptVpnProcessNames.contains(base) else {
+            return false
+        }
+        return trustedVpnInstallPrefixes.contains(where: { trimmed.hasPrefix($0) })
+    }
+
+    private static func isCanonicalLockTierPath(_ path: String) -> Bool {
+        if path.hasPrefix("/Applications/LockTier.app/") ||
+           path.hasPrefix("/Library/PrivilegedHelperTools/com.locktier.service/") {
+            return true
+        }
+        let sysExtRoot = "/Library/SystemExtensions/"
+        if path.hasPrefix(sysExtRoot) {
+            let parts = path.dropFirst(sysExtRoot.count).split(separator: "/")
+            if parts.count > 2 && parts[1] == "com.locktier.firewall.filter.systemextension" {
+                return true
+            }
+        }
+        return false
     }
 }
 

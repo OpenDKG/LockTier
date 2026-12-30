@@ -45,7 +45,7 @@ param(
     [ValidatePattern('^$|^latest$|^v?[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$')]
     [string]$Version = "",
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "Programs\LockTier"),
-    [ValidateSet('', 'full', 'partial', 'slim', 'ai-only', 'enterprise')]
+    [ValidateSet('', 'full', 'partial', 'slim', 'ai-only', 'ai-devsecops', 'enterprise')]
     [string]$Profile = "",
     [switch]$NoLaunch,
     [string]$Token = "",
@@ -266,6 +266,9 @@ try {
 
     if (-not [string]::IsNullOrWhiteSpace($Profile)) {
         $normProfile = $Profile.Trim().ToLowerInvariant()
+        if ($normProfile -eq "ai-devsecops") {
+            $normProfile = "ai-only"
+        }
         $profileDir = Join-Path $env:LOCALAPPDATA "LockTier"
         New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
         $profileJson = [ordered]@{
