@@ -21,8 +21,13 @@ if [ -d /run/systemd/system ]; then
         "$LOCKTIER_BUNDLED_DAEMON" --uninstall-service
     fi
 fi
+if command -v pkill >/dev/null 2>&1; then
+    pkill -TERM -x locktier-neurald 2>/dev/null || true
+    pkill -TERM -x LockTier 2>/dev/null || true
+fi
 if ! locktier_bpf_pins_remove "$LOCKTIER_PIN_DIR" /sys/fs/cgroup; then
     echo "locktier %preun: the BPF layer is in an unknown state; keeping $LOCKTIER_PIN_DIR for recovery." >&2
     exit 1
 fi
+echo "locktier: if you enabled AI coding agent hooks, run 'locktier remove-hooks' as your user before uninstalling the CLI." >&2
 exit 0

@@ -110,7 +110,20 @@ internal static class ServiceInstaller
             // H19: Never overwrite an existing hardened Privacy Shield configuration on reinstall/upgrade.
             // Merge/preserve custom blockedDomains, upstreamDns, DoH, and adapter settings instead.
             var hasExistingPrivacy = File.Exists(privacyStore.SettingsPath);
-            var existingPrivacy = hasExistingPrivacy ? privacyStore.Load() : null;
+            PrivacyShieldSettings? existingPrivacy = null;
+            if (hasExistingPrivacy)
+            {
+                if (privacyStore.TryLoad(out var parsedPrivacy))
+                {
+                    existingPrivacy = parsedPrivacy;
+                }
+                else
+                {
+                    var backupPath = privacyStore.BackupCorruptFile();
+                    ServiceInstallLog.Write(
+                        $"install warning: corrupt or empty privacy-shield.json backed up to '{backupPath ?? "failed"}'; restoring Balanced defaults");
+                }
+            }
             var privacySettings = existingPrivacy is not null
                 ? existingPrivacy with
                 {
@@ -197,7 +210,7 @@ internal static class ServiceInstaller
         {
             var create = RunSc(
                 $"create {ServiceInfo.ServiceName} binPath= \"\\\"{target}\\\"\" start= auto " +
-                $"DisplayName= \"LockTier Service\"");
+                $"depend= BFE/mpssvc DisplayName= \"LockTier Service\"");
 
             if (create is not 0 and not 1073)
             {
@@ -208,8 +221,8 @@ internal static class ServiceInstaller
             }
         }
 
-        // Existing installs keep their old binPath after sc create returns 1073.
-        _ = RunSc($"config {ServiceInfo.ServiceName} binPath= \"\\\"{target}\\\"\"");
+        // Existing installs keep their old binPath/dependencies after sc create returns 1073.
+        _ = RunSc($"config {ServiceInfo.ServiceName} binPath= \"\\\"{target}\\\"\" depend= BFE/mpssvc");
         _ = RunSc($"description {ServiceInfo.ServiceName} \"LockTier - Free Open-Source Network & AI Agent Security\"");
         _ = RunSc($"failure {ServiceInfo.ServiceName} reset= 86400 actions= restart/1000/restart/2000/restart/5000");
         _ = RunSc($"failureflag {ServiceInfo.ServiceName} 1");
@@ -299,6 +312,18 @@ internal static class ServiceInstaller
                     cleanupFailed = true;
                     ServiceInstallLog.Write($"uninstall: failed removing firewall rule {rule.OsRuleName}: {exception.Message}");
                 }
+            }
+
+            // Explicitly remove WFP port-853 TCP/UDP filters and delete LockTier's WFP sublayer
+            // so no kernel-level DoT/DoQ filters ever outlive uninstall.
+            var wfpCleanup = firewall
+                .CleanupPort853WfpStateAsync(CancellationToken.None)
+                .GetAwaiter()
+                .GetResult();
+            if (!wfpCleanup.Success)
+            {
+                cleanupFailed = true;
+                ServiceInstallLog.Write($"uninstall: could not remove WFP port-853 filters/sublayer: {wfpCleanup.ErrorMessage}");
             }
         }
         catch (Exception exception)

@@ -230,11 +230,14 @@ public sealed class AppCgroupManager : IAppCgroupResolver
         }
 
         var placements = new List<CgroupPlacement>();
+        HashSet<int>? livePids = null;
         if (apps.Count > 0)
         {
             var selfMountNs = ReadSelfMountNamespace();
             var selfNetNs = ReadSelfNetNamespace();
-            foreach (var pid in _fs.ListPids())
+            var pids = _fs.ListPids();
+            livePids = new HashSet<int>(pids);
+            foreach (var pid in pids)
             {
                 var exe = _fs.ReadProcessExe(pid);
                 if (exe is null)
@@ -295,6 +298,9 @@ public sealed class AppCgroupManager : IAppCgroupResolver
                 }
             }
         }
+
+        // Bound _origins memory over multi-day soaks by pruning PIDs that have exited.
+        PruneExitedOrigins(livePids);
 
         var removed = new List<string>();
         var live = new HashSet<string>(apps.Values, StringComparer.Ordinal);
@@ -380,12 +386,55 @@ public sealed class AppCgroupManager : IAppCgroupResolver
             }
         }
 
+        lock (_gate)
+        {
+            _origins.Clear();
+        }
+
         if (_fs.CgroupExists(_slice) && _fs.ListChildCgroups(_slice).Count == 0 && _fs.TryRemoveCgroup(_slice))
         {
             removed.Add(_slice);
         }
 
         return removed;
+    }
+
+    private void PruneExitedOrigins(HashSet<int>? livePids)
+    {
+        lock (_gate)
+        {
+            if (_origins.Count == 0)
+            {
+                return;
+            }
+        }
+
+        livePids ??= new HashSet<int>(_fs.ListPids());
+        lock (_gate)
+        {
+            if (_origins.Count == 0)
+            {
+                return;
+            }
+
+            List<int>? exited = null;
+            foreach (var pid in _origins.Keys)
+            {
+                if (!livePids.Contains(pid))
+                {
+                    exited ??= [];
+                    exited.Add(pid);
+                }
+            }
+
+            if (exited is not null)
+            {
+                foreach (var pid in exited)
+                {
+                    _origins.Remove(pid);
+                }
+            }
+        }
     }
 
     /// <summary>Case-sensitive match: exact path, or inside the app path when it is a directory prefix.</summary>

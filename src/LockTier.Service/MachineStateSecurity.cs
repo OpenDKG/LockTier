@@ -58,7 +58,7 @@ internal static class MachineStateSecurity
     /// non-elevated UI/CLI/hooks can evaluate Enterprise Managed Policy without hitting
     /// UnauthorizedAccessException fail-closed lockouts.
     /// </summary>
-    public static void HardenProgramData()
+    public static void HardenProgramData(bool deepAudit = true)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -69,6 +69,23 @@ internal static class MachineStateSecurity
         if (IsReparsePointInPath(directory))
         {
             throw new IOException($"Refusing to harden '{directory}' because a junction or symbolic link was detected in its path.");
+        }
+
+        // On normal boot, skip redundant recursive per-file SetAccessControl rewrites when the root
+        // directory already has the expected protected ACL and no reparse points in its top-level entries;
+        // a deep recursive audit runs asynchronously after the service host starts.
+        if (!deepAudit && IsProgramDataRootHardened(directory))
+        {
+            foreach (var fileName in UserReadableProgramDataFiles)
+            {
+                var filePath = Path.Combine(directory, fileName);
+                if (File.Exists(filePath) && IsReparsePointInPath(filePath))
+                {
+                    throw new IOException($"Refusing to harden reparse point file '{filePath}' inside protected LockTier directory.");
+                }
+            }
+
+            return;
         }
 
         EnsureDirectory(directory, usersMayRead: false);
@@ -82,6 +99,109 @@ internal static class MachineStateSecurity
             {
                 EnsureFileReadOnlyForUsers(filePath);
             }
+        }
+    }
+
+    internal static bool IsProgramDataRootHardened(string directory)
+    {
+        if (!OperatingSystem.IsWindows() || !Directory.Exists(directory) || IsReparsePointInPath(directory))
+        {
+            return false;
+        }
+
+        try
+        {
+            var info = new DirectoryInfo(directory);
+            var security = info.GetAccessControl();
+            if (!security.AreAccessRulesProtected)
+            {
+                return false;
+            }
+
+            var owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            var systemSid = SystemSid();
+            var adminsSid = AdministratorsSid();
+            var usersSid = UsersSid();
+            if (owner is null || (!owner.Equals(systemSid) && !owner.Equals(adminsSid)))
+            {
+                return false;
+            }
+
+            var hasSystemFull = false;
+            var hasAdminsFull = false;
+            var allowedUsersRights = FileSystemRights.Traverse | FileSystemRights.ReadAttributes | FileSystemRights.Synchronize;
+            var rules = security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier));
+            foreach (AuthorizationRule rawRule in rules)
+            {
+                if (rawRule is not FileSystemAccessRule rule)
+                {
+                    continue;
+                }
+
+                if (rule.AccessControlType != AccessControlType.Allow)
+                {
+                    return false;
+                }
+
+                var sid = rule.IdentityReference as SecurityIdentifier;
+                if (sid is null)
+                {
+                    return false;
+                }
+
+                if (sid.Equals(systemSid))
+                {
+                    if ((rule.FileSystemRights & FileSystemRights.FullControl) == FileSystemRights.FullControl)
+                    {
+                        hasSystemFull = true;
+                    }
+                }
+                else if (sid.Equals(adminsSid))
+                {
+                    if ((rule.FileSystemRights & FileSystemRights.FullControl) == FileSystemRights.FullControl)
+                    {
+                        hasAdminsFull = true;
+                    }
+                }
+                else if (sid.Equals(usersSid))
+                {
+                    if ((rule.FileSystemRights & ~allowedUsersRights) != 0 ||
+                        rule.InheritanceFlags != InheritanceFlags.None)
+                    {
+                        return false;
+                    }
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            if (!hasSystemFull || !hasAdminsFull)
+            {
+                return false;
+            }
+
+            // Ensure no top-level entry is a reparse point before skipping the synchronous deep walk.
+            var options = new EnumerationOptions
+            {
+                RecurseSubdirectories = false,
+                AttributesToSkip = FileAttributes.None,
+                IgnoreInaccessible = false,
+            };
+            foreach (var entry in Directory.EnumerateFileSystemEntries(directory, "*", options))
+            {
+                if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PrivilegeNotHeldException)
+        {
+            return false;
         }
     }
 

@@ -141,7 +141,35 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
         }
 
         EnsureRecoveryWriteAllowed();
+        if (LockTier.Core.Protection.EncryptedDnsBypassPolicy.IsEncryptedDnsBypassRuleId(managedRuleId))
+        {
+            return InvokeComAsync(() => RemovePort853Rule(managedRuleId), ct);
+        }
+
         return InvokeComAsync(() => RemoveCapturedRule(managedRuleId, direction), ct);
+    }
+
+    /// <summary>
+    /// Uninstall cleanup: removes any legacy COM port-853 rules, deletes WFP port-853 TCP/UDP
+    /// filters, and removes LockTier's WFP sublayer.
+    /// </summary>
+    public Task<RuleApplyResult> CleanupPort853WfpStateAsync(CancellationToken ct)
+    {
+        EnsureRecoveryWriteAllowed();
+        return InvokeComAsync(() =>
+        {
+            try
+            {
+                _ = RemoveRule(LockTier.Core.Protection.EncryptedDnsBypassPolicy.OutboundTcpRuleId);
+                _ = RemoveRule(LockTier.Core.Protection.EncryptedDnsBypassPolicy.OutboundUdpRuleId);
+            }
+            catch
+            {
+                // Best-effort cleanup of legacy COM rules.
+            }
+
+            return _port853Enforcer.RemoveAllAndDeleteSubLayer();
+        }, ct);
     }
 
     /// <summary>

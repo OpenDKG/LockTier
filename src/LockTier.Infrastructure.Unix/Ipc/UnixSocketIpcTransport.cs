@@ -92,6 +92,7 @@ public sealed class UnixSocketIpcTransport : IIpcTransport
         ArgumentNullException.ThrowIfNull(log);
 
         using var slots = new SemaphoreSlim(MaxConcurrentClients, MaxConcurrentClients);
+        var consecutiveSocketErrors = 0;
 
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -103,18 +104,22 @@ public sealed class UnixSocketIpcTransport : IIpcTransport
             catch (Exception exception) when (exception is
                          SocketException or IOException or UnauthorizedAccessException)
             {
+                consecutiveSocketErrors++;
+                var createBackoffMs = Math.Min(10_000, 1_000 * (1 << Math.Min(consecutiveSocketErrors - 1, 4)));
                 log($"IPC socket {Endpoint} could not start: {exception.Message}");
-                await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+                await Task.Delay(createBackoffMs, cancellationToken).ConfigureAwait(false);
                 continue;
             }
 
             log($"IPC socket listening on {Endpoint}");
+            var acceptFailed = false;
 
             try
             {
                 while (!cancellationToken.IsCancellationRequested)
                 {
                     var client = await listener.AcceptAsync(cancellationToken).ConfigureAwait(false);
+                    consecutiveSocketErrors = 0;
                     if (!slots.Wait(0, CancellationToken.None))
                     {
                         client.Dispose();
@@ -130,12 +135,21 @@ public sealed class UnixSocketIpcTransport : IIpcTransport
             }
             catch (SocketException exception)
             {
+                acceptFailed = true;
+                consecutiveSocketErrors++;
                 log($"IPC socket accept failed: {exception.Message}");
             }
             finally
             {
                 listener.Dispose();
                 UnixSocketListener.TryDelete(Endpoint);
+            }
+
+            if (acceptFailed && !cancellationToken.IsCancellationRequested)
+            {
+                // Bounded exponential backoff prevents 100% CPU spin loops if accept() repeatedly errors.
+                var acceptBackoffMs = Math.Min(5_000, 200 * (1 << Math.Min(consecutiveSocketErrors - 1, 5)));
+                await Task.Delay(acceptBackoffMs, cancellationToken).ConfigureAwait(false);
             }
         }
     }

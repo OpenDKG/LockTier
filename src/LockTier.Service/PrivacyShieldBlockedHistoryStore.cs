@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -10,8 +11,8 @@ namespace LockTier.Service;
 /// <summary>
 /// Bounded local blocked-query history. Only blocked domains, category, time and the app identity
 /// the UI groups by are stored; allowed queries, clients and endpoints are not. New events are kept
-/// in memory and appended in one write every 30 seconds, so a busy resolver does not turn each
-/// blocked lookup into a file write. The file is compacted when it reaches the limit.
+/// in memory and flushed atomically every 30 seconds (or when the buffer hits the flush threshold)
+/// outside the hot lock so a busy resolver never blocks on disk I/O.
 /// </summary>
 public sealed class PrivacyShieldBlockedHistoryStore : IDisposable
 {
@@ -20,6 +21,8 @@ public sealed class PrivacyShieldBlockedHistoryStore : IDisposable
     private const int FlushThreshold = 32;
 
     private static readonly TimeSpan FlushInterval = TimeSpan.FromSeconds(30);
+
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -30,6 +33,8 @@ public sealed class PrivacyShieldBlockedHistoryStore : IDisposable
 
     private readonly object _gate = new();
 
+    private readonly object _flushGate = new();
+
     private readonly string _path;
 
     private readonly List<PrivacyShieldBlockedEvent> _pending = [];
@@ -37,8 +42,6 @@ public sealed class PrivacyShieldBlockedHistoryStore : IDisposable
     private readonly List<PrivacyShieldBlockedEvent> _persisted = [];
 
     private readonly Timer _flushTimer;
-
-    private int _count;
 
     private bool _disposed;
 
@@ -52,7 +55,6 @@ public sealed class PrivacyShieldBlockedHistoryStore : IDisposable
             LockTier.Contracts.LockTierPaths.ServicePrivateDataDirectory,
             "privacy-shield-blocked.jsonl");
         _persisted.AddRange(ReadPersistedFromDisk());
-        _count = _persisted.Count;
         _flushTimer = new Timer(_ => Flush(), null, FlushInterval, FlushInterval);
     }
 
@@ -69,78 +71,119 @@ public sealed class PrivacyShieldBlockedHistoryStore : IDisposable
             }
 
             _pending.Add(blocked);
+            // Cap pending queue in RAM so repeated disk failures never leak memory unboundedly.
+            if (_pending.Count > MaxEntries)
+            {
+                _pending.RemoveRange(0, _pending.Count - MaxEntries);
+            }
+
             flush = _pending.Count >= FlushThreshold;
         }
 
         if (flush)
         {
-            Flush();
+            _ = Task.Run(Flush);
         }
     }
 
     public void Flush()
     {
-        lock (_gate)
+        lock (_flushGate)
         {
-            FlushLocked();
-        }
-    }
-
-    private void FlushLocked()
-    {
-        if (_pending.Count == 0)
-        {
-            return;
-        }
-
-        try
-        {
-            var valid = _pending
-                .Where(item => !string.IsNullOrWhiteSpace(item.Domain))
-                .ToList();
-            if (valid.Count == 0)
+            List<PrivacyShieldBlockedEvent> batch;
+            List<PrivacyShieldBlockedEvent> combined;
+            lock (_gate)
             {
+                if (_pending.Count == 0)
+                {
+                    return;
+                }
+
+                batch = _pending
+                    .Where(item => !string.IsNullOrWhiteSpace(item.Domain))
+                    .ToList();
                 _pending.Clear();
-                return;
+
+                if (batch.Count == 0)
+                {
+                    return;
+                }
+
+                if (batch.Count > MaxEntries)
+                {
+                    batch = batch.Skip(batch.Count - MaxEntries).ToList();
+                }
+
+                combined = new List<PrivacyShieldBlockedEvent>(Math.Min(MaxEntries, _persisted.Count + batch.Count));
+                combined.AddRange(_persisted);
+                combined.AddRange(batch);
+                if (combined.Count > MaxEntries)
+                {
+                    combined.RemoveRange(0, combined.Count - MaxEntries);
+                }
             }
 
-            if (valid.Count > MaxEntries)
+            // Perform serialization and atomic temp-file + File.Move outside the hot _gate lock.
+            string? tempPath = null;
+            try
             {
-                valid = valid.Skip(valid.Count - MaxEntries).ToList();
-            }
+                var directory = Path.GetDirectoryName(_path)
+                    ?? throw new InvalidOperationException("Privacy Shield history path has no directory.");
+                Directory.CreateDirectory(directory);
 
-            if (_count + valid.Count > MaxEntries)
+                var lines = combined.Select(item => JsonSerializer.Serialize(item, JsonOptions)).ToArray();
+                tempPath = _path + ".tmp-" + Guid.NewGuid().ToString("N");
+                File.WriteAllLines(tempPath, lines, Utf8NoBom);
+                if (!OperatingSystem.IsWindows())
+                {
+                    // Service-private store under the machine data root: not readable by other users.
+                    File.SetUnixFileMode(tempPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                }
+
+                File.Move(tempPath, _path, overwrite: true);
+                tempPath = null;
+
+                lock (_gate)
+                {
+                    _persisted.Clear();
+                    _persisted.AddRange(combined);
+                }
+            }
+            catch (Exception exception) when (exception is
+                         IOException or UnauthorizedAccessException or JsonException)
             {
-                CompactLocked();
-            }
+                // Re-queue the unflushed batch (capped to MaxEntries) so transient disk errors
+                // don't lose recent events or grow RAM unboundedly.
+                lock (_gate)
+                {
+                    if (!_disposed)
+                    {
+                        var requeued = new List<PrivacyShieldBlockedEvent>(batch.Count + _pending.Count);
+                        requeued.AddRange(batch);
+                        requeued.AddRange(_pending);
+                        if (requeued.Count > MaxEntries)
+                        {
+                            requeued.RemoveRange(0, requeued.Count - MaxEntries);
+                        }
 
-            var directory = Path.GetDirectoryName(_path)
-                ?? throw new InvalidOperationException("Privacy Shield history path has no directory.");
-            Directory.CreateDirectory(directory);
-            var created = !File.Exists(_path);
-            File.AppendAllLines(
-                _path,
-                valid.Select(item => JsonSerializer.Serialize(item, JsonOptions)),
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            if (created && !OperatingSystem.IsWindows())
+                        _pending.Clear();
+                        _pending.AddRange(requeued);
+                    }
+                }
+            }
+            finally
             {
-                // Service-private store under the machine data root: not readable by other users.
-                File.SetUnixFileMode(_path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                if (tempPath is not null)
+                {
+                    try
+                    {
+                        File.Delete(tempPath);
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
             }
-
-            _persisted.AddRange(valid);
-
-            if (_persisted.Count > MaxEntries)
-            {
-                _persisted.RemoveRange(0, _persisted.Count - MaxEntries);
-            }
-
-            _count = Math.Min(MaxEntries, _count + valid.Count);
-            _pending.Clear();
-        }
-        catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException)
-        {
         }
     }
 
@@ -174,18 +217,20 @@ public sealed class PrivacyShieldBlockedHistoryStore : IDisposable
 
     public void Clear()
     {
-        lock (_gate)
+        lock (_flushGate)
         {
-            try
+            lock (_gate)
             {
                 _pending.Clear();
                 _persisted.Clear();
+            }
+
+            try
+            {
                 if (File.Exists(_path))
                 {
                     File.Delete(_path);
                 }
-
-                _count = 0;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -203,28 +248,16 @@ public sealed class PrivacyShieldBlockedHistoryStore : IDisposable
                 return;
             }
 
-            FlushLocked();
             _disposed = true;
         }
-    }
 
-    private void CompactLocked()
-    {
-        var keepCount = MaxEntries / 2;
-        var lines = File.Exists(_path)
-            ? File.ReadLines(_path).TakeLast(keepCount).ToArray()
-            : [];
-        File.WriteAllLines(_path, lines, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        _count = lines.Length;
-        if (_persisted.Count > keepCount)
-        {
-            _persisted.RemoveRange(0, _persisted.Count - keepCount);
-        }
+        Flush();
     }
 
     private List<PrivacyShieldBlockedEvent> ReadPersistedFromDisk()
     {
         var events = new List<PrivacyShieldBlockedEvent>();
+        var corruptLineCount = 0;
         try
         {
             if (!File.Exists(_path))
@@ -234,6 +267,11 @@ public sealed class PrivacyShieldBlockedHistoryStore : IDisposable
 
             foreach (var line in File.ReadLines(_path).TakeLast(MaxEntries))
             {
+                if (string.IsNullOrWhiteSpace(line))
+                {
+                    continue;
+                }
+
                 try
                 {
                     var item = JsonSerializer.Deserialize<PrivacyShieldBlockedEvent>(line, JsonOptions);
@@ -241,10 +279,20 @@ public sealed class PrivacyShieldBlockedHistoryStore : IDisposable
                     {
                         events.Add(item);
                     }
+                    else
+                    {
+                        corruptLineCount++;
+                    }
                 }
                 catch (JsonException)
                 {
+                    corruptLineCount++;
                 }
+            }
+
+            if (corruptLineCount > 0)
+            {
+                PreserveCorruptFile();
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -252,5 +300,27 @@ public sealed class PrivacyShieldBlockedHistoryStore : IDisposable
         }
 
         return events;
+    }
+
+    private void PreserveCorruptFile()
+    {
+        try
+        {
+            if (!File.Exists(_path))
+            {
+                return;
+            }
+
+            var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMddTHHmmssfffZ", CultureInfo.InvariantCulture);
+            var corruptPath = $"{_path}.corrupt-{stamp}";
+            File.Copy(_path, corruptPath, overwrite: true);
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(corruptPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 }

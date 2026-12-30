@@ -274,6 +274,29 @@ public sealed partial class FirewallRuleCoordinator(
         return await adapter.VerifyAsync(stored.Spec, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Verifies live OS presence directly against a caller-supplied <see cref="RuleSpec"/> without
+    /// requiring a matching SQLite row, so orphaned OS filters (such as port-853 WFP filters after
+    /// DB reset or crash) can still be detected and cleaned up.
+    /// </summary>
+    public async Task<EffectiveRuleReport> VerifySpecAsync(RuleSpec spec, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        if (spec.ManagedRuleId == Guid.Empty)
+        {
+            return new EffectiveRuleReport
+            {
+                ManagedRuleId = Guid.Empty,
+                PresentInOs = false,
+                MatchesSpec = false,
+                EffectiveAction = null,
+                Notes = ["Managed rule id must not be empty."],
+            };
+        }
+
+        return await adapter.VerifyAsync(spec, cancellationToken).ConfigureAwait(false);
+    }
+
     public Task<IReadOnlyList<ManagedRule>> ListAsync(CancellationToken cancellationToken) =>
         store.ListFirewallRulesAsync(cancellationToken);
 

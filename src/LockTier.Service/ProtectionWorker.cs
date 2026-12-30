@@ -35,16 +35,31 @@ public sealed partial class ProtectionWorker(
     {
         var lastEnabled = false;
         var lastLockdown = false;
+        var lastSettingsWriteUtc = DateTime.MinValue;
+        var lastSettingsLength = -1L;
+        var lastPolicyRefreshUtc = DateTimeOffset.MinValue;
+        var cachedSettings = store.Load();
+        var cachedAiOnlyBlocked = false;
 
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                var settings = store.Load();
-                var managedPolicy = _loadManagedPolicy();
-                var aiOnlyBlocked = managedPolicy.IsEnforced && managedPolicy.IsAiOnlyDeployment;
-                var effectiveEnabled = settings.Enabled && !aiOnlyBlocked;
-                var effectiveLockdown = effectiveEnabled && settings.AgentLockdown;
+                var now = DateTimeOffset.UtcNow;
+                var settingsChanged = HasSettingsFileChanged(store.FilePath, ref lastSettingsWriteUtc, ref lastSettingsLength);
+                var policyRefreshDue = now - lastPolicyRefreshUtc >= TimeSpan.FromSeconds(30);
+
+                if (settingsChanged || policyRefreshDue)
+                {
+                    cachedSettings = store.Load();
+                    var managedPolicy = _loadManagedPolicy();
+                    cachedAiOnlyBlocked = managedPolicy.IsEnforced && managedPolicy.IsAiOnlyDeployment;
+                    lastPolicyRefreshUtc = now;
+                }
+
+                var effectiveEnabled = cachedSettings.Enabled && !cachedAiOnlyBlocked;
+                var effectiveLockdown = effectiveEnabled && cachedSettings.AgentLockdown;
+                var stateChanged = effectiveEnabled != lastEnabled || effectiveLockdown != lastLockdown;
 
                 if (effectiveEnabled != lastEnabled)
                 {
@@ -53,14 +68,16 @@ public sealed partial class ProtectionWorker(
                     LogConsent(logger, effectiveEnabled);
                 }
 
-                if (effectiveEnabled)
+                // Only run decision/lockdown reconciliation when settings/policy changed or when
+                // new connection snapshots arrived (ProtectionController skips unchanged snapshots).
+                if (effectiveEnabled && (stateChanged || settingsChanged || controller.HasNewSnapshotForReconciliation))
                 {
                     await controller
                         .ReconcileDecisionsAsync("LockTier Shield", stoppingToken)
                         .ConfigureAwait(false);
                 }
 
-                if (effectiveLockdown)
+                if (effectiveLockdown && (stateChanged || settingsChanged || controller.HasNewSnapshotForLockdown))
                 {
                     await controller
                         .ReconcileAgentLockdownAsync("LockTier Shield", stoppingToken)
@@ -85,6 +102,38 @@ public sealed partial class ProtectionWorker(
             }
 
             await Task.Delay(Interval, stoppingToken).ConfigureAwait(false);
+        }
+    }
+
+    private static bool HasSettingsFileChanged(string path, ref DateTime lastWriteUtc, ref long lastLength)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            {
+                if (lastLength != -1L)
+                {
+                    lastWriteUtc = DateTime.MinValue;
+                    lastLength = -1L;
+                    return true;
+                }
+
+                return false;
+            }
+
+            var info = new FileInfo(path);
+            if (info.LastWriteTimeUtc != lastWriteUtc || info.Length != lastLength)
+            {
+                lastWriteUtc = info.LastWriteTimeUtc;
+                lastLength = info.Length;
+                return true;
+            }
+
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
         }
     }
 }

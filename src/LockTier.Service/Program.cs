@@ -50,7 +50,6 @@ builder.Services.AddSingleton(provider => new NetworkRecoveryController(
     provider.GetRequiredService<HistoryStore>(),
     provider.GetRequiredService<ILogger<NetworkRecoveryController>>(),
     isLoopbackResolverExpected: () => provider.GetRequiredService<PrivacyShieldController>().IsEnabled));
-builder.Services.AddHostedService<NetworkRecoveryWorker>();
 builder.Services.AddSingleton<FirewallRuleCoordinator>();
 builder.Services.AddSingleton(new ProtectionSettingsStore());
 builder.Services.AddSingleton<ProtectionController>();
@@ -65,6 +64,7 @@ builder.Services.AddSingleton(provider => new PrivacyShieldController(
     provider.GetRequiredService<PrivacyShieldSettingsStore>(),
     firewallCoordinator: provider.GetRequiredService<FirewallRuleCoordinator>()));
 builder.Services.AddHostedService<PrivacyShieldWorker>();
+builder.Services.AddHostedService<NetworkRecoveryWorker>();
 builder.Services.AddHostedService<ThreatShareWorker>();
 
 builder.Services.AddSingleton<MonitoringWorker>();
@@ -103,33 +103,7 @@ StrictOfflineGate.RegisterServiceOfflineCheck(() =>
 
     static bool EvaluateStrictOffline()
     {
-    static bool TryReadFlag(string path)
-    {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || MachineStateSecurity.IsReparsePointInPath(path))
-        {
-            return false;
-        }
-
-        try
-        {
-            var info = new FileInfo(path);
-            if (info.Length <= 0 || info.Length > 8192)
-            {
-                return false;
-            }
-
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var doc = JsonDocument.Parse(stream);
-            return doc.RootElement.ValueKind == JsonValueKind.Object &&
-                   doc.RootElement.TryGetProperty("offlineMode", out var prop) &&
-                   prop.ValueKind == JsonValueKind.True;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-        {
-            // Fail closed if an existing offline-mode file is unreadable/corrupted.
-            return true;
-        }
-    }
+    static bool TryReadFlag(string path) => ServiceOfflineModeReader.TryReadFlag(path);
 
     var machineOfflinePath = Path.Combine(
         LockTierPaths.MachineDataDirectory,
@@ -278,8 +252,42 @@ catch (Exception exception)
     }
 }
 
+ServicePlatform.ScheduleDeepMachineStateAudit();
 await host.RunAsync();
 return 0;
+
+internal static class ServiceOfflineModeReader
+{
+    internal static bool TryReadFlag(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || MachineStateSecurity.IsReparsePointInPath(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.Length <= 0 || info.Length > 8192)
+            {
+                // Fail closed when an existing offline-mode file is 0-byte/truncated or oversized,
+                // matching StrictOfflineGate.cs and LockTierGuardModeStore.cs.
+                return true;
+            }
+
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var doc = JsonDocument.Parse(stream);
+            return doc.RootElement.ValueKind == JsonValueKind.Object &&
+                   doc.RootElement.TryGetProperty("offlineMode", out var prop) &&
+                   prop.ValueKind == JsonValueKind.True;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            // Fail closed if an existing offline-mode file is unreadable/corrupted.
+            return true;
+        }
+    }
+}
 
 internal static class ProgramLog
 {

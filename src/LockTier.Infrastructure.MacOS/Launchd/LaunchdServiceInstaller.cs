@@ -300,8 +300,10 @@ public sealed class LaunchdServiceInstaller
             return 5;
         }
 
-        // bootout waits for the daemon to exit; its shutdown restores Privacy Shield DNS.
+        // bootout may return before launchd finishes tearing down the old daemon; wait for the job
+        // to exit before deleting files or restoring DNS so the dying daemon cannot race uninstall.
         var bootout = _runner.Run(Launchctl, ["bootout", ServiceTarget], ToolTimeout);
+        _ = WaitForJobRemoval();
         var code = 0;
         try
         {
@@ -316,12 +318,9 @@ public sealed class LaunchdServiceInstaller
             code = 1;
         }
 
-        // The daemon may have been stopped, crashed or never started: restore DNS from the backup
-        // here so an uninstall never leaves the system pointing at a resolver that is gone.
-        if (File.Exists(_options.DnsBackupPath))
-        {
-            RestoreDns(_runner, _options.DnsBackupPath, output);
-        }
+        // The daemon may have been stopped, crashed or never started: restore DNS unconditionally
+        // so an uninstall never leaves loopback interfaces stranded even if the backup file is missing.
+        RestoreDns(_runner, _options.DnsBackupPath, output);
 
         // Clear filter rules.json so an active System Extension never keeps enforcing stale block rules
         // after the daemon is removed, and clean up the stale PID file.
@@ -493,11 +492,14 @@ public sealed class LaunchdServiceInstaller
     private void RecordOwner(uint? ownerUid, string sourceDirectory, TextWriter output)
     {
         var store = new ProtectionSettingsStore(_options.ProtectionSettingsPath);
-        var settings = store.Load();
-        // H19 parity: Preserve an already-bound installing user UID on reinstall/upgrade so running
-        // setup under another administrator does not silently lock out the original desktop owner.
-        if (settings.AllowedUid is null && ownerUid is not null)
+        if (!store.TryLoad(out var settings))
         {
+            output.WriteLine($"Warning: could not safely read {_options.ProtectionSettingsPath}; preserving existing file without modifying AllowedUid.");
+        }
+        else if (settings.AllowedUid is null && ownerUid is not null)
+        {
+            // H19 parity: Preserve an already-bound installing user UID on reinstall/upgrade so running
+            // setup under another administrator does not silently lock out the original desktop owner.
             store.Save(settings with { AllowedUid = ownerUid });
         }
 

@@ -5,7 +5,9 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using LockTier.Contracts;
@@ -94,6 +96,16 @@ public sealed class DnsProxyServer : IAsyncDisposable
 
     private readonly Action<PrivacyShieldBlockedEvent>? _onBlocked;
 
+    private readonly Action? _onNetworkOrPowerChanged;
+
+    private readonly object _dohRecycleGate = new();
+
+    private long _lastDohRecycleTicks;
+
+    private readonly NetworkAddressChangedEventHandler _networkAddressChangedHandler;
+
+    private readonly WindowsPowerResumeMonitor? _powerResumeMonitor;
+
     private readonly CancellationTokenSource _cancellation = new();
 
     private readonly Task _loop4;
@@ -148,15 +160,24 @@ public sealed class DnsProxyServer : IAsyncDisposable
         int port,
         Action<PrivacyShieldBlockedEvent>? onBlocked = null,
         HttpMessageHandler? dohHandler = null,
-        IDnsAppAttributor? attributor = null)
+        IDnsAppAttributor? attributor = null,
+        Action? onNetworkOrPowerChanged = null)
     {
         _policy = policy ?? throw new ArgumentNullException(nameof(policy));
         _targets = targets ?? throw new ArgumentNullException(nameof(targets));
         _onBlocked = onBlocked;
         _attributor = attributor;
         _dohHandler = dohHandler;
+        _onNetworkOrPowerChanged = onNetworkOrPowerChanged;
         ValidateTargets(targets);
         EnsureDohClient(targets);
+
+        _networkAddressChangedHandler = OnNetworkAddressChanged;
+        NetworkChange.NetworkAddressChanged += _networkAddressChangedHandler;
+        if (OperatingSystem.IsWindows())
+        {
+            _powerResumeMonitor = WindowsPowerResumeMonitor.TryStart(OnPowerResumed);
+        }
 
         _udp4 = new UdpClient(new IPEndPoint(IPAddress.Loopback, port));
         DisableWindowsUdpConnReset(_udp4);
@@ -310,8 +331,105 @@ public sealed class DnsProxyServer : IAsyncDisposable
         }
         else
         {
-            Interlocked.Increment(ref _upstreamFailureStreak);
+            var streak = Interlocked.Increment(ref _upstreamFailureStreak);
+            if (streak >= 3 && streak % 3 == 0)
+            {
+                // Recycle stale pooled HTTP/2 DoH sockets after consecutive failures even when
+                // configured DoH targets are static (e.g. after sleep/wake or NAT/VPN reset).
+                RecycleDohConnections(force: false);
+            }
         }
+    }
+
+    /// <summary>
+    /// Replaces the pooled DoH <see cref="HttpClient"/> / <see cref="SocketsHttpHandler"/> and clears
+    /// cached custom-DoH bootstrap IPs so half-open sockets left behind by sleep/wake or network
+    /// changes do not cause prolonged DNS blackouts.
+    /// </summary>
+    public void RecycleDohConnections(bool force = false)
+    {
+        _resolvedBootstrapCache.Clear();
+        if (_dohHandler is not null || _cancellation.IsCancellationRequested)
+        {
+            return;
+        }
+
+        if (!_targets.Any(target => target.IsDoh))
+        {
+            return;
+        }
+
+        HttpClient? previous = null;
+        lock (_dohRecycleGate)
+        {
+            if (_cancellation.IsCancellationRequested)
+            {
+                return;
+            }
+
+            var nowTicks = Environment.TickCount64;
+            if (!force && unchecked(nowTicks - _lastDohRecycleTicks) < 2_000)
+            {
+                return;
+            }
+
+            _lastDohRecycleTicks = nowTicks;
+            previous = _httpClient;
+            _httpClient = CreateDohHttpClient();
+        }
+
+        if (previous is not null)
+        {
+            // Dispose the old pool after a short grace window so in-flight DoH requests finish cleanly.
+            _ = Task.Delay(TimeSpan.FromSeconds(10)).ContinueWith(
+                static (_, state) => ((HttpClient)state!).Dispose(),
+                previous,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+    }
+
+    private void OnNetworkAddressChanged(object? sender, EventArgs e)
+    {
+        if (_cancellation.IsCancellationRequested)
+        {
+            return;
+        }
+
+        RecycleDohConnections(force: true);
+        NotifyNetworkOrPowerChanged();
+    }
+
+    private void OnPowerResumed()
+    {
+        if (_cancellation.IsCancellationRequested)
+        {
+            return;
+        }
+
+        RecycleDohConnections(force: true);
+        NotifyNetworkOrPowerChanged();
+    }
+
+    private void NotifyNetworkOrPowerChanged()
+    {
+        if (_onNetworkOrPowerChanged is not { } callback)
+        {
+            return;
+        }
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                callback();
+            }
+            catch
+            {
+                // Best-effort notification (e.g. refreshing WFP port-853 VPN process exemptions).
+            }
+        });
     }
 
     public PrivacyShieldStatus Snapshot(PrivacyShieldSettings settings)
@@ -364,6 +482,8 @@ public sealed class DnsProxyServer : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await _cancellation.CancelAsync().ConfigureAwait(false);
+        NetworkChange.NetworkAddressChanged -= _networkAddressChangedHandler;
+        _powerResumeMonitor?.Dispose();
         _udp4.Dispose();
         _udp6?.Dispose();
         _tcp4?.Stop();
@@ -832,6 +952,10 @@ public sealed class DnsProxyServer : IAsyncDisposable
             EnableMultipleHttp2Connections = true,
             ConnectTimeout = UpstreamTimeout,
             PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+            PooledConnectionIdleTimeout = TimeSpan.FromSeconds(90),
+            KeepAlivePingPolicy = HttpKeepAlivePingPolicy.Always,
+            KeepAlivePingDelay = TimeSpan.FromSeconds(30),
+            KeepAlivePingTimeout = TimeSpan.FromSeconds(10),
             ConnectCallback = async (context, cancellationToken) =>
             {
                 var host = context.DnsEndPoint.Host;
@@ -1474,5 +1598,110 @@ public sealed class DnsProxyServer : IAsyncDisposable
         {
             return DnsAppIdentity.Unknown;
         }
+    }
+
+    /// <summary>
+    /// Subscribes to Windows suspend/resume notifications via <c>PowerRegisterSuspendResumeNotification</c>
+    /// (works in Session 0 Windows Services as well as interactive apps without extra NuGet dependencies).
+    /// </summary>
+    private sealed class WindowsPowerResumeMonitor : IDisposable
+    {
+        private const uint DeviceNotifyCallback = 2;
+        private const uint PbtApmResumeSuspend = 0x0007;
+        private const uint PbtApmResumeAutomatic = 0x0012;
+
+        private readonly Action _onResume;
+        private readonly DeviceNotifyCallbackRoutine _callbackDelegate;
+        private IntPtr _registrationHandle;
+        private bool _disposed;
+
+        private WindowsPowerResumeMonitor(Action onResume)
+        {
+            _onResume = onResume;
+            _callbackDelegate = OnPowerEvent;
+        }
+
+        public static WindowsPowerResumeMonitor? TryStart(Action onResume)
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return null;
+            }
+
+            var monitor = new WindowsPowerResumeMonitor(onResume);
+            try
+            {
+                var parameters = new DeviceNotifySubscribeParameters
+                {
+                    Callback = monitor._callbackDelegate,
+                    Context = IntPtr.Zero,
+                };
+                var status = PowerRegisterSuspendResumeNotification(
+                    DeviceNotifyCallback,
+                    ref parameters,
+                    out monitor._registrationHandle);
+                if (status != 0)
+                {
+                    monitor._registrationHandle = IntPtr.Zero;
+                    return null;
+                }
+
+                return monitor;
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or PlatformNotSupportedException)
+            {
+                return null;
+            }
+        }
+
+        private uint OnPowerEvent(IntPtr context, uint type, IntPtr setting)
+        {
+            if (!_disposed && (type == PbtApmResumeSuspend || type == PbtApmResumeAutomatic))
+            {
+                _onResume();
+            }
+
+            return 0;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            var handle = Interlocked.Exchange(ref _registrationHandle, IntPtr.Zero);
+            if (handle != IntPtr.Zero)
+            {
+                try
+                {
+                    _ = PowerUnregisterSuspendResumeNotification(handle);
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+        private delegate uint DeviceNotifyCallbackRoutine(IntPtr context, uint type, IntPtr setting);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DeviceNotifySubscribeParameters
+        {
+            public DeviceNotifyCallbackRoutine Callback;
+            public IntPtr Context;
+        }
+
+        [DllImport("powrprof.dll", SetLastError = false)]
+        private static extern uint PowerRegisterSuspendResumeNotification(
+            uint flags,
+            ref DeviceNotifySubscribeParameters recipient,
+            out IntPtr registrationHandle);
+
+        [DllImport("powrprof.dll", SetLastError = false)]
+        private static extern uint PowerUnregisterSuspendResumeNotification(IntPtr registrationHandle);
     }
 }

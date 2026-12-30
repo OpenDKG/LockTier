@@ -19,6 +19,7 @@ internal interface IWindowsEncryptedDnsBypassEnforcer
     RuleApplyResult Apply(RuleSpec spec);
     RuleApplyResult Remove(Guid managedRuleId);
     EffectiveRuleReport Verify(RuleSpec spec);
+    RuleApplyResult RemoveAllAndDeleteSubLayer();
 }
 
 /// <summary>
@@ -316,6 +317,7 @@ internal sealed class WfpEncryptedDnsBypassEnforcer : IWindowsEncryptedDnsBypass
 
                 // 1. Add higher-weight PERMIT filters for every exempt executable path (IPv4 + IPv6).
                 var permitSlot = 0;
+                var hasCurrentProcessPath = !string.IsNullOrWhiteSpace(Environment.ProcessPath);
                 var ownLockTierPermitAdded = false;
                 foreach (var exemptPath in plan.ExemptAppPaths)
                 {
@@ -324,10 +326,11 @@ internal sealed class WfpEncryptedDnsBypassEnforcer : IWindowsEncryptedDnsBypass
                         break;
                     }
 
-                    var isOwnLockTier =
-                        (!string.IsNullOrWhiteSpace(Environment.ProcessPath) &&
-                         string.Equals(exemptPath, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase)) ||
-                        ProtectedProcesses.IsOwnLockTierBinary(exemptPath);
+                    var isCurrentProcess = hasCurrentProcessPath &&
+                        string.Equals(exemptPath, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase);
+                    var isOwnLockTier = hasCurrentProcessPath
+                        ? isCurrentProcess
+                        : ProtectedProcesses.IsOwnLockTierBinary(exemptPath);
 
                     var appIdStatus = FwpmGetAppIdFromFileName0(exemptPath, out var appIdBlobPtr);
                     if (appIdStatus != ErrorSuccess || appIdBlobPtr == IntPtr.Zero)
@@ -487,6 +490,65 @@ internal sealed class WfpEncryptedDnsBypassEnforcer : IWindowsEncryptedDnsBypass
                 EffectiveAction = present ? FirewallAction.Block : null,
                 Notes = present ? [] : ["WFP port-853 filter is not present in LockTier sublayer."],
             };
+        }
+        finally
+        {
+            _ = FwpmEngineClose0(engine);
+        }
+    }
+
+    public RuleApplyResult RemoveAllAndDeleteSubLayer()
+    {
+        var openStatus = FwpmEngineOpen0(null, RpcCAuthnWinnt, IntPtr.Zero, IntPtr.Zero, out var engine);
+        if (openStatus != ErrorSuccess)
+        {
+            return Failed(EncryptedDnsBypassPolicy.OutboundTcpRuleId, "wfp.open_failed", $"FwpmEngineOpen0 failed with 0x{openStatus:X8}.");
+        }
+
+        try
+        {
+            var txStatus = FwpmTransactionBegin0(engine, 0);
+            if (txStatus != ErrorSuccess)
+            {
+                return Failed(EncryptedDnsBypassPolicy.OutboundTcpRuleId, "wfp.tx_begin_failed", $"FwpmTransactionBegin0 failed with 0x{txStatus:X8}.");
+            }
+
+            try
+            {
+                DeleteRuleFilters(engine, EncryptedDnsBypassPolicy.OutboundTcpRuleId);
+                DeleteRuleFilters(engine, EncryptedDnsBypassPolicy.OutboundUdpRuleId);
+
+                var subLayerKey = SubLayerKey;
+                var subLayerStatus = FwpmSubLayerDeleteByKey0(engine, ref subLayerKey);
+                if (subLayerStatus != ErrorSuccess && subLayerStatus != FwpESubLayerNotFound)
+                {
+                    _ = FwpmTransactionAbort0(engine);
+                    return Failed(
+                        EncryptedDnsBypassPolicy.OutboundTcpRuleId,
+                        "wfp.sublayer_delete_failed",
+                        $"FwpmSubLayerDeleteByKey0 failed with 0x{subLayerStatus:X8}.");
+                }
+
+                var commitStatus = FwpmTransactionCommit0(engine);
+                if (commitStatus != ErrorSuccess)
+                {
+                    _ = FwpmTransactionAbort0(engine);
+                    return Failed(EncryptedDnsBypassPolicy.OutboundTcpRuleId, "wfp.tx_commit_failed", $"FwpmTransactionCommit0 failed with 0x{commitStatus:X8}.");
+                }
+
+                return new RuleApplyResult
+                {
+                    Success = true,
+                    ManagedRuleId = EncryptedDnsBypassPolicy.OutboundTcpRuleId,
+                    State = RuleState.Desired,
+                    VerifiedUtc = DateTimeOffset.UtcNow,
+                };
+            }
+            catch
+            {
+                _ = FwpmTransactionAbort0(engine);
+                throw;
+            }
         }
         finally
         {
@@ -796,6 +858,9 @@ internal sealed class WfpEncryptedDnsBypassEnforcer : IWindowsEncryptedDnsBypass
 
     [DllImport("fwpuclnt.dll")]
     private static extern uint FwpmSubLayerAdd0(IntPtr engineHandle, ref FwpmSubLayer0 subLayer, IntPtr sd);
+
+    [DllImport("fwpuclnt.dll")]
+    private static extern uint FwpmSubLayerDeleteByKey0(IntPtr engineHandle, ref Guid key);
 
     [DllImport("fwpuclnt.dll", CharSet = CharSet.Unicode)]
     private static extern uint FwpmGetAppIdFromFileName0(string fileName, out IntPtr appId);

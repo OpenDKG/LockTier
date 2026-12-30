@@ -11,6 +11,8 @@ public sealed class PrivacyShieldWorker(
 {
     private Task? _autoUpdaterTask;
 
+    private Task? _port853RetryTask;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!controller.IsEnabled)
@@ -21,7 +23,13 @@ public sealed class PrivacyShieldWorker(
         }
 
         await controller.StartAsync(stoppingToken).ConfigureAwait(false);
-        controller.EnsureConfiguredAdapterDns();
+
+        // If initial WFP port-853 sync failed (e.g. BFE still warming up at cold boot), retry with
+        // bounded backoff without stalling service startup or pipe responsiveness.
+        if (controller.NeedsEncryptedDnsBypassRetry)
+        {
+            _port853RetryTask = RetryEncryptedDnsBypassSyncAsync(stoppingToken);
+        }
 
         // Catch up any newly added or stale blocklist sources right after startup, then check hourly
         // against each source's 24h (or configured) age without blocking pipe responsiveness.
@@ -56,6 +64,35 @@ public sealed class PrivacyShieldWorker(
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
+        }
+    }
+
+    private async Task RetryEncryptedDnsBypassSyncAsync(CancellationToken stoppingToken)
+    {
+        int[] backoffMs = [1000, 2000, 4000, 8000];
+        foreach (var delayMs in backoffMs)
+        {
+            try
+            {
+                await Task.Delay(delayMs, stoppingToken).ConfigureAwait(false);
+                if (!controller.NeedsEncryptedDnsBypassRetry || !controller.IsResolverRunning)
+                {
+                    return;
+                }
+
+                if (await controller.SyncEncryptedDnsBypassRulesAsync(stoppingToken).ConfigureAwait(false))
+                {
+                    return;
+                }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception)
+            {
+                // Keep retrying until the bounded backoff schedule is exhausted.
+            }
         }
     }
 
@@ -109,6 +146,20 @@ public sealed class PrivacyShieldWorker(
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
         await base.StopAsync(cancellationToken).ConfigureAwait(false);
+
+        if (_port853RetryTask is { } port853RetryTask)
+        {
+            try
+            {
+                await port853RetryTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception)
+            {
+            }
+        }
 
         if (_autoUpdaterTask is { } autoUpdaterTask)
         {

@@ -283,12 +283,9 @@ public sealed class SystemdServiceInstaller
         // daemon that crashed or was killed, so no LockTier rule ever outlives the install.
         RemoveEnforcementLeftovers(output);
 
-        // The daemon may have been stopped, crashed or never started: restore DNS from the backup
-        // here so an uninstall never leaves the system pointing at a resolver that is gone.
-        if (File.Exists(_options.DnsBackupPath))
-        {
-            RestoreDns(_runner, _options.DnsBackupPath, output);
-        }
+        // The daemon may have been stopped, crashed or never started: restore DNS unconditionally
+        // so an uninstall never leaves loopback interfaces stranded even if the backup file is missing.
+        RestoreDns(_runner, _options.DnsBackupPath, output);
 
         try
         {
@@ -438,11 +435,14 @@ public sealed class SystemdServiceInstaller
     private void RecordOwner(uint? ownerUid, TextWriter output)
     {
         var store = new ProtectionSettingsStore(_options.ProtectionSettingsPath);
-        var settings = store.Load();
-        // H19 parity: Preserve an already-bound installing user UID on reinstall/upgrade so running
-        // setup under another administrator does not silently lock out the original desktop owner.
-        if (settings.AllowedUid is null && ownerUid is not null)
+        if (!store.TryLoad(out var settings))
         {
+            output.WriteLine($"Warning: could not safely read {_options.ProtectionSettingsPath}; preserving existing file without modifying AllowedUid.");
+        }
+        else if (settings.AllowedUid is null && ownerUid is not null)
+        {
+            // H19 parity: Preserve an already-bound installing user UID on reinstall/upgrade so running
+            // setup under another administrator does not silently lock out the original desktop owner.
             store.Save(settings with { AllowedUid = ownerUid });
         }
 
