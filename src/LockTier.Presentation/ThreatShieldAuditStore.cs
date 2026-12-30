@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -38,6 +39,7 @@ public sealed record ThreatShieldSnapshot(
 public sealed class ThreatShieldAuditStore
 {
     private const int MaxInMemoryHits = 2000;
+    private const int MaxPendingAuditLines = 2000;
     private const int MaxAuditLineChars = 16 * 1024;
     private const long MaxAuditFileBytes = 16L * 1024 * 1024;
     private const long MaxTrustedFileBytes = 4L * 1024 * 1024;
@@ -46,7 +48,9 @@ public sealed class ThreatShieldAuditStore
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly object _gate = new();
+    private readonly object _diskGate = new();
     private readonly List<ThreatShieldHitRecord> _hits = new();
+    private readonly Queue<string> _pendingAuditLines = new();
     private readonly HashSet<string> _trustedIndicators = new(StringComparer.OrdinalIgnoreCase);
     private int _totalChecked;
     private int _blockedCount;
@@ -130,6 +134,9 @@ public sealed class ThreatShieldAuditStore
             return false;
         }
 
+        ThreatShieldHitRecord[]? rewriteSnapshot = null;
+        string[]? trustedSnapshot = null;
+
         lock (_gate)
         {
             var added = _trustedIndicators.Add(key);
@@ -137,12 +144,13 @@ public sealed class ThreatShieldAuditStore
             if (removed > 0)
             {
                 RecalculateCountsLocked();
-                RewriteAuditToDiskLocked();
+                _pendingAuditLines.Clear();
+                rewriteSnapshot = _hits.ToArray();
             }
 
             if (added)
             {
-                SaveTrustedLocked();
+                trustedSnapshot = _trustedIndicators.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray();
             }
 
             if (!added && removed == 0)
@@ -151,6 +159,16 @@ public sealed class ThreatShieldAuditStore
             }
 
             _hitsVersion++;
+        }
+
+        if (rewriteSnapshot is not null)
+        {
+            RewriteAuditToDisk(rewriteSnapshot);
+        }
+
+        if (trustedSnapshot is not null)
+        {
+            SaveTrustedSnapshot(trustedSnapshot);
         }
 
         HitsUpdated?.Invoke(this, EventArgs.Empty);
@@ -168,10 +186,10 @@ public sealed class ThreatShieldAuditStore
             }
 
             _trustedIndicators.Clear();
-            SaveTrustedLocked();
             _hitsVersion++;
         }
 
+        SaveTrustedSnapshot(Array.Empty<string>());
         HitsUpdated?.Invoke(this, EventArgs.Empty);
         Updated?.Invoke(this, EventArgs.Empty);
     }
@@ -254,10 +272,16 @@ public sealed class ThreatShieldAuditStore
                 _hits.RemoveRange(MaxInMemoryHits, _hits.Count - MaxInMemoryHits);
             }
 
-            AppendToDisk(record);
+            if (_pendingAuditLines.Count >= MaxPendingAuditLines)
+            {
+                _pendingAuditLines.Dequeue();
+            }
+
+            _pendingAuditLines.Enqueue(JsonSerializer.Serialize(record, JsonOptions) + "\n");
             _hitsVersion++;
         }
 
+        FlushPendingAuditLines();
         HitsUpdated?.Invoke(this, EventArgs.Empty);
         Updated?.Invoke(this, EventArgs.Empty);
     }
@@ -409,63 +433,102 @@ public sealed class ThreatShieldAuditStore
         }
     }
 
-    private void AppendToDisk(ThreatShieldHitRecord record)
+    private void FlushPendingAuditLines()
     {
-        try
+        lock (_diskGate)
         {
-            if (StorageSafety.IsReparsePointInPath(AuditPath))
+            List<string> batch;
+            lock (_gate)
             {
-                return;
-            }
-
-            var dir = Path.GetDirectoryName(AuditPath);
-            if (!string.IsNullOrWhiteSpace(dir))
-            {
-                if (StorageSafety.IsReparsePointInPath(dir))
+                if (_pendingAuditLines.Count == 0)
                 {
                     return;
                 }
 
-                Directory.CreateDirectory(dir);
-                if (StorageSafety.IsReparsePointInPath(dir))
+                batch = new List<string>(_pendingAuditLines.Count);
+                while (_pendingAuditLines.Count > 0)
                 {
-                    return;
+                    batch.Add(_pendingAuditLines.Dequeue());
                 }
             }
 
-            if (StorageSafety.IsReparsePointInPath(AuditPath))
+            try
             {
-                return;
-            }
-
-            var line = JsonSerializer.Serialize(record, JsonOptions) + "\n";
-            var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(line);
-            if (!OperatingSystem.IsWindows())
-            {
-                var options = new FileStreamOptions
+                if (StorageSafety.IsReparsePointInPath(AuditPath))
                 {
-                    Mode = FileMode.Append,
-                    Access = FileAccess.Write,
-                    Share = FileShare.Read,
-                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
-                };
-                using var stream = new FileStream(AuditPath, options);
-                stream.Write(bytes, 0, bytes.Length);
-            }
-            else
-            {
-                using var stream = new FileStream(AuditPath, FileMode.Append, FileAccess.Write, FileShare.Read);
-                stream.Write(bytes, 0, bytes.Length);
-            }
+                    return;
+                }
 
-            if (new FileInfo(AuditPath).Length > MaxAuditFileBytes)
-            {
-                RewriteAuditToDiskLocked();
+                var dir = Path.GetDirectoryName(AuditPath);
+                if (!string.IsNullOrWhiteSpace(dir))
+                {
+                    if (StorageSafety.IsReparsePointInPath(dir))
+                    {
+                        return;
+                    }
+
+                    Directory.CreateDirectory(dir);
+                    if (StorageSafety.IsReparsePointInPath(dir))
+                    {
+                        return;
+                    }
+                }
+
+                if (StorageSafety.IsReparsePointInPath(AuditPath))
+                {
+                    return;
+                }
+
+                var payload = string.Concat(batch);
+                var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(payload);
+                if (!OperatingSystem.IsWindows())
+                {
+                    var options = new FileStreamOptions
+                    {
+                        Mode = FileMode.Append,
+                        Access = FileAccess.Write,
+                        Share = FileShare.Read,
+                        UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                    };
+                    using var stream = new FileStream(AuditPath, options);
+                    stream.Write(bytes, 0, bytes.Length);
+                }
+                else
+                {
+                    using var stream = new FileStream(AuditPath, FileMode.Append, FileAccess.Write, FileShare.Read);
+                    stream.Write(bytes, 0, bytes.Length);
+                }
+
+                if (new FileInfo(AuditPath).Length > MaxAuditFileBytes)
+                {
+                    ThreatShieldHitRecord[] snapshot;
+                    lock (_gate)
+                    {
+                        snapshot = _hits.ToArray();
+                    }
+
+                    RewriteAuditToDiskUnlocked(snapshot);
+                }
             }
-        }
-        catch
-        {
-            // Never crash UI on disk persistence errors.
+            catch
+            {
+                // Re-queue bounded tail on transient disk failure without leaking memory.
+                lock (_gate)
+                {
+                    var combined = new List<string>(batch.Count + _pendingAuditLines.Count);
+                    combined.AddRange(batch);
+                    while (_pendingAuditLines.Count > 0)
+                    {
+                        combined.Add(_pendingAuditLines.Dequeue());
+                    }
+
+                    var start = Math.Max(0, combined.Count - MaxPendingAuditLines);
+                    for (var i = start; i < combined.Count; i++)
+                    {
+                        _pendingAuditLines.Enqueue(combined[i]);
+                    }
+                }
+            }
         }
     }
 
@@ -558,15 +621,23 @@ public sealed class ThreatShieldAuditStore
         }
     }
 
-    private void RewriteAuditToDiskLocked()
+    private void RewriteAuditToDisk(ThreatShieldHitRecord[] snapshot)
+    {
+        lock (_diskGate)
+        {
+            RewriteAuditToDiskUnlocked(snapshot);
+        }
+    }
+
+    private void RewriteAuditToDiskUnlocked(ThreatShieldHitRecord[] snapshot)
     {
         try
         {
             // Persist oldest-first to match LoadExisting() insertion order.
             var sb = new StringBuilder();
-            for (var i = _hits.Count - 1; i >= 0; i--)
+            for (var i = snapshot.Length - 1; i >= 0; i--)
             {
-                sb.AppendLine(JsonSerializer.Serialize(_hits[i], JsonOptions));
+                sb.AppendLine(JsonSerializer.Serialize(snapshot[i], JsonOptions));
             }
 
             WriteTextAtomically(AuditPath, sb.ToString());
@@ -617,6 +688,7 @@ public sealed class ThreatShieldAuditStore
             var list = JsonSerializer.Deserialize<string[]>(json, JsonOptions);
             if (list is null)
             {
+                PreserveCorruptTrustedFile("deserialized to null");
                 return;
             }
 
@@ -629,23 +701,53 @@ public sealed class ThreatShieldAuditStore
                 }
             }
         }
+        catch (JsonException ex)
+        {
+            PreserveCorruptTrustedFile(ex.Message);
+        }
         catch
         {
-            // Ignore corrupted trusted file.
+            // Ignore unreadable trusted file.
         }
     }
 
-    private void SaveTrustedLocked()
+    private void PreserveCorruptTrustedFile(string reason)
     {
         try
         {
-            var sorted = _trustedIndicators.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray();
-            var json = JsonSerializer.Serialize(sorted, JsonOptions);
-            WriteTextAtomically(TrustedPath, json);
+            if (!File.Exists(TrustedPath) || StorageSafety.IsReparsePointInPath(TrustedPath))
+            {
+                return;
+            }
+
+            var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMddTHHmmssZ", CultureInfo.InvariantCulture);
+            var backupPath = $"{TrustedPath}.corrupt-{stamp}";
+            if (!StorageSafety.IsReparsePointInPath(backupPath))
+            {
+                File.Move(TrustedPath, backupPath, overwrite: true);
+                Trace.TraceWarning(
+                    $"[LockTier] Preserved corrupt trusted-indicators store as '{Path.GetFileName(backupPath)}' ({reason}).");
+            }
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Best-effort persistence.
+            Trace.TraceWarning($"[LockTier] Failed to preserve corrupt trusted-indicators store: {ex.Message}");
+        }
+    }
+
+    private void SaveTrustedSnapshot(string[] sorted)
+    {
+        lock (_diskGate)
+        {
+            try
+            {
+                var json = JsonSerializer.Serialize(sorted, JsonOptions);
+                WriteTextAtomically(TrustedPath, json);
+            }
+            catch
+            {
+                // Best-effort persistence.
+            }
         }
     }
 

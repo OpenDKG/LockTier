@@ -1304,11 +1304,13 @@ public sealed partial class VerifiedGraphPeerRelay : IDisposable
 
     private async Task RunTcpServerLoopAsync(TcpListener listener, CancellationToken cancellationToken)
     {
+        var tcpErrorBackoffMs = 0;
         while (!cancellationToken.IsCancellationRequested)
         {
             try
             {
                 using var client = await listener.AcceptTcpClientAsync(cancellationToken).ConfigureAwait(false);
+                tcpErrorBackoffMs = 0;
                 var payload = GetFreshEnvelopeBytes();
                 if (payload is null || payload.Length == 0)
                 {
@@ -1332,17 +1334,28 @@ public sealed partial class VerifiedGraphPeerRelay : IDisposable
             }
             catch (Exception exception) when (exception is SocketException or IOException or ObjectDisposedException)
             {
+                tcpErrorBackoffMs = tcpErrorBackoffMs == 0 ? 50 : Math.Min(tcpErrorBackoffMs * 2, 2000);
+                try
+                {
+                    await Task.Delay(tcpErrorBackoffMs, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
             }
         }
     }
 
     private async Task RunUdpDiscoveryLoopAsync(UdpClient udp, int tcpPort, CancellationToken cancellationToken)
     {
+        var udpErrorBackoffMs = 0;
         while (!cancellationToken.IsCancellationRequested)
         {
             try
             {
                 var received = await udp.ReceiveAsync(cancellationToken).ConfigureAwait(false);
+                udpErrorBackoffMs = 0;
                 var message = Encoding.UTF8.GetString(received.Buffer);
                 if (!string.Equals(message, DiscoveryRequest, StringComparison.Ordinal))
                 {
@@ -1369,6 +1382,15 @@ public sealed partial class VerifiedGraphPeerRelay : IDisposable
             }
             catch (Exception exception) when (exception is SocketException or IOException or ObjectDisposedException)
             {
+                udpErrorBackoffMs = udpErrorBackoffMs == 0 ? 50 : Math.Min(udpErrorBackoffMs * 2, 2000);
+                try
+                {
+                    await Task.Delay(udpErrorBackoffMs, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
             }
         }
     }

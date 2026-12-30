@@ -125,6 +125,64 @@ public sealed class ClaudeProtection
                 return;
             }
 
+            if (File.Exists(SettingsPath))
+            {
+                var root = JsonNode.Parse(File.ReadAllText(SettingsPath), documentOptions: JsoncOptions) as JsonObject;
+                if (root?["hooks"] is JsonObject hooks)
+                {
+                    var removed = false;
+                    foreach (var (eventName, _, _) in HookEvents)
+                    {
+                        if (hooks[eventName] is not JsonArray groups)
+                        {
+                            continue;
+                        }
+
+                        for (var index = groups.Count - 1; index >= 0; index--)
+                        {
+                            if (groups[index] is not JsonObject group ||
+                                group["hooks"] is not JsonArray handlers)
+                            {
+                                continue;
+                            }
+
+                            for (var handlerIndex = handlers.Count - 1; handlerIndex >= 0; handlerIndex--)
+                            {
+                                if (handlers[handlerIndex] is JsonObject handler && IsOwnedHandler(handler))
+                                {
+                                    handlers.RemoveAt(handlerIndex);
+                                    removed = true;
+                                }
+                            }
+
+                            if (handlers.Count == 0)
+                            {
+                                groups.RemoveAt(index);
+                            }
+                        }
+
+                        if (groups.Count == 0)
+                        {
+                            hooks.Remove(eventName);
+                        }
+                    }
+
+                    if (removed)
+                    {
+                        if (hooks.Count == 0)
+                        {
+                            root.Remove("hooks");
+                        }
+
+                        StorageSafety.BackupFile(SettingsPath);
+                        File.WriteAllText(
+                            SettingsPath,
+                            root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
+                            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                    }
+                }
+            }
+
             foreach (var variant in AgentPlatform.ManagedScriptVariants(BlackboxAgentRoot, ScriptStem))
             {
                 if (File.Exists(variant) && !StorageSafety.IsReparsePointInPath(variant))
@@ -134,70 +192,6 @@ public sealed class ClaudeProtection
             }
 
             DeleteLegacyScripts();
-
-            if (!File.Exists(SettingsPath))
-            {
-                return;
-            }
-
-            var root = JsonNode.Parse(File.ReadAllText(SettingsPath), documentOptions: JsoncOptions) as JsonObject;
-            if (root?["hooks"] is not JsonObject hooks)
-            {
-                return;
-            }
-
-            var removed = false;
-            foreach (var (eventName, _, _) in HookEvents)
-            {
-                if (hooks[eventName] is not JsonArray groups)
-                {
-                    continue;
-                }
-
-                for (var index = groups.Count - 1; index >= 0; index--)
-                {
-                    if (groups[index] is not JsonObject group ||
-                        group["hooks"] is not JsonArray handlers)
-                    {
-                        continue;
-                    }
-
-                    for (var handlerIndex = handlers.Count - 1; handlerIndex >= 0; handlerIndex--)
-                    {
-                        if (handlers[handlerIndex] is JsonObject handler && IsOwnedHandler(handler))
-                        {
-                            handlers.RemoveAt(handlerIndex);
-                            removed = true;
-                        }
-                    }
-
-                    if (handlers.Count == 0)
-                    {
-                        groups.RemoveAt(index);
-                    }
-                }
-
-                if (groups.Count == 0)
-                {
-                    hooks.Remove(eventName);
-                }
-            }
-
-            if (!removed)
-            {
-                return;
-            }
-
-            if (hooks.Count == 0)
-            {
-                root.Remove("hooks");
-            }
-
-            StorageSafety.BackupFile(SettingsPath);
-            File.WriteAllText(
-                SettingsPath,
-                root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         }
         catch (Exception exception) when (exception is
                      IOException or UnauthorizedAccessException or JsonException)

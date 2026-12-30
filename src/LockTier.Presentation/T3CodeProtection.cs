@@ -343,20 +343,6 @@ public sealed class T3CodeProtection
                 return;
             }
 
-            foreach (var variant in AgentPlatform.ManagedScriptVariants(HooksDirectory, ScriptStem)
-                .Concat(AgentPlatform.ManagedScriptVariants(HooksDirectory, AntigravityScriptStem)))
-            {
-                if (File.Exists(variant) && !StorageSafety.IsReparsePointInPath(variant))
-                {
-                    File.Delete(variant);
-                }
-            }
-
-            if (File.Exists(AntigravityHookCmdPath) && !StorageSafety.IsReparsePointInPath(AntigravityHookCmdPath))
-            {
-                File.Delete(AntigravityHookCmdPath);
-            }
-
             RemoveClaudeStyleHooks(SettingsPath);
 
             foreach (var claudePath in DiscoverClaudeSettingsPaths())
@@ -373,6 +359,20 @@ public sealed class T3CodeProtection
                 {
                     RemoveAntigravityHook(agPath);
                 }
+            }
+
+            foreach (var variant in AgentPlatform.ManagedScriptVariants(HooksDirectory, ScriptStem)
+                .Concat(AgentPlatform.ManagedScriptVariants(HooksDirectory, AntigravityScriptStem)))
+            {
+                if (File.Exists(variant) && !StorageSafety.IsReparsePointInPath(variant))
+                {
+                    File.Delete(variant);
+                }
+            }
+
+            if (File.Exists(AntigravityHookCmdPath) && !StorageSafety.IsReparsePointInPath(AntigravityHookCmdPath))
+            {
+                File.Delete(AntigravityHookCmdPath);
             }
         }
         catch (Exception exception) when (exception is

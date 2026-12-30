@@ -153,6 +153,28 @@ public sealed class AntigravityProtection
                 return;
             }
 
+            if (File.Exists(HooksPath))
+            {
+                var root = JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject;
+                var changed = false;
+                if (root is not null)
+                {
+                    changed |= root.Remove(HookName);
+                    changed |= root.Remove("ironshroud-guard");
+                    changed |= root.Remove("axiom-guard");
+                    changed |= root.Remove("netpetra-guard");
+                }
+
+                if (changed && root is not null)
+                {
+                    StorageSafety.BackupFile(HooksPath);
+                    File.WriteAllText(
+                        HooksPath,
+                        root.ToJsonString(JsonOptions),
+                        new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                }
+            }
+
             foreach (var variant in AgentPlatform.ManagedScriptVariants(BlackboxAgentRoot, ScriptStem))
             {
                 if (File.Exists(variant) && !StorageSafety.IsReparsePointInPath(variant))
@@ -164,30 +186,6 @@ public sealed class AntigravityProtection
             if (File.Exists(HookCmdPath))
             {
                 File.Delete(HookCmdPath);
-            }
-
-            if (!File.Exists(HooksPath))
-            {
-                return;
-            }
-
-            var root = JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject;
-            var changed = false;
-            if (root is not null)
-            {
-                changed |= root.Remove(HookName);
-                changed |= root.Remove("ironshroud-guard");
-                changed |= root.Remove("axiom-guard");
-                changed |= root.Remove("netpetra-guard");
-            }
-
-            if (changed && root is not null)
-            {
-                StorageSafety.BackupFile(HooksPath);
-                File.WriteAllText(
-                    HooksPath,
-                    root.ToJsonString(JsonOptions),
-                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
             }
         }
         catch (Exception exception) when (exception is

@@ -174,9 +174,11 @@ public sealed class OpenDkgRelayClient : IDisposable
         }
 
         _baseUri = resolved;
-        _ownsHttpClient = httpClient is null;
-        _http = httpClient ?? CreateSafeClient();
+        _ownsHttpClient = false;
+        _http = httpClient ?? SharedSafeClient;
     }
+
+    private static readonly HttpClient SharedSafeClient = CreateSafeClient();
 
     private static HttpClient CreateSafeClient()
     {
@@ -184,6 +186,8 @@ public sealed class OpenDkgRelayClient : IDisposable
         {
             AllowAutoRedirect = false,
             ConnectTimeout = TimeSpan.FromSeconds(5),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            PooledConnectionIdleTimeout = TimeSpan.FromSeconds(90),
         };
         return new HttpClient(handler, disposeHandler: true)
         {

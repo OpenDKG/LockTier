@@ -139,6 +139,50 @@ public sealed class WindsurfProtection
                 return;
             }
 
+            if (File.Exists(HooksPath))
+            {
+                var root = JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject;
+                if (root?["hooks"] is JsonObject hooks)
+                {
+                    var removed = false;
+                    foreach (var eventName in Events)
+                    {
+                        if (hooks[eventName] is not JsonArray handlers)
+                        {
+                            continue;
+                        }
+
+                        for (var index = handlers.Count - 1; index >= 0; index--)
+                        {
+                            if (handlers[index] is JsonObject handler && IsOwnedHandler(handler))
+                            {
+                                handlers.RemoveAt(index);
+                                removed = true;
+                            }
+                        }
+
+                        if (handlers.Count == 0)
+                        {
+                            hooks.Remove(eventName);
+                        }
+                    }
+
+                    if (removed)
+                    {
+                        if (hooks.Count == 0)
+                        {
+                            root.Remove("hooks");
+                        }
+
+                        StorageSafety.BackupFile(HooksPath);
+                        File.WriteAllText(
+                            HooksPath,
+                            root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
+                            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                    }
+                }
+            }
+
             foreach (var variant in AgentPlatform.ManagedScriptVariants(BlackboxAgentRoot, ScriptStem))
             {
                 if (File.Exists(variant) && !StorageSafety.IsReparsePointInPath(variant))
@@ -146,56 +190,6 @@ public sealed class WindsurfProtection
                     File.Delete(variant);
                 }
             }
-
-            if (!File.Exists(HooksPath))
-            {
-                return;
-            }
-
-            var root = JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject;
-            if (root?["hooks"] is not JsonObject hooks)
-            {
-                return;
-            }
-
-            var removed = false;
-            foreach (var eventName in Events)
-            {
-                if (hooks[eventName] is not JsonArray handlers)
-                {
-                    continue;
-                }
-
-                for (var index = handlers.Count - 1; index >= 0; index--)
-                {
-                    if (handlers[index] is JsonObject handler && IsOwnedHandler(handler))
-                    {
-                        handlers.RemoveAt(index);
-                        removed = true;
-                    }
-                }
-
-                if (handlers.Count == 0)
-                {
-                    hooks.Remove(eventName);
-                }
-            }
-
-            if (!removed)
-            {
-                return;
-            }
-
-            if (hooks.Count == 0)
-            {
-                root.Remove("hooks");
-            }
-
-            StorageSafety.BackupFile(HooksPath);
-            File.WriteAllText(
-                HooksPath,
-                root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         }
         catch (Exception exception) when (exception is
                      IOException or UnauthorizedAccessException or JsonException)

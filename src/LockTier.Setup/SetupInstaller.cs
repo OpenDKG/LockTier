@@ -2613,7 +2613,7 @@ internal static class SetupInstaller
                         }
                     } catch {}
                 }
-                foreach ($known in @('LockTier.Desktop.exe','LockTier.Service.exe','locktier-neurald.exe','locktier.exe','LockTier.McpGuard.exe','membridged.exe','membridge-mcp.exe','e_sqlite3.dll','onnxruntime.dll','vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll','msvcp140_1.dll','community\feed.json','licenses\LICENSE','licenses\LICENSE-COMMERCIAL.md','licenses\NOTICE','licenses\AUTHORS.md','licenses\THIRD_PARTY_NOTICES.md','licenses\dotnet\DOTNET-LIBRARY-LICENSE.txt','licenses\dotnet\LICENSE.TXT','licenses\dotnet\THIRD-PARTY-NOTICES.TXT','install.json')) {
+                foreach ($known in @('LockTier.Desktop.exe','LockTier.Service.exe','locktier-neurald.exe','locktier.exe','LockTier.McpGuard.exe','membridged.exe','membridge-mcp.exe','e_sqlite3.dll','onnxruntime.dll','vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll','msvcp140_1.dll','community\feed.json','licenses\LICENSE','licenses\LICENSE-COMMERCIAL.md','licenses\NOTICE','licenses\AUTHORS.md','licenses\SECURITY.md','licenses\THIRD_PARTY_NOTICES.md','licenses\dotnet\DOTNET-LIBRARY-LICENSE.txt','licenses\dotnet\LICENSE.TXT','licenses\dotnet\THIRD-PARTY-NOTICES.TXT','install.json')) {
                     [void]$managed.Add($known)
                 }
                 foreach ($rel in $managed) {
@@ -2670,6 +2670,7 @@ internal static class SetupInstaller
         new ZCodeProtection().Remove();
         new DeepSeekProtection().Remove();
         new T3CodeProtection().Remove();
+        _ = new OpenCodeProtection().Remove();
         _ = new OptionalModuleUninstaller().RemoveManagedOpenCodePlugin();
         report("Removed LockTier-managed AI agent guard hooks (existing user hooks preserved).");
     }

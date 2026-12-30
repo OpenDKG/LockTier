@@ -100,6 +100,7 @@ internal static class SetupDefaults
             SetupInstallMode.Light => "Partial protection",
             SetupInstallMode.Slim => "Slim personal essentials",
             SetupInstallMode.Enterprise => "Enterprise managed suite",
+            SetupInstallMode.AiOnly => "AI Guard Only",
             _ => "Custom setup",
         };
 

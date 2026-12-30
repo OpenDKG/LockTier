@@ -17,6 +17,12 @@ public sealed class CursorProtection
 
     private const string Marker = "locktier-cursor-hook.py";
 
+    private static readonly JsonDocumentOptions JsoncOptions = new()
+    {
+        CommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+    };
+
     private readonly string _userProfile;
 
     private readonly string _localAppData;
@@ -105,6 +111,43 @@ public sealed class CursorProtection
                 return;
             }
 
+            if (File.Exists(HooksPath))
+            {
+                var root = JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject;
+                if (root?["hooks"] is JsonObject hooks &&
+                    hooks["preToolUse"] is JsonArray handlers)
+                {
+                    var removed = false;
+                    for (var index = handlers.Count - 1; index >= 0; index--)
+                    {
+                        if (handlers[index] is JsonObject handler && IsOwnedHandler(handler))
+                        {
+                            handlers.RemoveAt(index);
+                            removed = true;
+                        }
+                    }
+
+                    if (removed)
+                    {
+                        if (handlers.Count == 0)
+                        {
+                            hooks.Remove("preToolUse");
+                        }
+
+                        if (hooks.Count == 0)
+                        {
+                            root.Remove("hooks");
+                        }
+
+                        StorageSafety.BackupFile(HooksPath);
+                        File.WriteAllText(
+                            HooksPath,
+                            root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
+                            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                    }
+                }
+            }
+
             foreach (var variant in AgentPlatform.ManagedScriptVariants(BlackboxAgentRoot, ScriptStem))
             {
                 if (File.Exists(variant) && !StorageSafety.IsReparsePointInPath(variant))
@@ -112,49 +155,6 @@ public sealed class CursorProtection
                     File.Delete(variant);
                 }
             }
-
-            if (!File.Exists(HooksPath))
-            {
-                return;
-            }
-
-            var root = JsonNode.Parse(File.ReadAllText(HooksPath)) as JsonObject;
-            if (root?["hooks"] is not JsonObject hooks ||
-                hooks["preToolUse"] is not JsonArray handlers)
-            {
-                return;
-            }
-
-            var removed = false;
-            for (var index = handlers.Count - 1; index >= 0; index--)
-            {
-                if (handlers[index] is JsonObject handler && IsOwnedHandler(handler))
-                {
-                    handlers.RemoveAt(index);
-                    removed = true;
-                }
-            }
-
-            if (!removed)
-            {
-                return;
-            }
-
-            if (handlers.Count == 0)
-            {
-                hooks.Remove("preToolUse");
-            }
-
-            if (hooks.Count == 0)
-            {
-                root.Remove("hooks");
-            }
-
-            StorageSafety.BackupFile(HooksPath);
-            File.WriteAllText(
-                HooksPath,
-                root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         }
         catch (Exception exception) when (exception is
                      IOException or UnauthorizedAccessException or JsonException)
@@ -171,7 +171,7 @@ public sealed class CursorProtection
                 return false;
             }
 
-            var root = JsonNode.Parse(File.ReadAllText(HooksPath)) as JsonObject;
+            var root = JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject;
             return root?["hooks"] is JsonObject hooks &&
                    hooks["preToolUse"] is JsonArray handlers &&
                    handlers.OfType<JsonObject>().Any(IsCurrentHandler) &&
@@ -206,7 +206,7 @@ public sealed class CursorProtection
         JsonObject root;
         if (File.Exists(HooksPath))
         {
-            if (JsonNode.Parse(File.ReadAllText(HooksPath)) is not JsonObject existing)
+            if (JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) is not JsonObject existing)
             {
                 return false;
             }

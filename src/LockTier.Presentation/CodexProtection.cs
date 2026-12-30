@@ -17,6 +17,12 @@ public sealed class CodexProtection
 
     private const string Marker = "locktier-codex-hook.py";
 
+    private static readonly JsonDocumentOptions JsoncOptions = new()
+    {
+        CommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+    };
+
     private static readonly (string Name, bool Matcher, string? Status)[] HookEvents =
     [
         ("SessionStart", true, "Starting LockTier guard"),
@@ -164,6 +170,64 @@ public sealed class CodexProtection
                 return;
             }
 
+            if (File.Exists(HooksPath))
+            {
+                var root = JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject;
+                if (root?["hooks"] is JsonObject hooks)
+                {
+                    var removed = false;
+                    foreach (var (eventName, _, _) in HookEvents)
+                    {
+                        if (hooks[eventName] is not JsonArray groups)
+                        {
+                            continue;
+                        }
+
+                        for (var index = groups.Count - 1; index >= 0; index--)
+                        {
+                            if (groups[index] is not JsonObject group ||
+                                group["hooks"] is not JsonArray handlers)
+                            {
+                                continue;
+                            }
+
+                            for (var handlerIndex = handlers.Count - 1; handlerIndex >= 0; handlerIndex--)
+                            {
+                                if (handlers[handlerIndex] is JsonObject handler && IsOwnedHandler(handler))
+                                {
+                                    handlers.RemoveAt(handlerIndex);
+                                    removed = true;
+                                }
+                            }
+
+                            if (handlers.Count == 0)
+                            {
+                                groups.RemoveAt(index);
+                            }
+                        }
+
+                        if (groups.Count == 0)
+                        {
+                            hooks.Remove(eventName);
+                        }
+                    }
+
+                    if (removed)
+                    {
+                        if (hooks.Count == 0)
+                        {
+                            root.Remove("hooks");
+                        }
+
+                        StorageSafety.BackupFile(HooksPath);
+                        File.WriteAllText(
+                            HooksPath,
+                            root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
+                            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                    }
+                }
+            }
+
             foreach (var variant in AgentPlatform.ManagedScriptVariants(BlackboxAgentRoot, ScriptStem))
             {
                 if (File.Exists(variant) && !StorageSafety.IsReparsePointInPath(variant))
@@ -173,71 +237,6 @@ public sealed class CodexProtection
             }
 
             DeleteLegacyScripts();
-
-            if (!File.Exists(HooksPath))
-            {
-                return;
-            }
-
-            var root = JsonNode.Parse(File.ReadAllText(HooksPath)) as JsonObject;
-            if (root?["hooks"] is not JsonObject hooks)
-            {
-                return;
-            }
-
-            var removed = false;
-            foreach (var (eventName, _, _) in HookEvents)
-            {
-                if (hooks[eventName] is not JsonArray groups)
-                {
-                    continue;
-                }
-
-                for (var index = groups.Count - 1; index >= 0; index--)
-                {
-                    if (groups[index] is not JsonObject group ||
-                        group["hooks"] is not JsonArray handlers)
-                    {
-                        continue;
-                    }
-
-                    for (var handlerIndex = handlers.Count - 1; handlerIndex >= 0; handlerIndex--)
-                    {
-                        if (handlers[handlerIndex] is JsonObject handler && IsOwnedHandler(handler))
-                        {
-                            handlers.RemoveAt(handlerIndex);
-                            removed = true;
-                        }
-                    }
-
-                    if (handlers.Count == 0)
-                    {
-                        groups.RemoveAt(index);
-                    }
-                }
-
-                if (groups.Count == 0)
-                {
-                    hooks.Remove(eventName);
-                }
-            }
-
-            if (!removed)
-            {
-                // No LockTier-owned hook was present; leave the user's file byte-identical.
-                return;
-            }
-
-            if (hooks.Count == 0)
-            {
-                root.Remove("hooks");
-            }
-
-            StorageSafety.BackupFile(HooksPath);
-            File.WriteAllText(
-                HooksPath,
-                root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -253,7 +252,7 @@ public sealed class CodexProtection
                 return false;
             }
 
-            var root = JsonNode.Parse(File.ReadAllText(HooksPath)) as JsonObject;
+            var root = JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject;
             if (root?["hooks"] is not JsonObject hooks)
             {
                 return false;
@@ -319,7 +318,7 @@ public sealed class CodexProtection
         JsonObject root;
         if (File.Exists(HooksPath))
         {
-            if (JsonNode.Parse(File.ReadAllText(HooksPath)) is not JsonObject existing)
+            if (JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) is not JsonObject existing)
             {
                 return false;
             }

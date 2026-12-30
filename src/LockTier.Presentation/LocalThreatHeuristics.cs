@@ -88,6 +88,7 @@ public static class LocalThreatHeuristics
 
     internal static void ClearSignatureCacheForTests() => SignatureCache.Clear();
 
+    private const int MaxCooldownEntries = 4096;
     private static readonly ConcurrentDictionary<string, DateTimeOffset> Cooldown = new(StringComparer.OrdinalIgnoreCase);
 
     public static LocalHeuristicMatch? EvaluateIndicator(string? rawIndicator, string? processPath = null)
@@ -273,6 +274,22 @@ public static class LocalThreatHeuristics
         if (Cooldown.TryGetValue(indicator, out var until) && until > now)
         {
             return false;
+        }
+
+        if (Cooldown.Count >= MaxCooldownEntries)
+        {
+            foreach (var kv in Cooldown)
+            {
+                if (kv.Value <= now)
+                {
+                    Cooldown.TryRemove(kv.Key, out _);
+                }
+            }
+
+            if (Cooldown.Count >= MaxCooldownEntries)
+            {
+                Cooldown.Clear();
+            }
         }
 
         Cooldown[indicator] = now.AddHours(6);

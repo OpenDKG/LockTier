@@ -18,11 +18,17 @@ public sealed class OptionalModuleUninstaller
 
     private readonly string _localAppData;
 
+    private readonly string? _explicitUserProfile;
+
+    private readonly string? _explicitLocalAppData;
+
     /// <summary>Tail of the last failed cleanup, for the module card.</summary>
     public string? LastError { get; private set; }
 
     public OptionalModuleUninstaller(string? userProfile = null, string? localAppData = null)
     {
+        _explicitUserProfile = userProfile;
+        _explicitLocalAppData = localAppData;
         _userProfile = userProfile ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         _localAppData = localAppData ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
     }
@@ -91,8 +97,9 @@ public sealed class OptionalModuleUninstaller
     public bool IsDkgInstalled => HasDkgFiles;
 
     /// <summary>
-    /// Removes only LockTier-managed OpenCode V2/V1 plugins. A user-authored plugin at any current
-    /// or legacy path is never deleted.
+    /// Removes only LockTier-managed OpenCode V2/V1 plugins and <c>package.json</c> via
+    /// <see cref="OpenCodeProtection.Remove"/> (respecting <c>OPENCODE_CONFIG_DIR</c> and
+    /// <c>XDG_CONFIG_HOME</c>). A user-authored plugin at any current or legacy path is never deleted.
     /// </summary>
     public bool RemoveManagedOpenCodePlugin()
     {
@@ -101,12 +108,7 @@ public sealed class OptionalModuleUninstaller
             return false;
         }
 
-        var removed = false;
-        removed |= RemoveManagedFile(OpenCodePlugin);
-        removed |= RemoveManagedFile(OpenCodeV1Plugin);
-        removed |= RemoveManagedFile(OpenCodeLegacyPlugin);
-        TryRemoveEmptyDirectory(OpenCodePluginDirectory);
-        return removed;
+        return new OpenCodeProtection(_explicitUserProfile, _explicitLocalAppData).Remove();
     }
 
     private static void TryRemoveEmptyDirectory(string path)

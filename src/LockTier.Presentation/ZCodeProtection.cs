@@ -201,6 +201,58 @@ public sealed class ZCodeProtection
                 return;
             }
 
+            var root = ReadConfig();
+            if (root?["hooks"] is JsonObject hooks &&
+                hooks["events"] is JsonObject events)
+            {
+                var removed = false;
+                foreach (var (name, _) in HookEvents)
+                {
+                    if (events[name] is not JsonArray groups)
+                    {
+                        continue;
+                    }
+
+                    for (var index = groups.Count - 1; index >= 0; index--)
+                    {
+                        if (groups[index] is not JsonObject group ||
+                            group["hooks"] is not JsonArray handlers)
+                        {
+                            continue;
+                        }
+
+                        for (var handlerIndex = handlers.Count - 1; handlerIndex >= 0; handlerIndex--)
+                        {
+                            if (handlers[handlerIndex] is JsonObject existingHandler && IsOwnedHandler(existingHandler))
+                            {
+                                handlers.RemoveAt(handlerIndex);
+                                removed = true;
+                            }
+                        }
+
+                        if (handlers.Count == 0)
+                        {
+                            groups.RemoveAt(index);
+                        }
+                    }
+
+                    if (groups.Count == 0)
+                    {
+                        events.Remove(name);
+                    }
+                }
+
+                if (removed)
+                {
+                    if (events.Count == 0)
+                    {
+                        hooks.Remove("events");
+                    }
+
+                    WriteConfig(root);
+                }
+            }
+
             foreach (var variant in AgentPlatform.ManagedScriptVariants(BlackboxAgentRoot, ScriptStem))
             {
                 if (File.Exists(variant) && !StorageSafety.IsReparsePointInPath(variant))
@@ -208,62 +260,6 @@ public sealed class ZCodeProtection
                     File.Delete(variant);
                 }
             }
-
-            var root = ReadConfig();
-            if (root?["hooks"] is not JsonObject hooks ||
-                hooks["events"] is not JsonObject events)
-            {
-                return;
-            }
-
-            var removed = false;
-            foreach (var (name, _) in HookEvents)
-            {
-                if (events[name] is not JsonArray groups)
-                {
-                    continue;
-                }
-
-                for (var index = groups.Count - 1; index >= 0; index--)
-                {
-                    if (groups[index] is not JsonObject group ||
-                        group["hooks"] is not JsonArray handlers)
-                    {
-                        continue;
-                    }
-
-                    for (var handlerIndex = handlers.Count - 1; handlerIndex >= 0; handlerIndex--)
-                    {
-                        if (handlers[handlerIndex] is JsonObject existingHandler && IsOwnedHandler(existingHandler))
-                        {
-                            handlers.RemoveAt(handlerIndex);
-                            removed = true;
-                        }
-                    }
-
-                    if (handlers.Count == 0)
-                    {
-                        groups.RemoveAt(index);
-                    }
-                }
-
-                if (groups.Count == 0)
-                {
-                    events.Remove(name);
-                }
-            }
-
-            if (!removed)
-            {
-                return;
-            }
-
-            if (events.Count == 0)
-            {
-                hooks.Remove("events");
-            }
-
-            WriteConfig(root);
         }
         catch (Exception exception) when (exception is
                      IOException or UnauthorizedAccessException or JsonException)
