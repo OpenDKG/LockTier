@@ -107,7 +107,7 @@ public sealed class HeadlessUiStressR94Tests
                         window.UpdateLayout();
                         Assert.True(shell.IsSimpleMode);
                         Assert.Same(shell.SimpleHome, shell.SelectedPage);
-                        Assert.Equal(7, shell.NavigationPages.Count);
+                        Assert.Equal(8, shell.NavigationPages.Count);
                     });
                     RunStep($"cycle {cycleLabel} simple contextual device shield", () =>
                     {
@@ -137,7 +137,7 @@ public sealed class HeadlessUiStressR94Tests
                         Dispatcher.UIThread.RunJobs();
                         window.UpdateLayout();
                         Assert.True(shell.IsAdvancedMode);
-                        Assert.Equal(8, shell.NavigationPages.Count);
+                        Assert.Equal(9, shell.NavigationPages.Count);
                     });
                 }
 

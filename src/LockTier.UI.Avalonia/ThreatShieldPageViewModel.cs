@@ -850,6 +850,17 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
 
     partial void OnAuditedFlaggedCountChanged(int value) => OnPropertyChanged(nameof(CompactSummaryText));
 
+    public bool TryQuarantineExternalFile(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+        {
+            return false;
+        }
+
+        var result = _quarantineStore.QuarantineFile(filePath, "Deep Scanner manual quarantine", killRunningProcess: false);
+        return result.Success;
+    }
+
     public void Dispose()
     {
         _disposed = true;

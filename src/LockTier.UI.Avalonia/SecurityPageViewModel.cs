@@ -312,6 +312,36 @@ public sealed partial class SecurityPageViewModel : PageViewModel, IDisposable
     private readonly CancellationTokenSource _lifetime = new();
     private readonly IUiTimer _moduleTimer;
     private bool _presentationVisible = true;
+    private Action? _openDeepScanner;
+
+    public void AttachOpenDeepScanner(Action openDeepScanner) => _openDeepScanner = openDeepScanner;
+
+    [ObservableProperty]
+    private int _selectedIntegrationsTab;
+
+    public bool IsModulesTab => SelectedIntegrationsTab == 0;
+    public bool IsFeedsTab => SelectedIntegrationsTab == 1;
+
+    partial void OnSelectedIntegrationsTabChanged(int value)
+    {
+        OnPropertyChanged(nameof(IsModulesTab));
+        OnPropertyChanged(nameof(IsFeedsTab));
+    }
+
+    [RelayCommand]
+    private void ShowModulesTab() => SelectedIntegrationsTab = 0;
+
+    [RelayCommand]
+    private void ShowFeedsTab() => SelectedIntegrationsTab = 1;
+
+    [RelayCommand]
+    private void OpenDeepScanner() => _openDeepScanner?.Invoke();
+
+    public string YaraForgeStatusText => "YARA-X built-in high-signal rules active · optional signed YARA Forge Core supported in local data directory (0 API keys).";
+    public string Ember2024StatusText => "EMBER2024 ONNX static binary classifier (lazy-loaded on demand, 0 MB idle RSS after 60s, signed at guard.opendkg.org/v1/scanner/ember2024/).";
+    public string CirclNsrlStatusText => "CIRCL Hashlookup (NSRL) — zero-key hash-only known-good FP killer (strictly honors LOCKTIER_OFFLINE=1 & MDM ForceStrictOffline).";
+    public string OsvFeedStatusText => "OSV.dev Batch API — zero-key lockfile CVE scanner (package name + version only, Strict-Offline safe).";
+
     private bool _disposed;
     private readonly IUserInteraction _ui;
     private readonly ISecurityDialogService _dialogs;

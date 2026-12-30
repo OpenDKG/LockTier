@@ -215,7 +215,7 @@ public sealed class MiniAndSimpleNavigationV138Tests
 
             Assert.True(shell.IsSimpleMode);
             Assert.True(shell.IsSidebarCollapsed);
-            Assert.Equal(7, shell.NavigationPages.Count);
+            Assert.Equal(8, shell.NavigationPages.Count);
 
             var nav = shell.NavigationPages.Select(p => (Page: p, Title: p.NavDisplayTitle)).ToList();
             Assert.Equal(shell.SimpleHome, nav[0].Page);
@@ -224,14 +224,16 @@ public sealed class MiniAndSimpleNavigationV138Tests
             Assert.Equal("AI Agents", nav[1].Title);
             Assert.Equal(shell.ThreatShield, nav[2].Page);
             Assert.Equal("Threats & Quarantine", nav[2].Title);
-            Assert.Equal(shell.LockTierNeural, nav[3].Page);
-            Assert.Equal("Neural AI", nav[3].Title);
-            Assert.Equal(shell.DeviceDashboard, nav[4].Page);
-            Assert.Equal("Device & Vault", nav[4].Title);
-            Assert.Equal(shell.PrivacyOverview, nav[5].Page);
-            Assert.Equal("Privacy & DNS", nav[5].Title);
-            Assert.Equal(shell.Firewall, nav[6].Page);
-            Assert.Equal("Firewall & Network", nav[6].Title);
+            Assert.Equal(shell.DeepScanner, nav[3].Page);
+            Assert.Equal("Deep Scanner", nav[3].Title);
+            Assert.Equal(shell.LockTierNeural, nav[4].Page);
+            Assert.Equal("Neural AI", nav[4].Title);
+            Assert.Equal(shell.DeviceDashboard, nav[5].Page);
+            Assert.Equal("Device & Vault", nav[5].Title);
+            Assert.Equal(shell.PrivacyOverview, nav[6].Page);
+            Assert.Equal("Privacy & DNS", nav[6].Title);
+            Assert.Equal(shell.Firewall, nav[7].Page);
+            Assert.Equal("Firewall & Network", nav[7].Title);
         });
     }
 

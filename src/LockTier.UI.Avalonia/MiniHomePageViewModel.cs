@@ -251,6 +251,9 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
     private readonly Action _expandView;
     private readonly Action _openThreatShield;
     private readonly Action _openDeviceShield;
+    private Action? _openDeepScanner;
+
+    public void AttachOpenDeepScanner(Action openDeepScanner) => _openDeepScanner = openDeepScanner;
 
     public MiniHomePageViewModel(
         OverviewPageViewModel overview,
@@ -391,6 +394,9 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
     [RelayCommand]
     private void OpenThreatShield() => _openThreatShield();
+
+    [RelayCommand]
+    private void OpenDeepScanner() => (_openDeepScanner ?? _openThreatShield)();
 
     [RelayCommand]
     private void OpenDeviceShield() => _openDeviceShield();

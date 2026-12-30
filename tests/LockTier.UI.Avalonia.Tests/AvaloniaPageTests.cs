@@ -128,7 +128,7 @@ public sealed class AvaloniaPageTests
                 ("Agent Dashboard", "DOMAINS"),
             ],
             groups);
-        Assert.Equal(8, shell.NavigationPages.Count);
+        Assert.Equal(9, shell.NavigationPages.Count);
 
         shell.Dispose();
     }

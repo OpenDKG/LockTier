@@ -195,6 +195,17 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         LockTierNeural = new LockTierNeuralDashboardPageViewModel(interaction);
         LockTierNeural.AttachOutboundBlockHandler(appPath =>
             Firewall.TryBlockOutboundAppAsync(appPath, "LockTier Neural behavioral shield"));
+        DeepScanner = new DeepScannerPageViewModel(
+            ui: interaction,
+            neuralClient: LockTierNeural.NeuralClientForDeepScan,
+            quarantineHandler: path => Task.FromResult(ThreatShield.TryQuarantineExternalFile(path)),
+            blockOutboundHandler: appPath => Firewall.TryBlockOutboundAppAsync(appPath, "LockTier Deep Scanner"));
+        LockTierNeural.AttachDeepScanHandler(async path =>
+        {
+            NavigateToTarget(DeepScanner);
+            await DeepScanner.ScanSingleFileAsync(path).ConfigureAwait(false);
+        });
+        Security.AttachOpenDeepScanner(() => NavigateToTarget(DeepScanner));
         Agents = new AgentsPageViewModel(
             Security,
             agentSessions,
@@ -283,6 +294,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             deviceShield: DeviceShield,
             openDeviceShield: () => NavigateContextual(DeviceDashboard),
             openFirewall: () => NavigateContextual(Firewall));
+        MiniHome.AttachOpenDeepScanner(() => NavigateContextual(DeepScanner));
         NanoHome = new NanoHomePageViewModel(
             MiniHome,
             openFullApp: () =>
@@ -1064,6 +1076,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             SimpleHome.GroupLabel = "HOME";
             SimpleHome.NavDisplayTitle = "Home";
             ThreatShield.NavDisplayTitle = "Threats & Quarantine";
+            DeepScanner.NavDisplayTitle = "Deep Scanner";
             LockTierNeural.NavDisplayTitle = "Neural AI";
             DeviceDashboard.NavDisplayTitle = "Device & Vault";
             PrivacyOverview.NavDisplayTitle = "Privacy & DNS";
@@ -1077,6 +1090,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             }
 
             NavigationPages.Add(ThreatShield);
+            NavigationPages.Add(DeepScanner);
             NavigationPages.Add(LockTierNeural);
             NavigationPages.Add(DeviceDashboard);
             NavigationPages.Add(PrivacyOverview);
@@ -1089,12 +1103,14 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             {
                 ThreatShield.GroupLabel = "DOMAINS";
                 ThreatShield.NavDisplayTitle = "Threat Guard";
+                DeepScanner.NavDisplayTitle = "Deep Scanner";
                 LockTierNeural.NavDisplayTitle = "Neural AI";
                 DeviceDashboard.NavDisplayTitle = "Device Shield";
                 PrivacyOverview.NavDisplayTitle = "Privacy DNS";
                 Overview.NavDisplayTitle = "Network";
                 Security.NavDisplayTitle = "Integrations";
                 NavigationPages.Add(ThreatShield);
+                NavigationPages.Add(DeepScanner);
                 NavigationPages.Add(LockTierNeural);
                 NavigationPages.Add(DeviceDashboard);
                 NavigationPages.Add(PrivacyOverview);
@@ -1106,6 +1122,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
                 AgentDashboard.GroupLabel = "DOMAINS";
                 AgentDashboard.NavDisplayTitle = "AI Agents";
                 ThreatShield.NavDisplayTitle = "Threat Guard";
+                DeepScanner.NavDisplayTitle = "Deep Scanner";
                 LockTierNeural.NavDisplayTitle = "Neural AI";
                 DeviceDashboard.NavDisplayTitle = "Device Shield";
                 PrivacyOverview.NavDisplayTitle = "Privacy DNS";
@@ -1114,6 +1131,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
                 Enterprise.NavDisplayTitle = "Enterprise";
                 NavigationPages.Add(AgentDashboard);
                 NavigationPages.Add(ThreatShield);
+                NavigationPages.Add(DeepScanner);
                 NavigationPages.Add(LockTierNeural);
                 NavigationPages.Add(DeviceDashboard);
                 NavigationPages.Add(PrivacyOverview);
@@ -1373,6 +1391,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     public PrivacyShieldPageViewModel PrivacyShield { get; }
 
     public ThreatShieldPageViewModel ThreatShield { get; }
+
+    public DeepScannerPageViewModel DeepScanner { get; }
 
     public LockTierNeuralDashboardPageViewModel LockTierNeural { get; }
 

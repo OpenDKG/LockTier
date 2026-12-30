@@ -2748,6 +2748,14 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             return;
         }
 
+        if (_deepScanHandler is not null)
+        {
+            await _deepScanHandler(targetPath).ConfigureAwait(true);
+            ActionStatus = $"Opened Deep Scanner for '{Path.GetFileName(targetPath)}'.";
+            HasActionStatus = true;
+            return;
+        }
+
         var summary = await Task.Run(() =>
         {
             try
@@ -2772,8 +2780,11 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     }
 
     private Func<string, Task<bool>>? _blockOutboundApp;
+    private Func<string, Task>? _deepScanHandler;
 
     public void AttachOutboundBlockHandler(Func<string, Task<bool>> handler) => _blockOutboundApp = handler;
+    public void AttachDeepScanHandler(Func<string, Task> handler) => _deepScanHandler = handler;
+    internal NeuralGuardClient NeuralClientForDeepScan => _client;
 
     [ObservableProperty]
     private bool _sharingEnabled;

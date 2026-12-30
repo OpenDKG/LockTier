@@ -190,7 +190,7 @@ public sealed partial class ShellViewModel
         _allQuickJumpItems.Add(new QuickJumpItem("Threat Guard", "Dashboard", "Threat shield, verified sync, scans & quarantine", ThreatShield));
         _allQuickJumpItems.Add(new QuickJumpItem("Threat Guard", "Safe Quarantine Vault", "Isolate, restore, or delete quarantined files", ThreatShield));
         _allQuickJumpItems.Add(new QuickJumpItem("Threat Guard", "Threat Graph", "Interactive Threat Observatory graph", ThreatShield, () => ThreatShield.OpenThreatGraphCommand.Execute(null)));
-        _allQuickJumpItems.Add(new QuickJumpItem("Threat Guard", "Deep File & Process Scanner", "Zero-key local YARA-X, EMBER2024, NSRL & OS AV scanner", Security));
+        _allQuickJumpItems.Add(new QuickJumpItem("Deep Scanner", "Deep File & Process Scanner", "Zero-key local YARA-X, EMBER2024, NSRL, OS AV & OSV.dev scanner", DeepScanner));
         _allQuickJumpItems.Add(new QuickJumpItem("Threat Guard", "Self-Verification (locktier verify)", "Offline purple-team verification of all 13 layers", Security));
 
         _allQuickJumpItems.Add(new QuickJumpItem("Neural AI", "Detections", "Layer 13 local ONNX behavioral detections", LockTierNeural, () => LockTierNeural.ShowDetectionsTabCommand.Execute(null)));
