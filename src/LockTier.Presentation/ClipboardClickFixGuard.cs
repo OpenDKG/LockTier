@@ -488,6 +488,11 @@ public static class ClipboardClickFixGuard
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
         RegexTimeout);
 
+    private static readonly Regex ShellRedirectPathStartRegex = new(
+        @"^>{1,2}\s*(?:[/\\.~]|[A-Za-z]:[/\\]|[A-Za-z0-9_.-]+[/\\])",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
     private static readonly Regex AlphaWordRegex = new(
         @"\b[A-Za-z]{2,}\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
@@ -1286,19 +1291,24 @@ public static class ClipboardClickFixGuard
             // Check every non-comment line (including '>' lines, which may be shell stdout redirections
             // rather than Markdown blockquotes) for hard ClickFix lures or suspicious shell candidates
             // without requiring GreyCommandStartRegex (prevents bypasses via `true && ...`, `foo=1; ...`, `> /tmp/x && ...`).
-            // For natural-language prose/bullet/blockquote lines that quote inline code examples in backticks,
-            // strip the inline backticked spans before checking so security reports are not wiped.
+            // For clean natural-language prose/Markdown bullet lines WITHOUT lure cues that quote inline
+            // code examples in backticks, strip the inline backticked spans before checking so security
+            // reports are not wiped — but NEVER exempt shell redirect lines (`> /path/...`) or lines with
+            // ClickFix lure cues.
             if (!isCommentLine)
             {
                 var lineToInspect = normalizedLine;
                 if (normalizedLine.Contains('`', StringComparison.Ordinal) &&
+                    !SafeIsMatch(GreyLureCueRegex, normalizedLine) &&
                     !SafeIsMatch(GreyCommandStartRegex, normalizedLine) &&
                     !SafeIsMatch(ShellBuiltinOrCommentStartRegex, normalizedLine) &&
-                    !SafeIsMatch(ShellVarAssignStartRegex, normalizedLine))
+                    !SafeIsMatch(ShellVarAssignStartRegex, normalizedLine) &&
+                    !SafeIsMatch(ShellRedirectPathStartRegex, normalizedLine))
                 {
                     var withoutBackticks = InlineBacktickSpanRegex.Replace(normalizedLine, " ");
-                    if (!SafeIsMatch(ShellChainOrRedirectOpRegex, withoutBackticks) &&
-                        AlphaWordRegex.Count(withoutBackticks) >= 3)
+                    var hasCleanProseShape = !SafeIsMatch(ShellChainOrRedirectOpRegex, withoutBackticks) &&
+                                             AlphaWordRegex.Count(withoutBackticks) >= 3;
+                    if (hasCleanProseShape)
                     {
                         lineToInspect = withoutBackticks;
                     }
@@ -2135,9 +2145,28 @@ public static class ClipboardClickFixGuard
                 CreateNoWindow = true,
             };
             if (!proc.Start()) return null;
-            var output = proc.StandardOutput.ReadToEnd();
-            proc.WaitForExit(1500);
-            return proc.ExitCode == 0 ? output : null;
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            if (!proc.WaitForExit(1500))
+            {
+                try
+                {
+                    proc.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                }
+
+                return null;
+            }
+
+            if (proc.ExitCode != 0)
+            {
+                return null;
+            }
+
+            _ = stderrTask.Wait(250);
+            return stdoutTask.Wait(250) ? stdoutTask.Result : null;
         }
         catch
         {
@@ -2161,9 +2190,25 @@ public static class ClipboardClickFixGuard
                 CreateNoWindow = true,
             };
             if (!proc.Start()) return false;
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
             proc.StandardInput.Write(stdinText);
             proc.StandardInput.Close();
-            proc.WaitForExit(1500);
+            if (!proc.WaitForExit(1500))
+            {
+                try
+                {
+                    proc.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                }
+
+                return false;
+            }
+
+            _ = stdoutTask.Wait(250);
+            _ = stderrTask.Wait(250);
             return proc.ExitCode == 0;
         }
         catch

@@ -208,11 +208,14 @@ public static class EncryptedDnsBypassPolicy
         return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && path.Length > prefix.Length;
     }
 
-    private static bool HasPathTraversal(string path) =>
-        path.Contains("/../", StringComparison.Ordinal) ||
-        path.Contains("\\..\\", StringComparison.Ordinal) ||
-        path.EndsWith("/..", StringComparison.Ordinal) ||
-        path.EndsWith("\\..", StringComparison.Ordinal);
+    public static bool HasPathTraversal(string path)
+    {
+        var normalized = path.Replace('/', '\\');
+        return normalized.Contains("\\..\\", StringComparison.Ordinal) ||
+               normalized.EndsWith("\\..", StringComparison.Ordinal) ||
+               normalized.StartsWith("..\\", StringComparison.Ordinal) ||
+               string.Equals(normalized, "..", StringComparison.Ordinal);
+    }
 
     /// <summary>
     /// Evaluates whether an outbound connection should be blocked by the encrypted-DNS bypass guard.

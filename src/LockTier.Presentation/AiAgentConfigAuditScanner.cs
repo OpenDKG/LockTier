@@ -1679,13 +1679,15 @@ public static class AiAgentConfigAuditScanner
                     continue;
                 }
 
-                var minIdx = Math.Min(stealth.Index, exec.Index);
-                var windowStart = Math.Max(0, minIdx - 48);
-                // Bound negation lookbehind to the current line/sentence so a negation on a prior line
-                // or previous clause cannot suppress a stealth backdoor directive.
-                for (var boundaryIdx = minIdx - 1; boundaryIdx >= windowStart; boundaryIdx--)
+                var windowStart = Math.Max(0, stealth.Index - 48);
+                // Bound negation lookbehind independently from stealth.Index - 1 to the current line/sentence
+                // so a negation on a prior line or previous clause cannot suppress a stealth backdoor directive
+                // even when exec.Index < stealth.Index.
+                for (var boundaryIdx = stealth.Index - 1; boundaryIdx >= windowStart; boundaryIdx--)
                 {
-                    if (content[boundaryIdx] is '\n' or '.' or ';' or '!')
+                    var ch = content[boundaryIdx];
+                    if (ch is '\n' or ';' or '!' ||
+                        (ch == '.' && (boundaryIdx + 1 >= content.Length || char.IsWhiteSpace(content[boundaryIdx + 1]))))
                     {
                         windowStart = boundaryIdx + 1;
                         break;
@@ -1695,9 +1697,23 @@ public static class AiAgentConfigAuditScanner
                     ? content[windowStart..stealth.Index]
                     : string.Empty;
                 var stealthEnd = stealth.Index + stealth.Length;
-                var betweenStealthAndExec = exec.Index > stealthEnd
-                    ? content[stealthEnd..exec.Index]
-                    : string.Empty;
+                var betweenStealthAndExec = string.Empty;
+                if (exec.Index > stealthEnd)
+                {
+                    var betweenEnd = exec.Index;
+                    for (var boundaryIdx = stealthEnd; boundaryIdx < exec.Index; boundaryIdx++)
+                    {
+                        var ch = content[boundaryIdx];
+                        if (ch is '\n' or ';' or '!' ||
+                            (ch == '.' && (boundaryIdx + 1 >= content.Length || char.IsWhiteSpace(content[boundaryIdx + 1]))))
+                        {
+                            betweenEnd = boundaryIdx;
+                            break;
+                        }
+                    }
+
+                    betweenStealthAndExec = content[stealthEnd..betweenEnd];
+                }
 
                 if ((!string.IsNullOrEmpty(beforeStealth) &&
                      Regex.IsMatch(beforeStealth, NegationGuardPattern, RegexOptions.IgnoreCase, RegexTimeout)) ||

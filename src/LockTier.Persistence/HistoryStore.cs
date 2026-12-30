@@ -195,11 +195,18 @@ public sealed class HistoryStore : IDisposable
             try
             {
                 await MigrateAsync(cancellationToken).ConfigureAwait(false);
+                LastError = null;
             }
             catch (SqliteException exception) when (IsCorruptDatabaseError(exception))
             {
                 RecoverCorruptDatabase();
                 await MigrateAsync(cancellationToken).ConfigureAwait(false);
+                LastError = null;
+            }
+            catch (SqliteException exception) when (IsReadOnlyDatabaseError(exception))
+            {
+                LastError = $"History database is read-only ({DatabasePath}): {exception.Message}";
+                throw;
             }
 
             RestrictUnixPermissions();
@@ -1004,8 +1011,13 @@ public sealed class HistoryStore : IDisposable
         await migration.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    public string? LastError { get; private set; }
+
     private static bool IsCorruptDatabaseError(SqliteException exception) =>
         exception.SqliteErrorCode is 11 or 26; // SQLITE_CORRUPT or SQLITE_NOTADB
+
+    private static bool IsReadOnlyDatabaseError(SqliteException exception) =>
+        exception.SqliteErrorCode == 8; // SQLITE_READONLY
 
     private void RecoverCorruptDatabase()
     {
@@ -1017,7 +1029,7 @@ public sealed class HistoryStore : IDisposable
             File.Move(DatabasePath, backup, overwrite: false);
         }
 
-        foreach (var suffix in new[] { "-wal", "-shm" })
+        foreach (var suffix in new[] { "-wal", "-shm", "-journal" })
         {
             var sidecar = DatabasePath + suffix;
             if (File.Exists(sidecar))

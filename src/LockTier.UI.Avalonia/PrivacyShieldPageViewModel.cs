@@ -847,7 +847,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             .LookupDomainAsync(row.Domain, CancellationToken.None)
             .ConfigureAwait(true);
         await _ui
-            .ShowMessageAsync("LockTierGuard & Local Graph Lookup", $"{threatBridgeNote}\n\n{result.Describe()}", CancellationToken.None)
+            .ShowMessageAsync("LockTierGuard Relay Verification", $"{threatBridgeNote}\n\n{result.Describe()}", CancellationToken.None)
             .ConfigureAwait(true);
     }
 
