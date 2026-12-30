@@ -28,6 +28,8 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokenizers::Tokenizer;
 
+mod scanner;
+
 const EMBEDDED_PUBLIC_KEY_PEM: &str = "-----BEGIN PUBLIC KEY-----\n\
 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEIT0SW1rPB7+/ywMWpbjoP0NfCu/m\n\
 5cXqdqaBuz8NXfmde9nGtszBp7cY/CMjReeINjclzoL/p4djzAqivxDjIg==\n\
@@ -3580,6 +3582,25 @@ fn main() {
     );
 
     let engine = Arc::new(Mutex::new(engine));
+    let (yara_dir, ember_dir) = scanner::default_scanner_asset_dirs();
+    let deep_scanner = Arc::new(Mutex::new(
+        scanner::DeepFileScanner::new(
+            yara_dir,
+            ember_dir,
+            threads,
+            EMBEDDED_PUBLIC_KEY_PEM,
+            Some(Arc::new(ort_env)),
+        )
+        .expect("initialize DeepFileScanner"),
+    ));
+    {
+        let reaper_scanner = Arc::clone(&deep_scanner);
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_secs(15));
+            let mut guard = reaper_scanner.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = guard.unload_ember_if_idle(Instant::now(), scanner::EMBER_IDLE_UNLOAD_TTL);
+        });
+    }
     let token = Arc::new(token);
     let admin_token = Arc::new(admin_token);
     let (tx, rx) = mpsc::sync_channel::<TcpStream>(HTTP_CONNECTION_QUEUE);
@@ -3588,6 +3609,7 @@ fn main() {
     for _ in 0..HTTP_WORKER_THREADS {
         let rx_clone = Arc::clone(&rx);
         let eng = Arc::clone(&engine);
+        let scan = Arc::clone(&deep_scanner);
         let tok = Arc::clone(&token);
         let adm = Arc::clone(&admin_token);
         workers.push(thread::spawn(move || loop {
@@ -3596,7 +3618,7 @@ fn main() {
                 guard.recv()
             };
             match stream {
-                Ok(mut s) => handle_tcp_connection(&mut s, &eng, &tok, adm.as_deref()),
+                Ok(mut s) => handle_tcp_connection(&mut s, &eng, &scan, &tok, adm.as_deref()),
                 Err(_) => break,
             }
         }));
@@ -3618,6 +3640,7 @@ fn main() {
 fn handle_tcp_connection(
     stream: &mut TcpStream,
     engine: &Mutex<Engine>,
+    deep_scanner: &Mutex<scanner::DeepFileScanner>,
     token: &str,
     admin_token: Option<&str>,
 ) {
@@ -3655,7 +3678,10 @@ fn handle_tcp_connection(
         return;
     }
 
-    let provided = req.header("X-LockTier-Neural-Token").unwrap_or("");
+    let provided = req
+        .header("X-LockTier-Neural-Token")
+        .or_else(|| req.header("X-LockTier-Token"))
+        .unwrap_or("");
     let auth_ok = provided.len() == token.len()
         && bool::from(provided.as_bytes().ct_eq(token.as_bytes()));
     if !auth_ok {
@@ -3666,6 +3692,10 @@ fn handle_tcp_connection(
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/health") => {
             let eng = engine.lock().unwrap_or_else(|e| e.into_inner());
+            let (ember_loaded, yara_source) = {
+                let sc = deep_scanner.lock().unwrap_or_else(|e| e.into_inner());
+                (sc.is_ember_loaded(), sc.yara_rules_source().to_string())
+            };
             let mut body_val = serde_json::json!({
                 "status": "ok",
                 "schemaVersion": eng.schema_version,
@@ -3673,6 +3703,9 @@ fn handle_tcp_connection(
                 "eventsScored": eng.events_scored,
                 "trackedEntities": eng.tracked_entities(),
                 "p50LatencyMs": eng.p50_latency_ms(),
+                "deepScanner": true,
+                "emberLoaded": ember_loaded,
+                "yaraRulesSource": yara_source,
             });
             if eng.schema_version == "2" {
                 let text_ver = if eng.calibration.text_agent_version.is_empty() {
@@ -3734,6 +3767,41 @@ fn handle_tcp_connection(
                     }
                     Err(err) => {
                         write_http_response(stream, 400, &serde_json::json!({"error": err}).to_string());
+                    }
+                }
+            }
+            Err(e) => {
+                write_http_response(
+                    stream,
+                    400,
+                    &serde_json::json!({"error": format!("invalid json: {e}")}).to_string(),
+                );
+            }
+        },
+        ("POST", "/scan-file") => match serde_json::from_slice::<scanner::ScanFileRequest>(&req.body) {
+            Ok(scan_req) => {
+                let mut sc = deep_scanner.lock().unwrap_or_else(|e| e.into_inner());
+                match sc.scan_path(&scan_req.path) {
+                    Ok(mut resp) => {
+                        if resp.malicious {
+                            let taint_key = scan_req
+                                .entity_id
+                                .as_deref()
+                                .filter(|s| !s.trim().is_empty())
+                                .map(entity_key)
+                                .unwrap_or_else(|| entity_key(&scan_req.path));
+                            let mut eng = engine.lock().unwrap_or_else(|e| e.into_inner());
+                            eng.taint_cache.record_at(taint_key, Instant::now());
+                            resp.taint_injected = true;
+                        }
+                        write_http_response(stream, 200, &serde_json::to_string(&resp).unwrap());
+                    }
+                    Err(err) => {
+                        write_http_response(
+                            stream,
+                            400,
+                            &serde_json::json!({"error": err}).to_string(),
+                        );
                     }
                 }
             }
