@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 
 namespace LockTier.Presentation.Sandbox;
 
 /// <summary>
-/// Windows OS-native sandbox backend combining a Win32 Job Object (<c>KILL_ON_JOB_CLOSE</c>,
-/// bounded active process limit, bounded memory cap) with a Restricted Low-Integrity
-/// (<c>S-1-16-4096</c>) process token. Fails closed with exit code 2 if token isolation cannot be
-/// established unless <c>--allow-job-only</c> is explicitly requested.
+/// Windows OS-native sandbox backend combining a Win32 AppContainer (0 capabilities for
+/// <c>--net none</c>, granting temporary workspace-only ACLs) with a Win32 Job Object
+/// (<c>KILL_ON_JOB_CLOSE</c>, bounded active process limit, bounded memory cap). Fails closed
+/// with exit code 2 on <c>--net gateway</c> or if AppContainer isolation cannot be established,
+/// unless <c>--allow-job-only</c> is explicitly requested.
 /// </summary>
 public sealed class WindowsJobSandboxBackend
 {
+    public const string TierAppContainerJob = "AppContainer+JobObject";
     public const string TierRestrictedLowIntegrityJob = "RestrictedLowIntegrity+JobObject";
     public const string TierJobObjectOnly = "JobObjectOnly";
     public const string TierUnavailable = "Unavailable";
@@ -38,9 +43,15 @@ public sealed class WindowsJobSandboxBackend
 
     private const uint CreateSuspended = 0x00000004;
     private const uint CreateUnicodeEnvironment = 0x00000400;
+    private const uint ExtendedStartupInfoPresent = 0x00080000;
     private const uint WaitObject0 = 0x00000000;
     private const uint WaitTimeout = 0x00000102;
     private const uint StillActive = 259;
+
+    // ProcThreadAttributeValue(ProcThreadAttributeSecurityCapabilities = 9, FALSE, TRUE, FALSE)
+    private static readonly IntPtr ProcThreadAttributeSecurityCapabilities = new(0x00020009);
+    private const int HResultAlreadyExists = unchecked((int)0x800700B7);
+    private const int ErrorInsufficientBuffer = 122;
 
     /// <summary>
     /// Builds a Win32 <c>CommandLineToArgvW</c>-compatible command line without shell escaping.
@@ -86,7 +97,7 @@ public sealed class WindowsJobSandboxBackend
         return sb.ToString();
     }
 
-    /// <summary>Probes Windows Job Object and Restricted Low-Integrity token capabilities.</summary>
+    /// <summary>Probes Windows AppContainer and Job Object capabilities.</summary>
     public SandboxCapabilityReport ProbeCapabilities(Func<bool>? restrictedTokenProbeOverride = null)
     {
         if (!OperatingSystem.IsWindows())
@@ -98,35 +109,37 @@ public sealed class WindowsJobSandboxBackend
                 IsolationTier: TierUnavailable,
                 SupportsNetworkNone: false,
                 SupportsNetworkGateway: false,
-                Details: ["Windows Job Object / Restricted Token backend is only available on Windows."],
+                Details: ["Windows AppContainer / Job Object backend is only available on Windows."],
                 Remediation: "Run on Windows 10/11.");
         }
 
         var jobOk = TryProbeJobObject(out var jobError);
-        var restrictedOk = restrictedTokenProbeOverride is not null
+        string? appContainerError = null;
+        var appContainerOk = restrictedTokenProbeOverride is not null
             ? restrictedTokenProbeOverride()
-            : TryProbeRestrictedLowIntegrityToken(out var tokenError);
+            : TryProbeAppContainer(out appContainerError);
 
         var details = new List<string>
         {
             jobOk
                 ? $"Win32 Job Object: available (KILL_ON_JOB_CLOSE, max {MaxActiveProcesses} processes, 2 GiB memory cap)"
                 : $"Win32 Job Object: unavailable ({jobError})",
-            restrictedOk
-                ? "Restricted Low-Integrity Token (S-1-16-4096): available"
-                : "Restricted Low-Integrity Token (S-1-16-4096): unavailable (pass --allow-job-only to opt into degraded JobObjectOnly mode)",
+            appContainerOk
+                ? "Win32 AppContainer (0 capabilities): available (kernel-enforced zero network egress & workspace-only filesystem ACL)"
+                : $"Win32 AppContainer (0 capabilities): unavailable ({appContainerError ?? "probe failed"}; pass --allow-job-only to opt into degraded JobObjectOnly mode)",
+            "Network --net gateway: not OS-enforced on Windows (AppContainer loopback exemption requires admin/CheckNetIsolation; fails closed unless --allow-job-only is passed)",
             "Firewall rules: never modified globally by locktier run",
         };
 
-        if (jobOk && restrictedOk)
+        if (jobOk && appContainerOk)
         {
             return new SandboxCapabilityReport(
                 Platform: "windows",
                 SandboxAvailable: true,
-                PrimaryPrimitive: "WindowsJobObject+RestrictedLowIntegrityToken",
-                IsolationTier: TierRestrictedLowIntegrityJob,
-                SupportsNetworkNone: false,
-                SupportsNetworkGateway: true,
+                PrimaryPrimitive: "WindowsAppContainer+JobObject",
+                IsolationTier: TierAppContainerJob,
+                SupportsNetworkNone: true,
+                SupportsNetworkGateway: false,
                 Details: details,
                 Remediation: null);
         }
@@ -140,13 +153,14 @@ public sealed class WindowsJobSandboxBackend
             SupportsNetworkGateway: false,
             Details: details,
             Remediation: jobOk
-                ? "Full Windows token isolation is unavailable in this environment. Pass --allow-job-only to explicitly opt into degraded JobObjectOnly process-tree & resource limits."
+                ? "Windows AppContainer isolation is unavailable in this environment. Pass --allow-job-only to explicitly opt into degraded JobObjectOnly process-tree & resource limits."
                 : "Unable to create a Win32 Job Object in this environment.");
     }
 
     /// <summary>
-    /// Executes <paramref name="policy"/> on Windows inside a Win32 Job Object with a Restricted
-    /// Low-Integrity token (or degraded JobObjectOnly ONLY when <see cref="SandboxPolicy.AllowWindowsJobOnly"/> is true).
+    /// Executes <paramref name="policy"/> on Windows inside a Win32 AppContainer + Job Object
+    /// (for <c>--net none</c>), or degraded JobObjectOnly ONLY when
+    /// <see cref="SandboxPolicy.AllowWindowsJobOnly"/> is true.
     /// </summary>
     public async Task<SandboxExecutionResult> ExecuteAsync(
         SandboxPolicy policy,
@@ -166,8 +180,18 @@ public sealed class WindowsJobSandboxBackend
                 policy,
                 netLabel,
                 sw,
-                "Windows Job/Token sandbox backend can only execute on Windows.",
+                "Windows AppContainer/Job sandbox backend can only execute on Windows.",
                 "Run on Windows 10/11.");
+        }
+
+        if (policy.NetworkMode == SandboxNetworkMode.Gateway && !policy.AllowWindowsJobOnly)
+        {
+            return FailClosed(
+                policy,
+                netLabel,
+                sw,
+                "Refusing to execute unsandboxed: --net gateway is not OS-enforced on Windows (AppContainer loopback exemption requires admin/CheckNetIsolation).",
+                "Use --net none for AppContainer zero-network isolation, or pass --allow-job-only to explicitly opt into degraded Windows JobObjectOnly mode without network enforcement.");
         }
 
         var jobHandle = CreateConfiguredJobObject(out var jobError);
@@ -181,7 +205,9 @@ public sealed class WindowsJobSandboxBackend
                 "Ensure the current Windows session permits creating Job Objects.");
         }
 
-        IntPtr restrictedToken = IntPtr.Zero;
+        string? appContainerProfileName = null;
+        IntPtr appContainerSid = IntPtr.Zero;
+        FileSystemAccessRule? grantedWorkspaceRule = null;
         ProcessInformation processInfo = default;
 
         try
@@ -190,26 +216,45 @@ public sealed class WindowsJobSandboxBackend
             var envBlock = BuildWindowsEnvironmentBlock(sanitizedEnv);
             string isolationTier;
 
-            var tokenCreated = !forceRestrictedTokenFailure &&
-                               TryCreateRestrictedLowIntegrityToken(out restrictedToken, out var tokenError);
             var launched = false;
-            string? launchError = null;
+            string? appContainerError = null;
 
-            if (tokenCreated)
+            if (policy.NetworkMode == SandboxNetworkMode.None)
             {
-                launched = TrySpawnSuspendedWithToken(
-                    restrictedToken,
-                    commandLine,
-                    policy.WorkspaceDirectory,
-                    envBlock,
-                    out processInfo,
-                    out launchError);
-                isolationTier = TierRestrictedLowIntegrityJob;
+                if (forceRestrictedTokenFailure)
+                {
+                    appContainerError = "AppContainer/token isolation forced to fail by caller.";
+                }
+                else
+                {
+                    var profileName = $"LockTier.Sandbox.{Guid.NewGuid():N}"[..29];
+                    if (TryCreateAppContainerProfile(profileName, out appContainerSid, out appContainerError))
+                    {
+                        appContainerProfileName = profileName;
+                        if (TryGrantAppContainerWorkspaceAccess(
+                                policy.WorkspaceDirectory,
+                                appContainerSid,
+                                out grantedWorkspaceRule,
+                                out appContainerError))
+                        {
+                            launched = TrySpawnSuspendedAppContainer(
+                                appContainerSid,
+                                commandLine,
+                                policy.WorkspaceDirectory,
+                                envBlock,
+                                out processInfo,
+                                out appContainerError);
+                        }
+                    }
+                }
+
+                isolationTier = launched ? TierAppContainerJob : TierUnavailable;
             }
             else
             {
+                // Gateway mode with AllowWindowsJobOnly == true explicitly opts into degraded JobObjectOnly.
                 isolationTier = TierUnavailable;
-                launchError = "Restricted Low-Integrity token creation failed.";
+                appContainerError = "--net gateway is not OS-enforced on Windows.";
             }
 
             if (!launched)
@@ -220,8 +265,8 @@ public sealed class WindowsJobSandboxBackend
                         policy,
                         netLabel,
                         sw,
-                        $"Refusing to execute unsandboxed: Windows Restricted Low-Integrity isolation could not be established ({launchError}).",
-                        "Pass --allow-job-only to explicitly opt into degraded Windows JobObjectOnly isolation (process-tree termination, process cap, and memory cap without token restriction).");
+                        $"Refusing to execute unsandboxed: Windows AppContainer isolation could not be established ({appContainerError ?? "unknown error"}).",
+                        "Pass --allow-job-only to explicitly opt into degraded Windows JobObjectOnly isolation (process-tree termination, process cap, and memory cap without AppContainer network/filesystem isolation).");
                 }
 
                 if (!TrySpawnSuspendedStandard(
@@ -235,7 +280,7 @@ public sealed class WindowsJobSandboxBackend
                         policy,
                         netLabel,
                         sw,
-                        $"Failed to spawn process under Windows JobObjectOnly mode: {fallbackError}",
+                        $"Failed to spawn process under Windows JobObjectOnly mode: {fallbackError} (AppContainer error: {appContainerError ?? "n/a"}).",
                         "Verify the command executable exists and is accessible from the workspace.");
                 }
 
@@ -308,14 +353,24 @@ public sealed class WindowsJobSandboxBackend
                 _ = CloseHandle(processInfo.hProcess);
             }
 
-            if (restrictedToken != IntPtr.Zero)
-            {
-                _ = CloseHandle(restrictedToken);
-            }
-
             if (jobHandle != IntPtr.Zero)
             {
                 _ = CloseHandle(jobHandle);
+            }
+
+            if (grantedWorkspaceRule is not null)
+            {
+                TryRevokeAppContainerWorkspaceAccess(policy.WorkspaceDirectory, grantedWorkspaceRule);
+            }
+
+            if (appContainerSid != IntPtr.Zero)
+            {
+                _ = FreeSid(appContainerSid);
+            }
+
+            if (appContainerProfileName is not null)
+            {
+                _ = DeleteAppContainerProfile(appContainerProfileName);
             }
         }
     }
@@ -372,7 +427,24 @@ public sealed class WindowsJobSandboxBackend
         return true;
     }
 
-    private static bool TryProbeRestrictedLowIntegrityToken(out string? error)
+    private static bool TryProbeAppContainer(out string? error)
+    {
+        var probeProfileName = $"LockTier.Probe.{Guid.NewGuid():N}"[..27];
+        if (!TryCreateAppContainerProfile(probeProfileName, out var sid, out error))
+        {
+            return false;
+        }
+
+        if (sid != IntPtr.Zero)
+        {
+            _ = FreeSid(sid);
+        }
+
+        _ = DeleteAppContainerProfile(probeProfileName);
+        return true;
+    }
+
+    internal static bool TryProbeRestrictedLowIntegrityToken(out string? error)
     {
         if (!TryCreateRestrictedLowIntegrityToken(out var token, out error))
         {
@@ -381,6 +453,119 @@ public sealed class WindowsJobSandboxBackend
 
         _ = CloseHandle(token);
         return true;
+    }
+
+    private static bool TryCreateAppContainerProfile(string profileName, out IntPtr appContainerSid, out string? error)
+    {
+        appContainerSid = IntPtr.Zero;
+        error = null;
+
+        var hr = CreateAppContainerProfile(
+            profileName,
+            "LockTier Sandbox",
+            "LockTier OS-native AppContainer sandbox profile",
+            IntPtr.Zero,
+            0,
+            out appContainerSid);
+
+        if (hr == 0 && appContainerSid != IntPtr.Zero)
+        {
+            return true;
+        }
+
+        if (hr == HResultAlreadyExists)
+        {
+            var deriveHr = DeriveAppContainerSidFromAppContainerName(profileName, out appContainerSid);
+            if (deriveHr == 0 && appContainerSid != IntPtr.Zero)
+            {
+                return true;
+            }
+
+            error = $"DeriveAppContainerSidFromAppContainerName failed (HRESULT 0x{deriveHr:X8})";
+            return false;
+        }
+
+        error = $"CreateAppContainerProfile failed (HRESULT 0x{hr:X8})";
+        return false;
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool TryGrantAppContainerWorkspaceAccess(
+        string workspaceDirectory,
+        IntPtr appContainerSid,
+        out FileSystemAccessRule? grantedRule,
+        out string? error)
+    {
+        grantedRule = null;
+        error = null;
+
+        IntPtr stringSidPtr = IntPtr.Zero;
+        try
+        {
+            if (!ConvertSidToStringSidW(appContainerSid, out stringSidPtr) || stringSidPtr == IntPtr.Zero)
+            {
+                error = $"ConvertSidToStringSidW failed (Win32 error {Marshal.GetLastWin32Error()})";
+                return false;
+            }
+
+            var sidString = Marshal.PtrToStringUni(stringSidPtr);
+            if (string.IsNullOrWhiteSpace(sidString))
+            {
+                error = "ConvertSidToStringSidW returned an empty SID string.";
+                return false;
+            }
+
+            var securityIdentifier = new SecurityIdentifier(sidString);
+            var rule = new FileSystemAccessRule(
+                securityIdentifier,
+                FileSystemRights.Modify | FileSystemRights.Synchronize,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow);
+
+            var dirInfo = new DirectoryInfo(workspaceDirectory);
+            var security = dirInfo.GetAccessControl();
+            security.AddAccessRule(rule);
+            dirInfo.SetAccessControl(security);
+
+            grantedRule = rule;
+            return true;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PrivilegeNotHeldException or IdentityNotMappedException or PlatformNotSupportedException)
+        {
+            error = $"Failed to grant AppContainer ACL on workspace '{workspaceDirectory}': {ex.Message}";
+            return false;
+        }
+        finally
+        {
+            if (stringSidPtr != IntPtr.Zero)
+            {
+                _ = LocalFree(stringSidPtr);
+            }
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void TryRevokeAppContainerWorkspaceAccess(
+        string workspaceDirectory,
+        FileSystemAccessRule grantedRule)
+    {
+        try
+        {
+            if (!Directory.Exists(workspaceDirectory))
+            {
+                return;
+            }
+
+            var dirInfo = new DirectoryInfo(workspaceDirectory);
+            var security = dirInfo.GetAccessControl();
+            security.RemoveAccessRuleSpecific(grantedRule);
+            dirInfo.SetAccessControl(security);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PrivilegeNotHeldException or PlatformNotSupportedException)
+        {
+            // Best-effort cleanup in finally; do not mask execution result.
+        }
     }
 
     private static IntPtr CreateConfiguredJobObject(out string? error)
@@ -423,7 +608,7 @@ public sealed class WindowsJobSandboxBackend
         }
     }
 
-    private static bool TryCreateRestrictedLowIntegrityToken(out IntPtr restrictedToken, out string? error)
+    internal static bool TryCreateRestrictedLowIntegrityToken(out IntPtr restrictedToken, out string? error)
     {
         restrictedToken = IntPtr.Zero;
         error = null;
@@ -464,21 +649,30 @@ public sealed class WindowsJobSandboxBackend
                 return false;
             }
 
+            var sidLen = checked((int)GetLengthSid(lowSid));
+            var labelSize = Marshal.SizeOf<TokenMandatoryLabel>();
+            var totalSize = labelSize + sidLen;
+            labelPtr = Marshal.AllocHGlobal(totalSize);
+
+            // Copy the Low Integrity SID inline immediately after TokenMandatoryLabel so
+            // SetTokenInformation reads a single contiguous buffer of (labelSize + sidLen) bytes.
+            var inlineSidPtr = IntPtr.Add(labelPtr, labelSize);
+            var sidBytes = new byte[sidLen];
+            Marshal.Copy(lowSid, sidBytes, 0, sidLen);
+            Marshal.Copy(sidBytes, 0, inlineSidPtr, sidLen);
+
             var label = new TokenMandatoryLabel
             {
                 Label = new SidAndAttributes
                 {
-                    Sid = lowSid,
+                    Sid = inlineSidPtr,
                     Attributes = SeGroupIntegrity,
                 },
             };
 
-            var labelSize = Marshal.SizeOf<TokenMandatoryLabel>();
-            labelPtr = Marshal.AllocHGlobal(labelSize);
             Marshal.StructureToPtr(label, labelPtr, fDeleteOld: false);
 
-            var sidLen = GetLengthSid(lowSid);
-            if (!SetTokenInformation(restrictedToken, TokenIntegrityLevelClass, labelPtr, (uint)(labelSize + sidLen)))
+            if (!SetTokenInformation(restrictedToken, TokenIntegrityLevelClass, labelPtr, (uint)totalSize))
             {
                 error = $"SetTokenInformation(TokenIntegrityLevel) failed (Win32 error {Marshal.GetLastWin32Error()})";
                 _ = CloseHandle(restrictedToken);
@@ -507,8 +701,8 @@ public sealed class WindowsJobSandboxBackend
         }
     }
 
-    private static bool TrySpawnSuspendedWithToken(
-        IntPtr token,
+    private static bool TrySpawnSuspendedAppContainer(
+        IntPtr appContainerSid,
         string commandLine,
         string workingDirectory,
         string envBlock,
@@ -518,29 +712,86 @@ public sealed class WindowsJobSandboxBackend
         error = null;
         processInfo = default;
 
-        var startup = new StartupInfoW
+        IntPtr attrListSize = IntPtr.Zero;
+        _ = InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref attrListSize);
+        var initProbeErr = Marshal.GetLastWin32Error();
+        if (attrListSize == IntPtr.Zero)
         {
-            cb = (uint)Marshal.SizeOf<StartupInfoW>(),
-        };
+            error = $"InitializeProcThreadAttributeList(size) failed (Win32 error {initProbeErr})";
+            return false;
+        }
 
-        var cmdBuffer = (commandLine + '\0').ToCharArray();
-        var envPtr = Marshal.StringToHGlobalUni(envBlock);
+        if (initProbeErr != 0 && initProbeErr != ErrorInsufficientBuffer)
+        {
+            error = $"InitializeProcThreadAttributeList(size) failed (Win32 error {initProbeErr})";
+            return false;
+        }
+
+        IntPtr attrListPtr = IntPtr.Zero;
+        IntPtr secCapsPtr = IntPtr.Zero;
+        IntPtr envPtr = IntPtr.Zero;
+        var attrListInitialized = false;
+
         try
         {
-            if (!CreateProcessAsUserW(
-                    token,
+            attrListPtr = Marshal.AllocHGlobal(attrListSize);
+            if (!InitializeProcThreadAttributeList(attrListPtr, 1, 0, ref attrListSize))
+            {
+                error = $"InitializeProcThreadAttributeList failed (Win32 error {Marshal.GetLastWin32Error()})";
+                return false;
+            }
+
+            attrListInitialized = true;
+
+            var secCapsSize = Marshal.SizeOf<SecurityCapabilities>();
+            secCapsPtr = Marshal.AllocHGlobal(secCapsSize);
+            var secCaps = new SecurityCapabilities
+            {
+                AppContainerSid = appContainerSid,
+                Capabilities = IntPtr.Zero,
+                CapabilityCount = 0,
+                Reserved = 0,
+            };
+            Marshal.StructureToPtr(secCaps, secCapsPtr, fDeleteOld: false);
+
+            if (!UpdateProcThreadAttribute(
+                    attrListPtr,
+                    0,
+                    ProcThreadAttributeSecurityCapabilities,
+                    secCapsPtr,
+                    new IntPtr(secCapsSize),
+                    IntPtr.Zero,
+                    IntPtr.Zero))
+            {
+                error = $"UpdateProcThreadAttribute(SECURITY_CAPABILITIES) failed (Win32 error {Marshal.GetLastWin32Error()})";
+                return false;
+            }
+
+            var startupEx = new StartupInfoExW
+            {
+                StartupInfo = new StartupInfoW
+                {
+                    cb = (uint)Marshal.SizeOf<StartupInfoExW>(),
+                },
+                lpAttributeList = attrListPtr,
+            };
+
+            var cmdBuffer = (commandLine + '\0').ToCharArray();
+            envPtr = Marshal.StringToHGlobalUni(envBlock);
+
+            if (!CreateProcessW(
                     null,
                     cmdBuffer,
                     IntPtr.Zero,
                     IntPtr.Zero,
-                    bInheritHandles: true,
-                    CreateSuspended | CreateUnicodeEnvironment,
+                    bInheritHandles: false,
+                    CreateSuspended | CreateUnicodeEnvironment | ExtendedStartupInfoPresent,
                     envPtr,
                     workingDirectory,
-                    ref startup,
+                    ref startupEx,
                     out processInfo))
             {
-                error = $"CreateProcessAsUserW failed (Win32 error {Marshal.GetLastWin32Error()})";
+                error = $"CreateProcessW(AppContainer) failed (Win32 error {Marshal.GetLastWin32Error()})";
                 return false;
             }
 
@@ -548,7 +799,25 @@ public sealed class WindowsJobSandboxBackend
         }
         finally
         {
-            Marshal.FreeHGlobal(envPtr);
+            if (envPtr != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(envPtr);
+            }
+
+            if (attrListInitialized)
+            {
+                DeleteProcThreadAttributeList(attrListPtr);
+            }
+
+            if (secCapsPtr != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(secCapsPtr);
+            }
+
+            if (attrListPtr != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(attrListPtr);
+            }
         }
     }
 
@@ -576,7 +845,7 @@ public sealed class WindowsJobSandboxBackend
                     cmdBuffer,
                     IntPtr.Zero,
                     IntPtr.Zero,
-                    bInheritHandles: true,
+                    bInheritHandles: false,
                     CreateSuspended | CreateUnicodeEnvironment,
                     envPtr,
                     workingDirectory,
@@ -706,6 +975,15 @@ public sealed class WindowsJobSandboxBackend
         public SidAndAttributes Label;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SecurityCapabilities
+    {
+        public IntPtr AppContainerSid;
+        public IntPtr Capabilities;
+        public uint CapabilityCount;
+        public uint Reserved;
+    }
+
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct StartupInfoW
     {
@@ -730,6 +1008,13 @@ public sealed class WindowsJobSandboxBackend
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct StartupInfoExW
+    {
+        public StartupInfoW StartupInfo;
+        public IntPtr lpAttributeList;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct ProcessInformation
     {
         public IntPtr hProcess;
@@ -737,6 +1022,51 @@ public sealed class WindowsJobSandboxBackend
         public uint dwProcessId;
         public uint dwThreadId;
     }
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
+    private static extern int CreateAppContainerProfile(
+        string pszAppContainerName,
+        string pszDisplayName,
+        string pszDescription,
+        IntPtr pCapabilities,
+        uint dwCapabilityCount,
+        out IntPtr ppSidAppContainerSid);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
+    private static extern int DeriveAppContainerSidFromAppContainerName(
+        string pszAppContainerName,
+        out IntPtr ppsidAppContainerSid);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
+    private static extern int DeleteAppContainerProfile(string pszAppContainerName);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool InitializeProcThreadAttributeList(
+        IntPtr lpAttributeList,
+        int dwAttributeCount,
+        int dwFlags,
+        ref IntPtr lpSize);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UpdateProcThreadAttribute(
+        IntPtr lpAttributeList,
+        uint dwFlags,
+        IntPtr attribute,
+        IntPtr lpValue,
+        IntPtr cbSize,
+        IntPtr lpPreviousValue,
+        IntPtr lpReturnSize);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll")]
+    private static extern void DeleteProcThreadAttributeList(IntPtr lpAttributeList);
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -808,6 +1138,21 @@ public sealed class WindowsJobSandboxBackend
         out ProcessInformation lpProcessInformation);
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateProcessW(
+        string? lpApplicationName,
+        [In, Out] char[] lpCommandLine,
+        IntPtr lpProcessAttributes,
+        IntPtr lpThreadAttributes,
+        [MarshalAs(UnmanagedType.Bool)] bool bInheritHandles,
+        uint dwCreationFlags,
+        IntPtr lpEnvironment,
+        string lpCurrentDirectory,
+        ref StartupInfoExW lpStartupInfo,
+        out ProcessInformation lpProcessInformation);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("advapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
@@ -832,8 +1177,17 @@ public sealed class WindowsJobSandboxBackend
     private static extern bool ConvertStringSidToSidW(string stringSid, out IntPtr sid);
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ConvertSidToStringSidW(IntPtr sid, out IntPtr stringSid);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("advapi32.dll")]
     private static extern uint GetLengthSid(IntPtr pSid);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("advapi32.dll")]
+    private static extern IntPtr FreeSid(IntPtr pSid);
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("advapi32.dll", SetLastError = true)]
@@ -843,20 +1197,4 @@ public sealed class WindowsJobSandboxBackend
         int tokenInformationClass,
         IntPtr tokenInformation,
         uint tokenInformationLength);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CreateProcessAsUserW(
-        IntPtr hToken,
-        string? lpApplicationName,
-        [In, Out] char[] lpCommandLine,
-        IntPtr lpProcessAttributes,
-        IntPtr lpThreadAttributes,
-        [MarshalAs(UnmanagedType.Bool)] bool bInheritHandles,
-        uint dwCreationFlags,
-        IntPtr lpEnvironment,
-        string lpCurrentDirectory,
-        ref StartupInfoW lpStartupInfo,
-        out ProcessInformation lpProcessInformation);
 }
