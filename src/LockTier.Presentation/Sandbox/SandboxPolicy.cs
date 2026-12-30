@@ -26,7 +26,8 @@ public sealed record SandboxPolicy(
     Uri? GatewayUri = null,
     IReadOnlyList<string>? AllowedEnvironmentVariables = null,
     TimeSpan? Timeout = null,
-    bool AllowWindowsJobOnly = false);
+    bool AllowWindowsJobOnly = false,
+    bool CaptureOutput = false);
 
 /// <summary>Honest host capability report emitted by <c>locktier run --check</c>.</summary>
 public sealed record SandboxCapabilityReport(
@@ -52,7 +53,9 @@ public sealed record SandboxExecutionResult(
     string? ErrorMessage,
     string? Remediation,
     int? ChildProcessId,
-    long DurationMs);
+    long DurationMs,
+    string? StandardOutput = null,
+    string? StandardError = null);
 
 /// <summary>
 /// Cross-platform validation and environment hygiene rules for <c>locktier run</c>.
@@ -85,6 +88,13 @@ public static class SandboxPolicyValidator
         "_CREDENTIAL",
         "_CREDENTIALS",
         "_APIKEY",
+        "_AUTHTOKEN",
+        "_ACCESS_KEY_ID",
+        "_CONNECTION_STRING",
+        "_CONNSTR",
+        "_PASSPHRASE",
+        "_DSN",
+        "_WEBHOOK_URL",
     ];
 
     private static readonly string[] SensitivePrefixes =
@@ -110,7 +120,35 @@ public static class SandboxPolicyValidator
         "DOCKER_AUTH_CONFIG",
         "LOCKTIER_LICENSE_KEY",
         "LOCKTIER_GATEWAY_TOKEN",
+        "REDIS_URL",
+        "MONGO_URI",
+        "MONGODB_URI",
+        "POSTGRES_URL",
+        "MYSQL_URL",
+        "KUBECONFIG",
+        "DOCKER_CONFIG",
+        "SSH_AUTH_SOCK",
     };
+
+    private static readonly string[] DisallowedUnixSystemDirs =
+    [
+        "/etc",
+        "/usr",
+        "/var",
+        "/proc",
+        "/sys",
+        "/dev",
+        "/System",
+        "/Library",
+    ];
+
+    private static readonly string[] DisallowedWindowsSystemDirs =
+    [
+        @"C:\Windows",
+        @"C:\ProgramData",
+        @"C:\Program Files",
+        @"C:\Program Files (x86)",
+    ];
 
     /// <summary>
     /// Validates that <paramref name="rawWorkspace"/> is a safe, fully-qualified, non-UNC,
@@ -145,15 +183,27 @@ public static class SandboxPolicyValidator
             return false;
         }
 
-        if (!Path.IsPathFullyQualified(trimmed))
-        {
-            error = $"Workspace path '{trimmed}' must be fully qualified (relative paths are not allowed).";
-            return false;
-        }
-
         if (IsFilesystemRootSyntax(trimmed))
         {
             error = $"Refusing filesystem root '{trimmed}' as sandbox workspace.";
+            return false;
+        }
+
+        if (IsTopLevelSystemDirectory(trimmed))
+        {
+            error = $"Refusing top-level system directory '{trimmed}' as sandbox workspace.";
+            return false;
+        }
+
+        if (IsUserHomeOrAncestor(trimmed, homeDirectoryOverride))
+        {
+            error = $"Refusing user home or ancestor directory '{trimmed}' as sandbox workspace (use a dedicated project subdirectory).";
+            return false;
+        }
+
+        if (!Path.IsPathFullyQualified(trimmed))
+        {
+            error = $"Workspace path '{trimmed}' must be fully qualified (relative paths are not allowed).";
             return false;
         }
 
@@ -183,9 +233,15 @@ public static class SandboxPolicyValidator
             return false;
         }
 
-        if (IsUserHomeRoot(fullPath, homeDirectoryOverride))
+        if (IsTopLevelSystemDirectory(fullPath))
         {
-            error = $"Refusing user home root '{fullPath}' as sandbox workspace (use a dedicated project subdirectory).";
+            error = $"Refusing top-level system directory '{fullPath}' as sandbox workspace.";
+            return false;
+        }
+
+        if (IsUserHomeOrAncestor(fullPath, homeDirectoryOverride))
+        {
+            error = $"Refusing user home or ancestor directory '{fullPath}' as sandbox workspace (use a dedicated project subdirectory).";
             return false;
         }
 
@@ -227,6 +283,30 @@ public static class SandboxPolicyValidator
         {
             error = $"Command executable '{command}' uses a disallowed UNC or device path.";
             return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Validates child command arguments, rejecting any argument containing a NUL (<c>\0</c>) character.
+    /// </summary>
+    public static bool TryValidateArguments(IReadOnlyList<string>? arguments, out string? error)
+    {
+        error = null;
+        if (arguments is null)
+        {
+            return true;
+        }
+
+        for (var i = 0; i < arguments.Count; i++)
+        {
+            var arg = arguments[i];
+            if (arg is not null && arg.Contains('\0', StringComparison.Ordinal))
+            {
+                error = $"Command argument at index {i} contains a disallowed NUL character.";
+                return false;
+            }
         }
 
         return true;
@@ -333,7 +413,8 @@ public static class SandboxPolicyValidator
     /// </summary>
     public static Dictionary<string, string> BuildSanitizedEnvironment(
         IDictionary<string, string?> sourceEnvironment,
-        SandboxPolicy policy)
+        SandboxPolicy policy,
+        StringComparer? keyComparerOverride = null)
     {
         ArgumentNullException.ThrowIfNull(sourceEnvironment);
         ArgumentNullException.ThrowIfNull(policy);
@@ -350,7 +431,8 @@ public static class SandboxPolicyValidator
             }
         }
 
-        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var comparer = keyComparerOverride ?? GetEnvironmentKeyComparer();
+        var result = new Dictionary<string, string>(comparer);
         foreach (var kvp in sourceEnvironment)
         {
             if (string.IsNullOrWhiteSpace(kvp.Key) || kvp.Value is null)
@@ -384,6 +466,7 @@ public static class SandboxPolicyValidator
             result["ALL_PROXY"] = gatewayAuthority;
             result["http_proxy"] = gatewayAuthority;
             result["https_proxy"] = gatewayAuthority;
+            result["all_proxy"] = gatewayAuthority;
             result["NO_PROXY"] = "localhost,127.0.0.1,::1";
             result["no_proxy"] = "localhost,127.0.0.1,::1";
             result["LOCKTIER_GATEWAY_URL"] = gatewayAuthority;
@@ -402,10 +485,13 @@ public static class SandboxPolicyValidator
         return result;
     }
 
-    /// <summary>Captures the current process environment into a case-insensitive dictionary.</summary>
+    /// <summary>
+    /// Captures the current process environment using OS-appropriate key comparison
+    /// (case-insensitive on Windows, case-sensitive on Linux/macOS).
+    /// </summary>
     public static Dictionary<string, string?> CaptureCurrentEnvironment()
     {
-        var map = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        var map = new Dictionary<string, string?>(GetEnvironmentKeyComparer());
         foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables())
         {
             if (entry.Key is string key && !string.IsNullOrWhiteSpace(key))
@@ -415,6 +501,58 @@ public static class SandboxPolicyValidator
         }
 
         return map;
+    }
+
+    internal static StringComparer GetEnvironmentKeyComparer() =>
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    internal static async Task<string> ReadBoundedStreamAsync(
+        StreamReader reader,
+        int maxChars = 262_144,
+        CancellationToken ct = default)
+    {
+        var sb = new System.Text.StringBuilder();
+        var buffer = new char[4096];
+        var truncated = false;
+
+        while (true)
+        {
+            int read;
+            try
+            {
+                read = await reader.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+
+            if (read <= 0)
+            {
+                break;
+            }
+
+            if (sb.Length < maxChars)
+            {
+                var take = Math.Min(read, maxChars - sb.Length);
+                sb.Append(buffer, 0, take);
+                if (take < read)
+                {
+                    truncated = true;
+                }
+            }
+            else
+            {
+                truncated = true;
+            }
+        }
+
+        if (truncated)
+        {
+            sb.Append("\n[truncated]");
+        }
+
+        return sb.ToString();
     }
 
     internal static bool ContainsControlOrNull(string value)
@@ -441,14 +579,54 @@ public static class SandboxPolicyValidator
         return WindowsDriveRootPattern.IsMatch(trimmed);
     }
 
-    private static bool IsUserHomeRoot(string normalizedFullPath, string? homeDirectoryOverride)
+    private static bool IsTopLevelSystemDirectory(string candidatePath)
     {
-        var candidateClean = TrimTrailingSeparators(normalizedFullPath);
-        var comparison = GetPathComparison();
+        var clean = TrimTrailingSeparators(candidatePath.Trim());
+        if (string.IsNullOrEmpty(clean))
+        {
+            return false;
+        }
+
+        if (clean.StartsWith('/'))
+        {
+            var unixComparison = (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+
+            foreach (var sysDir in DisallowedUnixSystemDirs)
+            {
+                if (string.Equals(clean, sysDir, unixComparison))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        var winNormalized = clean.Replace('/', '\\');
+        foreach (var sysDir in DisallowedWindowsSystemDirs)
+        {
+            if (string.Equals(winNormalized, sysDir, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsUserHomeOrAncestor(string candidatePath, string? homeDirectoryOverride)
+    {
+        var candidateClean = TrimTrailingSeparators(candidatePath.Trim());
+        if (string.IsNullOrEmpty(candidateClean))
+        {
+            return false;
+        }
 
         if (!string.IsNullOrWhiteSpace(homeDirectoryOverride))
         {
-            return string.Equals(candidateClean, TrimTrailingSeparators(homeDirectoryOverride), comparison);
+            return MatchesHomeOrAncestor(candidateClean, TrimTrailingSeparators(homeDirectoryOverride.Trim()));
         }
 
         string?[] homeCandidates =
@@ -468,7 +646,7 @@ public static class SandboxPolicyValidator
             try
             {
                 var fullHome = TrimTrailingSeparators(Path.GetFullPath(home));
-                if (string.Equals(candidateClean, fullHome, comparison))
+                if (MatchesHomeOrAncestor(candidateClean, fullHome))
                 {
                     return true;
                 }
@@ -479,6 +657,34 @@ public static class SandboxPolicyValidator
         }
 
         return false;
+    }
+
+    private static bool MatchesHomeOrAncestor(string candidateClean, string fullHomeClean)
+    {
+        if (string.IsNullOrEmpty(candidateClean) || string.IsNullOrEmpty(fullHomeClean))
+        {
+            return false;
+        }
+
+        var isUnixStyle = fullHomeClean.StartsWith('/');
+        var sep = isUnixStyle ? '/' : '\\';
+        var normCandidate = isUnixStyle
+            ? candidateClean.Replace('\\', '/')
+            : candidateClean.Replace('/', '\\');
+        var normHome = isUnixStyle
+            ? fullHomeClean.Replace('\\', '/')
+            : fullHomeClean.Replace('/', '\\');
+
+        var comparison = !isUnixStyle || OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        if (string.Equals(normCandidate, normHome, comparison))
+        {
+            return true;
+        }
+
+        return normHome.StartsWith(normCandidate + sep, comparison);
     }
 
     private static bool IsStrictLoopbackHost(Uri uri)

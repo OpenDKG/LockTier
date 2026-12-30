@@ -98,6 +98,11 @@ public sealed class OsNativeSandboxRunner
             return FailClosed(platform, normalizedWorkspace, netLabel, cmdError!, "Provide a valid executable after '--'.");
         }
 
+        if (!SandboxPolicyValidator.TryValidateArguments(policy.Arguments, out var argError))
+        {
+            return FailClosed(platform, normalizedWorkspace, netLabel, argError!, "Remove NUL characters from command arguments.");
+        }
+
         Uri? validatedGateway = null;
         if (policy.NetworkMode == SandboxNetworkMode.Gateway)
         {

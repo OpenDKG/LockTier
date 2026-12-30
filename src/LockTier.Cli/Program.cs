@@ -678,7 +678,8 @@ internal static class Program
             GatewayUri: gatewayUri,
             AllowedEnvironmentVariables: opts.AllowEnv,
             Timeout: opts.TimeoutSeconds.HasValue ? TimeSpan.FromSeconds(opts.TimeoutSeconds.Value) : null,
-            AllowWindowsJobOnly: opts.AllowJobOnly);
+            AllowWindowsJobOnly: opts.AllowJobOnly,
+            CaptureOutput: opts.JsonOutput);
 
         var result = await runner.RunAsync(policy).ConfigureAwait(false);
 

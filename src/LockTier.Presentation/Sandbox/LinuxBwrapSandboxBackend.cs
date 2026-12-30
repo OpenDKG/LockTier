@@ -1,17 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Diagnostics;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using LockTier.Contracts;
 
 namespace LockTier.Presentation.Sandbox;
 
 /// <summary>
 /// Linux OS-native sandbox backend powered by <c>bwrap</c> (bubblewrap) with PID/IPC/UTS/NET
-/// namespaces, read-only system mounts, ephemeral <c>/tmp</c> and <c>$HOME</c> tmpfs (hiding
-/// user credentials), and workspace-only write binding.
+/// namespaces, dropped capabilities (<c>--cap-drop ALL</c>), read-only system mounts, ephemeral
+/// <c>/tmp</c> and <c>$HOME</c> tmpfs (hiding user credentials), and workspace-only write binding.
 /// </summary>
 public sealed class LinuxBwrapSandboxBackend
 {
+    private static readonly string[] TrustedSystemBwrapPaths =
+    [
+        "/usr/bin/bwrap",
+        "/bin/bwrap",
+        "/usr/sbin/bwrap",
+    ];
+
     private static readonly string[] DefaultReadOnlyMounts =
     [
         "/usr",
@@ -26,35 +34,21 @@ public sealed class LinuxBwrapSandboxBackend
     ];
 
     /// <summary>
-    /// Locates a safe <c>bwrap</c> executable (checking <c>/usr/bin/bwrap</c>, <c>/bin/bwrap</c>,
-    /// then <c>PATH</c>), rejecting world-writable or untrusted symlink executables.
+    /// Locates a safe <c>bwrap</c> executable strictly in trusted system paths
+    /// (<c>/usr/bin/bwrap</c>, <c>/bin/bwrap</c>, <c>/usr/sbin/bwrap</c>), blocking <c>PATH</c>
+    /// hijacking and rejecting non-root-owned, group/world-writable, or untrusted binaries.
     /// </summary>
     public static string? ResolveBwrapPath(
         Func<string, bool>? fileExists = null,
         Func<string, bool>? isSafeExecutable = null,
         string? pathEnvOverride = null)
     {
+        _ = pathEnvOverride; // Deliberately ignored: never resolve bwrap from untrusted PATH entries.
         var exists = fileExists ?? File.Exists;
         var safeCheck = isSafeExecutable ?? IsSafeLinuxExecutable;
 
-        string[] preferred = ["/usr/bin/bwrap", "/bin/bwrap"];
-        foreach (var candidate in preferred)
+        foreach (var candidate in TrustedSystemBwrapPaths)
         {
-            if (exists(candidate) && safeCheck(candidate))
-            {
-                return candidate;
-            }
-        }
-
-        var pathEnv = pathEnvOverride ?? Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
-        foreach (var rawDir in pathEnv.Split(':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            if (!rawDir.StartsWith('/'))
-            {
-                continue;
-            }
-
-            var candidate = rawDir.TrimEnd('/') + "/bwrap";
             if (exists(candidate) && safeCheck(candidate))
             {
                 return candidate;
@@ -82,6 +76,8 @@ public sealed class LinuxBwrapSandboxBackend
         {
             "--die-with-parent",
             "--new-session",
+            "--cap-drop",
+            "ALL",
             "--unshare-pid",
             "--unshare-ipc",
             "--unshare-uts",
@@ -117,7 +113,7 @@ public sealed class LinuxBwrapSandboxBackend
         if (!string.IsNullOrWhiteSpace(gatewayBridgeDir))
         {
             var cleanBridge = gatewayBridgeDir.TrimEnd('/');
-            args.Add("--bind");
+            args.Add("--ro-bind");
             args.Add(cleanBridge);
             args.Add(cleanBridge);
         }
@@ -153,19 +149,16 @@ public sealed class LinuxBwrapSandboxBackend
                 IsolationTier: "Unavailable",
                 SupportsNetworkNone: false,
                 SupportsNetworkGateway: false,
-                Details: ["bubblewrap (bwrap) was not found in /usr/bin, /bin, or PATH."],
+                Details: ["bubblewrap (bwrap) was not found in trusted system paths (/usr/bin/bwrap, /bin/bwrap, /usr/sbin/bwrap)."],
                 Remediation: "Install bubblewrap (e.g. 'sudo apt install bubblewrap' or 'sudo dnf install bubblewrap') and ensure unprivileged user namespaces are enabled.");
         }
 
-        var supportsGatewayBridge = OperatingSystem.IsLinux() && File.Exists("/usr/bin/socat");
         var details = new List<string>
         {
             $"bwrap executable: {bwrapPath}",
-            "Namespaces: --unshare-pid --unshare-ipc --unshare-uts --unshare-net --die-with-parent --new-session",
+            "Namespaces & capabilities: --cap-drop ALL --unshare-pid --unshare-ipc --unshare-uts --unshare-net --die-with-parent --new-session",
             "Filesystem: read-only OS mounts, ephemeral /tmp and $HOME tmpfs, read-write workspace bind",
-            supportsGatewayBridge
-                ? "Gateway bridge: Unix-domain-socket + socat loopback bridge available"
-                : "Gateway bridge: requires /usr/bin/socat inside --unshare-net (fail-closed if unavailable)",
+            "Gateway bridge: --net gateway is not yet supported inside --unshare-net (fails closed with exit code 2)",
         };
 
         return new SandboxCapabilityReport(
@@ -174,11 +167,9 @@ public sealed class LinuxBwrapSandboxBackend
             PrimaryPrimitive: "bwrap",
             IsolationTier: "LinuxBubblewrap",
             SupportsNetworkNone: true,
-            SupportsNetworkGateway: supportsGatewayBridge,
+            SupportsNetworkGateway: false,
             Details: details,
-            Remediation: supportsGatewayBridge
-                ? null
-                : "Install socat ('sudo apt install socat') to enable --net gateway loopback bridging inside --unshare-net.");
+            Remediation: "Use --net none on Linux bubblewrap until an in-namespace loopback gateway forwarder is available.");
     }
 
     /// <summary>Executes <paramref name="policy"/> inside Linux bubblewrap, failing closed if unavailable.</summary>
@@ -193,6 +184,16 @@ public sealed class LinuxBwrapSandboxBackend
 
         var sw = Stopwatch.StartNew();
         var netLabel = policy.NetworkMode == SandboxNetworkMode.Gateway ? "gateway" : "none";
+
+        if (policy.NetworkMode == SandboxNetworkMode.Gateway)
+        {
+            return FailClosed(
+                policy,
+                netLabel,
+                sw,
+                "Refusing --net gateway on Linux bubblewrap: an in-namespace loopback forwarder is not yet available inside --unshare-net (fail-closed; never dropping --unshare-net).",
+                "Run with --net none on Linux bubblewrap.");
+        }
 
         if (!OperatingSystem.IsLinux())
         {
@@ -229,57 +230,18 @@ public sealed class LinuxBwrapSandboxBackend
                 DurationMs: sw.ElapsedMilliseconds);
         }
 
-        string? bridgeDir = null;
-        Socket? udsListener = null;
-        CancellationTokenSource? bridgeCts = null;
-        Task? bridgeTask = null;
-
         try
         {
-            var effectivePolicy = policy;
-            if (policy.NetworkMode == SandboxNetworkMode.Gateway)
-            {
-                if (policy.GatewayUri is null)
-                {
-                    return FailClosed(policy, netLabel, sw, "Gateway URI is required for --net gateway.", "Pass --gateway-url http://127.0.0.1:8787.");
-                }
-
-                if (!File.Exists("/usr/bin/socat"))
-                {
-                    return FailClosed(
-                        policy,
-                        netLabel,
-                        sw,
-                        "Cannot establish --net gateway loopback bridge inside --unshare-net without /usr/bin/socat (fail-closed; never dropping --unshare-net).",
-                        "Install socat (e.g. 'sudo apt install socat') or run with --net none.");
-                }
-
-                bridgeDir = Path.Combine(Path.GetTempPath(), $"locktier-gw-{Guid.NewGuid():N}");
-                Directory.CreateDirectory(bridgeDir);
-                File.SetUnixFileMode(bridgeDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-                var sockPath = Path.Combine(bridgeDir, "gateway.sock");
-
-                udsListener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-                udsListener.Bind(new UnixDomainSocketEndPoint(sockPath));
-                udsListener.Listen(32);
-
-                bridgeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                var targetHost = policy.GatewayUri.Host;
-                var targetPort = policy.GatewayUri.Port;
-                bridgeTask = RunUdsToLoopbackBridgeAsync(udsListener, targetHost, targetPort, bridgeCts.Token);
-
-                // Expose the UDS path to the sandboxed environment; socat is not invoked via sh -c.
-                sanitizedEnv["LOCKTIER_GATEWAY_UDS"] = sockPath;
-            }
-
             var homeDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            var bwrapArgs = BuildBwrapArguments(effectivePolicy, homeDir, gatewayBridgeDir: bridgeDir);
+            var bwrapArgs = BuildBwrapArguments(policy, homeDir);
 
             var psi = new ProcessStartInfo
             {
                 FileName = bwrapPath,
                 UseShellExecute = false,
                 WorkingDirectory = policy.WorkspaceDirectory,
+                RedirectStandardOutput = policy.CaptureOutput,
+                RedirectStandardError = policy.CaptureOutput,
             };
 
             foreach (var arg in bwrapArgs)
@@ -302,6 +264,13 @@ public sealed class LinuxBwrapSandboxBackend
             var pid = process.Id;
             var timedOut = false;
 
+            Task<string>? stdoutTask = policy.CaptureOutput
+                ? SandboxPolicyValidator.ReadBoundedStreamAsync(process.StandardOutput, ct: CancellationToken.None)
+                : null;
+            Task<string>? stderrTask = policy.CaptureOutput
+                ? SandboxPolicyValidator.ReadBoundedStreamAsync(process.StandardError, ct: CancellationToken.None)
+                : null;
+
             using var linkedCts = policy.Timeout.HasValue && policy.Timeout.Value > TimeSpan.Zero
                 ? CancellationTokenSource.CreateLinkedTokenSource(ct)
                 : null;
@@ -314,12 +283,48 @@ public sealed class LinuxBwrapSandboxBackend
             {
                 await process.WaitForExitAsync(linkedCts?.Token ?? ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            catch (OperationCanceledException)
             {
-                timedOut = true;
                 try
                 {
                     process.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                }
+
+                try
+                {
+                    using var drainCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    await process.WaitForExitAsync(drainCts.Token).ConfigureAwait(false);
+                }
+                catch
+                {
+                }
+
+                if (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+
+                timedOut = true;
+            }
+
+            string? capturedStdout = null;
+            string? capturedStderr = null;
+            if (stdoutTask is not null && stderrTask is not null)
+            {
+                try
+                {
+                    capturedStdout = await stdoutTask.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                {
+                }
+
+                try
+                {
+                    capturedStderr = await stderrTask.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
                 }
                 catch
                 {
@@ -339,7 +344,9 @@ public sealed class LinuxBwrapSandboxBackend
                 ErrorMessage: timedOut ? $"Sandboxed command exceeded timeout of {policy.Timeout?.TotalSeconds:0}s." : null,
                 Remediation: null,
                 ChildProcessId: pid,
-                DurationMs: sw.ElapsedMilliseconds);
+                DurationMs: sw.ElapsedMilliseconds,
+                StandardOutput: capturedStdout,
+                StandardError: capturedStderr);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -349,38 +356,6 @@ public sealed class LinuxBwrapSandboxBackend
                 sw,
                 $"Linux bubblewrap execution failed: {ex.Message}",
                 "Verify bubblewrap (bwrap) and unprivileged user namespaces are enabled on this kernel.");
-        }
-        finally
-        {
-            if (bridgeCts is not null)
-            {
-                await bridgeCts.CancelAsync().ConfigureAwait(false);
-                bridgeCts.Dispose();
-            }
-
-            udsListener?.Dispose();
-
-            if (bridgeTask is not null)
-            {
-                try
-                {
-                    await bridgeTask.ConfigureAwait(false);
-                }
-                catch
-                {
-                }
-            }
-
-            if (bridgeDir is not null)
-            {
-                try
-                {
-                    Directory.Delete(bridgeDir, recursive: true);
-                }
-                catch
-                {
-                }
-            }
         }
     }
 
@@ -418,13 +393,46 @@ public sealed class LinuxBwrapSandboxBackend
                 return false;
             }
 
-            var mode = File.GetUnixFileMode(path);
-            if ((mode & UnixFileMode.OtherWrite) != 0)
+            if (!TryGetLinuxOwnerUid(path, out var fileUid) || fileUid != 0)
             {
                 return false;
             }
 
-            return (mode & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0;
+            var mode = File.GetUnixFileMode(path);
+            if ((mode & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0)
+            {
+                return false;
+            }
+
+            if ((mode & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) == 0)
+            {
+                return false;
+            }
+
+            // Ensure every parent directory up to '/' is root-owned and not group/world-writable.
+            var parent = Path.GetDirectoryName(path);
+            while (!string.IsNullOrEmpty(parent))
+            {
+                if (!TryGetLinuxOwnerUid(parent, out var dirUid) || dirUid != 0)
+                {
+                    return false;
+                }
+
+                var dirMode = File.GetUnixFileMode(parent);
+                if ((dirMode & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0)
+                {
+                    return false;
+                }
+
+                if (parent == "/")
+                {
+                    break;
+                }
+
+                parent = Path.GetDirectoryName(parent);
+            }
+
+            return true;
         }
         catch
         {
@@ -432,12 +440,74 @@ public sealed class LinuxBwrapSandboxBackend
         }
     }
 
-    private static async Task RunUdsToLoopbackBridgeAsync(
+    private const int AtFdCwd = -100;
+    private const int AtSymlinkNoFollow = 0x100;
+    private const uint StatxUidMask = 0x00000008U;
+
+    private static bool TryGetLinuxOwnerUid(string path, out uint uid)
+    {
+        uid = uint.MaxValue;
+        var buf = IntPtr.Zero;
+        try
+        {
+            buf = Marshal.AllocHGlobal(256);
+            var utf8Path = System.Text.Encoding.UTF8.GetBytes(path + '\0');
+            var rc = NativeStatx(AtFdCwd, utf8Path, AtSymlinkNoFollow, StatxUidMask, buf);
+            if (rc != 0)
+            {
+                return false;
+            }
+
+            // Architecture-independent linux/stat.h struct statx offset 20 = __u32 stx_uid
+            uid = unchecked((uint)Marshal.ReadInt32(buf, 20));
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (buf != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(buf);
+            }
+        }
+    }
+
+    [DllImport("libc", EntryPoint = "statx", ExactSpelling = true)]
+    private static extern int NativeStatx(
+        int dirfd,
+        byte[] pathname,
+        int flags,
+        uint mask,
+        IntPtr statxbuf);
+
+    internal static string CreatePrivateBridgeDirectory()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            throw new PlatformNotSupportedException("Private Unix bridge directories are only supported on Linux.");
+        }
+
+        var bridgeDir = Path.Combine(Path.GetTempPath(), $"locktier-gw-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(
+            bridgeDir,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return bridgeDir;
+    }
+
+    internal static string GetLoopbackTargetHost(Uri gatewayUri) =>
+        gatewayUri.DnsSafeHost;
+
+    internal static async Task RunUdsToLoopbackBridgeAsync(
         Socket listener,
-        string targetHost,
-        int targetPort,
+        Uri gatewayUri,
         CancellationToken ct)
     {
+        var targetHost = GetLoopbackTargetHost(gatewayUri);
+        var targetPort = gatewayUri.Port;
+
         while (!ct.IsCancellationRequested)
         {
             Socket client;
@@ -460,15 +530,41 @@ public sealed class LinuxBwrapSandboxBackend
                         await upstream.ConnectAsync(targetHost, targetPort, ct).ConfigureAwait(false);
                         await using var clientStream = new NetworkStream(client, ownsSocket: false);
                         await using var upstreamStream = upstream.GetStream();
-                        var t1 = clientStream.CopyToAsync(upstreamStream, ct);
-                        var t2 = upstreamStream.CopyToAsync(clientStream, ct);
-                        await Task.WhenAny(t1, t2).ConfigureAwait(false);
+
+                        var t1 = PumpWithHalfCloseAsync(clientStream, upstreamStream, upstream.Client, ct);
+                        var t2 = PumpWithHalfCloseAsync(upstreamStream, clientStream, client, ct);
+                        await Task.WhenAll(t1, t2).ConfigureAwait(false);
                     }
                     catch
                     {
                     }
                 }
             }, ct);
+        }
+    }
+
+    private static async Task PumpWithHalfCloseAsync(
+        Stream source,
+        Stream destination,
+        Socket destinationSocket,
+        CancellationToken ct)
+    {
+        try
+        {
+            await source.CopyToAsync(destination, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+        }
+        finally
+        {
+            try
+            {
+                destinationSocket.Shutdown(SocketShutdown.Send);
+            }
+            catch
+            {
+            }
         }
     }
 }

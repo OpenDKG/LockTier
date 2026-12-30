@@ -279,7 +279,170 @@ public sealed class Wave4SandboxTests
             tempDirectory: "/private/tmp/locktier-sb-2");
 
         Assert.Contains("(deny network*)", profileGw, StringComparison.Ordinal);
-        Assert.Contains("(allow network-outbound (remote ip \"localhost:8787\"))", profileGw, StringComparison.Ordinal);
+        Assert.Contains("(allow network-outbound (remote tcp \"localhost:8787\"))", profileGw, StringComparison.Ordinal);
+        Assert.DoesNotContain("(remote ip ", profileGw, StringComparison.Ordinal);
+
+        // Hardened Seatbelt invariants: no wildcard mach-lookup, no user-preference-read,
+        // no wildcard ipc-posix-shm*, no global (allow file-read*)
+        Assert.DoesNotContain("(allow mach-lookup)\n", profileNone.Replace("\r\n", "\n"), StringComparison.Ordinal);
+        Assert.DoesNotContain("(allow user-preference-read)", profileNone, StringComparison.Ordinal);
+        Assert.DoesNotContain("(allow ipc-posix-shm*)", profileNone, StringComparison.Ordinal);
+        Assert.DoesNotContain("(allow file-read*)\n", profileNone.Replace("\r\n", "\n"), StringComparison.Ordinal);
+
+        // Explicit minimal Mach/IPC allowlist
+        Assert.Contains("(global-name \"com.apple.system.logger\")", profileNone, StringComparison.Ordinal);
+        Assert.Contains("(global-name \"com.apple.system.opendirectoryd.libinfo\")", profileNone, StringComparison.Ordinal);
+        Assert.Contains("(global-name \"com.apple.bsd.dirhelper\")", profileNone, StringComparison.Ordinal);
+        Assert.Contains("(global-name \"com.apple.system.notification_center\")", profileNone, StringComparison.Ordinal);
+        Assert.DoesNotContain("securityd", profileNone, StringComparison.Ordinal);
+        Assert.DoesNotContain("launchservicesd", profileNone, StringComparison.Ordinal);
+        Assert.DoesNotContain("nsurlsessiond", profileNone, StringComparison.Ordinal);
+        Assert.DoesNotContain("cfprefsd", profileNone, StringComparison.Ordinal);
+        Assert.DoesNotContain("pasteboard", profileNone, StringComparison.Ordinal);
+        Assert.Contains("(allow ipc-posix-shm-read-data (ipc-posix-name \"apple.shm.notification_center\"))", profileNone, StringComparison.Ordinal);
+
+        // macOS Sonoma/Sequoia cryptexes & OS runtime allowlist
+        Assert.Contains("(subpath \"/System/Volumes/Preboot/Cryptexes\")", profileNone, StringComparison.Ordinal);
+        Assert.Contains("(subpath \"/private/preboot\")", profileNone, StringComparison.Ordinal);
+        Assert.Contains("(subpath \"/private/var/db/dyld\")", profileNone, StringComparison.Ordinal);
+
+        // Defense-in-depth /System/Volumes/Data home deny
+        Assert.Contains("(subpath \"/System/Volumes/Data/Users/alice\")", profileNone, StringComparison.Ordinal);
+        Assert.Contains("(subpath \"/System/Volumes/Data/Users/alice/.ssh\")", profileNone, StringComparison.Ordinal);
+
+        // Separate profile dir != TMPDIR and profile dir is NOT granted access in the SBPL profile
+        var (profDir, tmpDir) = MacSeatbeltSandboxBackend.AllocateIsolatedDirectories("/private/tmp");
+        Assert.NotEqual(profDir, tmpDir);
+        Assert.Contains("locktier-sb-prof-", profDir, StringComparison.Ordinal);
+        Assert.Contains("locktier-sb-tmp-", tmpDir, StringComparison.Ordinal);
+        var profileWithSeparateTmp = MacSeatbeltSandboxBackend.BuildSeatbeltProfile(
+            policyNone,
+            homeDirectory: "/Users/alice",
+            tempDirectory: tmpDir);
+        Assert.Contains(tmpDir, profileWithSeparateTmp, StringComparison.Ordinal);
+        Assert.DoesNotContain(profDir, profileWithSeparateTmp, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("/home", "/home/alice")]
+    [InlineData("/Users", "/Users/alice")]
+    [InlineData(@"C:\Users", @"C:\Users\alice")]
+    public void TryValidateWorkspace_RejectsAncestorOfHomeDirectory(string candidate, string homeOverride)
+    {
+        var ok = SandboxPolicyValidator.TryValidateWorkspace(
+            candidate,
+            out _,
+            out var error,
+            requireExists: false,
+            homeDirectoryOverride: homeOverride);
+
+        Assert.False(ok);
+        Assert.Contains("home", error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("/etc")]
+    [InlineData("/usr")]
+    [InlineData("/var")]
+    [InlineData("/proc")]
+    [InlineData("/sys")]
+    [InlineData("/dev")]
+    [InlineData("/System")]
+    [InlineData("/Library")]
+    [InlineData(@"C:\Windows")]
+    [InlineData(@"C:\ProgramData")]
+    [InlineData(@"C:\Program Files")]
+    [InlineData(@"C:\Program Files (x86)")]
+    public void TryValidateWorkspace_RejectsTopLevelSystemDirectories(string sysDir)
+    {
+        var ok = SandboxPolicyValidator.TryValidateWorkspace(
+            sysDir,
+            out _,
+            out var error,
+            requireExists: false);
+
+        Assert.False(ok);
+        Assert.Contains("system", error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void BuildSanitizedEnvironment_ExpandedSecretScrubbing_AndUnixCaseSensitiveProxyPreservation()
+    {
+        var source = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["PATH"] = "/usr/bin",
+            ["MY_AUTHTOKEN"] = "auth-1",
+            ["CUSTOM_ACCESS_KEY_ID"] = "akid-1",
+            ["APP_CONNECTION_STRING"] = "Server=x;Password=y",
+            ["DB_CONNSTR"] = "Server=x;Password=y",
+            ["GPG_PASSPHRASE"] = "passphrase",
+            ["SENTRY_DSN"] = "https://abc@sentry.io/1",
+            ["SLACK_WEBHOOK_URL"] = "https://hooks.slack.com/services/1/2/3",
+            ["REDIS_URL"] = "redis://:secret@localhost:6379",
+            ["MONGO_URI"] = "mongodb://user:pass@localhost",
+            ["MONGODB_URI"] = "mongodb+srv://user:pass@cluster",
+            ["POSTGRES_URL"] = "postgres://user:pass@localhost/db",
+            ["MYSQL_URL"] = "mysql://user:pass@localhost/db",
+            ["KUBECONFIG"] = "/home/alice/.kube/config",
+            ["DOCKER_CONFIG"] = "/home/alice/.docker",
+            ["SSH_AUTH_SOCK"] = "/tmp/ssh-agent.sock",
+        };
+
+        var policy = new SandboxPolicy(
+            WorkspaceDirectory: "/tmp/project",
+            Command: "env",
+            Arguments: [],
+            NetworkMode: SandboxNetworkMode.Gateway,
+            GatewayUri: new Uri("http://127.0.0.1:8787"));
+
+        var unixSanitized = SandboxPolicyValidator.BuildSanitizedEnvironment(
+            source,
+            policy,
+            keyComparerOverride: StringComparer.Ordinal);
+
+        // Expanded secrets scrubbed
+        foreach (var secretKey in source.Keys.Where(k => k != "PATH"))
+        {
+            Assert.DoesNotContain(secretKey, unixSanitized.Keys);
+        }
+
+        // Case-sensitive Unix proxy vars: both UPPERCASE and lowercase coexist without overwriting
+        Assert.Equal("http://127.0.0.1:8787", unixSanitized["HTTP_PROXY"]);
+        Assert.Equal("http://127.0.0.1:8787", unixSanitized["http_proxy"]);
+        Assert.Equal("http://127.0.0.1:8787", unixSanitized["HTTPS_PROXY"]);
+        Assert.Equal("http://127.0.0.1:8787", unixSanitized["https_proxy"]);
+        Assert.Equal("http://127.0.0.1:8787", unixSanitized["ALL_PROXY"]);
+        Assert.Equal("http://127.0.0.1:8787", unixSanitized["all_proxy"]);
+        Assert.Equal("localhost,127.0.0.1,::1", unixSanitized["NO_PROXY"]);
+        Assert.Equal("localhost,127.0.0.1,::1", unixSanitized["no_proxy"]);
+    }
+
+    [Fact]
+    public async Task Runner_RejectsNullByteInCommandOrArguments()
+    {
+        Assert.False(SandboxPolicyValidator.TryValidateCommand("echo\0evil", out _));
+        Assert.False(SandboxPolicyValidator.TryValidateArguments(["ok", "bad\0arg"], out var argError));
+        Assert.Contains("NUL", argError, StringComparison.OrdinalIgnoreCase);
+
+        var tempWorkspace = CreateTempWorkspace();
+        try
+        {
+            var runner = new OsNativeSandboxRunner();
+            var policy = new SandboxPolicy(
+                WorkspaceDirectory: tempWorkspace,
+                Command: "echo",
+                Arguments: ["hello\0world"]);
+
+            var result = await runner.RunAsync(policy, ct: CancellationToken.None);
+            Assert.Equal(2, result.ExitCode);
+            Assert.True(result.FailedClosed);
+            Assert.False(result.Sandboxed);
+            Assert.Contains("NUL", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            CleanupDir(tempWorkspace);
+        }
     }
 
     [Fact]
@@ -299,7 +462,8 @@ public sealed class Wave4SandboxTests
         var argv = LinuxBwrapSandboxBackend.BuildBwrapArguments(
             policy,
             homeDirectory: "/home/alice",
-            pathExists: existingPaths.Contains);
+            pathExists: existingPaths.Contains,
+            gatewayBridgeDir: "/tmp/locktier-gw-test");
 
         Assert.Contains("--die-with-parent", argv);
         Assert.Contains("--new-session", argv);
@@ -307,6 +471,30 @@ public sealed class Wave4SandboxTests
         Assert.Contains("--unshare-ipc", argv);
         Assert.Contains("--unshare-uts", argv);
         Assert.Contains("--unshare-net", argv);
+
+        // --cap-drop ALL must be present
+        var capDropIdx = -1;
+        for (var i = 0; i < argv.Count - 1; i++)
+        {
+            if (argv[i] == "--cap-drop" && argv[i + 1] == "ALL")
+            {
+                capDropIdx = i;
+                break;
+            }
+        }
+        Assert.True(capDropIdx >= 0, "Expected --cap-drop ALL in bwrap arguments.");
+
+        // Bridge dir mounted read-only (--ro-bind), never writable --bind
+        var roBridgeIdx = -1;
+        for (var i = 0; i < argv.Count - 2; i++)
+        {
+            if (argv[i] == "--ro-bind" && argv[i + 1] == "/tmp/locktier-gw-test" && argv[i + 2] == "/tmp/locktier-gw-test")
+            {
+                roBridgeIdx = i;
+                break;
+            }
+        }
+        Assert.True(roBridgeIdx >= 0, "Expected --ro-bind for gateway bridge dir in bwrap arguments.");
 
         // No shell wrapper
         Assert.DoesNotContain("/bin/sh", argv);
@@ -377,6 +565,52 @@ public sealed class Wave4SandboxTests
         Assert.Equal(2, result.ExitCode);
         Assert.True(result.FailedClosed);
         Assert.False(result.Sandboxed);
+    }
+
+    [Fact]
+    public async Task LinuxBwrap_TrustedPathValidation_AndFailClosedGateway()
+    {
+        // Reject untrusted PATH hijacking even if /tmp/evil/bwrap exists and claims to be safe
+        var hijacked = LinuxBwrapSandboxBackend.ResolveBwrapPath(
+            fileExists: p => p == "/tmp/evil/bwrap",
+            isSafeExecutable: _ => true,
+            pathEnvOverride: "/tmp/evil:/usr/local/bin");
+        Assert.Null(hijacked);
+
+        // Accept trusted system path when safe
+        var trusted = LinuxBwrapSandboxBackend.ResolveBwrapPath(
+            fileExists: p => p == "/usr/sbin/bwrap",
+            isSafeExecutable: p => p == "/usr/sbin/bwrap");
+        Assert.Equal("/usr/sbin/bwrap", trusted);
+
+        // IPv6 DnsSafeHost strips brackets
+        Assert.Equal("::1", LinuxBwrapSandboxBackend.GetLoopbackTargetHost(new Uri("http://[::1]:8787")));
+
+        // ProbeCapabilities honestly reports SupportsNetworkGateway == false
+        var backend = new LinuxBwrapSandboxBackend();
+        var cap = backend.ProbeCapabilities(bwrapPathOverride: "/usr/bin/bwrap");
+        Assert.True(cap.SandboxAvailable);
+        Assert.True(cap.SupportsNetworkNone);
+        Assert.False(cap.SupportsNetworkGateway);
+
+        // ExecuteAsync with --net gateway fails closed with exit code 2
+        var gwPolicy = new SandboxPolicy(
+            WorkspaceDirectory: "/tmp/demo",
+            Command: "/bin/true",
+            Arguments: [],
+            NetworkMode: SandboxNetworkMode.Gateway,
+            GatewayUri: new Uri("http://127.0.0.1:8787"));
+
+        var gwResult = await backend.ExecuteAsync(
+            gwPolicy,
+            new Dictionary<string, string>(),
+            bwrapPathOverride: "/usr/bin/bwrap",
+            ct: CancellationToken.None);
+
+        Assert.Equal(2, gwResult.ExitCode);
+        Assert.True(gwResult.FailedClosed);
+        Assert.False(gwResult.Sandboxed);
+        Assert.Contains("gateway", gwResult.ErrorMessage, StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]
@@ -540,7 +774,8 @@ public sealed class Wave4SandboxTests
                     Command: "/usr/bin/env",
                     Arguments: [],
                     AllowedEnvironmentVariables: ["EXPLICIT_ALLOWED_KEY"],
-                    Timeout: TimeSpan.FromSeconds(15));
+                    Timeout: TimeSpan.FromSeconds(15),
+                    CaptureOutput: true);
             }
 
             var result = await runner.RunAsync(policy, sourceEnv, CancellationToken.None);
@@ -550,10 +785,110 @@ public sealed class Wave4SandboxTests
             Assert.False(result.FailedClosed);
             Assert.False(result.TimedOut);
             Assert.NotNull(result.ChildProcessId);
+
+            if (!OperatingSystem.IsWindows())
+            {
+                Assert.NotNull(result.StandardOutput);
+                Assert.DoesNotContain("OPENAI_API_KEY=", result.StandardOutput, StringComparison.Ordinal);
+                Assert.Contains("VAULT_TEST_TOKEN=lt_vault_demo_placeholder", result.StandardOutput, StringComparison.Ordinal);
+                Assert.Contains("EXPLICIT_ALLOWED_KEY=allowed-secret-ok", result.StandardOutput, StringComparison.Ordinal);
+            }
         }
         finally
         {
             CleanupDir(tempWorkspace);
+        }
+    }
+
+    [Fact]
+    public async Task RealExecution_UnixSandbox_EnforcesHomeReadDenialOutsideWriteDenialAndNetNone()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var runner = new OsNativeSandboxRunner();
+        var cap = runner.ProbeCapabilities();
+        if (!cap.SandboxAvailable)
+        {
+            return;
+        }
+
+        var tempWorkspace = CreateTempWorkspace();
+        var outsideDir = CreateTempWorkspace();
+        var homeDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var homeCanaryFile = Path.Combine(homeDir, $".locktier-sb-canary-{Guid.NewGuid():N}");
+        var outsideProbeFile = Path.Combine(outsideDir, "escape-write.txt");
+
+        try
+        {
+            await File.WriteAllTextAsync(homeCanaryFile, "LOCKTIER_SECRET_HOME_CANARY_999");
+
+            // 1. $HOME read denial: reading a file in $HOME must fail (or see empty tmpfs on Linux)
+            var homeReadPolicy = new SandboxPolicy(
+                WorkspaceDirectory: tempWorkspace,
+                Command: "/bin/cat",
+                Arguments: [homeCanaryFile],
+                NetworkMode: SandboxNetworkMode.None,
+                Timeout: TimeSpan.FromSeconds(15),
+                CaptureOutput: true);
+
+            var homeReadResult = await runner.RunAsync(homeReadPolicy, ct: CancellationToken.None);
+            Assert.NotEqual(0, homeReadResult.ExitCode);
+            Assert.DoesNotContain("LOCKTIER_SECRET_HOME_CANARY_999", homeReadResult.StandardOutput ?? string.Empty, StringComparison.Ordinal);
+
+            // 2. Outside-workspace write denial: writing outside workspace must fail
+            var outsideWritePolicy = new SandboxPolicy(
+                WorkspaceDirectory: tempWorkspace,
+                Command: "/bin/sh",
+                Arguments: ["-c", $"echo escaped > \"{outsideProbeFile}\""],
+                NetworkMode: SandboxNetworkMode.None,
+                Timeout: TimeSpan.FromSeconds(15),
+                CaptureOutput: true);
+
+            var outsideWriteResult = await runner.RunAsync(outsideWritePolicy, ct: CancellationToken.None);
+            Assert.NotEqual(0, outsideWriteResult.ExitCode);
+            Assert.False(File.Exists(outsideProbeFile));
+
+            // 3. --net none blocking: outbound network connection must fail
+            var netCheckCmd = File.Exists("/usr/bin/python3")
+                ? ("/usr/bin/python3", new[]
+                {
+                    "-c",
+                    "import socket, sys; s = socket.socket(); s.settimeout(2); s.connect(('1.1.1.1', 443)); sys.exit(0)",
+                })
+                : ("/usr/bin/curl", new[] { "-fsS", "--max-time", "2", "https://1.1.1.1/" });
+
+            if (File.Exists(netCheckCmd.Item1))
+            {
+                var netNonePolicy = new SandboxPolicy(
+                    WorkspaceDirectory: tempWorkspace,
+                    Command: netCheckCmd.Item1,
+                    Arguments: netCheckCmd.Item2,
+                    NetworkMode: SandboxNetworkMode.None,
+                    Timeout: TimeSpan.FromSeconds(15),
+                    CaptureOutput: true);
+
+                var netNoneResult = await runner.RunAsync(netNonePolicy, ct: CancellationToken.None);
+                Assert.NotEqual(0, netNoneResult.ExitCode);
+            }
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(homeCanaryFile))
+                {
+                    File.Delete(homeCanaryFile);
+                }
+            }
+            catch
+            {
+            }
+
+            CleanupDir(tempWorkspace);
+            CleanupDir(outsideDir);
         }
     }
 

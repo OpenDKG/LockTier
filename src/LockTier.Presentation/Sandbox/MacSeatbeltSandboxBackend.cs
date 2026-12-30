@@ -1,18 +1,85 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace LockTier.Presentation.Sandbox;
 
 /// <summary>
 /// macOS OS-native sandbox backend using <c>/usr/bin/sandbox-exec</c> with dynamically generated
-/// <c>0600</c> SBPL profiles enforcing <c>(deny default)</c>, strict workspace-only writes,
-/// credential-store denies, and zero-egress or loopback-gateway-pinned network rules.
+/// <c>0600</c> SBPL profiles enforcing <c>(deny default)</c>, minimal Mach/IPC allowlists,
+/// read-only OS runtime allowlist (including Sonoma/Sequoia cryptexes), strict workspace-only
+/// writes, credential-store denies (including <c>/System/Volumes/Data</c>), and zero-egress or
+/// loopback-gateway TCP network rules.
 /// </summary>
 public sealed class MacSeatbeltSandboxBackend
 {
     private const string DefaultSandboxExecPath = "/usr/bin/sandbox-exec";
+
+    private static readonly string[] AllowedMachServices =
+    [
+        "com.apple.system.logger",
+        "com.apple.system.opendirectoryd.libinfo",
+        "com.apple.bsd.dirhelper",
+        "com.apple.system.notification_center",
+    ];
+
+    private static readonly string[] ReadOnlyOsRuntimeSubpaths =
+    [
+        "/System",
+        "/System/Volumes/Preboot/Cryptexes",
+        "/private/preboot",
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/Library/Frameworks",
+        "/Library/Apple",
+        "/opt/homebrew",
+        "/private/var/db/dyld",
+        "/private/var/db/timezone",
+        "/private/etc/ssl",
+    ];
+
+    private static readonly string[] ExecutableOsRuntimeSubpaths =
+    [
+        "/System",
+        "/System/Volumes/Preboot/Cryptexes",
+        "/private/preboot",
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/Library/Frameworks",
+        "/Library/Apple",
+        "/opt/homebrew",
+        "/private/var/db/dyld",
+    ];
+
+    private static readonly string[] ReadOnlyOsRuntimeLiterals =
+    [
+        "/private/etc/localtime",
+        "/dev/null",
+        "/dev/urandom",
+        "/dev/random",
+        "/dev/zero",
+        "/dev/tty",
+        "/dev/autofs_nowait",
+        "/dev/dtracehelper",
+    ];
+
+    private static readonly string[] SensitiveHomeRelativeSubpaths =
+    [
+        ".ssh",
+        ".aws",
+        ".gnupg",
+        ".kube",
+        "Library/Keychains",
+        "Library/Application Support/Google/Chrome",
+        "Library/Application Support/Microsoft Edge",
+        "Library/Application Support/BraveSoftware",
+        "Library/Application Support/Firefox",
+        "Library/Safari",
+    ];
 
     /// <summary>
     /// Validates and escapes a string literal for inclusion inside an SBPL double-quoted string.
@@ -49,9 +116,11 @@ public sealed class MacSeatbeltSandboxBackend
 
     /// <summary>
     /// Generates a strict macOS Seatbelt (SBPL) profile enforcing <c>(deny default)</c>,
-    /// read-only OS runtime access, read/write access limited to <paramref name="policy"/>
-    /// workspace and <paramref name="tempDirectory"/>, explicit denies on sensitive credential
-    /// stores, and network isolation (<c>--net none</c> or localhost gateway port pin).
+    /// minimal explicit Mach/IPC allowlists, explicit read-only OS runtime allowlist (including
+    /// Sonoma/Sequoia cryptexes), read/write access limited to <paramref name="policy"/>
+    /// workspace and <paramref name="tempDirectory"/>, explicit denies on <c>$HOME</c>,
+    /// <c>/System/Volumes/Data/$HOME</c>, and sensitive credential stores, and network isolation
+    /// (<c>--net none</c> or localhost TCP gateway port pin).
     /// </summary>
     public static string BuildSeatbeltProfile(
         SandboxPolicy policy,
@@ -61,32 +130,68 @@ public sealed class MacSeatbeltSandboxBackend
         ArgumentNullException.ThrowIfNull(policy);
 
         var safeWorkspace = EscapeSbplString(policy.WorkspaceDirectory.TrimEnd('/'));
-        var safeHome = EscapeSbplString(homeDirectory.TrimEnd('/'));
+        var canonicalWorkspace = EscapeSbplString(CanonicalizeMacOsPath(policy.WorkspaceDirectory).TrimEnd('/'));
+        var safeHome = EscapeSbplString(CanonicalizeMacOsPath(homeDirectory).TrimEnd('/'));
+        var dataVolumeHome = safeHome.StartsWith("/System/Volumes/Data/", StringComparison.Ordinal)
+            ? safeHome
+            : EscapeSbplString("/System/Volumes/Data" + safeHome);
         var safeTemp = EscapeSbplString(tempDirectory.TrimEnd('/'));
-        var canonicalWorkspace = CanonicalizeMacOsSystemPrefix(safeWorkspace);
-        var canonicalTemp = CanonicalizeMacOsSystemPrefix(safeTemp);
+        var canonicalTemp = EscapeSbplString(CanonicalizeMacOsPath(tempDirectory).TrimEnd('/'));
 
-        var sb = new StringBuilder(2048);
+        var sb = new StringBuilder(4096);
         sb.AppendLine("(version 1)");
         sb.AppendLine("(deny default)");
         sb.AppendLine();
-        sb.AppendLine(";; Process lifecycle & basic POSIX/Mach runtime");
+        sb.AppendLine(";; Process lifecycle & minimal POSIX/Mach runtime");
         sb.AppendLine("(allow process-exec)");
         sb.AppendLine("(allow process-fork)");
         sb.AppendLine("(allow process-info* (target self))");
         sb.AppendLine("(allow signal (target self))");
         sb.AppendLine("(allow sysctl-read)");
-        sb.AppendLine("(allow mach-lookup)");
-        sb.AppendLine("(allow ipc-posix-shm*)");
-        sb.AppendLine("(allow user-preference-read)");
+        sb.AppendLine("(allow mach-lookup");
+        foreach (var svc in AllowedMachServices)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $"    (global-name \"{svc}\")");
+        }
+
+        sb.AppendLine(")");
+        sb.AppendLine("(allow ipc-posix-shm-read-data (ipc-posix-name \"apple.shm.notification_center\"))");
         sb.AppendLine("(allow file-read-metadata)");
-        sb.AppendLine("(allow file-map-executable)");
         sb.AppendLine("(allow file-ioctl (literal \"/dev/tty\") (literal \"/dev/dtracehelper\"))");
         sb.AppendLine();
-        sb.AppendLine(";; Read-only OS runtime (dyld cryptexes, system libs, frameworks) while hiding $HOME");
-        sb.AppendLine("(allow file-read*)");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"(deny file-read* (subpath \"{safeHome}\"))");
+        sb.AppendLine(";; Executable mapping scoped strictly to read-only OS runtime paths");
+        sb.AppendLine("(allow file-map-executable");
+        foreach (var path in ExecutableOsRuntimeSubpaths)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{path}\")");
+        }
+
+        sb.AppendLine(")");
+        sb.AppendLine();
+        sb.AppendLine(";; Default-deny reads with explicit read-only OS runtime allowlist (including cryptexes)");
+        sb.AppendLine("(allow file-read*");
+        foreach (var path in ReadOnlyOsRuntimeSubpaths)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{path}\")");
+        }
+
+        foreach (var lit in ReadOnlyOsRuntimeLiterals)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $"    (literal \"{lit}\")");
+        }
+
+        sb.AppendLine(")");
         sb.AppendLine("(allow file-write* (literal \"/dev/null\") (literal \"/dev/tty\") (literal \"/dev/zero\"))");
+        sb.AppendLine();
+        sb.AppendLine(";; Explicitly deny $HOME and /System/Volumes/Data$HOME before granting workspace/temp");
+        sb.AppendLine("(deny file-read*");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}\")");
+        if (!string.Equals(dataVolumeHome, safeHome, StringComparison.Ordinal))
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{dataVolumeHome}\")");
+        }
+
+        sb.AppendLine(")");
         sb.AppendLine();
         sb.AppendLine(";; Read/write restricted strictly to workspace and dedicated temp directory");
         sb.AppendLine("(allow file-read*");
@@ -118,29 +223,9 @@ public sealed class MacSeatbeltSandboxBackend
 
         sb.AppendLine(")");
         sb.AppendLine();
-        sb.AppendLine(";; Explicit deny on sensitive credential stores, keychains, and browser profiles");
-        sb.AppendLine("(deny file-read*");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/.ssh\")");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/.aws\")");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/.gnupg\")");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/.kube\")");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/Library/Keychains\")");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/Library/Application Support/Google/Chrome\")");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/Library/Application Support/Microsoft Edge\")");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/Library/Application Support/BraveSoftware\")");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/Library/Application Support/Firefox\")");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/Library/Safari\"))");
-        sb.AppendLine("(deny file-write*");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/.ssh\")");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/.aws\")");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/.gnupg\")");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/.kube\")");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/Library/Keychains\")");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/Library/Application Support/Google/Chrome\")");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/Library/Application Support/Microsoft Edge\")");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/Library/Application Support/BraveSoftware\")");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/Library/Application Support/Firefox\")");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/Library/Safari\"))");
+        sb.AppendLine(";; Explicit defense-in-depth deny on sensitive credential stores, keychains, and browser profiles");
+        AppendCredentialDenies(sb, "file-read*", safeHome, dataVolumeHome);
+        AppendCredentialDenies(sb, "file-write*", safeHome, dataVolumeHome);
         sb.AppendLine();
         sb.AppendLine(";; Network isolation");
         sb.AppendLine("(deny network*)");
@@ -152,20 +237,85 @@ public sealed class MacSeatbeltSandboxBackend
                 throw new ArgumentException("A valid loopback GatewayUri is required when NetworkMode is Gateway.", nameof(policy));
             }
 
-            sb.AppendLine(CultureInfo.InvariantCulture, $"(allow network-outbound (remote ip \"localhost:{policy.GatewayUri.Port}\"))");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"(allow network-outbound (remote tcp \"localhost:{policy.GatewayUri.Port}\"))");
         }
 
         return sb.ToString();
     }
 
-    private static string CanonicalizeMacOsSystemPrefix(string path)
+    private static void AppendCredentialDenies(
+        StringBuilder sb,
+        string operation,
+        string safeHome,
+        string dataVolumeHome)
     {
-        if (path.StartsWith("/var/", StringComparison.Ordinal))
+        sb.AppendLine(CultureInfo.InvariantCulture, $"(deny {operation}");
+        foreach (var rel in SensitiveHomeRelativeSubpaths)
         {
-            return "/private" + path;
+            sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeHome}/{rel}\")");
+            if (!string.Equals(dataVolumeHome, safeHome, StringComparison.Ordinal))
+            {
+                sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{dataVolumeHome}/{rel}\")");
+            }
         }
 
-        if (path.StartsWith("/tmp/", StringComparison.Ordinal))
+        sb.AppendLine(")");
+    }
+
+    internal static string CanonicalizeMacOsPath(string path)
+    {
+        if (string.IsNullOrEmpty(path))
+        {
+            return path;
+        }
+
+        if (OperatingSystem.IsMacOS())
+        {
+            var resolved = TryRealPathMacOs(path);
+            if (!string.IsNullOrEmpty(resolved))
+            {
+                return resolved;
+            }
+        }
+
+        return CanonicalizeMacOsSystemPrefix(path);
+    }
+
+    private static string? TryRealPathMacOs(string path)
+    {
+        var ptr = IntPtr.Zero;
+        try
+        {
+            var utf8Path = Encoding.UTF8.GetBytes(path + '\0');
+            ptr = NativeRealPath(utf8Path, IntPtr.Zero);
+            return ptr == IntPtr.Zero ? null : Marshal.PtrToStringUTF8(ptr);
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (ptr != IntPtr.Zero)
+            {
+                NativeFree(ptr);
+            }
+        }
+    }
+
+    [DllImport("libSystem.dylib", EntryPoint = "realpath", ExactSpelling = true)]
+    private static extern IntPtr NativeRealPath(
+        byte[] path,
+        IntPtr resolvedPath);
+
+    [DllImport("libSystem.dylib", EntryPoint = "free", ExactSpelling = true)]
+    private static extern void NativeFree(IntPtr ptr);
+
+    private static string CanonicalizeMacOsSystemPrefix(string path)
+    {
+        if (path.StartsWith("/var/", StringComparison.Ordinal) ||
+            path.StartsWith("/tmp/", StringComparison.Ordinal) ||
+            path.StartsWith("/etc/", StringComparison.Ordinal))
         {
             return "/private" + path;
         }
@@ -208,6 +358,14 @@ public sealed class MacSeatbeltSandboxBackend
             Remediation: null);
     }
 
+    internal static (string ProfileDir, string TempDir) AllocateIsolatedDirectories(string? baseTempPath = null)
+    {
+        var root = (string.IsNullOrWhiteSpace(baseTempPath) ? Path.GetTempPath() : baseTempPath).TrimEnd('/', '\\');
+        var profileDir = $"{root}/locktier-sb-prof-{Guid.NewGuid():N}";
+        var tempDir = $"{root}/locktier-sb-tmp-{Guid.NewGuid():N}";
+        return (profileDir, tempDir);
+    }
+
     /// <summary>Executes <paramref name="policy"/> under macOS <c>sandbox-exec</c>, failing closed if unavailable.</summary>
     public async Task<SandboxExecutionResult> ExecuteAsync(
         SandboxPolicy policy,
@@ -239,20 +397,30 @@ public sealed class MacSeatbeltSandboxBackend
                 DurationMs: sw.ElapsedMilliseconds);
         }
 
-        var tempDir = Path.Combine(Path.GetTempPath(), $"locktier-sb-{Guid.NewGuid():N}");
-        var profilePath = Path.Combine(tempDir, "profile.sb");
+        var (profileDir, tempDir) = AllocateIsolatedDirectories();
+        var profilePath = Path.Combine(profileDir, "profile.sb");
 
         try
         {
-            Directory.CreateDirectory(tempDir);
-            File.SetUnixFileMode(tempDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            const UnixFileMode dirMode0700 = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+            Directory.CreateDirectory(profileDir, dirMode0700);
+            Directory.CreateDirectory(tempDir, dirMode0700);
 
             var homeDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             var profileContent = BuildSeatbeltProfile(policy, homeDir, tempDir);
 
-            await File.WriteAllTextAsync(profilePath, profileContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), ct)
-                .ConfigureAwait(false);
-            File.SetUnixFileMode(profilePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            var streamOptions = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+            };
+            await using (var fs = new FileStream(profilePath, streamOptions))
+            await using (var writer = new StreamWriter(fs, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
+            {
+                await writer.WriteAsync(profileContent.AsMemory(), ct).ConfigureAwait(false);
+            }
 
             sanitizedEnv["TMPDIR"] = tempDir;
 
@@ -261,6 +429,8 @@ public sealed class MacSeatbeltSandboxBackend
                 FileName = sandboxExecPath,
                 UseShellExecute = false,
                 WorkingDirectory = policy.WorkspaceDirectory,
+                RedirectStandardOutput = policy.CaptureOutput,
+                RedirectStandardError = policy.CaptureOutput,
             };
 
             psi.ArgumentList.Add("-f");
@@ -299,6 +469,13 @@ public sealed class MacSeatbeltSandboxBackend
             var pid = process.Id;
             var timedOut = false;
 
+            Task<string>? stdoutTask = policy.CaptureOutput
+                ? SandboxPolicyValidator.ReadBoundedStreamAsync(process.StandardOutput, ct: CancellationToken.None)
+                : null;
+            Task<string>? stderrTask = policy.CaptureOutput
+                ? SandboxPolicyValidator.ReadBoundedStreamAsync(process.StandardError, ct: CancellationToken.None)
+                : null;
+
             using var linkedCts = policy.Timeout.HasValue && policy.Timeout.Value > TimeSpan.Zero
                 ? CancellationTokenSource.CreateLinkedTokenSource(ct)
                 : null;
@@ -311,12 +488,48 @@ public sealed class MacSeatbeltSandboxBackend
             {
                 await process.WaitForExitAsync(linkedCts?.Token ?? ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            catch (OperationCanceledException)
             {
-                timedOut = true;
                 try
                 {
                     process.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                }
+
+                try
+                {
+                    using var drainCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    await process.WaitForExitAsync(drainCts.Token).ConfigureAwait(false);
+                }
+                catch
+                {
+                }
+
+                if (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+
+                timedOut = true;
+            }
+
+            string? capturedStdout = null;
+            string? capturedStderr = null;
+            if (stdoutTask is not null && stderrTask is not null)
+            {
+                try
+                {
+                    capturedStdout = await stdoutTask.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                {
+                }
+
+                try
+                {
+                    capturedStderr = await stderrTask.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
                 }
                 catch
                 {
@@ -336,7 +549,9 @@ public sealed class MacSeatbeltSandboxBackend
                 ErrorMessage: timedOut ? $"Sandboxed command exceeded timeout of {policy.Timeout?.TotalSeconds:0}s." : null,
                 Remediation: null,
                 ChildProcessId: pid,
-                DurationMs: sw.ElapsedMilliseconds);
+                DurationMs: sw.ElapsedMilliseconds,
+                StandardOutput: capturedStdout,
+                StandardError: capturedStderr);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -361,6 +576,17 @@ public sealed class MacSeatbeltSandboxBackend
                 if (File.Exists(profilePath))
                 {
                     File.Delete(profilePath);
+                }
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                if (Directory.Exists(profileDir))
+                {
+                    Directory.Delete(profileDir, recursive: true);
                 }
             }
             catch
