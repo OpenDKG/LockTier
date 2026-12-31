@@ -705,14 +705,38 @@ public sealed partial class DkgMemoryClient : IDisposable
 
         try
         {
-            using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
-            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            var body = await ReadBoundedResponseStringAsync(response.Content, 4 * 1024 * 1024, cancellationToken).ConfigureAwait(false);
             return new HttpCallResult(true, (int)response.StatusCode, response.IsSuccessStatusCode, body, string.Empty);
         }
-        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or IOException)
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or IOException or InvalidDataException)
         {
             return new HttpCallResult(false, 0, false, string.Empty, $"DKG node unreachable: {exception.Message}");
         }
+    }
+
+    private static async Task<string> ReadBoundedResponseStringAsync(HttpContent content, int maxBytes, CancellationToken ct)
+    {
+        if (content.Headers.ContentLength is > 0 && content.Headers.ContentLength.Value > maxBytes)
+        {
+            throw new InvalidDataException($"DKG response exceeds {maxBytes} byte limit.");
+        }
+
+        await using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var ms = new MemoryStream();
+        var buffer = new byte[16384];
+        int read;
+        while ((read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        {
+            if (ms.Length + read > maxBytes)
+            {
+                throw new InvalidDataException($"DKG response exceeded {maxBytes} byte limit.");
+            }
+
+            ms.Write(buffer, 0, read);
+        }
+
+        return Encoding.UTF8.GetString(ms.ToArray());
     }
 
     private static List<DkgMemoryQueryMatch> ParseQueryMatches(string responseBody)

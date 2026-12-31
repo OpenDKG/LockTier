@@ -532,6 +532,11 @@ public sealed partial class ThreatShieldPageViewModel
                 return false;
             }
 
+            if (_pushedFlagsSession.Count > 1024)
+            {
+                _pushedFlagsSession.Clear();
+            }
+
             if (!_pushedFlagsSession.TryAdd(match.Indicator, 0))
             {
                 return false;

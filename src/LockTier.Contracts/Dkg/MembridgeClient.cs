@@ -273,9 +273,9 @@ public sealed class MembridgeClient : IDisposable
             message.Content = new StringContent(json, Encoding.UTF8, "application/json");
         }
 
-        using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseContentRead, cancellationToken)
+        using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
             .ConfigureAwait(false);
-        var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        var body = await ReadBoundedResponseStringAsync(response.Content, 4 * 1024 * 1024, cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
             throw new HttpRequestException(
@@ -286,6 +286,30 @@ public sealed class MembridgeClient : IDisposable
 
         return JsonSerializer.Deserialize<T>(body, JsonOptions)
                ?? throw new InvalidDataException("membridged returned an empty JSON response.");
+    }
+
+    private static async Task<string> ReadBoundedResponseStringAsync(HttpContent content, int maxBytes, CancellationToken ct)
+    {
+        if (content.Headers.ContentLength is > 0 && content.Headers.ContentLength.Value > maxBytes)
+        {
+            throw new InvalidDataException($"membridged response exceeds {maxBytes} byte limit.");
+        }
+
+        await using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var ms = new MemoryStream();
+        var buffer = new byte[16384];
+        int read;
+        while ((read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        {
+            if (ms.Length + read > maxBytes)
+            {
+                throw new InvalidDataException($"membridged response exceeded {maxBytes} byte limit.");
+            }
+
+            ms.Write(buffer, 0, read);
+        }
+
+        return Encoding.UTF8.GetString(ms.ToArray());
     }
 
     public void Dispose()

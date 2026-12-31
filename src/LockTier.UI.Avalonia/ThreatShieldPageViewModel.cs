@@ -884,6 +884,12 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
         _quarantineStore.Updated -= OnQuarantineStoreUpdated;
         _seenLanAttempts.Clear();
         _wormAlertCooldown.Clear();
+        _communityFlagCooldown.Clear();
+        _pushedFlagsSession.Clear();
+        _hashedOutboundPaths.Clear();
+        _seenEndpoints.Clear();
+        _authenticodeCache.Clear();
+        _inspectedPids.Clear();
         _serviceRuntimeGuardsProbeGate.Dispose();
         _serviceRuntimeGuardsPollGate.Dispose();
         _http.Dispose();

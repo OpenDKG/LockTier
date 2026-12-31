@@ -114,6 +114,15 @@ public sealed partial class ThreatShieldPageViewModel
             {
                 if (!_communityFlagCooldown.TryGetValue(indicator, out var flagUntil) || flagUntil <= now)
                 {
+                    if (_communityFlagCooldown.Count > 1024)
+                    {
+                        foreach (var kv in _communityFlagCooldown)
+                        {
+                            if (kv.Value <= now) _communityFlagCooldown.TryRemove(kv.Key, out _);
+                        }
+                        if (_communityFlagCooldown.Count > 1024) _communityFlagCooldown.Clear();
+                    }
+
                     _communityFlagCooldown[indicator] = now.AddMinutes(60);
                     _auditStore.RecordHit(
                         indicator,
@@ -181,6 +190,15 @@ public sealed partial class ThreatShieldPageViewModel
                 PersistenceAndHostsGuard.IsHighRiskTarget(appPath) &&
                 (!_hashedOutboundPaths.TryGetValue(appPath, out var hashUntil) || hashUntil <= now))
             {
+                if (_hashedOutboundPaths.Count > 1024)
+                {
+                    foreach (var kv in _hashedOutboundPaths)
+                    {
+                        if (kv.Value <= now) _hashedOutboundPaths.TryRemove(kv.Key, out _);
+                    }
+                    if (_hashedOutboundPaths.Count > 1024) _hashedOutboundPaths.Clear();
+                }
+
                 _hashedOutboundPaths[appPath] = now.AddMinutes(30);
                 var capturedPath = appPath;
                 var capturedName = appName;
@@ -1012,6 +1030,7 @@ public sealed partial class ThreatShieldPageViewModel
             if (OperatingSystem.IsMacOS())
             {
                 if (!CmdLineQueryGate.Wait(0)) return null;
+                int? psPid = null;
                 try
                 {
                     using var ps = new Process();
@@ -1024,17 +1043,30 @@ public sealed partial class ThreatShieldPageViewModel
                         CreateNoWindow = true,
                     };
                     if (!ps.Start()) return null;
+                    psPid = ps.Id;
                     if (OwnHelperPids.Count > 512)
                     {
                         OwnHelperPids.Clear();
                     }
-                    OwnHelperPids[ps.Id] = 0;
-                    var output = ps.StandardOutput.ReadToEnd();
-                    ps.WaitForExit(1500);
+                    OwnHelperPids[psPid.Value] = 0;
+                    var readTask = ps.StandardOutput.ReadToEndAsync();
+                    if (!readTask.Wait(1500))
+                    {
+                        try { ps.Kill(entireProcessTree: true); } catch { }
+                        return null;
+                    }
+
+                    ps.WaitForExit(500);
+                    var output = readTask.Result;
                     return string.IsNullOrWhiteSpace(output) ? null : output.Trim();
                 }
                 finally
                 {
+                    if (psPid.HasValue)
+                    {
+                        OwnHelperPids.TryRemove(psPid.Value, out _);
+                    }
+
                     CmdLineQueryGate.Release();
                 }
             }
