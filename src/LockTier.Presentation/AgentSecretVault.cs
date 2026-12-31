@@ -15,7 +15,12 @@ public sealed record VaultSecretMetadata(
     string MaskedPreview,
     string? AllowedHost,
     DateTimeOffset UpdatedUtc,
-    bool AllowBodyRehydration = false);
+    bool AllowBodyRehydration = false,
+    DateTimeOffset? ExpiresUtc = null,
+    IReadOnlyList<string>? AllowedMethods = null)
+{
+    public bool IsExpired => ExpiresUtc is { } exp && exp <= DateTimeOffset.UtcNow;
+}
 
 /// <summary>
 /// Layer 11: Cross-platform (Windows, Linux, macOS, CLI) Agent Secret Vault &amp; Zero-Knowledge Proxy store.
@@ -178,7 +183,9 @@ public sealed class AgentSecretVault
         string alias,
         string secretValue,
         string? allowedHost = null,
-        bool allowBodyRehydration = false)
+        bool allowBodyRehydration = false,
+        TimeSpan? ttl = null,
+        IReadOnlyList<string>? allowedMethods = null)
     {
         var normalized = NormalizeAlias(alias);
         if (string.IsNullOrWhiteSpace(secretValue))
@@ -187,11 +194,21 @@ public sealed class AgentSecretVault
         }
 
         var cleanHost = NormalizeAndValidateAllowedHost(allowedHost);
+        var cleanMethods = allowedMethods?
+            .Where(m => !string.IsNullOrWhiteSpace(m))
+            .Select(m => m.Trim().ToUpperInvariant())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (cleanMethods is { Length: 0 })
+        {
+            cleanMethods = null;
+        }
 
         lock (_sync)
         {
             var entries = LoadEntriesUnlocked();
             var now = DateTimeOffset.UtcNow;
+            DateTimeOffset? expiresUtc = ttl is { TotalSeconds: > 0 } ? now.Add(ttl.Value) : null;
             entries[normalized] = new StoredVaultEntry
             {
                 Alias = normalized,
@@ -199,6 +216,8 @@ public sealed class AgentSecretVault
                 AllowedHost = cleanHost,
                 UpdatedUtc = now,
                 AllowBodyRehydration = allowBodyRehydration,
+                ExpiresUtc = expiresUtc,
+                AllowedMethods = cleanMethods,
             };
             SaveEntriesUnlocked(entries);
 
@@ -208,7 +227,9 @@ public sealed class AgentSecretVault
                 MaskSecret(secretValue),
                 cleanHost,
                 now,
-                allowBodyRehydration);
+                allowBodyRehydration,
+                expiresUtc,
+                cleanMethods);
         }
     }
 
@@ -241,7 +262,9 @@ public sealed class AgentSecretVault
                     MaskSecret(e.Secret),
                     e.AllowedHost,
                     e.UpdatedUtc,
-                    e.AllowBodyRehydration))
+                    e.AllowBodyRehydration,
+                    e.ExpiresUtc,
+                    e.AllowedMethods))
                 .ToList();
         }
     }
@@ -254,10 +277,21 @@ public sealed class AgentSecretVault
         string? upstreamHost,
         out string secretValue,
         bool isBodyContext,
-        out bool blockedByBodyPolicy)
+        out bool blockedByBodyPolicy) =>
+        TryGetSecretForHost(alias, upstreamHost, httpMethod: null, out secretValue, isBodyContext, out blockedByBodyPolicy, out _);
+
+    public bool TryGetSecretForHost(
+        string alias,
+        string? upstreamHost,
+        string? httpMethod,
+        out string secretValue,
+        bool isBodyContext,
+        out bool blockedByBodyPolicy,
+        out string? policyDenialReason)
     {
         secretValue = string.Empty;
         blockedByBodyPolicy = false;
+        policyDenialReason = null;
         if (string.IsNullOrWhiteSpace(alias))
         {
             return false;
@@ -281,8 +315,23 @@ public sealed class AgentSecretVault
                 return false;
             }
 
+            if (entry.ExpiresUtc is { } expiresUtc && expiresUtc <= DateTimeOffset.UtcNow)
+            {
+                policyDenialReason = $"Vault secret '{normalized}' TTL expired at {expiresUtc:O}.";
+                return false;
+            }
+
             if (!IsHostAllowed(entry.AllowedHost, upstreamHost))
             {
+                policyDenialReason = $"Vault secret '{normalized}' is not permitted for host '{upstreamHost}'.";
+                return false;
+            }
+
+            if (entry.AllowedMethods is { Length: > 0 } allowedMethods &&
+                !string.IsNullOrWhiteSpace(httpMethod) &&
+                !allowedMethods.Contains(httpMethod.Trim(), StringComparer.OrdinalIgnoreCase))
+            {
+                policyDenialReason = $"Vault secret '{normalized}' does not permit HTTP method '{httpMethod.Trim().ToUpperInvariant()}'.";
                 return false;
             }
 
@@ -291,6 +340,7 @@ public sealed class AgentSecretVault
             if (isBodyContext && !entry.AllowBodyRehydration)
             {
                 blockedByBodyPolicy = true;
+                policyDenialReason = $"Vault secret '{normalized}' is restricted to HTTP headers.";
                 return false;
             }
 
@@ -1265,5 +1315,7 @@ public sealed class AgentSecretVault
         public string? AllowedHost { get; set; }
         public DateTimeOffset UpdatedUtc { get; set; }
         public bool AllowBodyRehydration { get; set; }
+        public DateTimeOffset? ExpiresUtc { get; set; }
+        public string[]? AllowedMethods { get; set; }
     }
 }
