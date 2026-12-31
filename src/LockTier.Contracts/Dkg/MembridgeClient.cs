@@ -192,9 +192,11 @@ public sealed class MembridgeClient : IDisposable
 
         _baseUri = baseUri;
         _token = token.Trim();
-        _ownsHttpClient = httpClient is null;
-        _http = httpClient ?? CreateLoopbackClient();
+        _ownsHttpClient = false;
+        _http = httpClient ?? SharedLoopbackClient;
     }
+
+    private static readonly HttpClient SharedLoopbackClient = CreateLoopbackClient();
 
     private static HttpClient CreateLoopbackClient()
     {
@@ -203,6 +205,7 @@ public sealed class MembridgeClient : IDisposable
             UseProxy = false,
             AllowAutoRedirect = false,
             ConnectTimeout = TimeSpan.FromSeconds(2),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
         };
         return new HttpClient(handler, disposeHandler: true)
         {
