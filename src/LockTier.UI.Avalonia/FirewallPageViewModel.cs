@@ -164,6 +164,21 @@ public sealed partial class PendingAppRow(ProtectionPendingApp app) : Observable
         "It stays listed after the connection ends until you choose Block, Allow or Dismiss. " +
         "It is not a malware, VirusTotal or community-feed verdict. Block creates an outbound firewall rule; Allow records a decision.";
 
+    private BinarySignerBadgeCache.SignerBadgeInfo SignerInfo =>
+        BinarySignerBadgeCache.LookupOrQueue(app.AppPath, () =>
+            Dispatcher.UIThread.Post(() =>
+            {
+                OnPropertyChanged(nameof(IsSignedBinary));
+                OnPropertyChanged(nameof(IsUnsignedBinary));
+                OnPropertyChanged(nameof(SignerBadgeTooltip));
+            }));
+
+    public bool IsSignedBinary => SignerInfo.IsSigned;
+
+    public bool IsUnsignedBinary => SignerInfo.IsUnsigned;
+
+    public string SignerBadgeTooltip => SignerInfo.Tooltip;
+
     /// <summary>True when an alert pointed at this application, so the row stands out.</summary>
     [ObservableProperty]
     private bool _isFocused;
@@ -179,6 +194,8 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
     private readonly IUserInteraction _ui;
     private readonly ConnectionMonitor? _monitor;
     private readonly FirewallDefaultsStore _defaultsStore = FirewallDefaultsStore.Shared;
+    private readonly GuidedBaselineStore _guidedBaselineStore = GuidedBaselineStore.Shared;
+    private GuidedBaselineStore.GuidedBaselineState _guidedBaselineState = new(false, null, null);
 
     public FirewallPageViewModel(IServiceRequestClient? serviceClient, IUserInteraction ui, ConnectionMonitor? monitor = null)
         : base("Network Control", "LockTier-owned firewall rules, defaults and rule editor", "F")
@@ -190,6 +207,8 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
 
         ApplyDefaults(_defaultsStore.Load());
         CopyDefaultsToNewRule();
+        _guidedBaselineState = _guidedBaselineStore.Load();
+        RefreshGuidedBaselineProperties();
 
         if (_client is null)
         {
@@ -559,13 +578,45 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(DismissAllPendingCommand))]
+    [NotifyCanExecuteChangedFor(nameof(AllowAllSignedPendingCommand))]
     private bool _hasPending;
+
+    [ObservableProperty]
+    private bool _guidedBaselineActive;
+
+    [ObservableProperty]
+    private string _guidedBaselineBannerText =
+        "48-hour Guided Learning Baseline is off. Turn it on to review newly seen signed apps in calm batches while unsigned apps still alert immediately.";
+
+    [ObservableProperty]
+    private string _guidedBaselineButtonText = "Start 48h Guided Baseline";
 
     public bool HasInactivePending => InactivePendingCount > 0;
 
     public string PendingSummaryText => InactivePendingCount > 0
         ? $"{ActivePendingCount} active · {PendingCount} pending"
         : $"{PendingCount} pending";
+
+    private void RefreshGuidedBaselineProperties()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var active = _guidedBaselineState.IsActiveAt(now);
+        GuidedBaselineActive = active;
+        if (active)
+        {
+            var remaining = _guidedBaselineState.RemainingAt(now);
+            var hours = Math.Max(1, (int)Math.Ceiling(remaining.TotalHours));
+            GuidedBaselineBannerText =
+                $"48h Guided Learning Baseline active ({hours}h remaining) — signed apps are grouped for 1-click approval; unsigned and high-risk apps still alert immediately.";
+            GuidedBaselineButtonText = "End 48h Baseline";
+        }
+        else
+        {
+            GuidedBaselineBannerText =
+                "48-hour Guided Learning Baseline is off. Enable it on fresh installs to batch-review signed apps without per-connection alert fatigue.";
+            GuidedBaselineButtonText = "Start 48h Guided Baseline";
+        }
+    }
 
     [ObservableProperty]
     private bool _hasAlertFocus;
@@ -1168,6 +1219,7 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
         DismissPendingCommand.NotifyCanExecuteChanged();
         DismissInactivePendingCommand.NotifyCanExecuteChanged();
         DismissAllPendingCommand.NotifyCanExecuteChanged();
+        AllowAllSignedPendingCommand.NotifyCanExecuteChanged();
         BlockFocusedCommand.NotifyCanExecuteChanged();
         AllowFocusedCommand.NotifyCanExecuteChanged();
         DismissFocusedCommand.NotifyCanExecuteChanged();
@@ -1201,6 +1253,63 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
     {
         var targets = Pending.ToList();
         return DismissPendingBatchAsync(targets, requireConfirmIfLarge: true, label: "pending");
+    }
+
+    [RelayCommand]
+    private void ToggleGuidedBaseline()
+    {
+        _guidedBaselineState = _guidedBaselineState.IsActiveAt(DateTimeOffset.UtcNow)
+            ? _guidedBaselineStore.StopWindow()
+            : _guidedBaselineStore.StartWindow();
+        RefreshGuidedBaselineProperties();
+        StatusText = GuidedBaselineActive
+            ? "48-hour Guided Learning Baseline started — use 'Allow signed' to approve trusted apps in one click."
+            : "48-hour Guided Learning Baseline ended.";
+    }
+
+    private bool CanAllowAllSignedPending() => CanDecidePending() && HasPending;
+
+    [RelayCommand(CanExecute = nameof(CanAllowAllSignedPending))]
+    private async Task AllowAllSignedPendingAsync()
+    {
+        if (_client is null)
+        {
+            return;
+        }
+
+        var signedTargets = Pending.Where(row => row.IsSignedBinary).ToList();
+        if (signedTargets.Count == 0)
+        {
+            StatusText = "No pending applications with verified OS/vendor signatures were found.";
+            return;
+        }
+
+        var confirmed = await _ui.ConfirmAsync(
+            "Allow signed pending applications",
+            $"Record an Allow decision for {signedTargets.Count} signed pending application(s)?\n\n" +
+            "Unsigned applications will remain in the pending list for manual review.",
+            "Allow signed",
+            destructive: false,
+            CancellationToken.None).ConfigureAwait(true);
+        if (!confirmed)
+        {
+            return;
+        }
+
+        var allowed = 0;
+        foreach (var row in signedTargets)
+        {
+            try
+            {
+                await DecidePendingAsync(row, ProtectionDecisionAction.Allow).ConfigureAwait(true);
+                allowed++;
+            }
+            catch
+            {
+            }
+        }
+
+        StatusText = $"Approved {allowed} signed application(s) from the pending queue.";
     }
 
     [RelayCommand(CanExecute = nameof(CanDecidePending))]
