@@ -24,7 +24,12 @@ public sealed partial class AgentsPageViewModel
 {
     internal async Task ApplyYoloThreatSharingAsync(bool enable)
     {
+        ThreatSharingConsent.TrySetPermission(enable);
+        ThreatSharingConsent.TrySetCommunitySharing(enable);
+        IsCommunitySharingEnabled = enable;
+        RefreshCommunitySharingState();
         UpdateThreatSharingPermission();
+
         if (_client is null || (enable && IsStrictOfflineActive()))
         {
             return;
@@ -37,7 +42,18 @@ public sealed partial class AgentsPageViewModel
                 CancellationToken.None).ConfigureAwait(true);
             if (result.Ok)
             {
-                BlackboxAutomaticSharing = enable;
+                BlackboxAutomaticSharingProvisioner.TryMarkApplied();
+                var settings = await _client.GetSettingsAsync(CancellationToken.None).ConfigureAwait(true);
+                if (settings is not null)
+                {
+                    UpdateBlackboxSharing(settings);
+                }
+                else
+                {
+                    BlackboxAutomaticSharing = enable;
+                    CanDisableBlackboxAutomaticSharing = enable;
+                    UpdateThreatSharingPermission();
+                }
             }
         }
         catch

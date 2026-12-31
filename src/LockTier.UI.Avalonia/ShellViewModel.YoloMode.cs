@@ -24,6 +24,15 @@ public sealed partial class ShellViewModel
         ? "YOLO Mode is ON — 100% shields, Neural Edge Judge, Auto-Sync, Strict ClickFix & Bloom Threat Sharing are active. Click to turn off opt-in extras."
         : "Enable YOLO Mode (100% maximum protection + opt-in Neural Edge Judge, Auto-Sync & Bloom Threat Sharing — asks for your explicit consent first).";
 
+    internal void SyncYoloModeFromCurrentState()
+    {
+        IsYoloModeOn =
+            LockTierNeural.EdgeJudgeEnabled &&
+            LockTierNeural.AutoBlockUntrustedHighConf &&
+            ThreatShield.ClipboardStrictRemotePipeBlock &&
+            ThreatSharingConsent.HasConsent();
+    }
+
     [RelayCommand]
     private async Task ToggleYoloModeAsync()
     {
