@@ -29,6 +29,7 @@ public sealed partial class ShellViewModel
         IsYoloModeOn =
             LockTierNeural.EdgeJudgeEnabled &&
             LockTierNeural.AutoBlockUntrustedHighConf &&
+            LockTierNeural.SharingEnabled &&
             ThreatShield.ClipboardStrictRemotePipeBlock &&
             ThreatSharingConsent.HasConsent();
     }
@@ -88,10 +89,11 @@ public sealed partial class ShellViewModel
                     return;
                 }
 
-                // 2. Enable Neural AI Auto-Sync, Hybrid Edge Judge, and Auto-Block Untrusted High-Conf
+                // 2. Enable Neural AI Auto-Sync, Hybrid Edge Judge, Auto-Block Untrusted, and Anonymous Neural Sharing
                 LockTierNeural.AutoSyncModel = true;
                 LockTierNeural.EdgeJudgeEnabled = true;
                 LockTierNeural.AutoBlockUntrustedHighConf = true;
+                LockTierNeural.SharingEnabled = true;
                 if (!LockTierNeural.IsNeuralOn && LockTierNeural.SetNeuralOnCommand.CanExecute(null))
                 {
                     LockTierNeural.SetNeuralOnCommand.Execute(null);
@@ -104,9 +106,10 @@ public sealed partial class ShellViewModel
                     ThreatShield.SetBlockModeCommand.Execute(null);
                 }
 
-                // 4. Enable Threat Sharing & Bloom Relay auto-sharing
-                ThreatSharingConsent.TrySetPermission(true);
+                // 4. Enable ALL Threat Sharing, Community Sharing, Verified Graph Auto-Sync & Bloom Relay sync
+                Agents.IsAutoSyncEnabled = true;
                 await Agents.ApplyYoloThreatSharingAsync(enable: true).ConfigureAwait(true);
+                ThreatShield.RefreshCommunitySharingState();
 
                 // 5. Refresh Neural health & Bloom state in background
                 if (LockTierNeural.RefreshHealthCommand.CanExecute(null))
@@ -130,11 +133,15 @@ public sealed partial class ShellViewModel
                     return;
                 }
 
+                // Return cleanly to default Full Install state: ALL opt-in sharing and aggressive extras OFF,
+                // while keeping all core local shields running.
                 LockTierNeural.EdgeJudgeEnabled = false;
                 LockTierNeural.AutoBlockUntrustedHighConf = false;
+                LockTierNeural.SharingEnabled = false;
                 ThreatShield.ClipboardStrictRemotePipeBlock = false;
-                ThreatSharingConsent.TrySetPermission(false);
+                Agents.IsAutoSyncEnabled = false;
                 await Agents.ApplyYoloThreatSharingAsync(enable: false).ConfigureAwait(true);
+                ThreatShield.RefreshCommunitySharingState();
 
                 IsYoloModeOn = false;
             }
