@@ -141,6 +141,10 @@ jobs:
           foreach ($crtDll in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll') {
             $src = $crtDirs | ForEach-Object { Join-Path $_ $crtDll } | Where-Object { Test-Path $_ } | Select-Object -First 1
             if (-not $src) { throw "Required VC++ App-Local CRT DLL not found on runner: $crtDll" }
+            $sig = Get-AuthenticodeSignature -LiteralPath $src
+            if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate -or ($sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation')) {
+              throw "Refusing to bundle unverified CRT DLL '$src': Status=$($sig.Status), Subject=$($sig.SignerCertificate.Subject)"
+            }
             Copy-Item $src "$companionDir/$crtDll" -Force
           }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -413,8 +417,33 @@ jobs:
                       "name": "LockTier",
                       "version": app_version,
                   },
+                  "properties": [
+                      {
+                          "name": "locktier:vex:scope",
+                          "value": "manual-triage-and-bundled-native-advisories",
+                      }
+                  ],
               },
-              "vulnerabilities": [],
+              "vulnerabilities": [
+                  {
+                      "id": "SNYK-PYTHON-ONNXRUNTIME-EXTERNAL-DATA-TRAVERSAL",
+                      "source": {
+                          "name": "Snyk",
+                          "url": "https://security.snyk.io/package/pip/onnxruntime/1.23.0",
+                      },
+                      "description": "ONNX Runtime < 1.24.1 directory traversal via untrusted external_data.location in .onnx models (applies only to legacy Intel macOS osx-x86_64 v1.23.2 companion; Windows, Linux and Apple Silicon ship v1.32.0).",
+                      "analysis": {
+                          "state": "not_affected",
+                          "justification": "code_not_reachable",
+                          "detail": "locktier-neurald loads only ECDSA P-256 signed single-file models from the verified LockTier model bundle and never loads untrusted .onnx files with external_data.location.",
+                      },
+                      "affects": [
+                          {
+                              "ref": "pkg:github/microsoft/onnxruntime@v1.23.2",
+                          }
+                      ],
+                  }
+              ],
           }
           pathlib.Path("release/locktier-vex.cdx.json").write_text(
               json.dumps(vex_doc, indent=2) + "\n", encoding="utf-8"
