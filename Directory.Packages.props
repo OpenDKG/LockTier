@@ -17,7 +17,7 @@
     <PackageVersion Include="CommunityToolkit.Mvvm" Version="8.4.2" />
 
     <!-- MIT. Local SQLite storage; used from FND-005 onwards. -->
-    <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.14" />
+    <PackageVersion Include="Microsoft.Data.Sqlite" Version="11.0.1" />
 
     <!-- MIT. WMI queries for command lines and service-host metadata in the Windows service. -->
     <PackageVersion Include="System.Management" Version="10.0.14" />
