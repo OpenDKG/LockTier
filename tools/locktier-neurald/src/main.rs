@@ -2133,7 +2133,10 @@ fn has_public_ip_literal(text: &str, surface: &str) -> bool {
                         || (a == 100 && (64..=127).contains(&b))
                         || (224..=239).contains(&a);
                     if !excluded {
-                        let prefix_start = i.saturating_sub(24);
+                        let mut prefix_start = i.saturating_sub(24);
+                        while prefix_start < i && !lower.is_char_boundary(prefix_start) {
+                            prefix_start += 1;
+                        }
                         let prefix = lower[prefix_start..i].trim_end_matches(|ch| ch == '"' || ch == '\'' || ch == ' ');
                         let is_version = prefix.ends_with("version=")
                             || prefix.ends_with("version:")

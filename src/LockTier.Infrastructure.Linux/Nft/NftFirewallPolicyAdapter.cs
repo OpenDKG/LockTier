@@ -1474,36 +1474,64 @@ public sealed class NftFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwnedRul
         string.Equals(a.RemotePorts?.Trim() ?? string.Empty, b.RemotePorts?.Trim() ?? string.Empty, StringComparison.Ordinal) &&
         a.Enabled == b.Enabled;
 
+    private bool _stateLoadDegraded;
+    private string? _stateLoadError;
+
     private ManagedRuleState LoadState()
     {
         try
         {
             if (!File.Exists(_paths.ManagedRulesFile))
             {
+                _stateLoadDegraded = false;
+                _stateLoadError = null;
                 return new ManagedRuleState();
             }
 
             var state = JsonSerializer.Deserialize<ManagedRuleState>(File.ReadAllText(_paths.ManagedRulesFile), StateJson);
-            return state is { SchemaVersion: ManagedRuleState.CurrentSchemaVersion }
-                ? state with
-                {
-                    Rules = (state.Rules ?? [])
-                        .Where(rule => rule.ManagedRuleId != Guid.Empty)
-                        .Select(rule => string.IsNullOrWhiteSpace(rule.OwnershipGroup)
-                            ? rule with { OwnershipGroup = OwnedRuleOwnership.GroupName }
-                            : rule)
-                        .ToList(),
-                }
-                : new ManagedRuleState();
+            if (state is not { SchemaVersion: ManagedRuleState.CurrentSchemaVersion })
+            {
+                _stateLoadDegraded = true;
+                _stateLoadError = $"Unsupported or null schema version in '{_paths.ManagedRulesFile}'.";
+                return new ManagedRuleState();
+            }
+
+            _stateLoadDegraded = false;
+            _stateLoadError = null;
+            return state with
+            {
+                Rules = (state.Rules ?? [])
+                    .Where(rule => rule.ManagedRuleId != Guid.Empty)
+                    .Select(rule => string.IsNullOrWhiteSpace(rule.OwnershipGroup)
+                        ? rule with { OwnershipGroup = OwnedRuleOwnership.GroupName }
+                        : rule)
+                    .ToList(),
+            };
+        }
+        catch (FileNotFoundException)
+        {
+            _stateLoadDegraded = false;
+            _stateLoadError = null;
+            return new ManagedRuleState();
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {
+            _stateLoadDegraded = true;
+            _stateLoadError = exception.Message;
             return new ManagedRuleState();
         }
     }
 
-    private void SaveState(ManagedRuleState state) =>
+    private void SaveState(ManagedRuleState state)
+    {
+        if (_stateLoadDegraded)
+        {
+            throw new InvalidOperationException(
+                $"Refusing to overwrite '{_paths.ManagedRulesFile}' while the existing rule store is unreadable or corrupt ({_stateLoadError ?? "load error"}).");
+        }
+
         FilterRulesFile.WriteAtomic(_paths.ManagedRulesFile, JsonSerializer.Serialize(state, StateJson) + "\n", FilterRulesFile.PrivateMode);
+    }
 
     private bool TryProbeWritable(out string problem)
     {

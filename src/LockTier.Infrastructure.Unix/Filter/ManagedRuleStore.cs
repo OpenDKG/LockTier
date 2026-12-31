@@ -42,30 +42,52 @@ public sealed class ManagedRuleStore
 
     public string Path => _path;
 
+    /// <summary>True when the last Load() encountered an unreadable/corrupt managed-rules.json (fail-closed against overwrite).</summary>
+    public bool IsDegraded { get; private set; }
+
+    public string? LastLoadError { get; private set; }
+
     public ManagedRuleState Load()
     {
         try
         {
             if (!File.Exists(_path))
             {
+                IsDegraded = false;
+                LastLoadError = null;
                 return new ManagedRuleState();
             }
 
             var state = JsonSerializer.Deserialize<ManagedRuleState>(File.ReadAllText(_path), StateJson);
-            return state is { SchemaVersion: ManagedRuleState.CurrentSchemaVersion }
-                ? state with
-                {
-                    Rules = (state.Rules ?? [])
-                        .Where(rule => rule.ManagedRuleId != Guid.Empty)
-                        .Select(rule => string.IsNullOrWhiteSpace(rule.OwnershipGroup)
-                            ? rule with { OwnershipGroup = OwnedRuleOwnership.GroupName }
-                            : rule)
-                        .ToList(),
-                }
-                : new ManagedRuleState();
+            if (state is not { SchemaVersion: ManagedRuleState.CurrentSchemaVersion })
+            {
+                IsDegraded = true;
+                LastLoadError = $"Unsupported or null schema version in '{_path}'.";
+                return new ManagedRuleState();
+            }
+
+            IsDegraded = false;
+            LastLoadError = null;
+            return state with
+            {
+                Rules = (state.Rules ?? [])
+                    .Where(rule => rule.ManagedRuleId != Guid.Empty)
+                    .Select(rule => string.IsNullOrWhiteSpace(rule.OwnershipGroup)
+                        ? rule with { OwnershipGroup = OwnedRuleOwnership.GroupName }
+                        : rule)
+                    .ToList(),
+            };
+        }
+        catch (FileNotFoundException)
+        {
+            IsDegraded = false;
+            LastLoadError = null;
+            return new ManagedRuleState();
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {
+            IsDegraded = true;
+            LastLoadError = exception.Message;
             return new ManagedRuleState();
         }
     }
@@ -73,6 +95,12 @@ public sealed class ManagedRuleStore
     public void Save(ManagedRuleState state)
     {
         ArgumentNullException.ThrowIfNull(state);
+        if (IsDegraded)
+        {
+            throw new InvalidOperationException(
+                $"Refusing to overwrite '{_path}' while the existing rule store is unreadable or corrupt ({LastLoadError ?? "load error"}).");
+        }
+
         FilterRulesFile.WriteAtomic(_path, JsonSerializer.Serialize(state, StateJson) + "\n", FilterRulesFile.PrivateMode);
     }
 }

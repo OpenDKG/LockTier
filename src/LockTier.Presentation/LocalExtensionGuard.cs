@@ -409,8 +409,12 @@ public sealed class LocalExtensionGuard
 
             var hasVerifiedContents = HasValidVerifiedContents(extDir);
 
-            var storeTrusted = isOfficialStoreDeclaration && hasVerifiedContents;
-            var storeLabel = storeTrusted ? "Store-verified" : "Sideloaded/unverified";
+            // Never suppress high-privilege manifest warnings based on unverified JSON shape or
+            // file presence alone: a sideloaded extension can forge update_url, verified_contents.json,
+            // or META-INF/mozilla.rsa without passing cryptographic store signature verification.
+            var storeLabel = isOfficialStoreDeclaration && hasVerifiedContents
+                ? "Store-declared (signature unverified)"
+                : "Sideloaded/unverified";
 
             var perms = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var propName in new[] { "permissions", "host_permissions" })
@@ -441,18 +445,12 @@ public sealed class LocalExtensionGuard
                 return obfuscatedScript;
             }
 
-            if (hasHighRiskCombo && !storeTrusted)
+            if (hasHighRiskCombo)
             {
-                var isMozillaSigned = Directory.Exists(Path.Combine(manifestDir, "META-INF")) &&
-                    (File.Exists(Path.Combine(manifestDir, "META-INF", "mozilla.rsa")) ||
-                     File.Exists(Path.Combine(manifestDir, "META-INF", "cose.sig")));
-                // Never trust a self-declared manifest update_url without cryptographic signature/verified_contents metadata.
-                var downgradeToInfo = isMozillaSigned;
-
                 return new ExtensionGuardFinding(
                     $"ext:risk:high-privilege-manifest:{extId}",
                     "security:browser_extension",
-                    downgradeToInfo ? "info" : "medium",
+                    "medium",
                     $"{storeLabel} {browser} extension {extLabel} requests high-risk permission combination (all_urls + nativeMessaging/webRequestBlocking/cookies/clipboardRead).",
                     manifestPath);
             }
@@ -707,17 +705,16 @@ public sealed class LocalExtensionGuard
 
             if (hasHighRiskCombo)
             {
-                var isMozillaSigned = archive.Entries.Any(e =>
+                var hasMozillaSigEntry = archive.Entries.Any(e =>
                     e.FullName.Equals("META-INF/mozilla.rsa", StringComparison.OrdinalIgnoreCase) ||
                     e.FullName.Equals("META-INF/cose.sig", StringComparison.OrdinalIgnoreCase));
-                // Require actual Mozilla signature metadata inside the XPI; never trust a spoofable update_url alone.
-                var downgradeToInfo = isMozillaSigned;
-                var storeLabel = isMozillaSigned ? "Mozilla-signed" : "Sideloaded/unsigned";
+                // File presence inside an XPI is not cryptographic signature verification; never downgrade severity.
+                var storeLabel = hasMozillaSigEntry ? "Mozilla-declared (signature unverified)" : "Sideloaded/unsigned";
 
                 return new ExtensionGuardFinding(
                     $"ext:risk:high-privilege-manifest:{extId}",
                     "security:browser_extension",
-                    downgradeToInfo ? "info" : "medium",
+                    "medium",
                     $"{storeLabel} {browser} XPI extension {extLabel} requests high-risk permission combination (all_urls + nativeMessaging/webRequestBlocking/cookies/clipboardRead).",
                     xpiFile);
             }
