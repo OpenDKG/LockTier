@@ -303,8 +303,11 @@ public sealed partial class FirewallRuleCoordinator(
     private static bool IsInternalOsBoundaryCanary(RuleSpec spec)
     {
         var ownPath = Environment.ProcessPath;
-        return !string.IsNullOrWhiteSpace(ownPath) &&
-               string.Equals(spec.AppPath, ownPath, StringComparison.OrdinalIgnoreCase) &&
+        var isOwnServiceOrProcess =
+            (!string.IsNullOrWhiteSpace(ownPath) &&
+             string.Equals(spec.AppPath, ownPath, StringComparison.OrdinalIgnoreCase)) ||
+            ProtectedProcesses.IsOwnLockTierBinary(spec.AppPath);
+        return isOwnServiceOrProcess &&
                spec.Protocol == NetworkProtocol.Tcp &&
                spec.RemoteAddresses is [OsBoundaryCanary.CanaryRemoteAddress] &&
                string.Equals(
