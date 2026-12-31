@@ -451,6 +451,11 @@ public static class LockTierAlertService
                 _current = null;
                 _currentIsForced = false;
             }
+
+            if (Pending.Count > 0)
+            {
+                Dispatcher.UIThread.Post(ShowNext);
+            }
         }
     }
 

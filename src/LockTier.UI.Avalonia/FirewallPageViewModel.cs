@@ -845,23 +845,28 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
             Description = $"LockTier {action.ToString().ToLowerInvariant()} for {Path.GetFileName(path)}",
         };
 
-        var confirmed = await _ui.ConfirmAsync(
-            "LockTier firewall write",
-            $"Create or update the LockTier-owned {action.ToString().ToLowerInvariant()} rule for:\n{path}\n\n" +
-            $"Only this rule is changed. Other {PlatformText.Firewall} rules are not touched.",
-            "Apply rule",
-            destructive: true,
-            CancellationToken.None).ConfigureAwait(true);
-
-        if (!confirmed)
+        if (IsApplyingRule)
         {
-            NewRuleStatusText = "Rule change cancelled.";
             return;
         }
 
         IsApplyingRule = true;
         try
         {
+            var confirmed = await _ui.ConfirmAsync(
+                "LockTier firewall write",
+                $"Create or update the LockTier-owned {action.ToString().ToLowerInvariant()} rule for:\n{path}\n\n" +
+                $"Only this rule is changed. Other {PlatformText.Firewall} rules are not touched.",
+                "Apply rule",
+                destructive: true,
+                CancellationToken.None).ConfigureAwait(true);
+
+            if (!confirmed)
+            {
+                NewRuleStatusText = "Rule change cancelled.";
+                return;
+            }
+
             var result = await _client
                 .SendAsync<RuleApplyResult>(IpcCommandTypes.RuleApply, spec, CancellationToken.None)
                 .ConfigureAwait(true);
@@ -896,26 +901,27 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
     [RelayCommand(CanExecute = nameof(CanRemoveRule))]
     private async Task RemoveRuleAsync(FirewallRuleRow? row)
     {
-        if (_client is null || row is null || !WritesEnabled)
+        if (_client is null || row is null || !WritesEnabled || IsBusy)
         {
             return;
         }
 
-        var confirmed = await _ui.ConfirmAsync(
-            "LockTier firewall write",
-            $"Remove the owned {PlatformText.Firewall} rule for {row.Application}?\n\n" +
-            $"Only this LockTier rule is removed; other {PlatformText.Firewall} rules are not touched.",
-            "Remove rule",
-            destructive: true,
-            CancellationToken.None).ConfigureAwait(true);
-
-        if (!confirmed)
-        {
-            return;
-        }
-
+        IsBusy = true;
         try
         {
+            var confirmed = await _ui.ConfirmAsync(
+                "LockTier firewall write",
+                $"Remove the owned {PlatformText.Firewall} rule for {row.Application}?\n\n" +
+                $"Only this LockTier rule is removed; other {PlatformText.Firewall} rules are not touched.",
+                "Remove rule",
+                destructive: true,
+                CancellationToken.None).ConfigureAwait(true);
+
+            if (!confirmed)
+            {
+                return;
+            }
+
             var result = await _client
                 .SendAsync<RuleApplyResult>(
                     IpcCommandTypes.RuleRemove,
@@ -941,6 +947,10 @@ public sealed partial class FirewallPageViewModel : PageViewModel, IDisposable, 
 #pragma warning restore CA1031
         {
             StatusText = $"Remove failed: {exception.Message}";
+        }
+        finally
+        {
+            IsBusy = false;
         }
     }
 

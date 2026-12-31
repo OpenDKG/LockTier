@@ -122,8 +122,16 @@ public sealed class AvaloniaBlackboxDialogs(Func<Window?> ownerProvider)
             }
         };
         close.Click += (_, _) => window.Close();
+        var saving = false;
         save.Click += async (_, _) =>
         {
+            if (saving)
+            {
+                return;
+            }
+
+            saving = true;
+            save.IsEnabled = false;
             try
             {
                 if (loaded is null)
@@ -197,8 +205,14 @@ public sealed class AvaloniaBlackboxDialogs(Func<Window?> ownerProvider)
                     status.Text = $"Save failed: {exception.Message}";
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                status.Text = $"Save failed: {ex.Message}";
+            }
+            finally
+            {
+                saving = false;
+                save.IsEnabled = true;
             }
         };
 
