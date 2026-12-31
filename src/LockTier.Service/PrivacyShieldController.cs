@@ -575,22 +575,42 @@ public sealed class PrivacyShieldController : IAsyncDisposable
         return false;
     }
 
+    private volatile bool _disposed;
+
     internal void SignalSourceSync()
     {
-        if (_sourceSyncSignal.CurrentCount == 0)
+        if (_disposed)
         {
-            try
+            return;
+        }
+
+        try
+        {
+            if (_sourceSyncSignal.CurrentCount == 0)
             {
                 _sourceSyncSignal.Release();
             }
-            catch (SemaphoreFullException)
-            {
-            }
+        }
+        catch (Exception ex) when (ex is SemaphoreFullException or ObjectDisposedException)
+        {
         }
     }
 
-    internal async Task WaitForSourceSyncOrDelayAsync(TimeSpan delay, CancellationToken cancellationToken) =>
-        await _sourceSyncSignal.WaitAsync(delay, cancellationToken).ConfigureAwait(false);
+    internal async Task WaitForSourceSyncOrDelayAsync(TimeSpan delay, CancellationToken cancellationToken)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            await _sourceSyncSignal.WaitAsync(delay, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
 
     /// <summary>
     /// Keeps the configured or active default-route adapter pointed at the local resolver while the
@@ -739,21 +759,35 @@ public sealed class PrivacyShieldController : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        await _gate.WaitAsync().ConfigureAwait(false);
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        await _sourceUpdateGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            await StopServerLockedAsync().ConfigureAwait(false);
-            await SyncEncryptedDnsBypassRulesLockedAsync(_settings with { Enabled = false }, CancellationToken.None)
-                .ConfigureAwait(false);
+            await _gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                await StopServerLockedAsync().ConfigureAwait(false);
+                await SyncEncryptedDnsBypassRulesLockedAsync(_settings with { Enabled = false }, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                _gate.Release();
+                _gate.Dispose();
+                _blockedHistory.Dispose();
+                _sourceUpdater.Dispose();
+            }
         }
         finally
         {
-            _gate.Release();
-            _gate.Dispose();
+            _sourceUpdateGate.Release();
             _sourceUpdateGate.Dispose();
             _sourceSyncSignal.Dispose();
-            _blockedHistory.Dispose();
-            _sourceUpdater.Dispose();
         }
     }
 

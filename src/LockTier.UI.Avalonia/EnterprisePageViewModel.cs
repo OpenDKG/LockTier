@@ -920,15 +920,15 @@ public sealed partial class EnterprisePageViewModel : PageViewModel, IDisposable
     {
         if (OperatingSystem.IsWindows())
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+            using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
         }
         else if (OperatingSystem.IsMacOS())
         {
-            System.Diagnostics.Process.Start("open", url);
+            using var _ = System.Diagnostics.Process.Start("open", url);
         }
         else
         {
-            System.Diagnostics.Process.Start("xdg-open", url);
+            using var _ = System.Diagnostics.Process.Start("xdg-open", url);
         }
     }
 
