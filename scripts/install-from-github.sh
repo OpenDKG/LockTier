@@ -62,23 +62,28 @@ provision_enterprise_unix_files() {
         policy_src=$policy_file
         [[ $policy_src == /* ]] || policy_src="./$policy_src"
     fi
-    sudo install -d -m 0755 /etc/locktier
+    if [[ $(uname -s) == Darwin ]]; then
+        sudo install -d -m 0750 -o root -g wheel /etc/locktier
+    else
+        sudo groupadd --system locktier 2>/dev/null || true
+        sudo install -d -m 0750 -o root -g locktier /etc/locktier
+    fi
     [[ -d /etc/locktier && ! -L /etc/locktier ]] || fail 'Refusing to deploy Enterprise files: /etc/locktier is not a real directory.'
     if [[ -n $license_src ]]; then
         [[ ! -L /etc/locktier/license.key ]] || fail 'Refusing to overwrite symlinked /etc/locktier/license.key.'
         if [[ $(uname -s) == Darwin ]]; then
-            sudo install -o root -g wheel -m 0644 "$license_src" /etc/locktier/license.key
+            sudo install -o root -g wheel -m 0640 "$license_src" /etc/locktier/license.key
         else
-            sudo install -o root -g root -m 0644 "$license_src" /etc/locktier/license.key
+            sudo install -o root -g locktier -m 0640 "$license_src" /etc/locktier/license.key
         fi
-        printf 'Deployed Enterprise license to /etc/locktier/license.key\n'
+        printf 'Deployed Enterprise license to /etc/locktier/license.key (0640)\n'
     fi
     if [[ -n $policy_src ]]; then
         [[ ! -L /etc/locktier/managed-policy.json ]] || fail 'Refusing to overwrite symlinked /etc/locktier/managed-policy.json.'
         if [[ $(uname -s) == Darwin ]]; then
             sudo install -o root -g wheel -m 0644 "$policy_src" /etc/locktier/managed-policy.json
         else
-            sudo install -o root -g root -m 0644 "$policy_src" /etc/locktier/managed-policy.json
+            sudo install -o root -g locktier -m 0644 "$policy_src" /etc/locktier/managed-policy.json
         fi
         printf 'Deployed Enterprise managed policy to /etc/locktier/managed-policy.json\n'
     fi
@@ -211,25 +216,9 @@ ensure_unix_prerequisites() {
                 $need_git && sys_pkgs+=(git)
                 $need_python && sys_pkgs+=(python3 python3-venv python3-pip)
                 sudo apt-get update && sudo apt-get install -y "${sys_pkgs[@]}"
-            elif command -v dnf >/dev/null 2>&1; then
-                $need_git && sys_pkgs+=(git)
-                $need_python && sys_pkgs+=(python3 python3-pip)
-                sudo dnf install -y "${sys_pkgs[@]}"
-            elif command -v pacman >/dev/null 2>&1; then
-                $need_git && sys_pkgs+=(git)
-                $need_python && sys_pkgs+=(python python-pip)
-                sudo pacman -Sy --noconfirm "${sys_pkgs[@]}"
-            elif command -v zypper >/dev/null 2>&1; then
-                $need_git && sys_pkgs+=(git)
-                $need_python && sys_pkgs+=(python312 python312-pip)
-                sudo zypper --non-interactive install "${sys_pkgs[@]}"
-            elif command -v apk >/dev/null 2>&1; then
-                $need_git && sys_pkgs+=(git)
-                $need_python && sys_pkgs+=(python3 py3-pip)
-                sudo apk add --no-cache "${sys_pkgs[@]}"
             else
                 rm -rf -- "$prereq_tmp"
-                fail 'No supported package manager found; install Git and Python 3.11-3.13, then rerun setup.'
+                fail 'Desktop .deb prerequisites require apt-get (Ubuntu 24.04 amd64). For other Linux distros, install the headless CLI via scripts/install-cli.sh.'
             fi
         fi
     fi
@@ -257,6 +246,9 @@ install_agent_modules() (
     trap 'exit 143' TERM
 
     if $install_blackbox || $install_dkg; then
+        if [[ ${allow_unverified_external_blackbox:-false} != true ]]; then
+            fail 'Optional external Blackbox/DKG setup clones a third-party repository that is NOT covered by LockTier ECDSA release signatures. LockTier 13-layer Native Guard works without it. Re-run with --allow-unverified-external-blackbox only if you explicitly accept this external supply-chain dependency.'
+        fi
         ensure_unix_prerequisites
         graph_status=$(curl --noproxy '*' -fsS --max-time 5 http://127.0.0.1:9700/api/graph-status 2>/dev/null) || graph_status=''
         if [[ -x $runtime/locktier-blackbox-python ]] &&
@@ -402,27 +394,48 @@ download_package() {
 }
 
 install_linux() {
-    [[ -r /etc/os-release ]] || fail 'The Linux package requires Ubuntu 24.04 amd64.'
+    if [[ ! -r /etc/os-release ]]; then
+        fail 'The Linux Desktop .deb package requires Ubuntu 24.04 amd64. On other Linux distributions, use the standalone headless CLI installer: scripts/install-cli.sh'
+    fi
     # This file describes the installed OS.
     source /etc/os-release
-    [[ ${ID:-} == ubuntu && ${VERSION_ID:-} == 24.04 && $(uname -m) == x86_64 ]] ||
-        fail 'The Linux package requires Ubuntu 24.04 amd64.'
+    if [[ ${ID:-} != ubuntu || ${VERSION_ID:-} != 24.04 || $(uname -m) != x86_64 ]]; then
+        fail "The Linux Desktop .deb package requires Ubuntu 24.04 amd64 (detected: ${ID:-unknown} ${VERSION_ID:-unknown} $(uname -m)). For other Linux distros/architectures, use the standalone headless CLI installer: scripts/install-cli.sh"
+    fi
     [[ $EUID -ne 0 ]] || fail 'Run this as your desktop user. The installer calls sudo for APT.'
     download_package '^locktier-firewall_[0-9]+\.[0-9]+\.[0-9]+(\+linux\.preview[0-9]+)?_amd64\.deb$' sha256sum
-    chmod a+rx "$scratch"
-    chmod a+r "$package"
+    # Stage only the verified .deb into an isolated _apt-readable directory instead of chmod a+rx on $scratch.
+    deb_stage=$(mktemp -d /tmp/locktier-apt.XXXXXX)
+    trap 'rm -rf -- "$deb_stage" "$scratch"' EXIT
+    chmod 0755 "$deb_stage"
+    local staged_deb="$deb_stage/$(basename "$package")"
+    install -m 0644 "$package" "$staged_deb"
     if [[ $mode == 'ai-only' ]]; then
         # Pre-seed root-owned ai-only markers before APT runs postinst so locktierd is not installed/started.
-        sudo install -d -m 0755 -o root -g root /etc/locktier
-        printf '{"profile":"ai-only"}\n' | sudo tee /etc/locktier/install-profile.json >/dev/null
-        sudo chown root:root /etc/locktier/install-profile.json
+        sudo groupadd --system locktier 2>/dev/null || true
+        sudo install -d -m 0750 -o root -g locktier /etc/locktier
+        local applied_utc
+        applied_utc=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+        cat <<EOF | sudo tee /etc/locktier/install-profile.json >/dev/null
+{
+  "schemaVersion": 1,
+  "profile": "ai-only",
+  "appliedUtc": "${applied_utc}",
+  "firewallShieldEnabled": false,
+  "privacyShieldEnabled": false,
+  "agentHooksInstalled": true,
+  "neuralEnabled": true,
+  "enterpriseProvisioned": false
+}
+EOF
+        sudo chown root:locktier /etc/locktier/install-profile.json
         sudo chmod 0644 /etc/locktier/install-profile.json
         sudo touch /etc/locktier/ai-only
-        sudo chown root:root /etc/locktier/ai-only
+        sudo chown root:locktier /etc/locktier/ai-only
         sudo chmod 0644 /etc/locktier/ai-only
-        sudo LOCKTIER_PROFILE=ai-only apt-get install -y "$package"
+        sudo LOCKTIER_PROFILE=ai-only apt-get install -y "$staged_deb"
     else
-        sudo apt-get install -y "$package"
+        sudo apt-get install -y "$staged_deb"
     fi
     [[ -x /usr/bin/locktier-firewall ]] || fail 'The LockTier desktop launcher is missing.'
     provision_enterprise_unix_files
@@ -636,6 +649,9 @@ while [[ $# -gt 0 ]]; do
         --with-blackbox)
             mode='custom'
             install_blackbox=true
+            ;;
+        --allow-unverified-external-blackbox)
+            allow_unverified_external_blackbox=true
             ;;
         --no-blackbox)
             mode='custom'
