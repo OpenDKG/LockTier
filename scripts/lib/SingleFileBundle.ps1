@@ -26,9 +26,27 @@ function Read-SingleFileBundle {
     $signature = New-Object byte[] 32
     for ($i = 0; $i -lt 32; $i++) { $signature[$i] = [System.Convert]::ToByte($hex.Substring($i * 2, 2), 16) }
     $latin1 = [System.Text.Encoding]::GetEncoding(28591)
-    $at = $latin1.GetString($bytes).IndexOf($latin1.GetString($signature), [System.StringComparison]::Ordinal)
-    if ($at -lt 8) { return $null }
-    $header = [System.BitConverter]::ToInt64($bytes, $at - 8)
+    $haystack = $latin1.GetString($bytes)
+    $needle = $latin1.GetString($signature)
+    $header = -1L
+    $searchFrom = 0
+    while ($searchFrom -le ($bytes.Length - 32)) {
+        $at = $haystack.IndexOf($needle, $searchFrom, [System.StringComparison]::Ordinal)
+        if ($at -lt 0) { break }
+        if ($at -ge 8) {
+            $candidate = [System.BitConverter]::ToInt64($bytes, $at - 8)
+            if ($candidate -gt 0 -and $candidate -le ($bytes.Length - 12)) {
+                $candMajor = [System.BitConverter]::ToUInt32($bytes, [int]$candidate)
+                $candMinor = [System.BitConverter]::ToUInt32($bytes, [int]$candidate + 4)
+                $candCount = [System.BitConverter]::ToInt32($bytes, [int]$candidate + 8)
+                if ($candMajor -ge 1 -and $candMajor -le 10 -and $candMinor -eq 0 -and $candCount -gt 0) {
+                    $header = $candidate
+                    break
+                }
+            }
+        }
+        $searchFrom = $at + 1
+    }
     if ($header -le 0) { return $null }
 
     $stream = New-Object System.IO.MemoryStream(, $bytes)
