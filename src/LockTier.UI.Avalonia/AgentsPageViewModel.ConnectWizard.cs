@@ -33,10 +33,12 @@ public sealed partial class AgentsPageViewModel
         {
             var detected = _connectWizard.DetectInstalledTools()
                 .Where(t => t.Detected)
-                .Select(t => t.DisplayName)
+                .OrderByDescending(t => t.IsRunning)
+                .ThenBy(t => t.DisplayName, StringComparer.OrdinalIgnoreCase)
+                .Select(t => t.IsRunning ? $"{t.DisplayName} (running)" : t.DisplayName)
                 .ToArray();
             return detected.Length == 0
-                ? "No local AI coding tools detected yet (Cursor, Claude Code, VS Code, Windsurf, Codex, Antigravity)."
+                ? "No local AI coding tools detected yet (OpenCode, OpenChamber, Antigravity, Cursor, Claude Code, Codex, VS Code, Windsurf, Gemini, Hermes, OpenClaw, Cline, Kiro, T3 Code)."
                 : $"Detected AI tools ({detected.Length}): {string.Join(" · ", detected)}";
         }
     }

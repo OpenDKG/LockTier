@@ -11,7 +11,8 @@ public sealed record DetectedAiTool(
     string Id,
     string DisplayName,
     string ConfigPath,
-    bool Detected);
+    bool Detected,
+    bool IsRunning = false);
 
 public sealed record EnvSecretMigrationItem(
     string KeyName,
@@ -66,32 +67,99 @@ public sealed class ConnectAiToolWizardService
 
     private readonly AgentSecretVault _vault;
     private readonly string _userProfile;
+    private readonly bool _isDefaultProfile;
 
     public ConnectAiToolWizardService(AgentSecretVault? vault = null, string? userProfile = null)
     {
         _vault = vault ?? new AgentSecretVault();
-        _userProfile = string.IsNullOrWhiteSpace(userProfile)
+        _isDefaultProfile = string.IsNullOrWhiteSpace(userProfile);
+        _userProfile = _isDefaultProfile
             ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
-            : userProfile;
+            : userProfile!;
     }
 
     public IReadOnlyList<DetectedAiTool> DetectInstalledTools()
     {
-        var candidates = new (string Id, string Name, string[] Paths)[]
+        var localAppData = _isDefaultProfile
+            ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+            : Path.Combine(_userProfile, "AppData", "Local");
+        var roamingAppData = _isDefaultProfile
+            ? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData)
+            : Path.Combine(_userProfile, "AppData", "Roaming");
+
+        var candidates = new (string Id, string Name, string[] Paths, string? ProcessKey)[]
         {
-            ("cursor", "Cursor", [Path.Combine(_userProfile, ".cursor")]),
-            ("claude-code", "Claude Code", [Path.Combine(_userProfile, ".claude")]),
-            ("vscode", "VS Code / Copilot", [Path.Combine(_userProfile, ".vscode")]),
-            ("windsurf", "Windsurf", [Path.Combine(_userProfile, ".codeium", "windsurf")]),
-            ("codex", "OpenAI Codex", [Path.Combine(_userProfile, ".codex")]),
-            ("antigravity", "Antigravity", [Path.Combine(_userProfile, ".gemini", "antigravity")]),
+            ("antigravity", "Antigravity", [
+                Path.Combine(_userProfile, ".gemini", "antigravity"),
+                Path.Combine(localAppData, "Programs", "antigravity"),
+                Path.Combine(roamingAppData, "Antigravity"),
+            ], "antigravity"),
+            ("opencode", "OpenCode", [
+                Path.Combine(_userProfile, ".config", "opencode"),
+                Path.Combine(localAppData, "opencode"),
+                Path.Combine(roamingAppData, "opencode"),
+            ], "opencode"),
+            ("openchamber", "OpenChamber", [
+                Path.Combine(_userProfile, ".config", "openchamber"),
+                Path.Combine(localAppData, "Programs", "@openchamberelectron"),
+                Path.Combine(roamingAppData, "openchamber"),
+            ], "openchamber"),
+            ("claude-code", "Claude Code", [
+                Path.Combine(_userProfile, ".claude"),
+                Path.Combine(roamingAppData, "Claude"),
+            ], "claude"),
+            ("cursor", "Cursor", [
+                Path.Combine(_userProfile, ".cursor"),
+                Path.Combine(roamingAppData, "Cursor"),
+            ], "cursor"),
+            ("codex", "OpenAI Codex", [
+                Path.Combine(_userProfile, ".codex"),
+                Path.Combine(localAppData, "Programs", "Codex"),
+            ], "codex"),
+            ("vscode", "VS Code / Copilot", [
+                Path.Combine(_userProfile, ".vscode"),
+                Path.Combine(roamingAppData, "Code"),
+            ], "code"),
+            ("windsurf", "Windsurf", [
+                Path.Combine(_userProfile, ".codeium", "windsurf"),
+                Path.Combine(roamingAppData, "Windsurf"),
+            ], "windsurf"),
+            ("gemini-cli", "Gemini CLI / App", [
+                Path.Combine(_userProfile, ".gemini", "settings.json"),
+                Path.Combine(localAppData, "Google", "Gemini"),
+            ], "gemini"),
+            ("openclaw", "OpenClaw", [
+                Path.Combine(_userProfile, ".openclaw"),
+            ], "openclaw"),
+            ("hermes", "Hermes", [
+                Path.Combine(_userProfile, ".hermes"),
+                Path.Combine(localAppData, "hermes"),
+            ], "hermes"),
+            ("cline", "Cline / Roo Code", [
+                Path.Combine(_userProfile, ".cline"),
+                Path.Combine(roamingAppData, "Code", "User", "globalStorage", "saoudrizwan.claude-dev"),
+            ], null),
+            ("kiro", "Kiro", [
+                Path.Combine(_userProfile, ".kiro"),
+                Path.Combine(roamingAppData, "Kiro"),
+            ], "kiro"),
+            ("t3code", "T3 Code", [
+                Path.Combine(_userProfile, ".t3"),
+                Path.Combine(roamingAppData, "t3code"),
+            ], "t3code"),
+            ("deepseek", "DeepSeek", [
+                Path.Combine(_userProfile, ".deepseek"),
+            ], "deepseek"),
         };
 
         var results = new List<DetectedAiTool>(candidates.Length);
-        foreach (var (id, name, paths) in candidates)
+        foreach (var (id, name, paths, processKey) in candidates)
         {
             var foundPath = paths.FirstOrDefault(p => Directory.Exists(p) || File.Exists(p));
-            results.Add(new DetectedAiTool(id, name, foundPath ?? paths[0], foundPath is not null));
+            var isRunning = _isDefaultProfile &&
+                            !string.IsNullOrEmpty(processKey) &&
+                            AgentProcessProbe.IsRunning(processKey);
+            results.Add(new DetectedAiTool(id, name, foundPath ?? paths[0], foundPath is not null || isRunning, isRunning));
         }
 
         return results;
