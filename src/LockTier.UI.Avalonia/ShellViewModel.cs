@@ -2040,6 +2040,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     /// </summary>
     private void OnServiceAnswered(object? sender, EventArgs e)
     {
+        Interlocked.Increment(ref _serviceProbeGeneration);
         if (global::Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
         {
             HandleServiceAnswered();
@@ -2057,7 +2058,6 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             return;
         }
 
-        _serviceProbeGeneration++;
         _serviceUnreachable = false;
         if (ServiceStatus is { IsConnected: false })
         {
@@ -2571,7 +2571,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
 
         _lastProbeUtc = DateTimeOffset.UtcNow;
-        var generation = ++_serviceProbeGeneration;
+        var generation = Interlocked.Increment(ref _serviceProbeGeneration);
         CancellationToken token;
         try
         {
@@ -2584,7 +2584,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         try
         {
             var status = await _serviceProbe.ProbeAsync(token).ConfigureAwait(true);
-            if (_disposed || generation != _serviceProbeGeneration)
+            if (_disposed || generation != Volatile.Read(ref _serviceProbeGeneration))
             {
                 return;
             }
