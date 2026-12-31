@@ -787,7 +787,7 @@ public static class RansomwareContainment
                         // cleanly, and NEVER kill a process when path resolution fails with AccessDenied
                         // (prevents terminating PPL / anti-cheat / EDR processes).
                         var (exePath, accessDenied) = TryQueryFullProcessImageName(pid);
-                        if (accessDenied)
+                        if (accessDenied || string.IsNullOrWhiteSpace(exePath))
                         {
                             continue;
                         }

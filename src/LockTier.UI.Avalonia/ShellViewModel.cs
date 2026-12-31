@@ -2040,7 +2040,11 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     /// </summary>
     private void OnServiceAnswered(object? sender, EventArgs e)
     {
-        Interlocked.Increment(ref _serviceProbeGeneration);
+        if (Volatile.Read(ref _serviceUnreachable))
+        {
+            Interlocked.Increment(ref _serviceProbeGeneration);
+        }
+
         if (global::Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
         {
             HandleServiceAnswered();

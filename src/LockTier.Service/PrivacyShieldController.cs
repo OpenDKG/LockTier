@@ -185,7 +185,13 @@ public sealed class PrivacyShieldController : IAsyncDisposable
             EnsureConfiguredAdapterDns();
         }
 
-        if (_settings.Enabled && started)
+        bool settingsEnabled;
+        lock (_statusGate)
+        {
+            settingsEnabled = _settings.Enabled;
+        }
+
+        if (settingsEnabled && started)
         {
             _ = Task.Run(async () =>
             {
@@ -263,7 +269,10 @@ public sealed class PrivacyShieldController : IAsyncDisposable
                 {
                     mdmError = "Privacy Shield cannot be disabled while Enterprise Managed Policy (lockPrivacyShieldOn) is active.";
                 }
-                else if (requested.Categories == PrivacyCategory.None || normalized.Categories == PrivacyCategory.None)
+                else if (requested.Categories == PrivacyCategory.None ||
+                         normalized.Categories == PrivacyCategory.None ||
+                         ((normalized.Categories & ~PrivacyCategory.Custom) == PrivacyCategory.None &&
+                          normalized.BlockedDomains.Count == 0))
                 {
                     mdmError = "Privacy Shield blocklist categories cannot be cleared while Enterprise Managed Policy (lockPrivacyShieldOn) is active.";
                 }
