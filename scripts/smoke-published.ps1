@@ -31,7 +31,14 @@ function Test-StaysUp([string]$Name, [string]$Path, [string]$Library) {
         $output = (Get-Content -LiteralPath $out, $err -ErrorAction SilentlyContinue | Select-Object -Last 40) -join "`n"
         if (Test-Path -LiteralPath $crashLog) { $output += "`n" + (Get-Content -LiteralPath $crashLog -Raw) }
         if ($process.HasExited) { throw "$Name exited with code $($process.ExitCode).`n$output" }
-        $modules = @((Get-Process -Id $process.Id).Modules | ForEach-Object { $_.ModuleName })
+        try {
+            $modules = @((Get-Process -Id $process.Id -ErrorAction Stop).Modules | ForEach-Object { $_.ModuleName })
+        }
+        catch {
+            $process.Refresh()
+            if ($process.HasExited) { throw "$Name exited with code $($process.ExitCode).`n$output" }
+            throw
+        }
         if ($modules -notcontains $Library) { throw "$Name runs but did not load $Library.`n$output`nLoaded: $($modules -join ', ')" }
         Write-Host "$Name started, loaded $Library and was still running after $Seconds seconds."
     }
@@ -43,7 +50,7 @@ function Test-StaysUp([string]$Name, [string]$Path, [string]$Library) {
 try {
     Test-StaysUp "LockTier desktop" $Desktop "libSkiaSharp.dll"
     Test-StaysUp "LockTier service" $Service "e_sqlite3.dll"
-    if (Test-Path -LiteralPath $crashLog) { throw "The desktop wrote a crash log:`n$(Get-Content -LiteralPath $crashLog -Raw)" }
+    if (Test-Path -LiteralPath $crashLog) { throw "A crash log was written during smoke test:`n$(Get-Content -LiteralPath $crashLog -Raw)" }
 }
 finally {
     Remove-Item -LiteralPath $logs -Recurse -Force -ErrorAction SilentlyContinue

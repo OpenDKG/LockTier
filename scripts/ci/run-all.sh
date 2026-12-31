@@ -45,14 +45,18 @@ run_suite() { # <csproj> <trx-name> [--no-build]
 for p in tests/*/*.csproj; do
   run_suite "$p" "$(basename "$p" .csproj)"
 done
-if [[ -f tests/LockTier.UI.Avalonia.Tests/LockTier.UI.Avalonia.Tests.csproj ]]; then
+if [[ -f tests/LockTier.UI.Avalonia.Tests/LockTier.UI.Avalonia.Tests.csproj ]] && (( ${UIA_REPEAT:-3} >= 2 )); then
   for i in $(seq 2 "${UIA_REPEAT:-3}"); do
     run_suite tests/LockTier.UI.Avalonia.Tests "LockTier.UI.Avalonia.Tests.run$i" --no-build
   done
 fi
 python3 - "$OUT" >> "$SUM" <<'PY'
 import glob, os, sys, xml.etree.ElementTree as ET
-for t in sorted(glob.glob(os.path.join(sys.argv[1], "*.trx"))):
+trx_files = sorted(glob.glob(os.path.join(sys.argv[1], "*.trx")))
+if not trx_files:
+    print("ERROR: no .trx test result files were produced.")
+    sys.exit(1)
+for t in trx_files:
     r = ET.parse(t).getroot(); ns = r.tag.split("}")[0][1:]
     res = list(r.iter("{%s}UnitTestResult" % ns))
     bad = [(u.get("outcome"), u.get("testName")) for u in res if u.get("outcome") not in ("Passed",)]
@@ -60,6 +64,7 @@ for t in sorted(glob.glob(os.path.join(sys.argv[1], "*.trx"))):
     for outcome, name in sorted(bad):
         print(f"   {outcome}: {name}")
 PY
+[[ $? -ne 0 ]] && rc_all=1
 echo "exit=$rc_all" >> "$SUM"
 cat "$SUM"
 exit $rc_all
