@@ -53,6 +53,11 @@ internal static class Program
                 $"Private key already exists at '{keyOut}'. Pass --force to overwrite or use --key-out.");
         }
 
+        if (StorageSafety.IsReparsePointInPath(keyOut))
+        {
+            throw new InvalidOperationException($"Refusing to write private key through a symbolic link or junction: {keyOut}");
+        }
+
         var parent = Path.GetDirectoryName(keyOut);
         if (!string.IsNullOrEmpty(parent))
         {
@@ -64,16 +69,34 @@ internal static class Program
         var publicSpkiBase64 = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
 
         var pemBytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(privatePem);
+        var tmpOut = $"{keyOut}.{Guid.NewGuid():N}.tmp";
         try
         {
             if (OperatingSystem.IsWindows())
             {
-                File.WriteAllBytes(keyOut, pemBytes);
-                RestrictFilePermissions(keyOut);
+                var security = new FileSecurity();
+                security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+                var user = WindowsIdentity.GetCurrent().User
+                    ?? throw new InvalidOperationException("Could not resolve current Windows user SID.");
+                security.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl, AccessControlType.Allow));
+                using (var fs = FileSystemAclExtensions.Create(
+                           new FileInfo(tmpOut),
+                           FileMode.CreateNew,
+                           FileSystemRights.WriteData | FileSystemRights.ReadData | FileSystemRights.WriteAttributes,
+                           FileShare.None,
+                           4096,
+                           FileOptions.None,
+                           security))
+                {
+                    fs.Write(pemBytes, 0, pemBytes.Length);
+                    fs.Flush(flushToDisk: true);
+                }
+
+                File.Move(tmpOut, keyOut, overwrite: true);
+                tmpOut = string.Empty;
             }
             else
             {
-                var tmpOut = $"{keyOut}.{Guid.NewGuid():N}.tmp";
                 var streamOptions = new FileStreamOptions
                 {
                     Mode = FileMode.CreateNew,
@@ -88,11 +111,16 @@ internal static class Program
                 }
 
                 File.Move(tmpOut, keyOut, overwrite: true);
+                tmpOut = string.Empty;
             }
         }
         finally
         {
             CryptographicOperations.ZeroMemory(pemBytes);
+            if (!string.IsNullOrEmpty(tmpOut) && File.Exists(tmpOut))
+            {
+                try { File.Delete(tmpOut); } catch { }
+            }
         }
 
         Console.WriteLine($"Private key saved (keep secret, never commit): {keyOut}");
@@ -137,7 +165,7 @@ internal static class Program
         }
         else if (options.TryGetValue("--previous-snapshot", out var prevPath) && File.Exists(prevPath))
         {
-            var prevBytes = await File.ReadAllBytesAsync(prevPath).ConfigureAwait(false);
+            var prevBytes = ReadBoundedSafeBytes(prevPath, maxBytes: 4 * 1024 * 1024);
             var prevEnvelope = VerifiedGraphPeerRelay.TryParseEnvelopeUtf8(prevBytes);
             if (prevEnvelope is not null && prevEnvelope.SequenceNumber >= 1)
             {
@@ -151,7 +179,7 @@ internal static class Program
         }
 
         using var key = ECDsa.Create();
-        var pem = await File.ReadAllTextAsync(keyPath).ConfigureAwait(false);
+        var pem = Encoding.UTF8.GetString(ReadBoundedSafeBytes(keyPath, maxBytes: 16 * 1024));
         key.ImportFromPem(pem);
         var publicKeyBase64 = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
 
@@ -187,18 +215,23 @@ internal static class Program
             maxAge: VerifiedGraphPeerRelay.SnapshotFreshnessWindow)
             ?? throw new InvalidOperationException("Self-verification of generated snapshot failed.");
 
+        if (StorageSafety.IsReparsePointInPath(outPath))
+        {
+            throw new InvalidOperationException($"Refusing to write snapshot through a symbolic link or junction: {outPath}");
+        }
+
         var outDir = Path.GetDirectoryName(outPath);
         if (!string.IsNullOrEmpty(outDir))
         {
             Directory.CreateDirectory(outDir);
         }
 
-        await File.WriteAllBytesAsync(outPath, bytes).ConfigureAwait(false);
+        WriteBytesAtomically(outPath, bytes);
 
         var fileHash = Convert.ToHexStringLower(SHA256.HashData(bytes));
         var shaPath = outPath + ".sha256";
         var shaLine = $"{fileHash}  {Path.GetFileName(outPath)}{Environment.NewLine}";
-        await File.WriteAllTextAsync(shaPath, shaLine, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)).ConfigureAwait(false);
+        WriteBytesAtomically(shaPath, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(shaLine));
 
         Console.WriteLine($"Snapshot written: {outPath}");
         Console.WriteLine($"Checksum written: {shaPath}");
@@ -226,7 +259,7 @@ internal static class Program
             throw new InvalidOperationException("Pass --pubkey <SPKI_BASE64> or set DefaultCuratorPublicKeyDerBase64.");
         }
 
-        var bytes = File.ReadAllBytes(filePath);
+        var bytes = ReadBoundedSafeBytes(filePath, maxBytes: 4 * 1024 * 1024);
         var envelope = VerifiedGraphPeerRelay.TryParseEnvelopeUtf8(bytes)
             ?? throw new InvalidOperationException("Snapshot failed strict UTF-8 JSON schema validation.");
 
@@ -241,6 +274,55 @@ internal static class Program
         Console.WriteLine(
             $"OK: seq={verified.SequenceNumber}, rules={verified.Sync.VerifiedRules}, threats={verified.Graph.Threats.Count}, merkle={verified.MerkleRootHex}");
         return 0;
+    }
+
+    private static byte[] ReadBoundedSafeBytes(string path, int maxBytes)
+    {
+        if (StorageSafety.IsReparsePointInPath(path))
+        {
+            throw new InvalidOperationException($"Refusing to read through a symbolic link or junction: {path}");
+        }
+
+        var info = new FileInfo(path);
+        if (!info.Exists)
+        {
+            throw new FileNotFoundException($"File not found: {path}", path);
+        }
+
+        if (info.Length > maxBytes)
+        {
+            throw new InvalidOperationException($"File '{path}' exceeds maximum allowed size ({maxBytes} bytes).");
+        }
+
+        return File.ReadAllBytes(path);
+    }
+
+    private static void WriteBytesAtomically(string path, byte[] bytes)
+    {
+        if (StorageSafety.IsReparsePointInPath(path))
+        {
+            throw new InvalidOperationException($"Refusing to write through a symbolic link or junction: {path}");
+        }
+
+        var tmpPath = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(bytes, 0, bytes.Length);
+                fs.Flush(flushToDisk: true);
+            }
+
+            File.Move(tmpPath, path, overwrite: true);
+            tmpPath = string.Empty;
+        }
+        finally
+        {
+            if (!string.IsNullOrEmpty(tmpPath) && File.Exists(tmpPath))
+            {
+                try { File.Delete(tmpPath); } catch { }
+            }
+        }
     }
 
     private static string GetDefaultKeyPath() =>
