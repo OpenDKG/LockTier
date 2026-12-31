@@ -1,3 +1,14 @@
+## [1.5.4] - 2026-12-31
+
+- **Signer Verification Badges & Endpoint Summaries in Network Views:**
+  - Added non-blocking offline digital signature badges (`✓ Signed` / `⚠ Unsigned`) via `BinarySignerBadgeCache` directly on pending outbound firewall prompts (`FirewallView`) and collapsed application groups (`ConnectionsView`), giving immediate publisher trust context before clicking Block or Allow.
+  - Added a compact remote endpoint preview (`→ host:port, ...`) directly in collapsed `ConnectionsView` application headers so users can inspect destinations without expanding every group.
+- **48-Hour Guided Learning Baseline (Anti-Fatigue) & 1-Click Signed Approval:**
+  - Added an optional, persisted **48-Hour Guided Learning Baseline** (`GuidedBaselineStore`) on the Firewall page so new installations can review signed applications calmly in batches while unsigned and high-risk binaries still alert immediately.
+  - Added a 1-click **`Allow signed`** batch action on the pending outbound applications queue (with confirmation) that approves verified signed apps while leaving unsigned apps for manual review.
+- **Cold-Start & Theme Backdrop Performance Polish:**
+  - Moved 1280px theme backdrop JPEG decoding off the UI thread with generation-guarded cancellation in `MainWindow.axaml.cs` and removed the duplicate `ApplyThemeTypography()` pass during `OnOpened`, keeping all 10 themes and Nano/Mini modes intact.
+
 ## [1.5.3] - 2026-12-31
 
 - **Windows OSS Shared-Runtime IPC Authorization & Per-User Elevation Fix:**
