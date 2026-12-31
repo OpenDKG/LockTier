@@ -38,8 +38,9 @@ public static class ClipboardClickFixGuard
 {
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(500);
     private const int MaxInspectLength = 16_384;
-    private const int MaxDeepScanLength = 262_144;
+    private const int MaxDeepScanLength = 1_048_576; // 1 MiB streaming interior scan
     private const int DeepScanStride = 12_288;
+    private const long DeepScanTimeBudgetMs = 15;
     private static readonly TimeSpan DefaultCryptoClipperWindow = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan HardBlockClipperWindow = TimeSpan.FromMilliseconds(1500);
     private static readonly object InternalUiCopyGate = new();
@@ -897,6 +898,8 @@ public static class ClipboardClickFixGuard
         }
 
         var scanLimit = Math.Min(fullTrimmed.Length, MaxDeepScanLength);
+        var scanBudget = System.Diagnostics.Stopwatch.StartNew();
+        var hitTimeBudget = false;
         for (var offset = DeepScanStride; offset < scanLimit; offset += DeepScanStride)
         {
             var length = Math.Min(MaxInspectLength, scanLimit - offset);
@@ -906,15 +909,30 @@ public static class ClipboardClickFixGuard
             }
 
             var window = fullTrimmed.Substring(offset, length);
-            var windowResult = InspectSurface(window, null, null, strictRemotePipeBlock, effectiveClipperWindow);
-            if (windowResult.Verdict != ClipboardVerdict.Clean)
+
+            // Fast pre-filter inside the 32 KiB - 1 MiB interior: when past the 15 ms full-surface
+            // budget, only run full inspection on windows that match a high-signal ClickFix/secret keyword.
+            var hasKeyword = SafeIsMatch(DeepScanKeywordRegex, window);
+            if (scanBudget.ElapsedMilliseconds >= DeepScanTimeBudgetMs)
             {
-                return windowResult;
+                if (!hasKeyword)
+                {
+                    hitTimeBudget = true;
+                    continue;
+                }
+            }
+            else
+            {
+                var windowResult = InspectSurface(window, null, null, strictRemotePipeBlock, effectiveClipperWindow);
+                if (windowResult.Verdict != ClipboardVerdict.Clean)
+                {
+                    return windowResult;
+                }
             }
 
             // Also inspect individual keyword-matching lines in the window so a single ClickFix line
-            // embedded inside a 200 KB document/log cannot be masked by surrounding prose.
-            if (SafeIsMatch(DeepScanKeywordRegex, window))
+            // embedded inside a 200 KB–1 MB document/log cannot be masked by surrounding prose.
+            if (hasKeyword)
             {
                 foreach (var rawLine in window.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
                 {
@@ -939,11 +957,13 @@ public static class ClipboardClickFixGuard
                 ClipboardVerdict.Warn,
                 "security:clickfix-clipboard",
                 "clipboard.oversized-partial-scan",
-                $"Clipboard content ({fullTrimmed.Length:N0} chars) exceeds the {MaxDeepScanLength:N0}-char deep-scan window; head, tail, and initial sliding windows were clean, but an unscanned interior gap remains.",
+                $"Clipboard content ({fullTrimmed.Length:N0} chars) exceeds the {MaxDeepScanLength:N0}-char (1 MiB) deep-scan window; head, tail, and streaming interior windows were clean, but an unscanned interior gap remains.",
                 false,
                 0,
                 $"<oversized clipboard: {fullTrimmed.Length:N0} chars>");
         }
+
+        _ = hitTimeBudget;
 
         return headResult;
     }

@@ -343,9 +343,9 @@ public sealed record SetupOptions(
                             installDkg = false;
                             installAgentHooks = true;
                         }
-                        else if (profileVal is not ("full" or "standard"))
+                        else if (profileVal is not ("full" or "standard" or "personal" or "complete"))
                         {
-                            parseError ??= $"Unsupported --profile value '{profileVal}'. Allowed: standard, full, ai-only.";
+                            parseError ??= $"Unsupported --profile value '{profileVal}'. Allowed: personal, ai-only, complete (aliases: standard, full, ai-devsecops). Enterprise requires signed license/policy flags.";
                         }
                     }
                     else

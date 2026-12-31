@@ -386,6 +386,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         LockTierNeural.PropertyChanged += OnDefenseLayerPropertyChanged;
         DeviceShield.PropertyChanged += OnDeviceShieldGatewayStateChanged;
         Enterprise.PropertyChanged += OnEnterpriseStateChanged;
+        SyncYoloModeFromCurrentState();
     }
 
     /// <summary>

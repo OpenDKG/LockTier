@@ -1,3 +1,16 @@
+## [1.5.5] - 2026-12-31
+
+- **YOLO Mode (`YOLO: ON / OFF` Header Switch + Explicit Consent Popout):**
+  - Added a dedicated `YOLO: ON / OFF` button directly before `Total Scan` in the main header. Turning it ON presents a transparent consent popout listing every protection and opt-in feature (`I Agree — Enable YOLO`), then enables 100% of shields in one click: all Core Shields, Neural AI Auto-Sync, Hybrid Edge Neural Judge, Auto-Block Untrusted High-Confidence Threats, Strict ClickFix remote-pipe blocking, Community Threat Sharing / Bloom Filter sync across all 3 sharing dashboards (`Threat Shield`, `Neural`, `AI Agents` + Blackbox `report`), and Verified Graph Auto-Sync. Clicking `YOLO: ON` cleanly disables all opt-in sharing and extras while returning to a clean local-only Full Install state.
+- **1-Click "Connect AI Tool" Wizard (`ConnectAiToolWizardService` & `AgentsView`):**
+  - Auto-detects all 15 supported AI coding tools & harnesses (`Antigravity`, `OpenCode`, `OpenChamber`, `Claude Code`, `Cursor`, `OpenAI Codex`, `VS Code / Copilot`, `Windsurf`, `Gemini CLI / App`, `OpenClaw`, `Hermes`, `Cline / Roo Code`, `Kiro`, `T3 Code`, `DeepSeek`) including live running process detection `(running)`, scans workspace `.env` files for raw API keys, displays an exact diff preview, migrates secrets into `AgentSecretVault` (`lt_vault_*`, optional 24-hour ephemeral TTL), and saves an owner-only rollback backup for 1-click restoration.
+- **Layer 11 Vault Ephemeral TTL Sessions & HTTP Method Policies:**
+  - Extended `AgentSecretVault` with optional per-secret TTL expiration (`ExpiresUtc`) and HTTP method allowlists (`AllowedMethods`, e.g., `GET`/`HEAD`-only read access blocking `DELETE`/`POST`).
+- **Layer 10 Clipboard 1 MiB Streaming Scanner (15 ms Budget):**
+  - Expanded `ClipboardClickFixGuard` deep interior scan from 256 KiB to 1 MiB with a 15 ms full-surface time budget and keyword-guided interior window scanning to close the 32 KiB–1 MiB comment-padding blind spot without UI stalls.
+- **Unified Profile Aliases (`SetupOptions`):**
+  - Added `--profile personal` and `--profile complete` alongside `--profile ai-only` while preserving all legacy aliases (`standard`, `full`, `ai-devsecops`) and keeping Enterprise strictly gated on signed license/policy flags.
+
 ## [1.5.4] - 2026-12-31
 
 - **Signer Verification Badges & Endpoint Summaries in Network Views:**

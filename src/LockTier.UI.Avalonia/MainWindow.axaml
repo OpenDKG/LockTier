@@ -220,6 +220,37 @@
           </Button>
         </Grid>
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="0" VerticalAlignment="Stretch">
+          <Button x:Name="YoloModeButton"
+                  Command="{Binding ToggleYoloModeCommand}"
+                  IsEnabled="{Binding !IsTogglingYoloMode}"
+                  ToolTip.Tip="{Binding YoloModeTooltip}"
+                  AutomationProperties.Name="Toggle YOLO 100% Protection Mode"
+                  Margin="0,0,8,0" Padding="0" Background="Transparent" BorderThickness="0"
+                  VerticalAlignment="Center" Cursor="Hand"
+                  chrome:WindowDecorationProperties.ElementRole="User">
+            <Grid>
+              <Border IsVisible="{Binding !IsYoloModeOn}"
+                      Background="{DynamicResource LockTier.SurfaceAlt}"
+                      BorderBrush="{DynamicResource LockTier.BorderStrong}"
+                      CornerRadius="2" Height="26" Padding="9,0,10,0" BorderThickness="1">
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <Ellipse Width="7" Height="7" Fill="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
+                  <TextBlock Text="{Binding YoloModeButtonText}" FontSize="9.5" FontWeight="SemiBold" LetterSpacing="1.1"
+                             Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
+                </StackPanel>
+              </Border>
+              <Border IsVisible="{Binding IsYoloModeOn}"
+                      Background="{DynamicResource LockTier.AccentSoft}"
+                      BorderBrush="{DynamicResource LockTier.Success}"
+                      CornerRadius="2" Height="26" Padding="9,0,10,0" BorderThickness="1">
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <Ellipse Width="7" Height="7" Fill="{DynamicResource LockTier.Success}" VerticalAlignment="Center" />
+                  <TextBlock Text="{Binding YoloModeButtonText}" FontSize="9.5" FontWeight="Bold" LetterSpacing="1.1"
+                             Foreground="{DynamicResource LockTier.Success}" VerticalAlignment="Center" />
+                </StackPanel>
+              </Border>
+            </Grid>
+          </Button>
           <Button x:Name="TotalScanButton"
                   Click="OnTotalScanClicked"
                   IsEnabled="{Binding !IsTotalScanRunning}"
