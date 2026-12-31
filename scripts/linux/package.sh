@@ -111,15 +111,18 @@ if [[ $SKIP_PUBLISH -eq 0 ]]; then
   log "dotnet publish LockTier.Desktop.Avalonia.Linux ($RID, shared runtime)"
   "${WRAP[@]}" "$DOTNET" publish "$ROOT/src/LockTier.Desktop.Avalonia.Linux/LockTier.Desktop.Avalonia.Linux.csproj" \
     -c Release -r "$RID" --self-contained true -nologo -v:q "${DOTNET_ARGS[@]}" \
-    -p:UseAppHost=true -p:PublishSingleFile=false -p:LockTierBundleDaemon=false -o "$APP"
+    -p:UseAppHost=true -p:PublishSingleFile=false -p:LockTierBundleDaemon=false \
+    -p:DebugType=None -p:DebugSymbols=false -p:AllowedReferenceRelatedFileExtensions=none -o "$APP"
   log "dotnet publish LockTier.Service -> locktierd ($RID, shared runtime)"
   "${WRAP[@]}" "$DOTNET" publish "$ROOT/src/LockTier.Service/LockTier.Service.csproj" \
     -f net10.0 -c Release -r "$RID" --self-contained true -nologo -v:q "${DOTNET_ARGS[@]}" \
-    -p:UseAppHost=true -p:PublishSingleFile=false -o "$DAEMON"
+    -p:UseAppHost=true -p:PublishSingleFile=false \
+    -p:DebugType=None -p:DebugSymbols=false -p:AllowedReferenceRelatedFileExtensions=none -o "$DAEMON"
   log "dotnet publish LockTier.Cli -> locktier ($RID, shared runtime)"
   "${WRAP[@]}" "$DOTNET" publish "$ROOT/src/LockTier.Cli/LockTier.Cli.csproj" \
     -c Release -r "$RID" --self-contained true -nologo -v:q "${DOTNET_ARGS[@]}" \
-    -p:UseAppHost=true -p:PublishSingleFile=false -o "$CLI"
+    -p:UseAppHost=true -p:PublishSingleFile=false \
+    -p:DebugType=None -p:DebugSymbols=false -p:AllowedReferenceRelatedFileExtensions=none -o "$CLI"
   "$DOTNET" build-server shutdown >/dev/null 2>&1 || true
   log "note: a RID publish adds sections to packages.lock.json; discard them with: git checkout -- '*.lock.json'"
 fi
