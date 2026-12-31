@@ -277,7 +277,20 @@ impl DeepFileScanner {
         let static_suspicious = static_out.summary.has_rwx_section
             && static_out.summary.suspicious_imports.len() >= 2;
 
-        let malicious = !yara_matches.is_empty() || ember_malicious;
+        // Heuristic-only built-in API import rules (e.g. LockTier_PE_ProcessInjection_Imports)
+        // commonly match Chromium/Electron sandboxes and signed system/vendor loaders.
+        // Do not mark a signed PE with an Authenticode directory as malicious solely from a
+        // heuristic import rule.
+        let has_non_heuristic_yara = yara_matches.iter().any(|m| {
+            !m.tags
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case("heuristic"))
+        });
+        let heuristic_yara_only = !yara_matches.is_empty() && !has_non_heuristic_yara;
+        let yara_triggers_malicious = has_non_heuristic_yara
+            || (heuristic_yara_only && !static_out.summary.has_authenticode_dir);
+
+        let malicious = yara_triggers_malicious || ember_malicious;
         let suspicious = !malicious && (ember_suspicious || static_suspicious);
 
         let latency_ms = t0.elapsed().as_secs_f32() * 1000.0;
@@ -868,7 +881,7 @@ rule LockTier_Test_EICAR : test eicar {{
         $eicar
 }}
 
-rule LockTier_PE_ProcessInjection_Imports : pe injection high_signal {{
+rule LockTier_PE_ProcessInjection_Imports : pe injection heuristic {{
     condition:
         pe.is_pe and
         pe.imports("kernel32.dll", "{va_lit}") and

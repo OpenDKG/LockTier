@@ -889,6 +889,15 @@ public partial class MainWindow : Window
     private void OnTotalScanCloseClicked(object? sender, RoutedEventArgs e) =>
         TotalScanPopup.IsOpen = false;
 
+    private void OnTotalScanOpenDeepScannerClicked(object? sender, RoutedEventArgs e)
+    {
+        TotalScanPopup.IsOpen = false;
+        if (DataContext is ShellViewModel vm)
+        {
+            vm.OpenDeepScanner();
+        }
+    }
+
     private void OnTotalScanReopenRequested(object? sender, EventArgs e)
     {
         Dispatcher.UIThread.Post(() =>

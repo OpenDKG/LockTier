@@ -1116,31 +1116,31 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             }
 
             NavigationPages.Add(ThreatShield);
-            NavigationPages.Add(DeepScanner);
             NavigationPages.Add(LockTierNeural);
             NavigationPages.Add(DeviceDashboard);
             NavigationPages.Add(PrivacyOverview);
             NavigationPages.Add(Firewall);
+            NavigationPages.Add(DeepScanner);
         }
         else
         {
-            // Clean 8-domain Advanced sidebar with horizontal sub-tabs per domain.
+            // Clean Advanced sidebar with horizontal sub-tabs per domain (Deep Scanner right above Integrations).
             if (IsSlimInstallProfile)
             {
                 ThreatShield.GroupLabel = "DOMAINS";
                 ThreatShield.NavDisplayTitle = "Threat Guard";
-                DeepScanner.NavDisplayTitle = "Deep Scanner";
                 LockTierNeural.NavDisplayTitle = "Neural AI";
                 DeviceDashboard.NavDisplayTitle = "Device Shield";
                 PrivacyOverview.NavDisplayTitle = "Privacy DNS";
                 Overview.NavDisplayTitle = "Network";
+                DeepScanner.NavDisplayTitle = "Deep Scanner";
                 Security.NavDisplayTitle = "Integrations";
                 NavigationPages.Add(ThreatShield);
-                NavigationPages.Add(DeepScanner);
                 NavigationPages.Add(LockTierNeural);
                 NavigationPages.Add(DeviceDashboard);
                 NavigationPages.Add(PrivacyOverview);
                 NavigationPages.Add(Overview);
+                NavigationPages.Add(DeepScanner);
                 NavigationPages.Add(Security);
             }
             else
@@ -1148,20 +1148,20 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
                 AgentDashboard.GroupLabel = "DOMAINS";
                 AgentDashboard.NavDisplayTitle = "AI Agents";
                 ThreatShield.NavDisplayTitle = "Threat Guard";
-                DeepScanner.NavDisplayTitle = "Deep Scanner";
                 LockTierNeural.NavDisplayTitle = "Neural AI";
                 DeviceDashboard.NavDisplayTitle = "Device Shield";
                 PrivacyOverview.NavDisplayTitle = "Privacy DNS";
                 Overview.NavDisplayTitle = "Network";
+                DeepScanner.NavDisplayTitle = "Deep Scanner";
                 Security.NavDisplayTitle = "Integrations";
                 Enterprise.NavDisplayTitle = "Enterprise";
                 NavigationPages.Add(AgentDashboard);
                 NavigationPages.Add(ThreatShield);
-                NavigationPages.Add(DeepScanner);
                 NavigationPages.Add(LockTierNeural);
                 NavigationPages.Add(DeviceDashboard);
                 NavigationPages.Add(PrivacyOverview);
                 NavigationPages.Add(Overview);
+                NavigationPages.Add(DeepScanner);
                 NavigationPages.Add(Security);
                 NavigationPages.Add(Enterprise);
             }
@@ -1419,6 +1419,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     public ThreatShieldPageViewModel ThreatShield { get; }
 
     public DeepScannerPageViewModel DeepScanner { get; }
+
+    public void OpenDeepScanner() => NavigateContextual(DeepScanner);
 
     public LockTierNeuralDashboardPageViewModel LockTierNeural { get; }
 

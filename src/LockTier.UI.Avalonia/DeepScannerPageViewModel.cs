@@ -103,6 +103,10 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
 
     public bool HasFindings => FilteredFindings.Count > 0;
     public bool HasNoFindings => FilteredFindings.Count == 0;
+    public bool CanClearFindings => _allFindings.Count > 0 && !IsScanning;
+    public string FindingsHeaderText => _allFindings.Count == 0
+        ? "Scan Findings (drop files or folders anywhere)"
+        : $"Scan Findings ({FilteredFindings.Count}/{_allFindings.Count})";
     public bool HasSelectedFinding => SelectedFinding is not null;
     public bool HasNoSelectedFinding => SelectedFinding is null;
 
@@ -168,6 +172,34 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
         OnPropertyChanged(nameof(CanBlockSelectedOutbound));
         OnPropertyChanged(nameof(CanMarkSelectedBenign));
         OnPropertyChanged(nameof(CanCheckSelectedVirusTotal));
+    }
+
+    partial void OnIsScanningChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanClearFindings));
+    }
+
+    [RelayCommand]
+    private void ClearResults()
+    {
+        if (IsScanning)
+        {
+            return;
+        }
+
+        RunOnUi(() =>
+        {
+            _allFindings.Clear();
+            FilteredFindings.Clear();
+            SelectedFinding = null;
+            SearchQuery = string.Empty;
+            VerdictFilter = "All";
+            OnPropertyChanged(nameof(HasFindings));
+            OnPropertyChanged(nameof(HasNoFindings));
+            OnPropertyChanged(nameof(CanClearFindings));
+            OnPropertyChanged(nameof(FindingsHeaderText));
+            StatusMessage = "Findings cleared. Ready for a new scan.";
+        });
     }
 
     [RelayCommand]
@@ -460,7 +492,7 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
                 scanned.Add(DeepScanFindingRow.FromResult(res, startTimeUtc));
             }
 
-            await AddOrReplaceFindingsAsync(scanned, selectFirst: true).ConfigureAwait(false);
+            await AddOrReplaceFindingsAsync(scanned, selectFirst: true, replaceTargetKind: DeepScanTargetKind.Process).ConfigureAwait(false);
             finalStatus = $"Process scan complete: {scanned.Count} unique executable(s) inspected.";
         }
         catch (OperationCanceledException)
@@ -788,6 +820,8 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
             SelectedFinding = FilteredFindings.FirstOrDefault();
             OnPropertyChanged(nameof(HasFindings));
             OnPropertyChanged(nameof(HasNoFindings));
+            OnPropertyChanged(nameof(CanClearFindings));
+            OnPropertyChanged(nameof(FindingsHeaderText));
             StatusMessage = $"Marked benign & allowlisted SHA-256 for {item.DisplayName}.";
         });
     }
@@ -878,16 +912,25 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
         ProcessName = processName,
     };
 
-    private Task AddOrReplaceFindingsAsync(List<DeepScanFindingRow> newRows, bool selectFirst) =>
+    private Task AddOrReplaceFindingsAsync(
+        List<DeepScanFindingRow> newRows,
+        bool selectFirst,
+        DeepScanTargetKind? replaceTargetKind = null) =>
         RunOnUiAsync(() =>
         {
+            if (replaceTargetKind.HasValue)
+            {
+                _allFindings.RemoveAll(existing => existing.TargetKind == replaceTargetKind.Value);
+            }
+
             for (var i = newRows.Count - 1; i >= 0; i--)
             {
                 var row = newRows[i];
                 _allFindings.RemoveAll(existing =>
                     string.Equals(existing.TargetPath, row.TargetPath, StringComparison.OrdinalIgnoreCase) &&
                     existing.TargetKind == row.TargetKind &&
-                    string.Equals(existing.DisplayName, row.DisplayName, StringComparison.OrdinalIgnoreCase));
+                    (row.TargetKind != DeepScanTargetKind.Dependency ||
+                     string.Equals(existing.DisplayName, row.DisplayName, StringComparison.OrdinalIgnoreCase)));
                 _allFindings.Insert(0, row);
             }
 
@@ -942,6 +985,8 @@ public sealed partial class DeepScannerPageViewModel : PageViewModel, IDisposabl
 
         OnPropertyChanged(nameof(HasFindings));
         OnPropertyChanged(nameof(HasNoFindings));
+        OnPropertyChanged(nameof(CanClearFindings));
+        OnPropertyChanged(nameof(FindingsHeaderText));
     }
 
     private void SetBusyIfCurrent(CancellationTokenSource localCts, string message) =>

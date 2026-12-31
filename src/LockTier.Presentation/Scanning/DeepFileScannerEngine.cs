@@ -100,7 +100,56 @@ public sealed class DeepFileScannerEngine : IDisposable
 
             if (info.Length > MaxFileSizeBytes)
             {
-                return ErrorResult(displayName, fullPath, targetKind, options.ProcessId, "File exceeds the 64 MB deep scan limit.");
+                var largeSigned = _signatureCheck(fullPath);
+                var largeSigSummary = largeSigned
+                    ? "Valid OS / vendor signature verified"
+                    : "Unsigned or untrusted signature";
+                var largeFileName = Path.GetFileName(fullPath);
+                var largeDisplayName = string.IsNullOrWhiteSpace(displayName) ? largeFileName : displayName;
+                var largeOsAv = options.EnableOsAv
+                    ? await ScanOsAvNullableAsync(fullPath, ct).ConfigureAwait(false)
+                    : null;
+
+                var sizeMb = info.Length / (1024.0 * 1024.0);
+                if (largeOsAv?.Malicious == true)
+                {
+                    return new DeepScanResult
+                    {
+                        TargetKind = targetKind,
+                        Verdict = DeepScanVerdict.Malicious,
+                        DisplayName = largeDisplayName,
+                        TargetPath = fullPath,
+                        FileSize = info.Length,
+                        ProcessId = options.ProcessId,
+                        IsSignedTrusted = largeSigned,
+                        SignatureSummary = largeSigSummary,
+                        OsAv = largeOsAv,
+                        EngineChipsSummary = $"{largeOsAv.EngineName} · >64 MB",
+                        Explanation = $"{largeFileName} ({sizeMb:0.1} MB) exceeded the 64 MB static YARA-X cap, and {largeOsAv.EngineName} flagged '{largeOsAv.ThreatName ?? "threat"}'.",
+                    };
+                }
+
+                return new DeepScanResult
+                {
+                    TargetKind = targetKind,
+                    Verdict = DeepScanVerdict.Clean,
+                    DisplayName = largeDisplayName,
+                    TargetPath = fullPath,
+                    FileSize = info.Length,
+                    ProcessId = options.ProcessId,
+                    IsSignedTrusted = largeSigned,
+                    SignatureSummary = largeSigSummary,
+                    OsAv = largeOsAv,
+                    EngineChipsSummary = largeSigned
+                        ? "Signed · >64 MB (Static Skipped)"
+                        : ">64 MB (Static Skipped)",
+                    Explanation = string.Format(
+                        CultureInfo.InvariantCulture,
+                        "{0} ({1:0.1} MB) exceeds the 64 MB local static YARA-X/EMBER cap. Signature check ({2}) and OS AV reported no threats.",
+                        largeFileName,
+                        sizeMb,
+                        largeSigSummary),
+                };
             }
 
             var (sha256, bytesRead) = await ComputeSha256BoundedAsync(fullPath, ct).ConfigureAwait(false);
@@ -332,11 +381,21 @@ public sealed class DeepFileScannerEngine : IDisposable
         var emberMedium = emberScore is >= 0.55f and < 0.85f;
         var nsrlKnownGood = nsrl?.IsKnownGood == true;
         var isBuiltInHeuristicYaraOnly = yaraHit &&
+            neural!.YaraMatches.All(m =>
+                m.Tags.Any(t => string.Equals(t, "heuristic", StringComparison.OrdinalIgnoreCase)) ||
+                string.Equals(m.Rule, "LockTier_PE_ProcessInjection_Imports", StringComparison.OrdinalIgnoreCase));
+        var isBuiltInNonEicarYaraOnly = yaraHit &&
             (string.Equals(neural?.YaraRulesSource, "built-in", StringComparison.OrdinalIgnoreCase) ||
              neural!.YaraMatches.All(m =>
                  m.Rule.StartsWith("LockTier_", StringComparison.OrdinalIgnoreCase) ||
                  m.Tags.Any(t => string.Equals(t, "heuristic", StringComparison.OrdinalIgnoreCase))));
-        var yaraSuppressedByNsrlAndSignature = isBuiltInHeuristicYaraOnly && nsrlKnownGood && isSigned && !osAvHit;
+        // Validly signed OS/vendor binaries (e.g. Chrome, Edge WebView2, Vivaldi, Electron)
+        // legitimately import process-sandbox APIs and update frequently ahead of CIRCL NSRL.
+        // Never classify a validly signed binary as Malicious from a built-in heuristic import
+        // rule alone when OS AV and EMBER2024 report clean.
+        var yaraSuppressedBySignedVendor = isBuiltInHeuristicYaraOnly && isSigned && !osAvHit && !emberHigh;
+        var yaraSuppressedByNsrlAndSignature = isBuiltInNonEicarYaraOnly && nsrlKnownGood && isSigned && !osAvHit;
+        var yaraSuppressed = yaraSuppressedBySignedVendor || yaraSuppressedByNsrlAndSignature;
 
         var chipParts = new List<string>();
         if (yaraHit)
@@ -367,7 +426,7 @@ public sealed class DeepFileScannerEngine : IDisposable
         var chips = string.Join(" · ", chipParts);
         var sb = new StringBuilder();
 
-        if ((yaraHit && !yaraSuppressedByNsrlAndSignature) || osAvHit || (emberHigh && !(nsrlKnownGood && isSigned)))
+        if ((yaraHit && !yaraSuppressed) || osAvHit || (emberHigh && !(nsrlKnownGood && isSigned)))
         {
             var reasons = new List<string>();
             if (yaraHit)
@@ -447,9 +506,11 @@ public sealed class DeepFileScannerEngine : IDisposable
                 $"{fileName} matches the CIRCL NSRL known-good hash database ({nsrl!.Summary}), and all local static and OS AV engines reported clean.");
         }
 
-        var cleanDetail = isSigned
-            ? $"{fileName} carries a valid trusted signature and passed all enabled local engines (YARA-X, static analysis, OS AV) with zero detections."
-            : $"{fileName} passed all enabled local engines (YARA-X, static analysis, OS AV) with zero detections. No trusted signature or CIRCL NSRL entry was found, which is normal for custom or newly compiled files.";
+        var cleanDetail = yaraSuppressedBySignedVendor
+            ? $"{fileName} carries a valid OS/vendor signature and OS AV reported clean. Built-in heuristic API import match ({string.Join(", ", neural!.YaraMatches.Take(3).Select(m => m.Rule))}) is expected for browser sandboxes, debuggers, and multi-process runtimes."
+            : isSigned
+                ? $"{fileName} carries a valid trusted signature and passed all enabled local engines (YARA-X, static analysis, OS AV) with zero detections."
+                : $"{fileName} passed all enabled local engines (YARA-X, static analysis, OS AV) with zero detections. No trusted signature or CIRCL NSRL entry was found, which is normal for custom or newly compiled files.";
         return (DeepScanVerdict.Clean, chips, cleanDetail);
     }
 

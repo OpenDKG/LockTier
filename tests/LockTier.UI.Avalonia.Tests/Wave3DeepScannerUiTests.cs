@@ -465,6 +465,35 @@ public sealed class Wave3DeepScannerUiTests : IDisposable
         public Task OpenExternalAsync(string url, CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
+    [Fact]
+    public async Task DeepScannerPageViewModel_clear_results_empties_findings_and_resets_filters()
+    {
+        var sample = Path.Combine(_dir, "sample.bin");
+        File.WriteAllText(sample, "test-content");
+
+        using var engine = CreateMaliciousEngine();
+        using var vm = new DeepScannerPageViewModel(engine: engine);
+
+        Assert.False(vm.CanClearFindings);
+        var row = await vm.ScanSingleFileAsync(sample);
+        Assert.NotNull(row);
+        Assert.Single(vm.FilteredFindings);
+        Assert.True(vm.CanClearFindings);
+        Assert.Contains("1/1", vm.FindingsHeaderText, StringComparison.Ordinal);
+
+        vm.SearchQuery = "sample";
+        vm.SetVerdictFilterCommand.Execute("Malicious");
+        vm.ClearResultsCommand.Execute(null);
+
+        Assert.Empty(vm.FilteredFindings);
+        Assert.Null(vm.SelectedFinding);
+        Assert.False(vm.HasFindings);
+        Assert.True(vm.HasNoFindings);
+        Assert.False(vm.CanClearFindings);
+        Assert.Equal(string.Empty, vm.SearchQuery);
+        Assert.Equal("All", vm.VerdictFilter);
+    }
+
     private static DeepFileScannerEngine CreateMaliciousEngine() => new(
         nsrlClient: new CirclNsrlClient(isOfflineCheck: () => true),
         osAvCorroborator: new OsAvCorroborator(
