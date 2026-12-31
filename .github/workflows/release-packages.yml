@@ -69,8 +69,16 @@ jobs:
           if ((git -C $guardDir rev-parse HEAD).Trim() -ne $guardSha) { throw 'axiom-mcp-guard SHA mismatch' }
           $guardProj = Get-ChildItem -Path $guardDir -Recurse -Filter "*McpGuard.csproj" | Select-Object -First 1
           if (-not $guardProj) { throw 'McpGuard csproj not found in companion repo' }
+          [xml]$guardXml = Get-Content -Raw -LiteralPath $guardProj.FullName
+          $pg = $guardXml.Project.PropertyGroup | Select-Object -First 1
+          $asmNode = $pg.SelectSingleNode('AssemblyName')
+          if (-not $asmNode) {
+            $asmNode = $guardXml.CreateElement('AssemblyName')
+            [void]$pg.AppendChild($asmNode)
+          }
+          $asmNode.InnerText = 'LockTier.McpGuard'
+          $guardXml.Save($guardProj.FullName)
           dotnet publish $guardProj.FullName -c Release -r win-x64 --self-contained true `
-            -p:AssemblyName=LockTier.McpGuard `
             -p:PublishSingleFile=false -p:DebugType=None -p:DebugSymbols=false `
             -p:AllowedReferenceRelatedFileExtensions=none `
             -o "$companionDir/mcp-guard"
