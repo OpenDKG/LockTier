@@ -249,11 +249,11 @@ public static class AgentPolicyEngine
         ["appdat"] = "appdata", ["local"] = "local",
     };
 
-    private static readonly Regex UnicodeEscapeBraceRegex = new(@"\\u\{([0-9A-Fa-f]{1,6})\}", RegexOptions.Compiled);
-    private static readonly Regex UnicodeEscapeRegex = new(@"\\u([0-9A-Fa-f]{4})", RegexOptions.Compiled);
+    private static readonly Regex UnicodeEscapeBraceRegex = new(@"\\u\{([0-9A-Fa-f]{1,6})\}", RegexOptions.Compiled, TimeSpan.FromMilliseconds(500));
+    private static readonly Regex UnicodeEscapeRegex = new(@"\\u([0-9A-Fa-f]{4})", RegexOptions.Compiled, TimeSpan.FromMilliseconds(500));
     private static readonly Regex TokenSplitRegex = new(@"(\s+)", RegexOptions.NonBacktracking);
-    private static readonly Regex SensitiveEnvRegex = new(@"(?<![^\s/=:'""])\.env(?:\.local|\.production)?(?![^\s;""'|&])", RegexOptions.Compiled);
-    private static readonly Regex SensitiveKeyFileRegex = new(@"(?<![^\s/='""])(?:id_rsa|id_ed25519|id_ecdsa)(?![^\s;""'|&])", RegexOptions.Compiled);
+    private static readonly Regex SensitiveEnvRegex = new(@"(?<![^\s/=:'""])\.env(?:\.local|\.production)?(?![^\s;""'|&])", RegexOptions.Compiled, TimeSpan.FromMilliseconds(500));
+    private static readonly Regex SensitiveKeyFileRegex = new(@"(?<![^\s/='""])(?:id_rsa|id_ed25519|id_ecdsa)(?![^\s;""'|&])", RegexOptions.Compiled, TimeSpan.FromMilliseconds(500));
 
     internal static string CanonicalizePathForPolicy(string? path)
     {
@@ -328,12 +328,16 @@ public static class AgentPolicyEngine
         var decoded = UnicodeEscapeBraceRegex.Replace(text, match =>
         {
             var code = int.TryParse(match.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var value) ? value : -1;
-            return code is >= 0 and <= 0x10FFFF ? char.ConvertFromUtf32(code) : string.Empty;
+            return code is >= 0 and <= 0x10FFFF and not (>= 0xD800 and <= 0xDFFF)
+                ? char.ConvertFromUtf32(code)
+                : string.Empty;
         });
         decoded = UnicodeEscapeRegex.Replace(decoded, match =>
         {
             var code = int.TryParse(match.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var value) ? value : -1;
-            return code >= 0 ? ((char)code).ToString() : string.Empty;
+            return code is >= 0 and <= 0xFFFF and not (>= 0xD800 and <= 0xDFFF)
+                ? ((char)code).ToString()
+                : string.Empty;
         });
 
         var compact = new StringBuilder(decoded.Length);
@@ -397,7 +401,8 @@ public static class AgentPolicyEngine
 
     private static readonly Regex ShellChainOrRedirectRegex = new(
         @"[;|&`<>]|\$\(|\r|\n",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(500));
 
     private static readonly Regex BenignSshKeyChmodRegex = new(
         @"^chmod\s+(?:0?[46]00|u=r[w]?(?:,go=)?)\s+['""]?(?:[^\s'""]*/)?\.ssh/(?:id_[a-z0-9_.-]+|config|authorized_keys|known_hosts)['""]?$",
@@ -534,7 +539,8 @@ public static class AgentPolicyEngine
         var hasSshExecOption = Regex.IsMatch(
             normalizedLower,
             @"\b(?:ssh|scp|sftp)(?:\.exe)?\b[^\n]*-o\s*[""']?(?:proxycommand|localcommand|remotecommand|knownhostscommand)\b",
-            RegexOptions.IgnoreCase);
+            RegexOptions.IgnoreCase,
+            TimeSpan.FromMilliseconds(500));
         if (hasSshExecOption)
         {
             return "ssh-command-option";
@@ -554,13 +560,30 @@ public static class AgentPolicyEngine
             slashNorm.Contains(" -i ", StringComparison.Ordinal);
 
         var effectiveSlashNorm = isSimpleSshIdentityCommand
-            ? SshIdentityFlagArgRegex.Replace(slashNorm, string.Empty)
+            ? SshIdentityFlagArgRegex.Replace(slashNorm, match =>
+            {
+                var argLower = match.Value.ToLowerInvariant();
+                if (argLower.Contains("/.aws/", StringComparison.Ordinal) ||
+                    argLower.Contains("/.kube/", StringComparison.Ordinal) ||
+                    argLower.Contains("/.gnupg/", StringComparison.Ordinal) ||
+                    argLower.Contains("/.env", StringComparison.Ordinal) ||
+                    argLower.Contains(".netrc", StringComparison.Ordinal) ||
+                    argLower.Contains(".npmrc", StringComparison.Ordinal) ||
+                    argLower.Contains("vault", StringComparison.Ordinal) ||
+                    argLower.Contains("credentials", StringComparison.Ordinal))
+                {
+                    return match.Value;
+                }
+
+                return string.Empty;
+            })
             : isRsyncEmbeddedSshIdentity
                 ? Regex.Replace(
                     slashNorm,
                     @"((?:-e|--rsh)(?:=|\s+)[""']?ssh\b[^\r\n;|&]*?)\s+-i\s+[""']?[^\s;|&""']*/\.ssh/id_[a-z0-9_.-]+[""']?",
                     "$1",
-                    RegexOptions.IgnoreCase)
+                    RegexOptions.IgnoreCase,
+                    TimeSpan.FromMilliseconds(500))
                 : slashNorm;
 
         string[] protectedNeedles =

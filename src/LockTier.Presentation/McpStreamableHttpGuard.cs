@@ -606,8 +606,13 @@ public sealed class McpStreamableHttpGuard
 
     internal static List<string> ExtractSseEventDataPayloads(string sseBody)
     {
+        const int MaxPendingDataLines = 4096;
         var frames = new List<string>();
         var pendingDataLines = new List<string>();
+        var jsonDepth = 0;
+        var inString = false;
+        var escaped = false;
+        var sawJsonOpen = false;
         using var reader = new StringReader(sseBody);
         string? line;
 
@@ -620,9 +625,53 @@ public sealed class McpStreamableHttpGuard
 
             var joined = string.Join("\n", pendingDataLines).Trim();
             pendingDataLines.Clear();
+            jsonDepth = 0;
+            inString = false;
+            escaped = false;
+            sawJsonOpen = false;
             if (joined.Length > 0 && !string.Equals(joined, "[DONE]", StringComparison.OrdinalIgnoreCase))
             {
                 frames.Add(joined);
+            }
+        }
+
+        void TrackLineStructure(string segment)
+        {
+            foreach (var ch in segment)
+            {
+                if (inString)
+                {
+                    if (escaped)
+                    {
+                        escaped = false;
+                    }
+                    else if (ch == '\\')
+                    {
+                        escaped = true;
+                    }
+                    else if (ch == '"')
+                    {
+                        inString = false;
+                    }
+                    continue;
+                }
+
+                if (ch == '"')
+                {
+                    inString = true;
+                }
+                else if (ch is '{' or '[')
+                {
+                    sawJsonOpen = true;
+                    jsonDepth++;
+                }
+                else if (ch is '}' or ']')
+                {
+                    if (jsonDepth > 0)
+                    {
+                        jsonDepth--;
+                    }
+                }
             }
         }
 
@@ -641,47 +690,22 @@ public sealed class McpStreamableHttpGuard
 
             if (line.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
             {
-                if (pendingDataLines.Count > 0 && IsCompleteJsonSsePayload(pendingDataLines))
+                if (pendingDataLines.Count > 0 &&
+                    ((sawJsonOpen && jsonDepth == 0 && !inString) ||
+                     pendingDataLines.Count >= MaxPendingDataLines ||
+                     string.Equals(pendingDataLines[0].Trim(), "[DONE]", StringComparison.OrdinalIgnoreCase)))
                 {
                     FlushPending();
                 }
 
                 var payload = line.Length > 5 && line[5] == ' ' ? line[6..] : line[5..];
                 pendingDataLines.Add(payload);
+                TrackLineStructure(payload);
             }
         }
 
         FlushPending();
         return frames;
-    }
-
-    private static bool IsCompleteJsonSsePayload(List<string> lines)
-    {
-        var candidate = string.Join("\n", lines).Trim();
-        if (candidate.Length == 0)
-        {
-            return false;
-        }
-
-        if (string.Equals(candidate, "[DONE]", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        if (candidate[0] is not ('{' or '['))
-        {
-            return false;
-        }
-
-        try
-        {
-            using var _ = JsonDocument.Parse(candidate);
-            return true;
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
     }
 
     /// <summary>
