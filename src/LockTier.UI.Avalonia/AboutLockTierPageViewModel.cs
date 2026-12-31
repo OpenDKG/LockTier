@@ -15,7 +15,7 @@ public sealed partial class AboutLockTierPageViewModel : PageViewModel
     public AboutLockTierPageViewModel(string versionText)
         : base("About LockTier", "Core protection architecture & how LockTier defends your PC", "S")
     {
-        var fallback = typeof(AboutLockTierPageViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.4.0";
+        var fallback = typeof(AboutLockTierPageViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.5.0";
         VersionText = string.IsNullOrWhiteSpace(versionText) ? $"v{fallback}" : versionText;
     }
 
