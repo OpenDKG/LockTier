@@ -298,14 +298,18 @@ public sealed partial class ThreatShieldPageViewModel
         try
         {
             var url = $"{_relayBaseUrl}/v1/check?indicator={Uri.EscapeDataString(target.Indicator)}";
-            using var resp = await _http.GetAsync(url).ConfigureAwait(true);
+            using var resp = await _http
+                .GetAsync(url, HttpCompletionOption.ResponseHeadersRead)
+                .ConfigureAwait(true);
             if (!resp.IsSuccessStatusCode)
             {
                 SelectedHitVerifyText = $"Cloud Relay unreachable (HTTP {(int)resp.StatusCode}).";
                 return;
             }
 
-            var text = await resp.Content.ReadAsStringAsync().ConfigureAwait(true);
+            var text = await LockTier.Contracts.Http.BoundedHttpContentReader
+                .ReadStringBoundedAsync(resp, LockTier.Contracts.Http.BoundedHttpContentReader.DefaultJsonMaxBytes)
+                .ConfigureAwait(true);
             using var doc = JsonDocument.Parse(text);
             var root = doc.RootElement;
             var verdict = root.TryGetProperty("verdict", out var v) ? (v.GetString() ?? "unknown") : "unknown";

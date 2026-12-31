@@ -790,11 +790,13 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
         {
             RefreshCommunitySharingState();
             using var checkResp = await PrivacyShareHttp
-                .GetAsync($"{relayBase}/v1/check?indicator={Uri.EscapeDataString(indicator)}")
+                .GetAsync($"{relayBase}/v1/check?indicator={Uri.EscapeDataString(indicator)}", HttpCompletionOption.ResponseHeadersRead)
                 .ConfigureAwait(true);
             if (checkResp.IsSuccessStatusCode)
             {
-                var body = await checkResp.Content.ReadAsStringAsync().ConfigureAwait(true);
+                var body = await LockTier.Contracts.Http.BoundedHttpContentReader
+                    .ReadStringBoundedAsync(checkResp, LockTier.Contracts.Http.BoundedHttpContentReader.DefaultJsonMaxBytes)
+                    .ConfigureAwait(true);
                 using var doc = System.Text.Json.JsonDocument.Parse(body);
                 var verdict = doc.RootElement.TryGetProperty("verdict", out var v) ? (v.GetString() ?? "unknown") : "unknown";
                 var cat = doc.RootElement.TryGetProperty("policy_category", out var c) ? (c.GetString() ?? "privacy:tracker") : "privacy:tracker";

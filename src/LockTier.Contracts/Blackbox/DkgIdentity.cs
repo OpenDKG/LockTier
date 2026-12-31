@@ -84,7 +84,7 @@ public static class DkgIdentityProbe
         try
         {
             using var response = await (client ?? SharedClient)
-                .SendAsync(request, cancellationToken)
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
                 .ConfigureAwait(false);
 
             if (response.StatusCode == HttpStatusCode.Unauthorized)
@@ -109,7 +109,9 @@ public static class DkgIdentityProbe
                     $"identity endpoint answered {(int)response.StatusCode}");
             }
 
-            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var body = await LockTier.Contracts.Http.BoundedHttpContentReader
+                .ReadStringBoundedAsync(response, LockTier.Contracts.Http.BoundedHttpContentReader.DefaultJsonMaxBytes, cancellationToken)
+                .ConfigureAwait(false);
             using var document = JsonDocument.Parse(body);
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
@@ -124,7 +126,7 @@ public static class DkgIdentityProbe
                 : new DkgIdentity(true, 200, home, address, did, "identity endpoint accepted the token");
         }
         catch (Exception exception) when (
-            exception is HttpRequestException or TaskCanceledException or JsonException)
+            exception is HttpRequestException or TaskCanceledException or JsonException or InvalidDataException)
         {
             return new DkgIdentity(
                 false,
