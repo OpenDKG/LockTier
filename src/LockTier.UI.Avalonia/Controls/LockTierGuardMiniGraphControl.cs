@@ -24,7 +24,22 @@ public sealed class LockTierGuardMiniGraphControl : Control
 
     private static readonly FontFamily LuxurySerifFont = new("avares://LockTier.UI.Avalonia/Assets/Fonts#Cormorant Garamond");
     private static readonly FontFamily LuxurySansFont = new("avares://LockTier.UI.Avalonia/Assets/Fonts#Inter");
-    private static readonly FontFamily DefaultSansFont = new("Segoe UI");
+    private static readonly FontFamily DefaultSansFont = new("avares://LockTier.UI.Avalonia/Assets/Fonts#Inter, Segoe UI, -apple-system, sans-serif");
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        ActualThemeVariantChanged += OnThemeVariantChanged;
+        InvalidateVisual();
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        ActualThemeVariantChanged -= OnThemeVariantChanged;
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    private void OnThemeVariantChanged(object? sender, EventArgs e) => InvalidateVisual();
 
     private static bool IsSovereignTheme =>
         Application.Current?.ActualThemeVariant == LockTierThemeVariants.SovereignPlatinum

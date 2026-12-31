@@ -184,7 +184,7 @@ public partial class App : Application
         }
 
         _protection = new MacProtectionSetup(serviceProbe, new FilterExtensionManager(), interaction);
-        _protection.Changed += (_, _) => Dispatcher.UIThread.Post(UpdateStatusItems);
+        _protection.Changed += OnProtectionChanged;
 
         var autostartArgument = HasArgument(arguments, "--autostart");
         var startMinimized = HasArgument(arguments, "--start-minimized") ||
@@ -383,8 +383,15 @@ public partial class App : Application
                 1 => new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-tray-partial.png"),
                 _ => new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-tray-inactive.png"),
             };
-            using var iconStream = AssetLoader.Open(iconUri);
-            _tray.Icon = new WindowIcon(iconStream);
+            var iconKey = iconUri.ToString();
+            if (!_trayIconCache.TryGetValue(iconKey, out var cachedIcon))
+            {
+                using var iconStream = AssetLoader.Open(iconUri);
+                cachedIcon = new WindowIcon(iconStream);
+                _trayIconCache[iconKey] = cachedIcon;
+            }
+
+            _tray.Icon = cachedIcon;
             _tray.ToolTipText = visualState switch
             {
                 2 => "LockTier — All Defenses Active",
@@ -422,7 +429,7 @@ public partial class App : Application
 
     private void ToggleTrayFlyout() => Dispatcher.UIThread.Post(() =>
     {
-        if (_shell is null)
+        if (_exiting || _shell is null)
         {
             return;
         }
@@ -486,9 +493,14 @@ public partial class App : Application
         }
     });
 
+    private readonly Dictionary<string, WindowIcon> _trayIconCache = new(StringComparer.Ordinal);
+
+    private void OnProtectionChanged(object? sender, EventArgs e) =>
+        Dispatcher.UIThread.Post(UpdateStatusItems);
+
     private void UpdateStatusItems()
     {
-        if (_protection is null)
+        if (_exiting || _protection is null)
         {
             return;
         }
@@ -671,6 +683,10 @@ public partial class App : Application
     {
         _exiting = true;
         NotificationSettingsStore.Changed -= OnNotificationSettingsChanged;
+        if (_protection is not null)
+        {
+            _protection.Changed -= OnProtectionChanged;
+        }
         if (_shell is not null)
         {
             _shell.PropertyChanged -= OnShellPropertyChanged;
