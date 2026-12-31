@@ -30,7 +30,7 @@
 
     <!-- MCP C# SDK, pinned for the local stdio server. -->
     <PackageVersion Include="ModelContextProtocol" Version="2.3.1" />
-    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.14" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
 
     <!-- MIT Avalonia framework and official Fluent theme. No paid XPF/Pro controls. -->
     <PackageVersion Include="Avalonia" Version="12.1.5" />
