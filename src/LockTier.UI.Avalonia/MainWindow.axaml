@@ -409,8 +409,11 @@
                   ToolTip.Tip="Expand to Mini mode"
                   AutomationProperties.Name="Expand to Mini mode"
                   chrome:WindowDecorationProperties.ElementRole="User">
-            <TextBlock Text="&#x2197;" FontSize="12" FontWeight="SemiBold"
-                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <Path Width="11" Height="11" Stretch="Uniform"
+                  Stroke="{DynamicResource LockTier.TextPrimary}"
+                  StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round"
+                  HorizontalAlignment="Center" VerticalAlignment="Center"
+                  Data="M2,10 L10,2 M4,2 L10,2 L10,8" />
           </Button>
           <Button x:Name="NanoAlertsButton" Classes="caption" Width="28" Height="26"
                   Click="OnAlertsClicked" ToolTip.Tip="Notifications"

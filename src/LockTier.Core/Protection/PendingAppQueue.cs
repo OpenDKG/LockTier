@@ -13,6 +13,7 @@ public static class PendingAppLedger
     public const int MaxPending = 50;
     private const int MaxDismissals = 200;
     private static readonly TimeSpan DismissalRetention = TimeSpan.FromDays(30);
+    public static readonly TimeSpan InactivePendingRetention = TimeSpan.FromHours(24);
 
     public static PendingQueueResult Merge(
         IReadOnlyList<ProtectionPendingApp>? existing,
@@ -83,6 +84,16 @@ public static class PendingAppLedger
             }
 
             var isConnected = detectedMap.ContainsKey(item.AppPath);
+            if (!isConnected)
+            {
+                var lastObserved = item.LastSeenUtc ?? item.FirstObservedUtc;
+                if (now - lastObserved > InactivePendingRetention)
+                {
+                    changed = true;
+                    continue;
+                }
+            }
+
             pending[item.AppPath] = item with { IsConnected = isConnected };
             if (item.IsConnected != isConnected || item.LastSeenUtc is null)
             {

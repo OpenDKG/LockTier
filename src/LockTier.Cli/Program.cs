@@ -14,6 +14,7 @@ using LockTier.Contracts.Threat;
 using LockTier.Core;
 using LockTier.Presentation;
 using LockTier.Presentation.Sandbox;
+using LockTier.Presentation.Verification;
 
 namespace LockTier.Cli;
 
@@ -54,6 +55,8 @@ internal static class Program
             "gateway" => await RunGatewayAsync(rest),
             "mcp-wrap" => await RunMcpWrapAsync(rest),
             "run" => await RunSandboxCommandAsync(rest),
+            "verify" => await RunVerifyCommandAsync(rest),
+            "attest" => RunAttestCommand(rest),
             "license-info" => RunLicenseInfo(rest),
             "diagnostics" => RunDiagnosticsCommand(rest),
             "remove-hooks" => RunRemoveHooks(),
@@ -313,12 +316,19 @@ internal static class Program
               mcp-wrap --server <id> -- <cmd>   Fail-closed stdio MCP wrapper with SHA-256 schema pinning, PreToolUse guard & signed action receipts
               run [opts] -- <cmd> [args...]     Tier 1 OS-native fail-closed sandbox (Linux bwrap, macOS sandbox-exec, Windows AppContainer + Job Object)
               run --check [--json]              Report available OS-native sandbox primitives & isolation capabilities on this host
+              verify --local [--sign] [opts]    100% local, zero-harm purple-team self-verification suite (--out <report.json>, --json|--format md)
+              attest <--import-sarif|--import-garak|--verify> <file> [opts]
+                                                Sign & offline-verify external SARIF v2.1.0 / NVIDIA garak red-team reports (ECDSA P-256, zero-secret default)
               license-info [--license <key>]    Verify an offline ECDSA-signed LockTier Enterprise license key (or LOCKTIER_LICENSE_KEY env)
               diagnostics [--redact] [--last N] Print a paste-ready, strictly redacted JSON diagnostics report (default: --last 20)
               version                           Print CLI version
 
             Gateway options:
               --upstream <url>                  Upstream AI API base URL (e.g. https://<resource>.openai.azure.com)
+              --mcp-http                        Enable MCP Streamable HTTP guard (Origin/session/version/tools-list pin/OAuth SSRF)
+              --trusted-origin <url>            Repeatable: allowlisted Origin URL for --mcp-http mode
+              --mcp-pin-store <path>            Path to SHA-256 MCP tool schema pin store JSON for --mcp-http mode
+              --approve-mcp-schema              Approve & re-pin intentional MCP tool schema changes (alias: --approve-schema-change)
               --listen <url>                    Local listen prefix (default: http://127.0.0.1:8787/)
               --allow-remote                    Explicitly allow binding --listen to a non-loopback interface (requires --auth-token)
               --allow-upstream-auth             Allow forwarding Authorization/X-Api-Key/api-key headers to a custom --upstream proxy (e.g. LiteLLM)
@@ -1245,27 +1255,29 @@ internal static class Program
             return null;
         }, approvePins: approvePins);
 
+        var enrichedFindings = LocalMcpAgentGuard.EnrichFindingsWithOwaspTags(findings);
+
         if (jsonMode)
         {
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 active_shields = shields.ActiveCount,
-                findings_count = findings.Count,
-                findings,
+                findings_count = enrichedFindings.Count,
+                findings = enrichedFindings,
             }, PrettyJson));
-            return findings.Count > 0 ? 2 : 0;
+            return enrichedFindings.Count > 0 ? 2 : 0;
         }
 
-        if (findings.Count == 0)
+        if (enrichedFindings.Count == 0)
         {
             Console.WriteLine($"[CLEAN] Local MCP configs clean (verified with {shields.ActiveCount} signed Runtime Shields + DLP).");
             return 0;
         }
 
-        Console.WriteLine($"[FOUND {findings.Count}] Local MCP / AI config issue(s):");
-        foreach (var f in findings)
+        Console.WriteLine($"[FOUND {enrichedFindings.Count}] Local MCP / AI config issue(s):");
+        foreach (var f in enrichedFindings)
         {
-            Console.WriteLine($"  - [{f.Severity.ToUpperInvariant()}] {f.Indicator} :: {f.Summary} ({f.ConfigPath})");
+            Console.WriteLine($"  - [{f.Severity.ToUpperInvariant()}] [{f.OwaspAgenticId}/{f.OwaspMcpId}] {f.Indicator} :: {f.Summary} ({f.ConfigPath})");
         }
 
         return 2;
@@ -1707,6 +1719,37 @@ internal static class Program
             }
         }
 
+        var mcpHttpMode = args.Any(a => string.Equals(a, "--mcp-http", StringComparison.OrdinalIgnoreCase));
+        var approveMcpSchema = args.Any(a =>
+            string.Equals(a, "--approve-mcp-schema", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(a, "--approve-schema-change", StringComparison.OrdinalIgnoreCase));
+
+        string? mcpPinStorePath = null;
+        var trustedOrigins = new List<string>();
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (string.Equals(args[i], "--trusted-origin", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
+                {
+                    Console.Error.WriteLine("[ERROR] Missing value for --trusted-origin.");
+                    return 64;
+                }
+
+                trustedOrigins.Add(args[++i].Trim());
+            }
+            else if (string.Equals(args[i], "--mcp-pin-store", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
+                {
+                    Console.Error.WriteLine("[ERROR] Missing file path for --mcp-pin-store.");
+                    return 64;
+                }
+
+                mcpPinStorePath = args[++i].Trim();
+            }
+        }
+
         using var gateway = new LockTierGatewayEngine(
             upstreamUri,
             mode,
@@ -1727,7 +1770,14 @@ internal static class Program
             maxTokensPerHour: maxTokensPerHour,
             sinkholeTelemetry: sinkholeTelemetry,
             blockDeviceCheck: blockDeviceCheck,
-            pseudonymizeTelemetryIds: pseudonymizeIds);
+            pseudonymizeTelemetryIds: pseudonymizeIds,
+            options: mcpHttpMode
+                ? new LockTierGatewayOptions(
+                    McpHttpMode: true,
+                    McpPinStorePath: mcpPinStorePath,
+                    TrustedOrigins: trustedOrigins.Count > 0 ? trustedOrigins : null,
+                    ApproveMcpSchemaChanges: approveMcpSchema)
+                : null);
         try
         {
             await gateway.RunHttpListenerAsync(listen, Console.Error, cts.Token);
@@ -1937,13 +1987,14 @@ internal static class Program
 
         var mcpGuard = new LocalMcpAgentGuard();
         var mcpFindings = shadowConfigs.Count > 0
-            ? mcpGuard.ScanConfigs(explicitPaths: shadowConfigs)
+            ? LocalMcpAgentGuard.EnrichFindingsWithOwaspTags(mcpGuard.ScanConfigs(explicitPaths: shadowConfigs))
             : Array.Empty<McpGuardFinding>();
 
+        var enrichedAgentAuditFindings = AiAgentConfigAuditScanner.EnrichFindingsWithOwaspTags(agentAuditFindings);
         var secretFindings = LocalDataProtectionGuard.ScanDirectoryForSecrets(root);
         sw.Stop();
 
-        var totalIssues = mcpFindings.Count + secretFindings.Count + agentAuditFindings.Count;
+        var totalIssues = mcpFindings.Count + secretFindings.Count + enrichedAgentAuditFindings.Count;
         var offlineNote = verifyRegistriesOnline
             ? $"Scanned in {sw.Elapsed.TotalSeconds:0.0}s · Opt-in npm/PyPI HEAD verification enabled"
             : verifyRegistries
@@ -1963,8 +2014,8 @@ internal static class Program
                 shadowAiConfigs = shadowConfigs,
                 mcpFindingCount = mcpFindings.Count,
                 mcpFindings,
-                agentConfigFindingCount = agentAuditFindings.Count,
-                agentConfigFindings = agentAuditFindings,
+                agentConfigFindingCount = enrichedAgentAuditFindings.Count,
+                agentConfigFindings = enrichedAgentAuditFindings,
                 secretFindingCount = secretFindings.Count,
                 secretFindings,
             }, PrettyJson));
@@ -1973,26 +2024,26 @@ internal static class Program
         {
             Console.WriteLine($"# LockTier AI & MCP Risk Check Report");
             Console.WriteLine();
-            Console.WriteLine($"- **Target:** `{root}`");
+            Console.WriteLine($"- **Target:** `{EscapeMarkdownTableCell(root, insideCodeSpan: true)}`");
             Console.WriteLine($"- **Files walked:** {scannedFiles}");
             Console.WriteLine($"- **AI / MCP configs:** {shadowConfigs.Count}");
-            Console.WriteLine($"- **Total issues:** **{totalIssues}** ({agentAuditFindings.Count} AI hook/Unicode/rotsquatting, {mcpFindings.Count} MCP, {secretFindings.Count} exposed secrets)");
+            Console.WriteLine($"- **Total issues:** **{totalIssues}** ({enrichedAgentAuditFindings.Count} AI hook/Unicode/rotsquatting, {mcpFindings.Count} MCP, {secretFindings.Count} exposed secrets)");
             Console.WriteLine();
             if (totalIssues > 0)
             {
-                Console.WriteLine("| Rule | Severity | Target | Summary |");
-                Console.WriteLine("|---|---|---|---|");
-                foreach (var f in agentAuditFindings.Take(50))
+                Console.WriteLine("| Rule | Severity | OWASP Agentic | OWASP MCP | Target | Summary |");
+                Console.WriteLine("|---|---|---|---|---|---|");
+                foreach (var f in enrichedAgentAuditFindings.Take(50))
                 {
-                    Console.WriteLine($"| `{f.RuleId}` | **{f.Severity.ToUpperInvariant()}** | `{f.FilePath}` | ({f.Harness}) {f.Summary} |");
+                    Console.WriteLine($"| `{EscapeMarkdownTableCell(f.RuleId, insideCodeSpan: true)}` | **{EscapeMarkdownTableCell(f.Severity.ToUpperInvariant())}** | `{EscapeMarkdownTableCell(f.OwaspAgenticId, insideCodeSpan: true)}` | `{EscapeMarkdownTableCell(f.OwaspMcpId, insideCodeSpan: true)}` | `{EscapeMarkdownTableCell(f.FilePath, insideCodeSpan: true)}` | ({EscapeMarkdownTableCell(f.Harness)}) {EscapeMarkdownTableCell(f.Summary)} |");
                 }
                 foreach (var f in mcpFindings.Take(50))
                 {
-                    Console.WriteLine($"| `MCP` | **{f.Severity.ToUpperInvariant()}** | `{f.ConfigPath}` | {f.Indicator} — {f.Summary} |");
+                    Console.WriteLine($"| `MCP` | **{EscapeMarkdownTableCell(f.Severity.ToUpperInvariant())}** | `{EscapeMarkdownTableCell(f.OwaspAgenticId, insideCodeSpan: true)}` | `{EscapeMarkdownTableCell(f.OwaspMcpId, insideCodeSpan: true)}` | `{EscapeMarkdownTableCell(f.ConfigPath, insideCodeSpan: true)}` | {EscapeMarkdownTableCell(f.Indicator)} — {EscapeMarkdownTableCell(f.Summary)} |");
                 }
                 foreach (var f in secretFindings.Take(50))
                 {
-                    Console.WriteLine($"| `SECRET` | **{f.Severity.ToUpperInvariant()}** | `{f.Location}` | {f.SecretType} ({f.MaskedPreview}) |");
+                    Console.WriteLine($"| `SECRET` | **{EscapeMarkdownTableCell(f.Severity.ToUpperInvariant())}** | `ASI03` | `MCP01` | `{EscapeMarkdownTableCell(f.Location, insideCodeSpan: true)}` | {EscapeMarkdownTableCell(f.SecretType)} ({EscapeMarkdownTableCell(f.MaskedPreview)}) |");
                 }
                 Console.WriteLine();
             }
@@ -2004,7 +2055,7 @@ internal static class Program
             Console.WriteLine($"  Files walked:             {scannedFiles}");
             Console.WriteLine($"  AI / MCP configs:         {shadowConfigs.Count}");
             Console.WriteLine($"  MCP security issues:      {mcpFindings.Count}");
-            Console.WriteLine($"  AI hook/Unicode/pkg/host: {agentAuditFindings.Count}");
+            Console.WriteLine($"  AI hook/Unicode/pkg/host: {enrichedAgentAuditFindings.Count}");
             Console.WriteLine($"  Exposed secrets:          {secretFindings.Count}");
             foreach (var cfg in shadowConfigs.Take(20))
             {
@@ -2012,15 +2063,15 @@ internal static class Program
             }
             foreach (var f in mcpFindings.Take(20))
             {
-                Console.WriteLine($"  [MCP {f.Severity.ToUpperInvariant()}] {f.Indicator} — {f.Summary} ({f.ConfigPath})");
+                Console.WriteLine($"  [MCP {f.Severity.ToUpperInvariant()}] [{f.OwaspAgenticId}/{f.OwaspMcpId}] {f.Indicator} — {f.Summary} ({f.ConfigPath})");
             }
-            foreach (var f in agentAuditFindings.Take(20))
+            foreach (var f in enrichedAgentAuditFindings.Take(20))
             {
-                Console.WriteLine($"  [{f.RuleId} {f.Severity.ToUpperInvariant()}] ({f.Harness}) {f.Summary} ({f.FilePath})");
+                Console.WriteLine($"  [{f.RuleId} {f.Severity.ToUpperInvariant()}] [{f.OwaspAgenticId}/{f.OwaspMcpId}] ({f.Harness}) {f.Summary} ({f.FilePath})");
             }
             foreach (var f in secretFindings.Take(20))
             {
-                Console.WriteLine($"  [SECRET {f.Severity.ToUpperInvariant()}] {f.SecretType} ({f.MaskedPreview}) in {f.Location}");
+                Console.WriteLine($"  [SECRET {f.Severity.ToUpperInvariant()}] [ASI03/MCP01] {f.SecretType} ({f.MaskedPreview}) in {f.Location}");
             }
             Console.WriteLine($"  {offlineNote}");
         }
@@ -2403,6 +2454,405 @@ internal static class Program
         return (criticalFindings.Count > 0 || hardeningWarnings.Count > 0) ? 2 : 0;
     }
 
+    internal static async Task<int> RunVerifyCommandAsync(
+        string[] args,
+        string? attestationKeyDirectoryOverride = null)
+    {
+        var local = false;
+        var sign = false;
+        var jsonOut = false;
+        var format = "text";
+        string? outPath = null;
+
+        for (var i = 0; i < args.Length; i++)
+        {
+            var token = args[i];
+            switch (token)
+            {
+                case "-h":
+                case "--help":
+                    Console.WriteLine("""
+                        Usage:
+                          locktier verify --local [--sign] [--out <report.json>] [--json|--format md]
+
+                        Runs a 100% local, zero-harm, zero-network purple-team self-verification suite across
+                        LockTier's defense layers (DNS, Runtime Shields, Loopback Gateway DLP/Sinkhole,
+                        Agent Guard/mcp-wrap, in-memory Clipboard, Secret Vault, Neural AI, OS Sandbox & ETW Recon).
+
+                        Exit codes:
+                          0  = All executed checks passed (0 FAIL; WARN/SKIP allowed)
+                          2  = One or more checks FAILED
+                          64 = CLI argument / path safety error
+                        """);
+                    return 0;
+                case "--local":
+                    local = true;
+                    break;
+                case "--sign":
+                    sign = true;
+                    break;
+                case "--json":
+                case "-j":
+                    jsonOut = true;
+                    format = "json";
+                    break;
+                case "--format":
+                    if (i + 1 >= args.Length)
+                    {
+                        Console.Error.WriteLine("[ERROR] Missing value for --format (expected 'md', 'json', or 'text').");
+                        return 64;
+                    }
+
+                    format = args[++i].Trim().ToLowerInvariant();
+                    if (format is not ("md" or "markdown" or "json" or "text"))
+                    {
+                        Console.Error.WriteLine($"[ERROR] Unsupported --format '{format}'. Expected 'md', 'json', or 'text'.");
+                        return 64;
+                    }
+
+                    if (format == "json")
+                    {
+                        jsonOut = true;
+                    }
+
+                    break;
+                case "--out":
+                    if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
+                    {
+                        Console.Error.WriteLine("[ERROR] Missing or empty file path for --out.");
+                        return 64;
+                    }
+
+                    outPath = args[++i];
+                    break;
+                default:
+                    Console.Error.WriteLine($"[ERROR] Unknown option '{token}'. Usage: locktier verify --local [--sign] [--out <report.json>] [--json|--format md]");
+                    return 64;
+            }
+        }
+
+        if (!local)
+        {
+            Console.Error.WriteLine("[ERROR] Missing required flag '--local'. Usage: locktier verify --local [--sign] [--out <report.json>] [--json|--format md]");
+            return 64;
+        }
+
+        string? validatedOutPath = null;
+        if (outPath is not null)
+        {
+            if (!ExternalReportAttester.TryValidateSafePath(outPath, mustExist: false, out var safeOut, out var outErr))
+            {
+                Console.Error.WriteLine($"[ERROR] Unsafe --out path: {outErr}");
+                return 64;
+            }
+
+            validatedOutPath = safeOut;
+        }
+
+        PurpleTeamVerificationReport report;
+        try
+        {
+            report = await LocalPurpleTeamVerifier.RunLocalAsync(
+                sign: sign,
+                attestationKeyDirectory: attestationKeyDirectoryOverride).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            Console.Error.WriteLine($"[ERROR] Local verification failed: {ex.Message}");
+            return 2;
+        }
+
+        var reportJson = LocalPurpleTeamVerifier.SerializeJson(report);
+
+        if (!string.IsNullOrWhiteSpace(validatedOutPath))
+        {
+            if (!TryWriteSafeUtf8File(validatedOutPath, reportJson, out var writeErr))
+            {
+                Console.Error.WriteLine($"[ERROR] Could not write --out file: {writeErr}");
+                return 64;
+            }
+        }
+
+        if (jsonOut)
+        {
+            Console.WriteLine(reportJson);
+        }
+        else if (format is "md" or "markdown")
+        {
+            Console.WriteLine(LocalPurpleTeamVerifier.FormatScorecardMarkdown(report));
+        }
+        else
+        {
+            Console.WriteLine(LocalPurpleTeamVerifier.FormatScorecardText(report));
+        }
+
+        return report.Payload.Failed > 0 ? 2 : 0;
+    }
+
+    internal static int RunAttestCommand(
+        string[] args,
+        string? attestationKeyDirectoryOverride = null)
+    {
+        string? sarifPath = null;
+        string? garakPath = null;
+        string? verifyPath = null;
+        string? reportPath = null;
+        string? outPath = null;
+        string? expectedKeySha256 = null;
+        var includeExcerpts = false;
+        var jsonOut = false;
+
+        for (var i = 0; i < args.Length; i++)
+        {
+            var token = args[i];
+            switch (token)
+            {
+                case "-h":
+                case "--help":
+                    Console.WriteLine("""
+                        Usage:
+                          locktier attest --import-sarif <file.sarif> [--out <attestation.json>] [--include-excerpts] [--json]
+                          locktier attest --import-garak <report.jsonl> [--out <attestation.json>] [--include-excerpts] [--json]
+                          locktier attest --verify <attestation.json> [--report <original-file>] [--expected-key-sha256 <hex>] [--json]
+
+                        Imports external SARIF v2.1.0 or NVIDIA garak JSONL reports under strict 25 MiB and
+                        path-safety invariants, redacts secrets/excerpts by default, and signs an offline-verifiable
+                        ECDSA P-256 attestation envelope.
+
+                        Exit codes:
+                          0  = Attestation created or verified
+                          2  = Malformed report or signature/hash verification failed
+                          64 = CLI argument, path safety, or 25 MiB size cap error
+                        """);
+                    return 0;
+                case "--import-sarif":
+                    if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
+                    {
+                        Console.Error.WriteLine("[ERROR] Missing or empty file path for --import-sarif.");
+                        return 64;
+                    }
+
+                    sarifPath = args[++i];
+                    break;
+                case "--import-garak":
+                    if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
+                    {
+                        Console.Error.WriteLine("[ERROR] Missing or empty file path for --import-garak.");
+                        return 64;
+                    }
+
+                    garakPath = args[++i];
+                    break;
+                case "--verify":
+                    if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
+                    {
+                        Console.Error.WriteLine("[ERROR] Missing or empty file path for --verify.");
+                        return 64;
+                    }
+
+                    verifyPath = args[++i];
+                    break;
+                case "--report":
+                    if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
+                    {
+                        Console.Error.WriteLine("[ERROR] Missing or empty file path for --report.");
+                        return 64;
+                    }
+
+                    reportPath = args[++i];
+                    break;
+                case "--out":
+                    if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
+                    {
+                        Console.Error.WriteLine("[ERROR] Missing or empty file path for --out.");
+                        return 64;
+                    }
+
+                    outPath = args[++i];
+                    break;
+                case "--expected-key-sha256":
+                    if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
+                    {
+                        Console.Error.WriteLine("[ERROR] Missing or empty value for --expected-key-sha256.");
+                        return 64;
+                    }
+
+                    var rawExpectedHex = args[++i].Trim();
+                    if (rawExpectedHex.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        rawExpectedHex = rawExpectedHex["sha256:".Length..].Trim();
+                    }
+
+                    if (rawExpectedHex.Length != 64 || !rawExpectedHex.All(char.IsAsciiHexDigit))
+                    {
+                        Console.Error.WriteLine("[ERROR] Invalid --expected-key-sha256 value: expected a 64-character SHA-256 hex fingerprint.");
+                        return 64;
+                    }
+
+                    expectedKeySha256 = rawExpectedHex.ToLowerInvariant();
+                    break;
+                case "--include-excerpts":
+                    includeExcerpts = true;
+                    break;
+                case "--json":
+                case "-j":
+                    jsonOut = true;
+                    break;
+                default:
+                    Console.Error.WriteLine($"[ERROR] Unknown option '{token}'. Run 'locktier attest --help' for usage.");
+                    return 64;
+            }
+        }
+
+        var modeCount = (sarifPath is not null ? 1 : 0) +
+                        (garakPath is not null ? 1 : 0) +
+                        (verifyPath is not null ? 1 : 0);
+        if (modeCount != 1)
+        {
+            Console.Error.WriteLine("[ERROR] Specify exactly one of --import-sarif, --import-garak, or --verify.");
+            return 64;
+        }
+
+        if (verifyPath is not null)
+        {
+            var verifyResult = ExternalReportAttester.VerifyAttestationFile(verifyPath, reportPath, expectedKeySha256);
+
+            if (jsonOut)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    verified = verifyResult.Verified,
+                    detail = verifyResult.Detail,
+                    payloadSha256 = verifyResult.PayloadSha256,
+                    publicKeyFingerprintSha256 = verifyResult.PublicKeyFingerprintSha256,
+                    originalReportMatched = verifyResult.OriginalReportMatched,
+                }, PrettyJson));
+            }
+            else if (verifyResult.Verified)
+            {
+                Console.WriteLine($"[VERIFIED] {verifyResult.Detail}");
+            }
+            else
+            {
+                Console.Error.WriteLine($"[FAILED] {verifyResult.Detail}");
+            }
+
+            return verifyResult.ExitCode;
+        }
+
+        string? validatedOutPath = null;
+        if (!string.IsNullOrWhiteSpace(outPath))
+        {
+            if (!ExternalReportAttester.TryValidateSafePath(outPath, mustExist: false, out var safeOut, out var outErr))
+            {
+                Console.Error.WriteLine($"[ERROR] Unsafe --out path: {outErr}");
+                return 64;
+            }
+
+            validatedOutPath = safeOut;
+        }
+
+        var importResult = sarifPath is not null
+            ? ExternalReportAttester.ImportSarifFile(sarifPath, includeExcerpts, attestationKeyDirectoryOverride)
+            : ExternalReportAttester.ImportGarakFile(garakPath!, includeExcerpts, attestationKeyDirectoryOverride);
+
+        if (!importResult.Succeeded || importResult.Envelope is null)
+        {
+            Console.Error.WriteLine($"[ERROR] {importResult.Message}");
+            return importResult.ExitCode;
+        }
+
+        var envelopeJson = ExternalReportAttester.SerializeJson(importResult.Envelope);
+        if (!string.IsNullOrWhiteSpace(validatedOutPath))
+        {
+            if (!TryWriteSafeUtf8File(validatedOutPath, envelopeJson, out var writeErr))
+            {
+                Console.Error.WriteLine($"[ERROR] Could not write --out file: {writeErr}");
+                return 64;
+            }
+        }
+
+        if (jsonOut)
+        {
+            Console.WriteLine(envelopeJson);
+        }
+        else
+        {
+            var p = importResult.Envelope.Payload;
+            Console.WriteLine($"[ATTESTED] {importResult.Message}");
+            Console.WriteLine($"  Format:      {p.SourceFormat}");
+            Console.WriteLine($"  Source SHA:  {p.SourceSha256}");
+            Console.WriteLine($"  EU AI Act:   {string.Join(", ", p.ComplianceMapping.EuAiActArticles)}");
+            Console.WriteLine($"  OWASP:       {(p.ComplianceMapping.OwaspCategories.Count > 0 ? string.Join(", ", p.ComplianceMapping.OwaspCategories) : "None")}");
+            Console.WriteLine($"  Signer Key:  sha256:{importResult.Envelope.Signature.PublicKeySha256}");
+            if (!string.IsNullOrWhiteSpace(validatedOutPath))
+            {
+                Console.WriteLine($"  Written To:  {validatedOutPath}");
+            }
+        }
+
+        return 0;
+    }
+
+    private static bool TryWriteSafeUtf8File(string fullPath, string content, out string error)
+    {
+        error = string.Empty;
+        string? tmpPath = null;
+        try
+        {
+            if (StorageSafety.IsReparsePointInPath(fullPath))
+            {
+                error = "Refused to write through a symlink/reparse path.";
+                return false;
+            }
+
+            var dir = Path.GetDirectoryName(fullPath);
+            if (!string.IsNullOrWhiteSpace(dir))
+            {
+                if (StorageSafety.IsReparsePointInPath(dir))
+                {
+                    error = "Refused to write into a symlinked directory.";
+                    return false;
+                }
+
+                Directory.CreateDirectory(dir);
+            }
+
+            if (StorageSafety.IsReparsePointInPath(fullPath))
+            {
+                error = "Refused to write through a symlink/reparse path.";
+                return false;
+            }
+
+            tmpPath = $"{fullPath}.{Guid.NewGuid():N}.tmp";
+            File.WriteAllText(tmpPath, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            File.Move(tmpPath, fullPath, overwrite: true);
+            tmpPath = null;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            error = ex.Message;
+            return false;
+        }
+        finally
+        {
+            if (tmpPath is not null)
+            {
+                try
+                {
+                    if (File.Exists(tmpPath))
+                    {
+                        File.Delete(tmpPath);
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+    }
+
     private static int RunDiagnosticsCommand(string[] args)
     {
         var lastN = 20;
@@ -2472,6 +2922,24 @@ internal static class Program
             http.DefaultRequestHeaders.TryAddWithoutValidation("X-Client-App", "locktier-cli");
         }
         return http;
+    }
+
+    private static string EscapeMarkdownTableCell(string? value, bool insideCodeSpan = false)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        var normalized = value
+            .Replace("\r\n", " ", StringComparison.Ordinal)
+            .Replace("\r", " ", StringComparison.Ordinal)
+            .Replace("\n", " ", StringComparison.Ordinal)
+            .Replace("|", "\\|", StringComparison.Ordinal);
+
+        return insideCodeSpan
+            ? normalized.Replace('`', '\'')
+            : normalized.Replace("`", "\\`", StringComparison.Ordinal);
     }
 
     private static string? GetOptionValue(string[] args, string flag)
