@@ -123,9 +123,10 @@ if ($usingToken) {
     $headers["Authorization"] = "Bearer $tokenValue"
 }
 
+$pinnedTag = $null
 $releaseUri = if ($Version -and $Version -ne "latest") {
-    $tag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
-    "https://api.github.com/repos/$repo/releases/tags/$tag"
+    $pinnedTag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
+    "https://api.github.com/repos/$repo/releases/tags/$pinnedTag"
 }
 else {
     "https://api.github.com/repos/$repo/releases/latest"
@@ -140,6 +141,10 @@ catch {
         throw "Could not read the public OpenDKG release metadata. $($_.Exception.Message)"
     }
     throw "Could not read release metadata. If the repository is private, set LOCKTIER_GITHUB_TOKEN (for example: `$env:LOCKTIER_GITHUB_TOKEN = gh auth token). $($_.Exception.Message)"
+}
+
+if ($pinnedTag -and ([string]$release.tag_name -ne $pinnedTag)) {
+    throw "Release tag mismatch: requested $pinnedTag, but API returned '$($release.tag_name)'."
 }
 
 $zipAsset = $release.assets | Where-Object { $_.name -like "LockTier-*-win-x64.zip" } | Select-Object -First 1
@@ -287,19 +292,19 @@ try {
     Invoke-WebRequest -UseBasicParsing -Uri $sumUri -Headers $assetHeaders -OutFile $sumPath
     Invoke-WebRequest -UseBasicParsing -Uri $sigUri -Headers $assetHeaders -OutFile $sigPath
 
-    $expectedTag = [string]$release.tag_name
+    $expectedTag = if ($pinnedTag) { $pinnedTag } else { [string]$release.tag_name }
     Test-LockTierReleaseSignature -SumsPath $sumPath -SigPath $sigPath -ExpectedTag $expectedTag
     Write-Host "ECDSA P-256 release signature and single tag binding ($expectedTag) verified." -ForegroundColor Green
 
-    # Step 2: Anti-downgrade check when 'latest' (no explicit -Tag) is requested.
-    if ([string]::IsNullOrWhiteSpace($Tag)) {
+    # Step 2: Anti-downgrade check when 'latest' (no explicit -Version) is requested.
+    if ([string]::IsNullOrWhiteSpace($pinnedTag)) {
         $existingDesktop = Join-Path $InstallDir "LockTier.Desktop.exe"
         if (Test-Path -LiteralPath $existingDesktop) {
             Assert-NotReparsePoint -Path $existingDesktop
             $existingVer = (Get-Item -LiteralPath $existingDesktop).VersionInfo.ProductVersion
             if ($existingVer -and ($existingVer -match '([0-9]+\.[0-9]+\.[0-9]+)')) {
                 if (Test-SemVerLessThan -Candidate $expectedTag -Installed $Matches[1]) {
-                    throw "Refusing downgrade under 'latest': installed LockTier is v$($Matches[1]), server offered $expectedTag. Pass -Tag $expectedTag explicitly to downgrade."
+                    throw "Refusing downgrade under 'latest': installed LockTier is v$($Matches[1]), server offered $expectedTag. Pass -Version $expectedTag explicitly to downgrade."
                 }
             }
         }

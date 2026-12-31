@@ -13,16 +13,20 @@ $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $ProgressPreference = 'SilentlyContinue'
 
+$pinnedTag = $null
 $apiUrl = if ($Version -eq 'latest') {
     "https://api.github.com/repos/$Repo/releases/latest"
 } else {
-    $tag = if ($Version.StartsWith('v')) { $Version } else { "v$Version" }
-    "https://api.github.com/repos/$Repo/releases/tags/$tag"
+    $pinnedTag = if ($Version.StartsWith('v')) { $Version } else { "v$Version" }
+    "https://api.github.com/repos/$Repo/releases/tags/$pinnedTag"
 }
 
 Write-Host "[LockTier CLI] Fetching release metadata from $Repo ($Version)..." -ForegroundColor Cyan
 $headers = @{ 'User-Agent' = 'LockTier-CLI-Installer/2.0' }
 $release = Invoke-RestMethod -Uri $apiUrl -Headers $headers
+if ($pinnedTag -and ([string]$release.tag_name -ne $pinnedTag)) {
+    throw "Release tag mismatch: requested $pinnedTag, but API returned '$($release.tag_name)'."
+}
 $asset = $release.assets | Where-Object { $_.name -eq 'locktier-cli-win-x64.zip' } | Select-Object -First 1
 if (-not $asset) {
     throw "Release $($release.tag_name) does not contain locktier-cli-win-x64.zip."
@@ -145,8 +149,9 @@ try {
     $sigPath = Join-Path $tmpDir 'SHA256SUMS.txt.sig'
     Invoke-WebRequest -Uri $sumsAsset.browser_download_url -OutFile $sumsPath -Headers $headers -UseBasicParsing
     Invoke-WebRequest -Uri $sigAsset.browser_download_url -OutFile $sigPath -Headers $headers -UseBasicParsing
-    Test-LockTierReleaseSignature -SumsPath $sumsPath -SigPath $sigPath -ExpectedTag ([string]$release.tag_name)
-    Write-Host "[LockTier CLI] ECDSA P-256 release signature and single tag binding ($($release.tag_name)) verified." -ForegroundColor Green
+    $expectedTag = if ($pinnedTag) { $pinnedTag } else { [string]$release.tag_name }
+    Test-LockTierReleaseSignature -SumsPath $sumsPath -SigPath $sigPath -ExpectedTag $expectedTag
+    Write-Host "[LockTier CLI] ECDSA P-256 release signature and single tag binding ($expectedTag) verified." -ForegroundColor Green
 
     # Step 2: Anti-downgrade check when 'latest' is requested against an existing locktier.exe.
     if ($Version -eq 'latest') {

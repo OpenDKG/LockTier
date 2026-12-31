@@ -44,6 +44,33 @@ fi
 echo "## host: $(. /etc/os-release; echo "$PRETTY_NAME") kernel $(uname -r) $(bpftool version | head -1) cgroup $(stat -fc %T $CGROUP_ROOT) btf $(ls /sys/kernel/btf/vmlinux)"
 [ -e "$PIN" ] && { echo "$PIN already exists; refusing to run"; exit 1; }
 
+EV=""
+EV_PID=""
+OURS=""
+attached_ours() {
+  local n=0 id
+  for id in $OURS; do
+    bpftool cgroup tree "$CGROUP_ROOT" 2>/dev/null | grep -qE "^\s*$id\s" && n=$((n+1))
+  done
+  echo $n
+}
+cleanup() {
+  if [ -n "$EV_PID" ]; then
+    kill "$EV_PID" 2>/dev/null || true
+    wait "$EV_PID" 2>/dev/null || true
+  fi
+  [ -n "$EV" ] && rm -f -- "$EV"
+  if [ -d "$PIN" ]; then
+    for hook in connect4 connect6 sendmsg4 sendmsg6; do
+      [ -e "$PIN/locktier_$hook" ] && bpftool cgroup detach "$CGROUP_ROOT" "$hook" pinned "$PIN/locktier_$hook" 2>/dev/null || true
+    done
+    if [ "$(attached_ours)" = 0 ]; then
+      rm -rf -- "$PIN"
+    fi
+  fi
+}
+trap cleanup EXIT
+
 # "<http code> rc=<curl rc>" plus curl's own error text; a bare curl, nothing slow, no pre-herding.
 run_curl() { local out rc; out=$(curl -sS -m 8 -o /dev/null -w '%{http_code}' "$URL" 2>&1); rc=$?; echo "$out rc=$rc"; }
 
@@ -62,7 +89,6 @@ bpftool cgroup tree "$CGROUP_ROOT" 2>/dev/null | grep -E "^$CGROUP_ROOT\$|lockti
 BASELINE_ATTACHED=${BASELINE_ATTACHED:-0}
 OURS=$(for hook in connect4 connect6 sendmsg4 sendmsg6; do bpftool prog show pinned "$PIN/locktier_$hook" -j 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["id"])'; done | tr '\n' ' ')
 echo "  our prog ids: $OURS"
-attached_ours() { local n=0 id; for id in $OURS; do bpftool cgroup tree "$CGROUP_ROOT" 2>/dev/null | grep -qE "^\s*$id\s" && n=$((n+1)); done; echo $n; }
 [ "$(attached_ours)" = 4 ] && pass "four locktier_* programs attached at $CGROUP_ROOT (ids $OURS)" || fail "expected four attachments"
 
 echo "## A3 verdict entry for $TARGET only"
@@ -102,7 +128,11 @@ echo "## A6 detach, unpin, verify nothing of ours remains"
 for hook in connect4 connect6 sendmsg4 sendmsg6; do
   bpftool cgroup detach "$CGROUP_ROOT" "$hook" pinned "$PIN/locktier_$hook" || fail "detach $hook"
 done
-rm -rf "$PIN"
+if [ "$(attached_ours)" = 0 ]; then
+  rm -rf -- "$PIN"
+else
+  fail "refusing to remove $PIN while e2e BPF programs remain attached"
+fi
 [ ! -e "$PIN" ] && pass "$PIN removed" || fail "$PIN remains"
 LEFT=0; for id in $OURS; do bpftool prog show id "$id" >/dev/null 2>&1 && LEFT=$((LEFT+1)); done
 [ "$LEFT" = 0 ] && pass "bpftool prog list: none of our programs (ids $OURS) is loaded" || fail "$LEFT of our programs still loaded"

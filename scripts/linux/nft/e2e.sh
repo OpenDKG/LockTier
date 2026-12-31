@@ -44,10 +44,23 @@ fi
 
 echo "## host: $(. /etc/os-release; echo "$PRETTY_NAME") kernel $(uname -r) $(nft --version) cgroup $(stat -fc %T /sys/fs/cgroup) shell $SHELL_BIN"
 STATE_OWNED=0
+APPLIED=0
 SCOPE_OUT=''
 TRACE_OUT=''
 RUN_OUT=''
+TRACE_PID=''
+SCOPE_PID=''
+ATTR_PID=''
 cleanup() {
+  for pid in "${TRACE_PID:-}" "${SCOPE_PID:-}" "${ATTR_PID:-}"; do
+    if [ -n "$pid" ]; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
+  done
+  if [ "$APPLIED" -eq 1 ] && [ -n "${STATE:-}" ] && [ -x "$EXE" ]; then
+    "$EXE" e2e "$STATE" teardown >/dev/null 2>&1 || true
+  fi
   rm -f -- "${SCOPE_OUT:-}" "${TRACE_OUT:-}" "${RUN_OUT:-}"
   if [ "$STATE_OWNED" -eq 1 ] && [ -n "${STATE:-}" ]; then
     rm -rf -- "$STATE"
@@ -59,8 +72,20 @@ if [ -z "$STATE" ]; then
   chmod 700 "$STATE"
   STATE_OWNED=1
 else
-  mkdir -p "$STATE"
-  chmod 700 "$STATE"
+  case "$STATE" in
+    /*) ;;
+    *) echo "LOCKTIER_E2E_STATE must be an absolute path: $STATE" >&2; exit 1 ;;
+  esac
+  case "/$STATE/" in
+    */../*) echo "LOCKTIER_E2E_STATE must not contain '..': $STATE" >&2; exit 1 ;;
+  esac
+  if [ "$STATE" = "/" ] || [ "$STATE" = "/tmp" ] || [ "$STATE" = "/var" ] || [ -L "$STATE" ]; then
+    echo "Refusing unsafe LOCKTIER_E2E_STATE path: $STATE" >&2
+    exit 1
+  fi
+  mkdir -p -- "$STATE"
+  [ ! -L "$STATE" ] || { echo "Refusing symlink LOCKTIER_E2E_STATE: $STATE" >&2; exit 1; }
+  chmod 700 -- "$STATE"
 fi
 cp "$(readlink -f /bin/sh)" "$SHELL_BIN"; chmod 0755 "$SHELL_BIN"
 nft list table inet locktier >/dev/null 2>&1 && { echo "table inet locktier already exists; refusing to run"; exit 1; }
@@ -74,6 +99,7 @@ OUT=$(run_curl); echo "$OUT"
 case "$OUT" in *"rc=0"*) pass "control: curl reaches $URL";; *) fail "control curl failed: $OUT";; esac
 
 echo "## 2 apply"
+APPLIED=1
 "$EXE" e2e "$STATE" apply "$SHELL_BIN"; RC=$?
 [ $RC = 0 ] && pass "rules applied through the engine (2 applied, 1 rejected)" || fail "apply rc=$RC"
 nft list table inet locktier | sed 's/^/  nft: /'
@@ -120,6 +146,7 @@ case "$OUT" in *"rc=0"*) pass "after remove: curl reaches $URL again";; *) fail 
 
 echo "## 7 teardown"
 "$EXE" e2e "$STATE" teardown | sed 's/^/  /'
+APPLIED=0
 nft list table inet locktier >/dev/null 2>&1 && fail "table inet locktier still present" || pass "table inet locktier removed"
 [ -d /sys/fs/cgroup/locktier.slice ] && fail "/sys/fs/cgroup/locktier.slice still present" || pass "locktier.slice removed"
 rm -f "$SCOPE_OUT" "$TRACE_OUT" "$RUN_OUT"

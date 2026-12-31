@@ -244,8 +244,18 @@ foreach ($comp in $companionExes) {
 }
 
 $communitySource = Join-Path $packageRoot "community"
-if (Test-Path (Join-Path $communitySource "feed.json")) {
-    Copy-Item $communitySource $InstallDir -Recurse -Force
+$communityDest = Join-Path $InstallDir "community"
+if ((Test-Path -LiteralPath (Join-Path $communitySource "feed.json") -PathType Leaf)) {
+    if ((Test-ReparsePath $communitySource) -or (Test-ReparsePath $communityDest)) {
+        throw "Community folder contains a junction or symbolic link."
+    }
+    $reparseInCommunity = @(Get-ChildItem -LiteralPath $communitySource -Recurse -Force -ErrorAction SilentlyContinue | Where-Object {
+        ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0
+    })
+    if ($reparseInCommunity.Count -gt 0) {
+        throw "Community folder contains a symbolic link or junction: $($reparseInCommunity[0].FullName)"
+    }
+    Copy-Item -LiteralPath $communitySource -Destination $InstallDir -Recurse -Force
 }
 
 # Keep the license texts with the installed programs, in one folder of our own.
