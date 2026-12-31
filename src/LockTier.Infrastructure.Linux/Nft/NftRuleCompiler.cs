@@ -643,7 +643,9 @@ public static class NftRuleCompiler
                     : start | ((UInt128.One << (bits - prefix)) - 1);
                 var text = string.Create(CultureInfo.InvariantCulture, $"{masked}/{prefix}");
                 interval = new AddressInterval(start, end, text);
-                isLoopback = prefix > 0 && IsLoopback(masked);
+                // Mark as loopback if the CIDR supernet overlaps loopback at all (e.g. 126.0.0.0/7 or ::/127)
+                // so a Block rule covering loopback is never silently shadowed by the loopback accept guard.
+                isLoopback = prefix > 0 && (IsLoopback(masked) || OverlapsLoopback(family, start, end));
                 return true;
             }
 
@@ -659,8 +661,10 @@ public static class NftRuleCompiler
                 }
 
                 family = from.AddressFamily;
+                var start = ToUInt128(from);
+                var end = ToUInt128(to);
                 var text = string.Create(CultureInfo.InvariantCulture, $"{from}-{to}");
-                interval = new AddressInterval(ToUInt128(from), ToUInt128(to), text);
+                interval = new AddressInterval(start, end, text);
                 isLoopback = IsLoopback(from) && IsLoopback(to);
                 return true;
             }
@@ -739,6 +743,19 @@ public static class NftRuleCompiler
             address.AddressFamily == AddressFamily.InterNetwork
                 ? address.GetAddressBytes()[0] == 127
                 : address.Equals(IPAddress.IPv6Loopback);
+
+        private static bool OverlapsLoopback(AddressFamily family, UInt128 start, UInt128 end)
+        {
+            if (family == AddressFamily.InterNetwork)
+            {
+                const ulong lbStart = 0x7F000000UL; // 127.0.0.0
+                const ulong lbEnd = 0x7FFFFFFFUL;   // 127.255.255.255
+                return start <= lbEnd && end >= lbStart;
+            }
+
+            // IPv6 loopback is ::1 (value 1)
+            return start <= UInt128.One && end >= UInt128.One;
+        }
     }
 
     /// <summary>

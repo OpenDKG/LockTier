@@ -431,7 +431,13 @@ internal sealed class WfpEncryptedDnsBypassEnforcer : IWindowsEncryptedDnsBypass
 
             try
             {
-                DeleteRuleFilters(engine, managedRuleId);
+                var deleteStatus = DeleteRuleFilters(engine, managedRuleId);
+                if (deleteStatus != ErrorSuccess)
+                {
+                    _ = FwpmTransactionAbort0(engine);
+                    return Failed(managedRuleId, "wfp.filter_delete_failed", $"FwpmFilterDeleteByKey0 failed with 0x{deleteStatus:X8}.");
+                }
+
                 var commitStatus = FwpmTransactionCommit0(engine);
                 if (commitStatus != ErrorSuccess)
                 {
@@ -591,23 +597,32 @@ internal sealed class WfpEncryptedDnsBypassEnforcer : IWindowsEncryptedDnsBypass
         return addStatus == FwpEAlreadyExists ? ErrorSuccess : addStatus;
     }
 
-    private static void DeleteRuleFilters(IntPtr engine, Guid managedRuleId)
+    private static uint DeleteRuleFilters(IntPtr engine, Guid managedRuleId)
     {
+        var firstError = ErrorSuccess;
         foreach (var isV6 in new[] { false, true })
         {
             var blockKey = DeriveFilterKey(managedRuleId, isV6, isBlock: true, slot: 0);
-            _ = FwpmFilterDeleteByKey0(engine, ref blockKey);
+            var blockStatus = FwpmFilterDeleteByKey0(engine, ref blockKey);
+            if (blockStatus != ErrorSuccess && blockStatus != FwpEFilterNotFound && firstError == ErrorSuccess)
+            {
+                firstError = blockStatus;
+            }
 
+            // Iterate ALL permit slots 0..MaxPermitSlotsPerRule-1 (never early-break on first NotFound,
+            // which would leave higher-indexed permit filters orphaned if a lower slot was missing).
             for (var slot = 0; slot < MaxPermitSlotsPerRule; slot++)
             {
                 var permitKey = DeriveFilterKey(managedRuleId, isV6, isBlock: false, slot: slot);
                 var status = FwpmFilterDeleteByKey0(engine, ref permitKey);
-                if (status == FwpEFilterNotFound)
+                if (status != ErrorSuccess && status != FwpEFilterNotFound && firstError == ErrorSuccess)
                 {
-                    break;
+                    firstError = status;
                 }
             }
         }
+
+        return firstError;
     }
 
     private static bool FilterExists(IntPtr engine, Guid filterKey)

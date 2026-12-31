@@ -303,7 +303,14 @@ public sealed class AppCgroupManager : IAppCgroupResolver
         PruneExitedOrigins(livePids);
 
         var removed = new List<string>();
-        var live = new HashSet<string>(apps.Values, StringComparer.Ordinal);
+        // Re-read current _apps under _gate so cgroups created concurrently by TryResolve/Retain
+        // during process attribution are never pruned against a stale snapshot.
+        HashSet<string> live;
+        lock (_gate)
+        {
+            live = new HashSet<string>(_apps.Values, StringComparer.Ordinal);
+        }
+
         foreach (var child in _fs.ListChildCgroups(_slice))
         {
             if (!live.Contains(child))

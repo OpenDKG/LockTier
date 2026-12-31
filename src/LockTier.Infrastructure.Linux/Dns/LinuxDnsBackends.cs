@@ -258,6 +258,11 @@ public sealed class NetworkManagerDnsBackend : ILinuxDnsBackend
         }
 
         var device = _runner.Run(Nmcli, ["-t", "-g", "GENERAL.DEVICES", "connection", "show", link], ToolTimeout);
+        if (!device.Succeeded)
+        {
+            return false;
+        }
+
         var deviceName = device.StandardOutput.Trim();
         return deviceName.Length == 0 || _runner.Run(Nmcli, ["device", "reapply", deviceName], ToolTimeout).Succeeded;
     }
@@ -403,13 +408,22 @@ public sealed class ResolvConfDnsBackend : ILinuxDnsBackend
     {
         try
         {
+            // Refuse to follow a symlink at _path (prevents arbitrary file overwrite/chmod under root).
+            if (File.Exists(_path) &&
+                (File.GetAttributes(_path) & FileAttributes.ReparsePoint) != 0)
+            {
+                return false;
+            }
+
             // Under systemd ProtectSystem=strict with ReadWritePaths=-/etc/resolv.conf,
             // /etc itself is read-only so creating a sibling temp file fails with EROFS.
-            // Open and truncate the target file in place, then flush to disk.
+            // Write bytes BEFORE truncating to bytes.Length (never SetLength(0) before Write)
+            // so concurrent readers never observe a 0-byte empty /etc/resolv.conf.
             var bytes = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(content);
             using var stream = new FileStream(_path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read);
-            stream.SetLength(0);
+            stream.Position = 0;
             stream.Write(bytes, 0, bytes.Length);
+            stream.SetLength(bytes.Length);
             stream.Flush(flushToDisk: true);
             if (!OperatingSystem.IsWindows())
             {

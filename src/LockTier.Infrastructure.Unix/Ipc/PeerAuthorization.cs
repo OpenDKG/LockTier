@@ -189,6 +189,13 @@ public static class PeerAuthorization
 
         try
         {
+            var manifestInfo = new FileInfo(manifestPath);
+            if (!manifestInfo.Exists || manifestInfo.Length <= 0 || manifestInfo.Length > 256 * 1024 ||
+                (manifestInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                return false;
+            }
+
             var hashes = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(manifestPath));
             if (hashes is null || hashes.Count == 0)
             {
@@ -196,7 +203,7 @@ public static class PeerAuthorization
             }
 
             var fileInfo = new FileInfo(peerExecutablePath);
-            var cacheKey = (fileInfo.FullName, fileInfo.LastWriteTimeUtc.Ticks, fileInfo.Length);
+            var cacheKey = (fileInfo.FullName, fileInfo.LastWriteTimeUtc.Ticks ^ fileInfo.CreationTimeUtc.Ticks, fileInfo.Length);
             if (!PeerBinaryHashCache.TryGetValue(cacheKey, out var actualBytes))
             {
                 using (var stream = new FileStream(peerExecutablePath, FileMode.Open, FileAccess.Read, FileShare.Read))
