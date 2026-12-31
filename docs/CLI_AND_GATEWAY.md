@@ -1,10 +1,10 @@
-# LockTier CLI & AI Security Gateway (`v1.4.0`)
+# LockTier CLI & AI Security Gateway (`v1.5.0`)
 
 > For a transparent breakdown of what LockTier deterministically blocks vs. warns on vs. requires an OS/kernel sandbox, see [CAPABILITY_MATRIX.md](CAPABILITY_MATRIX.md). For AI harness telemetry privacy controls (`locktier inspect`, `HTTP 204`/`403` sinkholing), see [AI_HARNESS_PRIVACY.md](AI_HARNESS_PRIVACY.md).
 
-**Cross-platform headless security CLI and server-to-cloud AI Security Gateway reverse proxy for Windows, Linux, and macOS.**
+**Cross-platform headless security CLI and server-to-cloud AI Security & MCP Streamable HTTP Gateway reverse proxy for Windows, Linux, and macOS.**
 
-LockTier CLI ships all **13 Core Protection Layers** (plus **`--profile ai-only`** for Zero-EDR AI Security Suite deployments without OS firewall/DNS changes) in a single self-contained native binary with zero GUI or Python dependencies — including **Local & Enterprise 2-Way DLP**, **17 ECDSA P-256 Runtime Shields**, the **328,900+ indicator local LockTier Guard Bloom filter** (`~394 KB`), **AI Harness Privacy Telemetry Sinkhole (`HTTP 204`) & `/device_check_token` Guard (`HTTP 403`)**, **Canary Inspector (`locktier inspect`)**, **Redacted Diagnostics (`locktier diagnostics --redact`)**, **Multi-Rail Non-Custodial Agent Payment Guard** (`x402`, `ERC-8183` escrow evaluator/hook/expiry checks & `Stripe MPP` session caps), **Layer 10 Clipboard & Hybrid ClickFix/FileFix 2.0/ConsentFix Shield**, **Layer 11 Agent Secret Vault**, **Layer 12 OS Posture & Hardening**, and **Layer 13 Single-Process Dual-Specialist Neural Behavioral AI (`locktier neural`)** plus **`locktier total-scan`**.
+LockTier CLI ships all **13 Core Protection Layers** (plus **`--profile ai-only`** for Zero-EDR AI Security Suite deployments without OS firewall/DNS changes) in a single self-contained native binary (`locktier-cli-*` stays standalone single-file while desktop packages share a deduplicated `.NET 10` runtime) with zero GUI or Python dependencies — including **Local & Enterprise 2-Way DLP**, **17 ECDSA P-256 Runtime Shields**, the **328,900+ indicator local LockTier Guard Bloom filter** (`~394 KB`), **Zero-Key Deep File & Dependency Scanning (`locktier scan-file`, `locktier scan-deps`)**, **Tier 1 OS-Native Fail-Closed Sandbox (`locktier run`, `locktier run --check`)**, **Unified MCP Streamable HTTP Gateway (`locktier gateway --mcp-http`)**, **Native Purple-Team Self-Verifier (`locktier verify --local [--sign]`)**, **External Red-Team Report Attestation (`locktier attest`)**, **OWASP Agentic (`ASI01–ASI10`) / MCP (`MCP01–MCP10`) Top 10 tagging**, **AI Harness Privacy Telemetry Sinkhole (`HTTP 204`) & `/device_check_token` Guard (`HTTP 403`)**, **Canary Inspector (`locktier inspect`)**, **Redacted Diagnostics (`locktier diagnostics --redact`)**, **Multi-Rail Non-Custodial Agent Payment Guard** (`x402`, `ERC-8183` escrow & `Stripe MPP`), **Layer 10 Clipboard & Hybrid ClickFix/FileFix 2.0/ConsentFix Shield**, **Layer 11 Agent Secret Vault**, **Layer 12 OS Posture & Hardening**, and **Layer 13 Single-Process Dual-Specialist Neural Behavioral AI (`locktier neural`)** plus **`locktier total-scan`**.
 
 ---
 
@@ -82,9 +82,26 @@ When your backend application server talks directly to cloud AI endpoints (**Mic
 [Microsoft Azure OpenAI / Foundry / OpenAI / Anthropic]
 ```
 
-### Quick Commands Added in `v1.4.0`
+### Quick Commands Added in `v1.4.0 – v1.5.0`
 
 ```bash
+# Zero-Key Deep File & Dependency Vulnerability Scanning (YARA-X + EMBER2024 + NSRL + OSV.dev)
+locktier scan-file ./artifact.exe --json
+locktier scan-deps . --json
+
+# Tier 1 OS-Native Fail-Closed Sandbox (Linux bwrap, macOS Seatbelt, Windows AppContainer + Job Object)
+locktier run --check --json
+locktier run --workspace . --net none -- node ./agent-task.js
+
+# Native Purple-Team Self-Verification (8 zero-harm local checks) & External Red-Team Attestation
+locktier verify --local --sign --format md
+locktier attest --import-sarif ./scan.sarif --out ./attestation.json
+locktier attest --import-garak ./garak.report.jsonl --out ./garak-attestation.json
+locktier attest --verify ./attestation.json --report ./scan.sarif --expected-key-sha256 <64-hex>
+
+# Unified MCP Streamable HTTP Gateway Guard (2025-03-26 / 2025-06-18 / 2026-07-28 / 2027-03-30)
+locktier gateway --upstream https://mcp.example.com --mcp-http --trusted-origin http://localhost:3000 --mode block
+
 # AI Harness Privacy Canary Audit (temp repo with 3 decoys, exit code 2 on leak, zero global Root CA)
 locktier inspect claude --idle 30
 locktier inspect opencode --via-gateway --json
@@ -188,15 +205,20 @@ All inspection commands use standard CI/CD exit codes: **`0`** = Clean / OK, **`
 | `locktier scan-secrets <dir> [--json]` | Scans a local repository or folder for exposed API keys (OpenAI/Anthropic, Stripe, GitHub, AWS, Slack, Google, Telegram, OpenDKG) and PEM private keys. Outputs strictly masked previews only. |
 | `locktier breach-check [--secret <val>]` | Anonymous Have I Been Pwned `k-anonymity` check (`Add-Padding: true`). Computes SHA-1 locally and sends **only the first 5 hex characters** — your password/token never leaves the machine. |
 | `locktier check <indicator> [--relay <url>]` | Checks a domain, IP, SHA-256 hash, or package (`dep:...`) against local heuristics + LockTier Guard Thin Relay. |
-| `locktier scan-mcp [--json]` | Audits local AI/MCP configs (Claude Desktop, Cursor, Windsurf, VS Code, Antigravity) using 17 signed Runtime Shields + Local DLP. |
+| `locktier scan-mcp [<dir\|file>] [--json]` | Audits local AI/MCP configs (Claude Desktop, Cursor, Windsurf, VS Code, Antigravity) or a specific workspace folder/file using 17 signed Runtime Shields + Local DLP + **OWASP Agentic (`ASI01–ASI10`) / MCP (`MCP01–MCP10`)** tagging. |
 | `locktier scan-extensions [--json]` | Audits installed browser extensions (**12 browsers**) and IDE extensions (**VS Code, VS Code Insiders, Cursor, Windsurf**) for Bloom IOCs (328,900+), malicious `package.json` lifecycle scripts, and AI/Web3 publisher impersonation. |
-| `locktier scan-org <dir> [--json \| --format md] [--local-audit] [--verify-registries]` | Walks local workspaces/repositories to detect Shadow AI agents, malicious hooks & `.claude/settings.local.json` inline secrets (`LT-AI-001`), Unicode/ToxicSkills/MemoryTrap (`LT-AI-002`), skill rotsquatting (`LT-AI-003`), drive-by configs + Chrome CDP `9222` + `0.0.0.0` Vite/Ollama/MCP ports & env flags (`LT-AI-004`), Git config RCE & nested bare repos (`LT-AI-005`), `.devcontainer/devcontainer.json` host execution (`LT-AI-006`), `.github/workflows/*.yml` GhostAction secret exfil (`LT-AI-007`), and IDE extensions (`LT-AI-008` via `--local-audit`). Outputs terminal table, `--json`, or CTO-ready `--format md` (`0 bytes uploaded`). |
+| `locktier scan-file <path> [--json]` | Zero-API-key deep static file scan combining SHA-256, digital signature check, `CIRCL NSRL` known-good lookup, `YARA-X` (BSD-3-Clause), static PE/ELF/Mach-O features + lazy-loaded ECDSA-verified `EMBER2024` ONNX inside `locktier-neurald` (`0 MB` idle RSS, 60s auto-unload), and native `Windows Defender`/`ClamAV` corroboration. |
+| `locktier scan-deps [<path>] [--json]` | Audits project lockfiles (`npm`, `Cargo`, `NuGet`, `PyPI`, `Go`) against `OSV.dev` for known CVEs (respects Strict Offline Mode). |
+| `locktier scan-org <dir> [--json \| --format md] [--local-audit] [--verify-registries]` | Walks local workspaces/repositories to detect Shadow AI agents, malicious hooks & `.claude/settings.local.json` inline secrets (`LT-AI-001`), Unicode/ToxicSkills/MemoryTrap (`LT-AI-002`), skill rotsquatting (`LT-AI-003`), drive-by configs + Chrome CDP `9222` + `0.0.0.0` Vite/Ollama/MCP ports & env flags (`LT-AI-004`), Git config RCE & nested bare repos (`LT-AI-005`), `.devcontainer/devcontainer.json` host execution (`LT-AI-006`), `.github/workflows/*.yml` GhostAction / Base32 secret exfil (`LT-AI-007`, `LT-AI-010`), IDE extensions (`LT-AI-008`), `.vscode/tasks.json` polyglots (`LT-AI-009`), and Rules File Backdoors (`LT-AI-011`) with **OWASP `ASI01–ASI10` / `MCP01–MCP10`** tags. Outputs terminal table, `--json`, or CTO-ready `--format md` (`0 bytes uploaded`). |
+| `locktier run [opts] -- <cmd> [args...]` | **Tier 1 OS-native fail-closed sandbox:** isolates child commands using Linux `bwrap` (`--unshare-net`, `--cap-drop ALL`, `--tmpfs $HOME`), macOS `sandbox-exec` Seatbelt (default-deny reads, minimal Mach allowlist, `/System/Volumes/Data` deny, `--net none` or `--net gateway` TCP localhost pin), or Windows `AppContainer` 0-capability + Job Object (`--net none`, scoped `CaptureOutput` pipes; `--net gateway` fails closed; explicit `--allow-job-only` opt-in). Scrubs sensitive env vars while preserving `lt_vault_*` placeholders. Use `locktier run --check [--json]` to probe host primitives. |
+| `locktier verify --local [--sign] [--out <file>] [--json\|--format md]` | Runs 8 zero-harm local end-to-end purple-team defense checks and emits an optional ECDSA P-256 signed scorecard (`--json` or `--format md`). |
+| `locktier attest <--import-sarif\|--import-garak\|--verify> <file> [opts]` | Creates and offline-verifies ECDSA P-256 signed attestation envelopes (`locktier.external-attestation.v1`) for SARIF v2.1.0 and NVIDIA garak JSONL red-team reports (`--verify [--report <orig>] [--expected-key-sha256 <hex>]`, zero-secret defaults, 25 MiB cap; attachable to `ComplianceEvidencePackBuilder` `v3` bundles). |
 | `locktier mcp-wrap --server <id> [opts] -- <cmd> [args...]` | **Fail-closed** user-space stdio MCP wrapper (unlike IDE agent hooks, which default to fail-open for IDE availability) for `--profile ai-only` (**Zero EDR Conflict**): enforces **SHA-256 Schema Pinning** on `tools/list` (blocks MCP rug pulls unless `--approve-schema-change`), deterministic **`PreToolUse` guard** (blocks untrusted `git remote`/`git push`, `.env`/`~/.ssh`/`lt_vault_*` exfil, and OAuth `token_endpoint` issuer hijacks), and writes **ECDSA P-256 hash-chained Signed Action Receipts** (verify via `locktier mcp-wrap --verify-receipts`). *(Optional Layer 13 neural timeout inside `mcp-wrap` degrades to deterministic checks by default unless configured fail-closed.)* |
 | `locktier neural <status\|verify\|sync\|enable\|disable> [--json]` | Inspects Layer 13 LockTier Neural AI status, verifies ECDSA P-256 + SHA-256 signatures of local ONNX model bundles fail-closed, syncs signed bundles from `guard.opendkg.org/v1/neural/*` (respects Strict Offline), or enables/disables the local neural guard. |
 | `locktier total-scan [--json]` | Runs a unified cross-layer audit (OS hardening posture, installed browser/IDE extensions, local MCP configs, Neural bundle integrity, and protection readiness) with CI-friendly exit codes and JSON output. |
 | `locktier inspect <claude\|opencode\|codex\|gemini\|cursor\|custom> [--idle 60] [--via-gateway] [--json\|--format md]` | Layers 04/09 passive canary & telemetry audit: creates a temporary git repo with 3 decoys (`secret_notes.txt`, `.gitignore`'d `.env`, `LOCKTIER_CANARY_TOKEN`), runs without any system MITM Root CA, classifies observed hosts (`Work`, `Auth/Registry`, `Telemetry`, `Canary Leak`), auto-cleans up, and exits `2` on any canary leak (`0` clean). See [AI_HARNESS_PRIVACY.md](AI_HARNESS_PRIVACY.md). |
 | `locktier license-info [--license <key>]` | Offline ECDSA P-256 verification of `islic1.` Enterprise keys (0 phone-home). |
-| `locktier gateway --upstream <url> [opts]` | Runs the headless AI Security Gateway reverse proxy (`--listen`, `--mode block\|audit`, `--redact`, `--no-telemetry-sinkhole`, `--no-device-check-block`, `--pseudonymize-ids`, `--pii-dlp`, `--dlp-rules`, `--siem-webhook`, `--relay`). Sinkholes same-origin telemetry paths locally (`HTTP 204`), blocks remote device-check endpoints (`HTTP 403`), and emits 15s SSE keep-alive comments during extended reasoning pauses. |
+| `locktier gateway --upstream <url> [opts]` | Runs the headless AI Security & MCP Streamable HTTP Gateway reverse proxy (`--listen`, `--mcp-http`, `--trusted-origin`, `--mcp-pin-store`, `--approve-mcp-schema`, `--mode block\|audit`, `--redact`, `--no-telemetry-sinkhole`, `--no-device-check-block`, `--pseudonymize-ids`, `--pii-dlp`, `--dlp-rules`, `--siem-webhook`, `--relay`). In `--mcp-http` mode, enforces `Origin` DNS-rebinding `403`, `MCP-Protocol-Version` (`2025-03-26` / `2025-06-18` / `2026-07-28` / `2027-03-30`) & `Mcp-Session-Id`, `tools/list` SHA-256 schema pinning in JSON/SSE/compressed SSE, `tools/call` PreToolUse/Payment/Vault enforcement, and OAuth `/.well-known/*` SSRF & issuer-host hijack blocking. |
 | `locktier version` | Prints the installed LockTier CLI version. |
 
 ### Gateway Safety & Resource Bounds

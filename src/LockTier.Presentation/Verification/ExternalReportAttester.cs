@@ -413,7 +413,7 @@ public static class ExternalReportAttester
         {
             return new ExternalAttestationImportResult(false, 2, $"Malformed SARIF JSON: {ex.Message}");
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or InvalidDataException)
         {
             return new ExternalAttestationImportResult(false, 2, $"SARIF attestation failed: {ex.Message}");
         }
@@ -639,7 +639,7 @@ public static class ExternalReportAttester
         {
             return new ExternalAttestationImportResult(false, 2, $"Malformed garak JSONL: {ex.Message}");
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or InvalidDataException)
         {
             return new ExternalAttestationImportResult(false, 2, $"garak attestation failed: {ex.Message}");
         }
@@ -994,7 +994,7 @@ public static class ExternalReportAttester
         ExternalComplianceMapping mapping,
         string? attestationKeyDirectory)
     {
-        var version = typeof(ExternalReportAttester).Assembly.GetName().Version?.ToString(3) ?? "1.4.0";
+        var version = typeof(ExternalReportAttester).Assembly.GetName().Version?.ToString(3) ?? "1.5.0";
         var posture = CaptureLocalPosture();
 
         var payload = new ExternalAttestationPayload(

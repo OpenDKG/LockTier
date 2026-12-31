@@ -119,7 +119,7 @@ public static class LocalPurpleTeamVerifier
         var skipped = checks.Count(c => c.Status == VerifyCheckStatus.Skip);
         var failed = checks.Count(c => c.Status == VerifyCheckStatus.Fail);
 
-        var version = typeof(LocalPurpleTeamVerifier).Assembly.GetName().Version?.ToString(3) ?? "1.4.0";
+        var version = typeof(LocalPurpleTeamVerifier).Assembly.GetName().Version?.ToString(3) ?? "1.5.0";
         var payload = new PurpleTeamReportPayload(
             SchemaVersion: ReportSchemaVersion,
             GeneratedUtc: DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),

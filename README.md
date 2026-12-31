@@ -19,9 +19,9 @@
 
 ---
 
-## 1-Shot Install & Developer Package Managers (`v1.4.0`)
+## 1-Shot Install & Developer Package Managers (`v1.5.0`)
 
-All official installers and package manifests verify `SHA256SUMS.txt` + ECDSA P-256 `SHA256SUMS.txt.sig` (bound to the release tag) or GPG-signed APT metadata before installing. Core desktop and CLI builds are self-contained — no .NET, Python, Node.js, account, or heavy local servers required.
+All official installers and package manifests verify `SHA256SUMS.txt` + ECDSA P-256 `SHA256SUMS.txt.sig` (bound to the release tag) or GPG-signed APT metadata before installing. Desktop packages share a single bundled `.NET 10` runtime (40–55% smaller packages), while headless `locktier-cli-*` builds remain standalone single-file binaries — no pre-installed .NET, Python, Node.js, account, or heavy local servers required.
 
 ### Official Package Managers (APT, Homebrew & Scoop)
 
@@ -70,7 +70,7 @@ installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/main/
 installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/main/scripts/install-cli.sh)" && bash -s -- --profile ai-only <<< "$installer"
 ```
 
-> **Published Release Assets (`v1.4.0`):** [`LockTier-Setup.exe`](https://github.com/OpenDKG/LockTier/releases/latest) (Windows x64 installer) · `LockTier-<version>-win-x64.zip` (Windows portable) · `locktier-firewall_<version>_amd64.deb` (Ubuntu/Debian) · `LockTier-<version>-osx-{arm64,x64}-adhoc.zip` (macOS Apple Silicon & Intel) · `locktier-cli-{win-x64.zip,linux-x64.tar.gz,osx-arm64.tar.gz,osx-x64.tar.gz}` · CycloneDX SBOMs (`locktier-sbom.cdx.json` + Rust `locktier-neurald` SBOM) & VEX (`locktier-vex.cdx.json`) · `SHA256SUMS.txt` + `SHA256SUMS.txt.sig` (ECDSA P-256 tag-bound) · GitHub SLSA Build Provenance (`gh attestation verify <file> --owner OpenDKG`).
+> **Published Release Assets (`v1.5.0`):** [`LockTier-Setup.exe`](https://github.com/OpenDKG/LockTier/releases/latest) (Windows x64 installer, shared `.NET 10` runtime) · `LockTier-<version>-win-x64.zip` (Windows portable) · `locktier-firewall_<version>_amd64.deb` (Ubuntu/Debian, `/usr/lib/locktier-firewall/`) · `LockTier-<version>-osx-{arm64,x64}-adhoc.zip` (macOS Apple Silicon & Intel) · `locktier-cli-{win-x64.zip,linux-x64.tar.gz,osx-arm64.tar.gz,osx-x64.tar.gz}` (standalone single-file CLI) · CycloneDX SBOMs (`locktier-sbom.cdx.json` + Rust `locktier-neurald` SBOM) & VEX (`locktier-vex.cdx.json`) · `SHA256SUMS.txt` + `SHA256SUMS.txt.sig` (ECDSA P-256 tag-bound) · GitHub SLSA Build Provenance (`gh attestation verify <file> --owner OpenDKG`).
 >
 > **Signing & development status:** Official Community binaries are cryptographically verified via ECDSA P-256 `SHA256SUMS.txt.sig`, GPG APT metadata, and GitHub SLSA Build Provenance; Windows EV Authenticode and Apple Developer ID notarization are supported conditionally in CI and rolling out on the roadmap. Test firewall/DNS changes carefully and keep a recovery path ([docs/FIREWALL_RECOVERY.md](docs/FIREWALL_RECOVERY.md)).
 
@@ -82,18 +82,18 @@ LockTier is a local-first network monitor, OS firewall policy manager, Dual-Spec
 
 ---
 
-## The 13 Protection Layers (`v1.4.0`)
+## The 13 Protection Layers (`v1.5.0`)
 
 | Layers | Capability | Key Details |
 |---|---|---|
 | **01 · OS Outbound Firewall** | Per-app TCP/UDP IPv4/IPv6 visibility & LockTier-owned OS rules (`WFP`, `nftables`/eBPF, `LockTierFilter / NetworkExtension`) | Offline GEO country attribution, read-back verified owned rules, opt-in/Strict port `853` DoT/DoQ bypass block, never touches unrelated firewall policies *(omitted cleanly in `--profile ai-only`)* |
 | **02 · Privacy Shield DNS & AI Telemetry** | Loopback DNS filter (`127.0.0.1:53` & `[::1]:53`) with DoH (`1.1.1.1` / `9.9.9.9`), 8 blocklists & **`AiTelemetry` category** | Blocks curated third-party AI coding tracker domains while preserving inference/auth endpoints (incl. Devin Desktop), auto-defers to 11 active corporate/personal VPNs, and offers 1-click reversible vendor opt-out flags |
 | **03 · LockTier Guard Intelligence** | ECDSA P-256 signed `~394 KB` Bloom filter (`328,900+` IOCs) + **17** signed Runtime Shields | `~0.01 ms` local RAM checks, exact-apex multi-tenant phishing shield, zero persistent device ID, full Strict Offline Mode (`LOCKTIER_OFFLINE=1`) |
-| **04 · 2-Way DLP & `scan-org`** | Secret, private-key, PII & **`LT-AI-001..011`** repo/workstation auditing | Zero-privilege `scan-org` (incl. `.vscode/tasks.json` polyglots, Base32 workflow secret dumps, and Rules File Backdoors), `scan-secrets`, `scan-mcp`, `scan-extensions`, `inspect` Canary CLI, plus k-anonymity `breach-check` |
-| **05 · AI Gateway & Payment Guard** | Loopback LLM reverse proxy (`locktier gateway`) & non-custodial multi-rail payment guard | `--redact` 2-Way DLP (incl. SSE streams & keep-alive), local `HTTP 204` telemetry sinkhole & `HTTP 403` `/device_check_token` guard, `x402` / `ERC-8183` escrow / `Stripe MPP` caps, blind-sign & unlimited-approval blocking (zero key custody) |
-| **06 · Anti-Ransomware & Webshell Defense** | Mass-rename/canary detection + ARTEX/AOF web-server child-shell & LOLBin guard | Block-mode Windows Restart Manager encryptor termination & ransom-note quarantine (complements Defender CFA) |
-| **07 · Downloads & Safe Quarantine** | Real-time SHA-256 checks on downloaded executables/scripts | Reversible `.quar` isolation (never auto-deleted) with explicit confirmation prompts & 1-click Restore & Trust |
-| **08 · Native AI Agent Guard & `mcp-wrap`** | **100% Python-free** native hooks across **12 AI coding harnesses** (**fail-open by default** on guard error for IDE availability; opt-in Strict Fail-Closed) + **fail-closed** stdio `locktier mcp-wrap` | Claude Code, Cursor, Codex, OpenCode/OpenChamber, Windsurf / **Devin Desktop**, Copilot CLI, Gemini CLI, Cline, Antigravity, ZCode, DeepSeek, **T3 Code**; SHA-256 Schema Pinning, Prompt-Injection Quarantine, 1-click Allow/Audit/Report FP & ECDSA receipts |
+| **04 · 2-Way DLP, `scan-org` & Deep Scanner** | Secret, private-key, PII, **`LT-AI-001..011`**, **OWASP `ASI01–ASI10` / `MCP01–MCP10`** & zero-key file/dependency scanning | Zero-privilege `scan-org`, `scan-secrets`, `scan-mcp`, `scan-extensions`, `scan-file` (`YARA-X` + static PE/ELF/Mach-O + lazy-loaded `EMBER2024` ONNX + `CIRCL NSRL` + OS AV), `scan-deps` (`OSV.dev`), `inspect` Canary CLI, plus k-anonymity `breach-check` |
+| **05 · AI Gateway, MCP Streamable HTTP & Payment Guard** | Loopback LLM & MCP Streamable HTTP (`--mcp-http`) reverse proxy (`locktier gateway`) + non-custodial multi-rail payment guard | `--redact` 2-Way DLP (incl. SSE streams & keep-alive), `Origin`/`MCP-Protocol-Version`/`Mcp-Session-Id` & `tools/list` SHA-256 pinning, OAuth `/.well-known/*` SSRF guard, local `HTTP 204` telemetry sinkhole & `HTTP 403` `/device_check_token`, `x402` / `ERC-8183` / `Stripe MPP` caps (zero key custody) |
+| **06 · 24/7 Service Anti-Ransomware, WORM & ETW Recon** | Service-hosted (`LockTier.Service` / `locktierd`) mass-rename/canary & WORM guards + Windows ETW Local Recon Sentinel + ARTEX/AOF webshell guard | Runs 24/7 over hardened IPC (`runtimeGuards.*`) with `openat`/`CreateFileW` handle safety & UNC/Net-NTLMv2 blocking; Block-mode Windows Restart Manager containment; Windows ETW (`Kernel-Registry`, `WMI-Activity`, `DNS-Client`) advisory recon-burst detection |
+| **07 · 24/7 Service Downloads & Safe Quarantine** | Service-hosted real-time SHA-256 checks on downloaded executables/scripts + dedicated `Deep Scanner` view | Reversible `.quar` isolation (never auto-deleted) with explicit confirmation prompts & 1-click Restore & Trust |
+| **08 · Native AI Agent Guard, `mcp-wrap` & Tier 1 OS Sandbox** | **100% Python-free** native hooks across **12 AI coding harnesses** (fail-open default; opt-in Strict Fail-Closed) + **fail-closed** `locktier mcp-wrap` & OS-native **`locktier run`** | Claude Code, Cursor, Codex, OpenCode/OpenChamber, Windsurf / **Devin Desktop**, Copilot CLI, Gemini CLI, Cline, Antigravity, ZCode, DeepSeek, **T3 Code**; OS-native isolation (`bwrap`, macOS Seatbelt, Windows AppContainer + Job Object) with secret-free env scrubbing preserving `lt_vault_*` |
 | **09 · Extensions, Persistence & Passive Binary Watch** | 12-browser & 4-IDE extension auditing, startup/`hosts` baseline monitoring, passive AI app Binary Watch & service auto-recovery | Detects unexpected changes in installed AI app `resources/` (`.bin`/`.wasm`/`.node`/`.asar`) as non-blocking advisories; monitors Authenticode/catalog & `.plist` persistence |
 | **10 · Clipboard, ClickFix, ConsentFix & Crypto-Clipper** | Fake-CAPTCHA ClickFix, **FileFix 2.0 / CrashFix**, **ConsentFix OAuth URL lures**, silent wallet-swap & accidental secret copy guard (`locktier clipboard-check`) | Narrow grey-zone Neural verification for obfuscated payloads; multi-paragraph prose exemption |
 | **11 · Agent Secret Vault** | Local AES-256-GCM host-pinned secret vault (`locktier vault`) | Agents hold opaque `lt_vault_<alias>` placeholders swapped only at outbound HTTPS boundaries and scrubbed on echo (5 Lean 4 formal proofs) |
@@ -112,20 +112,32 @@ LockTier is a local-first network monitor, OS firewall policy manager, Dual-Spec
 
 ## Quick Start: Zero-Privilege CLI, Canary Inspector & AI Gateway
 
-Install the single-file `locktier` CLI via **APT**, **Homebrew**, **Scoop**, or the [1-Shot Install](#1-shot-install--developer-package-managers-v140) above (no admin/root privileges or background daemon required):
+Install the single-file `locktier` CLI via **APT**, **Homebrew**, **Scoop**, or the [1-Shot Install](#1-shot-install--developer-package-managers-v150) above (no admin/root privileges or background daemon required):
 
 ```bash
-# 10-second AI & MCP Risk Check (LT-AI-001..011: hooks, settings.local.json secrets, MemoryTrap,
-# rotsquatting, Git RCE, devcontainer.json, GhostAction/Base32 workflows, tasks.json polyglots, Rules File Backdoors)
+# 10-second AI & MCP Risk Check (LT-AI-001..011 + OWASP ASI01-ASI10 / MCP01-MCP10)
 locktier scan-org . --local-audit --format md
+
+# Zero-key Deep File & Dependency Vulnerability Scanning (YARA-X + EMBER2024 + NSRL + OSV.dev)
+locktier scan-file ./suspicious.exe --json
+locktier scan-deps . --json
+
+# Tier 1 OS-Native Fail-Closed Sandbox (Linux bwrap, macOS Seatbelt, Windows AppContainer + Job Object)
+locktier run --check --json
+locktier run --workspace . --net none -- node ./agent-task.js
+
+# Native Purple-Team Self-Verification (8 zero-harm local checks) & External Red-Team Attestation
+locktier verify --local --sign --format md
+locktier attest --import-sarif ./scan.sarif --out ./attestation.json
+locktier attest --verify ./attestation.json --report ./scan.sarif
 
 # On-demand AI Harness Privacy Canary Audit (isolated temp repo with 3 decoys, zero global Root CA)
 locktier inspect claude --idle 30
 locktier inspect opencode --via-gateway --json
 
-# Fail-closed stdio MCP wrapper with SHA-256 Schema Pinning, PreToolUse guard & ECDSA-signed receipts
+# Fail-closed stdio MCP wrapper & unified MCP Streamable HTTP gateway guard
 locktier mcp-wrap --server my-mcp -- npx -y @modelcontextprotocol/server-filesystem .
-locktier mcp-wrap --verify-receipts
+locktier gateway --upstream https://mcp.example.com --mcp-http --trusted-origin http://localhost:3000 --mode block
 
 # Redacted diagnostics for zero-PII bug / false-positive reports (enum-only fields + model version)
 locktier diagnostics --redact --last 25
@@ -207,7 +219,7 @@ Native Python-Free Agent Hooks (12 AI harnesses) + locktier CLI / Gateway / mcp-
 
 ## Security Audit & Verification
 
-Across **18 consecutive internal hardening phases** (`116+` red-team, fuzzing, soak, FP/TP sweep, and cross-runtime parity rounds, `350+` remediated findings through `v1.3.4` + continuous `v1.3.5–v1.4.0` verification), **5 Lean 4 (`code-proof`) formal proofs (`R56–R60`)** ([docs/verification/](docs/verification/)), and **live zero-mock Windows 11 VM E2E & wire-level privacy captures**:
+Across **19 consecutive internal hardening phases** (`116+` red-team, fuzzing, soak, FP/TP sweep, and cross-runtime parity rounds, `350+` remediated findings through `v1.3.4` + continuous `v1.3.5–v1.5.0` verification), **5 Lean 4 (`code-proof`) formal proofs (`R56–R60`)** ([docs/verification/](docs/verification/)), **8 local zero-harm purple-team self-checks (`locktier verify --local --sign`)**, and **live zero-mock Windows 11 VM E2E & wire-level privacy captures**:
 
 - **[docs/AUDIT.md](docs/AUDIT.md)** — Executive security assurance summary and verified domains.
 - **[docs/CAPABILITY_MATRIX.md](docs/CAPABILITY_MATRIX.md)** — Honest three-tier matrix (*Deterministically Blocks* vs. *Warns / Audits* vs. *Requires OS / Container / Kernel Sandbox*).
