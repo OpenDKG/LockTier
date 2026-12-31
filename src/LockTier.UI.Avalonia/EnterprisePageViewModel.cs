@@ -96,7 +96,10 @@ public sealed partial class EnterprisePageViewModel : PageViewModel, IDisposable
         {
             _fleetHeartbeatTimer = timers.Create(FleetHeartbeatInterval);
             _fleetHeartbeatTimer.Tick += OnFleetHeartbeatTimerTick;
-            _fleetHeartbeatTimer.Start();
+            if (HasFleetAccess)
+            {
+                _fleetHeartbeatTimer.Start();
+            }
         }
     }
 

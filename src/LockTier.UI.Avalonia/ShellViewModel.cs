@@ -1698,6 +1698,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
 
         _presentationVisible = visible;
+        ThreatShield.SetPresentationVisible(visible);
         if (visible)
         {
             LockTierAlertService.DismissPendingOnWindowShown();

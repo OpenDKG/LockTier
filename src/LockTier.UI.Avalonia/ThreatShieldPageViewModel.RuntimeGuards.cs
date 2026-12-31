@@ -807,11 +807,6 @@ public sealed partial class ThreatShieldPageViewModel
 
     private void InspectRunningHighRiskProcesses()
     {
-        if (_inspectedPids.Count > 512)
-        {
-            _inspectedPids.Clear();
-        }
-
         // Single kernel process-table snapshot instead of N separate GetProcessesByName enumerations.
         Process[] allProcesses;
         try
@@ -821,6 +816,23 @@ public sealed partial class ThreatShieldPageViewModel
         catch
         {
             return;
+        }
+
+        if (_inspectedPids.Count > 512)
+        {
+            var livePids = new HashSet<int>();
+            foreach (var p in allProcesses)
+            {
+                try { livePids.Add(p.Id); } catch { }
+            }
+
+            foreach (var stalePid in _inspectedPids.Keys)
+            {
+                if (!livePids.Contains(stalePid))
+                {
+                    _inspectedPids.TryRemove(stalePid, out _);
+                }
+            }
         }
 
         foreach (var proc in allProcesses)
@@ -1445,6 +1457,10 @@ public sealed partial class ThreatShieldPageViewModel
         }
     }
 
+    private volatile bool _isPresentationVisible = true;
+
+    public void SetPresentationVisible(bool visible) => _isPresentationVisible = visible;
+
     private bool ShouldPollServiceRuntimeGuardEvents =>
         _isServiceRuntimeGuardsActive || (_isServiceRuntimeGuardsAiOnly && EtwReconSentinelRunning);
 
@@ -1454,15 +1470,22 @@ public sealed partial class ThreatShieldPageViewModel
         {
             while (!_disposed && !ct.IsCancellationRequested)
             {
-                // Poll every 5s when full service guards are active OR when in AI-Only profile
-                // with ETW recon sentinel running; otherwise re-probe service status every 60s.
+                // Poll every 5s when the window is visible and service guards are active; when minimized
+                // to tray, yield to ShellViewModel's 15s tray timer so we never duplicate IPC polls.
                 var activePolling = ShouldPollServiceRuntimeGuardEvents;
-                var delay = activePolling ? TimeSpan.FromSeconds(5) : TimeSpan.FromSeconds(60);
+                var delay = activePolling && _isPresentationVisible
+                    ? TimeSpan.FromSeconds(5)
+                    : TimeSpan.FromSeconds(60);
                 await Task.Delay(delay, ct).ConfigureAwait(false);
 
                 if (_disposed)
                 {
                     break;
+                }
+
+                if (!_isPresentationVisible && activePolling)
+                {
+                    continue;
                 }
 
                 if (ShouldPollServiceRuntimeGuardEvents)
