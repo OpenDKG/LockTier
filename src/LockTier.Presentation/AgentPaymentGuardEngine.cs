@@ -40,7 +40,7 @@ public sealed class AgentPaymentGuardEngine
 
     private static readonly HashSet<string> KnownStablecoinSymbols = new(StringComparer.OrdinalIgnoreCase)
     {
-        "USDC", "USDC.e", "USDCe", "USDCE", "USDT", "DAI", "USDBC", "USDS", "PYUSD", "FDUSD", "FRAX", "EURC", "USD",
+        "USDC", "USDC.e", "USDCe", "USDCE", "USDT", "DAI", "USDBC", "USDS", "PYUSD", "FDUSD", "FRAX", "EURC",
     };
 
     // Read-only RPC / wallet inspection tools that must NEVER trigger false positives.
@@ -2896,6 +2896,13 @@ public sealed class AgentPaymentGuardEngine
                         tmpDoc?.Dispose();
                         payloadsToInspect.Add((val, true));
                     }
+                    else
+                    {
+                        return new PaymentGuardDecision(
+                            false,
+                            "LT-PAY-402-MALFORMED",
+                            $"Blocked HTTP 402 WWW-Authenticate header: '{key}' payload could not be safely decoded or contained duplicate JSON keys (fail-closed).");
+                    }
                 }
                 else if (key.Equals("amount", StringComparison.OrdinalIgnoreCase) ||
                          key.Equals("max_amount", StringComparison.OrdinalIgnoreCase) ||
@@ -2972,17 +2979,20 @@ public sealed class AgentPaymentGuardEngine
 
         if (!string.IsNullOrWhiteSpace(rawAmount))
         {
-            var isUsd = string.IsNullOrWhiteSpace(rawCurrency) ||
-                        rawCurrency.Equals("usd", StringComparison.OrdinalIgnoreCase) ||
-                        rawCurrency.Equals("usdc", StringComparison.OrdinalIgnoreCase);
+            var isFiatUsd = string.IsNullOrWhiteSpace(rawCurrency) ||
+                            rawCurrency.Equals("usd", StringComparison.OrdinalIgnoreCase);
+            var isUsdc = !string.IsNullOrWhiteSpace(rawCurrency) &&
+                         rawCurrency.Equals("usdc", StringComparison.OrdinalIgnoreCase);
+            // Fiat USD (or omitted currency in non-x402 Payment/MPP headers) MUST NOT be divided
+            // by 10^6 as if it were 6-decimal USDC base units: evaluate integer USD amounts as whole USD.
             var preview = EvaluateAmountWithoutRecording(
                 normChain,
                 tokenContract: null,
-                tokenSymbol: isUsd ? "USDC" : rawCurrency,
+                tokenSymbol: isUsdc ? "USDC" : (isFiatUsd ? "USDC" : rawCurrency),
                 rawAmount: rawAmount,
-                rawUsdAmount: isUsd && rawAmount.Contains('.', StringComparison.Ordinal) ? rawAmount : null,
+                rawUsdAmount: isFiatUsd ? rawAmount : (isUsdc && rawAmount.Contains('.', StringComparison.Ordinal) ? rawAmount : null),
                 calldataRawUintAmount: null,
-                isBaseUnitDefault: !rawAmount.Contains('.', StringComparison.Ordinal));
+                isBaseUnitDefault: !isFiatUsd && !rawAmount.Contains('.', StringComparison.Ordinal));
             if (!preview.Allowed) return preview;
         }
 
@@ -4209,6 +4219,18 @@ public sealed class AgentPaymentGuardEngine
                 }
 
                 return new PaymentGuardDecision(false, "LT-PAY-INVALID-AMOUNT", $"Unparseable or out-of-range Stripe amount '{MaskUntrustedValue(rawAmount)}'.");
+            }
+
+            // Fiat USD is NEVER a 6-decimal base-unit stablecoin (prevents 1,000,000x underestimation
+            // when integer USD amounts arrive with isBaseUnitDefault: true).
+            if (string.Equals(tokenSymbol, "USD", StringComparison.OrdinalIgnoreCase))
+            {
+                if (TryParseAmountWithDecimals(rawAmount, 0, preferBaseUnits: false, out usdEquivalent))
+                {
+                    return new PaymentGuardDecision(true, "ALLOW", "Valued fiat USD amount offline.");
+                }
+
+                return new PaymentGuardDecision(false, "LT-PAY-INVALID-AMOUNT", $"Unparseable or out-of-range USD amount '{MaskUntrustedValue(rawAmount)}'.");
             }
 
             if (!string.IsNullOrWhiteSpace(tokenSymbol) && KnownStablecoinSymbols.Contains(tokenSymbol))

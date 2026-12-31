@@ -160,12 +160,18 @@ public sealed class AgentPaymentGuardPolicyStore
                     return false;
                 }
 
+                const decimal maxPolicyCap = decimal.MaxValue / 25m;
                 if (parsed.MaxPerTxUsd < 0m || parsed.MaxPerHourUsd < 0m || parsed.MaxPerDayUsd < 0m ||
                     parsed.MaxSessionUsd < 0m || parsed.MaxEscrowJobUsd < 0m ||
-                    parsed.MaxTxPerMinute < 0 || parsed.Max402ChallengesPerMinute < 0)
+                    parsed.MaxPerTxUsd > maxPolicyCap || parsed.MaxPerHourUsd > maxPolicyCap ||
+                    parsed.MaxPerDayUsd > maxPolicyCap || parsed.MaxSessionUsd > maxPolicyCap ||
+                    parsed.MaxEscrowJobUsd > maxPolicyCap ||
+                    parsed.MaxTxPerMinute < 0 || parsed.Max402ChallengesPerMinute < 0 ||
+                    (parsed.VolatileAssetPerTxCaps is not null &&
+                     parsed.VolatileAssetPerTxCaps.Values.Any(v => v < 0m || v > maxPolicyCap)))
                 {
                     policy = new AgentPaymentGuardPolicy();
-                    error = $"Payment guard policy file '{_path}' contains negative limit values.";
+                    error = $"Payment guard policy file '{_path}' contains negative or out-of-range limit values.";
                     return false;
                 }
 
@@ -353,40 +359,49 @@ public sealed class PaymentSpendLedger
             var hourTotal = 0m;
             var dayTotal = 0m;
 
-            foreach (var entry in snapshot.Payments)
+            try
             {
-                var age = nowMs - entry.TimestampUnixMs;
-                if (age < 0) age = 0;
-                if (age <= OneMinuteMs) minuteCount++;
-                if (age <= OneHourMs) hourTotal += entry.UsdAmount;
-                if (age <= OneDayMs) dayTotal += entry.UsdAmount;
-            }
+                foreach (var entry in snapshot.Payments)
+                {
+                    var age = nowMs - entry.TimestampUnixMs;
+                    if (age < 0) age = 0;
+                    if (age <= OneMinuteMs) minuteCount++;
+                    if (age <= OneHourMs) hourTotal += entry.UsdAmount;
+                    if (age <= OneDayMs) dayTotal += entry.UsdAmount;
+                }
 
-            foreach (var vEntry in snapshot.VolatilePayments)
-            {
-                var age = nowMs - vEntry.TimestampUnixMs;
-                if (age < 0) age = 0;
-                if (age <= OneMinuteMs) minuteCount++;
-            }
+                foreach (var vEntry in snapshot.VolatilePayments)
+                {
+                    var age = nowMs - vEntry.TimestampUnixMs;
+                    if (age < 0) age = 0;
+                    if (age <= OneMinuteMs) minuteCount++;
+                }
 
-            if (minuteCount + 1 > policy.MaxTxPerMinute)
-            {
-                ruleId = "LT-PAY-VELOCITY-PER-MIN";
-                reason = $"Agent payment velocity limit tripped ({minuteCount}/{policy.MaxTxPerMinute} tx in last 60s).";
-                return false;
-            }
+                if (minuteCount + 1 > policy.MaxTxPerMinute)
+                {
+                    ruleId = "LT-PAY-VELOCITY-PER-MIN";
+                    reason = $"Agent payment velocity limit tripped ({minuteCount}/{policy.MaxTxPerMinute} tx in last 60s).";
+                    return false;
+                }
 
-            if (hourTotal + usdAmount > policy.MaxPerHourUsd)
-            {
-                ruleId = "LT-PAY-CAP-PER-HOUR";
-                reason = $"Payment of ${usdAmount.ToString("0.######", CultureInfo.InvariantCulture)} would bring 1h spend to ${(hourTotal + usdAmount).ToString("0.######", CultureInfo.InvariantCulture)} (cap: ${policy.MaxPerHourUsd.ToString("0.######", CultureInfo.InvariantCulture)}).";
-                return false;
-            }
+                if (hourTotal + usdAmount > policy.MaxPerHourUsd)
+                {
+                    ruleId = "LT-PAY-CAP-PER-HOUR";
+                    reason = $"Payment of ${usdAmount.ToString("0.######", CultureInfo.InvariantCulture)} would bring 1h spend to ${(hourTotal + usdAmount).ToString("0.######", CultureInfo.InvariantCulture)} (cap: ${policy.MaxPerHourUsd.ToString("0.######", CultureInfo.InvariantCulture)}).";
+                    return false;
+                }
 
-            if (dayTotal + usdAmount > policy.MaxPerDayUsd)
+                if (dayTotal + usdAmount > policy.MaxPerDayUsd)
+                {
+                    ruleId = "LT-PAY-CAP-PER-DAY";
+                    reason = $"Payment of ${usdAmount.ToString("0.######", CultureInfo.InvariantCulture)} would bring 24h spend to ${(dayTotal + usdAmount).ToString("0.######", CultureInfo.InvariantCulture)} (cap: ${policy.MaxPerDayUsd.ToString("0.######", CultureInfo.InvariantCulture)}).";
+                    return false;
+                }
+            }
+            catch (OverflowException)
             {
-                ruleId = "LT-PAY-CAP-PER-DAY";
-                reason = $"Payment of ${usdAmount.ToString("0.######", CultureInfo.InvariantCulture)} would bring 24h spend to ${(dayTotal + usdAmount).ToString("0.######", CultureInfo.InvariantCulture)} (cap: ${policy.MaxPerDayUsd.ToString("0.######", CultureInfo.InvariantCulture)}).";
+                ruleId = "LT-PAY-AMOUNT-OVERFLOW";
+                reason = "Payment spend ledger cumulative arithmetic overflowed (fail-closed).";
                 return false;
             }
 
@@ -471,38 +486,47 @@ public sealed class PaymentSpendLedger
 
                 var hourUnits = 0m;
                 var dayUnits = 0m;
-                foreach (var vEntry in snapshot.VolatilePayments)
+                try
                 {
-                    var age = nowMs - vEntry.TimestampUnixMs;
-                    if (age < 0) age = 0;
-                    if (age <= OneMinuteMs) minuteCount++;
-                    if (string.Equals(vEntry.Symbol, symbol, StringComparison.OrdinalIgnoreCase))
+                    foreach (var vEntry in snapshot.VolatilePayments)
                     {
-                        if (age <= OneHourMs) hourUnits += vEntry.Units;
-                        if (age <= OneDayMs) dayUnits += vEntry.Units;
+                        var age = nowMs - vEntry.TimestampUnixMs;
+                        if (age < 0) age = 0;
+                        if (age <= OneMinuteMs) minuteCount++;
+                        if (string.Equals(vEntry.Symbol, symbol, StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (age <= OneHourMs) hourUnits += vEntry.Units;
+                            if (age <= OneDayMs) dayUnits += vEntry.Units;
+                        }
+                    }
+
+                    if (minuteCount + 1 > policy.MaxTxPerMinute)
+                    {
+                        ruleId = "LT-PAY-VELOCITY-PER-MIN";
+                        reason = $"Agent payment velocity limit tripped ({minuteCount}/{policy.MaxTxPerMinute} tx in last 60s).";
+                        return false;
+                    }
+
+                    var hourCap = perTxCap * 10m;
+                    if (hourUnits + units > hourCap)
+                    {
+                        ruleId = "LT-PAY-VOLATILE-CAP-PER-HOUR";
+                        reason = $"Payment of {units.ToString("0.########", CultureInfo.InvariantCulture)} {symbol} would bring 1h {symbol} spend to {(hourUnits + units).ToString("0.########", CultureInfo.InvariantCulture)} (cap: {hourCap.ToString("0.########", CultureInfo.InvariantCulture)} {symbol}).";
+                        return false;
+                    }
+
+                    var dayCap = perTxCap * 25m;
+                    if (dayUnits + units > dayCap)
+                    {
+                        ruleId = "LT-PAY-VOLATILE-CAP-PER-DAY";
+                        reason = $"Payment of {units.ToString("0.########", CultureInfo.InvariantCulture)} {symbol} would bring 24h {symbol} spend to {(dayUnits + units).ToString("0.########", CultureInfo.InvariantCulture)} (cap: {dayCap.ToString("0.########", CultureInfo.InvariantCulture)} {symbol}).";
+                        return false;
                     }
                 }
-
-                if (minuteCount + 1 > policy.MaxTxPerMinute)
+                catch (OverflowException)
                 {
-                    ruleId = "LT-PAY-VELOCITY-PER-MIN";
-                    reason = $"Agent payment velocity limit tripped ({minuteCount}/{policy.MaxTxPerMinute} tx in last 60s).";
-                    return false;
-                }
-
-                var hourCap = perTxCap * 10m;
-                if (hourUnits + units > hourCap)
-                {
-                    ruleId = "LT-PAY-VOLATILE-CAP-PER-HOUR";
-                    reason = $"Payment of {units.ToString("0.########", CultureInfo.InvariantCulture)} {symbol} would bring 1h {symbol} spend to {(hourUnits + units).ToString("0.########", CultureInfo.InvariantCulture)} (cap: {hourCap.ToString("0.########", CultureInfo.InvariantCulture)} {symbol}).";
-                    return false;
-                }
-
-                var dayCap = perTxCap * 25m;
-                if (dayUnits + units > dayCap)
-                {
-                    ruleId = "LT-PAY-VOLATILE-CAP-PER-DAY";
-                    reason = $"Payment of {units.ToString("0.########", CultureInfo.InvariantCulture)} {symbol} would bring 24h {symbol} spend to {(dayUnits + units).ToString("0.########", CultureInfo.InvariantCulture)} (cap: {dayCap.ToString("0.########", CultureInfo.InvariantCulture)} {symbol}).";
+                    ruleId = "LT-PAY-AMOUNT-OVERFLOW";
+                    reason = "Volatile payment spend ledger arithmetic overflowed (fail-closed).";
                     return false;
                 }
 
@@ -587,63 +611,72 @@ public sealed class PaymentSpendLedger
                 var minuteCount = 0;
                 var hourUsd = 0m;
                 var dayUsd = 0m;
-                foreach (var entry in snapshot.Payments)
-                {
-                    var age = nowMs - entry.TimestampUnixMs;
-                    if (age < 0) age = 0;
-                    if (age <= OneMinuteMs) minuteCount++;
-                    if (age <= OneHourMs) hourUsd += entry.UsdAmount;
-                    if (age <= OneDayMs) dayUsd += entry.UsdAmount;
-                }
-
                 var hourUnits = 0m;
                 var dayUnits = 0m;
-                foreach (var vEntry in snapshot.VolatilePayments)
+                try
                 {
-                    var age = nowMs - vEntry.TimestampUnixMs;
-                    if (age < 0) age = 0;
-                    if (age <= OneMinuteMs) minuteCount++;
-                    if (string.Equals(vEntry.Symbol, nativeSymbol, StringComparison.OrdinalIgnoreCase))
+                    foreach (var entry in snapshot.Payments)
                     {
-                        if (age <= OneHourMs) hourUnits += vEntry.Units;
-                        if (age <= OneDayMs) dayUnits += vEntry.Units;
+                        var age = nowMs - entry.TimestampUnixMs;
+                        if (age < 0) age = 0;
+                        if (age <= OneMinuteMs) minuteCount++;
+                        if (age <= OneHourMs) hourUsd += entry.UsdAmount;
+                        if (age <= OneDayMs) dayUsd += entry.UsdAmount;
+                    }
+
+                    foreach (var vEntry in snapshot.VolatilePayments)
+                    {
+                        var age = nowMs - vEntry.TimestampUnixMs;
+                        if (age < 0) age = 0;
+                        if (age <= OneMinuteMs) minuteCount++;
+                        if (string.Equals(vEntry.Symbol, nativeSymbol, StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (age <= OneHourMs) hourUnits += vEntry.Units;
+                            if (age <= OneDayMs) dayUnits += vEntry.Units;
+                        }
+                    }
+
+                    if (minuteCount + 1 > policy.MaxTxPerMinute)
+                    {
+                        ruleId = "LT-PAY-VELOCITY-PER-MIN";
+                        reason = $"Agent payment velocity limit tripped ({minuteCount}/{policy.MaxTxPerMinute} tx in last 60s).";
+                        return false;
+                    }
+
+                    var hourCap = nativePerTxCap * 10m;
+                    if (hourUnits + nativeUnits > hourCap)
+                    {
+                        ruleId = "LT-PAY-VOLATILE-CAP-PER-HOUR";
+                        reason = $"Payment of {nativeUnits.ToString("0.########", CultureInfo.InvariantCulture)} {nativeSymbol} would bring 1h {nativeSymbol} spend to {(hourUnits + nativeUnits).ToString("0.########", CultureInfo.InvariantCulture)} (cap: {hourCap.ToString("0.########", CultureInfo.InvariantCulture)} {nativeSymbol}).";
+                        return false;
+                    }
+
+                    var dayCap = nativePerTxCap * 25m;
+                    if (dayUnits + nativeUnits > dayCap)
+                    {
+                        ruleId = "LT-PAY-VOLATILE-CAP-PER-DAY";
+                        reason = $"Payment of {nativeUnits.ToString("0.########", CultureInfo.InvariantCulture)} {nativeSymbol} would bring 24h {nativeSymbol} spend to {(dayUnits + nativeUnits).ToString("0.########", CultureInfo.InvariantCulture)} (cap: {dayCap.ToString("0.########", CultureInfo.InvariantCulture)} {nativeSymbol}).";
+                        return false;
+                    }
+
+                    if (hourUsd + usdAmount > policy.MaxPerHourUsd)
+                    {
+                        ruleId = "LT-PAY-CAP-PER-HOUR";
+                        reason = $"Payment of ${usdAmount.ToString("0.######", CultureInfo.InvariantCulture)} would bring 1h spend to ${(hourUsd + usdAmount).ToString("0.######", CultureInfo.InvariantCulture)} (cap: ${policy.MaxPerHourUsd.ToString("0.######", CultureInfo.InvariantCulture)}).";
+                        return false;
+                    }
+
+                    if (dayUsd + usdAmount > policy.MaxPerDayUsd)
+                    {
+                        ruleId = "LT-PAY-CAP-PER-DAY";
+                        reason = $"Payment of ${usdAmount.ToString("0.######", CultureInfo.InvariantCulture)} would bring 24h spend to ${(dayUsd + usdAmount).ToString("0.######", CultureInfo.InvariantCulture)} (cap: ${policy.MaxPerDayUsd.ToString("0.######", CultureInfo.InvariantCulture)}).";
+                        return false;
                     }
                 }
-
-                if (minuteCount + 1 > policy.MaxTxPerMinute)
+                catch (OverflowException)
                 {
-                    ruleId = "LT-PAY-VELOCITY-PER-MIN";
-                    reason = $"Agent payment velocity limit tripped ({minuteCount}/{policy.MaxTxPerMinute} tx in last 60s).";
-                    return false;
-                }
-
-                var hourCap = nativePerTxCap * 10m;
-                if (hourUnits + nativeUnits > hourCap)
-                {
-                    ruleId = "LT-PAY-VOLATILE-CAP-PER-HOUR";
-                    reason = $"Payment of {nativeUnits.ToString("0.########", CultureInfo.InvariantCulture)} {nativeSymbol} would bring 1h {nativeSymbol} spend to {(hourUnits + nativeUnits).ToString("0.########", CultureInfo.InvariantCulture)} (cap: {hourCap.ToString("0.########", CultureInfo.InvariantCulture)} {nativeSymbol}).";
-                    return false;
-                }
-
-                var dayCap = nativePerTxCap * 25m;
-                if (dayUnits + nativeUnits > dayCap)
-                {
-                    ruleId = "LT-PAY-VOLATILE-CAP-PER-DAY";
-                    reason = $"Payment of {nativeUnits.ToString("0.########", CultureInfo.InvariantCulture)} {nativeSymbol} would bring 24h {nativeSymbol} spend to {(dayUnits + nativeUnits).ToString("0.########", CultureInfo.InvariantCulture)} (cap: {dayCap.ToString("0.########", CultureInfo.InvariantCulture)} {nativeSymbol}).";
-                    return false;
-                }
-
-                if (hourUsd + usdAmount > policy.MaxPerHourUsd)
-                {
-                    ruleId = "LT-PAY-CAP-PER-HOUR";
-                    reason = $"Payment of ${usdAmount.ToString("0.######", CultureInfo.InvariantCulture)} would bring 1h spend to ${(hourUsd + usdAmount).ToString("0.######", CultureInfo.InvariantCulture)} (cap: ${policy.MaxPerHourUsd.ToString("0.######", CultureInfo.InvariantCulture)}).";
-                    return false;
-                }
-
-                if (dayUsd + usdAmount > policy.MaxPerDayUsd)
-                {
-                    ruleId = "LT-PAY-CAP-PER-DAY";
-                    reason = $"Payment of ${usdAmount.ToString("0.######", CultureInfo.InvariantCulture)} would bring 24h spend to ${(dayUsd + usdAmount).ToString("0.######", CultureInfo.InvariantCulture)} (cap: ${policy.MaxPerDayUsd.ToString("0.######", CultureInfo.InvariantCulture)}).";
+                    ruleId = "LT-PAY-AMOUNT-OVERFLOW";
+                    reason = "Combined payment spend ledger arithmetic overflowed (fail-closed).";
                     return false;
                 }
 
@@ -784,11 +817,15 @@ public sealed class PaymentSpendLedger
         }
     }
 
+    private const long MaxFutureSkewMs = 5L * 60L * 1000L;
+
     private static void PruneOldEntries(PaymentLedgerSnapshot snapshot, long nowMs)
     {
-        snapshot.Payments.RemoveAll(e => nowMs - e.TimestampUnixMs > OneDayMs);
-        snapshot.VolatilePayments.RemoveAll(e => nowMs - e.TimestampUnixMs > OneDayMs);
-        snapshot.Challenges402.RemoveAll(e => nowMs - e.TimestampUnixMs > OneHourMs);
+        // Prune expired entries AND entries further than 5 minutes in the future (clock-skew recovery
+        // prevents permanent velocity/cap lockout if the system clock stepped backward).
+        snapshot.Payments.RemoveAll(e => nowMs - e.TimestampUnixMs > OneDayMs || e.TimestampUnixMs - nowMs > MaxFutureSkewMs);
+        snapshot.VolatilePayments.RemoveAll(e => nowMs - e.TimestampUnixMs > OneDayMs || e.TimestampUnixMs - nowMs > MaxFutureSkewMs);
+        snapshot.Challenges402.RemoveAll(e => nowMs - e.TimestampUnixMs > OneHourMs || e.TimestampUnixMs - nowMs > MaxFutureSkewMs);
     }
 
     private bool TryLoadUnlocked(out PaymentLedgerSnapshot snapshot, out string? error)
