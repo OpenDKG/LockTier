@@ -1,3 +1,14 @@
+## [1.5.5] - 2026-12-31 (Local Preview)
+
+- **1-Click "Connect AI Tool" Wizard (`ConnectAiToolWizardService` & `AgentsView`):**
+  - Auto-detects installed AI coding tools (Cursor, Claude Code, VS Code, Windsurf, Codex, Antigravity), scans workspace `.env` files for raw API keys, displays an exact diff preview, migrates secrets into `AgentSecretVault` (`lt_vault_*`, optional 24-hour ephemeral TTL), and saves an owner-only rollback backup for 1-click restoration.
+- **Layer 11 Vault Ephemeral TTL Sessions & HTTP Method Policies:**
+  - Extended `AgentSecretVault` with optional per-secret TTL expiration (`ExpiresUtc`) and HTTP method allowlists (`AllowedMethods`, e.g., `GET`/`HEAD`-only read access blocking `DELETE`/`POST`).
+- **Layer 10 Clipboard 1 MiB Streaming Scanner (15 ms Budget):**
+  - Expanded `ClipboardClickFixGuard` deep interior scan from 256 KiB to 1 MiB with a 15 ms full-surface time budget and keyword-guided interior window scanning to close the 32 KiB–1 MiB comment-padding blind spot without UI stalls.
+- **Unified Profile Aliases (`SetupOptions`):**
+  - Added `--profile personal`, `--profile complete`, and `--profile enterprise` alongside `--profile ai-only` while preserving all legacy aliases (`standard`, `full`, `ai-devsecops`).
+
 ## [1.5.4] - 2026-12-31
 
 - **Signer Verification Badges & Endpoint Summaries in Network Views:**
