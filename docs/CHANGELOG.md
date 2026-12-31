@@ -1,3 +1,30 @@
+## [1.5.0] - 2026-12-31
+
+- **Shared `.NET 10` Runtime Deduplication (40–55% Smaller Packages) & Elevation Pinning:**
+  - Deduplicated the bundled `.NET 10` runtime across the Windows installer and portable ZIP, Linux `.deb`/`.rpm` packages (`/usr/lib/locktier-firewall/`), and macOS `.app` bundle, cutting release package footprints by 40–55% while keeping standalone headless CLI artifacts (`locktier-cli-*`) single-file.
+  - Hardened `WindowsPipeCaller` to enforce `ProgramFiles`-only elevation plus PE bundle, publisher, and `runtimeconfig.json` hash pinning for privileged IPC callers.
+- **24/7 Service-Hosted Layers 5–8 Runtime Guards + Hardened IPC:**
+  - Moved Anti-Ransomware, WORM Guard, Persistence/Hosts Guard, and Downloads Threat Watcher directly into `LockTier.Service` / `locktierd` so endpoint guards remain active 24/7 even when the desktop UI is closed.
+  - Exposed live status and controls over hardened local IPC (`runtimeGuards.*`) with `openat`/`CreateFileW` handle safety and UNC/Net-NTLMv2 blocking.
+- **Zero-Key Deep File, Process & Dependency Scanner (`locktier scan-file`, `locktier scan-deps` & `Deep Scanner` UI):**
+  - Added zero-API-key deep static file scanning combining `YARA-X` (BSD-3-Clause), static PE/ELF/Mach-O feature extraction, lazy-loaded ECDSA-verified `EMBER2024` ONNX inference inside `locktier-neurald` (`0 MB` idle RSS with 60s automatic unload), `CIRCL NSRL` known-good hash lookup, and native `Windows Defender` / `ClamAV` corroboration.
+  - Added `locktier scan-deps` to audit project lockfiles (`npm`, `Cargo`, `NuGet`, `PyPI`, `Go`) against `OSV.dev` for known CVEs, added a dedicated `Deep Scanner` sidebar view in Desktop UI, and streamlined `Integrations` into a clean 2-tab layout.
+- **Tier 1 OS-Native Fail-Closed Sandbox (`locktier run` & `locktier run --check`):**
+  - Added `locktier run` and `locktier run --check` providing fail-closed OS-native isolation across Linux (`bwrap` with `--unshare-net`, `--cap-drop ALL`, `--tmpfs $HOME`), macOS (`sandbox-exec` Seatbelt with default-deny reads, minimal explicit Mach allowlist, `/System/Volumes/Data` deny, and TCP localhost gateway pin), and Windows (`AppContainer` 0-capability isolation + Job Object with scoped `CaptureOutput` pipes and explicit `--allow-job-only` opt-in for degraded fallback).
+  - Enforced secret-free environment scrubbing inside sandboxed child processes while preserving `lt_vault_*` placeholders for zero-knowledge outbound gateway injection.
+- **Windows ETW Local Recon Sentinel (`umber-finch`-class Detector):**
+  - Added a pure `advapi32.dll` P/Invoke real-time ETW consumer on Windows (`Kernel-Registry`, `WMI-Activity` Event ID 11 `ClientProcessId`, `DNS-Client`) paired with the cross-platform `LocalReconBurstDetector` using zero-FP multi-category burst thresholds, canonical-path OS exclusions, and non-blocking advisory `"recon"` events.
+- **Native Purple-Team Self-Verifier (`locktier verify --local [--sign]`):**
+  - Added `locktier verify --local [--sign]` executing 8 zero-harm local end-to-end defense checks and producing an optional ECDSA P-256 signed scorecard (`--json` or `--format md`).
+- **External Red-Team Report Attestation (`locktier attest`):**
+  - Added `locktier attest` (`--import-sarif`, `--import-garak`, `--verify`) creating ECDSA P-256 signed envelopes (`locktier.external-attestation.v1`) for SARIF v2.1.0 and NVIDIA garak JSONL reports with offline verification (`--verify [--report] [--expected-key-sha256]`), zero-secret defaults, a 25 MiB input cap, and verified attachment into `ComplianceEvidencePackBuilder` `v3` compliance bundles.
+- **Unified MCP Streamable HTTP (`2025-03-26` / `2025-06-18` / `2026-07-28` / `2027-03-30`) & OWASP Agentic/MCP Top 10:**
+  - Added `locktier gateway --mcp-http` enforcing `Origin` DNS-rebinding `403`, `MCP-Protocol-Version` and `Mcp-Session-Id` validation, `tools/list` SHA-256 schema pinning across JSON, SSE, and compressed SSE responses, `tools/call` `PreToolUse`/Payment/Vault enforcement, and OAuth `/.well-known/*` SSRF & issuer-host hijack blocking.
+  - Added OWASP Agentic (`ASI01–ASI10`) and MCP (`MCP01–MCP10`) Top 10 taxonomy tagging across `locktier scan-mcp` and `locktier scan-org`.
+- **UI/UX & AI Harness Privacy Polish:**
+  - Expanded AI Harness Privacy Hygiene to all 12 AI harnesses (added Antigravity, VS Code Insiders, Kiro, and Zed; labeled Codex as App & CLI) and positioned AI Harness Privacy cleanly below Privacy Dashboard KPIs and blocked lists.
+  - Added 24-hour auto-expiry plus `Dismiss inactive` and `Dismiss all` controls on the Firewall Pending list, 15s always-on tray polling across all shields, clean Nano view + Pause-All Cancel fix, and cross-OS vector arrow icons.
+
 ## What's in 1.4.1
 
 - **Security, Privacy Shield & Enterprise Hardening:**
