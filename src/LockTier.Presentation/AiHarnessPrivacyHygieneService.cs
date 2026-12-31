@@ -472,10 +472,28 @@ public sealed class AiHarnessPrivacyHygieneService
                 break;
             }
             case "vscode":
+            case "vscode-insiders":
+            case "kiro":
             {
                 root["telemetry.telemetryLevel"] = "off";
                 root["telemetry.enableTelemetry"] = false;
                 root["telemetry.enableCrashReporter"] = false;
+                break;
+            }
+            case "antigravity":
+            {
+                root["telemetry.telemetryLevel"] = "off";
+                root["telemetry.enableTelemetry"] = false;
+                root["telemetry.enableCrashReporter"] = false;
+                root["telemetry.feedback.enabled"] = false;
+                break;
+            }
+            case "zed":
+            {
+                var telemetry = root["telemetry"] as JsonObject ?? new JsonObject();
+                telemetry["diagnostics"] = false;
+                telemetry["metrics"] = false;
+                root["telemetry"] = telemetry;
                 break;
             }
             case "windsurf":
@@ -496,7 +514,7 @@ public sealed class AiHarnessPrivacyHygieneService
         // If original JSONC had inline/interior comments, perform surgical insertion at root level for flat harnesses
         if (!string.IsNullOrWhiteSpace(originalContent) &&
             ContainsJsoncComment(originalContent) &&
-            harnessId is "opencode" or "cursor" or "vscode" or "windsurf" or "devin")
+            harnessId is "opencode" or "cursor" or "vscode" or "vscode-insiders" or "antigravity" or "kiro" or "windsurf" or "devin")
         {
             var flatUpdates = GetFlatJsoncUpdates(harnessId, includeAdvancedAutoupdateOptOut);
             var surgical = ApplySurgicalJsoncUpdates(originalContent, flatUpdates);
@@ -644,7 +662,8 @@ public sealed class AiHarnessPrivacyHygieneService
                 ? [("share", "\"disabled\""), ("autoupdate", "false")]
                 : [("share", "\"disabled\"")],
             "cursor" => [("telemetry.telemetryLevel", "\"off\""), ("cursor.general.enableShadowWorkspace", "false")],
-            "vscode" => [("telemetry.telemetryLevel", "\"off\""), ("telemetry.enableTelemetry", "false"), ("telemetry.enableCrashReporter", "false")],
+            "vscode" or "vscode-insiders" or "kiro" => [("telemetry.telemetryLevel", "\"off\""), ("telemetry.enableTelemetry", "false"), ("telemetry.enableCrashReporter", "false")],
+            "antigravity" => [("telemetry.telemetryLevel", "\"off\""), ("telemetry.enableTelemetry", "false"), ("telemetry.enableCrashReporter", "false"), ("telemetry.feedback.enabled", "false")],
             "windsurf" => [("telemetry.telemetryLevel", "\"off\""), ("codeium.enableTelemetry", "false")],
             "devin" => [("telemetry.telemetryLevel", "\"off\""), ("telemetry.enableTelemetry", "false"), ("devin.telemetry.enabled", "false")],
             _ => [],
@@ -954,8 +973,13 @@ public sealed class AiHarnessPrivacyHygieneService
                         root["usageStatisticsEnabled"]?.GetValue<bool>() == false,
             "opencode" => string.Equals(root["share"]?.ToString(), "disabled", StringComparison.OrdinalIgnoreCase),
             "cursor" => string.Equals(root["telemetry.telemetryLevel"]?.ToString(), "off", StringComparison.OrdinalIgnoreCase),
-            "vscode" => string.Equals(root["telemetry.telemetryLevel"]?.ToString(), "off", StringComparison.OrdinalIgnoreCase) &&
+            "vscode" or "vscode-insiders" or "kiro" => string.Equals(root["telemetry.telemetryLevel"]?.ToString(), "off", StringComparison.OrdinalIgnoreCase) &&
                         root["telemetry.enableTelemetry"]?.GetValue<bool>() == false,
+            "antigravity" => string.Equals(root["telemetry.telemetryLevel"]?.ToString(), "off", StringComparison.OrdinalIgnoreCase) &&
+                             root["telemetry.enableTelemetry"]?.GetValue<bool>() == false,
+            "zed" => root["telemetry"] is JsonObject zedTel &&
+                     zedTel["diagnostics"]?.GetValue<bool>() == false &&
+                     zedTel["metrics"]?.GetValue<bool>() == false,
             "windsurf" => string.Equals(root["telemetry.telemetryLevel"]?.ToString(), "off", StringComparison.OrdinalIgnoreCase) &&
                           root["codeium.enableTelemetry"]?.GetValue<bool>() == false,
             "devin" => string.Equals(root["telemetry.telemetryLevel"]?.ToString(), "off", StringComparison.OrdinalIgnoreCase) &&
@@ -1276,15 +1300,23 @@ public sealed class AiHarnessPrivacyHygieneService
             ? openCodePrimary
             : openCodeWin;
 
+        var zedPath = OperatingSystem.IsWindows()
+            ? Path.Combine(_appDataDir, "Zed", "settings.json")
+            : Path.Combine(_homeDir, ".config", "zed", "settings.json");
+
         return
         [
             new("claude", "Claude Code", Path.Combine(_homeDir, ".claude", "settings.json"), ConfigFormat.Json),
             new("codex", "Codex CLI", Path.Combine(_homeDir, ".codex", "config.toml"), ConfigFormat.Toml),
             new("gemini", "Gemini CLI", Path.Combine(_homeDir, ".gemini", "settings.json"), ConfigFormat.Json),
             new("opencode", "OpenCode", openCodePath, ConfigFormat.Json),
+            new("antigravity", "Antigravity", GetEditorSettingsPath("Antigravity"), ConfigFormat.Json),
             new("cursor", "Cursor", GetEditorSettingsPath("Cursor"), ConfigFormat.Json),
             new("vscode", "VS Code", GetEditorSettingsPath("Code"), ConfigFormat.Json),
+            new("vscode-insiders", "VS Code Insiders", GetEditorSettingsPath("Code - Insiders"), ConfigFormat.Json),
             new("windsurf", "Windsurf", GetEditorSettingsPath("Windsurf"), ConfigFormat.Json),
+            new("kiro", "Kiro", GetEditorSettingsPath("Kiro"), ConfigFormat.Json),
+            new("zed", "Zed", zedPath, ConfigFormat.Json),
             new("devin", "Devin Desktop", GetEditorSettingsPath("Devin"), ConfigFormat.Json),
         ];
     }
