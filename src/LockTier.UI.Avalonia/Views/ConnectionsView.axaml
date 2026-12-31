@@ -137,8 +137,24 @@
                     <Expander.Header>
                       <Grid ColumnDefinitions="*,Auto" Margin="0,2">
                         <StackPanel Grid.Column="0" Spacing="2">
-                          <controls:LockTierSelectableTextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold"
-                                     Foreground="{DynamicResource LockTier.TextPrimary}" />
+                          <StackPanel Orientation="Horizontal" Spacing="6">
+                            <controls:LockTierSelectableTextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
+                            <Border CornerRadius="4" Padding="5,1" VerticalAlignment="Center"
+                                    Background="{DynamicResource LockTier.SurfaceAlt}"
+                                    BorderBrush="{DynamicResource LockTier.Success}" BorderThickness="1"
+                                    IsVisible="{Binding IsSignedBinary}" ToolTip.Tip="{Binding SignerBadgeTooltip}">
+                              <controls:LockTierSelectableTextBlock Text="✓ Signed" FontSize="9.5" FontWeight="SemiBold"
+                                         Foreground="{DynamicResource LockTier.Success}" />
+                            </Border>
+                            <Border CornerRadius="4" Padding="5,1" VerticalAlignment="Center"
+                                    Background="{DynamicResource LockTier.SurfaceAlt}"
+                                    BorderBrush="{DynamicResource LockTier.Warning}" BorderThickness="1"
+                                    IsVisible="{Binding IsUnsignedBinary}" ToolTip.Tip="{Binding SignerBadgeTooltip}">
+                              <controls:LockTierSelectableTextBlock Text="⚠ Unsigned" FontSize="9.5" FontWeight="SemiBold"
+                                         Foreground="{DynamicResource LockTier.Warning}" />
+                            </Border>
+                          </StackPanel>
                           <controls:LockTierSelectableTextBlock Text="{Binding PathText}" Classes="mono" FontSize="10.5"
                                      Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
                           <StackPanel Orientation="Horizontal" Spacing="8">
@@ -146,6 +162,9 @@
                                        Foreground="{DynamicResource LockTier.TextSecondary}" />
                             <controls:LockTierSelectableTextBlock Text="{Binding ProtocolText}" FontSize="11"
                                        Foreground="{DynamicResource LockTier.TextMuted}" />
+                            <controls:LockTierSelectableTextBlock Text="{Binding EndpointSummaryText}" Classes="mono" FontSize="10.5"
+                                       Foreground="{DynamicResource LockTier.TextSecondary}" TextTrimming="CharacterEllipsis"
+                                       IsVisible="{Binding HasEndpointSummary}" />
                           </StackPanel>
                         </StackPanel>
                         <StackPanel Grid.Column="1" HorizontalAlignment="Right" Spacing="2" ToolTip.Tip="{Binding TrafficTooltip}">
