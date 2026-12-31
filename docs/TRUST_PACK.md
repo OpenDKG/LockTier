@@ -1,4 +1,4 @@
-# LockTier Trust & Security Architecture Pack (`v1.5.0` — SME, MSP & Regulated PoC Summary)
+# LockTier Trust & Security Architecture Pack (`v1.5.5` — SME, MSP & Regulated PoC Summary)
 
 **Project & Repository:** [github.com/OpenDKG/LockTier](https://github.com/OpenDKG/LockTier) · **Creator:** [`a-51-50`](https://github.com/a-51-50)  
 **Open-Source Steward (Community Edition):** **OpenDKG** (`GPL-3.0-or-later` core code & `locktier-neurald` runtime, EU CRA Article 24 OSS Steward — see [`SECURITY.md`](../SECURITY.md))  

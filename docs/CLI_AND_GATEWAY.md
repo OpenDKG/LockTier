@@ -1,4 +1,4 @@
-# LockTier CLI & AI Security Gateway (`v1.5.0`)
+# LockTier CLI & AI Security Gateway (`v1.5.5`)
 
 > For a transparent breakdown of what LockTier deterministically blocks vs. warns on vs. requires an OS/kernel sandbox, see [CAPABILITY_MATRIX.md](CAPABILITY_MATRIX.md). For AI harness telemetry privacy controls (`locktier inspect`, `HTTP 204`/`403` sinkholing), see [AI_HARNESS_PRIVACY.md](AI_HARNESS_PRIVACY.md).
 

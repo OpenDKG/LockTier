@@ -19,7 +19,7 @@
 
 ---
 
-## 1-Shot Install & Developer Package Managers (`v1.5.0`)
+## 1-Shot Install & Developer Package Managers (`v1.5.5`)
 
 All official installers and package manifests verify `SHA256SUMS.txt` + ECDSA P-256 `SHA256SUMS.txt.sig` (bound to the release tag) or GPG-signed APT metadata before installing. Desktop packages share a single bundled `.NET 10` runtime (40–55% smaller packages), while headless `locktier-cli-*` builds remain standalone single-file binaries — no pre-installed .NET, Python, Node.js, account, or heavy local servers required.
 
@@ -48,29 +48,29 @@ scoop install opendkg/locktier-portable      # Per-user Portable Desktop (no adm
 - **Recommended (Full 5-profile + `--profile ai-only` installer, WFP service & bundled `locktier.exe` CLI):** download and verify [`LockTier-Setup.exe`](https://github.com/OpenDKG/LockTier/releases/latest) against `SHA256SUMS.txt` + `SHA256SUMS.txt.sig`.
 - **1-Shot Portable Bootstrap (per-user ZIP, no admin/service registration):**
 ```powershell
-& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/OpenDKG/LockTier/v1.5.3/scripts/install-from-github.ps1'))) -PublicRelease
+& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/OpenDKG/LockTier/v1.5.5/scripts/install-from-github.ps1'))) -PublicRelease
 ```
 
 **Desktop App — Linux (`amd64`) & macOS (`arm64` / `x64`, Bash):** *(pass `--profile full|partial|slim|custom|ai-only|enterprise` as needed)*
 ```bash
 # Full profile (default)
-installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/v1.5.3/scripts/install-from-github.sh)" && bash -s -- <<< "$installer"
+installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/v1.5.5/scripts/install-from-github.sh)" && bash -s -- <<< "$installer"
 
 # Example: Lightweight Slim profile
-installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/v1.5.3/scripts/install-from-github.sh)" && bash -s -- --profile slim <<< "$installer"
+installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/v1.5.5/scripts/install-from-github.sh)" && bash -s -- --profile slim <<< "$installer"
 ```
 
 **Headless CLI Only (Zero EDR Conflict / `--profile ai-only`) — Windows & Linux / macOS:**
 ```powershell
 # Windows (Zero-EDR AI Security Suite without OS firewall/DNS changes)
-& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/OpenDKG/LockTier/v1.5.3/scripts/install-cli.ps1'))) -Profile ai-only
+& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/OpenDKG/LockTier/v1.5.5/scripts/install-cli.ps1'))) -Profile ai-only
 ```
 ```bash
 # Linux (x86_64) & macOS (arm64 / x86_64)
-installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/v1.5.3/scripts/install-cli.sh)" && bash -s -- --profile ai-only <<< "$installer"
+installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/v1.5.5/scripts/install-cli.sh)" && bash -s -- --profile ai-only <<< "$installer"
 ```
 
-> **Published Release Assets (`v1.5.0`):** [`LockTier-Setup.exe`](https://github.com/OpenDKG/LockTier/releases/latest) (Windows x64 installer, shared `.NET 10` runtime) · `LockTier-<version>-win-x64.zip` (Windows portable) · `locktier-firewall_<version>_amd64.deb` (Ubuntu/Debian, `/usr/lib/locktier-firewall/`) · `LockTier-<version>-osx-{arm64,x64}-adhoc.zip` (macOS Apple Silicon & Intel) · `locktier-cli-{win-x64.zip,linux-x64.tar.gz,osx-arm64.tar.gz,osx-x64.tar.gz}` (standalone single-file CLI) · CycloneDX SBOMs (`locktier-sbom.cdx.json` + Rust `locktier-neurald` SBOM) & VEX (`locktier-vex.cdx.json`) · `SHA256SUMS.txt` + `SHA256SUMS.txt.sig` (ECDSA P-256 tag-bound) · GitHub SLSA Build Provenance (`gh attestation verify <file> --owner OpenDKG`).
+> **Published Release Assets (`v1.5.5`):** [`LockTier-Setup.exe`](https://github.com/OpenDKG/LockTier/releases/latest) (Windows x64 installer, shared `.NET 10` runtime) · `LockTier-<version>-win-x64.zip` (Windows portable) · `locktier-firewall_<version>_amd64.deb` (Ubuntu/Debian, `/usr/lib/locktier-firewall/`) · `LockTier-<version>-osx-{arm64,x64}-adhoc.zip` (macOS Apple Silicon & Intel) · `locktier-cli-{win-x64.zip,linux-x64.tar.gz,osx-arm64.tar.gz,osx-x64.tar.gz}` (standalone single-file CLI) · CycloneDX SBOMs (`locktier-sbom.cdx.json` + Rust `locktier-neurald` SBOM) & VEX (`locktier-vex.cdx.json`) · `SHA256SUMS.txt` + `SHA256SUMS.txt.sig` (ECDSA P-256 tag-bound) · GitHub SLSA Build Provenance (`gh attestation verify <file> --owner OpenDKG`).
 >
 > **Signing & development status:** Official Community binaries are cryptographically verified via ECDSA P-256 `SHA256SUMS.txt.sig`, GPG APT metadata, and GitHub SLSA Build Provenance; Windows EV Authenticode and Apple Developer ID notarization are supported conditionally in CI and rolling out on the roadmap. Test firewall/DNS changes carefully and keep a recovery path ([docs/FIREWALL_RECOVERY.md](docs/FIREWALL_RECOVERY.md)).
 
@@ -82,7 +82,7 @@ LockTier is a local-first network monitor, OS firewall policy manager, Dual-Spec
 
 ---
 
-## The 13 Protection Layers (`v1.5.0`)
+## The 13 Protection Layers (`v1.5.5`)
 
 | Layers | Capability | Key Details |
 |---|---|---|
@@ -219,7 +219,7 @@ Native Python-Free Agent Hooks (12 AI harnesses) + locktier CLI / Gateway / mcp-
 
 ## Security Audit & Verification
 
-Across **19 consecutive internal hardening phases** (`116+` red-team, fuzzing, soak, FP/TP sweep, and cross-runtime parity rounds, `350+` remediated findings through `v1.3.4` + continuous `v1.3.5–v1.5.0` verification), **5 Lean 4 (`code-proof`) formal proofs (`R56–R60`)** ([docs/verification/](docs/verification/)), **8 local zero-harm purple-team self-checks (`locktier verify --local --sign`)**, and **live zero-mock Windows 11 VM E2E & wire-level privacy captures**:
+Across **21 consecutive internal hardening phases** (`116+` red-team, fuzzing, soak, FP/TP sweep, Phase 20 52-finding static audit, Phase 21 12-pass cross-OS & installer hardening, and cross-runtime parity rounds, `350+` remediated findings through `v1.3.4` + continuous `v1.3.5–v1.5.5` verification), **5 Lean 4 (`code-proof`) formal proofs (`R56–R60`)** ([docs/verification/](docs/verification/)), **8 local zero-harm purple-team self-checks (`locktier verify --local --sign`)**, and **live zero-mock Windows 11 VM E2E & wire-level privacy captures**:
 
 - **[docs/AUDIT.md](docs/AUDIT.md)** — Executive security assurance summary and verified domains.
 - **[docs/CAPABILITY_MATRIX.md](docs/CAPABILITY_MATRIX.md)** — Honest three-tier matrix (*Deterministically Blocks* vs. *Warns / Audits* vs. *Requires OS / Container / Kernel Sandbox*).

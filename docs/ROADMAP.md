@@ -2,7 +2,7 @@
 
 This is the public milestone roadmap for **LockTier** ([`OpenDKG/LockTier`](https://github.com/OpenDKG/LockTier), created by [`a-51-50`](https://github.com/a-51-50)). Direction only — no fixed dates are promised.
 
-## Shipped (`v1.0.0 – v1.5.0`)
+## Shipped (`v1.0.0 – v1.5.5`)
 
 | Milestone | Scope | State |
 |---|---|---|
@@ -12,6 +12,7 @@ This is the public milestone roadmap for **LockTier** ([`OpenDKG/LockTier`](http
 | **AI Harness Privacy & Zero-Breakage Telemetry Shield** | `PrivacyCategory.AiTelemetry` DNS + Devin Desktop support, opt-in/Strict port `853` DoT/DoQ bypass block (never blocking `UDP 443`), reversible 1-click vendor opt-out hygiene across all 12 harnesses, Gateway local `HTTP 204` telemetry sinkhole & `HTTP 403` `/device_check_token`, passive Layer 09 Binary Watch, and on-demand `locktier inspect` Canary CLI — zero global MITM Root CA. | ✅ Shipped (`v1.4.0` / `v1.5.0`) |
 | **Enterprise Governance, `--profile ai-only` & EU CRA Art. 24 Readiness** | First-class **`--profile ai-only`** (Zero-EDR AI Security Suite isolated from OS Firewall/IDS scope), Zero-Popup Managed Mode (`SuppressUserPrompts`), CEF + OCSF v1.1 SIEM, offline ECDSA-attested EU AI Act / NIS2 / DORA / UAE PDPL / CBUAE Compliance Bundles (`v3`), EU CRA Article 24 `SECURITY.md` lifecycle policy, `.NET` + Rust CycloneDX SBOMs, VEX advisories, SLSA provenance, and 19 internal assurance phases + 5 Lean 4 proofs. | ✅ Shipped (`v1.4.0`) |
 | **Tier 1 OS-Native Sandbox, 24/7 Service Guards, Deep Scanner, ETW Recon, Attestation & MCP Streamable HTTP** | Shared `.NET 10` runtime deduplication (40–55% smaller packages) + `ProgramFiles`-only elevation pinning; 24/7 service-hosted Layers 5–8 runtime guards over hardened IPC (`runtimeGuards.*`); zero-key Deep File & Dependency Scanner (`scan-file` with `YARA-X` + lazy-loaded ECDSA-verified `EMBER2024` ONNX + `CIRCL NSRL` + OS AV, `scan-deps` via `OSV.dev`, `Deep Scanner` UI); fail-closed Tier 1 OS-native sandbox (`locktier run` / `--check` across Linux `bwrap`, macOS Seatbelt, Windows AppContainer + Job Object); Windows ETW Local Recon Sentinel (`Kernel-Registry`, `WMI-Activity`, `DNS-Client`); native purple-team self-verifier (`locktier verify --local [--sign]`); ECDSA P-256 external red-team report attestation (`locktier attest` for SARIF v2.1.0 & NVIDIA garak JSONL attached to `v3` compliance bundles); unified MCP Streamable HTTP (`locktier gateway --mcp-http` for `2025-03-26` / `2025-06-18` / `2026-07-28` / `2027-03-30`) + OWASP Agentic (`ASI01–ASI10`) / MCP (`MCP01–MCP10`) Top 10 tagging. | ✅ Shipped (`v1.5.0`) |
+| **Phase 20–21 Hardening, Anti-Fatigue UX & AI DevSecOps Workflow** | Full 52-finding static audit remediation (`v1.5.2`), 12-pass cross-OS & 10-bug installer hardening with `release-manifest.json` CI gate (`v1.5.3`), 48-hour Guided Learning Baseline + offline signer badges (`v1.5.4`), 1-Click "Connect AI Tool" Wizard across 15 AI harnesses with live process detection & rollback, Layer 11 Vault TTL sessions & HTTP method policies, Layer 10 1 MiB streaming clipboard scanner (15 ms budget), unified profile aliases, and explicit-consent YOLO Mode (`v1.5.5`). | ✅ Shipped (`v1.5.1 – v1.5.5`) |
 
 ## Next (2027 Direction — Planned / In Progress)
 

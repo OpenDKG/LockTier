@@ -1,16 +1,16 @@
-# LockTier Security Audit & Assurance Summary (`v1.5.0`)
+# LockTier Security Audit & Assurance Summary (`v1.5.5`)
 
-This document provides the public executive summary of LockTier's **19 consecutive internal hardening phases** (`116+` red-team, adversarial fuzzing, autonomous adversary, cross-runtime FP/TP sweep, Neural AI & soak marathon, Lean 4 formal verification, and `v1.5.0` OS-native sandbox / service-hosted guard / purple-team verification & red-team attestation rounds) across LockTier Desktop, LockTier CLI, AI & MCP Streamable HTTP Gateway, Dual-Specialist LockTier Neural AI (`locktier-neurald` + lazy-loaded `EMBER2024` + opt-in Edge Judge), Enterprise Fleet Console, and LockTier Guard Edge.
+This document provides the public executive summary of LockTier's **21 consecutive internal hardening phases** (`116+` red-team, adversarial fuzzing, autonomous adversary, cross-runtime FP/TP sweep, Neural AI & soak marathon, Lean 4 formal verification, `v1.5.0` OS-native sandbox / service-hosted guard / purple-team verification & red-team attestation, Phase 20 52-finding full-codebase static audit, and Phase 21 12-pass cross-OS & installer hardening rounds) across LockTier Desktop, LockTier CLI, AI & MCP Streamable HTTP Gateway, Dual-Specialist LockTier Neural AI (`locktier-neurald` + lazy-loaded `EMBER2024` + opt-in Edge Judge), Enterprise Fleet Console, and LockTier Guard Edge.
 
 > **Responsible Disclosure & IP Boundary:** In line with industry security practice, this public summary reports verified scope, security domains, benchmarks, and architectural boundaries without publishing exploit recipes, internal ML training/calibration recipes, or unpatched-version attack blueprints. Full technical remediation dossiers are available to Enterprise security teams under NDA. Report suspected vulnerabilities privately through [`SECURITY.md`](../SECURITY.md). Also see our **[2-Page SME & Bank Trust Pack](TRUST_PACK.md)**.
 
 ---
 
-## 1. Assurance Snapshot (`v1.5.0`)
+## 1. Assurance Snapshot (`v1.5.5`)
 
 | Metric | Verified Result |
 | --- | --- |
-| **Hardening Phases & Red-Team Rounds** | **19 phases** (`116+` rounds `R1–R116` + `v1.3.5–v1.5.0` cross-runtime FP/TP, Dual-Specialist Neural `v2`, AI Harness Privacy, CRA Art. 24, OS-Native Sandbox, 24/7 Service Guards, Deep Scanner, ETW Recon, Purple-Team Verifier, External Attestation & MCP Streamable HTTP) · **350+ remediated findings through `v1.3.4`** + continuous `v1.3.5–v1.5.0` hardening (**0 Critical**) |
+| **Hardening Phases & Red-Team Rounds** | **21 phases** (`116+` rounds `R1–R116` + `v1.3.5–v1.5.5` cross-runtime FP/TP, Dual-Specialist Neural `v2`, AI Harness Privacy, CRA Art. 24, OS-Native Sandbox, 24/7 Service Guards, Deep Scanner, ETW Recon, Purple-Team Verifier, External Attestation, MCP Streamable HTTP, Phase 20 52-finding static audit & Phase 21 12-pass cross-OS/installer hardening) · **350+ remediated findings through `v1.3.4`** + continuous `v1.3.5–v1.5.5` hardening (**0 Critical**) |
 | **Lean 4 (`code-proof`) Formal Verification** | **5 / 5** core security modules verified (`R56–R60`; 2 vault counterexamples fixed in `R57`) |
 | **Native Purple-Team & External Attestation** | **`locktier verify --local --sign`** (8 zero-harm local end-to-end defense checks with ECDSA P-256 scorecard) + **`locktier attest`** (ECDSA P-256 `locktier.external-attestation.v1` envelopes for SARIF v2.1.0 & NVIDIA garak JSONL reports, 25 MiB cap, zero-secret default, verified attachment in `v3` compliance bundles) |
 | **Automated Regression Suite** | **4,700+ tests** passing across Windows, Linux, macOS, Community, Enterprise, Rust `locktier-neurald` & macOS Swift filter (`0` warnings, `0` skipped, enforced by pre-push CI guardrails) |
@@ -25,7 +25,7 @@ For a transparent three-tier breakdown of what LockTier **deterministically bloc
 
 ---
 
-## 2. Recent Hardening Phases (`v1.3.5 – v1.5.0`)
+## 2. Recent Hardening Phases (`v1.3.5 – v1.5.5`)
 
 - **Phase 17 (`v1.3.5 – v1.3.8`) — Signed Package Managers, Nano/Mini/Simple UX, Deep 13-Layer FP/TP Sweep & CI Guardrails:**
   - Shipped automated signed developer channels (`OpenDKG/locktier-apt` RSA-4096 GPG, `OpenDKG/homebrew-tap`, `OpenDKG/scoop-bucket`) and extended ECDSA P-256 tag-bound `SHA256SUMS.txt.sig` verification across all installer scripts.
@@ -43,6 +43,11 @@ For a transparent three-tier breakdown of what LockTier **deterministically bloc
   - Shipped **Tier 1 OS-Native Fail-Closed Sandbox (`locktier run` / `--check`)** across Linux `bwrap` (`--unshare-net`, `--cap-drop ALL`, `--tmpfs $HOME`), macOS `sandbox-exec` Seatbelt (default-deny reads, minimal Mach allowlist, `/System/Volumes/Data` deny, TCP localhost gateway pin), and Windows `AppContainer` 0-capability + Job Object (scoped `CaptureOutput` pipes, fail-closed `--net gateway`, explicit `--allow-job-only` opt-in), with secret-free env scrubbing preserving `lt_vault_*`.
   - Shipped Zero-Key Deep File & Dependency Scanner (`scan-file` with `YARA-X` BSD-3-Clause + static PE/ELF/Mach-O + lazy-loaded ECDSA-verified `EMBER2024` ONNX in `locktier-neurald` at `0 MB` idle RSS / 60s auto-unload + `CIRCL NSRL` + `Windows Defender`/`ClamAV`, `scan-deps` via `OSV.dev`, and `Deep Scanner` UI).
   - Shipped Windows ETW Local Recon Sentinel (`advapi32.dll` P/Invoke real-time consumer for `Kernel-Registry`, `WMI-Activity` Event ID 11 `ClientProcessId`, `DNS-Client` + cross-platform `LocalReconBurstDetector`), `locktier verify --local [--sign]` (8 zero-harm local checks), `locktier attest` (ECDSA P-256 SARIF v2.1.0 & NVIDIA garak JSONL attestation attached to `ComplianceEvidencePackBuilder` `v3`), and unified MCP Streamable HTTP (`locktier gateway --mcp-http` for `2025-03-26` / `2025-06-18` / `2026-07-28` / `2027-03-30`) + OWASP Agentic (`ASI01–ASI10`) / MCP (`MCP01–MCP10`) tagging.
+- **Phase 20 (`v1.5.1 – v1.5.2`) — Full-Codebase 52-Finding Static Audit Remediation & Deep Scanner / Setup Hardening:**
+  - Closed all 52 verified findings (15 High, 28 Medium, 9 Low) across Linux `nftables`/eBPF, macOS port-853 & Sysext, Gateway Secret Vault auth-header-only rehydration, Rust `locktier-neurald` fail-closed `/reset-entity` & duplicate `Content-Length`, Windows uninstall ancestor reparse checks & cache-only `WTD_REVOKE_WHOLECHAIN`, linear-time ReDoS & SSE framing fixes, atomic Safe `execTransaction` / combined spend ledger, and Avalonia UI concurrency/disposal guards.
+- **Phase 21 (`v1.5.3 – v1.5.5`) — 12-Pass Cross-OS & Installer Hardening, Anti-Fatigue UX & AI DevSecOps Workflow:**
+  - Closed 10 installer script defects (`BUG-01..BUG-10`) with unified 8-field `install-profile.json`, pre-archive ECDSA verification, anti-downgrade, `0640 root:locktier` license permissions, and `release-manifest.json` CI drift gates; hardened Windows IPC `ImpersonateNamedPipeClient` + NTFS `#pin` authorization, ARM64 Linux `O_NOFOLLOW`, bounded GZip/HTTP readers, and WCAG AA UI polish.
+  - Shipped **48-Hour Guided Learning Baseline** + offline signer badges (`v1.5.4`), plus **1-Click "Connect AI Tool" Wizard** (15 AI harnesses with live process detection & 1-click rollback), **Layer 11 Vault Ephemeral TTL Sessions & HTTP Method Policies**, **Layer 10 Clipboard 1 MiB Streaming Scanner (15 ms budget)**, unified profile aliases (`personal`, `complete`, `ai-only`), and explicit-consent **YOLO Mode** (`v1.5.5`).
 
 *(Phases 1–16 covering `v1.0.0–v1.3.4`, `R1–R116`, 5 Lean 4 proofs, and Win11 VM wire-level privacy audits are archived in full at [opendkg.org/locktier/audit.html](https://opendkg.org/locktier/audit.html).)*
 
