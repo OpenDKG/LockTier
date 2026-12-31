@@ -2043,7 +2043,7 @@ public static class AiAgentConfigAuditScanner
                 ? $"https://registry.npmjs.org/{Uri.EscapeDataString(pkg)}"
                 : $"https://pypi.org/pypi/{Uri.EscapeDataString(pkg)}/json";
             using var req = new HttpRequestMessage(HttpMethod.Head, url);
-            using var resp = http.SendAsync(req).GetAwaiter().GetResult();
+            using var resp = Task.Run(() => http.SendAsync(req)).GetAwaiter().GetResult();
             return resp.StatusCode == HttpStatusCode.NotFound;
         }
         catch

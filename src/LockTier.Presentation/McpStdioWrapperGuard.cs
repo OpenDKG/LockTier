@@ -191,6 +191,12 @@ public sealed class McpStdioWrapperGuard
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset> _lastCallUtcBySession = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (string ExpectedNextCursor, int NextPageIndex)> _activePaginationByServer = new(StringComparer.Ordinal);
     private readonly object _sync = new();
+    private long _neuralScorerErrors;
+    private long _neuralScorerTimeouts;
+
+    public long NeuralScorerErrorCount => Volatile.Read(ref _neuralScorerErrors);
+    public long NeuralScorerTimeoutCount => Volatile.Read(ref _neuralScorerTimeouts);
+    public bool IsNeuralInspectionDegraded => Volatile.Read(ref _neuralScorerErrors) > 0;
 
     public McpStdioWrapperGuard(
         string? stateDirectory = null,
@@ -1528,8 +1534,14 @@ public sealed class McpStdioWrapperGuard
         {
             score = await _neuralScorer(ev, linked.Token).ConfigureAwait(false);
         }
-        catch
+        catch (OperationCanceledException)
         {
+            Interlocked.Increment(ref _neuralScorerTimeouts);
+        }
+        catch (Exception ex)
+        {
+            Interlocked.Increment(ref _neuralScorerErrors);
+            System.Diagnostics.Trace.TraceWarning($"McpStdioWrapperGuard: neural scorer failed for '{serverId}/{toolName}': {ex.Message}");
         }
 
         if (score is null)

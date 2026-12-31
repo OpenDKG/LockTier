@@ -861,31 +861,41 @@ public sealed class LocalQuarantineStore
         }
     }
 
-    private void SaveIndexLocked()
+    public string? LastPersistenceError { get; private set; }
+
+    private bool SaveIndexLocked()
     {
         try
         {
             var json = JsonSerializer.Serialize(_entries, JsonOptions);
             WriteTextAtomically(IndexPath, json + "\n");
             _lastIndexStamp = GetFileStamp(IndexPath);
+            LastPersistenceError = null;
+            return true;
         }
-        catch
+        catch (Exception ex)
         {
-            // Never crash UI on index write errors.
+            LastPersistenceError = $"Failed to persist quarantine index: {ex.Message}";
+            System.Diagnostics.Trace.TraceWarning($"LocalQuarantineStore: {LastPersistenceError}");
+            return false;
         }
     }
 
-    private void SaveAllowlistLocked()
+    private bool SaveAllowlistLocked()
     {
         try
         {
             var json = JsonSerializer.Serialize(_allowedHashes, JsonOptions);
             WriteTextAtomically(AllowlistPath, json + "\n");
             _lastAllowlistStamp = GetFileStamp(AllowlistPath);
+            LastPersistenceError = null;
+            return true;
         }
-        catch
+        catch (Exception ex)
         {
-            // Never crash UI on allowlist write errors.
+            LastPersistenceError = $"Failed to persist quarantine allowlist: {ex.Message}";
+            System.Diagnostics.Trace.TraceWarning($"LocalQuarantineStore: {LastPersistenceError}");
+            return false;
         }
     }
 }

@@ -1557,6 +1557,10 @@ public sealed class LocalMcpAgentGuard
         }
     }
 
+    public string? LastPinPersistenceError { get; private set; }
+
+    public bool IsPinStoreDegraded => !string.IsNullOrEmpty(LastPinPersistenceError);
+
     private void SavePins(Dictionary<string, string> pins)
     {
         if (string.IsNullOrWhiteSpace(_pinStorePath))
@@ -1613,10 +1617,12 @@ public sealed class LocalMcpAgentGuard
 
             File.Move(tmpPath, _pinStorePath, overwrite: true);
             tmpPath = null;
+            LastPinPersistenceError = null;
         }
-        catch
+        catch (Exception ex)
         {
-            // Ignore write errors on read-only environments
+            LastPinPersistenceError = $"Failed to persist MCP schema pin store: {ex.Message}";
+            System.Diagnostics.Trace.TraceWarning($"LocalMcpAgentGuard: {LastPinPersistenceError}");
         }
         finally
         {

@@ -519,26 +519,28 @@ public sealed class OpenCodeProtection
             function isMdmProtectionLocked() {
               try {
                 const parsed = JSON.parse(readFileSync(managedPolicyPath, "utf8"))
-                if (!parsed || typeof parsed !== "object") return false
+                if (!parsed || typeof parsed !== "object") return true
                 for (const [k, v] of Object.entries(parsed)) {
                   if (k.toLowerCase() === "lockprotectionon" && v === true) return true
                 }
-              } catch {
+                return false
+              } catch (error) {
+                return !(error && error.code === "ENOENT")
               }
-              return false
             }
 
             function isMdmNeuralForced() {
               try {
                 const parsed = JSON.parse(readFileSync(managedPolicyPath, "utf8"))
-                if (!parsed || typeof parsed !== "object") return false
+                if (!parsed || typeof parsed !== "object") return true
                 for (const [k, v] of Object.entries(parsed)) {
                   const lk = k.toLowerCase()
                   if ((lk === "lockprotectionon" || lk === "forceneuralguardon") && v === true) return true
                 }
-              } catch {
+                return false
+              } catch (error) {
+                return !(error && error.code === "ENOENT")
               }
-              return false
             }
 
             function getGuardMode() {
