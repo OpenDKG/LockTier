@@ -144,12 +144,46 @@ catch {
 
 $zipAsset = $release.assets | Where-Object { $_.name -like "LockTier-*-win-x64.zip" } | Select-Object -First 1
 if (-not $zipAsset) {
-    # Compatibility bridge for releases published before the public LockTier rename.
+    # Deprecated compatibility bridge for legacy Netpetra releases (scheduled for removal in v1.6.0).
     $zipAsset = $release.assets | Where-Object { $_.name -like "Netpetra-*-win-x64.zip" } | Select-Object -First 1
     if ($zipAsset) {
-        Write-Warning "Using the legacy Netpetra archive from this release. A newer LockTier-named release is preferred."
+        Write-Warning "Using the legacy Netpetra archive from this release (deprecated; removal scheduled for v1.6.0). A newer LockTier-named release is preferred."
     }
 }
+
+function Assert-NotReparsePoint {
+    param([Parameter(Mandatory)][string]$Path)
+    $current = [System.IO.Path]::GetFullPath($Path)
+    while (-not [string]::IsNullOrWhiteSpace($current)) {
+        if (Test-Path -LiteralPath $current) {
+            $item = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
+            if ($item -and (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+                throw "Refusing to operate through a symbolic link or NTFS junction: $current"
+            }
+        }
+        $parent = Split-Path -Parent $current
+        if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $current) { break }
+        $current = $parent
+    }
+}
+
+function Test-SemVerLessThan {
+    param(
+        [Parameter(Mandatory)][string]$Candidate,
+        [Parameter(Mandatory)][string]$Installed
+    )
+    $a = (($Candidate -replace '^v', '') -split '[-+]')[0]
+    $b = (($Installed -replace '^v', '') -split '[-+]')[0]
+    $pa = $a -split '\.'
+    $pb = $b -split '\.'
+    for ($i = 0; $i -lt 3; $i++) {
+        $va = if ($i -lt $pa.Length) { [int]$pa[$i] } else { 0 }
+        $vb = if ($i -lt $pb.Length) { [int]$pb[$i] } else { 0 }
+        if ($va -ne $vb) { return ($va -lt $vb) }
+    }
+    return $false
+}
+
 function Test-LockTierReleaseSignature {
     param(
         [Parameter(Mandatory)][string]$SumsPath,
@@ -201,11 +235,24 @@ function Test-LockTierReleaseSignature {
         } finally { $ecdsa.Dispose() }
     } finally { $key.Dispose() }
 
-    $firstLine = (Get-Content -LiteralPath $SumsPath -TotalCount 1).Trim()
-    if ($firstLine -ne "# locktier-release: $ExpectedTag") {
-        throw "Release tag binding mismatch: expected '# locktier-release: $ExpectedTag', got '$firstLine'."
+    $allLines = Get-Content -LiteralPath $SumsPath
+    $headerMatches = @($allLines | ForEach-Object {
+        $t = $_.Trim("`r", ' ', "`t")
+        if ($t -match '^#\s*locktier-release:\s*(\S+)$') { $Matches[1] }
+    } | Where-Object { $_ })
+    if ($headerMatches.Count -eq 0) {
+        throw "Signed SHA256SUMS.txt is missing the required '# locktier-release: $ExpectedTag' header."
+    }
+    if ($headerMatches.Count -gt 1) {
+        throw "Signed SHA256SUMS.txt contains duplicate '# locktier-release:' headers ($($headerMatches.Count)). Refusing install."
+    }
+    if ($headerMatches[0] -ne $ExpectedTag) {
+        throw "Release tag binding mismatch: expected '# locktier-release: $ExpectedTag', got '# locktier-release: $($headerMatches[0])'."
     }
 }
+
+Assert-NotReparsePoint -Path $InstallDir
+Write-Host "Note: install-from-github.ps1 installs the Portable / User-only build under $InstallDir (no privileged LockTier.Service elevation or Layer 12 OS Hardening). For full WFP Firewall + Layer 12 protection in C:\Program Files\LockTier, run LockTier-Setup.exe." -ForegroundColor Yellow
 
 $sumAsset = $release.assets | Where-Object { $_.name -eq "SHA256SUMS.txt" } | Select-Object -First 1
 $sigAsset = $release.assets | Where-Object { $_.name -eq "SHA256SUMS.txt.sig" } | Select-Object -First 1
@@ -235,14 +282,28 @@ try {
     $sumUri = if ($usingToken) { $sumAsset.url } else { $sumAsset.browser_download_url }
     $sigUri = if ($usingToken) { $sigAsset.url } else { $sigAsset.browser_download_url }
 
-    Write-Host "Downloading $($zipAsset.name)..." -ForegroundColor Cyan
-    Invoke-WebRequest -UseBasicParsing -Uri $zipUri -Headers $assetHeaders -OutFile $zipPath
+    # Step 1: Download & verify ECDSA-signed SHA256SUMS.txt BEFORE downloading the binary archive.
+    Write-Host "Fetching and verifying SHA256SUMS.txt and SHA256SUMS.txt.sig..." -ForegroundColor Cyan
     Invoke-WebRequest -UseBasicParsing -Uri $sumUri -Headers $assetHeaders -OutFile $sumPath
     Invoke-WebRequest -UseBasicParsing -Uri $sigUri -Headers $assetHeaders -OutFile $sigPath
 
     $expectedTag = [string]$release.tag_name
     Test-LockTierReleaseSignature -SumsPath $sumPath -SigPath $sigPath -ExpectedTag $expectedTag
-    Write-Host "ECDSA P-256 release signature and tag binding ($expectedTag) verified." -ForegroundColor Green
+    Write-Host "ECDSA P-256 release signature and single tag binding ($expectedTag) verified." -ForegroundColor Green
+
+    # Step 2: Anti-downgrade check when 'latest' (no explicit -Tag) is requested.
+    if ([string]::IsNullOrWhiteSpace($Tag)) {
+        $existingDesktop = Join-Path $InstallDir "LockTier.Desktop.exe"
+        if (Test-Path -LiteralPath $existingDesktop) {
+            Assert-NotReparsePoint -Path $existingDesktop
+            $existingVer = (Get-Item -LiteralPath $existingDesktop).VersionInfo.ProductVersion
+            if ($existingVer -and ($existingVer -match '([0-9]+\.[0-9]+\.[0-9]+)')) {
+                if (Test-SemVerLessThan -Candidate $expectedTag -Installed $Matches[1]) {
+                    throw "Refusing downgrade under 'latest': installed LockTier is v$($Matches[1]), server offered $expectedTag. Pass -Tag $expectedTag explicitly to downgrade."
+                }
+            }
+        }
+    }
 
     # Match the whole line so a shorter asset name cannot match inside a longer one.
     $sumPattern = "^\s*([0-9a-fA-F]{64})\s+\*?" + [regex]::Escape($zipAsset.name) + "\s*$"
@@ -252,6 +313,10 @@ try {
         throw "SHA256SUMS.txt does not contain a valid entry for $($zipAsset.name)."
     }
 
+    # Step 3: Only now download and hash-verify the binary archive.
+    Write-Host "Downloading $($zipAsset.name)..." -ForegroundColor Cyan
+    Invoke-WebRequest -UseBasicParsing -Uri $zipUri -Headers $assetHeaders -OutFile $zipPath
+
     $expected = $sumMatch.Groups[1].Value.ToUpperInvariant()
     $actual = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToUpperInvariant()
     if ($actual -ne $expected) {
@@ -259,6 +324,7 @@ try {
     }
 
     Write-Host "Checksum verified." -ForegroundColor Green
+    Assert-NotReparsePoint -Path $InstallDir
     $extractDir = Join-Path $temp "payload"
     New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
     Expand-ZipSafely -ZipPath $zipPath -DestinationDir $extractDir
@@ -277,17 +343,21 @@ try {
             $normProfile = "ai-only"
         }
         $profileDir = Join-Path $env:LOCALAPPDATA "LockTier"
+        Assert-NotReparsePoint -Path $profileDir
         New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
+        $profilePath = Join-Path $profileDir "install-profile.json"
+        Assert-NotReparsePoint -Path $profilePath
         $profileJson = [ordered]@{
+            schemaVersion = 1
             profile = $normProfile
-            appliedUtc = (Get-Date).ToUniversalTime().ToString("o")
+            appliedUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             firewallShieldEnabled = ($normProfile -ne "ai-only")
             privacyShieldEnabled = ($normProfile -ne "ai-only")
             agentHooksInstalled = ($normProfile -in @("full", "ai-only", "enterprise"))
             neuralEnabled = $true
             enterpriseProvisioned = ($normProfile -eq "enterprise")
         } | ConvertTo-Json -Depth 3
-        [System.IO.File]::WriteAllText((Join-Path $profileDir "install-profile.json"), $profileJson, [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($profilePath, $profileJson, [System.Text.UTF8Encoding]::new($false))
         Write-Host "Recorded install profile: $normProfile" -ForegroundColor Green
     }
 
