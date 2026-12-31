@@ -38,13 +38,19 @@ public sealed class AiHarnessPrivacyUiTests : IDisposable
         var claudeRow = vm.HygieneRows.Single(r => r.HarnessId == "claude");
         Assert.True(claudeRow.Detected);
         Assert.False(claudeRow.FlagsApplied);
+        Assert.True(claudeRow.CanApply);
+        Assert.Equal("Apply", claudeRow.ApplyButtonLabel);
 
         vm.ApplyHarnessCommand.Execute(claudeRow);
         Assert.True(claudeRow.FlagsApplied);
         Assert.True(claudeRow.HasBackup);
+        Assert.False(claudeRow.CanApply);
+        Assert.Equal("✓ Applied", claudeRow.ApplyButtonLabel);
 
         vm.RestoreHarnessCommand.Execute(claudeRow);
         Assert.False(claudeRow.FlagsApplied);
+        Assert.True(claudeRow.CanApply);
+        Assert.Equal("Apply", claudeRow.ApplyButtonLabel);
 
         // Passive binary watch: initial scan -> clean; drop new .wasm -> advisory; accept -> clean
         await vm.ScanBinariesCommand.ExecuteAsync(null);

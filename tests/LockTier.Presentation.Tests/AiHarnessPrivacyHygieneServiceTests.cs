@@ -118,6 +118,35 @@ public sealed class AiHarnessPrivacyHygieneServiceTests : IDisposable
     }
 
     [Fact]
+    public void Antigravity_is_detected_via_dot_gemini_antigravity_and_applies_restores_cleanly()
+    {
+        var home = Directory.CreateDirectory(Path.Combine(_root, "home-ag")).FullName;
+        var appData = Directory.CreateDirectory(Path.Combine(_root, "appdata-ag")).FullName;
+        var localAppData = Directory.CreateDirectory(Path.Combine(_root, "local-ag")).FullName;
+
+        // Antigravity exists under ~/.gemini/antigravity without AppData\Antigravity\User yet.
+        Directory.CreateDirectory(Path.Combine(home, ".gemini", "antigravity"));
+
+        var svc = new AiHarnessPrivacyHygieneService(home, appData, localAppData);
+        var before = svc.Inspect("antigravity");
+        Assert.NotNull(before);
+        Assert.True(before!.Detected);
+        Assert.False(before.FlagsApplied);
+
+        var applied = svc.Apply("antigravity");
+        Assert.True(applied.Success, applied.Message);
+        Assert.True(File.Exists(before.ConfigPath));
+
+        var afterApply = svc.Inspect("antigravity");
+        Assert.NotNull(afterApply);
+        Assert.True(afterApply!.FlagsApplied);
+
+        var restored = svc.Restore("antigravity");
+        Assert.True(restored.Success, restored.Message);
+        Assert.False(File.Exists(before.ConfigPath));
+    }
+
+    [Fact]
     public void Apply_fails_safely_on_corrupted_json_without_overwriting()
     {
         var home = Directory.CreateDirectory(Path.Combine(_root, "home2")).FullName;

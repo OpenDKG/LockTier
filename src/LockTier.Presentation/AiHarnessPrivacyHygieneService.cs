@@ -110,7 +110,7 @@ public sealed class AiHarnessPrivacyHygieneService
         }
 
         var existed = File.Exists(spec.ConfigPath);
-        if (!existed && !Directory.Exists(parentDir))
+        if (!existed && !Directory.Exists(parentDir) && !HasAnyDetectionDirectory(spec))
         {
             return new AiHarnessHygieneResult(
                 false,
@@ -305,7 +305,8 @@ public sealed class AiHarnessPrivacyHygieneService
     private AiHarnessHygieneStatus InspectSpec(HarnessSpec spec)
     {
         var detected = File.Exists(spec.ConfigPath) ||
-                       Directory.Exists(Path.GetDirectoryName(spec.ConfigPath) ?? string.Empty);
+                       Directory.Exists(Path.GetDirectoryName(spec.ConfigPath) ?? string.Empty) ||
+                       HasAnyDetectionDirectory(spec);
         var flagsApplied = false;
         if (File.Exists(spec.ConfigPath) && !StorageSafety.IsReparsePointInPath(spec.ConfigPath))
         {
@@ -1310,31 +1311,61 @@ public sealed class AiHarnessPrivacyHygieneService
             new("codex", "Codex (App & CLI)", Path.Combine(_homeDir, ".codex", "config.toml"), ConfigFormat.Toml),
             new("gemini", "Gemini CLI", Path.Combine(_homeDir, ".gemini", "settings.json"), ConfigFormat.Json),
             new("opencode", "OpenCode", openCodePath, ConfigFormat.Json),
-            new("antigravity", "Antigravity", GetEditorSettingsPath("Antigravity"), ConfigFormat.Json),
-            new("cursor", "Cursor", GetEditorSettingsPath("Cursor"), ConfigFormat.Json),
-            new("vscode", "VS Code", GetEditorSettingsPath("Code"), ConfigFormat.Json),
-            new("vscode-insiders", "VS Code Insiders", GetEditorSettingsPath("Code - Insiders"), ConfigFormat.Json),
-            new("windsurf", "Windsurf", GetEditorSettingsPath("Windsurf"), ConfigFormat.Json),
-            new("kiro", "Kiro", GetEditorSettingsPath("Kiro"), ConfigFormat.Json),
+            new("antigravity", "Antigravity", GetEditorSettingsPath("Antigravity"), ConfigFormat.Json,
+                [GetEditorProductRoot("Antigravity"), Path.Combine(_homeDir, ".gemini", "antigravity")]),
+            new("cursor", "Cursor", GetEditorSettingsPath("Cursor"), ConfigFormat.Json,
+                [GetEditorProductRoot("Cursor")]),
+            new("vscode", "VS Code", GetEditorSettingsPath("Code"), ConfigFormat.Json,
+                [GetEditorProductRoot("Code")]),
+            new("vscode-insiders", "VS Code Insiders", GetEditorSettingsPath("Code - Insiders"), ConfigFormat.Json,
+                [GetEditorProductRoot("Code - Insiders")]),
+            new("windsurf", "Windsurf", GetEditorSettingsPath("Windsurf"), ConfigFormat.Json,
+                [GetEditorProductRoot("Windsurf")]),
+            new("kiro", "Kiro", GetEditorSettingsPath("Kiro"), ConfigFormat.Json,
+                [GetEditorProductRoot("Kiro")]),
             new("zed", "Zed", zedPath, ConfigFormat.Json),
-            new("devin", "Devin Desktop", GetEditorSettingsPath("Devin"), ConfigFormat.Json),
+            new("devin", "Devin Desktop", GetEditorSettingsPath("Devin"), ConfigFormat.Json,
+                [GetEditorProductRoot("Devin")]),
         ];
     }
 
-    private string GetEditorSettingsPath(string productFolder)
+    private static bool HasAnyDetectionDirectory(HarnessSpec spec)
+    {
+        if (spec.DetectionDirectories is null || spec.DetectionDirectories.Length == 0)
+        {
+            return false;
+        }
+
+        foreach (var dir in spec.DetectionDirectories)
+        {
+            if (!string.IsNullOrWhiteSpace(dir) &&
+                Directory.Exists(dir) &&
+                !StorageSafety.IsReparsePointInPath(dir))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private string GetEditorProductRoot(string productFolder)
     {
         if (OperatingSystem.IsMacOS())
         {
-            return Path.Combine(_homeDir, "Library", "Application Support", productFolder, "User", "settings.json");
+            return Path.Combine(_homeDir, "Library", "Application Support", productFolder);
         }
 
         if (OperatingSystem.IsLinux())
         {
-            return Path.Combine(_homeDir, ".config", productFolder, "User", "settings.json");
+            return Path.Combine(_homeDir, ".config", productFolder);
         }
 
-        return Path.Combine(_appDataDir, productFolder, "User", "settings.json");
+        return Path.Combine(_appDataDir, productFolder);
     }
+
+    private string GetEditorSettingsPath(string productFolder) =>
+        Path.Combine(GetEditorProductRoot(productFolder), "User", "settings.json");
 
     private enum ConfigFormat
     {
@@ -1342,5 +1373,10 @@ public sealed class AiHarnessPrivacyHygieneService
         Toml,
     }
 
-    private sealed record HarnessSpec(string Id, string DisplayName, string ConfigPath, ConfigFormat Format);
+    private sealed record HarnessSpec(
+        string Id,
+        string DisplayName,
+        string ConfigPath,
+        ConfigFormat Format,
+        string[]? DetectionDirectories = null);
 }
