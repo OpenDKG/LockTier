@@ -86,14 +86,24 @@ public sealed partial class TotalScanFindingItem : ObservableObject
 
     partial void OnResolutionNoteChanged(string value) => OnPropertyChanged(nameof(HasResolutionNote));
 
+    private bool _isExecuting;
+
     internal async Task ExecuteActionAsync()
     {
-        if (_actionAsync is null || IsResolved)
+        if (_actionAsync is null || IsResolved || _isExecuting)
         {
             return;
         }
 
-        await _actionAsync().ConfigureAwait(true);
+        _isExecuting = true;
+        try
+        {
+            await _actionAsync().ConfigureAwait(true);
+        }
+        finally
+        {
+            _isExecuting = false;
+        }
     }
 
     internal void ExecuteInspect() => _inspect?.Invoke();
@@ -115,6 +125,8 @@ public sealed partial class ShellViewModel
     private readonly HashSet<string> _dismissedTotalScanIds = new(StringComparer.OrdinalIgnoreCase);
     private bool _isEnablingAllTotalScanShields;
 
+    private int _activeTotalScanModalCount;
+
     /// <summary>True while a modal confirmation dialog launched from TotalScanPopup is open.</summary>
     [ObservableProperty]
     private bool _isTotalScanModalActive;
@@ -128,6 +140,7 @@ public sealed partial class ShellViewModel
         string confirmLabel,
         bool destructive)
     {
+        _activeTotalScanModalCount++;
         IsTotalScanModalActive = true;
         try
         {
@@ -140,8 +153,15 @@ public sealed partial class ShellViewModel
         }
         finally
         {
-            IsTotalScanModalActive = false;
-            TotalScanReopenRequested?.Invoke(this, EventArgs.Empty);
+            _activeTotalScanModalCount = Math.Max(0, _activeTotalScanModalCount - 1);
+            if (_activeTotalScanModalCount == 0)
+            {
+                IsTotalScanModalActive = false;
+                if (!_disposed)
+                {
+                    TotalScanReopenRequested?.Invoke(this, EventArgs.Empty);
+                }
+            }
         }
     }
 
@@ -317,7 +337,7 @@ public sealed partial class ShellViewModel
     [RelayCommand]
     private async Task EnableAllTotalScanShieldsAsync()
     {
-        if (_disposed || _isEnablingAllTotalScanShields)
+        if (_disposed || _isEnablingAllTotalScanShields || IsTotalScanRunning)
         {
             return;
         }
@@ -331,7 +351,7 @@ public sealed partial class ShellViewModel
                 .ToList();
             foreach (var item in shieldItems)
             {
-                if (_disposed)
+                if (_disposed || IsTotalScanRunning)
                 {
                     break;
                 }
@@ -342,9 +362,9 @@ public sealed partial class ShellViewModel
         finally
         {
             _isEnablingAllTotalScanShields = false;
-            OnPropertyChanged(nameof(CanEnableAllTotalScanShields));
             if (!_disposed)
             {
+                OnPropertyChanged(nameof(CanEnableAllTotalScanShields));
                 RefreshTotalScanHeader();
             }
         }
@@ -353,7 +373,7 @@ public sealed partial class ShellViewModel
     [RelayCommand]
     public async Task RunTotalScanAsync()
     {
-        if (IsTotalScanRunning || _disposed)
+        if (IsTotalScanRunning || _isEnablingAllTotalScanShields || _disposed)
         {
             return;
         }
@@ -417,13 +437,23 @@ public sealed partial class ShellViewModel
             HasTotalScanRun = true;
             TotalScanTimestampText = $"Last scan: {DateTimeOffset.Now:HH:mm:ss} · 6/6 modules checked";
         }
+        catch (Exception ex) when (!_disposed)
+        {
+            TotalScanSummaryText = $"Total Scan hit an unexpected error: {ex.Message}";
+        }
         finally
         {
             IsTotalScanRunning = false;
             if (!_disposed)
             {
-                RefreshTotalScanHeader();
-                AutoSelectMostRelevantTotalScanTab();
+                try
+                {
+                    RefreshTotalScanHeader();
+                    AutoSelectMostRelevantTotalScanTab();
+                }
+                catch
+                {
+                }
             }
         }
     }
@@ -550,9 +580,10 @@ public sealed partial class ShellViewModel
                                 "Nothing is deleted — you can restore & trust it anytime from Guard Dashboard.",
                                 "Quarantine File",
                                 destructive: true).ConfigureAwait(true);
-                            if (!ok) return;
+                            if (!ok || _disposed) return;
 
-                            var res = _totalScanQuarantine.QuarantineFile(filePath!, $"Total Scan ({hit.Category}): {hit.Indicator}");
+                            var res = await Task.Run(() => _totalScanQuarantine.QuarantineFile(filePath!, $"Total Scan ({hit.Category}): {hit.Indicator}")).ConfigureAwait(true);
+                            if (_disposed) return;
                             if (res.Success)
                             {
                                 item!.IsResolved = true;
@@ -602,9 +633,10 @@ public sealed partial class ShellViewModel
                                 "Nothing is deleted — you can restore & trust it anytime from Guard Dashboard.",
                                 "Quarantine File",
                                 destructive: true).ConfigureAwait(true);
-                            if (!ok) return;
+                            if (!ok || _disposed) return;
 
-                            var res = _totalScanQuarantine.QuarantineFile(filePath!, $"Total Scan Review ({hit.Category}): {hit.Indicator}");
+                            var res = await Task.Run(() => _totalScanQuarantine.QuarantineFile(filePath!, $"Total Scan Review ({hit.Category}): {hit.Indicator}")).ConfigureAwait(true);
+                            if (_disposed) return;
                             if (res.Success)
                             {
                                 item!.IsResolved = true;
