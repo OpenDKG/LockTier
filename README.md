@@ -5,6 +5,7 @@
 > *LockTier Agent Shield ([`OpenDKG/LockTier`](https://github.com/OpenDKG/LockTier)) is an independent open-source security project (`GPL-3.0-or-later` client, service, CLI, and `locktier-neurald` runtime; signed Layer 13 Dual-Specialist ONNX model weights are **not** GPL and are free for personal/non-commercial use only — see [`NEURAL_MODEL_LICENSE.md`](docs/NEURAL_MODEL_LICENSE.md)) and is not affiliated with `pry0cc/locktier` or `locktier.co`.*
 
 [Latest Release + SHA256SUMS](https://github.com/OpenDKG/LockTier/releases/latest)
+· [1-Page Summary](docs/ONE_PAGER.md)
 · [Install Guide](docs/INSTALL.md)
 · [AI Harness Privacy](docs/AI_HARNESS_PRIVACY.md)
 · [CLI & AI Gateway](docs/CLI_AND_GATEWAY.md)
