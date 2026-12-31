@@ -1046,7 +1046,10 @@ public sealed class AgentPaymentGuardEngine
                     }
                     else
                     {
-                        rawAmount = lineItemsTotal.ToString(CultureInfo.InvariantCulture);
+                        var normalizedTotal = lineItemsTotal == decimal.Truncate(lineItemsTotal)
+                            ? decimal.Truncate(lineItemsTotal).ToString("0", CultureInfo.InvariantCulture)
+                            : lineItemsTotal.ToString(CultureInfo.InvariantCulture);
+                        rawAmount = normalizedTotal;
                     }
                 }
 
@@ -2359,7 +2362,10 @@ public sealed class AgentPaymentGuardEngine
         {
             if (string.IsNullOrEmpty(addr) || string.Equals(addr, ZeroEvmAddress, StringComparison.OrdinalIgnoreCase)) continue;
             var addrDec = CheckAddressPolicy(addr, chainId);
-            if (!addrDec.Allowed && !(addr == evaluator && _allowlistEvaluators.Contains(evaluator)))
+            if (!addrDec.Allowed &&
+                !(addr == evaluator &&
+                  string.Equals(addrDec.RuleId, "LT-PAY-ADDRESS-NOT-ALLOWED", StringComparison.Ordinal) &&
+                  _allowlistEvaluators.Contains(evaluator)))
             {
                 return addrDec;
             }
@@ -3574,6 +3580,14 @@ public sealed class AgentPaymentGuardEngine
                 return new PaymentGuardDecision(true, "ALLOW", "Decoded Safe execTransaction native transfer.");
             }
 
+            if (safeValue > BigInteger.Zero)
+            {
+                return new PaymentGuardDecision(
+                    false,
+                    "LT-PAY-MULTICALL-WRAP",
+                    "Blocked Safe execTransaction combining a non-zero native value transfer with non-empty inner calldata (fail-closed).");
+            }
+
             var innerDecision = InspectEvmCalldata(
                 "0x" + innerDataHex,
                 safeTo,
@@ -3917,10 +3931,23 @@ public sealed class AgentPaymentGuardEngine
                     $"Unparseable or out-of-range attached native {nativeSymbol} value '{MaskUntrustedValue(rawAmount)}' alongside calldata (fail-closed).");
             }
 
-            if (nativeUnits > 0m &&
-                !_ledger.TryCheckAndRecordVolatilePayment(_policy, nativeSymbol, nativeUnits, nativeCap, $"{scope}:msg.value", target, out var nvRule, out var nvReason))
+            if (nativeUnits > 0m)
             {
-                return new PaymentGuardDecision(false, nvRule, nvReason);
+                if (!_ledger.TryCheckAndRecordCombinedPayment(
+                        _policy,
+                        usdEquivalent,
+                        nativeSymbol,
+                        nativeUnits,
+                        nativeCap,
+                        scope,
+                        target,
+                        out var combRule,
+                        out var combReason))
+                {
+                    return new PaymentGuardDecision(false, combRule, combReason);
+                }
+
+                return new PaymentGuardDecision(true, "ALLOW", combReason);
             }
         }
 

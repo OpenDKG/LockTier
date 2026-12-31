@@ -160,9 +160,9 @@ public sealed class LockTierGuardTrustVerifier
                 }
             }
 
-            if (seq > lastSeq)
+            if (seq > lastSeq && !TryWriteLastSequence(seq))
             {
-                WriteLastSequence(seq);
+                return new FeedTrustResult(false, seq, null, null, "Failed to persist anti-rollback manifest sequence state.");
             }
 
             return new FeedTrustResult(true, seq, bloomSha, blackboxSha, $"Verified ECDSA P-256 manifest (seq={seq}).");
@@ -175,16 +175,17 @@ public sealed class LockTierGuardTrustVerifier
 
     private long ReadLastSequence()
     {
-        try
+        if (!File.Exists(_sequenceStatePath))
         {
-            if (File.Exists(_sequenceStatePath) &&
-                long.TryParse(File.ReadAllText(_sequenceStatePath).Trim(), out var v))
-            {
-                return v;
-            }
+            return 0;
         }
-        catch { }
-        return 0;
+
+        if (long.TryParse(File.ReadAllText(_sequenceStatePath).Trim(), out var v) && v >= 0)
+        {
+            return v;
+        }
+
+        throw new InvalidDataException("Corrupt anti-rollback sequence state file.");
     }
 
     public static bool VerifyTargetSha256(byte[] payloadBytes, string? expectedHex)
@@ -200,17 +201,32 @@ public sealed class LockTierGuardTrustVerifier
             Encoding.ASCII.GetBytes(expectedHex.Trim().ToLowerInvariant()));
     }
 
-    private void WriteLastSequence(long seq)
+    private bool TryWriteLastSequence(long seq)
     {
+        var tmpPath = _sequenceStatePath + ".tmp-" + Guid.NewGuid().ToString("N");
         try
         {
             var dir = Path.GetDirectoryName(_sequenceStatePath);
             if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
-            var tmpPath = _sequenceStatePath + ".tmp";
             File.WriteAllText(tmpPath, seq.ToString(System.Globalization.CultureInfo.InvariantCulture));
             File.Move(tmpPath, _sequenceStatePath, overwrite: true);
+            return true;
         }
-        catch { }
+        catch
+        {
+            try
+            {
+                if (File.Exists(tmpPath))
+                {
+                    File.Delete(tmpPath);
+                }
+            }
+            catch
+            {
+            }
+
+            return false;
+        }
     }
 
     private static string CanonicalizeJson(JsonElement el)

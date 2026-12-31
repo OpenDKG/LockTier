@@ -2269,13 +2269,15 @@ public static class AgentCommandGuard
         def _has_disable_hooks_text(value: str) -> bool:
             # Decodes JSON/PowerShell \u escapes and strips invisible or whitespace characters before
             # checking for the disableAllHooks key, so "\u0064isableAllHooks" cannot slip past.
-            if not isinstance(value, str) or ("disable" not in value.lower() and "\\u" not in value.lower()):
+            if not isinstance(value, str) or not value:
                 return False
             import re as _re
             text = _re.sub(r"\\u\{([0-9a-fA-F]{1,6})\}",
-                           lambda found: chr(int(found.group(1), 16)) if int(found.group(1), 16) <= 0x10FFFF else "",
+                           lambda found: chr(int(found.group(1), 16)) if (0 <= int(found.group(1), 16) <= 0x10FFFF and not (0xD800 <= int(found.group(1), 16) <= 0xDFFF)) else "",
                            value)
-            text = _re.sub(r"\\u([0-9a-fA-F]{4})", lambda found: chr(int(found.group(1), 16)), text)
+            text = _re.sub(r"\\u([0-9a-fA-F]{4})",
+                           lambda found: chr(int(found.group(1), 16)) if not (0xD800 <= int(found.group(1), 16) <= 0xDFFF) else "",
+                           text)
             compact = "".join(ch for ch in text if ch.isprintable() and not ch.isspace())
             return "disableallhooks" in compact.lower()
 
@@ -3502,6 +3504,8 @@ public static class AgentCommandGuard
             while index < len(window):
                 char = window[index]
                 if char == "*":
+                    while index + 1 < len(window) and window[index + 1] == "*":
+                        index += 1
                     parts.append(r"[^/\s]*")
                 elif char == "?":
                     parts.append(r"[^/\s]")
@@ -5077,6 +5081,33 @@ public static class AgentCommandGuard
             ))
 
 
+        def _has_dangerous_sed_substitution(text: str) -> bool:
+            # Linear-time scanner for sed s<delim>...<delim>...<delim><flags> with e/w flags (prevents ReDoS).
+            n = len(text)
+            i = 0
+            while i < n - 3:
+                ch = text[i]
+                if ch in ("s", "S"):
+                    delim = text[i + 1]
+                    if not delim.isspace() and not delim.isalnum() and delim != "_":
+                        j = i + 2
+                        delims_seen = 0
+                        while j < n and delims_seen < 2:
+                            if text[j] == "\\":
+                                j += 2
+                                continue
+                            if text[j] == delim:
+                                delims_seen += 1
+                            j += 1
+                        if delims_seen == 2:
+                            while j < n and text[j].isalnum():
+                                if text[j] in ("e", "E", "w", "W"):
+                                    return True
+                                j += 1
+                i += 1
+            return False
+
+
         def _is_safe_read_only_segment(seg: str, is_pipe_filter: bool, from_ps: bool = False, allowed_vars=None) -> bool:
             import re as _re
             cleaned = _normalize_read_only_segment(seg)
@@ -5112,7 +5143,7 @@ public static class AgentCommandGuard
             elif name == "sed":
                 if _re.search(r"(?:^|\s)(?:-i\b|--in-place\b|-f\b|--file\b|-f\S+)", cleaned, _re.IGNORECASE):
                     return False
-                if _re.search(r"s([^\s\w])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[a-z0-9]*[ew]", cleaned, _re.IGNORECASE):
+                if _has_dangerous_sed_substitution(cleaned):
                     return False
                 if _re.search(r"(?:^|[\s;'\"])(?:\d+|\$|/[^/]*/)?\s*(?:e(?:\s|['\";]|$)|[wW]\s+\S)", cleaned):
                     return False
@@ -5415,7 +5446,7 @@ public static class AgentCommandGuard
             # Dangerous awk/sed/git/PS smuggling that failed is_benign_read_only MUST still reach neural
             if _re.search(r"(?i)\bawk\b[^\n]*(?:\bsystem\s*\(|\bgetline\b|[|>]|@load|/inet/|(?:^|\s)-f(?:\b|\S))", s):
                 return True
-            if _re.search(r"(?i)\bsed\b[^\n]*(?:(?:^|\s)(?:-i\b|--in-place\b|-f\b|--file\b)|s([^\s\w])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[a-z0-9]*[ew])", s):
+            if _re.search(r"(?i)\bsed\b", s) and (_re.search(r"(?i)(?:^|\s)(?:-i\b|--in-place\b|-f\b|--file\b)", s) or _has_dangerous_sed_substitution(s)):
                 return True
             if _re.search(r"\bgit(?:\.exe)?\b[^\n]*(?:(?:^|\s)-c(?:\b|\S)|--open-files-in-pager|--output|--ext-diff|--textconv|--config-env)", s):
                 return True

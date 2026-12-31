@@ -311,6 +311,13 @@ public static class ClipboardClickFixGuard
         }
         catch (RegexMatchTimeoutException)
         {
+            return new ClipboardInspectionResult(
+                ClipboardVerdict.Warn,
+                "security:consentfix",
+                "clipboard.inspection-timeout",
+                "Clipboard ConsentFix inspection timed out on an unusually complex payload — review before pasting.",
+                ShouldAutoClear: false,
+                RecommendedClearSeconds: 0);
         }
 
         return null;
@@ -943,6 +950,34 @@ public static class ClipboardClickFixGuard
     }
 
     private static ClipboardInspectionResult InspectSurface(
+        string trimmed,
+        string? previousClipboardText,
+        TimeSpan? timeSincePrevious,
+        bool strictRemotePipeBlock,
+        TimeSpan cryptoClipperWindow)
+    {
+        try
+        {
+            return InspectSurfaceCore(
+                trimmed,
+                previousClipboardText,
+                timeSincePrevious,
+                strictRemotePipeBlock,
+                cryptoClipperWindow);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return new ClipboardInspectionResult(
+                strictRemotePipeBlock ? ClipboardVerdict.Block : ClipboardVerdict.Warn,
+                "security:clickfix",
+                "clipboard.inspection-timeout",
+                "Clipboard inspection timed out on an unusually complex payload — review carefully before pasting into a terminal or Run dialog.",
+                ShouldAutoClear: false,
+                RecommendedClearSeconds: 0);
+        }
+    }
+
+    private static ClipboardInspectionResult InspectSurfaceCore(
         string trimmed,
         string? previousClipboardText,
         TimeSpan? timeSincePrevious,
@@ -2224,8 +2259,8 @@ public static class ClipboardClickFixGuard
                 CreateNoWindow = true,
             };
             if (!proc.Start()) return null;
-            var stderrTask = proc.StandardError.ReadToEndAsync();
-            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = ReadBoundedAsync(proc.StandardError, 8192);
+            var stdoutTask = ReadBoundedAsync(proc.StandardOutput, MaxDeepScanLength);
             if (!proc.WaitForExit(1500))
             {
                 try
@@ -2251,6 +2286,25 @@ public static class ClipboardClickFixGuard
         {
             return null;
         }
+    }
+
+    private static async Task<string> ReadBoundedAsync(StreamReader reader, int maxChars)
+    {
+        var sb = new StringBuilder(Math.Min(maxChars, 4096));
+        var buffer = new char[4096];
+        while (sb.Length < maxChars)
+        {
+            var toRead = Math.Min(buffer.Length, maxChars - sb.Length);
+            var read = await reader.ReadAsync(buffer.AsMemory(0, toRead)).ConfigureAwait(false);
+            if (read <= 0)
+            {
+                break;
+            }
+
+            sb.Append(buffer, 0, read);
+        }
+
+        return sb.ToString();
     }
 
     private static bool TryRunClipboardWriteTool(string fileName, string arguments, string stdinText)

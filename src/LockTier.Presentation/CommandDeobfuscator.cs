@@ -127,7 +127,7 @@ public static class CommandDeobfuscator
         RegexTimeout);
 
     private static readonly Regex PythonInlineCmdRegex = new(
-        @"(?:^|[\s;|&(])(?:[^\s;|&(]*[/\\])?python\d*(?:\.\d+)?(?:\.exe)?\s+(?:-[a-zA-Z0-9]+\s+)*-c(?:\s+|(?=\S))([^\r\n]{1,1000})",
+        @"(?:^|[\s;|&(])(?:[^\s;|&(]*[/\\])?python\d*(?:\.\d+)?(?:\.exe)?\s+(?:-[a-zA-Z0-9]+\s+)*-c(?:\s+|(?=\S))([^\r\n]+)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
@@ -142,7 +142,7 @@ public static class CommandDeobfuscator
         RegexTimeout);
 
     private static readonly Regex NodeInlineCmdRegex = new(
-        @"(?:^|[\s;|&(])(?:[^\s;|&(]*[/\\])?node(?:\.exe)?\s+(?:--?[a-zA-Z0-9-]+\s+)*(?:--eval(?:\s+|=)|-e(?:\s+|(?=\S)))([^\r\n]{1,1000})",
+        @"(?:^|[\s;|&(])(?:[^\s;|&(]*[/\\])?node(?:\.exe)?\s+(?:--?[a-zA-Z0-9-]+\s+)*(?:--eval(?:\s+|=)|-e(?:\s+|(?=\S)))([^\r\n]+)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
@@ -402,14 +402,22 @@ public static class CommandDeobfuscator
         {
         }
 
-        // 3. Decode PowerShell -EncodedCommand (UTF-16LE Base64, fallback UTF-8)
+        // 3. Decode PowerShell -EncodedCommand (UTF-16LE Base64, fallback UTF-8) across both raw and stripped views
+        var seenDecoded = new HashSet<string>(StringComparer.Ordinal);
         try
         {
-            foreach (Match m in PsEncodedCommandRegex.Matches(working))
+            foreach (var candidate in new[] { working, stripped })
             {
-                if (TryDecodeBase64Command(m.Groups[1].Value, preferUtf16Le: true, out var decoded))
+                foreach (Match m in PsEncodedCommandRegex.Matches(candidate))
                 {
-                    sb.Append('\n').Append(StripEscapeObfuscation(decoded));
+                    if (TryDecodeBase64Command(m.Groups[1].Value, preferUtf16Le: true, out var decoded))
+                    {
+                        var normalizedDecoded = StripEscapeObfuscation(decoded);
+                        if (seenDecoded.Add(normalizedDecoded))
+                        {
+                            sb.Append('\n').Append(normalizedDecoded);
+                        }
+                    }
                 }
             }
         }
@@ -417,14 +425,18 @@ public static class CommandDeobfuscator
         {
         }
 
-        // 4. Decode Unix/macOS/Linux `echo <b64> | base64 -d` payloads (UTF-8 Base64)
+        // 4. Decode Unix/macOS/Linux `echo <b64> | base64 -d` payloads (UTF-8 Base64) across both raw and stripped views
         try
         {
-            foreach (Match m in UnixBase64PipeRegex.Matches(working))
+            foreach (var candidate in new[] { working, stripped })
             {
-                if (TryDecodeBase64Command(m.Groups[1].Value, preferUtf16Le: false, out var decoded))
+                foreach (Match m in UnixBase64PipeRegex.Matches(candidate))
                 {
-                    sb.Append('\n').Append(decoded);
+                    if (TryDecodeBase64Command(m.Groups[1].Value, preferUtf16Le: false, out var decoded) &&
+                        seenDecoded.Add(decoded))
+                    {
+                        sb.Append('\n').Append(decoded);
+                    }
                 }
             }
         }
@@ -1423,19 +1435,41 @@ public static class CommandDeobfuscator
             return input;
         }
 
-        var variables = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (Match assignment in PowerShellVariableAssignmentRegex.Matches(input))
-        {
-            variables[assignment.Groups[1].Value] = assignment.Groups[3].Value;
-        }
-
-        if (variables.Count == 0)
+        // Scan left-to-right so later reassignments do not overwrite earlier references (M-20).
+        var assignments = PowerShellVariableAssignmentRegex.Matches(input);
+        if (assignments.Count == 0)
         {
             return input;
         }
 
-        return PowerShellVariableReferenceRegex.Replace(input, match =>
-            variables.TryGetValue(match.Groups[1].Value, out var value) ? value : match.Value);
+        var variables = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var sb = new StringBuilder(input.Length);
+        var cursor = 0;
+
+        foreach (Match assignment in assignments)
+        {
+            if (assignment.Index > cursor)
+            {
+                var segment = input[cursor..assignment.Index];
+                sb.Append(PowerShellVariableReferenceRegex.Replace(segment, match =>
+                    variables.TryGetValue(match.Groups[1].Value, out var val) ? val : match.Value));
+            }
+
+            var expandedRhs = PowerShellVariableReferenceRegex.Replace(assignment.Groups[3].Value, match =>
+                variables.TryGetValue(match.Groups[1].Value, out var val) ? val : match.Value);
+            variables[assignment.Groups[1].Value] = expandedRhs;
+            sb.Append(assignment.Value);
+            cursor = assignment.Index + assignment.Length;
+        }
+
+        if (cursor < input.Length)
+        {
+            var tail = input[cursor..];
+            sb.Append(PowerShellVariableReferenceRegex.Replace(tail, match =>
+                variables.TryGetValue(match.Groups[1].Value, out var val) ? val : match.Value));
+        }
+
+        return sb.ToString();
     }
 
     private static string DecodeAnsiCQuotedSegments(string input)
@@ -1473,6 +1507,38 @@ public static class CommandDeobfuscator
                 {
                     sb.Append((char)hex);
                     i += 3;
+                    continue;
+                }
+            }
+            else if (next is 'u' or 'U')
+            {
+                var hexLen = next == 'u' ? 4 : 8;
+                if (i + 1 + hexLen < value.Length &&
+                    int.TryParse(
+                        value.AsSpan(i + 2, hexLen),
+                        System.Globalization.NumberStyles.HexNumber,
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        out var codePoint) &&
+                    codePoint is >= 0x20 and <= 0x10FFFF and not (>= 0xD800 and <= 0xDFFF))
+                {
+                    sb.Append(char.ConvertFromUtf32(codePoint));
+                    i += 1 + hexLen;
+                    continue;
+                }
+            }
+            else if (next is >= '0' and <= '7')
+            {
+                var octEnd = i + 2;
+                while (octEnd < value.Length && octEnd < i + 4 && value[octEnd] is >= '0' and <= '7')
+                {
+                    octEnd++;
+                }
+
+                var octVal = Convert.ToInt32(value.Substring(i + 1, octEnd - (i + 1)), 8);
+                if (octVal is >= 0x20 and <= 0x7E)
+                {
+                    sb.Append((char)octVal);
+                    i = octEnd - 1;
                     continue;
                 }
             }

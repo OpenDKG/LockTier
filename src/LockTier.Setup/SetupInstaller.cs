@@ -1274,9 +1274,25 @@ internal static class SetupInstaller
             }
 
             var tmp = destinationPath + ".tmp-" + Guid.NewGuid().ToString("N");
-            File.WriteAllText(tmp, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            File.Move(tmp, destinationPath, overwrite: true);
-            return true;
+            try
+            {
+                File.WriteAllText(tmp, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                File.Move(tmp, destinationPath, overwrite: true);
+                return true;
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tmp))
+                    {
+                        File.Delete(tmp);
+                    }
+                }
+                catch
+                {
+                }
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -1385,8 +1401,15 @@ internal static class SetupInstaller
                         {
                             if (File.Exists(leftover))
                             {
-                                File.Delete(leftover);
-                                Report($"Removed protected service binary '{leftover}'.");
+                                if (StorageSafety.IsReparsePointInPath(leftover))
+                                {
+                                    Report($"Refused to remove '{leftover}' because a reparse point was detected in its path.");
+                                }
+                                else
+                                {
+                                    File.Delete(leftover);
+                                    Report($"Removed protected service binary '{leftover}'.");
+                                }
                             }
                         }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -2474,9 +2497,29 @@ internal static class SetupInstaller
                 continue;
             }
 
-            return line.Contains("Axiom.Service.exe", StringComparison.OrdinalIgnoreCase) ||
-                   line.Contains("Ironshroud.Service.exe", StringComparison.OrdinalIgnoreCase) ||
-                   line.Contains("LockTier.Service.exe", StringComparison.OrdinalIgnoreCase);
+            var colon = line.IndexOf(':');
+            if (colon < 0 || colon + 1 >= line.Length)
+            {
+                continue;
+            }
+
+            var value = line[(colon + 1)..].Trim();
+            string exeToken;
+            if (value.StartsWith('"'))
+            {
+                var endQuote = value.IndexOf('"', 1);
+                exeToken = endQuote > 1 ? value[1..endQuote] : value.Trim('"');
+            }
+            else
+            {
+                var firstSpace = value.IndexOf(' ');
+                exeToken = firstSpace > 0 ? value[..firstSpace] : value;
+            }
+
+            var fileName = Path.GetFileName(exeToken.Trim());
+            return string.Equals(fileName, "Axiom.Service.exe", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(fileName, "Ironshroud.Service.exe", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(fileName, "LockTier.Service.exe", StringComparison.OrdinalIgnoreCase);
         }
 
         return false;
@@ -3124,11 +3167,12 @@ internal static class SetupInstaller
                 if ($needsElevationForFiles -and -not $isAdmin) {
                     $adminCleanupScript = '$ErrorActionPreference = ''SilentlyContinue''; $installDir = ''' + $safeSingleQuotedDir + '''; ' +
                         '$installPrefix = [IO.Path]::GetFullPath($installDir).TrimEnd(''\'', ''/'') + ''\''; ' +
+                        'function Test-SafePath([string]$p) { $cur = $p; while ($cur -and $cur.Length -ge $installDir.Length) { if ((Test-Path -LiteralPath $cur) -and ((Get-Item -LiteralPath $cur -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }; $parent = Split-Path -Parent $cur; if (-not $parent -or $parent -eq $cur) { break }; $cur = $parent }; return $true }; ' +
                         '$managed = New-Object ''System.Collections.Generic.HashSet[string]'' ([StringComparer]::OrdinalIgnoreCase); ' +
                         '$manifestPath = Join-Path $installDir ''install.json''; ' +
-                        'if ((Test-Path -LiteralPath $manifestPath) -and -not ((Get-Item -LiteralPath $manifestPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { try { $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json; if ($manifest -and $manifest.managedFiles) { foreach ($f in @($manifest.managedFiles)) { if ($f -is [string] -and -not [string]::IsNullOrWhiteSpace($f)) { [void]$managed.Add($f.Replace(''/'', ''\'')) } } } } catch {} }; ' +
+                        'if ((Test-Path -LiteralPath $manifestPath) -and (Test-SafePath $manifestPath)) { try { $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json; if ($manifest -and $manifest.managedFiles) { foreach ($f in @($manifest.managedFiles)) { if ($f -is [string] -and -not [string]::IsNullOrWhiteSpace($f) -and -not [IO.Path]::IsPathRooted($f) -and $f -notmatch ''(^|[\\/])\.\.([\\/]|$)'') { [void]$managed.Add($f.Replace(''/'', ''\'')) } } } } catch {} }; ' +
                         'foreach ($known in @(''LockTier.Desktop.exe'',''LockTier.Service.exe'',''locktier-neurald.exe'',''locktier.exe'',''LockTier.McpGuard.exe'',''membridged.exe'',''membridge-mcp.exe'',''e_sqlite3.dll'',''onnxruntime.dll'',''vcruntime140.dll'',''vcruntime140_1.dll'',''msvcp140.dll'',''msvcp140_1.dll'',''community\feed.json'',''licenses\LICENSE'',''licenses\LICENSE-COMMERCIAL.md'',''licenses\NOTICE'',''licenses\AUTHORS.md'',''licenses\SECURITY.md'',''licenses\THIRD_PARTY_NOTICES.md'',''licenses\dotnet\DOTNET-LIBRARY-LICENSE.txt'',''licenses\dotnet\LICENSE.TXT'',''licenses\dotnet\THIRD-PARTY-NOTICES.TXT'',''payload-sha256.json'',''install.json'',''uninstall-locktier.ps1'')) { [void]$managed.Add($known) }; ' +
-                        '$failed = 0; foreach ($rel in $managed) { try { $target = [IO.Path]::GetFullPath((Join-Path $installDir $rel)); if ($target.StartsWith($installPrefix, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $target -PathType Leaf)) { $item = Get-Item -LiteralPath $target -Force; if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Remove-Item -LiteralPath $target -Force -ErrorAction Stop } } } catch { $failed++ } }; ' +
+                        '$failed = 0; foreach ($rel in $managed) { try { $target = [IO.Path]::GetFullPath((Join-Path $installDir $rel)); if ($target.StartsWith($installPrefix, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $target -PathType Leaf) -and (Test-SafePath $target)) { Remove-Item -LiteralPath $target -Force -ErrorAction Stop } } catch { $failed++ } }; ' +
                         'Get-ChildItem -LiteralPath $installDir -Directory -Recurse -Force -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending | ForEach-Object { if (-not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and (@(Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue).Count -eq 0)) { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue } }; ' +
                         'if ((Test-Path -LiteralPath $installDir -PathType Container) -and -not ((Get-Item -LiteralPath $installDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -and (@(Get-ChildItem -LiteralPath $installDir -Force -ErrorAction SilentlyContinue).Count -eq 0)) { Remove-Item -LiteralPath $installDir -Force -ErrorAction SilentlyContinue }; ' +
                         'if ($failed -gt 0) { exit 1 }; exit 0'
@@ -3142,14 +3186,24 @@ internal static class SetupInstaller
                         $fileCleanupOk = $false
                     }
                 } else {
+                    function Test-SafeManagedPath([string]$p) {
+                        $cur = $p
+                        while ($cur -and $cur.Length -ge $installDir.Length) {
+                            if ((Test-Path -LiteralPath $cur) -and ((Get-Item -LiteralPath $cur -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+                            $parent = Split-Path -Parent $cur
+                            if (-not $parent -or $parent -eq $cur) { break }
+                            $cur = $parent
+                        }
+                        return $true
+                    }
                     $managed = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
                     $manifestPath = Join-Path $installDir 'install.json'
-                    if ((Test-Path -LiteralPath $manifestPath) -and -not ((Get-Item -LiteralPath $manifestPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    if ((Test-Path -LiteralPath $manifestPath) -and (Test-SafeManagedPath $manifestPath)) {
                         try {
                             $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
                             if ($manifest -and $manifest.managedFiles) {
                                 foreach ($f in @($manifest.managedFiles)) {
-                                    if ($f -is [string] -and -not [string]::IsNullOrWhiteSpace($f)) { [void]$managed.Add($f.Replace('/', '\')) }
+                                    if ($f -is [string] -and -not [string]::IsNullOrWhiteSpace($f) -and -not [IO.Path]::IsPathRooted($f) -and $f -notmatch '(^|[\\/])\.\.([\\/]|$)') { [void]$managed.Add($f.Replace('/', '\')) }
                                 }
                             }
                         } catch {}
@@ -3160,11 +3214,8 @@ internal static class SetupInstaller
                     foreach ($rel in $managed) {
                         try {
                             $target = [IO.Path]::GetFullPath((Join-Path $installDir $rel))
-                            if ($target.StartsWith($installPrefix, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $target -PathType Leaf)) {
-                                $item = Get-Item -LiteralPath $target -Force
-                                if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                                    Remove-Item -LiteralPath $target -Force -ErrorAction Stop
-                                }
+                            if ($target.StartsWith($installPrefix, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $target -PathType Leaf) -and (Test-SafeManagedPath $target)) {
+                                Remove-Item -LiteralPath $target -Force -ErrorAction Stop
                             }
                         } catch { $fileCleanupOk = $false }
                     }

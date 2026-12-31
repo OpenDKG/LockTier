@@ -527,6 +527,148 @@ public sealed class PaymentSpendLedger
     }
 
     /// <summary>
+    /// Atomically evaluates and records BOTH a USD payment cap check and an attached volatile
+    /// native asset (e.g. msg.value) check under a single process + cross-process lock so a
+    /// failed USD check never mutates or consumes volatile budget/velocity quotas (M-13).
+    /// </summary>
+    public bool TryCheckAndRecordCombinedPayment(
+        AgentPaymentGuardPolicy policy,
+        decimal usdAmount,
+        string nativeSymbol,
+        decimal nativeUnits,
+        decimal nativePerTxCap,
+        string scope,
+        string target,
+        out string ruleId,
+        out string reason)
+    {
+        lock (GetProcessLock())
+        {
+            if (!TryAcquireCrossProcessLock(out var crossProcessLock, out var lockError))
+            {
+                ruleId = "LT-PAY-LEDGER-BUSY";
+                reason = $"Payment spend ledger is locked by another process ({lockError}); blocking payment fail-closed.";
+                return false;
+            }
+
+            try
+            {
+                if (usdAmount < 0m || nativeUnits < 0m)
+                {
+                    ruleId = "LT-PAY-INVALID-AMOUNT";
+                    reason = "Rejected negative payment amount (fail-closed).";
+                    return false;
+                }
+
+                if (nativeUnits > nativePerTxCap)
+                {
+                    ruleId = "LT-PAY-VOLATILE-CAP";
+                    reason = $"Payment of {nativeUnits.ToString("0.########", CultureInfo.InvariantCulture)} {nativeSymbol} exceeds offline per-tx cap of {nativePerTxCap.ToString("0.########", CultureInfo.InvariantCulture)} {nativeSymbol}.";
+                    return false;
+                }
+
+                if (usdAmount > policy.MaxPerTxUsd)
+                {
+                    ruleId = "LT-PAY-CAP-PER-TX";
+                    reason = $"Payment of ${usdAmount.ToString("0.######", CultureInfo.InvariantCulture)} exceeds per-transaction cap of ${policy.MaxPerTxUsd.ToString("0.######", CultureInfo.InvariantCulture)}.";
+                    return false;
+                }
+
+                if (!TryLoadUnlocked(out var snapshot, out var loadError))
+                {
+                    ruleId = "LT-PAY-LEDGER-CORRUPT";
+                    reason = $"Payment spend ledger is corrupted or unreadable ({loadError}); blocking payment fail-closed.";
+                    return false;
+                }
+
+                var nowMs = _clock().ToUnixTimeMilliseconds();
+                PruneOldEntries(snapshot, nowMs);
+
+                var minuteCount = 0;
+                var hourUsd = 0m;
+                var dayUsd = 0m;
+                foreach (var entry in snapshot.Payments)
+                {
+                    var age = nowMs - entry.TimestampUnixMs;
+                    if (age < 0) age = 0;
+                    if (age <= OneMinuteMs) minuteCount++;
+                    if (age <= OneHourMs) hourUsd += entry.UsdAmount;
+                    if (age <= OneDayMs) dayUsd += entry.UsdAmount;
+                }
+
+                var hourUnits = 0m;
+                var dayUnits = 0m;
+                foreach (var vEntry in snapshot.VolatilePayments)
+                {
+                    var age = nowMs - vEntry.TimestampUnixMs;
+                    if (age < 0) age = 0;
+                    if (age <= OneMinuteMs) minuteCount++;
+                    if (string.Equals(vEntry.Symbol, nativeSymbol, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (age <= OneHourMs) hourUnits += vEntry.Units;
+                        if (age <= OneDayMs) dayUnits += vEntry.Units;
+                    }
+                }
+
+                if (minuteCount + 1 > policy.MaxTxPerMinute)
+                {
+                    ruleId = "LT-PAY-VELOCITY-PER-MIN";
+                    reason = $"Agent payment velocity limit tripped ({minuteCount}/{policy.MaxTxPerMinute} tx in last 60s).";
+                    return false;
+                }
+
+                var hourCap = nativePerTxCap * 10m;
+                if (hourUnits + nativeUnits > hourCap)
+                {
+                    ruleId = "LT-PAY-VOLATILE-CAP-PER-HOUR";
+                    reason = $"Payment of {nativeUnits.ToString("0.########", CultureInfo.InvariantCulture)} {nativeSymbol} would bring 1h {nativeSymbol} spend to {(hourUnits + nativeUnits).ToString("0.########", CultureInfo.InvariantCulture)} (cap: {hourCap.ToString("0.########", CultureInfo.InvariantCulture)} {nativeSymbol}).";
+                    return false;
+                }
+
+                var dayCap = nativePerTxCap * 25m;
+                if (dayUnits + nativeUnits > dayCap)
+                {
+                    ruleId = "LT-PAY-VOLATILE-CAP-PER-DAY";
+                    reason = $"Payment of {nativeUnits.ToString("0.########", CultureInfo.InvariantCulture)} {nativeSymbol} would bring 24h {nativeSymbol} spend to {(dayUnits + nativeUnits).ToString("0.########", CultureInfo.InvariantCulture)} (cap: {dayCap.ToString("0.########", CultureInfo.InvariantCulture)} {nativeSymbol}).";
+                    return false;
+                }
+
+                if (hourUsd + usdAmount > policy.MaxPerHourUsd)
+                {
+                    ruleId = "LT-PAY-CAP-PER-HOUR";
+                    reason = $"Payment of ${usdAmount.ToString("0.######", CultureInfo.InvariantCulture)} would bring 1h spend to ${(hourUsd + usdAmount).ToString("0.######", CultureInfo.InvariantCulture)} (cap: ${policy.MaxPerHourUsd.ToString("0.######", CultureInfo.InvariantCulture)}).";
+                    return false;
+                }
+
+                if (dayUsd + usdAmount > policy.MaxPerDayUsd)
+                {
+                    ruleId = "LT-PAY-CAP-PER-DAY";
+                    reason = $"Payment of ${usdAmount.ToString("0.######", CultureInfo.InvariantCulture)} would bring 24h spend to ${(dayUsd + usdAmount).ToString("0.######", CultureInfo.InvariantCulture)} (cap: ${policy.MaxPerDayUsd.ToString("0.######", CultureInfo.InvariantCulture)}).";
+                    return false;
+                }
+
+                snapshot.VolatilePayments.Add(new VolatileLedgerEntry(nowMs, nativeSymbol, nativeUnits, $"{scope}:msg.value", target));
+                snapshot.Payments.Add(new PaymentLedgerEntry(nowMs, usdAmount, scope, target));
+
+                if (!TrySaveUnlocked(snapshot, out var saveError))
+                {
+                    ruleId = "LT-PAY-LEDGER-IO";
+                    reason = $"Unable to persist payment spend ledger ({saveError}); blocking payment fail-closed.";
+                    return false;
+                }
+
+                ruleId = "ALLOW";
+                reason = $"Combined USD + {nativeSymbol} payment within policy caps.";
+                return true;
+            }
+            finally
+            {
+                crossProcessLock?.Dispose();
+            }
+        }
+    }
+
+    /// <summary>
     /// Tracks inbound HTTP 402 Payment Required responses to break infinite retry/drain loops.
     /// </summary>
     public bool TryCheckAndRecord402Challenge(

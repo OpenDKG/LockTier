@@ -122,11 +122,10 @@ internal static class McpAuditLog
 
         try
         {
-            var lines = File.ReadAllLines(path);
             var expectedPrev = GenesisHash;
             var checkedCount = 0;
 
-            foreach (var rawLine in lines)
+            foreach (var rawLine in File.ReadLines(path))
             {
                 if (string.IsNullOrWhiteSpace(rawLine))
                 {

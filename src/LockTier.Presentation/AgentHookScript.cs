@@ -176,8 +176,11 @@ public static class AgentHookScript
             tool = ""
             sid = ""
             call = ""
+            is_ag = False
             try:
-                raw = sys.stdin.read()
+                raw = sys.stdin.read(4 * 1024 * 1024 + 1)
+                if len(raw) > 4 * 1024 * 1024:
+                    raise ValueError("Hook stdin payload exceeds 4 MiB limit")
                 payload = json.loads(raw) if raw.strip() else {}
                 if not isinstance(payload, dict):
                     return
@@ -344,7 +347,7 @@ public static class AgentHookScript
                        session=sid, call=call)
             except Exception as exc:
                 duration_ms = int((time.monotonic() - started) * 1000)
-                if event in ("pretooluse", "pre_tool_use", "beforetool", "before_tool") and _is_fail_closed():
+                if event in ("", "pretooluse", "pre_tool_use", "beforetool", "before_tool") and _is_fail_closed():
                     record(
                         "GUARD_FAILED",
                         tool,
@@ -356,7 +359,7 @@ public static class AgentHookScript
                         call=call,
                     )
                     sys.stdout.write(json.dumps(
-                        deny("Blocked by LockTier (Fail-closed strict mode): Blackbox guard is unavailable or failed to verify this tool call."),
+                        deny("Blocked by LockTier (Fail-closed strict mode): Blackbox guard is unavailable or failed to verify this tool call.", is_ag),
                         separators=(",", ":")))
                     sys.stdout.flush()
                 else:

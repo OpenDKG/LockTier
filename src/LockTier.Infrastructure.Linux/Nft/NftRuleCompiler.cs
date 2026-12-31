@@ -661,7 +661,7 @@ public static class NftRuleCompiler
                 family = from.AddressFamily;
                 var text = string.Create(CultureInfo.InvariantCulture, $"{from}-{to}");
                 interval = new AddressInterval(ToUInt128(from), ToUInt128(to), text);
-                isLoopback = IsLoopback(from);
+                isLoopback = IsLoopback(from) && IsLoopback(to);
                 return true;
             }
 

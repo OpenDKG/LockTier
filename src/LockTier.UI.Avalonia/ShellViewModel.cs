@@ -42,7 +42,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     private DateTimeOffset _lastProbeUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastProtectionProbeUtc = DateTimeOffset.MinValue;
     private const int TransientProbeFailureThreshold = 3;
-    private bool _isProbing;
+    private Task? _inFlightServiceProbe;
+    private long _serviceProbeGeneration;
     private Task? _inFlightProtectionProbe;
     private int _consecutiveProtectionFailures;
     private int _consecutiveServiceFailures;
@@ -438,7 +439,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private async Task ToggleMasterDefenseAsync()
     {
-        if (IsTogglingMasterDefense)
+        if (IsTogglingMasterDefense || _disposed)
         {
             return;
         }
@@ -456,6 +457,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
                         await Agents.Security.SetBlackboxModeCommand.ExecuteAsync("block");
                     }
 
+                    if (_disposed) return;
+
                     if (!ThreatShield.IsBlockMode && ThreatShield.SetBlockModeCommand.CanExecute(null))
                     {
                         ThreatShield.SetBlockModeCommand.Execute(null);
@@ -472,6 +475,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
                     {
                         await Agents.Security.SetBlackboxModeCommand.ExecuteAsync("off");
                     }
+
+                    if (_disposed) return;
 
                     if (ThreatShield.IsBlockMode && ThreatShield.SetAuditModeCommand.CanExecute(null))
                     {
@@ -494,10 +499,14 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
                     await Firewall.ToggleShieldCommand.ExecuteAsync(null);
                 }
 
+                if (_disposed) return;
+
                 if (!PrivacyShield.IsProtectionOn && PrivacyShield.SetProtectionOnCommand.CanExecute(null))
                 {
                     await PrivacyShield.SetProtectionOnCommand.ExecuteAsync(null);
                 }
+
+                if (_disposed) return;
 
                 if (!ThreatShield.IsBlockMode && ThreatShield.SetBlockModeCommand.CanExecute(null))
                 {
@@ -511,10 +520,14 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
                     await Firewall.ToggleShieldCommand.ExecuteAsync(null);
                 }
 
+                if (_disposed) return;
+
                 if (PrivacyShield.IsProtectionOn && PrivacyShield.SetProtectionOffCommand.CanExecute(null))
                 {
                     await PrivacyShield.SetProtectionOffCommand.ExecuteAsync(null);
                 }
+
+                if (_disposed) return;
 
                 if (ThreatShield.IsBlockMode && ThreatShield.SetAuditModeCommand.CanExecute(null))
                 {
@@ -525,7 +538,10 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         finally
         {
             IsTogglingMasterDefense = false;
-            NotifyDefenseVisualStateChanged();
+            if (!_disposed)
+            {
+                NotifyDefenseVisualStateChanged();
+            }
         }
     }
 
@@ -576,6 +592,11 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     {
         void NotifyAll()
         {
+            if (_disposed)
+            {
+                return;
+            }
+
             foreach (var page in Pages)
             {
                 page.NotifyNotificationStateChanged();
@@ -770,7 +791,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private async Task OpenUpdateAsync()
     {
-        if (IsDownloadingUpdate)
+        if (IsDownloadingUpdate || _disposed)
         {
             return;
         }
@@ -787,7 +808,15 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var token = _cancellation.Token;
+        CancellationToken token;
+        try
+        {
+            token = _cancellation.Token;
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
         UpdateDownloadProgress = 0;
         IsDownloadingUpdate = true;
         UpdateDownloadStatus = "Downloading LockTier update…";
@@ -823,7 +852,10 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
                 UpdateDownloadStatus = "Update archive verified and opened. Move LockTier.app into Applications to finish updating.";
             }
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        catch (OperationCanceledException) when (_disposed || token.IsCancellationRequested)
+        {
+        }
+        catch (ObjectDisposedException) when (_disposed)
         {
         }
         catch (OperationCanceledException)
@@ -941,6 +973,11 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     private void RaiseUpdatePropertiesChanged()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         OnPropertyChanged(nameof(UpdateAvailable));
         OnPropertyChanged(nameof(LatestVersion));
         OnPropertyChanged(nameof(UpdateTooltip));
@@ -1338,46 +1375,86 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     private void OnSettingsUiScaleChanged(object? sender, double factor)
     {
-        var label = Settings.CurrentUiScaleLabel;
-        if (string.Equals(SelectedUiScale, label, StringComparison.Ordinal))
+        void Apply()
         {
-            return;
+            if (_disposed) return;
+            var label = Settings.CurrentUiScaleLabel;
+            if (string.Equals(SelectedUiScale, label, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _updatingUiScale = true;
+            try
+            {
+                SelectedUiScale = label;
+            }
+            finally
+            {
+                _updatingUiScale = false;
+            }
         }
 
-        _updatingUiScale = true;
-        SelectedUiScale = label;
-        _updatingUiScale = false;
+        if (global::Avalonia.Threading.Dispatcher.UIThread.CheckAccess()) Apply();
+        else global::Avalonia.Threading.Dispatcher.UIThread.Post(Apply);
     }
 
     private void OnFontPresetStoreChanged()
     {
-        var loaded = FontPresetStore.Load();
-        if (string.Equals(SelectedFontPreset, loaded, StringComparison.Ordinal))
+        void Apply()
         {
-            return;
+            if (_disposed) return;
+            var loaded = FontPresetStore.Load();
+            if (string.Equals(SelectedFontPreset, loaded, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _updatingFontPreset = true;
+            try
+            {
+                SelectedFontPreset = loaded;
+            }
+            finally
+            {
+                _updatingFontPreset = false;
+            }
         }
 
-        _updatingFontPreset = true;
-        SelectedFontPreset = loaded;
-        _updatingFontPreset = false;
+        if (global::Avalonia.Threading.Dispatcher.UIThread.CheckAccess()) Apply();
+        else global::Avalonia.Threading.Dispatcher.UIThread.Post(Apply);
     }
 
     private void OnThemeChanged(object? sender, EventArgs e)
     {
-        _updatingTheme = true;
-        SelectedTheme = ThemeLabel(_theme.Current);
-        _updatingTheme = false;
-        OnPropertyChanged(nameof(IsGlassTheme));
-        OnPropertyChanged(nameof(IsGlassDarkTheme));
-        OnPropertyChanged(nameof(IsGlassLight));
-        OnPropertyChanged(nameof(IsDarkTheme));
-        OnPropertyChanged(nameof(IsLightTheme));
-        OnPropertyChanged(nameof(IsMidnightTheme));
-        OnPropertyChanged(nameof(IsWarmTheme));
-        OnPropertyChanged(nameof(IsMatteCarbonTheme));
-        OnPropertyChanged(nameof(IsBrushedPlatinumTheme));
-        OnPropertyChanged(nameof(IsSovereignPlatinumTheme));
-        OnPropertyChanged(nameof(IsSovereignLightTheme));
+        void Apply()
+        {
+            if (_disposed) return;
+            _updatingTheme = true;
+            try
+            {
+                SelectedTheme = ThemeLabel(_theme.Current);
+            }
+            finally
+            {
+                _updatingTheme = false;
+            }
+
+            OnPropertyChanged(nameof(IsGlassTheme));
+            OnPropertyChanged(nameof(IsGlassDarkTheme));
+            OnPropertyChanged(nameof(IsGlassLight));
+            OnPropertyChanged(nameof(IsDarkTheme));
+            OnPropertyChanged(nameof(IsLightTheme));
+            OnPropertyChanged(nameof(IsMidnightTheme));
+            OnPropertyChanged(nameof(IsWarmTheme));
+            OnPropertyChanged(nameof(IsMatteCarbonTheme));
+            OnPropertyChanged(nameof(IsBrushedPlatinumTheme));
+            OnPropertyChanged(nameof(IsSovereignPlatinumTheme));
+            OnPropertyChanged(nameof(IsSovereignLightTheme));
+        }
+
+        if (global::Avalonia.Threading.Dispatcher.UIThread.CheckAccess()) Apply();
+        else global::Avalonia.Threading.Dispatcher.UIThread.Post(Apply);
     }
 
     private static string ThemeLabel(UiTheme theme) => theme switch
@@ -1940,7 +2017,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     private void MarkServiceUnreachable()
     {
-        if (_reachability is null)
+        if (_disposed || _reachability is null)
         {
             return;
         }
@@ -1963,6 +2040,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     /// </summary>
     private void OnServiceAnswered(object? sender, EventArgs e)
     {
+        Interlocked.Increment(ref _serviceProbeGeneration);
         if (global::Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
         {
             HandleServiceAnswered();
@@ -1975,7 +2053,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     private void HandleServiceAnswered()
     {
-        if (!_serviceUnreachable)
+        if (_disposed || !_serviceUnreachable)
         {
             return;
         }
@@ -2437,9 +2515,30 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     private async Task ProbeServiceAsync(bool force = false)
     {
-        if (_disposed || _serviceProbe is null || _isProbing)
+        if (_disposed || _serviceProbe is null)
         {
             return;
+        }
+
+        while (_inFlightServiceProbe is { IsCompleted: false } existing)
+        {
+            if (!force)
+            {
+                return;
+            }
+
+            try
+            {
+                await existing.ConfigureAwait(true);
+            }
+            catch
+            {
+            }
+
+            if (_disposed)
+            {
+                return;
+            }
         }
 
         // The monitor ticks every second; probing the pipe at the same rate would double the
@@ -2449,13 +2548,43 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             return;
         }
 
-        _isProbing = true;
+        var probeTask = RunServiceProbeCoreAsync(force);
+        _inFlightServiceProbe = probeTask;
+        try
+        {
+            await probeTask.ConfigureAwait(true);
+        }
+        finally
+        {
+            if (ReferenceEquals(_inFlightServiceProbe, probeTask))
+            {
+                _inFlightServiceProbe = null;
+            }
+        }
+    }
+
+    private async Task RunServiceProbeCoreAsync(bool force)
+    {
+        if (_disposed || _serviceProbe is null)
+        {
+            return;
+        }
+
         _lastProbeUtc = DateTimeOffset.UtcNow;
-        var token = _cancellation.Token;
+        var generation = Interlocked.Increment(ref _serviceProbeGeneration);
+        CancellationToken token;
+        try
+        {
+            token = _cancellation.Token;
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
         try
         {
             var status = await _serviceProbe.ProbeAsync(token).ConfigureAwait(true);
-            if (_disposed)
+            if (_disposed || generation != Volatile.Read(ref _serviceProbeGeneration))
             {
                 return;
             }
@@ -2500,7 +2629,6 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
         finally
         {
-            _isProbing = false;
         }
     }
 }

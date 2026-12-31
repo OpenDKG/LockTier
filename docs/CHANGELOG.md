@@ -1,3 +1,23 @@
+## [1.5.2] - 2026-12-31
+
+- **Phase 20 Static Audit Remediation (52 Verified Findings — 15 High, 28 Medium, 9 Low):**
+  - **OS Firewall, BPF, IPC, Rust Sidecar & Installers (`H-01..H-04`, `H-12..H-13`, `M-01..M-02`, `M-06..M-12`, `M-21..M-22`, `L-01`, `L-04..L-05`):**
+    - Enforced `IsLoopback(from) && IsLoopback(to)` on Linux `nftables` IP ranges so `Allow` ranges spanning out of `127.0.0.0/8` never bypass `Block` rules.
+    - Removed user-writable `/opt/homebrew/`, `/usr/local/bin/`, `/usr/local/sbin/`, and `/opt/` prefixes from macOS port-853 DoT/DoQ exemptions (`RuleTable.swift`) and fixed `[weak delegate]` + `defer { releaseDelegate(self) }` in `SysextCore.swift`.
+    - Restricted outbound Secret Vault header rehydration in `LockTierGatewayEngine` strictly to allowlisted auth headers (`UpstreamAuthHeaderNames`).
+    - Hardened `locktier-neurald` `/reset-entity` to fail closed in production builds when `LOCKTIER_NEURAL_ADMIN_TOKEN` is missing/short and rejected duplicate `Content-Length` headers with `400 Bad Request`.
+    - Hardened Linux `BpfEngine` staging rollback on `ListAttachedLockTierPrograms` failure, `ReadBackAndRepair` state cleanup, async stderr draining in `BpfEventProcessSource`, and Linux `ProcessActions` UID + `/proc/<pid>/stat` `starttime` verification + zombie skip before `SIGKILL`.
+    - Hardened Windows uninstall PowerShell scripts with full ancestor reparse-point checks and `..`/rooted-path rejection, added cache-only `WTD_REVOKE_WHOLECHAIN` to `WinVerifyTrust`, fail-closed `LockTierGuardTrustVerifier` anti-rollback persistence, `LegacyDataMigration` trusted-owner merge, strict ASN.1 DER verification in Windows PowerShell installers, `Test-ReparsePath` in legacy Netpetra cleanup, and symlink/suffix guards in `scripts/macos/uninstall.sh`.
+  - **AI Agent Hooks, Policy, Payment Guard, ClickFix, Deobfuscator & MCP HTTP (`H-05..H-06`, `H-08..H-11`, `M-03..M-05`, `M-13..M-20`, `L-02..L-03`):**
+    - Hardened `AgentHookScript` fail-closed `except` path on malformed/oversized `stdin`, excluded UTF-16 surrogates in `AgentPolicyEngine.ContainsDisableHooksPayload`, preserved non-SSH sensitive paths behind `ssh -i`, and added 500 ms regex timeouts.
+    - Replaced catastrophic ReDoS `sed` and `_glob_compare` patterns in `AgentCommandGuard` with linear-time scanning/wildcard collapsing, and fixed zero-width bypasses in `_has_disable_hooks_text`.
+    - Hardened `AgentPaymentGuardEngine` & `PaymentSpendLedger` with fail-closed Safe `execTransaction` native-value + calldata checks, atomic combined USD + volatile spend recording (`TryCheckAndRecordCombinedPayment`), non-bypassable `LT-PAY-BLOOM-ADDRESS` checks for ERC-8183 evaluators, and Stripe `line_items` integer normalization.
+    - Added timeout-safe `InspectSurface` handling (`clipboard.inspection-timeout`) and bounded clipboard tool reads in `ClipboardClickFixGuard`, linear SSE frame tracking in `McpStreamableHttpGuard`, and `CommandDeobfuscator` improvements (stripped-view Base64, ANSI-C `\u`/`\U`/octal, unlimited inline Python/Node scripts, and left-to-right PowerShell variable expansion).
+  - **Avalonia UI Concurrency, Crashes & Memory Leaks (`H-07`, `H-14..H-15`, `M-23..M-28`, `L-06..L-09`):**
+    - Fixed Windows `AvaloniaShellActions.Restart()` (`UseShellExecute = false` with `ArgumentList`).
+    - Hardened `ShellViewModel` service probing with `_inFlightServiceProbe` + generation counter, added `_disposed` guards across UI callbacks, `OpenUpdateAsync`, and `ToggleMasterDefenseAsync`, and ensured `Dispatcher.UIThread` marshaling with `finally` resets.
+    - Mutually excluded `RunTotalScanAsync` and `EnableAllTotalScanShieldsAsync`, offloaded `QuarantineFile` off the UI thread, wrapped `RunTotalScanAsync` in top-level exception handling, switched `IsTotalScanModalActive` to a reference counter, and fixed `FontPresetStore.Changed` unsubscribe and closed-window guards in `MainWindow.axaml.cs`.
+
 ## [1.5.1] - 2026-12-31
 
 - **Windows Setup Single-File Bundle Signature Fix:**

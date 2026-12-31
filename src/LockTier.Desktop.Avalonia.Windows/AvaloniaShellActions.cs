@@ -17,7 +17,7 @@ public sealed class AvaloniaShellActions(Action shutdown, Action? prepareRestart
 
         var startInfo = new ProcessStartInfo(executable)
         {
-            UseShellExecute = true,
+            UseShellExecute = false,
         };
         foreach (var argument in Environment.GetCommandLineArgs().Skip(1))
         {
@@ -28,7 +28,10 @@ public sealed class AvaloniaShellActions(Action shutdown, Action? prepareRestart
         // collide with this dying instance, signal it, and exit without starting.
         prepareRestart?.Invoke();
         using var started = Process.Start(startInfo);
-        shutdown();
+        if (started is not null)
+        {
+            shutdown();
+        }
     }
 
     public void Shutdown() => shutdown();

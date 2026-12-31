@@ -1118,9 +1118,19 @@ public sealed class AgentSecretVault
             proc.StartInfo.ArgumentList.Add("account");
             proc.StartInfo.ArgumentList.Add(account);
             proc.Start();
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
             proc.StandardInput.Write(b64);
             proc.StandardInput.Close();
-            return proc.WaitForExit(3000) && proc.ExitCode == 0;
+            if (!proc.WaitForExit(3000) || proc.ExitCode != 0)
+            {
+                return false;
+            }
+
+            _ = stdoutTask.Wait(250);
+            _ = stderrTask.Wait(250);
+            var readBack = TryReadLinuxLibsecret(account);
+            return readBack is not null && CryptographicOperations.FixedTimeEquals(readBack, key);
         }
         catch
         {

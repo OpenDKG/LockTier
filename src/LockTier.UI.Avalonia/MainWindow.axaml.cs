@@ -180,10 +180,10 @@ public partial class MainWindow : Window
             UpdateWindowDefenseIcon(shell.DefenseVisualState);
         }
 
+        FontPresetStore.Changed += OnFontPresetChanged;
         if (Application.Current is { } application)
         {
             application.ActualThemeVariantChanged += OnThemeVariantChanged;
-            FontPresetStore.Changed += OnFontPresetChanged;
         }
 
         ApplyThemeTypography();
@@ -222,10 +222,10 @@ public partial class MainWindow : Window
             _effects = null;
         }
 
+        FontPresetStore.Changed -= OnFontPresetChanged;
         if (Application.Current is { } application)
         {
             application.ActualThemeVariantChanged -= OnThemeVariantChanged;
-            FontPresetStore.Changed -= OnFontPresetChanged;
         }
 
         base.OnClosed(e);
@@ -902,7 +902,7 @@ public partial class MainWindow : Window
     {
         Dispatcher.UIThread.Post(() =>
         {
-            if (IsVisible && WindowState != WindowState.Minimized && TotalScanPopup is not null)
+            if (_shell is not null && IsVisible && WindowState != WindowState.Minimized && TotalScanPopup is not null)
             {
                 TotalScanPopup.IsOpen = true;
             }
