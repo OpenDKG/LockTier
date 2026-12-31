@@ -50,12 +50,26 @@ public sealed class LinuxDnsProcessLookup : IDnsProcessLookup
         ArgumentNullException.ThrowIfNull(sockets);
         ArgumentNullException.ThrowIfNull(source);
         var address = source.Address.IsIPv4MappedToIPv6 ? source.Address.MapToIPv4() : source.Address;
-        return sockets.FirstOrDefault(socket =>
-            socket.Tcp == tcp &&
-            socket.ProcessId > 0 &&
-            socket.LocalPort == source.Port &&
-            (socket.LocalAddress.Equals(address) ||
-             socket.LocalAddress.Equals(IPAddress.Any) ||
-             socket.LocalAddress.Equals(IPAddress.IPv6Any)));
+        ProcSocket? wildcard = null;
+        foreach (var socket in sockets)
+        {
+            if (socket.Tcp != tcp || socket.ProcessId <= 0 || socket.LocalPort != source.Port)
+            {
+                continue;
+            }
+
+            if (socket.LocalAddress.Equals(address))
+            {
+                return socket;
+            }
+
+            if (wildcard is null &&
+                (socket.LocalAddress.Equals(IPAddress.Any) || socket.LocalAddress.Equals(IPAddress.IPv6Any)))
+            {
+                wildcard = socket;
+            }
+        }
+
+        return wildcard;
     }
 }

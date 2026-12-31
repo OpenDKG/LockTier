@@ -194,8 +194,10 @@ public sealed class LinuxDoctor
             return;
         }
 
+        var fromIdx = resolution.Detail.LastIndexOf(" from ", StringComparison.Ordinal);
+        var subvolSource = fromIdx >= 0 ? resolution.Detail[(fromIdx + 6)..] : resolution.Detail;
         var subvolume = resolution.Mount is { FsType: "btrfs" }
-            ? string.Create(CultureInfo.InvariantCulture, $" + btrfs subvolume id {key.Subvolume} ({resolution.Detail[(resolution.Detail.LastIndexOf(" from ", StringComparison.Ordinal) + 6)..]}); stat st_dev {statDev} is a btrfs subvolume device and is NOT used.")
+            ? string.Create(CultureInfo.InvariantCulture, $" + btrfs subvolume id {key.Subvolume} ({subvolSource}); stat st_dev {statDev} is a btrfs subvolume device and is NOT used.")
             : " (subvol 0: not btrfs).";
         checks.Add(new DoctorCheck(DoctorCheck.Pass, "bpf exe key", string.Create(CultureInfo.InvariantCulture, $"{real}: key {Bpf.BpfKernelKeyCheck.Describe(key)}, source mountinfo superblock dev ({resolution.Mount!.FsType} at {resolution.Mount.MountPoint}, {resolution.Mount.Source}){subvolume}{selfCheck}")));
     }

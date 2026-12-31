@@ -196,17 +196,22 @@ public sealed partial class ProcessMetadataProvider
         }
 
         long writeTicks = 0;
+        long fileLength = -1;
         try
         {
-            writeTicks = File.GetLastWriteTimeUtc(executablePath).Ticks;
+            var info = new FileInfo(executablePath);
+            writeTicks = info.LastWriteTimeUtc.Ticks;
+            fileLength = info.Length;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            // Fall back to un-timestamped cache entry.
+            // Fall back to uncached verification when file metadata cannot be read.
         }
 
-        if (_imageCache.TryGetValue(executablePath, out var cached) &&
-            cached.LastWriteTicks == writeTicks)
+        if (writeTicks != 0 && fileLength >= 0 &&
+            _imageCache.TryGetValue(executablePath, out var cached) &&
+            cached.LastWriteTicks == writeTicks &&
+            cached.FileLength == fileLength)
         {
             return (cached.Signer, cached.SignatureStatus, cached.Product, cached.Version);
         }
@@ -227,8 +232,11 @@ public sealed partial class ProcessMetadataProvider
         }
 
         var (signer, signatureStatus) = VerifySignature(executablePath);
-        var entry = new CachedImageMetadata(signer, signatureStatus, product, version, writeTicks);
-        _imageCache[executablePath] = entry;
+        if (writeTicks != 0 && fileLength >= 0)
+        {
+            var entry = new CachedImageMetadata(signer, signatureStatus, product, version, writeTicks, fileLength);
+            _imageCache[executablePath] = entry;
+        }
 
         if (_imageCache.Count > 512)
         {
@@ -326,11 +334,11 @@ public sealed partial class ProcessMetadataProvider
             {
                 cbStruct = (uint)Marshal.SizeOf<WinTrustData>(),
                 dwUIChoice = 2, // WTD_UI_NONE
-                fdwRevocationChecks = 0, // WTD_REVOKE_NONE
+                fdwRevocationChecks = 1, // WTD_REVOKE_WHOLECHAIN
                 dwUnionChoice = 1, // WTD_CHOICE_FILE
                 pFile = fileInfoPtr,
                 dwStateAction = 1, // WTD_STATEACTION_VERIFY
-                dwProvFlags = 0,
+                dwProvFlags = 0x00001000, // WTD_CACHE_ONLY_URL_RETRIEVAL
             };
 
             var trustDataPtr = Marshal.AllocHGlobal(Marshal.SizeOf<WinTrustData>());
@@ -627,19 +635,23 @@ public sealed partial class ProcessMetadataProvider
         public string szExeFile;
     }
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("wintrust.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern uint WinVerifyTrust(
         IntPtr hwnd,
         ref Guid actionId,
         IntPtr trustData);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool Process32First(IntPtr snapshot, ref ProcessEntry32 entry);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool Process32Next(IntPtr snapshot, ref ProcessEntry32 entry);
@@ -672,7 +684,8 @@ public sealed partial class ProcessMetadataProvider
         string SignatureStatus,
         string Product,
         string Version,
-        long LastWriteTicks);
+        long LastWriteTicks,
+        long FileLength);
 }
 
 /// <summary>Resolved metadata for one process, with empty strings where Windows exposes nothing.</summary>
