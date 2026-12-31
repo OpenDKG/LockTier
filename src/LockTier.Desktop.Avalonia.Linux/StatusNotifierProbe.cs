@@ -55,13 +55,14 @@ public static class StatusNotifierProbe
                 return false;
             }
 
-            var output = process.StandardOutput.ReadToEnd();
+            var outputTask = process.StandardOutput.ReadToEndAsync();
             if (!process.WaitForExit(3000))
             {
-                process.Kill();
+                try { process.Kill(entireProcessTree: true); } catch { }
                 return false;
             }
 
+            var output = outputTask.Wait(500) ? outputTask.Result : string.Empty;
             return process.ExitCode == 0 && ParseNameHasOwner(output);
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)

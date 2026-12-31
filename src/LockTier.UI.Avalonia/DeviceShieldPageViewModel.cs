@@ -919,14 +919,19 @@ public sealed partial class DeviceShieldPageViewModel : PageViewModel, IDisposab
                 enableSemanticShield: true);
 
             var cts = new CancellationTokenSource();
-            _gatewayEngine = engine;
-            _gatewayCts = cts;
+            lock (_gatewayGate)
+            {
+                _gatewayEngine = engine;
+                _gatewayCts = cts;
+            }
+
             GatewayAuthToken = token;
             IsGatewayRunning = false;
             GatewayStatusMessage = $"Starting local AI Gateway on {listen}…";
 
             _gatewayTask = Task.Run(async () =>
             {
+                string? exitError = null;
                 try
                 {
                     await engine.RunHttpListenerAsync(
@@ -950,24 +955,39 @@ public sealed partial class DeviceShieldPageViewModel : PageViewModel, IDisposab
                 }
                 catch (Exception ex)
                 {
-                    try { engine.Dispose(); } catch { }
-                    try { cts.Dispose(); } catch { }
-                    Dispatcher.UIThread.Post(() =>
+                    exitError = ex.Message;
+                }
+                finally
+                {
+                    var owned = false;
+                    lock (_gatewayGate)
                     {
-                        if (_disposed) return;
                         if (ReferenceEquals(_gatewayEngine, engine))
                         {
                             _gatewayEngine = null;
                             _gatewayCts = null;
                             _gatewayTask = null;
-                            GatewayAuthToken = string.Empty;
+                            owned = true;
                         }
+                    }
 
-                        IsGatewayRunning = false;
-                        GatewayStatusMessage = $"Gateway stopped: {ex.Message}";
-                    });
+                    if (owned)
+                    {
+                        try { engine.Dispose(); } catch { }
+                        try { cts.Dispose(); } catch { }
+                        var capturedError = exitError;
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            if (_disposed) return;
+                            GatewayAuthToken = string.Empty;
+                            IsGatewayRunning = false;
+                            GatewayStatusMessage = capturedError is not null
+                                ? $"Gateway stopped: {capturedError}"
+                                : "Stopped (optional) — AI agent hooks still enforce local Secret DLP and Payment Guard directly.";
+                        });
+                    }
                 }
-            }, cts.Token);
+            }, CancellationToken.None);
         }
         catch (Exception ex)
         {
@@ -976,35 +996,25 @@ public sealed partial class DeviceShieldPageViewModel : PageViewModel, IDisposab
         }
     }
 
+    private readonly object _gatewayGate = new();
+
     private void StopLocalGateway()
     {
-        try
+        LockTierGatewayEngine? engine;
+        CancellationTokenSource? cts;
+        lock (_gatewayGate)
         {
-            _gatewayCts?.Cancel();
-        }
-        catch
-        {
-        }
-
-        try
-        {
-            _gatewayEngine?.Dispose();
-        }
-        catch
-        {
+            engine = _gatewayEngine;
+            cts = _gatewayCts;
+            _gatewayEngine = null;
+            _gatewayCts = null;
+            _gatewayTask = null;
         }
 
-        try
-        {
-            _gatewayCts?.Dispose();
-        }
-        catch
-        {
-        }
+        try { cts?.Cancel(); } catch { }
+        try { engine?.Dispose(); } catch { }
+        try { cts?.Dispose(); } catch { }
 
-        _gatewayEngine = null;
-        _gatewayCts = null;
-        _gatewayTask = null;
         GatewayAuthToken = string.Empty;
         IsGatewayRunning = false;
         GatewayStatusMessage =

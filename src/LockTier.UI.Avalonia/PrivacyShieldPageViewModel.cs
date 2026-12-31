@@ -887,7 +887,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
 
     private async Task RefreshStatsAsync()
     {
-        if (_client is null || IsBusy || _statsRefreshing)
+        if (_disposed || _client is null || IsBusy || _statsRefreshing)
         {
             return;
         }
@@ -898,17 +898,30 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             var status = await _client
                 .SendAsync<PrivacyShieldStatus>(IpcCommandTypes.PrivacyStatus, null, CancellationToken.None)
                 .ConfigureAwait(true);
+            if (_disposed)
+            {
+                return;
+            }
+
             _consecutiveStatsFailures = 0;
             ApplyStats(status);
         }
         catch (ServiceUnavailableException exception)
         {
+            if (_disposed) return;
             _consecutiveStatsFailures++;
             if (!_resolverActive || _consecutiveStatsFailures >= 4)
             {
                 StatusBadge = "UNAVAILABLE";
                 StatusText = exception.Message;
             }
+        }
+#pragma warning disable CA1031 // Background 2s timer poll must never throw unobserved exceptions.
+        catch (Exception)
+#pragma warning restore CA1031
+        {
+            if (_disposed) return;
+            _consecutiveStatsFailures++;
         }
         finally
         {
@@ -937,6 +950,11 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
     [RelayCommand]
     private async Task ToggleProtectionAsync()
     {
+        if (IsBusy || _syncingSelection)
+        {
+            return;
+        }
+
         if (IsProtectionOn)
         {
             await DisableAsync().ConfigureAwait(true);
@@ -1112,6 +1130,11 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
     [RelayCommand]
     private async Task SelectAllSourcesAsync()
     {
+        if (IsBusy || _syncingSelection)
+        {
+            return;
+        }
+
         foreach (var source in Sources)
         {
             source.Enabled = true;
@@ -1131,7 +1154,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
 
     private async Task SyncSelectionAndUpdateAsync(bool triggerSourceUpdate)
     {
-        if (_client is null || _syncingSelection)
+        if (_client is null || IsBusy || _syncingSelection)
         {
             return;
         }
