@@ -37,7 +37,7 @@ public sealed class ProcessDnsAppAttributor(IDnsProcessLookup lookup) : IDnsAppA
 
     private readonly IDnsProcessLookup _lookup = lookup ?? throw new ArgumentNullException(nameof(lookup));
 
-    private readonly ConcurrentDictionary<int, (DnsAppIdentity Identity, DateTimeOffset ResolvedUtc)> _cache = new();
+    private readonly ConcurrentDictionary<int, (DnsAppIdentity Identity, DateTimeOffset ResolvedUtc, long? StartTicks)> _cache = new();
 
     public DnsAppIdentity? Resolve(IPEndPoint source, bool tcp)
     {
@@ -50,7 +50,10 @@ public sealed class ProcessDnsAppAttributor(IDnsProcessLookup lookup) : IDnsAppA
         }
 
         var now = DateTimeOffset.UtcNow;
-        if (_cache.TryGetValue(processId, out var cached) && now - cached.ResolvedUtc < CacheLifetime)
+        var currentStartTicks = TryGetProcessStartTicks(processId);
+        if (_cache.TryGetValue(processId, out var cached) &&
+            now - cached.ResolvedUtc < CacheLifetime &&
+            cached.StartTicks == currentStartTicks)
         {
             return cached.Identity;
         }
@@ -59,7 +62,7 @@ public sealed class ProcessDnsAppAttributor(IDnsProcessLookup lookup) : IDnsAppA
         var (agentName, agentPath) = FindAgentAncestor(processId);
         var identity = new DnsAppIdentity(name, path, agentName, agentPath);
 
-        _cache[processId] = (identity, now);
+        _cache[processId] = (identity, now, currentStartTicks);
         if (_cache.Count > MaxCacheEntries)
         {
             foreach (var pair in _cache)
@@ -69,9 +72,31 @@ public sealed class ProcessDnsAppAttributor(IDnsProcessLookup lookup) : IDnsAppA
                     _cache.TryRemove(pair.Key, out _);
                 }
             }
+
+            if (_cache.Count > MaxCacheEntries)
+            {
+                var excess = _cache.Count - (MaxCacheEntries / 2);
+                foreach (var oldest in _cache.OrderBy(static kv => kv.Value.ResolvedUtc).Take(excess))
+                {
+                    _cache.TryRemove(oldest.Key, out _);
+                }
+            }
         }
 
         return identity;
+    }
+
+    private static long? TryGetProcessStartTicks(int pid)
+    {
+        try
+        {
+            using var proc = System.Diagnostics.Process.GetProcessById(pid);
+            return proc.StartTime.ToUniversalTime().Ticks;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private (string Name, string Path) FindAgentAncestor(int processId)

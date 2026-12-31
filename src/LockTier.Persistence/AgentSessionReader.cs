@@ -470,6 +470,16 @@ public sealed class AgentSessionReader : IAgentSessionSource
 
     private static DateTimeOffset MaxWithConversationFiles(string home, string id, DateTimeOffset current)
     {
+        if (string.IsNullOrWhiteSpace(id) ||
+            id.Length > 128 ||
+            id.Contains("..", StringComparison.Ordinal) ||
+            id.IndexOfAny(['/', '\\', ':', '\0']) >= 0)
+        {
+            return current;
+        }
+
+        var fullHome = Path.GetFullPath(home).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
         var candidates = new[]
         {
             Path.Combine(home, "brain", id, ".system_generated", "logs", "transcript.jsonl"),
@@ -481,16 +491,22 @@ public sealed class AgentSessionReader : IAgentSessionSource
         {
             try
             {
-                if (File.Exists(path))
+                var fullCandidate = Path.GetFullPath(path);
+                if (!fullCandidate.StartsWith(fullHome, StringComparison.OrdinalIgnoreCase))
                 {
-                    var writeTime = new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero);
+                    continue;
+                }
+
+                if (File.Exists(fullCandidate))
+                {
+                    var writeTime = new DateTimeOffset(File.GetLastWriteTimeUtc(fullCandidate), TimeSpan.Zero);
                     if (writeTime > current)
                     {
                         current = writeTime;
                     }
                 }
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
             {
             }
         }

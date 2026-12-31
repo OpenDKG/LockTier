@@ -213,7 +213,8 @@ public static class LegacyDataMigration
 
         // Apply the same reparse-point and trusted-owner checks as every other migrated entry,
         // so an unprivileged user cannot inject or link JSONL lines into ProgramData\LockTier.
-        if (IsReparsePoint(source) ||
+        if (IsReparsePointInPath(source) ||
+            IsReparsePointInPath(destination) ||
             (requireTrustedOwner && !IsTrustedOwner(source, isDirectory: false)))
         {
             return;
@@ -221,12 +222,20 @@ public static class LegacyDataMigration
 
         try
         {
+            const int maxLines = 100_000;
+            const long maxBytes = 16 * 1024 * 1024;
+            if (new FileInfo(source).Length > maxBytes ||
+                (File.Exists(destination) && new FileInfo(destination).Length > maxBytes))
+            {
+                return;
+            }
+
             var lines = new HashSet<string>(StringComparer.Ordinal);
             if (File.Exists(destination))
             {
                 foreach (var line in File.ReadLines(destination))
                 {
-                    if (!string.IsNullOrWhiteSpace(line))
+                    if (!string.IsNullOrWhiteSpace(line) && lines.Count < maxLines)
                     {
                         lines.Add(line);
                     }
@@ -235,13 +244,26 @@ public static class LegacyDataMigration
 
             foreach (var line in File.ReadLines(source))
             {
-                if (!string.IsNullOrWhiteSpace(line))
+                if (!string.IsNullOrWhiteSpace(line) && lines.Count < maxLines)
                 {
                     lines.Add(line);
                 }
             }
 
-            File.WriteAllLines(destination, lines.OrderBy(line => line, StringComparer.Ordinal));
+            var tmp = destination + ".tmp-" + Guid.NewGuid().ToString("N");
+            try
+            {
+                File.WriteAllLines(tmp, lines.OrderBy(line => line, StringComparer.Ordinal));
+                File.Move(tmp, destination, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(tmp))
+                {
+                    try { File.Delete(tmp); } catch { }
+                }
+            }
+
             File.Delete(source);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -282,13 +304,19 @@ public static class LegacyDataMigration
     private static void MigrateStarterFeed(string directory)
     {
         var path = Path.Combine(directory, "community-feed.json");
-        if (!File.Exists(path))
+        if (!File.Exists(path) || IsReparsePointInPath(path))
         {
             return;
         }
 
         try
         {
+            var info = new FileInfo(path);
+            if (info.Length <= 0 || info.Length > 1024 * 1024)
+            {
+                return;
+            }
+
             var text = File.ReadAllText(path);
             var updated = text
                 .Replace(LegacyIdentity.StarterFeedUrl, "locktier://starter", StringComparison.OrdinalIgnoreCase)
@@ -296,12 +324,53 @@ public static class LegacyDataMigration
                 .Replace("ironshroud://starter", "locktier://starter", StringComparison.OrdinalIgnoreCase);
             if (!string.Equals(text, updated, StringComparison.Ordinal))
             {
-                File.WriteAllText(path, updated);
+                var tmp = path + ".tmp-" + Guid.NewGuid().ToString("N");
+                try
+                {
+                    File.WriteAllText(tmp, updated);
+                    File.Move(tmp, path, overwrite: true);
+                }
+                finally
+                {
+                    if (File.Exists(tmp))
+                    {
+                        try { File.Delete(tmp); } catch { }
+                    }
+                }
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             TryLog(directory, exception);
+        }
+    }
+
+    private static bool IsReparsePointInPath(string fullPath)
+    {
+        try
+        {
+            var current = Path.GetFullPath(fullPath);
+            while (!string.IsNullOrEmpty(current))
+            {
+                if ((File.Exists(current) || Directory.Exists(current)) && IsReparsePoint(current))
+                {
+                    return true;
+                }
+
+                var parent = Path.GetDirectoryName(current);
+                if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                current = parent;
+            }
+
+            return false;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return true;
         }
     }
 

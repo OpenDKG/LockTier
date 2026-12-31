@@ -921,7 +921,8 @@ public sealed class DnsProxyServer : IAsyncDisposable
         TimeSpan attemptTimeout,
         CancellationToken cancellationToken)
     {
-        if (_httpClient is null)
+        var httpClient = _httpClient;
+        if (httpClient is null)
         {
             return null;
         }
@@ -945,7 +946,7 @@ public sealed class DnsProxyServer : IAsyncDisposable
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(attemptTimeout);
 
-            using var response = await _httpClient
+            using var response = await httpClient
                 .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
                 .ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
