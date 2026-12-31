@@ -334,6 +334,8 @@ public static class WindowsPipeCaller
         return false;
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Path, long StampTicks, long Length), Dictionary<string, string>> ManifestCache = new();
+
     private static bool VerifyPinnedClientHashIfPresent(
         string fullClientPath,
         string fileName,
@@ -350,7 +352,8 @@ public static class WindowsPipeCaller
         var clientDir = Path.GetDirectoryName(fullClientPath);
         var isProtectedDir = !string.IsNullOrWhiteSpace(clientDir) && IsProtectedInstallDirectory(clientDir);
 
-        if (!File.Exists(manifestPath))
+        var manifestInfo = new FileInfo(manifestPath);
+        if (!manifestInfo.Exists)
         {
             // Fail closed for user-writable install paths when the ProgramData pin manifest is missing,
             // unless explicitly allowed by the DEBUG bin\Debug dev opt-in path.
@@ -359,11 +362,29 @@ public static class WindowsPipeCaller
 
         try
         {
-            var json = File.ReadAllText(manifestPath);
-            var hashes = JsonSerializer.Deserialize<Dictionary<string, string>>(json);
-            if (hashes is null || hashes.Count == 0)
+            if ((manifestInfo.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                manifestInfo.Length <= 0 || manifestInfo.Length > 512 * 1024)
             {
-                return isProtectedDir;
+                return false;
+            }
+
+            var manifestKey = (manifestInfo.FullName, manifestInfo.LastWriteTimeUtc.Ticks ^ manifestInfo.CreationTimeUtc.Ticks, manifestInfo.Length);
+            if (!ManifestCache.TryGetValue(manifestKey, out var hashes))
+            {
+                var json = File.ReadAllText(manifestPath);
+                var parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(json);
+                if (parsed is null || parsed.Count == 0)
+                {
+                    return isProtectedDir;
+                }
+
+                if (ManifestCache.Count >= 16)
+                {
+                    ManifestCache.Clear();
+                }
+
+                hashes = parsed;
+                ManifestCache[manifestKey] = hashes;
             }
 
             if (!TryGetManifestEntry(hashes, fileName, out var expectedHex))

@@ -47,15 +47,37 @@ public sealed class ManagedRuleStore
 
     public string? LastLoadError { get; private set; }
 
+    private readonly object _cacheGate = new();
+    private (long Length, long LastWriteTicks)? _cachedStamp;
+    private ManagedRuleState? _cachedState;
+
     public ManagedRuleState Load()
     {
         try
         {
-            if (!File.Exists(_path))
+            var info = new FileInfo(_path);
+            if (!info.Exists)
             {
+                lock (_cacheGate)
+                {
+                    _cachedStamp = null;
+                    _cachedState = null;
+                }
+
                 IsDegraded = false;
                 LastLoadError = null;
                 return new ManagedRuleState();
+            }
+
+            var stamp = (info.Length, info.LastWriteTimeUtc.Ticks);
+            lock (_cacheGate)
+            {
+                if (_cachedState is not null && _cachedStamp == stamp)
+                {
+                    IsDegraded = false;
+                    LastLoadError = null;
+                    return _cachedState with { Rules = [.. _cachedState.Rules] };
+                }
             }
 
             var state = JsonSerializer.Deserialize<ManagedRuleState>(File.ReadAllText(_path), StateJson);
@@ -66,9 +88,7 @@ public sealed class ManagedRuleStore
                 return new ManagedRuleState();
             }
 
-            IsDegraded = false;
-            LastLoadError = null;
-            return state with
+            var normalized = state with
             {
                 Rules = (state.Rules ?? [])
                     .Where(rule => rule.ManagedRuleId != Guid.Empty)
@@ -77,6 +97,16 @@ public sealed class ManagedRuleStore
                         : rule)
                     .ToList(),
             };
+
+            lock (_cacheGate)
+            {
+                _cachedStamp = stamp;
+                _cachedState = normalized;
+            }
+
+            IsDegraded = false;
+            LastLoadError = null;
+            return normalized with { Rules = [.. normalized.Rules] };
         }
         catch (FileNotFoundException)
         {

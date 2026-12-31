@@ -265,11 +265,10 @@ public sealed class HistoryStore : IDisposable
         try
         {
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-            await ExecuteAsync(connection, "PRAGMA busy_timeout=5000;", cancellationToken).ConfigureAwait(false);
-            await ExecuteAsync(connection, "PRAGMA synchronous=NORMAL;", cancellationToken).ConfigureAwait(false);
-            await ExecuteAsync(connection, "PRAGMA temp_store=MEMORY;", cancellationToken).ConfigureAwait(false);
-            await ExecuteAsync(connection, "PRAGMA cache_size=-4000;", cancellationToken).ConfigureAwait(false);
-            await ExecuteAsync(connection, "PRAGMA wal_autocheckpoint=1000;", cancellationToken).ConfigureAwait(false);
+            await ExecuteAsync(
+                connection,
+                "PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-4000; PRAGMA wal_autocheckpoint=1000;",
+                cancellationToken).ConfigureAwait(false);
             return connection;
         }
         catch
