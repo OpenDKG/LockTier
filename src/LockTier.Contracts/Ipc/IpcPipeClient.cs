@@ -47,9 +47,11 @@ public sealed class IpcPipeClient(
                 PipeDirection.InOut,
                 PipeOptions.Asynchronous);
 
-            await pipe.ConnectAsync(
-                (int)(connectTimeout ?? DefaultConnectTimeout).TotalMilliseconds,
-                timeout.Token).ConfigureAwait(false);
+            var connectMs = (int)Math.Clamp(
+                (connectTimeout ?? DefaultConnectTimeout).TotalMilliseconds,
+                1,
+                int.MaxValue);
+            await pipe.ConnectAsync(connectMs, timeout.Token).ConfigureAwait(false);
 
             var envelope = new IpcEnvelope
             {
@@ -72,6 +74,13 @@ public sealed class IpcPipeClient(
                 ?? throw new IpcClientException(
                     IpcErrorCodes.InvalidRequest,
                     "The service returned an empty response.");
+
+            if (response.Id != Guid.Empty && response.Id != envelope.Id)
+            {
+                throw new IpcClientException(
+                    IpcErrorCodes.InvalidRequest,
+                    "The service returned a response with a mismatched request ID.");
+            }
 
             if (!response.Ok)
             {

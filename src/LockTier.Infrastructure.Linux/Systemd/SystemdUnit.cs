@@ -140,10 +140,21 @@ public static class SystemdUnit
     }
 
     /// <summary>Quotes a path for a unit directive (systemd unquotes C-style escapes inside double quotes).</summary>
-    private static string Q(string value) =>
-        value.Any(character => char.IsWhiteSpace(character) || character is '"' or '\\')
-            ? "\"" + value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal) + "\""
-            : value;
+    private static string Q(string value)
+    {
+        if (value.Contains('\r') || value.Contains('\n'))
+        {
+            throw new ArgumentException("Systemd unit directive values must not contain CR or LF characters.", nameof(value));
+        }
+
+        var escapedSpecifiers = value
+            .Replace("%", "%%", StringComparison.Ordinal)
+            .Replace("$", "$$", StringComparison.Ordinal);
+
+        return escapedSpecifiers.Any(character => char.IsWhiteSpace(character) || character is '"' or '\\')
+            ? "\"" + escapedSpecifiers.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal) + "\""
+            : escapedSpecifiers;
+    }
 
     /// <summary>Value of <c>ExecStart=</c> in a unit file (first unquoted token), or null.</summary>
     public static string? ReadExecStart(string unitText)
@@ -160,11 +171,34 @@ public static class SystemdUnit
             var value = line["ExecStart=".Length..].Trim();
             if (value.StartsWith('"'))
             {
-                var end = value.IndexOf('"', 1);
-                return end < 0 ? null : value[1..end].Replace("\\\"", "\"", StringComparison.Ordinal).Replace("\\\\", "\\", StringComparison.Ordinal);
+                var sb = new System.Text.StringBuilder(value.Length);
+                var closed = false;
+                for (var i = 1; i < value.Length; i++)
+                {
+                    var ch = value[i];
+                    if (ch == '\\' && i + 1 < value.Length)
+                    {
+                        sb.Append(value[++i]);
+                        continue;
+                    }
+
+                    if (ch == '"')
+                    {
+                        closed = true;
+                        break;
+                    }
+
+                    sb.Append(ch);
+                }
+
+                return closed
+                    ? sb.ToString().Replace("%%", "%", StringComparison.Ordinal).Replace("$$", "$", StringComparison.Ordinal)
+                    : null;
             }
 
-            return value.Split(' ', 2)[0];
+            return value.Split(' ', 2)[0]
+                .Replace("%%", "%", StringComparison.Ordinal)
+                .Replace("$$", "$", StringComparison.Ordinal);
         }
 
         return null;

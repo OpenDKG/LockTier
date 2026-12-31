@@ -13,19 +13,56 @@ $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $ProgressPreference = 'SilentlyContinue'
 
+$pinnedTag = $null
 $apiUrl = if ($Version -eq 'latest') {
     "https://api.github.com/repos/$Repo/releases/latest"
 } else {
-    $tag = if ($Version.StartsWith('v')) { $Version } else { "v$Version" }
-    "https://api.github.com/repos/$Repo/releases/tags/$tag"
+    $pinnedTag = if ($Version.StartsWith('v')) { $Version } else { "v$Version" }
+    "https://api.github.com/repos/$Repo/releases/tags/$pinnedTag"
 }
 
 Write-Host "[LockTier CLI] Fetching release metadata from $Repo ($Version)..." -ForegroundColor Cyan
 $headers = @{ 'User-Agent' = 'LockTier-CLI-Installer/2.0' }
 $release = Invoke-RestMethod -Uri $apiUrl -Headers $headers
+if ($pinnedTag -and ([string]$release.tag_name -ne $pinnedTag)) {
+    throw "Release tag mismatch: requested $pinnedTag, but API returned '$($release.tag_name)'."
+}
 $asset = $release.assets | Where-Object { $_.name -eq 'locktier-cli-win-x64.zip' } | Select-Object -First 1
 if (-not $asset) {
     throw "Release $($release.tag_name) does not contain locktier-cli-win-x64.zip."
+}
+
+function Assert-NotReparsePoint {
+    param([Parameter(Mandatory)][string]$Path)
+    $current = [System.IO.Path]::GetFullPath($Path)
+    while (-not [string]::IsNullOrWhiteSpace($current)) {
+        if (Test-Path -LiteralPath $current) {
+            $item = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
+            if ($item -and (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+                throw "Refusing to operate through a symbolic link or NTFS junction: $current"
+            }
+        }
+        $parent = Split-Path -Parent $current
+        if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $current) { break }
+        $current = $parent
+    }
+}
+
+function Test-SemVerLessThan {
+    param(
+        [Parameter(Mandatory)][string]$Candidate,
+        [Parameter(Mandatory)][string]$Installed
+    )
+    $a = (($Candidate -replace '^v', '') -split '[-+]')[0]
+    $b = (($Installed -replace '^v', '') -split '[-+]')[0]
+    $pa = $a -split '\.'
+    $pb = $b -split '\.'
+    for ($i = 0; $i -lt 3; $i++) {
+        $va = if ($i -lt $pa.Length) { [int]$pa[$i] } else { 0 }
+        $vb = if ($i -lt $pb.Length) { [int]$pb[$i] } else { 0 }
+        if ($va -ne $vb) { return ($va -lt $vb) }
+    }
+    return $false
 }
 
 function Test-LockTierReleaseSignature {
@@ -79,11 +116,23 @@ function Test-LockTierReleaseSignature {
         } finally { $ecdsa.Dispose() }
     } finally { $key.Dispose() }
 
-    $firstLine = (Get-Content -LiteralPath $SumsPath -TotalCount 1).Trim()
-    if ($firstLine -ne "# locktier-release: $ExpectedTag") {
-        throw "Release tag binding mismatch: expected '# locktier-release: $ExpectedTag', got '$firstLine'."
+    $allLines = Get-Content -LiteralPath $SumsPath
+    $headerMatches = @($allLines | ForEach-Object {
+        $t = $_.Trim("`r", ' ', "`t")
+        if ($t -match '^#\s*locktier-release:\s*(\S+)$') { $Matches[1] }
+    } | Where-Object { $_ })
+    if ($headerMatches.Count -eq 0) {
+        throw "Signed SHA256SUMS.txt is missing the required '# locktier-release: $ExpectedTag' header."
+    }
+    if ($headerMatches.Count -gt 1) {
+        throw "Signed SHA256SUMS.txt contains duplicate '# locktier-release:' headers ($($headerMatches.Count)). Refusing install."
+    }
+    if ($headerMatches[0] -ne $ExpectedTag) {
+        throw "Release tag binding mismatch: expected '# locktier-release: $ExpectedTag', got '# locktier-release: $($headerMatches[0])'."
     }
 }
+
+Assert-NotReparsePoint -Path $InstallDir
 
 $sumsAsset = $release.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' } | Select-Object -First 1
 $sigAsset = $release.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt.sig' } | Select-Object -First 1
@@ -91,20 +140,34 @@ $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("locktier-cli-install-" +
 New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
 
 try {
-    $zipPath = Join-Path $tmpDir $asset.name
-    Write-Host "[LockTier CLI] Downloading $($asset.name) ($($release.tag_name))..." -ForegroundColor Cyan
-    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath -Headers $headers -UseBasicParsing
-
     if (-not $sumsAsset -or -not $sigAsset) {
         throw "Release $($release.tag_name) is missing SHA256SUMS.txt or SHA256SUMS.txt.sig. Refusing unverified install."
     }
 
+    # Step 1: Download & verify ECDSA-signed SHA256SUMS.txt BEFORE downloading the binary archive.
     $sumsPath = Join-Path $tmpDir 'SHA256SUMS.txt'
     $sigPath = Join-Path $tmpDir 'SHA256SUMS.txt.sig'
     Invoke-WebRequest -Uri $sumsAsset.browser_download_url -OutFile $sumsPath -Headers $headers -UseBasicParsing
     Invoke-WebRequest -Uri $sigAsset.browser_download_url -OutFile $sigPath -Headers $headers -UseBasicParsing
-    Test-LockTierReleaseSignature -SumsPath $sumsPath -SigPath $sigPath -ExpectedTag ([string]$release.tag_name)
-    Write-Host "[LockTier CLI] ECDSA P-256 release signature and tag binding ($($release.tag_name)) verified." -ForegroundColor Green
+    $expectedTag = if ($pinnedTag) { $pinnedTag } else { [string]$release.tag_name }
+    Test-LockTierReleaseSignature -SumsPath $sumsPath -SigPath $sigPath -ExpectedTag $expectedTag
+    Write-Host "[LockTier CLI] ECDSA P-256 release signature and single tag binding ($expectedTag) verified." -ForegroundColor Green
+
+    # Step 2: Anti-downgrade check when 'latest' is requested against an existing locktier.exe.
+    if ($Version -eq 'latest') {
+        $existingExe = Join-Path $InstallDir 'locktier.exe'
+        if (Test-Path -LiteralPath $existingExe) {
+            Assert-NotReparsePoint -Path $existingExe
+            $existingOut = (& $existingExe --version 2>$null | Out-String)
+            if ($existingOut -match '([0-9]+\.[0-9]+\.[0-9]+)') {
+                $installedVer = $Matches[1]
+                if (Test-SemVerLessThan -Candidate ([string]$release.tag_name) -Installed $installedVer) {
+                    throw "Refusing downgrade under 'latest': installed locktier is v$installedVer, server offered $($release.tag_name). Pass -Version $($release.tag_name) explicitly to downgrade."
+                }
+            }
+        }
+    }
+
     $expectedLine = Get-Content $sumsPath |
         ForEach-Object { $_.Trim("`r", ' ', "`t") } |
         Where-Object { $_ -match '^[0-9a-fA-F]{64}\s+\*?locktier-cli-win-x64\.zip$' } |
@@ -113,6 +176,11 @@ try {
         throw "SHA256SUMS.txt does not contain a checksum entry for $($asset.name). Refusing unverified install."
     }
 
+    # Step 3: Only now download and hash-verify the binary archive.
+    $zipPath = Join-Path $tmpDir $asset.name
+    Write-Host "[LockTier CLI] Downloading $($asset.name) ($($release.tag_name))..." -ForegroundColor Cyan
+    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath -Headers $headers -UseBasicParsing
+
     $expectedHash = ($expectedLine -split '\s+')[0].Trim().ToLowerInvariant()
     $actualHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($actualHash -ine $expectedHash) {
@@ -120,6 +188,7 @@ try {
     }
     Write-Host "[LockTier CLI] SHA-256 verified ($actualHash)." -ForegroundColor Green
 
+    Assert-NotReparsePoint -Path $InstallDir
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $fullInstallDir = [System.IO.Path]::GetFullPath($InstallDir).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
@@ -201,16 +270,30 @@ public static extern IntPtr SendMessageTimeout(
     $exePath = Join-Path $InstallDir 'locktier.exe'
     Write-Host "[LockTier CLI] Installed to $exePath (profile=$Profile)" -ForegroundColor Green
     & $exePath version
-    if ($Profile -in @('ai-only', 'ai-devsecops')) {
-        $profileDir = Join-Path $env:LOCALAPPDATA 'LockTier'
-        New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
-        [System.IO.File]::WriteAllText(
-            (Join-Path $profileDir 'install-profile.json'),
-            '{"profile":"ai-only","agentHooksInstalled":true,"neuralEnabled":true,"enterpriseProvisioned":false}',
-            [System.Text.UTF8Encoding]::new($false))
+
+    $profileDir = Join-Path $env:LOCALAPPDATA 'LockTier'
+    Assert-NotReparsePoint -Path $profileDir
+    New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
+    $profilePath = Join-Path $profileDir 'install-profile.json'
+    Assert-NotReparsePoint -Path $profilePath
+    $normProfile = if ($Profile -in @('ai-only', 'ai-devsecops')) { 'ai-only' } elseif ($Profile -in @('web3', 'web3-shield')) { 'web3-shield' } else { 'standard' }
+    $hooksEnabled = ($normProfile -in @('ai-only', 'web3-shield'))
+    $profileJson = [ordered]@{
+        schemaVersion = 1
+        profile = $normProfile
+        appliedUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        firewallShieldEnabled = $false
+        privacyShieldEnabled = $false
+        agentHooksInstalled = $hooksEnabled
+        neuralEnabled = $hooksEnabled
+        enterpriseProvisioned = $false
+    } | ConvertTo-Json -Depth 3
+    [System.IO.File]::WriteAllText($profilePath, $profileJson, [System.Text.UTF8Encoding]::new($false))
+
+    if ($normProfile -eq 'ai-only') {
         Write-Host "[LockTier AI DevSecOps] Zero-conflict AI-only profile ready (OS Firewall & DNS untouched)." -ForegroundColor Cyan
         Write-Host "Next steps: locktier scan-org .  |  locktier vault list  |  locktier gateway --redact --pii-dlp" -ForegroundColor Cyan
-    } elseif ($Profile -in @('web3', 'web3-shield')) {
+    } elseif ($normProfile -eq 'web3-shield') {
         Write-Host "[LockTier Web3 Shield] Endpoint & Vault CLI profile ready." -ForegroundColor Cyan
         Write-Host "Next steps: locktier clipboard-check  |  locktier harden  |  locktier vault list" -ForegroundColor Cyan
     } else {

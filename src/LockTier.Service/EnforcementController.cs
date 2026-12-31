@@ -457,34 +457,55 @@ public sealed class EnforcementController
         return (EnforcementBoundaryKind.HostHook, EnforcementReceiptResult.Detected);
     }
 
+    private const long MaxPolicyFileBytes = 1024 * 1024;
+
     private CachedPolicy LoadPolicy()
     {
+        if (LockTier.Contracts.PathSafety.IsReparsePointInPath(_policyPath))
+        {
+            return Remember(new CachedPolicy(
+                DateTime.MinValue, 0, false, null, null,
+                "Refusing to load policy through a symbolic link or reparse point.", "0", "0"));
+        }
+
         if (!File.Exists(_policyPath))
         {
             return Remember(new CachedPolicy(
                 DateTime.MinValue, 0, false, null, null, null, "0", "0"));
         }
 
-        var info = new FileInfo(_policyPath);
-        lock (_gate)
-        {
-            if (_cached is { } cached &&
-                cached.LastWriteUtc == info.LastWriteTimeUtc &&
-                cached.Length == info.Length)
-            {
-                return cached;
-            }
-        }
-
+        var lastWriteUtc = DateTime.MinValue;
+        long length = 0;
         try
         {
-            var json = File.ReadAllText(_policyPath);
+            using var stream = new FileStream(_policyPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            length = stream.Length;
+            lastWriteUtc = File.GetLastWriteTimeUtc(_policyPath);
+            lock (_gate)
+            {
+                if (_cached is { } cached &&
+                    cached.LastWriteUtc == lastWriteUtc &&
+                    cached.Length == length)
+                {
+                    return cached;
+                }
+            }
+
+            if (length > MaxPolicyFileBytes)
+            {
+                return Remember(new CachedPolicy(
+                    lastWriteUtc, length, false, null, null,
+                    $"Policy file exceeds {MaxPolicyFileBytes} byte limit.", "0", "0"));
+            }
+
+            using var reader = new StreamReader(stream, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            var json = reader.ReadToEnd();
             var digest = EnforcementReceiptV1.ComputePolicyRevisionHash(json);
             var envelope = JsonSerializer.Deserialize<PolicyEnvelope>(json, IpcJson.Options);
             if (envelope is null)
             {
                 return Remember(new CachedPolicy(
-                    info.LastWriteTimeUtc, info.Length, false, null, null,
+                    lastWriteUtc, length, false, null, null,
                     "Policy file is empty or invalid.", "0", digest));
             }
 
@@ -495,26 +516,26 @@ public sealed class EnforcementController
             if (!envelope.Enabled)
             {
                 return Remember(new CachedPolicy(
-                    info.LastWriteTimeUtc, info.Length, false, envelope.Policy, null, null, revision, digest));
+                    lastWriteUtc, length, false, envelope.Policy, null, null, revision, digest));
             }
 
             var problems = EnforcementPolicyValidator.Validate(envelope.Policy);
             if (problems.Count > 0)
             {
                 return Remember(new CachedPolicy(
-                    info.LastWriteTimeUtc, info.Length, false, null, null,
+                    lastWriteUtc, length, false, null, null,
                     string.Join("; ", problems), revision, digest));
             }
 
             var evaluator = new EnforcementPolicyEvaluator(envelope.Policy);
             return Remember(new CachedPolicy(
-                info.LastWriteTimeUtc, info.Length, true, envelope.Policy, evaluator, null, revision, digest));
+                lastWriteUtc, length, true, envelope.Policy, evaluator, null, revision, digest));
         }
         catch (Exception exception) when (exception is
                      IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
             return Remember(new CachedPolicy(
-                info.LastWriteTimeUtc, info.Length, false, null, null, exception.Message, "0", "0"));
+                lastWriteUtc, length, false, null, null, exception.Message, "0", "0"));
         }
     }
 

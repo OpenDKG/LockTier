@@ -39,7 +39,11 @@ public static class PipeClientIdentity
 
         var imagePath = TryGetProcessImagePath(process);
 
-        if (!OpenProcessToken(process, TokenQuery, out var token))
+        // Prefer binding the client's security token directly to the pipe handle via
+        // ImpersonateNamedPipeClient + OpenThreadToken (eliminates PID-reuse TOCTOU),
+        // falling back to OpenProcessToken only if impersonation is disallowed.
+        SafeAccessTokenHandle? token = TryOpenPipeClientToken(pipe);
+        if (token is null && !OpenProcessToken(process, TokenQuery, out token))
         {
             return (null, imagePath, false);
         }
@@ -102,24 +106,62 @@ public static class PipeClientIdentity
         }
     }
 
-    private static string? TryGetProcessImagePath(SafeProcessHandle process)
+    private static SafeAccessTokenHandle? TryOpenPipeClientToken(SafePipeHandle pipe)
     {
-        var capacity = 1024;
-        var buffer = new char[capacity];
-        if (!QueryFullProcessImageNameW(process, 0, buffer, ref capacity) || capacity <= 0)
+        if (!ImpersonateNamedPipeClient(pipe))
         {
             return null;
         }
 
-        return new string(buffer, 0, capacity);
+        try
+        {
+            return OpenThreadToken(GetCurrentThread(), TokenQuery, openAsSelf: true, out var threadToken)
+                ? threadToken
+                : null;
+        }
+        finally
+        {
+            _ = RevertToSelf();
+        }
     }
 
+    private static string? TryGetProcessImagePath(SafeProcessHandle process)
+    {
+        const int errorInsufficientBuffer = 122;
+        var capacity = 1024;
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var buffer = new char[capacity];
+            var size = capacity;
+            if (QueryFullProcessImageNameW(process, 0, buffer, ref size) && size > 0)
+            {
+                return new string(buffer, 0, size);
+            }
+
+            if (Marshal.GetLastWin32Error() != errorInsufficientBuffer || capacity >= 32768)
+            {
+                return null;
+            }
+
+            capacity = Math.Min(capacity * 4, 32768);
+        }
+
+        return null;
+    }
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint clientProcessId);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern SafeProcessHandle OpenProcess(uint desiredAccess, bool inheritHandle, uint processId);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentThread();
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool QueryFullProcessImageNameW(
         SafeProcessHandle processHandle,
@@ -127,12 +169,30 @@ public static class PipeClientIdentity
         [Out] char[] exeName,
         ref int size);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool ImpersonateNamedPipeClient(SafePipeHandle namedPipe);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool RevertToSelf();
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenThreadToken(
+        IntPtr threadHandle,
+        uint desiredAccess,
+        [MarshalAs(UnmanagedType.Bool)] bool openAsSelf,
+        out SafeAccessTokenHandle tokenHandle);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool OpenProcessToken(
         SafeProcessHandle processHandle,
         uint desiredAccess,
         out SafeAccessTokenHandle tokenHandle);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool GetTokenInformation(
         SafeAccessTokenHandle tokenHandle,

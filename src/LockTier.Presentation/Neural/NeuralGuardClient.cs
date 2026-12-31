@@ -936,13 +936,17 @@ public sealed class NeuralGuardClient : IDisposable
         try
         {
             using var req = CreateRequest(HttpMethod.Get, "/health", null);
-            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 return new NeuralGuardHealth(false, "", 0, 0, 0f, $"HTTP {(int)resp.StatusCode}");
             }
 
-            var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var json = await ReadBoundedResponseStringAsync(resp.Content, 64 * 1024, ct).ConfigureAwait(false);
+            if (json is null)
+            {
+                return new NeuralGuardHealth(false, "", 0, 0, 0f, "Oversized /health response");
+            }
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
             var schemaVersion = root.TryGetProperty("schemaVersion", out var sv) &&
@@ -1215,11 +1219,16 @@ public sealed class NeuralGuardClient : IDisposable
             if (localScore is null) return null;
 
             // In a tight local pre-execution budget (<= 150ms), return localScore directly rather than
-            // allocating a cold client and blocking on a remote TLS handshake to guard.opendkg.org.
+            // blocking on a remote TLS handshake to guard.opendkg.org.
             if (localScore.EscalationPayload is not null && timeoutMs >= 300)
             {
-                using var helperClient = new NeuralGuardClient();
-                return await helperClient.TryEscalateToEdgeJudgeAsync(localScore, ct: linked.Token).ConfigureAwait(false);
+                return await TryEscalateToEdgeJudgeCoreAsync(
+                    localScore,
+                    settingsStore ?? new NeuralGuardSettingsStore(),
+                    handlerFactoryForTests: null,
+                    endpointOverride: null,
+                    licenseKeyOverride: null,
+                    ct: linked.Token).ConfigureAwait(false);
             }
 
             return localScore;
@@ -2307,8 +2316,52 @@ public sealed class NeuralGuardClient : IDisposable
     /// (zero file paths, zero commands, zero user data) to the stateless Edge Neural Judge.
     /// Fails safe to the local Stage-1 verdict on offline mode, rate-limit (429), timeout, or error.
     /// </summary>
-    public async Task<NeuralScoreResult> TryEscalateToEdgeJudgeAsync(
+    private static readonly HttpClient SharedEdgeJudgeHttpClient = CreateSharedExternalClient(
+        connectTimeout: TimeSpan.FromMilliseconds(1500),
+        requestTimeout: EdgeJudgeTimeout,
+        useProxy: false);
+
+    private static readonly HttpClient SharedCatalogHttpClient = CreateSharedExternalClient(
+        connectTimeout: TimeSpan.FromSeconds(5),
+        requestTimeout: TimeSpan.FromSeconds(8),
+        useProxy: true);
+
+    private static readonly HttpClient SharedTelemetryHttpClient = CreateSharedExternalClient(
+        connectTimeout: TimeSpan.FromSeconds(4),
+        requestTimeout: TimeSpan.FromSeconds(5),
+        useProxy: true);
+
+    private static readonly HttpClient SharedBundleDownloadHttpClient = CreateSharedExternalClient(
+        connectTimeout: TimeSpan.FromSeconds(10),
+        requestTimeout: TimeSpan.FromSeconds(60),
+        useProxy: true);
+
+    private static HttpClient CreateSharedExternalClient(TimeSpan connectTimeout, TimeSpan requestTimeout, bool useProxy)
+    {
+        var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            UseProxy = useProxy,
+            ConnectTimeout = connectTimeout,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        };
+        var client = new HttpClient(handler, disposeHandler: true) { Timeout = requestTimeout };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd(
+            $"LockTier-NeuralGuard/{typeof(NeuralGuardClient).Assembly.GetName().Version?.ToString(3) ?? "1.4.0"}");
+        return client;
+    }
+
+    public Task<NeuralScoreResult> TryEscalateToEdgeJudgeAsync(
         NeuralScoreResult localScore,
+        string? endpointOverride = null,
+        string? licenseKeyOverride = null,
+        CancellationToken ct = default) =>
+        TryEscalateToEdgeJudgeCoreAsync(localScore, _settingsStore, EdgeJudgeHandlerFactoryForTests, endpointOverride, licenseKeyOverride, ct);
+
+    private static async Task<NeuralScoreResult> TryEscalateToEdgeJudgeCoreAsync(
+        NeuralScoreResult localScore,
+        NeuralGuardSettingsStore settingsStore,
+        Func<HttpMessageHandler>? handlerFactoryForTests = null,
         string? endpointOverride = null,
         string? licenseKeyOverride = null,
         CancellationToken ct = default)
@@ -2323,7 +2376,7 @@ public sealed class NeuralGuardClient : IDisposable
             return localScore with { EscalationPayload = null };
         }
 
-        var settings = _settingsStore.Load();
+        var settings = settingsStore.Load();
         if (!CanUseEdgeJudge(settings, out _))
         {
             return localScore with { EscalationPayload = null };
@@ -2352,42 +2405,52 @@ public sealed class NeuralGuardClient : IDisposable
 
         try
         {
-            using var handler = EdgeJudgeHandlerFactoryForTests?.Invoke() ?? new SocketsHttpHandler
+            var customHandler = handlerFactoryForTests?.Invoke();
+            HttpClient? ephemeralClient = null;
+            HttpClient client;
+            if (customHandler is not null)
             {
-                AllowAutoRedirect = false,
-                UseProxy = false,
-                ConnectTimeout = TimeSpan.FromMilliseconds(1500),
-            };
-            using var client = new HttpClient(handler, disposeHandler: true)
+                ephemeralClient = new HttpClient(customHandler, disposeHandler: true)
+                {
+                    Timeout = EdgeJudgeTimeout,
+                };
+                ephemeralClient.DefaultRequestHeaders.UserAgent.ParseAdd(
+                    $"LockTier-NeuralGuard/{typeof(NeuralGuardClient).Assembly.GetName().Version?.ToString(3) ?? "1.4.0"}");
+                client = ephemeralClient;
+            }
+            else
             {
-                Timeout = EdgeJudgeTimeout,
-            };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd($"LockTier-NeuralGuard/{typeof(NeuralGuardClient).Assembly.GetName().Version?.ToString(3) ?? "1.4.0"}");
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(EdgeJudgeTimeout);
-
-            var rawLicense = !string.IsNullOrWhiteSpace(licenseKeyOverride)
-                ? licenseKeyOverride.Trim()
-                : TryLoadRawEnterpriseLicenseKey();
-            if (!string.IsNullOrWhiteSpace(rawLicense) &&
-                rawLicense.StartsWith("islic1.", StringComparison.Ordinal) &&
-                rawLicense.Length <= 8192 &&
-                IsAllowedEdgeLicenseHost(uri))
-            {
-                client.DefaultRequestHeaders.TryAddWithoutValidation("X-LockTier-License", rawLicense);
+                client = SharedEdgeJudgeHttpClient;
             }
 
-            var payloadJson = JsonSerializer.Serialize(new
+            try
             {
-                encoderVersion = string.IsNullOrWhiteSpace(esc.EncoderVersion) ? "1.1.0" : esc.EncoderVersion.Trim(),
-                embeddingsBase64 = esc.EmbeddingsBase64,
-                scales = esc.Scales,
-                dts = esc.Dts,
-            }, JsonOptions);
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeoutCts.CancelAfter(EdgeJudgeTimeout);
 
-            using var content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
-            using var request = new HttpRequestMessage(HttpMethod.Post, uri) { Content = content };
-            using var resp = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+                var rawLicense = !string.IsNullOrWhiteSpace(licenseKeyOverride)
+                    ? licenseKeyOverride.Trim()
+                    : TryLoadRawEnterpriseLicenseKey();
+
+                var payloadJson = JsonSerializer.Serialize(new
+                {
+                    encoderVersion = string.IsNullOrWhiteSpace(esc.EncoderVersion) ? "1.1.0" : esc.EncoderVersion.Trim(),
+                    embeddingsBase64 = esc.EmbeddingsBase64,
+                    scales = esc.Scales,
+                    dts = esc.Dts,
+                }, JsonOptions);
+
+                using var content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
+                using var request = new HttpRequestMessage(HttpMethod.Post, uri) { Content = content };
+                if (!string.IsNullOrWhiteSpace(rawLicense) &&
+                    rawLicense.StartsWith("islic1.", StringComparison.Ordinal) &&
+                    rawLicense.Length <= 8192 &&
+                    IsAllowedEdgeLicenseHost(uri))
+                {
+                    request.Headers.TryAddWithoutValidation("X-LockTier-License", rawLicense);
+                }
+
+                using var resp = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 return localScore with { EscalationPayload = null };
@@ -2467,17 +2530,22 @@ public sealed class NeuralGuardClient : IDisposable
                 }
             }
 
-            return new NeuralScoreResult(
-                RiskScore: edgeRisk,
-                Advisory: edgeAdv,
-                HighConfidence: edgeHigh,
-                Family: edgeFamily,
-                Concepts: edgeConcepts.Count > 0 ? edgeConcepts : localScore.Concepts,
-                LatencyMs: localScore.LatencyMs,
-                EscalationPayload: null,
-                EdgeVerified: true,
-                EdgeJudgeVersion: edgeVer,
-                EdgeTier: edgeTier);
+                return new NeuralScoreResult(
+                    RiskScore: edgeRisk,
+                    Advisory: edgeAdv,
+                    HighConfidence: edgeHigh,
+                    Family: edgeFamily,
+                    Concepts: edgeConcepts.Count > 0 ? edgeConcepts : localScore.Concepts,
+                    LatencyMs: localScore.LatencyMs,
+                    EscalationPayload: null,
+                    EdgeVerified: true,
+                    EdgeJudgeVersion: edgeVer,
+                    EdgeTier: edgeTier);
+            }
+            finally
+            {
+                ephemeralClient?.Dispose();
+            }
         }
         catch
         {
@@ -2542,9 +2610,7 @@ public sealed class NeuralGuardClient : IDisposable
 
         try
         {
-            using var handler = new SocketsHttpHandler { AllowAutoRedirect = false, ConnectTimeout = TimeSpan.FromSeconds(5) };
-            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd($"LockTier-NeuralGuard/{typeof(NeuralGuardClient).Assembly.GetName().Version?.ToString(3) ?? "1.4.0"}");
+            var client = SharedCatalogHttpClient;
 
             foreach (var candidateUrl in candidateUrls)
             {
@@ -2563,14 +2629,14 @@ public sealed class NeuralGuardClient : IDisposable
 
                 try
                 {
-                    using var resp = await client.GetAsync(uri, ct).ConfigureAwait(false);
+                    using var resp = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
                     if (!resp.IsSuccessStatusCode)
                     {
                         continue;
                     }
 
-                    var raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                    if (raw.Length > 8192)
+                    var raw = await ReadBoundedResponseStringAsync(resp.Content, 8192, ct).ConfigureAwait(false);
+                    if (raw is null)
                     {
                         continue;
                     }
@@ -2788,13 +2854,7 @@ public sealed class NeuralGuardClient : IDisposable
 
         try
         {
-            using var handler = new SocketsHttpHandler
-            {
-                AllowAutoRedirect = false,
-                ConnectTimeout = TimeSpan.FromSeconds(4),
-            };
-            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(5) };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd($"LockTier-NeuralGuard/{typeof(NeuralGuardClient).Assembly.GetName().Version?.ToString(3) ?? "1.4.0"}");
+            var client = SharedTelemetryHttpClient;
             var json = JsonSerializer.Serialize(new
             {
                 family = signal.Family,
@@ -2875,13 +2935,7 @@ public sealed class NeuralGuardClient : IDisposable
         Directory.CreateDirectory(stagingDir);
         try
         {
-            using var dlHandler = new SocketsHttpHandler
-            {
-                AllowAutoRedirect = false,
-                ConnectTimeout = TimeSpan.FromSeconds(10),
-            };
-            using var dlHttp = new HttpClient(dlHandler) { Timeout = TimeSpan.FromSeconds(60) };
-            dlHttp.DefaultRequestHeaders.UserAgent.ParseAdd($"LockTier-NeuralGuard/{typeof(NeuralGuardClient).Assembly.GetName().Version?.ToString(3) ?? "1.4.0"}");
+            var dlHttp = SharedBundleDownloadHttpClient;
 
             const long maxArtifactBytes = 16 * 1024 * 1024;
             async Task<(bool Ok, string? Error)> DownloadArtifactAsync(string fileName)
@@ -3264,5 +3318,23 @@ public sealed class NeuralGuardClient : IDisposable
         _queue.Writer.TryComplete();
         Stop();
         _http.Dispose();
+        var acquired = false;
+        try
+        {
+            acquired = _lifecycleGate.Wait(TimeSpan.FromSeconds(1));
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+        finally
+        {
+            if (acquired)
+            {
+                try { _lifecycleGate.Release(); } catch { }
+            }
+
+            try { _lifecycleGate.Dispose(); } catch { }
+        }
     }
 }

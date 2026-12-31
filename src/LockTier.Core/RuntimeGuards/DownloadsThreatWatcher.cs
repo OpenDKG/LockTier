@@ -206,6 +206,7 @@ public sealed class DownloadsThreatWatcher : IDisposable
 
         _ = Task.Run(async () =>
         {
+            Interlocked.Increment(ref _activeHashTasks);
             var acquired = false;
             try
             {
@@ -247,6 +248,11 @@ public sealed class DownloadsThreatWatcher : IDisposable
                 {
                     try { _hashSemaphore.Release(); } catch { }
                 }
+
+                if (Interlocked.Decrement(ref _activeHashTasks) == 0 && _disposed)
+                {
+                    TryDisposeHashSemaphore();
+                }
             }
         }, disposeToken);
     }
@@ -263,6 +269,17 @@ public sealed class DownloadsThreatWatcher : IDisposable
 
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         return string.IsNullOrWhiteSpace(home) ? null : Path.Combine(home, "Downloads");
+    }
+
+    private int _activeHashTasks;
+    private int _hashSemaphoreDisposed;
+
+    private void TryDisposeHashSemaphore()
+    {
+        if (Interlocked.Exchange(ref _hashSemaphoreDisposed, 1) == 0)
+        {
+            try { _hashSemaphore.Dispose(); } catch { }
+        }
     }
 
     public void Dispose()
@@ -285,5 +302,9 @@ public sealed class DownloadsThreatWatcher : IDisposable
 
         try { _disposeCts.Cancel(); } catch { }
         try { _disposeCts.Dispose(); } catch { }
+        if (Volatile.Read(ref _activeHashTasks) == 0)
+        {
+            TryDisposeHashSemaphore();
+        }
     }
 }

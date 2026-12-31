@@ -158,13 +158,17 @@ public sealed partial class AiHarnessPrivacySectionViewModel : ObservableObject
         try
         {
             var client = httpClient ?? SharedGatewayStatsHttpClient;
-            using var response = await client.GetAsync(healthUri, cancellationToken).ConfigureAwait(false);
+            using var response = await client
+                .GetAsync(healthUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                .ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 return false;
             }
 
-            var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var json = await LockTier.Contracts.Http.BoundedHttpContentReader
+                .ReadStringBoundedAsync(response, LockTier.Contracts.Http.BoundedHttpContentReader.DefaultJsonMaxBytes, cancellationToken)
+                .ConfigureAwait(false);
             using var doc = JsonDocument.Parse(json);
             if (!doc.RootElement.TryGetProperty("stats", out var stats) ||
                 stats.ValueKind != JsonValueKind.Object)

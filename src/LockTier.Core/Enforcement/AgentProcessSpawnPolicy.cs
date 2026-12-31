@@ -429,30 +429,51 @@ public static class AgentProcessSpawnPolicy
         }
 
         // 2. Python pip / uv isolated build environments (`pip-build-env-*`, `uv-*`)
-        if (image.Contains("\\pip-build-env-", StringComparison.OrdinalIgnoreCase) ||
-            image.Contains("/pip-build-env-", StringComparison.OrdinalIgnoreCase) ||
-            image.Contains("\\uv-", StringComparison.OrdinalIgnoreCase) ||
-            image.Contains("/uv-", StringComparison.OrdinalIgnoreCase))
+        if ((parentName.Equals("pip", StringComparison.OrdinalIgnoreCase) ||
+             parentName.Equals("pip3", StringComparison.OrdinalIgnoreCase) ||
+             parentName.Equals("pip.exe", StringComparison.OrdinalIgnoreCase) ||
+             parentName.Equals("python", StringComparison.OrdinalIgnoreCase) ||
+             parentName.Equals("python3", StringComparison.OrdinalIgnoreCase) ||
+             parentName.Equals("python.exe", StringComparison.OrdinalIgnoreCase) ||
+             parentName.Equals("uv", StringComparison.OrdinalIgnoreCase) ||
+             parentName.Equals("uv.exe", StringComparison.OrdinalIgnoreCase)) &&
+            (image.Contains("\\pip-build-env-", StringComparison.OrdinalIgnoreCase) ||
+             image.Contains("/pip-build-env-", StringComparison.OrdinalIgnoreCase) ||
+             image.Contains("\\uv-", StringComparison.OrdinalIgnoreCase) ||
+             image.Contains("/uv-", StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }
 
         // 3. .NET / MSBuild temp exec wrappers (`tmp*.exec.cmd`) and single-file extraction cache (`.net/*`)
-        if ((childName.StartsWith("tmp", StringComparison.OrdinalIgnoreCase) &&
-             childName.EndsWith(".exec.cmd", StringComparison.OrdinalIgnoreCase)) ||
-            image.Contains("\\.net\\", StringComparison.OrdinalIgnoreCase) ||
-            image.Contains("/.net/", StringComparison.OrdinalIgnoreCase))
+        if ((parentName.Equals("dotnet", StringComparison.OrdinalIgnoreCase) ||
+             parentName.Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase) ||
+             parentName.Equals("msbuild", StringComparison.OrdinalIgnoreCase) ||
+             parentName.Equals("msbuild.exe", StringComparison.OrdinalIgnoreCase)) &&
+            ((childName.StartsWith("tmp", StringComparison.OrdinalIgnoreCase) &&
+              childName.EndsWith(".exec.cmd", StringComparison.OrdinalIgnoreCase)) ||
+             image.Contains("\\.net\\", StringComparison.OrdinalIgnoreCase) ||
+             image.Contains("/.net/", StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }
 
         // 4. CMake / Autoconf / Cargo temp compiler probes & build scripts (`CMakeTmp`, `conftest`, `cargo-*`)
-        if (image.Contains("\\cmaketmp\\", StringComparison.OrdinalIgnoreCase) ||
-            image.Contains("/cmaketmp/", StringComparison.OrdinalIgnoreCase) ||
-            image.Contains("\\conftest", StringComparison.OrdinalIgnoreCase) ||
-            image.Contains("/conftest", StringComparison.OrdinalIgnoreCase) ||
-            image.Contains("\\cargo-", StringComparison.OrdinalIgnoreCase) ||
-            image.Contains("/cargo-", StringComparison.OrdinalIgnoreCase))
+        if ((parentName.Equals("cmake", StringComparison.OrdinalIgnoreCase) ||
+             parentName.Equals("cmake.exe", StringComparison.OrdinalIgnoreCase) ||
+             parentName.Equals("cargo", StringComparison.OrdinalIgnoreCase) ||
+             parentName.Equals("cargo.exe", StringComparison.OrdinalIgnoreCase) ||
+             parentName.Equals("rustc", StringComparison.OrdinalIgnoreCase) ||
+             parentName.Equals("rustc.exe", StringComparison.OrdinalIgnoreCase) ||
+             parentName.Equals("sh", StringComparison.OrdinalIgnoreCase) ||
+             parentName.Equals("bash", StringComparison.OrdinalIgnoreCase) ||
+             parentName.Equals("make", StringComparison.OrdinalIgnoreCase)) &&
+            (image.Contains("\\cmaketmp\\", StringComparison.OrdinalIgnoreCase) ||
+             image.Contains("/cmaketmp/", StringComparison.OrdinalIgnoreCase) ||
+             image.Contains("\\conftest", StringComparison.OrdinalIgnoreCase) ||
+             image.Contains("/conftest", StringComparison.OrdinalIgnoreCase) ||
+             image.Contains("\\cargo-", StringComparison.OrdinalIgnoreCase) ||
+             image.Contains("/cargo-", StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }

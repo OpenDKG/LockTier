@@ -253,7 +253,7 @@ public static class BinarySignatureVerifier
             {
                 cbStruct = (uint)Marshal.SizeOf<WinTrustData>(),
                 dwUIChoice = 2, // WTD_UI_NONE
-                fdwRevocationChecks = 0, // WTD_REVOKE_NONE
+                fdwRevocationChecks = 1, // WTD_REVOKE_WHOLECHAIN
                 dwUnionChoice = 1, // WTD_CHOICE_FILE
                 pFile = pFileInfo,
                 dwStateAction = 0, // WTD_STATEACTION_IGNORE
@@ -369,7 +369,7 @@ public static class BinarySignatureVerifier
                 {
                     cbStruct = (uint)Marshal.SizeOf<WinTrustData>(),
                     dwUIChoice = 2, // WTD_UI_NONE
-                    fdwRevocationChecks = 0, // WTD_REVOKE_NONE
+                    fdwRevocationChecks = 1, // WTD_REVOKE_WHOLECHAIN
                     dwUnionChoice = 2, // WTD_CHOICE_CATALOG
                     pFile = pCatInfo,
                     dwStateAction = 0, // WTD_STATEACTION_IGNORE

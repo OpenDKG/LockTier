@@ -300,13 +300,21 @@ public sealed partial class FirewallRuleCoordinator(
     public Task<IReadOnlyList<ManagedRule>> ListAsync(CancellationToken cancellationToken) =>
         store.ListFirewallRulesAsync(cancellationToken);
 
-    private static bool IsInternalOsBoundaryCanary(RuleSpec spec) =>
-        spec.Protocol == NetworkProtocol.Tcp &&
-        spec.RemoteAddresses is [OsBoundaryCanary.CanaryRemoteAddress] &&
-        string.Equals(
-            spec.RemotePorts,
-            OsBoundaryCanary.CanaryRemotePort.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            StringComparison.Ordinal);
+    private static bool IsInternalOsBoundaryCanary(RuleSpec spec)
+    {
+        var ownPath = Environment.ProcessPath;
+        var isOwnServiceOrProcess =
+            (!string.IsNullOrWhiteSpace(ownPath) &&
+             string.Equals(spec.AppPath, ownPath, StringComparison.OrdinalIgnoreCase)) ||
+            ProtectedProcesses.IsOwnLockTierBinary(spec.AppPath);
+        return isOwnServiceOrProcess &&
+               spec.Protocol == NetworkProtocol.Tcp &&
+               spec.RemoteAddresses is [OsBoundaryCanary.CanaryRemoteAddress] &&
+               string.Equals(
+                   spec.RemotePorts,
+                   OsBoundaryCanary.CanaryRemotePort.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                   StringComparison.Ordinal);
+    }
 
     private static RuleApplyResult Failed(Guid id, string code, string message) => new()
     {

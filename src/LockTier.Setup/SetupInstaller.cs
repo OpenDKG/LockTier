@@ -2544,8 +2544,17 @@ internal static class SetupInstaller
                     continue;
                 }
 
-                var qcOutput = qc.StandardOutput.ReadToEnd();
-                if (!qc.WaitForExit(4000) || qc.ExitCode != 0 || !IsLockTierLegacyServiceBinaryPath(qcOutput))
+                var qcOutTask = qc.StandardOutput.ReadToEndAsync();
+                var qcErrTask = qc.StandardError.ReadToEndAsync();
+                if (!qc.WaitForExit(4000))
+                {
+                    try { qc.Kill(entireProcessTree: true); } catch { }
+                    continue;
+                }
+
+                _ = qcErrTask.Wait(250);
+                var qcOutput = qcOutTask.Wait(250) ? qcOutTask.Result : string.Empty;
+                if (qc.ExitCode != 0 || !IsLockTierLegacyServiceBinaryPath(qcOutput))
                 {
                     continue;
                 }

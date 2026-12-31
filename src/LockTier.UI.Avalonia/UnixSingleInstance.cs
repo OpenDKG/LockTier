@@ -131,13 +131,33 @@ public sealed class UnixSingleInstance : IDisposable
             try
             {
                 using var connection = await listener.AcceptAsync(cancellationToken).ConfigureAwait(false);
-                var read = await connection
-                    .ReceiveAsync(buffer, SocketFlags.None, cancellationToken)
-                    .ConfigureAwait(false);
+                using var readCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                readCts.CancelAfter(TimeSpan.FromSeconds(2));
+                int read;
+                try
+                {
+                    read = await connection
+                        .ReceiveAsync(buffer, SocketFlags.None, readCts.Token)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // Per-connection read timeout: ignore stalled peer and continue accepting.
+                    continue;
+                }
+
                 var text = Encoding.ASCII.GetString(buffer, 0, read).Trim();
                 if (string.Equals(text, ShowCommand, StringComparison.Ordinal))
                 {
-                    onShow();
+                    try
+                    {
+                        onShow();
+                    }
+#pragma warning disable CA1031 // Never let a callback failure kill the single-instance accept loop.
+                    catch (Exception)
+#pragma warning restore CA1031
+                    {
+                    }
                 }
             }
             catch (OperationCanceledException)

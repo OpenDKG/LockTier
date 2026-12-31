@@ -95,7 +95,7 @@ public sealed partial class AiAnalystPageViewModel
                         actionTaken = sanitizedFinding.ActionTaken,
                         redactedContext = sanitizedFinding.RedactedContext,
                     },
-                }).ConfigureAwait(false);
+                }).ConfigureAwait(true);
 
                 _lastMembridgeMemoryId = remembered.Id;
                 LastDkgAssetName = assetName;
@@ -118,10 +118,10 @@ public sealed partial class AiAnalystPageViewModel
         }
 
         await dkgClient.EnsureContextGraphAsync(graphId, graphId, "LockTier agent security memory", accessPolicy: 1)
-            .ConfigureAwait(false);
+            .ConfigureAwait(true);
 
         var result = await dkgClient.WriteFindingToWorkingMemoryAsync(graphId, assetName, sanitizedFinding, finalize: true)
-            .ConfigureAwait(false);
+            .ConfigureAwait(true);
 
         if (result.Success)
         {
@@ -169,7 +169,7 @@ public sealed partial class AiAnalystPageViewModel
                         MemoryId = _lastMembridgeMemoryId,
                         ContextGraphId = graphId,
                         ExpectedAccessPolicy = "private",
-                    }).ConfigureAwait(false);
+                    }).ConfigureAwait(true);
 
                     DkgMemoryStatusText = string.Equals(accepted.Status, "blocked", StringComparison.OrdinalIgnoreCase)
                         ? $"Queued '{LastDkgAssetName}' locally (job {accepted.JobId}): {accepted.State?.Message ?? "configure a remote/BYO DKG v10 node URL in membridge-settings.json to share to SWM."}"
@@ -188,7 +188,7 @@ public sealed partial class AiAnalystPageViewModel
         if (dkgClient is not null && !string.IsNullOrWhiteSpace(LastDkgAssetName))
         {
             var result = await dkgClient.ShareFindingToSharedWorkingMemoryAsync(graphId, LastDkgAssetName)
-                .ConfigureAwait(false);
+                .ConfigureAwait(true);
 
             DkgMemoryStatusText = result.Success
                 ? $"Shared '{LastDkgAssetName}' to Shared Working Memory (promoted {result.PromotedCount})."
@@ -224,7 +224,7 @@ public sealed partial class AiAnalystPageViewModel
                 Summary = redactedSummary.Length > 400 ? redactedSummary[..400] : redactedSummary,
                 SourceComponent = "LockTier.AiAnalyst",
                 ObservedUtc = SelectedFinding.AnalysisTimestampUtc.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
-            }).ConfigureAwait(false);
+            }).ConfigureAwait(true);
 
             DkgMemoryStatusText = submitted.Ok
                 ? $"Shared via OpenDKG Relay ({submitted.Id}, status: {submitted.Status}{(submitted.Deduplicated ? ", deduplicated" : string.Empty)})."

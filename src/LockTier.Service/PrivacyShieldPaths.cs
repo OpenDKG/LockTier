@@ -77,11 +77,21 @@ public static class PrivacyShieldPaths
         return machine;
     }
 
+    private const long MaxMigrationBytes = 32L * 1024 * 1024;
+
     private static void TryMigrateFromLocal(string localPath, string machinePath)
     {
         try
         {
-            if (!File.Exists(localPath))
+            if (!File.Exists(localPath) ||
+                LockTier.Contracts.PathSafety.IsReparsePointInPath(localPath) ||
+                LockTier.Contracts.PathSafety.IsReparsePointInPath(machinePath))
+            {
+                return;
+            }
+
+            var info = new FileInfo(localPath);
+            if (info.Length <= 0 || info.Length > MaxMigrationBytes)
             {
                 return;
             }

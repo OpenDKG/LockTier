@@ -1130,7 +1130,19 @@ public sealed class AgentSecretVault
             _ = stdoutTask.Wait(250);
             _ = stderrTask.Wait(250);
             var readBack = TryReadLinuxLibsecret(account);
-            return readBack is not null && CryptographicOperations.FixedTimeEquals(readBack, key);
+            if (readBack is null)
+            {
+                return false;
+            }
+
+            try
+            {
+                return CryptographicOperations.FixedTimeEquals(readBack, key);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(readBack);
+            }
         }
         catch
         {

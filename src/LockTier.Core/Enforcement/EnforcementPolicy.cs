@@ -265,13 +265,14 @@ internal static class EnforcementScopeMatcher
 
     private static bool MatchesNormalizedPath(string normalizedScope, string normalizedCandidate)
     {
-        if (normalizedCandidate.Equals(normalizedScope, StringComparison.OrdinalIgnoreCase))
+        var comparison = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        if (normalizedCandidate.Equals(normalizedScope, comparison))
         {
             return true;
         }
 
         var prefix = normalizedScope.EndsWith('/') ? normalizedScope : normalizedScope + "/";
-        return normalizedCandidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        return normalizedCandidate.StartsWith(prefix, comparison);
     }
 
     private static string? TryResolveRealFilesystemPath(string rawCandidate)
@@ -293,32 +294,51 @@ internal static class EnforcementScopeMatcher
                 return null;
             }
 
-            if (File.Exists(expanded))
+            // Walk ancestor directories to resolve symlink/junction parent directories (not just leaf).
+            var current = expanded;
+            var trailing = new Stack<string>();
+            while (!string.IsNullOrEmpty(current))
             {
-                var fi = new FileInfo(expanded);
-                var target = fi.ResolveLinkTarget(returnFinalTarget: true);
-                return target?.FullName ?? fi.FullName;
-            }
-
-            if (Directory.Exists(expanded))
-            {
-                var di = new DirectoryInfo(expanded);
-                var target = di.ResolveLinkTarget(returnFinalTarget: true);
-                return target?.FullName ?? di.FullName;
-            }
-
-            // Also check parent directory when the target file does not yet exist (e.g. writeFile through a junction).
-            var parentDir = Path.GetDirectoryName(expanded);
-            var fileName = Path.GetFileName(expanded);
-            if (!string.IsNullOrWhiteSpace(parentDir) && !string.IsNullOrWhiteSpace(fileName) && Directory.Exists(parentDir))
-            {
-                var di = new DirectoryInfo(parentDir);
-                var target = di.ResolveLinkTarget(returnFinalTarget: true);
-                if (target is not null)
+                if (File.Exists(current))
                 {
-                    return Path.Combine(target.FullName, fileName);
+                    var fi = new FileInfo(current);
+                    var target = fi.ResolveLinkTarget(returnFinalTarget: true);
+                    if (target is not null)
+                    {
+                        var resolved = target.FullName;
+                        while (trailing.Count > 0) resolved = Path.Combine(resolved, trailing.Pop());
+                        return resolved;
+                    }
                 }
+                else if (Directory.Exists(current))
+                {
+                    var di = new DirectoryInfo(current);
+                    var target = di.ResolveLinkTarget(returnFinalTarget: true);
+                    if (target is not null)
+                    {
+                        var resolved = target.FullName;
+                        while (trailing.Count > 0) resolved = Path.Combine(resolved, trailing.Pop());
+                        return resolved;
+                    }
+                }
+
+                var parent = Path.GetDirectoryName(current);
+                var name = Path.GetFileName(current);
+                if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                if (!string.IsNullOrEmpty(name))
+                {
+                    trailing.Push(name);
+                }
+
+                current = parent;
             }
+
+            if (File.Exists(expanded)) return new FileInfo(expanded).FullName;
+            if (Directory.Exists(expanded)) return new DirectoryInfo(expanded).FullName;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {

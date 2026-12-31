@@ -112,7 +112,7 @@ public static class BpfEventParser
                 return null;
             }
 
-            if (root.TryGetProperty("abi", out var abi) && abi.TryGetInt32(out var abiValue) && abiValue != BpfLayout.Abi)
+            if (!root.TryGetProperty("abi", out var abi) || !abi.TryGetInt32(out var abiValue) || abiValue != BpfLayout.Abi)
             {
                 return null;
             }

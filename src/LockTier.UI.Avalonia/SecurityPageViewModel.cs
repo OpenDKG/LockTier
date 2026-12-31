@@ -815,11 +815,16 @@ public sealed partial class SecurityPageViewModel : PageViewModel, IDisposable
 
     public void Dispose()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         _disposed = true;
         _moduleTimer.StopTimer();
         _moduleTimer.Dispose();
-        _lifetime.Cancel();
-        _lifetime.Dispose();
+        try { _lifetime.Cancel(); } catch (ObjectDisposedException) { }
+        try { _lifetime.Dispose(); } catch (ObjectDisposedException) { }
         _probe.Dispose();
         _virusTotal.Dispose();
         _communityClient.Dispose();
@@ -851,7 +856,16 @@ public sealed partial class SecurityPageViewModel : PageViewModel, IDisposable
             return;
         }
 
-        var cancellationToken = _lifetime.Token;
+        CancellationToken cancellationToken;
+        try
+        {
+            cancellationToken = _lifetime.Token;
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+
         IsBusy = true;
 
         try

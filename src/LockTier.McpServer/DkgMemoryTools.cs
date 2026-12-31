@@ -142,29 +142,29 @@ public sealed class DkgMemoryTools
         [Description("Finalize the Working Memory assertion immediately (default true).")] bool finalize = true) =>
         GuardDkgWriteAsync("locktier_record_threat_memory_wm", requireOnline: false, async client =>
         {
-            if (string.IsNullOrWhiteSpace(contextGraphId))
+            if (string.IsNullOrWhiteSpace(contextGraphId) || contextGraphId.Trim().Length > 128)
             {
-                throw new ArgumentException("contextGraphId is required.", nameof(contextGraphId));
+                throw new ArgumentException("contextGraphId is required (max 128 chars).", nameof(contextGraphId));
             }
 
-            if (string.IsNullOrWhiteSpace(assetName))
+            if (string.IsNullOrWhiteSpace(assetName) || assetName.Trim().Length > 256)
             {
-                throw new ArgumentException("assetName is required.", nameof(assetName));
+                throw new ArgumentException("assetName is required (max 256 chars).", nameof(assetName));
             }
 
-            if (string.IsNullOrWhiteSpace(indicator))
+            if (string.IsNullOrWhiteSpace(indicator) || indicator.Trim().Length > 512)
             {
-                throw new ArgumentException("indicator is required.", nameof(indicator));
+                throw new ArgumentException("indicator is required (max 512 chars).", nameof(indicator));
             }
 
-            if (string.IsNullOrWhiteSpace(category))
+            if (string.IsNullOrWhiteSpace(category) || category.Trim().Length > 128)
             {
-                throw new ArgumentException("category is required.", nameof(category));
+                throw new ArgumentException("category is required (max 128 chars).", nameof(category));
             }
 
-            if (string.IsNullOrWhiteSpace(summary))
+            if (string.IsNullOrWhiteSpace(summary) || summary.Trim().Length > 2048)
             {
-                throw new ArgumentException("summary is required.", nameof(summary));
+                throw new ArgumentException("summary is required (max 2048 chars).", nameof(summary));
             }
 
             var normType = string.IsNullOrWhiteSpace(indicatorType)

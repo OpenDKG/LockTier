@@ -121,11 +121,13 @@ if [[ $SKIP_PUBLISH -eq 0 ]]; then
   log "dotnet publish LockTier.Desktop.Avalonia.MacOS ($RID)"
   "${publish_command[@]}" publish "$ROOT/src/LockTier.Desktop.Avalonia.MacOS/LockTier.Desktop.Avalonia.MacOS.csproj" \
     -c Release -r "$RID" --self-contained true -m:2 -nologo -v:q \
-    -p:UseAppHost=true -p:PublishSingleFile=false -o "$PUBLISH/app"
+    -p:UseAppHost=true -p:PublishSingleFile=false \
+    -p:DebugType=None -p:DebugSymbols=false -p:AllowedReferenceRelatedFileExtensions=none -o "$PUBLISH/app"
   log "dotnet publish LockTier.Service -> locktierd ($RID, shared runtime)"
   "${publish_command[@]}" publish "$SERVICE_PROJECT" \
     -f net10.0 -c Release -r "$RID" --self-contained true -m:2 -nologo -v:q \
-    -p:UseAppHost=true -p:PublishSingleFile=false -o "$PUBLISH/service"
+    -p:UseAppHost=true -p:PublishSingleFile=false \
+    -p:DebugType=None -p:DebugSymbols=false -p:AllowedReferenceRelatedFileExtensions=none -o "$PUBLISH/service"
   "$DOTNET" build-server shutdown >/dev/null 2>&1 || true
   # A RID-specific restore appends "net10.0/osx-*" sections to packages.lock.json; like the
   # Windows release scripts, those are build artefacts and are not committed.

@@ -55,9 +55,15 @@ public sealed class TamperSentinel
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Ignore malformed sentinel.
+            // Existing unreadable/corrupted sentinel must fail closed as an unclean/tampered session.
+            if (File.Exists(SentinelPath))
+            {
+                unclean = true;
+                previousDetail = $"Tamper sentinel file was unreadable or malformed ({ex.GetType().Name}).";
+                System.Diagnostics.Trace.TraceWarning($"TamperSentinel: failed to read {SentinelPath}: {ex.Message}");
+            }
         }
 
         WriteState(running: true, cleanStop: false);
@@ -85,9 +91,10 @@ public sealed class TamperSentinel
             }, JsonOptions);
             File.WriteAllText(SentinelPath, json + "\n", new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         }
-        catch
+        catch (Exception ex)
         {
-            // Never crash startup/shutdown on sentinel I/O errors.
+            // Never crash startup/shutdown on sentinel I/O errors, but surface diagnostics.
+            System.Diagnostics.Trace.TraceWarning($"TamperSentinel: failed to write {SentinelPath}: {ex.Message}");
         }
     }
 }

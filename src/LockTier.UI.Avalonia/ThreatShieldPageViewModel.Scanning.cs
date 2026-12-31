@@ -68,7 +68,7 @@ public sealed partial class ThreatShieldPageViewModel
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         ApplyEcosystemHeaders(request);
-        return await _http.SendAsync(request, ct).ConfigureAwait(false);
+        return await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
     }
 
     private async Task<HttpResponseMessage> SendRelayPostAsync(string url, HttpContent content, CancellationToken ct = default)
@@ -124,7 +124,9 @@ public sealed partial class ThreatShieldPageViewModel
                 return;
             }
 
-            var healthText = await healthResp.Content.ReadAsStringAsync().ConfigureAwait(true);
+            var healthText = await LockTier.Contracts.Http.BoundedHttpContentReader
+                .ReadStringBoundedAsync(healthResp, LockTier.Contracts.Http.BoundedHttpContentReader.DefaultJsonMaxBytes)
+                .ConfigureAwait(true);
             using var healthDoc = JsonDocument.Parse(healthText);
             var ok = healthDoc.RootElement.TryGetProperty("ok", out var okProp) && okProp.GetBoolean();
             IsConnected = ok;
@@ -136,7 +138,9 @@ public sealed partial class ThreatShieldPageViewModel
             {
                 if (idxResp.IsSuccessStatusCode)
                 {
-                    var idxText = await idxResp.Content.ReadAsStringAsync().ConfigureAwait(true);
+                    var idxText = await LockTier.Contracts.Http.BoundedHttpContentReader
+                        .ReadStringBoundedAsync(idxResp, LockTier.Contracts.Http.BoundedHttpContentReader.LargeJsonMaxBytes)
+                        .ConfigureAwait(true);
                     using var idxDoc = JsonDocument.Parse(idxText);
                     var count = idxDoc.RootElement.TryGetProperty("count", out var c) ? c.GetInt32() : 0;
                     if (idxDoc.RootElement.TryGetProperty("bloom", out var b))
@@ -171,7 +175,9 @@ public sealed partial class ThreatShieldPageViewModel
                 }
                 else
                 {
-                    var trustRaw = await trustResp.Content.ReadAsStringAsync().ConfigureAwait(true);
+                    var trustRaw = await LockTier.Contracts.Http.BoundedHttpContentReader
+                        .ReadStringBoundedAsync(trustResp, LockTier.Contracts.Http.BoundedHttpContentReader.DefaultJsonMaxBytes)
+                        .ConfigureAwait(true);
                     var trustRes = trustVerifier.VerifyManifestJson(trustRaw);
                     if (!trustRes.IsValid)
                     {
@@ -212,7 +218,9 @@ public sealed partial class ThreatShieldPageViewModel
                         return (false, (string?)null, (LockTierGuardBloomFilter?)null);
                     }
 
-                    var raw = await binResp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                    var raw = await LockTier.Contracts.Http.BoundedHttpContentReader
+                        .ReadBytesBoundedAsync(binResp, LockTier.Contracts.Http.BoundedHttpContentReader.BloomFilterMaxBytes)
+                        .ConfigureAwait(false);
                     var actualSha = Convert.ToHexStringLower(SHA256.HashData(raw));
                     var shortHash = actualSha.Length >= 12 ? actualSha[..12] : actualSha;
                     var isMatch = LockTierGuardTrustVerifier.VerifyTargetSha256(raw, expected);
@@ -265,7 +273,9 @@ public sealed partial class ThreatShieldPageViewModel
             using var ovResp = await SendRelayGetAsync($"{_relayBaseUrl}/v1/graph/overview").ConfigureAwait(true);
             if (ovResp.IsSuccessStatusCode)
             {
-                var ovText = await ovResp.Content.ReadAsStringAsync().ConfigureAwait(true);
+                var ovText = await LockTier.Contracts.Http.BoundedHttpContentReader
+                    .ReadStringBoundedAsync(ovResp, LockTier.Contracts.Http.BoundedHttpContentReader.LargeJsonMaxBytes)
+                    .ConfigureAwait(true);
                 using var ovDoc = JsonDocument.Parse(ovText);
                 if (ovDoc.RootElement.TryGetProperty("meta", out var metaEl) &&
                     metaEl.TryGetProperty("categories", out var catsEl) &&
@@ -291,7 +301,9 @@ public sealed partial class ThreatShieldPageViewModel
             using var flagsResp = await SendRelayGetAsync($"{_relayBaseUrl}/v1/flags/recent").ConfigureAwait(true);
             if (flagsResp.IsSuccessStatusCode)
             {
-                var flagsText = await flagsResp.Content.ReadAsStringAsync().ConfigureAwait(true);
+                var flagsText = await LockTier.Contracts.Http.BoundedHttpContentReader
+                    .ReadStringBoundedAsync(flagsResp, LockTier.Contracts.Http.BoundedHttpContentReader.LargeJsonMaxBytes)
+                    .ConfigureAwait(true);
                 using var flagsDoc = JsonDocument.Parse(flagsText);
                 if (flagsDoc.RootElement.TryGetProperty("flags", out var flagsEl) &&
                     flagsEl.ValueKind == JsonValueKind.Array)
@@ -332,7 +344,9 @@ public sealed partial class ThreatShieldPageViewModel
             using var resp = await SendRelayGetAsync(url).ConfigureAwait(true);
             if (resp.IsSuccessStatusCode)
             {
-                var text = await resp.Content.ReadAsStringAsync().ConfigureAwait(true);
+                var text = await LockTier.Contracts.Http.BoundedHttpContentReader
+                    .ReadStringBoundedAsync(resp, LockTier.Contracts.Http.BoundedHttpContentReader.DefaultJsonMaxBytes)
+                    .ConfigureAwait(true);
                 using var doc = JsonDocument.Parse(text);
                 var verdict = doc.RootElement.TryGetProperty("verdict", out var v) ? (v.GetString() ?? "unknown") : "unknown";
                 var cat = doc.RootElement.TryGetProperty("policy_category", out var c) ? (c.GetString() ?? "security:malware") : "security:malware";
@@ -400,7 +414,9 @@ public sealed partial class ThreatShieldPageViewModel
                 using var resp = await SendRelayGetAsync(url).ConfigureAwait(true);
                 if (resp.IsSuccessStatusCode)
                 {
-                    var text = await resp.Content.ReadAsStringAsync().ConfigureAwait(true);
+                    var text = await LockTier.Contracts.Http.BoundedHttpContentReader
+                    .ReadStringBoundedAsync(resp, LockTier.Contracts.Http.BoundedHttpContentReader.DefaultJsonMaxBytes)
+                    .ConfigureAwait(true);
                     using var doc = JsonDocument.Parse(text);
                     var root = doc.RootElement;
                     var verdict = root.TryGetProperty("verdict", out var v) ? (v.GetString() ?? "unknown") : "unknown";
@@ -530,6 +546,11 @@ public sealed partial class ThreatShieldPageViewModel
                 !match.Indicator.StartsWith("ext:", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
+            }
+
+            if (_pushedFlagsSession.Count > 1024)
+            {
+                _pushedFlagsSession.Clear();
             }
 
             if (!_pushedFlagsSession.TryAdd(match.Indicator, 0))

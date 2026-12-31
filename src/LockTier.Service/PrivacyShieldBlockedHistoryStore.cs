@@ -145,12 +145,7 @@ public sealed class PrivacyShieldBlockedHistoryStore : IDisposable
 
                 var lines = combined.Select(item => JsonSerializer.Serialize(item, JsonOptions)).ToArray();
                 tempPath = _path + ".tmp-" + Guid.NewGuid().ToString("N");
-                File.WriteAllLines(tempPath, lines, Utf8NoBom);
-                if (!OperatingSystem.IsWindows())
-                {
-                    // Service-private store under the machine data root: not readable by other users.
-                    File.SetUnixFileMode(tempPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-                }
+                WriteLinesOwnerOnly(tempPath, lines);
 
                 File.Move(tempPath, _path, overwrite: true);
                 tempPath = null;
@@ -325,14 +320,46 @@ public sealed class PrivacyShieldBlockedHistoryStore : IDisposable
 
             var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMddTHHmmssfffZ", CultureInfo.InvariantCulture);
             var corruptPath = $"{_path}.corrupt-{stamp}";
-            File.Copy(_path, corruptPath, overwrite: true);
+            var dstOptions = new FileStreamOptions
+            {
+                Mode = FileMode.Create,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+            };
             if (!OperatingSystem.IsWindows())
             {
-                File.SetUnixFileMode(corruptPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                dstOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            }
+
+            using (var src = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var dst = new FileStream(corruptPath, dstOptions))
+            {
+                src.CopyTo(dst);
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
+        }
+    }
+
+    private static void WriteLinesOwnerOnly(string path, string[] lines)
+    {
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.Create,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+        };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        using var stream = new FileStream(path, options);
+        using var writer = new StreamWriter(stream, Utf8NoBom);
+        foreach (var line in lines)
+        {
+            writer.WriteLine(line);
         }
     }
 }

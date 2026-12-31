@@ -145,7 +145,7 @@ public static class ProtectedProcesses
 #pragma warning disable SYSLIB0057 // Extract signer certificate after WinVerifyTrust verifies the PE signature.
             using var certificate = new X509Certificate2(X509Certificate.CreateFromSignedFile(path));
 #pragma warning restore SYSLIB0057
-            return certificate.Subject.Contains("O=Microsoft Corporation", StringComparison.OrdinalIgnoreCase);
+            return HasExactSubjectRdn(certificate.SubjectName, "O", "Microsoft Corporation");
         }
         catch (Exception exception) when (exception is
                      CryptographicException or IOException or UnauthorizedAccessException or ArgumentException)
@@ -461,7 +461,8 @@ public static class ProtectedProcesses
     {
         if (!OperatingSystem.IsWindows() ||
             string.IsNullOrWhiteSpace(LocalAppData) ||
-            !IsUnder(normalizedPath, Path.Combine(LocalAppData, "LockTier", "modules")))
+            !IsUnder(normalizedPath, Path.Combine(LocalAppData, "LockTier", "modules")) ||
+            LockTier.Contracts.PathSafety.IsReparsePointInPath(normalizedPath))
         {
             return false;
         }
@@ -472,7 +473,49 @@ public static class ProtectedProcesses
             return false;
         }
 
-        return VerifyWindowsAuthenticode(normalizedPath);
+        if (!VerifyWindowsAuthenticode(normalizedPath))
+        {
+            return false;
+        }
+
+        try
+        {
+#pragma warning disable SYSLIB0057 // Extract signer certificate after WinVerifyTrust verifies the PE signature.
+            using var certificate = new X509Certificate2(X509Certificate.CreateFromSignedFile(normalizedPath));
+#pragma warning restore SYSLIB0057
+            return HasExactSubjectRdn(certificate.SubjectName, "O", "OpenDKG") ||
+                   HasExactSubjectRdn(certificate.SubjectName, "O", "LockTier") ||
+                   HasExactSubjectRdn(certificate.SubjectName, "O", "Ironshroud") ||
+                   HasExactSubjectRdn(certificate.SubjectName, "CN", "LockTier") ||
+                   HasExactSubjectRdn(certificate.SubjectName, "CN", "OpenDKG");
+        }
+        catch (Exception exception) when (exception is
+                     CryptographicException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static bool HasExactSubjectRdn(X500DistinguishedName subjectName, string attribute, string expectedValue)
+    {
+        var decoded = subjectName.Format(multiLine: true);
+        var prefix = attribute + "=";
+        foreach (var rawLine in decoded.Split('\n'))
+        {
+            var line = rawLine.Trim().TrimEnd(',');
+            if (!line.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var value = line[prefix.Length..].Trim().Trim('"');
+            if (string.Equals(value, expectedValue, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

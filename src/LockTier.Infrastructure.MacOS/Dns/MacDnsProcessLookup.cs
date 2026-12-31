@@ -52,12 +52,30 @@ public sealed class MacDnsProcessLookup : IDnsProcessLookup
 
     public int ParentProcessId(int processId) => LibProc.BsdInfo(processId)?.ParentProcessId ?? 0;
 
-    private static LibProcSocket? Find(IReadOnlyList<LibProcSocket> sockets, IPEndPoint source, bool tcp) =>
-        sockets.FirstOrDefault(socket =>
-            socket.Tcp == tcp &&
-            socket.LocalPort == source.Port &&
-            (socket.LocalAddress.Equals(source.Address) ||
-             socket.LocalAddress.Equals(IPAddress.Any) ||
-             socket.LocalAddress.Equals(IPAddress.IPv6Any) ||
-             (source.Address.IsIPv4MappedToIPv6 && socket.LocalAddress.Equals(source.Address.MapToIPv4()))));
+    private static LibProcSocket? Find(IReadOnlyList<LibProcSocket> sockets, IPEndPoint source, bool tcp)
+    {
+        var mappedV4 = source.Address.IsIPv4MappedToIPv6 ? source.Address.MapToIPv4() : null;
+        LibProcSocket? wildcard = null;
+        foreach (var socket in sockets)
+        {
+            if (socket.Tcp != tcp || socket.LocalPort != source.Port)
+            {
+                continue;
+            }
+
+            if (socket.LocalAddress.Equals(source.Address) ||
+                (mappedV4 is not null && socket.LocalAddress.Equals(mappedV4)))
+            {
+                return socket;
+            }
+
+            if (wildcard is null &&
+                (socket.LocalAddress.Equals(IPAddress.Any) || socket.LocalAddress.Equals(IPAddress.IPv6Any)))
+            {
+                wildcard = socket;
+            }
+        }
+
+        return wildcard;
+    }
 }

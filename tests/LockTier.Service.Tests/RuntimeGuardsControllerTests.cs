@@ -174,6 +174,7 @@ public sealed class RuntimeGuardsControllerTests : IDisposable
         using var controller = new RuntimeGuardsController(
             logger: NullLogger<RuntimeGuardsController>.Instance,
             stateDirectory: _dir,
+            userProfileResolver: () => _dir,
             loadManagedPolicy: () => new EnterpriseManagedPolicy
             {
                 IsEnforced = true,

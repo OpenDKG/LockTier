@@ -3260,49 +3260,98 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     [RelayCommand]
     private void ToggleNeural() => NeuralEnabled = !NeuralEnabled;
 
+    private bool _isDownloadingModel;
+
     [RelayCommand]
     private async Task DownloadSignedModelAsync()
     {
-        var saved = _settingsStore.Load();
-        var modelDir = _client.ResolveModelDirectory(saved);
-        var localVerify = NeuralModelVerifier.VerifyBundle(modelDir);
-        if (localVerify.IsValid)
+        if (_disposed || _isDownloadingModel)
         {
-            _activeModelVersion = localVerify.ModelVersion;
-            ActionStatus = $"Checking guard.opendkg.org for updates newer than signed v{_activeModelVersion}…";
-            HasActionStatus = true;
+            return;
+        }
 
-            var (updateAvailable, latestVersion, baseUrl) = await _client.CheckForModelUpdateAsync(_activeModelVersion).ConfigureAwait(true);
-            if (!updateAvailable)
+        _isDownloadingModel = true;
+        try
+        {
+            var saved = _settingsStore.Load();
+            var modelDir = _client.ResolveModelDirectory(saved);
+            var localVerify = NeuralModelVerifier.VerifyBundle(modelDir);
+            if (localVerify.IsValid)
             {
-                ClearModelUpdateNotice();
-                ModelBundleSummaryText = $"ECDSA P-256 verified · {localVerify.Summary}";
-                StatusBadge = _client.IsRunning ? $"RUNNING · v{_activeModelVersion}" : $"READY · v{_activeModelVersion}";
-                ActionStatus = $"LockTier Neural model v{_activeModelVersion} is already up to date (no restart needed; live counters preserved).";
+                _activeModelVersion = localVerify.ModelVersion;
+                ActionStatus = $"Checking guard.opendkg.org for updates newer than signed v{_activeModelVersion}…";
                 HasActionStatus = true;
+
+                var (updateAvailable, latestVersion, baseUrl) = await _client.CheckForModelUpdateAsync(_activeModelVersion).ConfigureAwait(true);
+                if (_disposed) return;
+                if (!updateAvailable)
+                {
+                    ClearModelUpdateNotice();
+                    ModelBundleSummaryText = $"ECDSA P-256 verified · {localVerify.Summary}";
+                    StatusBadge = _client.IsRunning ? $"RUNNING · v{_activeModelVersion}" : $"READY · v{_activeModelVersion}";
+                    ActionStatus = $"LockTier Neural model v{_activeModelVersion} is already up to date (no restart needed; live counters preserved).";
+                    HasActionStatus = true;
+                    return;
+                }
+
+                if (!string.IsNullOrWhiteSpace(latestVersion))
+                {
+                    SetModelUpdateNotice(latestVersion);
+                }
+
+                StatusBadge = "DOWNLOADING…";
+                ActionStatus = $"Downloading signed LockTier Neural v{latestVersion ?? "latest"} bundle from guard.opendkg.org…";
+                var (okUpd, msgUpd, _) = await _client.DownloadSignedBundleAsync(baseUrlOverride: baseUrl).ConfigureAwait(true);
+                if (_disposed) return;
+                ActionStatus = msgUpd;
+                HasActionStatus = true;
+                if (okUpd)
+                {
+                    _sidecarUnavailableForSession = false;
+                    if (!string.IsNullOrWhiteSpace(latestVersion))
+                    {
+                        _activeModelVersion = latestVersion;
+                    }
+
+                    ClearModelUpdateNotice();
+                    ModelBundleSummaryText = msgUpd;
+                    StatusBadge = NeuralEnabled ? "STARTING" : $"VERIFIED · v{_activeModelVersion}";
+                    if (NeuralEnabled)
+                    {
+                        _client.Stop();
+                        await StartNeuralAsync().ConfigureAwait(true);
+                    }
+                }
+                else
+                {
+                    StatusBadge = _client.IsRunning ? $"RUNNING · v{_activeModelVersion}" : "DOWNLOAD FAILED";
+                }
+
                 return;
             }
 
-            if (!string.IsNullOrWhiteSpace(latestVersion))
-            {
-                SetModelUpdateNotice(latestVersion);
-            }
-
             StatusBadge = "DOWNLOADING…";
-            ActionStatus = $"Downloading signed LockTier Neural v{latestVersion ?? "latest"} bundle from guard.opendkg.org…";
-            var (okUpd, msgUpd, _) = await _client.DownloadSignedBundleAsync(baseUrlOverride: baseUrl).ConfigureAwait(true);
-            ActionStatus = msgUpd;
+            ActionStatus = "Resolving latest ECDSA P-256 signed LockTier Neural bundle from guard.opendkg.org…";
             HasActionStatus = true;
-            if (okUpd)
+
+            var (_, resolvedLatest, resolvedBaseUrl) = await _client.CheckForModelUpdateAsync("0.0.0").ConfigureAwait(true);
+            if (_disposed) return;
+            ActionStatus = $"Downloading ECDSA P-256 signed LockTier Neural {(string.IsNullOrWhiteSpace(resolvedLatest) ? "latest" : "v" + resolvedLatest)} bundle (~6.2 MB) from guard.opendkg.org…";
+
+            var (ok, message, _) = await _client.DownloadSignedBundleAsync(baseUrlOverride: resolvedBaseUrl).ConfigureAwait(true);
+            if (_disposed) return;
+            ActionStatus = message;
+            HasActionStatus = true;
+            if (ok)
             {
                 _sidecarUnavailableForSession = false;
-                if (!string.IsNullOrWhiteSpace(latestVersion))
+                var reverify = NeuralModelVerifier.VerifyBundle(_client.ResolveModelDirectory(_settingsStore.Load()));
+                if (reverify.IsValid)
                 {
-                    _activeModelVersion = latestVersion;
+                    _activeModelVersion = reverify.ModelVersion;
                 }
 
-                ClearModelUpdateNotice();
-                ModelBundleSummaryText = msgUpd;
+                ModelBundleSummaryText = message;
                 StatusBadge = NeuralEnabled ? "STARTING" : $"VERIFIED · v{_activeModelVersion}";
                 if (NeuralEnabled)
                 {
@@ -3314,40 +3363,19 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             {
                 StatusBadge = _client.IsRunning ? $"RUNNING · v{_activeModelVersion}" : "DOWNLOAD FAILED";
             }
-
-            return;
         }
-
-        StatusBadge = "DOWNLOADING…";
-        ActionStatus = "Resolving latest ECDSA P-256 signed LockTier Neural bundle from guard.opendkg.org…";
-        HasActionStatus = true;
-
-        var (_, resolvedLatest, resolvedBaseUrl) = await _client.CheckForModelUpdateAsync("0.0.0").ConfigureAwait(true);
-        ActionStatus = $"Downloading ECDSA P-256 signed LockTier Neural {(string.IsNullOrWhiteSpace(resolvedLatest) ? "latest" : "v" + resolvedLatest)} bundle (~6.2 MB) from guard.opendkg.org…";
-
-        var (ok, message, _) = await _client.DownloadSignedBundleAsync(baseUrlOverride: resolvedBaseUrl).ConfigureAwait(true);
-        ActionStatus = message;
-        HasActionStatus = true;
-        if (ok)
+        catch (Exception ex)
         {
-            _sidecarUnavailableForSession = false;
-            var reverify = NeuralModelVerifier.VerifyBundle(_client.ResolveModelDirectory(_settingsStore.Load()));
-            if (reverify.IsValid)
+            if (!_disposed)
             {
-                _activeModelVersion = reverify.ModelVersion;
-            }
-
-            ModelBundleSummaryText = message;
-            StatusBadge = NeuralEnabled ? "STARTING" : $"VERIFIED · v{_activeModelVersion}";
-            if (NeuralEnabled)
-            {
-                _client.Stop();
-                await StartNeuralAsync().ConfigureAwait(true);
+                ActionStatus = $"Model download failed: {ex.Message}";
+                HasActionStatus = true;
+                StatusBadge = _client.IsRunning ? $"RUNNING · v{_activeModelVersion}" : "DOWNLOAD FAILED";
             }
         }
-        else
+        finally
         {
-            StatusBadge = _client.IsRunning ? $"RUNNING · v{_activeModelVersion}" : "DOWNLOAD FAILED";
+            _isDownloadingModel = false;
         }
     }
 
@@ -4611,11 +4639,17 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             _ => "Endpoint",
         };
 
+    private const int MaxPendingScoredEvents = 2048;
+
     private void OnEventScored(NormalizedBehaviorEvent ev, NeuralScoreResult score)
     {
         if (_disposed || ev is null || score is null)
         {
             return;
+        }
+
+        while (_pendingScoredEvents.Count >= MaxPendingScoredEvents && _pendingScoredEvents.TryDequeue(out _))
+        {
         }
 
         _pendingScoredEvents.Enqueue((ev, score, DateTimeOffset.UtcNow));

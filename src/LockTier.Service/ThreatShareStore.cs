@@ -36,13 +36,21 @@ public sealed class ThreatShareStore
 
     public string StorePath => _path;
 
+    private const long MaxStoreBytes = 4L * 1024 * 1024;
+
     public IReadOnlyList<ThreatShareItem> Load()
     {
         lock (_gate)
         {
             try
             {
-                if (!File.Exists(_path))
+                if (!File.Exists(_path) || LockTier.Contracts.PathSafety.IsReparsePointInPath(_path))
+                {
+                    return [];
+                }
+
+                var info = new FileInfo(_path);
+                if (info.Length <= 0 || info.Length > MaxStoreBytes)
                 {
                     return [];
                 }
@@ -72,10 +80,23 @@ public sealed class ThreatShareStore
 
                 var bounded = items.Count <= MaxItems ? items : items.TakeLast(MaxItems).ToArray();
                 var temp = _path + ".tmp-" + Guid.NewGuid().ToString("N");
-                File.WriteAllText(
-                    temp,
-                    JsonSerializer.Serialize(bounded, JsonOptions),
-                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                var options = new FileStreamOptions
+                {
+                    Mode = FileMode.Create,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None,
+                };
+                if (!OperatingSystem.IsWindows())
+                {
+                    options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                }
+
+                using (var stream = new FileStream(temp, options))
+                using (var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
+                {
+                    writer.Write(JsonSerializer.Serialize(bounded, JsonOptions));
+                }
+
                 ServiceFiles.SetOwnerOnly(temp);
                 File.Move(temp, _path, overwrite: true);
                 return true;

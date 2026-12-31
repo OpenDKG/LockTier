@@ -314,6 +314,11 @@ public sealed partial class AgentsPageViewModel
 
     private async Task SyncAndRefreshAfterGuardModeChangeAsync(string mode)
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1.5));
@@ -323,12 +328,28 @@ public sealed partial class AgentsPageViewModel
         }
         catch (Exception exception) when (exception is
             HttpRequestException or TaskCanceledException or OperationCanceledException or
-            InvalidDataException or System.Text.Json.JsonException)
+            InvalidDataException or System.Text.Json.JsonException or ObjectDisposedException)
         {
         }
 
-        await RefreshEnforcementAsync(guardAvailable: true, hookMode: mode).ConfigureAwait(true);
-        await RefreshAsync().ConfigureAwait(true);
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            await RefreshEnforcementAsync(guardAvailable: true, hookMode: mode).ConfigureAwait(true);
+            if (_disposed)
+            {
+                return;
+            }
+
+            await RefreshAsync().ConfigureAwait(true);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
     }
 
     [RelayCommand]
@@ -430,11 +451,19 @@ public sealed partial class AgentsPageViewModel
                 text = text[^Math.Min(text.Length, 64 * 1024)..];
             }
 
+            var regexTimeout = TimeSpan.FromMilliseconds(250);
             text = Regex.Replace(
                 text,
                 @"(?i)(token|secret|password|api[_-]?key)\s*[:=]\s*\S+",
-                "$1=[redacted]");
-            return Regex.Replace(text, @"[A-Fa-f0-9]{32,}", "[redacted-hex]");
+                "$1=[redacted]",
+                RegexOptions.NonBacktracking,
+                regexTimeout);
+            return Regex.Replace(
+                text,
+                @"[A-Fa-f0-9]{32,}",
+                "[redacted-hex]",
+                RegexOptions.NonBacktracking,
+                regexTimeout);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

@@ -257,8 +257,9 @@ public static class OsHardeningAuditor
                 return new HardeningRemediationResult(checkId, false, $"Failed to start {fileName}.", rollbackCommand);
             }
 
-            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
-            var stderrTask = proc.StandardError.ReadToEndAsync();
+            using var remCts = new CancellationTokenSource(10_000);
+            var stdoutTask = ReadBoundedOutputAsync(proc.StandardOutput, 256 * 1024, remCts.Token);
+            var stderrTask = ReadBoundedOutputAsync(proc.StandardError, 256 * 1024, remCts.Token);
             if (!proc.WaitForExit(10_000))
             {
                 try
@@ -1265,11 +1266,12 @@ public static class OsHardeningAuditor
                 return null;
             }
 
-            // Read asynchronously so a child that never closes stdout/stderr cannot block the
-            // audit beyond the bounded waiter; kill the process tree on timeout.
-            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
-            var stderrTask = proc.StandardError.ReadToEndAsync();
+            // Read asynchronously with bounded cap so a child that floods or never closes stdout/stderr
+            // cannot exhaust memory or block the audit beyond the bounded waiter.
             var waitMs = (int)Math.Clamp(timeout.TotalMilliseconds, 100, 60_000);
+            using var auditCts = new CancellationTokenSource(waitMs);
+            var stdoutTask = ReadBoundedOutputAsync(proc.StandardOutput, 256 * 1024, auditCts.Token);
+            var stderrTask = ReadBoundedOutputAsync(proc.StandardError, 256 * 1024, auditCts.Token);
             if (!proc.WaitForExit(waitMs))
             {
                 try
@@ -1385,5 +1387,28 @@ public static class OsHardeningAuditor
         }
 
         return suspicious;
+    }
+
+    private static async Task<string> ReadBoundedOutputAsync(StreamReader reader, int maxChars, CancellationToken ct)
+    {
+        var sb = new System.Text.StringBuilder();
+        var buffer = new char[4096];
+        try
+        {
+            int read;
+            while ((read = await reader.ReadAsync(buffer.AsMemory(), ct).ConfigureAwait(false)) > 0)
+            {
+                var remaining = maxChars - sb.Length;
+                if (remaining > 0)
+                {
+                    sb.Append(buffer, 0, Math.Min(read, remaining));
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+
+        return sb.ToString();
     }
 }

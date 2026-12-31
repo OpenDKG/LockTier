@@ -16,10 +16,15 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$unpinned = Get-ChildItem -LiteralPath $WorkflowDirectory -File |
-    Where-Object { $_.Extension -in '.yml', '.yaml' } |
-    Select-String -Pattern '^\s*-?\s*uses:\s*(\S+)' |
-    Where-Object { $_.Matches[0].Groups[1].Value -notmatch '^(\./|[^@\s]+@[0-9a-f]{40}$)' }
+$workflowFiles = @(Get-ChildItem -LiteralPath $WorkflowDirectory -File |
+    Where-Object { $_.Extension -in '.yml', '.yaml' })
+if ($workflowFiles.Count -eq 0) {
+    throw "No workflow files found under '$WorkflowDirectory'."
+}
+
+$unpinned = $workflowFiles |
+    Select-String -Pattern '(?:^\s*-?\s*|[\{\s,])[''"]?uses[''"]?\s*:\s*[''"]?([^\s''",\}]+)' |
+    Where-Object { $_.Matches[0].Groups[1].Value -cnotmatch '^(\./|[^@\s]+@[0-9a-f]{40}$)' }
 
 if ($unpinned) {
     $unpinned | ForEach-Object { Write-Host "$($_.Path):$($_.LineNumber): $($_.Line.Trim())" }

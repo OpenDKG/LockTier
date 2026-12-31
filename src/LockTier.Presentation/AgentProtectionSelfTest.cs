@@ -178,7 +178,11 @@ public static class AgentProtectionSelfTest
     /// <summary>Extracts the first graph identifier from the decision message, when present.</summary>
     public static string Identifier(string stdout)
     {
-        var match = Regex.Match(stdout ?? string.Empty, @"((?:fileaccess:[a-z_]+:[a-z-]+)|(?:secret:[a-z-]+))");
+        var match = Regex.Match(
+            stdout ?? string.Empty,
+            @"((?:fileaccess:[a-z_]+:[a-z-]+)|(?:secret:[a-z-]+))",
+            RegexOptions.NonBacktracking,
+            TimeSpan.FromMilliseconds(250));
         return match.Success ? match.Groups[1].Value : string.Empty;
     }
 

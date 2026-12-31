@@ -104,7 +104,18 @@ int main(int argc, char **argv)
         return 3;
     }
 
-    printf("{\"abi\":%d,\"type\":\"hello\",\"map\":\"%s\"}\n", LOCKTIER_BPF_ABI, path);
+    printf("{\"abi\":%d,\"type\":\"hello\",\"map\":\"", LOCKTIER_BPF_ABI);
+    for (const unsigned char *p = (const unsigned char *)path; *p != '\0'; ++p) {
+        if (*p == '"' || *p == '\\') {
+            putchar('\\');
+            putchar(*p);
+        } else if (*p < 0x20) {
+            printf("\\u%04x", *p);
+        } else {
+            putchar(*p);
+        }
+    }
+    printf("\"}\n");
     fflush(stdout);
     while (!stopping) {
         int polled = ring_buffer__poll(rb, 250);

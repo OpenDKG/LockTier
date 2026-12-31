@@ -9,21 +9,22 @@ public sealed class Wave1MdmFailClosedTests
     [Fact]
     public void FailClosed_never_trusts_user_writable_localappdata_install_profile()
     {
-        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var lockTierDir = Path.Combine(localAppData, "LockTier");
-        var userProfilePath = Path.Combine(lockTierDir, "install-profile.json");
-        var hadExisting = File.Exists(userProfilePath);
-        string? originalContent = hadExisting ? File.ReadAllText(userProfilePath) : null;
-
-        var tempPolicy = Path.Combine(Path.GetTempPath(), $"lt-corrupt-policy-{Guid.NewGuid():N}.json");
+        // Use an isolated temp directory instead of mutating the real user %LOCALAPPDATA%\LockTier\install-profile.json.
+        var tempDir = Path.Combine(Path.GetTempPath(), $"lt-mdm-failclosed-{Guid.NewGuid():N}");
+        var fakeMissingMachineProfile = Path.Combine(tempDir, "machine", "install-profile.json");
+        var tempPolicy = Path.Combine(tempDir, "managed-policy.json");
         try
         {
-            Directory.CreateDirectory(lockTierDir);
-            File.WriteAllText(userProfilePath, """{"profile":"ai-only"}""");
+            Directory.CreateDirectory(tempDir);
+            File.WriteAllText(Path.Combine(tempDir, "install-profile.json"), """{"profile":"ai-only"}""");
 
-            // Corrupt managed-policy.json forces FailClosed().
+            // Corrupt managed-policy.json forces FailClosed(); with no trusted machine profile present,
+            // it must lock all protections on and must never trust user-writable install-profile.json.
             File.WriteAllText(tempPolicy, "{ invalid json");
-            var policy = EnterpriseManagedPolicy.Load(LockTierLicenseInfo.Community(), tempPolicy);
+            var policy = EnterpriseManagedPolicy.Load(
+                LockTierLicenseInfo.Community(),
+                tempPolicy,
+                fakeMissingMachineProfile);
 
             Assert.True(policy.IsEnforced);
             Assert.True(policy.LockProtectionOn);
@@ -32,19 +33,7 @@ public sealed class Wave1MdmFailClosedTests
         }
         finally
         {
-            try { File.Delete(tempPolicy); } catch { }
-            try
-            {
-                if (hadExisting && originalContent is not null)
-                {
-                    File.WriteAllText(userProfilePath, originalContent);
-                }
-                else if (!hadExisting && File.Exists(userProfilePath))
-                {
-                    File.Delete(userProfilePath);
-                }
-            }
-            catch { }
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
     }
 

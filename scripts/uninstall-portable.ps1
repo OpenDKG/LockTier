@@ -36,8 +36,13 @@ if (Test-Path -LiteralPath $commonLib) {
         $current = [IO.Path]::GetFullPath($Path)
         while ($current) {
             if (Test-Path -LiteralPath $current) {
-                $item = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
-                if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $true }
+                try {
+                    $item = Get-Item -LiteralPath $current -Force -ErrorAction Stop
+                    if ($null -eq $item -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $true }
+                }
+                catch {
+                    return $true
+                }
             }
             $parent = Split-Path -Parent $current
             if (-not $parent -or $parent -eq $current) { break }
@@ -76,10 +81,18 @@ if (Get-Process -Name "LockTier.Desktop","LockTier.Service","Netpetra.Desktop","
     throw "LockTier is running. Close it before uninstalling."
 }
 
+$installRootPrefix = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
 $companionProcessNames = @("locktier", "locktier-neurald", "LockTier.McpGuard", "membridged", "membridge-mcp")
 foreach ($proc in @(Get-Process -Name $companionProcessNames -ErrorAction SilentlyContinue)) {
     try {
+        $procPath = $null
+        try { $procPath = $proc.Path } catch { }
+        if ([string]::IsNullOrWhiteSpace($procPath) -or
+            -not [IO.Path]::GetFullPath($procPath).StartsWith($installRootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+            continue
+        }
         Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        try { [void]$proc.WaitForExit(3000) } catch { }
         Write-Host "Stopped companion process: $($proc.ProcessName) (PID $($proc.Id))"
     }
     catch {
@@ -130,7 +143,8 @@ if ((Test-Path -LiteralPath $manifestPath -PathType Leaf) -and -not (Test-Repars
                 $relStr = [string]$rel
                 if ($relStr.Contains("..") -or [IO.Path]::IsPathRooted($relStr)) { continue }
                 $candidateFull = [IO.Path]::GetFullPath((Join-Path $InstallDir $relStr))
-                if ($candidateFull.StartsWith($installRootFull, [StringComparison]::OrdinalIgnoreCase)) {
+                if ($candidateFull.StartsWith($installRootFull, [StringComparison]::OrdinalIgnoreCase) -and
+                    (Test-Path -LiteralPath $candidateFull -PathType Leaf)) {
                     [void]$managedPaths.Add($candidateFull)
                 }
             }

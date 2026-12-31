@@ -790,11 +790,13 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
         {
             RefreshCommunitySharingState();
             using var checkResp = await PrivacyShareHttp
-                .GetAsync($"{relayBase}/v1/check?indicator={Uri.EscapeDataString(indicator)}")
+                .GetAsync($"{relayBase}/v1/check?indicator={Uri.EscapeDataString(indicator)}", HttpCompletionOption.ResponseHeadersRead)
                 .ConfigureAwait(true);
             if (checkResp.IsSuccessStatusCode)
             {
-                var body = await checkResp.Content.ReadAsStringAsync().ConfigureAwait(true);
+                var body = await LockTier.Contracts.Http.BoundedHttpContentReader
+                    .ReadStringBoundedAsync(checkResp, LockTier.Contracts.Http.BoundedHttpContentReader.DefaultJsonMaxBytes)
+                    .ConfigureAwait(true);
                 using var doc = System.Text.Json.JsonDocument.Parse(body);
                 var verdict = doc.RootElement.TryGetProperty("verdict", out var v) ? (v.GetString() ?? "unknown") : "unknown";
                 var cat = doc.RootElement.TryGetProperty("policy_category", out var c) ? (c.GetString() ?? "privacy:tracker") : "privacy:tracker";
@@ -887,7 +889,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
 
     private async Task RefreshStatsAsync()
     {
-        if (_client is null || IsBusy || _statsRefreshing)
+        if (_disposed || _client is null || IsBusy || _statsRefreshing)
         {
             return;
         }
@@ -898,17 +900,30 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
             var status = await _client
                 .SendAsync<PrivacyShieldStatus>(IpcCommandTypes.PrivacyStatus, null, CancellationToken.None)
                 .ConfigureAwait(true);
+            if (_disposed)
+            {
+                return;
+            }
+
             _consecutiveStatsFailures = 0;
             ApplyStats(status);
         }
         catch (ServiceUnavailableException exception)
         {
+            if (_disposed) return;
             _consecutiveStatsFailures++;
             if (!_resolverActive || _consecutiveStatsFailures >= 4)
             {
                 StatusBadge = "UNAVAILABLE";
                 StatusText = exception.Message;
             }
+        }
+#pragma warning disable CA1031 // Background 2s timer poll must never throw unobserved exceptions.
+        catch (Exception)
+#pragma warning restore CA1031
+        {
+            if (_disposed) return;
+            _consecutiveStatsFailures++;
         }
         finally
         {
@@ -937,6 +952,11 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
     [RelayCommand]
     private async Task ToggleProtectionAsync()
     {
+        if (IsBusy || _syncingSelection)
+        {
+            return;
+        }
+
         if (IsProtectionOn)
         {
             await DisableAsync().ConfigureAwait(true);
@@ -1112,6 +1132,11 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
     [RelayCommand]
     private async Task SelectAllSourcesAsync()
     {
+        if (IsBusy || _syncingSelection)
+        {
+            return;
+        }
+
         foreach (var source in Sources)
         {
             source.Enabled = true;
@@ -1131,7 +1156,7 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
 
     private async Task SyncSelectionAndUpdateAsync(bool triggerSourceUpdate)
     {
-        if (_client is null || _syncingSelection)
+        if (_client is null || IsBusy || _syncingSelection)
         {
             return;
         }
@@ -1816,39 +1841,48 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
         LastUpdatedText = $"Updated {DateTimeOffset.Now:HH:mm:ss}";
         LastErrorText = status.LastError ?? string.Empty;
 
-        TopBlocked.Clear();
-        foreach (var domain in status.TopBlocked)
-        {
-            TopBlocked.Add(domain);
-        }
-
         var allowedDomains = status.Settings.AllowedDomains.ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        RecentBlocked.Clear();
-        foreach (var blocked in status.RecentBlocked)
+        var topHead = status.TopBlocked.Count > 0 ? $"{status.TopBlocked[0].Domain}:{status.TopBlocked[0].Count}" : string.Empty;
+        var recentHead = status.RecentBlocked.Count > 0 ? $"{status.RecentBlocked[0].Domain}:{status.RecentBlocked[0].BlockedUtc.UtcTicks}" : string.Empty;
+        var recentTail = status.RecentBlocked.Count > 1 ? $"{status.RecentBlocked[^1].Domain}:{status.RecentBlocked[^1].BlockedUtc.UtcTicks}" : string.Empty;
+        var listSignature = $"{status.Blocked}|{status.TopBlocked.Count}|{topHead}|{status.RecentBlocked.Count}|{recentHead}|{recentTail}|{allowedDomains.Count}";
+        if (!string.Equals(_lastBlockedListsSignature, listSignature, StringComparison.Ordinal))
         {
-            RecentBlocked.Add(new BlockedEventRow(blocked, allowedDomains.Contains(blocked.Domain)));
+            _lastBlockedListsSignature = listSignature;
+
+            TopBlocked.Clear();
+            foreach (var domain in status.TopBlocked)
+            {
+                TopBlocked.Add(domain);
+            }
+
+            RecentBlocked.Clear();
+            foreach (var blocked in status.RecentBlocked)
+            {
+                RecentBlocked.Add(new BlockedEventRow(blocked, allowedDomains.Contains(blocked.Domain)));
+            }
+
+            // Privacy guarantee: never auto-POST DNS blocklist hits from user browsing in the background
+            // (those domains already come from public DNS lists and must stay 100% local to preserve
+            // zero-browsing-history privacy, even when opt-in Community Sharing is enabled).
+
+            // Viber and similar apps can emit dozens of blocks a minute. Group by domain and app so the
+            // page shows what is happening instead of a growing wall of identical rows.
+            _recentGroups = RecentBlocked
+                .GroupBy(row => (row.Domain, row.AppDisplay))
+                .Select(group => new RecentBlockedGroup(
+                    group.Key.Domain,
+                    group.Key.AppDisplay,
+                    group.First().CategoryText,
+                    group.Count(),
+                    group.Max(row => row.TimestampUtc),
+                    group.OrderByDescending(row => row.TimestampUtc).First()))
+                .OrderByDescending(group => group.Count)
+                .ThenByDescending(group => group.LastUtc)
+                .ToList();
+            ApplyRecentGroupView();
         }
-
-        // Privacy guarantee: never auto-POST DNS blocklist hits from user browsing in the background
-        // (those domains already come from public DNS lists and must stay 100% local to preserve
-        // zero-browsing-history privacy, even when opt-in Community Sharing is enabled).
-
-        // Viber and similar apps can emit dozens of blocks a minute. Group by domain and app so the
-        // page shows what is happening instead of a growing wall of identical rows.
-        _recentGroups = RecentBlocked
-            .GroupBy(row => (row.Domain, row.AppDisplay))
-            .Select(group => new RecentBlockedGroup(
-                group.Key.Domain,
-                group.Key.AppDisplay,
-                group.First().CategoryText,
-                group.Count(),
-                group.Max(row => row.TimestampUtc),
-                group.OrderByDescending(row => row.TimestampUtc).First()))
-            .OrderByDescending(group => group.Count)
-            .ThenByDescending(group => group.LastUtc)
-            .ToList();
-        ApplyRecentGroupView();
 
         var historyRows = status.BlockedHistory
             .Select(blocked => new BlockedEventRow(blocked, allowedDomains.Contains(blocked.Domain)))
@@ -1860,6 +1894,8 @@ public sealed partial class PrivacyShieldPageViewModel : PageViewModel, IActivat
         HasBlockedHistory = BlockedHistoryGroups.Count > 0;
         RefreshAdapters(force: false);
     }
+
+    private string? _lastBlockedListsSignature;
 
     /// <summary>
     /// Rebuilds the grouped retained history only when its content changed, and restores the groups

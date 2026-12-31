@@ -114,6 +114,15 @@ public sealed partial class ThreatShieldPageViewModel
             {
                 if (!_communityFlagCooldown.TryGetValue(indicator, out var flagUntil) || flagUntil <= now)
                 {
+                    if (_communityFlagCooldown.Count > 1024)
+                    {
+                        foreach (var kv in _communityFlagCooldown)
+                        {
+                            if (kv.Value <= now) _communityFlagCooldown.TryRemove(kv.Key, out _);
+                        }
+                        if (_communityFlagCooldown.Count > 1024) _communityFlagCooldown.Clear();
+                    }
+
                     _communityFlagCooldown[indicator] = now.AddMinutes(60);
                     _auditStore.RecordHit(
                         indicator,
@@ -181,6 +190,15 @@ public sealed partial class ThreatShieldPageViewModel
                 PersistenceAndHostsGuard.IsHighRiskTarget(appPath) &&
                 (!_hashedOutboundPaths.TryGetValue(appPath, out var hashUntil) || hashUntil <= now))
             {
+                if (_hashedOutboundPaths.Count > 1024)
+                {
+                    foreach (var kv in _hashedOutboundPaths)
+                    {
+                        if (kv.Value <= now) _hashedOutboundPaths.TryRemove(kv.Key, out _);
+                    }
+                    if (_hashedOutboundPaths.Count > 1024) _hashedOutboundPaths.Clear();
+                }
+
                 _hashedOutboundPaths[appPath] = now.AddMinutes(30);
                 var capturedPath = appPath;
                 var capturedName = appName;
@@ -789,11 +807,6 @@ public sealed partial class ThreatShieldPageViewModel
 
     private void InspectRunningHighRiskProcesses()
     {
-        if (_inspectedPids.Count > 512)
-        {
-            _inspectedPids.Clear();
-        }
-
         // Single kernel process-table snapshot instead of N separate GetProcessesByName enumerations.
         Process[] allProcesses;
         try
@@ -803,6 +816,23 @@ public sealed partial class ThreatShieldPageViewModel
         catch
         {
             return;
+        }
+
+        if (_inspectedPids.Count > 512)
+        {
+            var livePids = new HashSet<int>();
+            foreach (var p in allProcesses)
+            {
+                try { livePids.Add(p.Id); } catch { }
+            }
+
+            foreach (var stalePid in _inspectedPids.Keys)
+            {
+                if (!livePids.Contains(stalePid))
+                {
+                    _inspectedPids.TryRemove(stalePid, out _);
+                }
+            }
         }
 
         foreach (var proc in allProcesses)
@@ -1012,6 +1042,7 @@ public sealed partial class ThreatShieldPageViewModel
             if (OperatingSystem.IsMacOS())
             {
                 if (!CmdLineQueryGate.Wait(0)) return null;
+                int? psPid = null;
                 try
                 {
                     using var ps = new Process();
@@ -1024,17 +1055,30 @@ public sealed partial class ThreatShieldPageViewModel
                         CreateNoWindow = true,
                     };
                     if (!ps.Start()) return null;
+                    psPid = ps.Id;
                     if (OwnHelperPids.Count > 512)
                     {
                         OwnHelperPids.Clear();
                     }
-                    OwnHelperPids[ps.Id] = 0;
-                    var output = ps.StandardOutput.ReadToEnd();
-                    ps.WaitForExit(1500);
+                    OwnHelperPids[psPid.Value] = 0;
+                    var readTask = ps.StandardOutput.ReadToEndAsync();
+                    if (!readTask.Wait(1500))
+                    {
+                        try { ps.Kill(entireProcessTree: true); } catch { }
+                        return null;
+                    }
+
+                    ps.WaitForExit(500);
+                    var output = readTask.Result;
                     return string.IsNullOrWhiteSpace(output) ? null : output.Trim();
                 }
                 finally
                 {
+                    if (psPid.HasValue)
+                    {
+                        OwnHelperPids.TryRemove(psPid.Value, out _);
+                    }
+
                     CmdLineQueryGate.Release();
                 }
             }
@@ -1413,6 +1457,10 @@ public sealed partial class ThreatShieldPageViewModel
         }
     }
 
+    private volatile bool _isPresentationVisible = true;
+
+    public void SetPresentationVisible(bool visible) => _isPresentationVisible = visible;
+
     private bool ShouldPollServiceRuntimeGuardEvents =>
         _isServiceRuntimeGuardsActive || (_isServiceRuntimeGuardsAiOnly && EtwReconSentinelRunning);
 
@@ -1422,15 +1470,22 @@ public sealed partial class ThreatShieldPageViewModel
         {
             while (!_disposed && !ct.IsCancellationRequested)
             {
-                // Poll every 5s when full service guards are active OR when in AI-Only profile
-                // with ETW recon sentinel running; otherwise re-probe service status every 60s.
+                // Poll every 5s when the window is visible and service guards are active; when minimized
+                // to tray, yield to ShellViewModel's 15s tray timer so we never duplicate IPC polls.
                 var activePolling = ShouldPollServiceRuntimeGuardEvents;
-                var delay = activePolling ? TimeSpan.FromSeconds(5) : TimeSpan.FromSeconds(60);
+                var delay = activePolling && _isPresentationVisible
+                    ? TimeSpan.FromSeconds(5)
+                    : TimeSpan.FromSeconds(60);
                 await Task.Delay(delay, ct).ConfigureAwait(false);
 
                 if (_disposed)
                 {
                     break;
+                }
+
+                if (!_isPresentationVisible && activePolling)
+                {
+                    continue;
                 }
 
                 if (ShouldPollServiceRuntimeGuardEvents)

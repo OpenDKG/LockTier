@@ -175,16 +175,17 @@ public sealed class AvaloniaSecurityDialogs(Func<Window?> ownerProvider) : ISecu
         Width = 560,
         SizeToContent = SizeToContent.Height,
         MinHeight = 180,
+        MaxHeight = 640,
         CanResize = false,
         WindowStartupLocation = WindowStartupLocation.CenterOwner,
         Background = Background,
         Foreground = Foreground,
     };
 
-    private static StackPanel Form(string description, IReadOnlyList<Control> fields, IReadOnlyList<Control> actions)
+    private static DockPanel Form(string description, IReadOnlyList<Control> fields, IReadOnlyList<Control> actions)
     {
-        var panel = new StackPanel { Spacing = 10, Margin = new Thickness(22) };
-        panel.Children.Add(new SelectableTextBlock
+        var body = new StackPanel { Spacing = 10 };
+        body.Children.Add(new SelectableTextBlock
         {
             Text = description,
             TextWrapping = TextWrapping.Wrap,
@@ -193,7 +194,7 @@ public sealed class AvaloniaSecurityDialogs(Func<Window?> ownerProvider) : ISecu
         });
         foreach (var field in fields)
         {
-            panel.Children.Add(field);
+            body.Children.Add(field);
         }
 
         var buttons = new StackPanel
@@ -201,14 +202,24 @@ public sealed class AvaloniaSecurityDialogs(Func<Window?> ownerProvider) : ISecu
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right,
             Spacing = 8,
+            Margin = new Thickness(0, 12, 0, 0),
         };
         foreach (var action in actions)
         {
             buttons.Children.Add(action);
         }
 
-        panel.Children.Add(buttons);
-        return panel;
+        var root = new DockPanel { Margin = new Thickness(22), LastChildFill = true };
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        root.Children.Add(buttons);
+        root.Children.Add(new ScrollViewer
+        {
+            Content = body,
+            MaxHeight = 520,
+            VerticalScrollBarVisibility = global::Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = global::Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+        });
+        return root;
     }
 
     private static TextBlock Label(string text) => new()

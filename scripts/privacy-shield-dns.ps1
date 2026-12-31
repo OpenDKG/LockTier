@@ -142,7 +142,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 }
 
 if (-not $BackupPath) {
-    $BackupPath = Join-Path $env:LOCALAPPDATA "LockTier\privacy-shield-dns-backup.json"
+    $BackupPath = Join-Path $env:ProgramData "LockTier\privacy-shield-dns-backup.json"
 }
 $BackupPath = Assert-SafeBackupPath -PathValue $BackupPath
 
@@ -208,10 +208,21 @@ switch ($Action) {
         $v4Targets = @("127.0.0.1") + @($v4Fallbacks | Select-Object -Unique)
         $v6Targets = @("::1") + @($v6Fallbacks | Select-Object -Unique)
 
+        $udpListener = @(Get-NetUDPEndpoint -LocalPort 53 -ErrorAction SilentlyContinue | Where-Object {
+            $_.LocalAddress -in @("127.0.0.1", "::1", "0.0.0.0", "::")
+        })
+        $tcpListener = @(Get-NetTCPConnection -LocalPort 53 -State Listen -ErrorAction SilentlyContinue | Where-Object {
+            $_.LocalAddress -in @("127.0.0.1", "::1", "0.0.0.0", "::")
+        })
+        if ($udpListener.Count -eq 0 -and $tcpListener.Count -eq 0) {
+            throw "No local DNS resolver is listening on port 53 (127.0.0.1/::1). Start LockTier Privacy Shield before redirecting DNS."
+        }
+
         $v4Adapter = $matchingAdapters | Where-Object { $_.AddressFamily -eq 2 } | Select-Object -First 1
         if ($null -eq $v4Adapter) {
             throw "Network interface '$canonicalAlias' does not expose an IPv4 DNS client configuration."
         }
+        $previousV4 = @($v4Adapter.ServerAddresses)
         $v4Adapter | Set-DnsClientServerAddress -ServerAddresses $v4Targets
         $v6Adapter = $matchingAdapters | Where-Object { $_.AddressFamily -eq 23 } | Select-Object -First 1
         if ($null -ne $v6Adapter) {
@@ -219,7 +230,19 @@ switch ($Action) {
                 $v6Adapter | Set-DnsClientServerAddress -ServerAddresses $v6Targets
             }
             catch {
-                Write-Warning "IPv6 loopback DNS could not be set for '$canonicalAlias': $($_.Exception.Message)"
+                $v6Error = $_.Exception.Message
+                try {
+                    if ($previousV4.Count -eq 0) {
+                        $v4Adapter | Set-DnsClientServerAddress -ResetServerAddresses
+                    }
+                    else {
+                        $v4Adapter | Set-DnsClientServerAddress -ServerAddresses $previousV4
+                    }
+                }
+                catch {
+                    Write-Warning "Failed to roll back IPv4 DNS after IPv6 failure: $($_.Exception.Message)"
+                }
+                throw "IPv6 loopback DNS could not be set for '$canonicalAlias' (IPv4 rolled back): $v6Error"
             }
         }
 

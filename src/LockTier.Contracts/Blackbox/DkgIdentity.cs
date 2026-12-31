@@ -54,15 +54,29 @@ public static class DkgIdentityProbe
         string portText;
         try
         {
-            if (!File.Exists(tokenFile))
+            if (!File.Exists(tokenFile) || PathSafety.IsReparsePointInPath(tokenFile))
             {
                 return NotVerified(home, "no auth.token in this DKG home");
             }
 
+            var tokenInfo = new FileInfo(tokenFile);
+            if (tokenInfo.Length <= 0 || tokenInfo.Length > 64 * 1024)
+            {
+                return NotVerified(home, "auth.token is empty or oversized");
+            }
+
             tokenText = await File.ReadAllTextAsync(tokenFile, cancellationToken).ConfigureAwait(false);
-            portText = File.Exists(portFile)
-                ? await File.ReadAllTextAsync(portFile, cancellationToken).ConfigureAwait(false)
-                : string.Empty;
+            if (File.Exists(portFile) && !PathSafety.IsReparsePointInPath(portFile))
+            {
+                var portInfo = new FileInfo(portFile);
+                portText = portInfo.Length is > 0 and <= 1024
+                    ? await File.ReadAllTextAsync(portFile, cancellationToken).ConfigureAwait(false)
+                    : string.Empty;
+            }
+            else
+            {
+                portText = string.Empty;
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -84,7 +98,7 @@ public static class DkgIdentityProbe
         try
         {
             using var response = await (client ?? SharedClient)
-                .SendAsync(request, cancellationToken)
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
                 .ConfigureAwait(false);
 
             if (response.StatusCode == HttpStatusCode.Unauthorized)
@@ -109,7 +123,9 @@ public static class DkgIdentityProbe
                     $"identity endpoint answered {(int)response.StatusCode}");
             }
 
-            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var body = await LockTier.Contracts.Http.BoundedHttpContentReader
+                .ReadStringBoundedAsync(response, LockTier.Contracts.Http.BoundedHttpContentReader.DefaultJsonMaxBytes, cancellationToken)
+                .ConfigureAwait(false);
             using var document = JsonDocument.Parse(body);
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
@@ -124,7 +140,7 @@ public static class DkgIdentityProbe
                 : new DkgIdentity(true, 200, home, address, did, "identity endpoint accepted the token");
         }
         catch (Exception exception) when (
-            exception is HttpRequestException or TaskCanceledException or JsonException)
+            exception is HttpRequestException or TaskCanceledException or JsonException or InvalidDataException)
         {
             return new DkgIdentity(
                 false,

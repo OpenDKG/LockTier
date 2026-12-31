@@ -762,7 +762,8 @@ public sealed partial class VerifiedGraphPeerRelay : IDisposable
             verifiedRules,
             totalThreats,
             payloadSha256Hex,
-            merkleRoot);
+            merkleRoot,
+            sanitizedTotals);
         var signature = signingKey.SignData(signedMessage, HashAlgorithmName.SHA256);
 
         return new VerifiedGraphPeerEnvelope(
@@ -884,7 +885,7 @@ public sealed partial class VerifiedGraphPeerRelay : IDisposable
             return null;
         }
 
-        if (!VerifyPinnedSignature(envelope, pinnedKey, expectedPayloadSha256, expectedMerkle))
+        if (!VerifyPinnedSignature(envelope, pinnedKey, expectedPayloadSha256, expectedMerkle, sanitizedTotals))
         {
             return null;
         }
@@ -1864,6 +1865,20 @@ public sealed partial class VerifiedGraphPeerRelay : IDisposable
         Encoding.UTF8.GetBytes(
             $"{item.Identifier}\x1f{item.Name}\x1f{item.Category}\x1f{item.Severity}\x1f{item.Ecosystems}\x1f{item.Source}\n");
 
+    private static string FormatCanonicalCategoryTotals(IReadOnlyDictionary<string, int> categoryTotals)
+    {
+        if (categoryTotals.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        return string.Join(
+            ";",
+            categoryTotals
+                .OrderBy(kv => kv.Key, StringComparer.Ordinal)
+                .Select(kv => $"{kv.Key}={kv.Value.ToString(CultureInfo.InvariantCulture)}"));
+    }
+
     private static byte[] BuildSignedTranscript(
         int version,
         long sequenceNumber,
@@ -1872,15 +1887,17 @@ public sealed partial class VerifiedGraphPeerRelay : IDisposable
         int verifiedRulesCount,
         int totalThreats,
         string payloadSha256Hex,
-        string merkleRootHex) =>
+        string merkleRootHex,
+        IReadOnlyDictionary<string, int> categoryTotals) =>
         Encoding.UTF8.GetBytes(
-            $"LockTier-VerifiedGraph-v1|{version}|{sequenceNumber}|{createdUtcTicks}|{minClientVersion}|{verifiedRulesCount}|{totalThreats}|{payloadSha256Hex}|{merkleRootHex}");
+            $"LockTier-VerifiedGraph-v1|{version}|{sequenceNumber}|{createdUtcTicks}|{minClientVersion}|{verifiedRulesCount}|{totalThreats}|{payloadSha256Hex}|{merkleRootHex}|{FormatCanonicalCategoryTotals(categoryTotals)}");
 
     private static bool VerifyPinnedSignature(
         VerifiedGraphPeerEnvelope envelope,
         string pinnedKeyBase64,
         string expectedPayloadSha256,
-        string expectedMerkle)
+        string expectedMerkle,
+        IReadOnlyDictionary<string, int> sanitizedTotals)
     {
         try
         {
@@ -1906,7 +1923,8 @@ public sealed partial class VerifiedGraphPeerRelay : IDisposable
                 envelope.VerifiedRulesCount,
                 envelope.TotalThreats,
                 expectedPayloadSha256,
-                expectedMerkle);
+                expectedMerkle,
+                sanitizedTotals);
             return key.VerifyData(transcript, signatureBytes, HashAlgorithmName.SHA256);
         }
         catch (Exception exception) when (exception is FormatException or CryptographicException)

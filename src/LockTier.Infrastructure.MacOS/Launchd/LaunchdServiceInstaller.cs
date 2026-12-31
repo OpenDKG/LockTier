@@ -232,6 +232,7 @@ public sealed class LaunchdServiceInstaller
             if (!WaitForJobRemoval())
             {
                 error.WriteLine("The existing LockTier service did not stop in time.");
+                return 8;
             }
 
             if (staged is not null)

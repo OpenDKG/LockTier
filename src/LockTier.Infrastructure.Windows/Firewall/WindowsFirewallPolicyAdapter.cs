@@ -680,10 +680,7 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
 
         var actualRemoteAddresses = (string?)rule.RemoteAddresses;
         var effectiveAddresses = EffectiveRemoteAddresses(spec);
-        var addressesMatch = AddressesMatch(actualRemoteAddresses, effectiveAddresses)
-            || (spec.Action == FirewallAction.Block &&
-                !HasExplicitRemoteAddresses(spec.RemoteAddresses) &&
-                AddressesMatch(actualRemoteAddresses, spec.RemoteAddresses));
+        var addressesMatch = AddressesMatch(actualRemoteAddresses, effectiveAddresses);
 
         var appMatches = LockTier.Core.Protection.EncryptedDnsBypassPolicy.IsEncryptedDnsBypassRule(spec)
             ? string.IsNullOrEmpty((string?)rule.ApplicationName)
@@ -822,13 +819,24 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
     private static int CountBits(byte[] mask)
     {
         var bits = 0;
+        var seenZero = false;
         foreach (var value in mask)
         {
             for (var bit = 7; bit >= 0; bit--)
             {
                 if ((value & (1 << bit)) != 0)
                 {
+                    if (seenZero)
+                    {
+                        // Non-contiguous subnet mask (e.g. 255.0.255.0) is invalid in CIDR.
+                        return -1;
+                    }
+
                     bits++;
+                }
+                else
+                {
+                    seenZero = true;
                 }
             }
         }

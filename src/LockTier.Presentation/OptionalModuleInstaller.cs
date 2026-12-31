@@ -931,21 +931,35 @@ public sealed class OptionalModuleInstaller
             (command, useOwnHome) = ResolveDkgCommand();
         }
 
-        if (command is null)
+        if (command is null ||
+            command.Any(char.IsControl) ||
+            (OperatingSystem.IsWindows() && command.IndexOfAny(['&', '|', '^', '%', '!', '"', '<', '>']) >= 0))
         {
             return false;
         }
 
-        var (fileName, arguments) = OperatingSystem.IsWindows()
-            ? ("cmd.exe", $"/c \"\"{command}\" start\"")
-            : (command, "start");
-        var startInfo = new ProcessStartInfo(fileName, arguments)
+        var isBatchScript = OperatingSystem.IsWindows() &&
+            (command.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) ||
+             command.EndsWith(".bat", StringComparison.OrdinalIgnoreCase));
+        var startInfo = new ProcessStartInfo
         {
+            FileName = isBatchScript ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : command,
             UseShellExecute = false,
             CreateNoWindow = true,
             WindowStyle = ProcessWindowStyle.Hidden,
             WorkingDirectory = Path.GetDirectoryName(command) ?? DkgRoot,
         };
+        if (isBatchScript)
+        {
+            startInfo.ArgumentList.Add("/d");
+            startInfo.ArgumentList.Add("/c");
+            startInfo.ArgumentList.Add(command);
+            startInfo.ArgumentList.Add("start");
+        }
+        else
+        {
+            startInfo.ArgumentList.Add("start");
+        }
         ApplyEffectivePath(startInfo);
 
         var effectiveHome = !string.IsNullOrWhiteSpace(configuredHome)
@@ -1926,6 +1940,14 @@ public sealed class OptionalModuleInstaller
               git -C "$agent" checkout -q --detach FETCH_HEAD
             else
               git -C "$agent" checkout -q -- . >/dev/null 2>&1 || true
+              if [ "$(git -C "$agent" rev-parse HEAD 2>/dev/null)" != "{{BlackboxPinnedRevision}}" ]; then
+                echo "ERROR: Existing Blackbox checkout does not match pinned revision {{BlackboxPinnedRevision}}." >&2
+                exit 1
+              fi
+            fi
+            if [ "$(git -C "$agent" rev-parse HEAD 2>/dev/null)" != "{{BlackboxPinnedRevision}}" ]; then
+              echo "ERROR: Blackbox checkout revision verification failed." >&2
+              exit 1
             fi
             cd "$agent"
             BLACKBOX_SETUP_ONLY=false BLACKBOX_USE_EXISTING_HERMES=0 BLACKBOX_MODE=block \

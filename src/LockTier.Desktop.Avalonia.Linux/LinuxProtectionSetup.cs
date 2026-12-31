@@ -183,8 +183,17 @@ public sealed class LinuxProtectionSetup(
                 return "unknown";
             }
 
-            var output = process.StandardOutput.ReadToEnd().Trim();
-            return process.WaitForExit(3000) && output.Length > 0 ? output : "unknown";
+            var outTask = process.StandardOutput.ReadToEndAsync();
+            var errTask = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(3000))
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+                return "unknown";
+            }
+
+            var output = outTask.Wait(500) ? outTask.Result.Trim() : string.Empty;
+            _ = errTask.Wait(200);
+            return output.Length > 0 ? output : "unknown";
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
         {

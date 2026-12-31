@@ -49,6 +49,12 @@ if ! stop_confirmed; then
     exit 1
 fi
 rm -f "$LOCKTIER_UNIT"
+for enablement in "$LOCKTIER_ROOT"/etc/systemd/system/*.wants "$LOCKTIER_ROOT"/etc/systemd/system/*.requires; do
+    [ -d "$enablement" ] && [ ! -L "$enablement" ] || continue
+    if [ -L "$enablement/locktierd.service" ]; then
+        rm -f "$enablement/locktierd.service"
+    fi
+done
 if [ -d "$LOCKTIER_SYSTEMD_RUN_DIR" ] && command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload >/dev/null 2>&1 || true
 fi

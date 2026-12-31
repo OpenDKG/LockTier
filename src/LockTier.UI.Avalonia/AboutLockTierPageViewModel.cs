@@ -44,15 +44,15 @@ public sealed partial class AboutLockTierPageViewModel : PageViewModel
         {
             if (OperatingSystem.IsWindows())
             {
-                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                using var _ = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
             }
             else if (OperatingSystem.IsMacOS())
             {
-                Process.Start("open", url);
+                using var _ = Process.Start("open", url);
             }
             else
             {
-                Process.Start("xdg-open", url);
+                using var _ = Process.Start("xdg-open", url);
             }
         }
         catch

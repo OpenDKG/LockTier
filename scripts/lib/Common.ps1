@@ -32,8 +32,14 @@ function Test-ReparsePath {
     $current = [IO.Path]::GetFullPath($Path)
     while ($current) {
         if (Test-Path -LiteralPath $current) {
-            $item = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
-            if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            try {
+                $item = Get-Item -LiteralPath $current -Force -ErrorAction Stop
+                if ($null -eq $item -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    return $true
+                }
+            }
+            catch {
+                # Fail closed on broken/inaccessible reparse points.
                 return $true
             }
         }

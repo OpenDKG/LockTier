@@ -327,6 +327,11 @@ public sealed record SetupOptions(
                                 parseError ??= $"Conflicting install mode flags: cannot combine '--profile {profileVal}' with '{mode}' mode.";
                                 break;
                             }
+                            if (hasComponentOverride)
+                            {
+                                parseError ??= $"Conflicting flags: '--profile {profileVal}' cannot be passed after component-level --with/--no flags.";
+                                break;
+                            }
                             hasExplicitMode = true;
                             mode = SetupInstallMode.AiOnly;
                             enableFirewallShield = false;
@@ -449,6 +454,12 @@ public sealed record SetupOptions(
                     break;
                 case "--allow-downgrade":
                     allowDowngrade = true;
+                    break;
+                default:
+                    if (!string.IsNullOrWhiteSpace(arg))
+                    {
+                        parseError ??= $"Unknown setup option '{arg}'.";
+                    }
                     break;
             }
         }

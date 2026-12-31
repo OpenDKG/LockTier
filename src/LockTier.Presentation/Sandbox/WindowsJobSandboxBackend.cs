@@ -475,6 +475,10 @@ public sealed class WindowsJobSandboxBackend
 
             if (jobHandle != IntPtr.Zero)
             {
+                // Ensure every sandboxed descendant process has terminated BEFORE revoking
+                // the workspace ACL or deleting the ephemeral AppContainer profile.
+                _ = TerminateJobObject(jobHandle, 1);
+                WaitForJobProcessesToExit(jobHandle, timeoutMs: 1500);
                 _ = CloseHandle(jobHandle);
             }
 
@@ -644,6 +648,22 @@ public sealed class WindowsJobSandboxBackend
                 PropagationFlags.None,
                 AccessControlType.Allow);
 
+            if (LockTier.Contracts.PathSafety.IsReparsePointInPath(workspaceDirectory))
+            {
+                error = $"Refusing to grant AppContainer ACL on symlink or junction '{workspaceDirectory}'.";
+                return false;
+            }
+
+            // Pin the directory open with FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+            // and NO FileShare.Delete so NTFS prevents replacing/renaming it into a junction while
+            // we verify it is not a reparse point and update its DACL (closes ACL TOCTOU).
+            using var pinnedDir = OpenPinnedNonReparseDirectory(workspaceDirectory, out var pinError);
+            if (pinnedDir is null)
+            {
+                error = pinError ?? $"Refusing to grant AppContainer ACL on unverified workspace '{workspaceDirectory}'.";
+                return false;
+            }
+
             var dirInfo = new DirectoryInfo(workspaceDirectory);
             var security = dirInfo.GetAccessControl();
             security.AddAccessRule(rule);
@@ -673,7 +693,13 @@ public sealed class WindowsJobSandboxBackend
     {
         try
         {
-            if (!Directory.Exists(workspaceDirectory))
+            if (!Directory.Exists(workspaceDirectory) || LockTier.Contracts.PathSafety.IsReparsePointInPath(workspaceDirectory))
+            {
+                return;
+            }
+
+            using var pinnedDir = OpenPinnedNonReparseDirectory(workspaceDirectory, out _);
+            if (pinnedDir is null)
             {
                 return;
             }
@@ -685,8 +711,115 @@ public sealed class WindowsJobSandboxBackend
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PrivilegeNotHeldException or PlatformNotSupportedException)
         {
-            // Best-effort cleanup in finally; do not mask execution result.
+            // Log warning so a failed ACL revoke is visible instead of silently leaving an ACE behind.
+            try
+            {
+                Console.Error.WriteLine($"[LockTier Sandbox] Warning: could not revoke temporary AppContainer ACL on '{workspaceDirectory}': {ex.Message}");
+            }
+            catch
+            {
+            }
         }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static Microsoft.Win32.SafeHandles.SafeFileHandle? OpenPinnedNonReparseDirectory(
+        string directoryPath,
+        out string? error)
+    {
+        error = null;
+        const uint fileReadAttributes = 0x0080;
+        const uint fileShareReadWrite = 0x00000001 | 0x00000002; // Intentionally omit FILE_SHARE_DELETE
+        const uint openExisting = 3;
+        const uint fileFlagBackupSemantics = 0x02000000;
+        const uint fileFlagOpenReparsePoint = 0x00200000;
+        const uint fileAttributeReparsePoint = 0x00000400;
+        const uint fileAttributeDirectory = 0x00000010;
+
+        var handle = CreateFileW(
+            directoryPath,
+            fileReadAttributes,
+            fileShareReadWrite,
+            IntPtr.Zero,
+            openExisting,
+            fileFlagBackupSemantics | fileFlagOpenReparsePoint,
+            IntPtr.Zero);
+        if (handle.IsInvalid)
+        {
+            handle.Dispose();
+            error = $"Could not pin workspace directory '{directoryPath}' (Win32 error {Marshal.GetLastWin32Error()}).";
+            return null;
+        }
+
+        if (!GetFileInformationByHandle(handle, out var info))
+        {
+            handle.Dispose();
+            error = $"GetFileInformationByHandle failed for workspace '{directoryPath}' (Win32 error {Marshal.GetLastWin32Error()}).";
+            return null;
+        }
+
+        if ((info.dwFileAttributes & fileAttributeReparsePoint) != 0 ||
+            (info.dwFileAttributes & fileAttributeDirectory) == 0)
+        {
+            handle.Dispose();
+            error = $"Workspace '{directoryPath}' is a reparse point/junction or not a directory.";
+            return null;
+        }
+
+        return handle;
+    }
+
+    private static void WaitForJobProcessesToExit(IntPtr jobHandle, int timeoutMs)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        var infoSize = Marshal.SizeOf<JobObjectBasicAccountingInformation>();
+        var buf = Marshal.AllocHGlobal(infoSize);
+        try
+        {
+            while (Environment.TickCount64 < deadline)
+            {
+                if (!QueryInformationJobObject(jobHandle, 1, buf, (uint)infoSize, out _))
+                {
+                    break;
+                }
+
+                var acct = Marshal.PtrToStructure<JobObjectBasicAccountingInformation>(buf);
+                if (acct.ActiveProcesses == 0)
+                {
+                    break;
+                }
+
+                Thread.Sleep(25);
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buf);
+        }
+    }
+
+    private static string? TryExtractExplicitApplicationName(string commandLine)
+    {
+        if (string.IsNullOrWhiteSpace(commandLine))
+        {
+            return null;
+        }
+
+        var trimmed = commandLine.TrimStart();
+        string firstToken;
+        if (trimmed.StartsWith('"'))
+        {
+            var endQuote = trimmed.IndexOf('"', 1);
+            if (endQuote <= 1) return null;
+            firstToken = trimmed[1..endQuote];
+        }
+        else
+        {
+            var space = trimmed.IndexOfAny([' ', '\t']);
+            firstToken = space > 0 ? trimmed[..space] : trimmed;
+        }
+
+        return Path.IsPathFullyQualified(firstToken) && File.Exists(firstToken) ? firstToken : null;
     }
 
     private static IntPtr CreateConfiguredJobObject(out string? error)
@@ -992,10 +1125,11 @@ public sealed class WindowsJobSandboxBackend
             };
 
             var cmdBuffer = (commandLine + '\0').ToCharArray();
+            var explicitApp = TryExtractExplicitApplicationName(commandLine);
             envPtr = Marshal.StringToHGlobalUni(envBlock);
 
             if (!CreateProcessW(
-                    null,
+                    explicitApp,
                     cmdBuffer,
                     IntPtr.Zero,
                     IntPtr.Zero,
@@ -1064,10 +1198,11 @@ public sealed class WindowsJobSandboxBackend
             };
 
             var envPtr = Marshal.StringToHGlobalUni(envBlock);
+            var explicitApp = TryExtractExplicitApplicationName(commandLine);
             try
             {
                 if (!CreateProcessW(
-                        null,
+                        explicitApp,
                         cmdBuffer,
                         IntPtr.Zero,
                         IntPtr.Zero,
@@ -1147,8 +1282,9 @@ public sealed class WindowsJobSandboxBackend
             };
 
             envPtrEx = Marshal.StringToHGlobalUni(envBlock);
+            var explicitAppEx = TryExtractExplicitApplicationName(commandLine);
             if (!CreateProcessW(
-                    null,
+                    explicitAppEx,
                     cmdBuffer,
                     IntPtr.Zero,
                     IntPtr.Zero,
@@ -1539,6 +1675,62 @@ public sealed class WindowsJobSandboxBackend
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("advapi32.dll")]
     private static extern IntPtr FreeSid(IntPtr pSid);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ByHandleFileInformation
+    {
+        public uint dwFileAttributes;
+        public long ftCreationTime;
+        public long ftLastAccessTime;
+        public long ftLastWriteTime;
+        public uint dwVolumeSerialNumber;
+        public uint nFileSizeHigh;
+        public uint nFileSizeLow;
+        public uint nNumberOfLinks;
+        public uint nFileIndexHigh;
+        public uint nFileIndexLow;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobObjectBasicAccountingInformation
+    {
+        public long TotalUserTime;
+        public long TotalKernelTime;
+        public long ThisPeriodTotalUserTime;
+        public long ThisPeriodTotalKernelTime;
+        public uint TotalPageFaultCount;
+        public uint TotalProcesses;
+        public uint ActiveProcesses;
+        public uint TotalTerminatedProcesses;
+    }
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(
+        string lpFileName,
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        IntPtr lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        IntPtr hTemplateFile);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(
+        Microsoft.Win32.SafeHandles.SafeFileHandle hFile,
+        out ByHandleFileInformation lpFileInformation);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryInformationJobObject(
+        IntPtr hJob,
+        int jobObjectInfoClass,
+        IntPtr lpJobObjectInfo,
+        uint cbJobObjectInfoLength,
+        out uint lpReturnLength);
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("advapi32.dll", SetLastError = true)]

@@ -51,25 +51,36 @@ function Read-SingleFileBundle {
 
     $stream = New-Object System.IO.MemoryStream(, $bytes)
     $reader = New-Object System.IO.BinaryReader($stream)
-    $stream.Position = $header
-    $major = $reader.ReadUInt32()
-    [void]$reader.ReadUInt32()
-    $count = $reader.ReadInt32()
-    [void]$reader.ReadString()
-    if ($major -ge 2) {
-        for ($i = 0; $i -lt 5; $i++) { [void]$reader.ReadInt64() }
-    }
+    try {
+        $stream.Position = $header
+        $major = $reader.ReadUInt32()
+        [void]$reader.ReadUInt32()
+        $count = $reader.ReadInt32()
+        [void]$reader.ReadString()
+        if ($major -ge 2) {
+            for ($i = 0; $i -lt 5; $i++) { [void]$reader.ReadInt64() }
+        }
 
-    $entries = New-Object System.Collections.Generic.List[object]
-    for ($i = 0; $i -lt $count; $i++) {
-        $offset = $reader.ReadInt64()
-        $size = $reader.ReadInt64()
-        $compressed = 0
-        if ($major -ge 6) { $compressed = $reader.ReadInt64() }
-        $type = $reader.ReadByte()
-        $entries.Add([pscustomobject]@{
-                Offset = $offset; Size = $size; Compressed = $compressed; Type = $type; Path = $reader.ReadString()
-            })
+        $entries = New-Object System.Collections.Generic.List[object]
+        for ($i = 0; $i -lt $count; $i++) {
+            $offset = $reader.ReadInt64()
+            $size = $reader.ReadInt64()
+            $compressed = 0L
+            if ($major -ge 6) { $compressed = $reader.ReadInt64() }
+            $type = $reader.ReadByte()
+            $entryPath = $reader.ReadString()
+            $payloadLen = if ($compressed -gt 0) { $compressed } else { $size }
+            if ($offset -lt 0 -or $size -lt 0 -or $compressed -lt 0 -or ($offset + $payloadLen) -gt $bytes.LongLength) {
+                throw "Bundle entry '$entryPath' has out-of-bounds offset/size ($offset + $payloadLen > $($bytes.LongLength))."
+            }
+            $entries.Add([pscustomobject]@{
+                    Offset = $offset; Size = $size; Compressed = $compressed; Type = $type; Path = $entryPath
+                })
+        }
+    }
+    finally {
+        $reader.Dispose()
+        $stream.Dispose()
     }
 
     return [pscustomobject]@{ Bytes = $bytes; Entries = $entries }
@@ -77,6 +88,11 @@ function Read-SingleFileBundle {
 
 function Get-BundleEntryBytes {
     param([Parameter(Mandatory = $true)]$Bundle, [Parameter(Mandatory = $true)]$Entry)
+
+    $payloadLen = if ($Entry.Compressed -gt 0) { [long]$Entry.Compressed } else { [long]$Entry.Size }
+    if ($Entry.Offset -lt 0 -or $Entry.Size -lt 0 -or $Entry.Compressed -lt 0 -or ($Entry.Offset + $payloadLen) -gt $Bundle.Bytes.LongLength) {
+        throw "Bundle entry '$($Entry.Path)' is out of bounds."
+    }
 
     if ($Entry.Compressed -eq 0) {
         $raw = New-Object byte[] $Entry.Size
@@ -87,7 +103,13 @@ function Get-BundleEntryBytes {
     $source = New-Object System.IO.MemoryStream($Bundle.Bytes, [int]$Entry.Offset, [int]$Entry.Compressed)
     $inflate = New-Object System.IO.Compression.DeflateStream($source, [System.IO.Compression.CompressionMode]::Decompress)
     $target = New-Object System.IO.MemoryStream
-    $inflate.CopyTo($target)
-    $inflate.Dispose()
-    return , $target.ToArray()
+    try {
+        $inflate.CopyTo($target)
+        return , $target.ToArray()
+    }
+    finally {
+        $inflate.Dispose()
+        $source.Dispose()
+        $target.Dispose()
+    }
 }

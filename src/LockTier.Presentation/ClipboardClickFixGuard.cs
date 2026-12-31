@@ -590,15 +590,9 @@ public static class ClipboardClickFixGuard
         catch (RegexMatchTimeoutException)
         {
             // First-use JIT/CPU starvation under heavy parallel load can consume the 200 ms budget
-            // before the matcher is warm; retry once, then fail closed for this narrow gate.
-            try
-            {
-                return regex.IsMatch(input);
-            }
-            catch (RegexMatchTimeoutException)
-            {
-                return false;
-            }
+            // before the matcher is warm; retry once, then propagate RegexMatchTimeoutException so
+            // InspectSurface fails closed with clipboard.inspection-timeout.
+            return regex.IsMatch(input);
         }
     }
 
@@ -610,14 +604,7 @@ public static class ClipboardClickFixGuard
         }
         catch (RegexMatchTimeoutException)
         {
-            try
-            {
-                return regex.Match(input);
-            }
-            catch (RegexMatchTimeoutException)
-            {
-                return null;
-            }
+            return regex.Match(input);
         }
     }
 
@@ -944,6 +931,18 @@ public static class ClipboardClickFixGuard
                     }
                 }
             }
+        }
+
+        if (fullTrimmed.Length > MaxDeepScanLength)
+        {
+            return new ClipboardInspectionResult(
+                ClipboardVerdict.Warn,
+                "security:clickfix-clipboard",
+                "clipboard.oversized-partial-scan",
+                $"Clipboard content ({fullTrimmed.Length:N0} chars) exceeds the {MaxDeepScanLength:N0}-char deep-scan window; head, tail, and initial sliding windows were clean, but an unscanned interior gap remains.",
+                false,
+                0,
+                $"<oversized clipboard: {fullTrimmed.Length:N0} chars>");
         }
 
         return headResult;
@@ -1300,8 +1299,13 @@ public static class ClipboardClickFixGuard
         }
 
         // Reject if any backticked span itself contains a hard ClickFix lure (hidden PowerShell,
-        // encoded command, mshta, certutil -urlcache) combined with imperative/chaining text, or if
+        // encoded command, mshta, certutil -urlcache) or remote execution payload, or if
         // outside-backtick text has shell chaining operators (&&, ||, ;) adjacent to commands.
+        if (HasBacktickedHardLureOrRemoteExec(normalized))
+        {
+            return false;
+        }
+
         if (ShellChainSplitRegex.IsMatch(withoutBackticks))
         {
             var loweredOutside = CommandDeobfuscator.NormalizeAndDecode(withoutBackticks);
@@ -1416,10 +1420,20 @@ public static class ClipboardClickFixGuard
                 }
 
                 var spanLower = CommandDeobfuscator.NormalizeAndDecode(span);
-                if (IsHardClickFixLureCommand(span, spanLower) ||
-                    HasSuspiciousShellCandidate(span))
+                if (IsHardClickFixLureCommand(span, spanLower))
                 {
                     return true;
+                }
+
+                if (HasSuspiciousShellCandidate(span))
+                {
+                    // Allow discussing official protected-infra install one-liners (e.g. sh.rustup.rs)
+                    // inside short human prose, while still rejecting untrusted/malicious remote pipes.
+                    var (_, isProtectedInfra) = ExtractPrimaryUrlDomain(span);
+                    if (!isProtectedInfra)
+                    {
+                        return true;
+                    }
                 }
             }
         }
@@ -2213,6 +2227,21 @@ public static class ClipboardClickFixGuard
 
             try
             {
+                var byteSize = NativeMethods.GlobalSize(handle);
+                var maxBytes = (nuint)(MaxDeepScanLength + 2048) * 2;
+                if (byteSize == 0)
+                {
+                    return null;
+                }
+
+                if (byteSize > maxBytes)
+                {
+                    var maxChars = (int)(maxBytes / 2);
+                    var bounded = Marshal.PtrToStringUni(ptr, maxChars);
+                    var nul = bounded.IndexOf('\0');
+                    return nul >= 0 ? bounded[..nul] : bounded;
+                }
+
                 return Marshal.PtrToStringUni(ptr);
             }
             finally
@@ -2292,16 +2321,21 @@ public static class ClipboardClickFixGuard
     {
         var sb = new StringBuilder(Math.Min(maxChars, 4096));
         var buffer = new char[4096];
-        while (sb.Length < maxChars)
+        // Always drain remaining stdout past maxChars so clipboard tools (pbpaste/wl-paste/xclip)
+        // never deadlock on a full pipe and trigger a false timeout / null return.
+        while (true)
         {
-            var toRead = Math.Min(buffer.Length, maxChars - sb.Length);
-            var read = await reader.ReadAsync(buffer.AsMemory(0, toRead)).ConfigureAwait(false);
+            var read = await reader.ReadAsync(buffer.AsMemory()).ConfigureAwait(false);
             if (read <= 0)
             {
                 break;
             }
 
-            sb.Append(buffer, 0, read);
+            var remaining = maxChars - sb.Length;
+            if (remaining > 0)
+            {
+                sb.Append(buffer, 0, Math.Min(read, remaining));
+            }
         }
 
         return sb.ToString();
@@ -2376,6 +2410,9 @@ public static class ClipboardClickFixGuard
 
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern IntPtr GlobalLock(IntPtr hMem);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern nuint GlobalSize(IntPtr hMem);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]

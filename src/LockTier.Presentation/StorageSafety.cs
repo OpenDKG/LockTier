@@ -21,13 +21,13 @@ public static class StorageSafety
     {
         try
         {
-            if (!File.Exists(path))
+            if (IsReparsePointInPath(path) || !File.Exists(path))
             {
                 return null;
             }
 
             var directory = Path.GetDirectoryName(path);
-            if (string.IsNullOrEmpty(directory))
+            if (string.IsNullOrEmpty(directory) || IsReparsePointInPath(directory))
             {
                 return null;
             }
@@ -35,12 +35,60 @@ public static class StorageSafety
             var backup = Path.Combine(
                 directory,
                 $"{Path.GetFileName(path)}.locktier-backup-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}");
+            if (IsReparsePointInPath(backup))
+            {
+                return null;
+            }
+
             File.Copy(path, backup, overwrite: false);
             return backup;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             return null;
+        }
+    }
+
+    public static void WriteTextAtomically(string path, string content)
+    {
+        if (IsReparsePointInPath(path))
+        {
+            throw new IOException($"Refusing to write through a symbolic link or reparse point: {path}");
+        }
+
+        var directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+            if (IsReparsePointInPath(directory))
+            {
+                throw new IOException($"Refusing to write inside a symbolic link or reparse point directory: {directory}");
+            }
+        }
+
+        var tmp = path + $".locktier-tmp-{Guid.NewGuid():N}";
+        try
+        {
+            var bytes = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(content);
+            using (var stream = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(flushToDisk: true);
+            }
+
+            if (IsReparsePointInPath(path))
+            {
+                throw new IOException($"Target became a symbolic link or reparse point before atomic move: {path}");
+            }
+
+            File.Move(tmp, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tmp))
+            {
+                try { File.Delete(tmp); } catch { }
+            }
         }
     }
 }

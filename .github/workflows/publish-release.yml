@@ -101,6 +101,12 @@ jobs:
           done
 
           find /tmp/raw -type f \( -name '*.exe' -o -name '*.zip' -o -name '*.deb' -o -name '*.tar.gz' -o -name '*.cdx.json' -o -name 'SOURCE-COMMIT.txt' \) -exec cp -f {} /tmp/stage/ \;
+          # Pin all 4 official installer bootstrap scripts inside the signed SHA256SUMS.txt & release assets (BUG-01).
+          for s in install-from-github.ps1 install-from-github.sh install-cli.ps1 install-cli.sh; do
+            if [ -f "scripts/$s" ]; then
+              cp -f "scripts/$s" "/tmp/stage/$s"
+            fi
+          done
           rm -f /tmp/stage/SHA256SUMS.txt /tmp/stage/SHA256SUMS.txt.sig
           (
             cd /tmp/stage

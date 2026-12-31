@@ -234,7 +234,7 @@ public sealed class WindowsDnsProcessLookup : IDnsProcessLookup
         if (tcp && isV6)
         {
             return NativeMethods.QueryTcpV6()
-                .Where(r => r.State == 5 && r.OwningPid > 4)
+                .Where(r => r.State is >= 3 and <= 10 && r.OwningPid > 4)
                 .Select(r => (EndpointFormatter.HostPort(r.LocalPort), r.OwningPid))
                 .ToList();
         }
@@ -242,7 +242,7 @@ public sealed class WindowsDnsProcessLookup : IDnsProcessLookup
         if (tcp)
         {
             return NativeMethods.QueryTcpV4()
-                .Where(r => r.State == 5 && r.OwningPid > 4)
+                .Where(r => r.State is >= 3 and <= 10 && r.OwningPid > 4)
                 .Select(r => (EndpointFormatter.HostPort(r.LocalPort), r.OwningPid))
                 .ToList();
         }

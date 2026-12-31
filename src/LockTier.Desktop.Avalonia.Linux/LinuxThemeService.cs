@@ -144,13 +144,14 @@ public sealed class LinuxThemeService : IThemeService
                 return UiTheme.SovereignPlatinum;
             }
 
-            var output = process.StandardOutput.ReadToEnd();
+            var outputTask = process.StandardOutput.ReadToEndAsync();
             if (!process.WaitForExit(3000))
             {
-                process.Kill();
+                try { process.Kill(entireProcessTree: true); } catch { }
                 return UiTheme.SovereignPlatinum;
             }
 
+            var output = outputTask.Wait(500) ? outputTask.Result : string.Empty;
             return FromPortalColorScheme(process.ExitCode, output);
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)

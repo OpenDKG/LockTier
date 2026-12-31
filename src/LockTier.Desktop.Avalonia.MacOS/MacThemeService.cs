@@ -124,9 +124,15 @@ public sealed class MacThemeService : IThemeService
                 return UiTheme.SovereignPlatinum;
             }
 
-            var output = process.StandardOutput.ReadToEnd();
-            process.WaitForExit(3000);
-            return FromAppleInterfaceStyle(process.HasExited ? process.ExitCode : 1, output);
+            var outputTask = process.StandardOutput.ReadToEndAsync();
+            if (!process.WaitForExit(3000))
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+                return UiTheme.SovereignPlatinum;
+            }
+
+            var output = outputTask.Wait(500) ? outputTask.Result : string.Empty;
+            return FromAppleInterfaceStyle(process.ExitCode, output);
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
         {

@@ -139,6 +139,7 @@ public static class FirewallRuleImport
         var planned = new List<RuleSpec>();
         var conflicts = new List<string>();
         var byIdentity = new Dictionary<(string Path, FirewallDirection Direction), RuleSpec>();
+        var conflictedKeys = new HashSet<(string Path, FirewallDirection Direction)>();
 
         foreach (var rule in rules)
         {
@@ -148,6 +149,11 @@ public static class FirewallRuleImport
             {
                 if (existing.Action != rule.Action)
                 {
+                    if (conflictedKeys.Add(key))
+                    {
+                        planned.Remove(existing);
+                    }
+
                     conflicts.Add(
                         $"{path} ({rule.Direction}) appears with both {existing.Action} and {rule.Action}; only one action per application and direction is possible.");
                     continue;

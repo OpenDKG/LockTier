@@ -112,13 +112,14 @@ if ($Linux) {
     Write-Host "=== [7/7] Linux Portable Verification ===" -ForegroundColor Cyan
     if (Get-Command wsl -ErrorAction SilentlyContinue) {
         $wslPath = (wsl wslpath -a ($repoRoot -replace '\\', '/')).Trim()
-        & wsl bash -lc "cd '$wslPath' && dotnet test LockTier.Portable.slnx -c Release"
+        & wsl bash -lc 'cd "$1" && dotnet test LockTier.Portable.slnx -c Release' _ "$wslPath"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     } elseif (Get-Command docker -ErrorAction SilentlyContinue) {
         & docker run --rm -v "${repoRoot}:/src" -w /src mcr.microsoft.com/dotnet/sdk:10.0 dotnet test LockTier.Portable.slnx -c Release
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     } else {
-        Write-Warning "Neither WSL2 nor Docker is available for -Linux check."
+        Write-Error "Neither WSL2 nor Docker is available for -Linux check."
+        exit 1
     }
 }
 

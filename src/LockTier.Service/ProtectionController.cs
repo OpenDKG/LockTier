@@ -762,7 +762,18 @@ public sealed partial class ProtectionController(
             var families = new Dictionary<string, ProtectionDecision>(StringComparer.OrdinalIgnoreCase);
             foreach (var decision in decisions.Where(decision => !decision.IsAgentLockdown))
             {
-                families[ProtectionPathFamily.Key(decision.AppPath)] = decision;
+                var familyKey = ProtectionPathFamily.Key(decision.AppPath);
+                if (string.IsNullOrWhiteSpace(familyKey))
+                {
+                    continue;
+                }
+
+                if (!families.TryGetValue(familyKey, out var existingDecision) ||
+                    (existingDecision.Action != ProtectionDecisionAction.Block &&
+                     decision.Action == ProtectionDecisionAction.Block))
+                {
+                    families[familyKey] = decision;
+                }
             }
 
             var changed = false;

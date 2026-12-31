@@ -183,58 +183,76 @@ public sealed class BpfEngine : IEnforcementLayer, IDisposable
             return false;
         }
 
-        var attached = ProgramsAttached(out var unreadable);
-        if (attached is null)
+        if (!_gate.Wait(0))
         {
-            // PR #276 review, finding 4: unreadable is unknown, never "detached". Keep the pins and the
-            // loaded set (no re-attach, which would load a second set) and say that nothing is confirmed.
-            bool first;
-            lock (_stateGate)
-            {
-                first = !_attachmentUnknown;
-                _attachmentUnknown = true;
-                _status = UnknownStatus(unreadable, "pins and the loaded program set are kept; no new set is loaded");
-            }
-
-            if (first)
-            {
-                Log($"BPF layer: cannot confirm whether LockTier's programs are attached at {_paths.CgroupRoot} ({unreadable}); keeping {_paths.PinDirectory} and the loaded set, loading no new set, and keeping removals pending until bpftool reads again.");
-            }
-
-            return false;
+            // SyncAsync/StopAsync is currently mutating BPF attachment state; do not race it.
+            return Active;
         }
 
-        if (attached < BpfLayout.Programs.Count)
+        try
         {
-            lock (_stateGate)
+            if (!Active)
             {
-                _attachmentUnknown = false;
-                _active = false;
-                _neutralised = true;
-                _status = string.Create(CultureInfo.InvariantCulture, $"degraded: only {attached} of {BpfLayout.Programs.Count} LockTier BPF programs are attached (detached by another tool); nftables only until re-attached");
+                return false;
             }
 
-            Log(string.Create(CultureInfo.InvariantCulture, $"BPF layer: only {attached} of {BpfLayout.Programs.Count} LockTier programs are attached at {_paths.CgroupRoot} (detached by another tool); connect-time verdicts are not enforced until re-attached."));
-            return false;
-        }
+            var attached = ProgramsAttached(out var unreadable);
+            if (attached is null)
+            {
+                // PR #276 review, finding 4: unreadable is unknown, never "detached". Keep the pins and the
+                // loaded set (no re-attach, which would load a second set) and say that nothing is confirmed.
+                bool first;
+                lock (_stateGate)
+                {
+                    first = !_attachmentUnknown;
+                    _attachmentUnknown = true;
+                    _status = UnknownStatus(unreadable, "pins and the loaded program set are kept; no new set is loaded");
+                }
 
-        bool recovered;
-        lock (_stateGate)
-        {
-            recovered = _attachmentUnknown;
+                if (first)
+                {
+                    Log($"BPF layer: cannot confirm whether LockTier's programs are attached at {_paths.CgroupRoot} ({unreadable}); keeping {_paths.PinDirectory} and the loaded set, loading no new set, and keeping removals pending until bpftool reads again.");
+                }
+
+                return false;
+            }
+
+            if (attached < BpfLayout.Programs.Count)
+            {
+                lock (_stateGate)
+                {
+                    _attachmentUnknown = false;
+                    _active = false;
+                    _neutralised = true;
+                    _status = string.Create(CultureInfo.InvariantCulture, $"degraded: only {attached} of {BpfLayout.Programs.Count} LockTier BPF programs are attached (detached by another tool); nftables only until re-attached");
+                }
+
+                Log(string.Create(CultureInfo.InvariantCulture, $"BPF layer: only {attached} of {BpfLayout.Programs.Count} LockTier programs are attached at {_paths.CgroupRoot} (detached by another tool); connect-time verdicts are not enforced until re-attached."));
+                return false;
+            }
+
+            bool recovered;
+            lock (_stateGate)
+            {
+                recovered = _attachmentUnknown;
+                if (recovered)
+                {
+                    _attachmentUnknown = false;
+                    _status = _activeStatus;
+                }
+            }
+
             if (recovered)
             {
-                _attachmentUnknown = false;
-                _status = _activeStatus;
+                Log(string.Create(CultureInfo.InvariantCulture, $"BPF layer: attachment state readable again: {attached} of {BpfLayout.Programs.Count} LockTier programs attached at {_paths.CgroupRoot}."));
             }
-        }
 
-        if (recovered)
+            return true;
+        }
+        finally
         {
-            Log(string.Create(CultureInfo.InvariantCulture, $"BPF layer: attachment state readable again: {attached} of {BpfLayout.Programs.Count} LockTier programs attached at {_paths.CgroupRoot}."));
+            _gate.Release();
         }
-
-        return true;
     }
 
     private string UnknownStatus(string unreadable, string consequence) =>

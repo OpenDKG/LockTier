@@ -181,7 +181,7 @@ public sealed class OptionalModuleProbe : IDisposable
         try
         {
             using var response = await _dkgHttp
-                .GetAsync(new Uri(baseUri, "/api/status"), cancellationToken)
+                .GetAsync(new Uri(baseUri, "/api/status"), HttpCompletionOption.ResponseHeadersRead, cancellationToken)
                 .ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
@@ -191,7 +191,9 @@ public sealed class OptionalModuleProbe : IDisposable
                     baseUri);
             }
 
-            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var body = await LockTier.Contracts.Http.BoundedHttpContentReader
+                .ReadStringBoundedAsync(response, LockTier.Contracts.Http.BoundedHttpContentReader.LargeJsonMaxBytes, cancellationToken)
+                .ConfigureAwait(false);
             if (!TryDescribeDkg(body, out var identity, out var problem))
             {
                 return Unknown(problem, baseUri);
@@ -237,14 +239,16 @@ public sealed class OptionalModuleProbe : IDisposable
         try
         {
             using var response = await _http
-                .GetAsync(new Uri(blackboxUri, "/api/graph-status"), cancellationToken)
+                .GetAsync(new Uri(blackboxUri, "/api/graph-status"), HttpCompletionOption.ResponseHeadersRead, cancellationToken)
                 .ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 return null;
             }
 
-            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var body = await LockTier.Contracts.Http.BoundedHttpContentReader
+                .ReadStringBoundedAsync(response, LockTier.Contracts.Http.BoundedHttpContentReader.LargeJsonMaxBytes, cancellationToken)
+                .ConfigureAwait(false);
             using var document = JsonDocument.Parse(body);
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object ||
@@ -260,7 +264,7 @@ public sealed class OptionalModuleProbe : IDisposable
                 ? uri
                 : null;
         }
-        catch (Exception exception) when (exception is HttpRequestException or JsonException)
+        catch (Exception exception) when (exception is HttpRequestException or JsonException or InvalidDataException)
         {
             return null;
         }
@@ -280,13 +284,13 @@ public sealed class OptionalModuleProbe : IDisposable
         try
         {
             using var response = await _http
-                .GetAsync(new Uri(baseUri, "/api/graph-status"), cancellationToken)
+                .GetAsync(new Uri(baseUri, "/api/graph-status"), HttpCompletionOption.ResponseHeadersRead, cancellationToken)
                 .ConfigureAwait(false);
 
             if (response.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
             {
                 using var healthResponse = await _http
-                    .GetAsync(new Uri(baseUri, "/api/health"), cancellationToken)
+                    .GetAsync(new Uri(baseUri, "/api/health"), HttpCompletionOption.ResponseHeadersRead, cancellationToken)
                     .ConfigureAwait(false);
 
                 if (healthResponse.StatusCode == System.Net.HttpStatusCode.OK)
@@ -319,7 +323,9 @@ public sealed class OptionalModuleProbe : IDisposable
                     baseUri);
             }
 
-            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var body = await LockTier.Contracts.Http.BoundedHttpContentReader
+                .ReadStringBoundedAsync(response, LockTier.Contracts.Http.BoundedHttpContentReader.LargeJsonMaxBytes, cancellationToken)
+                .ConfigureAwait(false);
             if (!TryDescribeBlackbox(body, out var detail, out var problem))
             {
                 return Unknown(problem, baseUri);

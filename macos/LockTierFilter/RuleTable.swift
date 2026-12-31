@@ -322,13 +322,13 @@ struct CompiledRule {
         self.coversLoopback = addresses?.contains(where: \.namesLoopback) ?? false
         self.isBroadNonLoopbackScope = CompiledRule.computeIsBroadNonLoopbackScope(addresses)
         self.isEncryptedDnsBypassRule = CompiledRule.computeIsEncryptedDnsBypassRule(
-            action: action, appPath: appPath, inbound: inbound, outbound: outbound, proto: proto, ports: ports)
+            action: action, appPath: appPath, inbound: inbound, outbound: outbound, proto: proto, addresses: addresses, ports: ports)
     }
 
     private static func computeIsEncryptedDnsBypassRule(
-        action: RuleAction, appPath: String?, inbound: Bool, outbound: Bool, proto: FlowProtocol?, ports: PortSet?
+        action: RuleAction, appPath: String?, inbound: Bool, outbound: Bool, proto: FlowProtocol?, addresses: [AddressMatcher]?, ports: PortSet?
     ) -> Bool {
-        guard action == .block, outbound, !inbound, appPath == nil else { return false }
+        guard action == .block, outbound, !inbound, appPath == nil, addresses == nil else { return false }
         guard proto == .tcp || proto == .udp else { return false }
         guard let ports, ports.ranges == [853...853] else { return false }
         return true
@@ -722,8 +722,8 @@ enum ResolverDelegation {
 /// installed under trusted system/application directories. Bare filenames are NEVER exempted.
 enum EncryptedDnsBypassExemption {
     static let canonicalResolverPaths: Set<String> = [
-        "/usr/sbin/mDNSResponder",
-        "/usr/sbin/mDNSResponderHelper",
+        "/usr/sbin/mdnsresponder",
+        "/usr/sbin/mdnsresponderhelper",
         "/usr/libexec/nesessionmanager",
         "/usr/libexec/neagent",
         "/usr/sbin/dnsmasq",
@@ -732,9 +732,9 @@ enum EncryptedDnsBypassExemption {
     ]
 
     static let trustedVpnInstallPrefixes: [String] = [
-        "/Applications/",
-        "/Library/",
-        "/System/",
+        "/applications/",
+        "/library/",
+        "/system/",
         "/usr/bin/",
         "/usr/sbin/",
         "/usr/libexec/",
@@ -772,37 +772,37 @@ enum EncryptedDnsBypassExemption {
     }
 
     private static func isExemptPath(_ path: String) -> Bool {
-        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix("/"),
-              !trimmed.contains("/../"),
-              !trimmed.hasSuffix("/..") else {
+        let folded = path.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard folded.hasPrefix("/"),
+              !folded.contains("/../"),
+              !folded.hasSuffix("/..") else {
             return false
         }
 
         // 1. Canonical LockTier own binaries & system extension.
-        if isCanonicalLockTierPath(trimmed) {
+        if isCanonicalLockTierPath(folded) {
             return true
         }
 
         // 2. Canonical OS DNS resolvers and Apple NetworkExtension daemons.
-        if canonicalResolverPaths.contains(trimmed) {
+        if canonicalResolverPaths.contains(folded) {
             return true
         }
 
         // 3. Known VPN daemons/clients installed under trusted root-owned / application directories.
-        let base = URL(fileURLWithPath: trimmed).lastPathComponent.lowercased()
+        let base = URL(fileURLWithPath: folded).lastPathComponent
         guard exemptVpnProcessNames.contains(base) else {
             return false
         }
-        return trustedVpnInstallPrefixes.contains(where: { trimmed.hasPrefix($0) })
+        return trustedVpnInstallPrefixes.contains(where: { folded.hasPrefix($0) })
     }
 
     private static func isCanonicalLockTierPath(_ path: String) -> Bool {
-        if path.hasPrefix("/Applications/LockTier.app/") ||
-           path.hasPrefix("/Library/PrivilegedHelperTools/com.locktier.service/") {
+        if path.hasPrefix("/applications/locktier.app/") ||
+           path.hasPrefix("/library/privilegedhelpertools/com.locktier.service/") {
             return true
         }
-        let sysExtRoot = "/Library/SystemExtensions/"
+        let sysExtRoot = "/library/systemextensions/"
         if path.hasPrefix(sysExtRoot) {
             let parts = path.dropFirst(sysExtRoot.count).split(separator: "/")
             if parts.count > 2 && parts[1] == "com.locktier.firewall.filter.systemextension" {

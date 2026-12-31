@@ -1641,7 +1641,20 @@ public sealed class AntiRansomwareWatcher : IDisposable
         catch
         {
         }
-        _changedWorkerCts.Dispose();
+        try
+        {
+            _changedWorkerTask?.Wait(TimeSpan.FromMilliseconds(500));
+        }
+        catch
+        {
+        }
+        try
+        {
+            _changedWorkerCts.Dispose();
+        }
+        catch
+        {
+        }
         foreach (var w in _watchers)
         {
             try

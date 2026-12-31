@@ -58,11 +58,21 @@ public static class ProtectionServiceInstall
                         : "LockTier Shield is not available on this platform.");
         }
 
-        var executable = Path.Combine(AppContext.BaseDirectory, "LockTier.Service.exe");
+        var appBaseDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var executable = ResolveWindowsServiceExecutableForElevation(appBaseDir);
         var verificationFailure = VerifyWindowsServiceExecutableForElevation(executable);
         if (verificationFailure is not null)
         {
             return verificationFailure;
+        }
+
+        var args = WindowsInstallArguments(CurrentUserSid());
+        if (!IsProtectedProgramFilesLockTierPath(appBaseDir) &&
+            Directory.Exists(appBaseDir) &&
+            !PathSafety.IsReparsePointInPath(appBaseDir) &&
+            !appBaseDir.Contains('"'))
+        {
+            args += $" --client-dir \"{appBaseDir}\"";
         }
 
         try
@@ -70,7 +80,7 @@ public static class ProtectionServiceInstall
             using var process = Process.Start(new ProcessStartInfo
             {
                 FileName = executable,
-                Arguments = WindowsInstallArguments(CurrentUserSid()),
+                Arguments = args,
                 UseShellExecute = true,
                 Verb = "runas",
                 CreateNoWindow = true,
@@ -204,6 +214,35 @@ public static class ProtectionServiceInstall
             detail.Length == 0
                 ? $"The daemon installer exited with code {result.ExitCode}."
                 : $"The daemon installer exited with code {result.ExitCode}: {detail}");
+    }
+
+    internal static string ResolveWindowsServiceExecutableForElevation(
+        string appBaseDirectory,
+        string? programFilesOverride = null)
+    {
+        var localCandidate = Path.Combine(appBaseDirectory, "LockTier.Service.exe");
+        if (IsProtectedProgramFilesLockTierPath(localCandidate))
+        {
+            return localCandidate;
+        }
+
+        var programFiles = programFilesOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        if (!string.IsNullOrWhiteSpace(programFiles))
+        {
+            var stagedService = Path.Combine(programFiles, "LockTier", "Service", "LockTier.Service.exe");
+            if (File.Exists(stagedService))
+            {
+                return stagedService;
+            }
+
+            var machineService = Path.Combine(programFiles, "LockTier", "LockTier.Service.exe");
+            if (File.Exists(machineService))
+            {
+                return machineService;
+            }
+        }
+
+        return localCandidate;
     }
 
     /// <summary>

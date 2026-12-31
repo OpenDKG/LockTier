@@ -48,26 +48,26 @@ scoop install opendkg/locktier-portable      # Per-user Portable Desktop (no adm
 - **Recommended (Full 5-profile + `--profile ai-only` installer, WFP service & bundled `locktier.exe` CLI):** download and verify [`LockTier-Setup.exe`](https://github.com/OpenDKG/LockTier/releases/latest) against `SHA256SUMS.txt` + `SHA256SUMS.txt.sig`.
 - **1-Shot Portable Bootstrap (per-user ZIP, no admin/service registration):**
 ```powershell
-& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/OpenDKG/LockTier/main/scripts/install-from-github.ps1'))) -PublicRelease
+& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/OpenDKG/LockTier/v1.5.3/scripts/install-from-github.ps1'))) -PublicRelease
 ```
 
 **Desktop App — Linux (`amd64`) & macOS (`arm64` / `x64`, Bash):** *(pass `--profile full|partial|slim|custom|ai-only|enterprise` as needed)*
 ```bash
 # Full profile (default)
-installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/main/scripts/install-from-github.sh)" && bash -s -- <<< "$installer"
+installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/v1.5.3/scripts/install-from-github.sh)" && bash -s -- <<< "$installer"
 
 # Example: Lightweight Slim profile
-installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/main/scripts/install-from-github.sh)" && bash -s -- --profile slim <<< "$installer"
+installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/v1.5.3/scripts/install-from-github.sh)" && bash -s -- --profile slim <<< "$installer"
 ```
 
 **Headless CLI Only (Zero EDR Conflict / `--profile ai-only`) — Windows & Linux / macOS:**
 ```powershell
 # Windows (Zero-EDR AI Security Suite without OS firewall/DNS changes)
-& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/OpenDKG/LockTier/main/scripts/install-cli.ps1'))) -Profile ai-only
+& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/OpenDKG/LockTier/v1.5.3/scripts/install-cli.ps1'))) -Profile ai-only
 ```
 ```bash
 # Linux (x86_64) & macOS (arm64 / x86_64)
-installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/main/scripts/install-cli.sh)" && bash -s -- --profile ai-only <<< "$installer"
+installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/v1.5.3/scripts/install-cli.sh)" && bash -s -- --profile ai-only <<< "$installer"
 ```
 
 > **Published Release Assets (`v1.5.0`):** [`LockTier-Setup.exe`](https://github.com/OpenDKG/LockTier/releases/latest) (Windows x64 installer, shared `.NET 10` runtime) · `LockTier-<version>-win-x64.zip` (Windows portable) · `locktier-firewall_<version>_amd64.deb` (Ubuntu/Debian, `/usr/lib/locktier-firewall/`) · `LockTier-<version>-osx-{arm64,x64}-adhoc.zip` (macOS Apple Silicon & Intel) · `locktier-cli-{win-x64.zip,linux-x64.tar.gz,osx-arm64.tar.gz,osx-x64.tar.gz}` (standalone single-file CLI) · CycloneDX SBOMs (`locktier-sbom.cdx.json` + Rust `locktier-neurald` SBOM) & VEX (`locktier-vex.cdx.json`) · `SHA256SUMS.txt` + `SHA256SUMS.txt.sig` (ECDSA P-256 tag-bound) · GitHub SLSA Build Provenance (`gh attestation verify <file> --owner OpenDKG`).

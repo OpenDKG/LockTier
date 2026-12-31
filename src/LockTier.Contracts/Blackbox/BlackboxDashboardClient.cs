@@ -98,8 +98,9 @@ public sealed record BlackboxAuditEntry(
     };
 
     private static readonly Regex SensitivePattern = new(
-        @"(?i)\b(token|secret|password|passwd|api[_-]?key|authorization)\b\s*[:=]\s*(""[^""]*""|'[^']*'|[^\s,}\]]+)",
-        RegexOptions.Compiled);
+        @"(?i)(\b(token|secret|password|passwd|api[_-]?key|x-api-key|authorization)\b\s*[:=]\s*(""[^""]*""|'[^']*'|[^\s,}\]]+)|\bBearer\s+[A-Za-z0-9._~+/=-]{8,}|\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}))",
+        RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(250));
 
     public string SessionFull => Detail?.SessionId is { Length: > 0 } session ? session : Session;
 
@@ -107,7 +108,17 @@ public sealed record BlackboxAuditEntry(
     {
         get
         {
-            var redacted = SensitivePattern.Replace(Action, "$1=[redacted]");
+            string redacted;
+            try
+            {
+                redacted = SensitivePattern.Replace(Action, match =>
+                    match.Groups[2].Success ? $"{match.Groups[2].Value}=[redacted]" : "[redacted]");
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                redacted = "[redacted]";
+            }
+
             return redacted.Length <= 180 ? redacted : redacted[..177] + "...";
         }
     }
@@ -284,9 +295,11 @@ public sealed class BlackboxDashboardClient : IDisposable
         ILoopbackListenerInspector? listenerInspector = null)
     {
         var uri = baseUri ?? new Uri("http://127.0.0.1:9700/");
-        if (!uri.IsLoopback)
+        if (!uri.IsLoopback ||
+            (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+             !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)))
         {
-            throw new ArgumentException("Blackbox dashboard must be a loopback address.", nameof(baseUri));
+            throw new ArgumentException("Blackbox dashboard must be an HTTP/HTTPS loopback address.", nameof(baseUri));
         }
 
         _baseUri = uri;
@@ -1070,7 +1083,7 @@ public sealed class BlackboxDashboardClient : IDisposable
             return value;
         }
 
-        return property.TryGetDouble(out var number)
+        return property.TryGetDouble(out var number) && double.IsFinite(number) && number is >= int.MinValue and <= int.MaxValue
             ? (int)Math.Round(number)
             : null;
     }
@@ -1089,7 +1102,7 @@ public sealed class BlackboxDashboardClient : IDisposable
             return value;
         }
 
-        return property.TryGetDouble(out var number)
+        return property.TryGetDouble(out var number) && double.IsFinite(number) && number is >= long.MinValue and <= long.MaxValue
             ? (long)Math.Round(number)
             : null;
     }
@@ -1193,9 +1206,15 @@ public sealed class BlackboxDashboardClient : IDisposable
                 return parsed;
             }
 
-            if (property.ValueKind == JsonValueKind.Number && property.TryGetDouble(out var seconds))
+            if (property.ValueKind == JsonValueKind.Number &&
+                property.TryGetDouble(out var seconds) &&
+                double.IsFinite(seconds))
             {
-                return DateTimeOffset.FromUnixTimeMilliseconds((long)(seconds * 1000));
+                var msDouble = seconds * 1000.0;
+                if (msDouble is >= -62135596800000.0 and <= 253402300799999.0)
+                {
+                    return DateTimeOffset.FromUnixTimeMilliseconds((long)msDouble);
+                }
             }
         }
 

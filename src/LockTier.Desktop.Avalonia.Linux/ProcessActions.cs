@@ -170,7 +170,7 @@ public sealed class ProcessActions : IProcessActions
             }
 
             var currentStartTime = ReadStartTimeTicks(pid);
-            if (startTime.HasValue && currentStartTime.HasValue && currentStartTime.Value != startTime.Value)
+            if (startTime.HasValue && (!currentStartTime.HasValue || currentStartTime.Value != startTime.Value))
             {
                 continue;
             }

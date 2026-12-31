@@ -1400,13 +1400,33 @@ public static class LocalDataProtectionGuard
         {
             using var req = new HttpRequestMessage(HttpMethod.Get, $"https://api.pwnedpasswords.com/range/{prefix}");
             req.Headers.TryAddWithoutValidation("Add-Padding", "true");
-            using var resp = await http.SendAsync(req, ct).ConfigureAwait(false);
+            using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 return new BreachExposureResult(false, false, 0, $"Breach check service unavailable (HTTP {(int)resp.StatusCode}).");
             }
 
-            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            const int maxHibpBytes = 1024 * 1024;
+            if (resp.Content.Headers.ContentLength is > maxHibpBytes)
+            {
+                return new BreachExposureResult(false, false, 0, "Breach check response exceeded size limit.");
+            }
+
+            await using var bodyStream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            using var ms = new MemoryStream();
+            var buf = new byte[16384];
+            int nRead;
+            while ((nRead = await bodyStream.ReadAsync(buf, ct).ConfigureAwait(false)) > 0)
+            {
+                if (ms.Length + nRead > maxHibpBytes)
+                {
+                    return new BreachExposureResult(false, false, 0, "Breach check response exceeded size limit.");
+                }
+
+                ms.Write(buf, 0, nRead);
+            }
+
+            var body = Encoding.UTF8.GetString(ms.ToArray());
             foreach (var rawLine in body.Split('\n'))
             {
                 var line = rawLine.Trim();

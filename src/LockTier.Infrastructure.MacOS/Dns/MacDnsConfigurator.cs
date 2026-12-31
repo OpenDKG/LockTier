@@ -295,8 +295,11 @@ public sealed class MacDnsConfigurator
             var backup = ReadBackup();
             var changed = false;
             var unknown = false;
-            foreach (var service in ListServices().Where(service => service.Enabled))
+            var enabledServices = ListServices().Where(service => service.Enabled).ToList();
+            var checkedServiceNames = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var service in enabledServices)
             {
+                checkedServiceNames.Add(service.Name);
                 var saved = backup?.Services.FirstOrDefault(entry =>
                     string.Equals(entry.Name, service.Name, StringComparison.Ordinal));
                 var servers = saved is null ? GetDnsServers(service.Name) : GetDnsServersWithRetry(service.Name);
@@ -331,8 +334,12 @@ public sealed class MacDnsConfigurator
 
             var stillRedirected = AnyServiceRedirected(backup, out var unreadable);
             unknown |= unreadable;
-            Log($"restore finished: changed={changed} stillRedirected={stillRedirected} unknown={unknown}");
-            if (backup is not null && !stillRedirected && !unknown)
+            // Retain dns-backup.json if any previously redirected service in the backup is currently
+            // disabled or unplugged, so its saved static DNS servers are not permanently discarded.
+            var hasUncheckedBackupService = backup is not null &&
+                backup.Services.Any(entry => !checkedServiceNames.Contains(entry.Name));
+            Log($"restore finished: changed={changed} stillRedirected={stillRedirected} unknown={unknown} uncheckedBackup={hasUncheckedBackupService}");
+            if (backup is not null && !stillRedirected && !unknown && !hasUncheckedBackupService)
             {
                 TryDeleteBackup();
             }

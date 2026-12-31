@@ -168,9 +168,11 @@ public sealed class OpenDkgRelayClient : IDisposable
     public OpenDkgRelayClient(Uri? baseUri = null, HttpClient? httpClient = null)
     {
         var resolved = baseUri ?? new Uri(DefaultRelayUrl, UriKind.Absolute);
-        if (!string.Equals(resolved.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) && !resolved.IsLoopback)
+        var isHttp = string.Equals(resolved.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase);
+        var isHttps = string.Equals(resolved.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+        if (!isHttps && !(isHttp && resolved.IsLoopback))
         {
-            throw new ArgumentException("OpenDKG Relay URL must use HTTPS (or loopback for tests).", nameof(baseUri));
+            throw new ArgumentException("OpenDKG Relay URL must use HTTPS (or HTTP loopback for tests).", nameof(baseUri));
         }
 
         _baseUri = resolved;
@@ -343,6 +345,11 @@ public sealed class OpenDkgRelayClient : IDisposable
 
         if (IPAddress.TryParse(bare, out var ip))
         {
+            if (ip.IsIPv4MappedToIPv6)
+            {
+                ip = ip.MapToIPv4();
+            }
+
             if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any))
             {
                 return false;
@@ -360,10 +367,27 @@ public sealed class OpenDkgRelayClient : IDisposable
                     return false;
                 }
             }
-            else if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast ||
-                     (ip.GetAddressBytes()[0] & 0xFE) == 0xFC)
+            else
             {
-                return false;
+                var b6 = ip.GetAddressBytes();
+                var isIpv4Compatible = true;
+                for (var idx = 0; idx < 12; idx++)
+                {
+                    if (b6[idx] != 0)
+                    {
+                        isIpv4Compatible = false;
+                        break;
+                    }
+                }
+
+                if (isIpv4Compatible ||
+                    ip.IsIPv6LinkLocal ||
+                    ip.IsIPv6SiteLocal ||
+                    ip.IsIPv6Multicast ||
+                    (b6[0] & 0xFE) == 0xFC)
+                {
+                    return false;
+                }
             }
         }
         else if (bare.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
@@ -399,9 +423,14 @@ public sealed class OpenDkgRelayClient : IDisposable
 
         var sanitizedRequest = request with
         {
+            ContextGraphId = SanitizeSummary(request.ContextGraphId, maxChars: 64),
             Indicator = request.Indicator.Trim(),
-            Summary = SanitizeSummary(request.Summary, maxChars: 400),
+            IndicatorType = SanitizeSummary(request.IndicatorType, maxChars: 32),
             Category = SanitizeSummary(request.Category, maxChars: 64),
+            Severity = SanitizeSummary(request.Severity, maxChars: 24),
+            Summary = SanitizeSummary(request.Summary, maxChars: 400),
+            SourceComponent = SanitizeSummary(request.SourceComponent, maxChars: 64),
+            ObservedUtc = SanitizeSummary(request.ObservedUtc, maxChars: 40),
         };
 
         var version = typeof(OpenDkgRelayClient).Assembly.GetName().Version?.ToString(3) ?? "1.3.3";

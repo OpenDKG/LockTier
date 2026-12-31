@@ -272,9 +272,9 @@ public sealed class T3CodeProtectionTests : IDisposable
             Assert.Equal("allow", doc.RootElement.GetProperty("decision").GetString());
         }
 
-        // POSIX /bin/sh hook hardening: BEGIN block for multi-line JSON and no unanchored tool_name write exemption
+        // POSIX /bin/sh hook hardening: uses jq (or removes unsafe sed/awk posttooluse bypass) and has no unanchored tool_name write exemption
         var posixScript = AgentNativeHookScript.BuildPosixShellScript("t3code");
-        Assert.Contains("BEGIN { d=0; q=0; out=\"\" }", posixScript, StringComparison.Ordinal);
+        Assert.Contains("command -v jq", posixScript, StringComparison.Ordinal);
         Assert.DoesNotContain("\"tool_name\"[[:space:]]*:[[:space:]]*\"(write|edit|", posixScript, StringComparison.Ordinal);
 
         // PowerShell encoded-command prefix flags (-e/-ec/-en/-enc/.../-encodedcommand) present in Node & PS1 scripts

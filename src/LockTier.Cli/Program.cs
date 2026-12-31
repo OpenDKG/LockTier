@@ -1056,6 +1056,11 @@ internal static class Program
     private static async Task<int> RunCheckIndicatorAsync(string[] args)
     {
         var relay = GetOptionValue(args, "--relay") ?? LockTierGuardModeStore.DefaultRelayBaseUrl;
+        if (!IsAllowedRelayUrl(relay))
+        {
+            Console.Error.WriteLine($"[ERROR] Invalid --relay URL '{relay}'. Only https:// or loopback http:// endpoints are permitted.");
+            return 1;
+        }
         var indicator = GetFirstPositionalArg(args, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "--relay" });
         if (string.IsNullOrWhiteSpace(indicator))
         {
@@ -1132,14 +1137,14 @@ internal static class Program
         try
         {
             var url = $"{relay.TrimEnd('/')}/v1/check?indicator={Uri.EscapeDataString(canonical)}";
-            using var resp = await http.GetAsync(url);
+            using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
             if (!resp.IsSuccessStatusCode)
             {
                 Console.Error.WriteLine($"LockTierGuard relay returned HTTP {(int)resp.StatusCode}.");
                 return 1;
             }
 
-            var body = await resp.Content.ReadAsStringAsync();
+            var body = await ReadBoundedStringAsync(resp.Content, 2 * 1024 * 1024);
             using var doc = JsonDocument.Parse(body);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("verdict", out var v) || v.ValueKind != JsonValueKind.String)
@@ -1172,6 +1177,11 @@ internal static class Program
         var jsonMode = args.Contains("--json", StringComparer.OrdinalIgnoreCase);
         var approvePins = args.Contains("--approve-pins", StringComparer.OrdinalIgnoreCase);
         var relay = GetOptionValue(args, "--relay") ?? LockTierGuardModeStore.DefaultRelayBaseUrl;
+        if (!IsAllowedRelayUrl(relay))
+        {
+            Console.Error.WriteLine($"[ERROR] Invalid --relay URL '{relay}'. Only https:// or loopback http:// endpoints are permitted.");
+            return 1;
+        }
 
         // K26: Honor optional positional <dir|file> argument so `locktier scan-mcp <workspace>` actually scans
         // that workspace's .mcp.json / .cursor/mcp.json / .vscode/mcp.json instead of silently returning CLEAN.
@@ -1287,6 +1297,11 @@ internal static class Program
     {
         var jsonMode = args.Contains("--json", StringComparer.OrdinalIgnoreCase);
         var relay = GetOptionValue(args, "--relay") ?? LockTierGuardModeStore.DefaultRelayBaseUrl;
+        if (!IsAllowedRelayUrl(relay))
+        {
+            Console.Error.WriteLine($"[ERROR] Invalid --relay URL '{relay}'. Only https:// or loopback http:// endpoints are permitted.");
+            return 1;
+        }
 
         var strictOffline = LockTierGuardModeStore.IsStrictOfflineActive();
         using var http = CreateHttpClient();
@@ -1464,6 +1479,11 @@ internal static class Program
         }
         var redact = args.Contains("--redact", StringComparer.OrdinalIgnoreCase);
         var relay = GetOptionValue(args, "--relay") ?? LockTierGuardModeStore.DefaultRelayBaseUrl;
+        if (!IsAllowedRelayUrl(relay))
+        {
+            Console.Error.WriteLine($"[ERROR] Invalid --relay URL '{relay}'. Only https:// or loopback http:// endpoints are permitted.");
+            return 1;
+        }
 
         var rawLicense = GetOptionValue(args, "--license");
         var license = LockTierLicenseVerifier.LoadFromMachineOrEnvironment(rawLicense);
@@ -1856,13 +1876,13 @@ internal static class Program
             var baseUrl = relayBaseUrl.TrimEnd('/');
             // The signed TUF manifest is mandatory: the unsigned index.json hash is never a
             // trust root for executable Bloom filter data (same rule as LockTierGuardRelayClient).
-            using var trustResp = await http.GetAsync($"{baseUrl}/v1/trust/manifest.json");
+            using var trustResp = await http.GetAsync($"{baseUrl}/v1/trust/manifest.json", HttpCompletionOption.ResponseHeadersRead);
             if (!trustResp.IsSuccessStatusCode)
             {
                 return null;
             }
 
-            var trustRaw = await trustResp.Content.ReadAsStringAsync();
+            var trustRaw = await ReadBoundedStringAsync(trustResp.Content, 1024 * 1024);
             var trustVerifier = new LockTierGuardTrustVerifier();
             var trustRes = trustVerifier.VerifyManifestJson(trustRaw);
             if (!trustRes.IsValid || string.IsNullOrWhiteSpace(trustRes.BloomSha256))
@@ -1870,9 +1890,9 @@ internal static class Program
                 return null;
             }
 
-            using var binResp = await http.GetAsync($"{baseUrl}/v1/index/bloom.bin");
+            using var binResp = await http.GetAsync($"{baseUrl}/v1/index/bloom.bin", HttpCompletionOption.ResponseHeadersRead);
             if (!binResp.IsSuccessStatusCode) return null;
-            var bytes = await binResp.Content.ReadAsByteArrayAsync();
+            var bytes = await ReadBoundedBytesAsync(binResp.Content, 8 * 1024 * 1024);
             if (!LockTierGuardTrustVerifier.VerifyTargetSha256(bytes, trustRes.BloomSha256))
             {
                 return null;
@@ -2911,9 +2931,57 @@ internal static class Program
         return 0;
     }
 
+    private static bool IsAllowedRelayUrl(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw) || !Uri.TryCreate(raw.Trim(), UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(uri.UserInfo))
+        {
+            return false;
+        }
+
+        if (string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && uri.IsLoopback;
+    }
+
+    private static async Task<byte[]> ReadBoundedBytesAsync(HttpContent content, int maxBytes)
+    {
+        if (content.Headers.ContentLength is > 0 && content.Headers.ContentLength.Value > maxBytes)
+        {
+            throw new InvalidDataException($"HTTP response exceeds {maxBytes} byte limit.");
+        }
+
+        await using var stream = await content.ReadAsStreamAsync().ConfigureAwait(false);
+        using var ms = new MemoryStream();
+        var buffer = new byte[16384];
+        int read;
+        while ((read = await stream.ReadAsync(buffer).ConfigureAwait(false)) > 0)
+        {
+            if (ms.Length + read > maxBytes)
+            {
+                throw new InvalidDataException($"HTTP response exceeded {maxBytes} byte limit.");
+            }
+
+            ms.Write(buffer, 0, read);
+        }
+
+        return ms.ToArray();
+    }
+
+    private static async Task<string> ReadBoundedStringAsync(HttpContent content, int maxBytes) =>
+        Encoding.UTF8.GetString(await ReadBoundedBytesAsync(content, maxBytes).ConfigureAwait(false));
+
     private static HttpClient CreateHttpClient()
     {
-        var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        var handler = new SocketsHttpHandler { AllowAutoRedirect = false };
+        var http = new HttpClient(handler, disposeHandler: true) { Timeout = TimeSpan.FromSeconds(10) };
         var version = ResolveVersion();
         http.DefaultRequestHeaders.UserAgent.ParseAdd($"LockTier-CLI/{version}");
         // Privacy guarantee: never send client-presence headers unless the user explicitly opted into Community Sharing.
@@ -3085,9 +3153,12 @@ public static class CliOutputSanitizer
         var distinct = new HashSet<char>(trimmed);
         return distinct.Count >= 12;
     }
+    private static readonly TimeSpan CliRedactionTimeout = TimeSpan.FromMilliseconds(250);
+
     private static readonly Regex InlineUrlPattern = new(
         "\\bhttps?://[^\\s\"'<>()]+",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.Compiled,
+        CliRedactionTimeout);
 
     public static string RedactUrls(string? text)
     {
@@ -3096,46 +3167,55 @@ public static class CliOutputSanitizer
             return text ?? string.Empty;
         }
 
-        return InlineUrlPattern.Replace(text, static match =>
+        try
         {
-            var raw = match.Value;
-            var trimmed = raw.TrimEnd('.', ',', ';', ':');
-            var suffix = raw[trimmed.Length..];
-            if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) || string.IsNullOrEmpty(uri.Host))
+            return InlineUrlPattern.Replace(text, static match =>
             {
-                return "<redacted-url>" + suffix;
-            }
+                var raw = match.Value;
+                var trimmed = raw.TrimEnd('.', ',', ';', ':');
+                var suffix = raw[trimmed.Length..];
+                if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) || string.IsNullOrEmpty(uri.Host))
+                {
+                    return "<redacted-url>" + suffix;
+                }
 
-            var builder = new StringBuilder();
-            builder.Append(uri.Scheme).Append("://").Append(uri.Host);
-            if (!uri.IsDefaultPort)
-            {
-                builder.Append(':').Append(uri.Port.ToString(CultureInfo.InvariantCulture));
-            }
+                var builder = new StringBuilder();
+                builder.Append(uri.Scheme).Append("://").Append(uri.Host);
+                if (!uri.IsDefaultPort)
+                {
+                    builder.Append(':').Append(uri.Port.ToString(CultureInfo.InvariantCulture));
+                }
 
-            if (!string.IsNullOrEmpty(uri.AbsolutePath) && uri.AbsolutePath != "/")
-            {
-                builder.Append("/...");
-            }
+                if (!string.IsNullOrEmpty(uri.AbsolutePath) && uri.AbsolutePath != "/")
+                {
+                    builder.Append("/...");
+                }
 
-            if (!string.IsNullOrEmpty(uri.Query))
-            {
-                builder.Append("?...");
-            }
+                if (!string.IsNullOrEmpty(uri.Query))
+                {
+                    builder.Append("?...");
+                }
 
-            if (!string.IsNullOrEmpty(uri.Fragment))
-            {
-                builder.Append("#...");
-            }
+                if (!string.IsNullOrEmpty(uri.Fragment))
+                {
+                    builder.Append("#...");
+                }
 
-            return builder.ToString() + suffix;
-        });
+                return builder.ToString() + suffix;
+            });
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return "<REDACTED>";
+        }
     }
 }
 
 /// <summary>Builds a strictly redacted, paste-ready JSON diagnostics report for bug reports and support.</summary>
 public static class RedactedDiagnosticsReport
 {
+    private static readonly TimeSpan DiagnosticsRegexTimeout = TimeSpan.FromMilliseconds(250);
+
     private static readonly JsonSerializerOptions ReportJsonOptions = new()
     {
         WriteIndented = true,
@@ -3144,27 +3224,33 @@ public static class RedactedDiagnosticsReport
 
     private static readonly Regex SecretPattern = new(
         @"(?i)\b(token|secret|password|passwd|api[_-]?key|authorization)\b\s*[:=]\s*(""[^""]*""|'[^']*'|[^\s,}\]]+)",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        DiagnosticsRegexTimeout);
 
     private static readonly Regex BearerPattern = new(
         @"(?i)\bBearer\s+[A-Za-z0-9._~+/\-]+=*",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        DiagnosticsRegexTimeout);
 
     private static readonly Regex LongHexPattern = new(
         @"\b[A-Fa-f0-9]{32,}\b",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        DiagnosticsRegexTimeout);
 
     private static readonly Regex WindowsUserPathPattern = new(
         @"(?i)\b([A-Za-z]:)[\\/]Users[\\/]([^\\/\s""'`,;}\]]+)",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        DiagnosticsRegexTimeout);
 
     private static readonly Regex MacUserPathPattern = new(
         @"(?<![A-Za-z0-9_:\\/])/Users/([^\\/\s""'`,;}\]]+)",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        DiagnosticsRegexTimeout);
 
     private static readonly Regex LinuxHomePathPattern = new(
         @"(?<![A-Za-z0-9_:\\/])/home/([^\\/\s""'`,;}\]]+)",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        DiagnosticsRegexTimeout);
 
     public static string GetDefaultDataDirectory()
     {

@@ -233,16 +233,22 @@ public sealed class LockTierTools
                 };
             }
 
+            var groupedApps = matches
+                .GroupBy(
+                    connection => string.IsNullOrWhiteSpace(connection.AppPath)
+                        ? $"unpathed:{connection.AppDisplayName}|{connection.ProcessId}"
+                        : connection.AppPath,
+                    StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
             return new
             {
                 schemaVersion = SchemaVersion,
                 capturedUtc = snapshot.CapturedUtc,
-                applications = matches
-                    .GroupBy(
-                        connection => string.IsNullOrWhiteSpace(connection.AppPath)
-                            ? $"unpathed:{connection.AppDisplayName}|{connection.ProcessId}"
-                            : connection.AppPath,
-                        StringComparer.OrdinalIgnoreCase)
+                totalApplications = groupedApps.Length,
+                truncated = groupedApps.Length > 50,
+                applications = groupedApps
+                    .Take(50)
                     .Select(group => new
                     {
                         name = group.First().AppDisplayName,
@@ -399,12 +405,15 @@ public sealed class LockTierTools
         return await GuardAsync("locktier_get_firewall_rules", async () =>
         {
             var snapshot = await Client.GetFirewallRulesAsync(CancellationToken.None);
+            const int maxRules = 500;
             return new
             {
                 schemaVersion = SchemaVersion,
                 capability = snapshot.Capability,
                 writesEnabled = snapshot.WritesEnabled,
-                rules = snapshot.Rules,
+                totalRules = snapshot.Rules.Count,
+                truncated = snapshot.Rules.Count > maxRules,
+                rules = snapshot.Rules.Take(maxRules).ToArray(),
                 enforcementNote = "A rule existing is not evidence that it blocked the observed connection. Only explicit verification supports that claim.",
             };
         });

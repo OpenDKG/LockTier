@@ -152,7 +152,11 @@ public sealed class ThreatShareController : IAsyncDisposable
             _threatBridgePush is { IsConfigured: true } &&
             LockTierGuardPushClient.IsEligibleForPush(verifiedToPush))
         {
-            await _threatBridgePush.TryPushCandidateAsync(verifiedToPush, cancellationToken).ConfigureAwait(false);
+            var ok = await _threatBridgePush.TryPushCandidateAsync(verifiedToPush, cancellationToken).ConfigureAwait(false);
+            if (!ok)
+            {
+                await MarkDeferredForRetryAsync([verifiedToPush.Id], cancellationToken).ConfigureAwait(false);
+            }
         }
 
         return await SnapshotAsync(cancellationToken).ConfigureAwait(false);
@@ -279,28 +283,44 @@ public sealed class ThreatShareController : IAsyncDisposable
         }
     }
 
+    private readonly System.Collections.Concurrent.ConcurrentQueue<ThreatShareCandidate> _pendingPush = new();
+
     private async Task FlushIncomingAsync(CancellationToken cancellationToken, bool allowNetworkPush = true)
     {
-        if (_incoming.IsEmpty)
+        if (!_incoming.IsEmpty)
+        {
+            List<ThreatShareCandidate> materialized;
+            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                materialized = FlushIncomingLocked();
+            }
+            finally
+            {
+                _gate.Release();
+            }
+
+            foreach (var candidate in materialized)
+            {
+                _pendingPush.Enqueue(candidate);
+            }
+        }
+
+        if (!allowNetworkPush || _threatBridgePush is not { IsConfigured: true } || _pendingPush.IsEmpty)
         {
             return;
         }
 
-        List<ThreatShareCandidate> pushed;
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        var toPush = new List<ThreatShareCandidate>();
+        while (_pendingPush.TryDequeue(out var next))
         {
-            pushed = FlushIncomingLocked();
-        }
-        finally
-        {
-            _gate.Release();
+            toPush.Add(next);
         }
 
-        if (allowNetworkPush && pushed.Count > 0 && _threatBridgePush is { IsConfigured: true })
+        if (toPush.Count > 0)
         {
             var failedIds = new List<string>();
-            foreach (var candidate in pushed)
+            foreach (var candidate in toPush)
             {
                 if (!LockTierGuardPushClient.IsEligibleForPush(candidate))
                 {
@@ -318,40 +338,45 @@ public sealed class ThreatShareController : IAsyncDisposable
             // and the candidate is eligible for retry instead of silently disappearing.
             if (failedIds.Count > 0)
             {
-                await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-                try
-                {
-                    var retryAt = DateTimeOffset.UtcNow.AddMinutes(5);
-                    var modified = false;
-                    foreach (var id in failedIds)
-                    {
-                        var idx = _items.FindIndex(item =>
-                            string.Equals(item.Candidate.Id, id, StringComparison.Ordinal) &&
-                            item.State == ThreatShareState.Pending);
-                        if (idx >= 0)
-                        {
-                            _items[idx] = _items[idx] with
-                            {
-                                State = ThreatShareState.Deferred,
-                                Outcome = "LockTierGuard relay unreachable; deferred for retry.",
-                                AttemptedUtc = DateTimeOffset.UtcNow,
-                                Attempts = _items[idx].Attempts + 1,
-                                NextAttemptUtc = retryAt,
-                            };
-                            modified = true;
-                        }
-                    }
+                await MarkDeferredForRetryAsync(failedIds, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
 
-                    if (modified)
-                    {
-                        _store.Save(_items);
-                    }
-                }
-                finally
+    private async Task MarkDeferredForRetryAsync(IReadOnlyList<string> failedIds, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var retryAt = DateTimeOffset.UtcNow.AddMinutes(5);
+            var modified = false;
+            foreach (var id in failedIds)
+            {
+                var idx = _items.FindIndex(item =>
+                    string.Equals(item.Candidate.Id, id, StringComparison.Ordinal) &&
+                    item.State == ThreatShareState.Pending);
+                if (idx >= 0)
                 {
-                    _gate.Release();
+                    _items[idx] = _items[idx] with
+                    {
+                        State = ThreatShareState.Deferred,
+                        Outcome = "LockTierGuard relay unreachable; deferred for retry.",
+                        AttemptedUtc = DateTimeOffset.UtcNow,
+                        Attempts = _items[idx].Attempts + 1,
+                        NextAttemptUtc = retryAt,
+                    };
+                    modified = true;
                 }
             }
+
+            if (modified)
+            {
+                _store.Save(_items);
+            }
+        }
+        finally
+        {
+            _gate.Release();
         }
     }
 

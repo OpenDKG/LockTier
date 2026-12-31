@@ -2595,31 +2595,9 @@ public sealed class LockTierGatewayEngine : IDisposable
         {
             var rawPath = req.RawUrl ?? "/";
             var safeLogPath = SanitizePathForLog(rawPath);
-            if (string.Equals(rawPath, "/_locktier/health", StringComparison.OrdinalIgnoreCase))
-            {
-                var stats = GetStats();
-                // K35: Keep unauthenticated /_locktier/health minimal — do not disclose upstream URL,
-                // license organization/tier, or SIEM webhook configuration.
-                var healthJson = JsonSerializer.Serialize(new
-                {
-                    status = "ok",
-                    service = "locktier-ai-gateway",
-                    mode = _mode,
-                    stats,
-                    siem_dropped_events = EnterpriseDlpEngine.SiemDroppedEvents,
-                });
-                await WriteJsonResponseAsync(
-                    resp,
-                    200,
-                    healthJson,
-                    "allowed",
-                    0,
-                    ct,
-                    suppressBody: string.Equals(req.HttpMethod, "HEAD", StringComparison.OrdinalIgnoreCase)).ConfigureAwait(false);
-                return;
-            }
 
-            // K53: Guard against header-bomb DoS and browser drive-by CSRF/DNS-rebinding against loopback gateway.
+            // K53: Guard against header-bomb DoS and browser drive-by CSRF/DNS-rebinding BEFORE any endpoint
+            // (including /_locktier/health).
             if (req.Headers.Count > 100)
             {
                 Interlocked.Increment(ref _requestsBlocked);
@@ -2636,8 +2614,7 @@ public sealed class LockTierGatewayEngine : IDisposable
             }
 
             // K53 + K151 (Anti-DNS-Rebinding): Always verify loopback Host header on loopback listeners
-            // (and fail-closed on empty Host), plus reject ANY browser Origin header when unauthenticated
-            // (blocking cross-port localhost browser CSRF) and any non-loopback Origin always.
+            // (and fail-closed on empty Host).
             var isLoopbackLocal = req.LocalEndPoint?.Address is not null && IPAddress.IsLoopback(req.LocalEndPoint.Address);
             if ((_gatewayAuthToken is null || isLoopbackLocal) && !IsLoopbackHostHeader(req.UserHostName))
             {
@@ -2654,10 +2631,47 @@ public sealed class LockTierGatewayEngine : IDisposable
                 return;
             }
 
+            if (string.Equals(rawPath, "/_locktier/health", StringComparison.OrdinalIgnoreCase))
+            {
+                var isHealthAuthed = _gatewayAuthToken is null || IsAuthorizedGatewayRequest(req);
+                string healthJson;
+                if (isHealthAuthed)
+                {
+                    var stats = GetStats();
+                    healthJson = JsonSerializer.Serialize(new
+                    {
+                        status = "ok",
+                        service = "locktier-ai-gateway",
+                        mode = _mode,
+                        stats,
+                        siem_dropped_events = EnterpriseDlpEngine.SiemDroppedEvents,
+                    });
+                }
+                else
+                {
+                    healthJson = JsonSerializer.Serialize(new
+                    {
+                        status = "ok",
+                        service = "locktier-ai-gateway",
+                    });
+                }
+                await WriteJsonResponseAsync(
+                    resp,
+                    200,
+                    healthJson,
+                    "allowed",
+                    0,
+                    ct,
+                    suppressBody: string.Equals(req.HttpMethod, "HEAD", StringComparison.OrdinalIgnoreCase)).ConfigureAwait(false);
+                return;
+            }
+
             var originHeader = req.Headers["Origin"];
             if (_mcpHttpGuard is not null)
             {
-                var originDecision = _mcpHttpGuard.ValidateOrigin(originHeader);
+                var originDecision = _mcpHttpGuard.ValidateOrigin(
+                    originHeader,
+                    requireAuthForLoopbackOrigin: _gatewayAuthToken is null && !IsAllowedDesktopOrigin(originHeader ?? string.Empty));
                 if (!originDecision.Allowed)
                 {
                     Interlocked.Increment(ref _requestsBlocked);

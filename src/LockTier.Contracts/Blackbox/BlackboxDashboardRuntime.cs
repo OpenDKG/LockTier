@@ -21,7 +21,9 @@ public static class BlackboxDashboardRuntime
                 )
                 _log_dir = os.path.join(_log_base, "LockTier", "logs")
                 os.makedirs(_log_dir, exist_ok=True)
-                sys.stderr = open(os.path.join(_log_dir, "blackbox-dashboard.log"), "w", encoding="utf-8")
+                _log_flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+                _log_fd = os.open(os.path.join(_log_dir, "blackbox-dashboard.log"), _log_flags, 0o600)
+                sys.stderr = os.fdopen(_log_fd, "w", encoding="utf-8")
             except OSError:
                 sys.stderr = open(os.devnull, "w", encoding="utf-8")
 

@@ -14,7 +14,8 @@ namespace LockTier.Setup;
 /// <summary>
 /// Theme-aware Win32 + GDI+ setup window for LockTier. Zero heavy UI framework bloat while
 /// providing auto-sizing layout, 4 clean install profiles (Full / Partial / Slim / Custom),
-/// a dedicated Enterprise provisioning tab with live offline ECDSA P-256 key verification,
+/// a dedicated Enterprise provisioning tab (live offline ECDSA P-256 key verification in Enterprise
+/// builds; Community OSS builds ship with a verification stub),
 /// in-window "What's included" overlays, live progress, and clean self-exit.
 /// </summary>
 internal sealed class SetupNativeWindow : IDisposable

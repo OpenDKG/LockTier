@@ -175,6 +175,11 @@ public sealed class LockTierGuardTrustVerifier
 
     private long ReadLastSequence()
     {
+        if (StorageSafety.IsReparsePointInPath(_sequenceStatePath))
+        {
+            throw new InvalidDataException("Refusing to read anti-rollback sequence state through a symlink or reparse point.");
+        }
+
         if (!File.Exists(_sequenceStatePath))
         {
             return 0;
@@ -203,12 +208,33 @@ public sealed class LockTierGuardTrustVerifier
 
     private bool TryWriteLastSequence(long seq)
     {
+        if (StorageSafety.IsReparsePointInPath(_sequenceStatePath))
+        {
+            return false;
+        }
+
         var tmpPath = _sequenceStatePath + ".tmp-" + Guid.NewGuid().ToString("N");
         try
         {
             var dir = Path.GetDirectoryName(_sequenceStatePath);
             if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+            if (StorageSafety.IsReparsePointInPath(tmpPath))
+            {
+                return false;
+            }
+
             File.WriteAllText(tmpPath, seq.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            if (!OperatingSystem.IsWindows())
+            {
+                try
+                {
+                    File.SetUnixFileMode(tmpPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                }
+                catch
+                {
+                }
+            }
+
             File.Move(tmpPath, _sequenceStatePath, overwrite: true);
             return true;
         }

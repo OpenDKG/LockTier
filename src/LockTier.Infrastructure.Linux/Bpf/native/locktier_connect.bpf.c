@@ -113,12 +113,13 @@ static __always_inline __u8 proto_bit(__u32 protocol)
 static __always_inline bool is_loopback(struct bpf_sock_addr *ctx, const bool is6)
 {
     if (!is6)
-        return (ctx->user_ip4 & 0xffu) == 127u; /* network order: first octet is the low byte */
+        return (ctx->user_ip4 & bpf_htonl(0xff000000u)) == bpf_htonl(0x7f000000u);
 
     if (ctx->user_ip6[0] == 0 && ctx->user_ip6[1] == 0) {
         if (ctx->user_ip6[2] == 0 && ctx->user_ip6[3] == bpf_htonl(1))
             return true; /* ::1 */
-        if (ctx->user_ip6[2] == bpf_htonl(0x0000ffffu) && (ctx->user_ip6[3] & 0xffu) == 127u)
+        if (ctx->user_ip6[2] == bpf_htonl(0x0000ffffu) &&
+            (ctx->user_ip6[3] & bpf_htonl(0xff000000u)) == bpf_htonl(0x7f000000u))
             return true; /* ::ffff:127.x.x.x */
     }
 

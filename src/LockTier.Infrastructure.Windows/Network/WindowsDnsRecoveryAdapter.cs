@@ -262,11 +262,10 @@ public sealed class WindowsDnsRecoveryAdapter : INetworkRecoveryDnsAdapter
         var family = ipv6 ? "IPv6" : "IPv4";
         var alias = Escape(interfaceAlias);
 
-        // Set-DnsClientServerAddress has no address-family parameter, but it accepts the exact
-        // per-family CIM instances returned by Get-DnsClientServerAddress. This keeps an IPv4
-        // restore from rewriting IPv6 (and the other way round).
-        var target = $"$target = @(Get-DnsClientServerAddress -InterfaceAlias '{alias}' " +
-                     $"-AddressFamily {family} -ErrorAction Stop); " +
+        // Match InterfaceAlias literally via Where-Object (-ceq) so adapter names containing
+        // PowerShell wildcard characters (*, ?, [, ]) never miss or match unintended adapters.
+        var target = $"$target = @(Get-DnsClientServerAddress -AddressFamily {family} -ErrorAction Stop | " +
+                     $"Where-Object {{ $_.InterfaceAlias -ceq '{alias}' }}); " +
                      "if ($target.Count -eq 0) { throw 'the adapter was not found' }; ";
 
         var command = mode == NetworkDnsMode.Automatic

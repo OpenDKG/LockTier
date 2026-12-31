@@ -116,6 +116,18 @@ public sealed class PrivacyShieldSourceUpdater : IDisposable
                 return false;
             }
 
+            // 6to4 2002::/16 (embeds arbitrary IPv4, could tunnel to loopback/RFC1918)
+            if (b[0] == 0x20 && b[1] == 0x02)
+            {
+                return false;
+            }
+
+            // Teredo 2001:0000::/32
+            if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00)
+            {
+                return false;
+            }
+
             // IPv4-compatible IPv6 ::w.x.y.z
             if (b.AsSpan(0, 12).IndexOfAnyExcept((byte)0) < 0)
             {

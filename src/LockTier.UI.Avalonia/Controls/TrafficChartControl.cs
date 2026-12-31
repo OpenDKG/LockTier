@@ -132,10 +132,13 @@ public sealed class TrafficChartControl : Control
         set => SetValue(IsCompactProperty, value);
     }
 
+    private void OnThemeVariantChanged(object? sender, EventArgs e) => InvalidateVisual();
+
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
         _isAttached = true;
+        ActualThemeVariantChanged += OnThemeVariantChanged;
         AttachSeries(UploadSeries as INotifyCollectionChanged);
         AttachSeries(DownloadSeries as INotifyCollectionChanged);
         InvalidateVisual();
@@ -143,6 +146,7 @@ public sealed class TrafficChartControl : Control
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        ActualThemeVariantChanged -= OnThemeVariantChanged;
         _isAttached = false;
         _hoverX = null;
         DetachSeries(UploadSeries as INotifyCollectionChanged);

@@ -104,6 +104,10 @@ public sealed class IpcRequestDispatcher
 
     private readonly Func<CancellationToken, Task<RuntimeGuardsConfigDto?>> _runtimeGuardsConfigProvider;
 
+    private static readonly SemaphoreSlim RuntimeGuardsConfigGate = new(1, 1);
+
+    private static readonly SemaphoreSlim PrivacyConfigGate = new(1, 1);
+
     private readonly Func<RuntimeGuardsEventsRequest, CancellationToken, Task<RuntimeGuardsEventsResponse>>? _runtimeGuardsEvents;
 
     private readonly Func<RuntimeGuardsConfigDto, string, CancellationToken, Task<RuntimeGuardsStatusDto>>? _runtimeGuardsConfigure;
@@ -1198,8 +1202,8 @@ public sealed class IpcRequestDispatcher
                         }
                     }
 
-                    // Preserve omitted mode and boolean guard toggles on partial JSON payloads so
-                    // sending e.g. {"mode":"block"} never silently re-enables disabled guards.
+                    // Preserve omitted mode, boolean toggles, and path/marker collections on partial JSON
+                    // payloads so sending e.g. {"mode":"block"} never wipes user paths or re-enables guards.
                     var hasEnabled = HasJsonPropertyIgnoreCase(rgConfigObj, nameof(RuntimeGuardsConfigDto.Enabled));
                     var hasAntiRansomware = HasJsonPropertyIgnoreCase(rgConfigObj, nameof(RuntimeGuardsConfigDto.AntiRansomwareEnabled));
                     var hasWorm = HasJsonPropertyIgnoreCase(rgConfigObj, nameof(RuntimeGuardsConfigDto.WormGuardEnabled));
@@ -1207,96 +1211,116 @@ public sealed class IpcRequestDispatcher
                     var hasDownloads = HasJsonPropertyIgnoreCase(rgConfigObj, nameof(RuntimeGuardsConfigDto.DownloadsWatcherEnabled));
                     var hasWatchedPaths = HasJsonPropertyIgnoreCase(rgConfigObj, nameof(RuntimeGuardsConfigDto.WatchedPaths));
                     var hasDownloadsPath = HasJsonPropertyIgnoreCase(rgConfigObj, nameof(RuntimeGuardsConfigDto.DownloadsPath));
+                    var hasStartupDirs = HasJsonPropertyIgnoreCase(rgConfigObj, nameof(RuntimeGuardsConfigDto.StartupDirs));
+                    var hasRansomwareExtensions = HasJsonPropertyIgnoreCase(rgConfigObj, nameof(RuntimeGuardsConfigDto.RansomwareExtensions));
+                    var hasRansomwareNoteMarkers = HasJsonPropertyIgnoreCase(rgConfigObj, nameof(RuntimeGuardsConfigDto.RansomwareNoteMarkers));
 
-                    if (!hasMode || !hasEnabled || !hasAntiRansomware || !hasWorm || !hasPersistence || !hasDownloads)
+                    await RuntimeGuardsConfigGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    try
                     {
-                        var persistedConfig = await _runtimeGuardsConfigProvider(cancellationToken).ConfigureAwait(false);
-                        if (persistedConfig is not null)
+                        var needsMerge = !hasMode || !hasEnabled || !hasAntiRansomware || !hasWorm || !hasPersistence || !hasDownloads ||
+                                         !hasWatchedPaths || !hasDownloadsPath || !hasStartupDirs || !hasRansomwareExtensions || !hasRansomwareNoteMarkers;
+                        if (needsMerge)
                         {
-                            var preservedMode = !hasMode && !string.IsNullOrWhiteSpace(persistedConfig.Mode)
-                                ? persistedConfig.Mode
-                                : (rgConfig.Mode ?? "audit");
-                            rgConfig = rgConfig with
+                            var persistedConfig = await _runtimeGuardsConfigProvider(cancellationToken).ConfigureAwait(false);
+                            if (persistedConfig is not null)
                             {
-                                Mode = preservedMode,
-                                Enabled = hasEnabled ? rgConfig.Enabled : persistedConfig.Enabled,
-                                AntiRansomwareEnabled = hasAntiRansomware ? rgConfig.AntiRansomwareEnabled : persistedConfig.AntiRansomwareEnabled,
-                                WormGuardEnabled = hasWorm ? rgConfig.WormGuardEnabled : persistedConfig.WormGuardEnabled,
-                                PersistenceGuardEnabled = hasPersistence ? rgConfig.PersistenceGuardEnabled : persistedConfig.PersistenceGuardEnabled,
-                                DownloadsWatcherEnabled = hasDownloads ? rgConfig.DownloadsWatcherEnabled : persistedConfig.DownloadsWatcherEnabled,
-                            };
-                        }
-                        else if (_runtimeGuardsStatus is not null)
-                        {
-                            var currentRgStatus = await _runtimeGuardsStatus(cancellationToken).ConfigureAwait(false);
-                            if (currentRgStatus is not null)
-                            {
-                                var preservedMode = !hasMode && !string.IsNullOrWhiteSpace(currentRgStatus.Mode)
-                                    ? currentRgStatus.Mode
+                                var preservedMode = !hasMode && !string.IsNullOrWhiteSpace(persistedConfig.Mode)
+                                    ? persistedConfig.Mode
                                     : (rgConfig.Mode ?? "audit");
-                                var preservedEnabled = hasEnabled || currentRgStatus.IsAiOnly
-                                    ? rgConfig.Enabled
-                                    : currentRgStatus.Active;
-                                var preserveSubGuards = currentRgStatus.Active && !currentRgStatus.IsAiOnly;
-                                var preservedAntiRansomware = hasAntiRansomware || !preserveSubGuards ||
-                                                              (hasWatchedPaths && currentRgStatus.WatchedPaths.Count == 0)
-                                    ? rgConfig.AntiRansomwareEnabled
-                                    : currentRgStatus.AntiRansomwareWatching;
-                                var preservedWorm = hasWorm || !preserveSubGuards
-                                    ? rgConfig.WormGuardEnabled
-                                    : currentRgStatus.WormGuardActive;
-                                var preservedPersistence = hasPersistence || !preserveSubGuards
-                                    ? rgConfig.PersistenceGuardEnabled
-                                    : currentRgStatus.PersistenceActive;
-                                var preservedDownloads = hasDownloads || !preserveSubGuards ||
-                                                         (hasDownloadsPath && string.IsNullOrWhiteSpace(currentRgStatus.DownloadsPath))
-                                    ? rgConfig.DownloadsWatcherEnabled
-                                    : currentRgStatus.DownloadsWatching;
-
                                 rgConfig = rgConfig with
                                 {
                                     Mode = preservedMode,
-                                    Enabled = preservedEnabled,
-                                    AntiRansomwareEnabled = preservedAntiRansomware,
-                                    WormGuardEnabled = preservedWorm,
-                                    PersistenceGuardEnabled = preservedPersistence,
-                                    DownloadsWatcherEnabled = preservedDownloads,
+                                    Enabled = hasEnabled ? rgConfig.Enabled : persistedConfig.Enabled,
+                                    AntiRansomwareEnabled = hasAntiRansomware ? rgConfig.AntiRansomwareEnabled : persistedConfig.AntiRansomwareEnabled,
+                                    WormGuardEnabled = hasWorm ? rgConfig.WormGuardEnabled : persistedConfig.WormGuardEnabled,
+                                    PersistenceGuardEnabled = hasPersistence ? rgConfig.PersistenceGuardEnabled : persistedConfig.PersistenceGuardEnabled,
+                                    DownloadsWatcherEnabled = hasDownloads ? rgConfig.DownloadsWatcherEnabled : persistedConfig.DownloadsWatcherEnabled,
+                                    WatchedPaths = hasWatchedPaths ? rgConfig.WatchedPaths : persistedConfig.WatchedPaths,
+                                    DownloadsPath = hasDownloadsPath ? rgConfig.DownloadsPath : persistedConfig.DownloadsPath,
+                                    StartupDirs = hasStartupDirs ? rgConfig.StartupDirs : persistedConfig.StartupDirs,
+                                    RansomwareExtensions = hasRansomwareExtensions ? rgConfig.RansomwareExtensions : persistedConfig.RansomwareExtensions,
+                                    RansomwareNoteMarkers = hasRansomwareNoteMarkers ? rgConfig.RansomwareNoteMarkers : persistedConfig.RansomwareNoteMarkers,
                                 };
                             }
+                            else if (_runtimeGuardsStatus is not null)
+                            {
+                                var currentRgStatus = await _runtimeGuardsStatus(cancellationToken).ConfigureAwait(false);
+                                if (currentRgStatus is not null)
+                                {
+                                    var preservedMode = !hasMode && !string.IsNullOrWhiteSpace(currentRgStatus.Mode)
+                                        ? currentRgStatus.Mode
+                                        : (rgConfig.Mode ?? "audit");
+                                    var preservedEnabled = hasEnabled || currentRgStatus.IsAiOnly
+                                        ? rgConfig.Enabled
+                                        : currentRgStatus.Active;
+                                    var preserveSubGuards = currentRgStatus.Active && !currentRgStatus.IsAiOnly;
+                                    var preservedAntiRansomware = hasAntiRansomware || !preserveSubGuards ||
+                                                                  (hasWatchedPaths && currentRgStatus.WatchedPaths.Count == 0)
+                                        ? rgConfig.AntiRansomwareEnabled
+                                        : currentRgStatus.AntiRansomwareWatching;
+                                    var preservedWorm = hasWorm || !preserveSubGuards
+                                        ? rgConfig.WormGuardEnabled
+                                        : currentRgStatus.WormGuardActive;
+                                    var preservedPersistence = hasPersistence || !preserveSubGuards
+                                        ? rgConfig.PersistenceGuardEnabled
+                                        : currentRgStatus.PersistenceActive;
+                                    var preservedDownloads = hasDownloads || !preserveSubGuards ||
+                                                             (hasDownloadsPath && string.IsNullOrWhiteSpace(currentRgStatus.DownloadsPath))
+                                        ? rgConfig.DownloadsWatcherEnabled
+                                        : currentRgStatus.DownloadsWatching;
+
+                                    rgConfig = rgConfig with
+                                    {
+                                        Mode = preservedMode,
+                                        Enabled = preservedEnabled,
+                                        AntiRansomwareEnabled = preservedAntiRansomware,
+                                        WormGuardEnabled = preservedWorm,
+                                        PersistenceGuardEnabled = preservedPersistence,
+                                        DownloadsWatcherEnabled = preservedDownloads,
+                                        WatchedPaths = hasWatchedPaths ? rgConfig.WatchedPaths : currentRgStatus.WatchedPaths,
+                                        DownloadsPath = hasDownloadsPath ? rgConfig.DownloadsPath : currentRgStatus.DownloadsPath,
+                                    };
+                                }
+                            }
                         }
-                    }
 
-                    var rgConfigValidationError = ValidateRuntimeGuardsConfigBounds(rgConfig);
-                    if (rgConfigValidationError is not null)
-                    {
-                        await WriteErrorAsync(
-                            stream,
-                            envelope.Id,
-                            IpcErrorCodes.InvalidRequest,
-                            rgConfigValidationError,
-                            cancellationToken).ConfigureAwait(false);
-                        break;
-                    }
+                        var rgConfigValidationError = ValidateRuntimeGuardsConfigBounds(rgConfig);
+                        if (rgConfigValidationError is not null)
+                        {
+                            await WriteErrorAsync(
+                                stream,
+                                envelope.Id,
+                                IpcErrorCodes.InvalidRequest,
+                                rgConfigValidationError,
+                                cancellationToken).ConfigureAwait(false);
+                            break;
+                        }
 
-                    RuntimeGuardsStatusDto rgConfigured;
-                    try
-                    {
-                        rgConfigured = await _runtimeGuardsConfigure(rgConfig, actorSid, cancellationToken)
+                        RuntimeGuardsStatusDto rgConfigured;
+                        try
+                        {
+                            rgConfigured = await _runtimeGuardsConfigure(rgConfig, actorSid, cancellationToken)
+                                .ConfigureAwait(false);
+                        }
+                        catch (ArgumentException ex)
+                        {
+                            await WriteErrorAsync(
+                                stream,
+                                envelope.Id,
+                                IpcErrorCodes.InvalidRequest,
+                                ex.Message,
+                                cancellationToken).ConfigureAwait(false);
+                            break;
+                        }
+
+                        await WriteResultAsync(stream, envelope.Id, rgConfigured, cancellationToken)
                             .ConfigureAwait(false);
                     }
-                    catch (ArgumentException ex)
+                    finally
                     {
-                        await WriteErrorAsync(
-                            stream,
-                            envelope.Id,
-                            IpcErrorCodes.InvalidRequest,
-                            ex.Message,
-                            cancellationToken).ConfigureAwait(false);
-                        break;
+                        RuntimeGuardsConfigGate.Release();
                     }
-
-                    await WriteResultAsync(stream, envelope.Id, rgConfigured, cancellationToken)
-                        .ConfigureAwait(false);
                     break;
 
                 case IpcCommandTypes.RuntimeGuardsAcknowledge:
@@ -1458,22 +1482,30 @@ public sealed class IpcRequestDispatcher
                         break;
                     }
 
-                    // K28: Merge partial privacy.configure payloads with the currently persisted settings
-                    // so omitted hardening fields (blockedDomains, enabledSourceIds, profile, categories, etc.)
-                    // are never silently wiped to defaults.
-                    if (_privacyStatus is not null)
+                    await PrivacyConfigGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    try
                     {
-                        var existingStatus = await _privacyStatus(cancellationToken).ConfigureAwait(false);
-                        var current = existingStatus?.Settings;
-                        if (current is not null)
+                        // K28: Merge partial privacy.configure payloads with the currently persisted settings
+                        // so omitted hardening fields (blockedDomains, enabledSourceIds, profile, categories, etc.)
+                        // are never silently wiped to defaults.
+                        if (_privacyStatus is not null)
                         {
-                            privacySettings = MergePrivacySettings(current, privacySettings, privacyObj);
+                            var existingStatus = await _privacyStatus(cancellationToken).ConfigureAwait(false);
+                            var current = existingStatus?.Settings;
+                            if (current is not null)
+                            {
+                                privacySettings = MergePrivacySettings(current, privacySettings, privacyObj);
+                            }
                         }
-                    }
 
-                    var privacyResult = await _privacyConfigure(privacySettings, cancellationToken)
-                        .ConfigureAwait(false);
-                    await WriteResultAsync(stream, envelope.Id, privacyResult, cancellationToken).ConfigureAwait(false);
+                        var privacyResult = await _privacyConfigure(privacySettings, cancellationToken)
+                            .ConfigureAwait(false);
+                        await WriteResultAsync(stream, envelope.Id, privacyResult, cancellationToken).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        PrivacyConfigGate.Release();
+                    }
                     break;
 
                 case IpcCommandTypes.PrivacySourcesUpdate:
@@ -1853,7 +1885,19 @@ public sealed class IpcRequestDispatcher
             Result = JsonSerializer.SerializeToElement(result, IpcJson.Options),
         };
 
-        await WriteLineBoundedAsync(stream, JsonSerializer.Serialize(response, IpcJson.Options), cancellationToken)
+        var payload = JsonSerializer.Serialize(response, IpcJson.Options);
+        if (System.Text.Encoding.UTF8.GetByteCount(payload) > IpcProtocol.MaxResponseBytes)
+        {
+            await WriteErrorAsync(
+                stream,
+                requestId,
+                IpcErrorCodes.InternalError,
+                $"IPC response exceeded maximum frame limit ({IpcProtocol.MaxResponseBytes} bytes).",
+                cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        await WriteLineBoundedAsync(stream, payload, cancellationToken)
             .ConfigureAwait(false);
     }
 

@@ -17,8 +17,4 @@
     <!-- Windows Management Instrumentation for command line and service-host metadata. -->
     <PackageReference Include="System.Management" />
   </ItemGroup>
-
-  <ItemGroup>
-    <ProjectReference Include="..\LockTier.Presentation\LockTier.Presentation.csproj" />
-  </ItemGroup>
 </Project>

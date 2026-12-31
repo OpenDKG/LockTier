@@ -1698,6 +1698,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
 
         _presentationVisible = visible;
+        ThreatShield.SetPresentationVisible(visible);
         if (visible)
         {
             LockTierAlertService.DismissPendingOnWindowShown();
@@ -2040,7 +2041,11 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     /// </summary>
     private void OnServiceAnswered(object? sender, EventArgs e)
     {
-        Interlocked.Increment(ref _serviceProbeGeneration);
+        if (Volatile.Read(ref _serviceUnreachable))
+        {
+            Interlocked.Increment(ref _serviceProbeGeneration);
+        }
+
         if (global::Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
         {
             HandleServiceAnswered();

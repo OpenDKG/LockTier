@@ -5082,17 +5082,22 @@ public static class AgentCommandGuard
 
 
         def _has_dangerous_sed_substitution(text: str) -> bool:
-            # Linear-time scanner for sed s<delim>...<delim>...<delim><flags> with e/w flags (prevents ReDoS).
+            # Guaranteed linear-time scanner for sed s<delim>...<delim>...<delim><flags> with e/w flags.
             n = len(text)
             i = 0
-            while i < n - 3:
+            steps = 0
+            max_steps = max(256, n * 2)
+            while i < n - 3 and steps < max_steps:
+                steps += 1
                 ch = text[i]
-                if ch in ("s", "S"):
+                prev_ok = (i == 0) or (text[i - 1] in (" ", "\t", "'", '"', ";", "{", "(", "\n", "\r"))
+                if prev_ok and ch in ("s", "S"):
                     delim = text[i + 1]
                     if not delim.isspace() and not delim.isalnum() and delim != "_":
                         j = i + 2
                         delims_seen = 0
-                        while j < n and delims_seen < 2:
+                        while j < n and delims_seen < 2 and steps < max_steps:
+                            steps += 1
                             if text[j] == "\\":
                                 j += 2
                                 continue
@@ -5100,10 +5105,24 @@ public static class AgentCommandGuard
                                 delims_seen += 1
                             j += 1
                         if delims_seen == 2:
-                            while j < n and text[j].isalnum():
-                                if text[j] in ("e", "E", "w", "W"):
+                            while j < n and steps < max_steps:
+                                steps += 1
+                                c = text[j]
+                                if c in ("e", "E", "w", "W"):
                                     return True
-                                j += 1
+                                if c.isalnum():
+                                    j += 1
+                                    continue
+                                if c in (" ", "\t"):
+                                    # GNU sed permits optional whitespace before 'w <file>' flag
+                                    k = j
+                                    while k < n and text[k] in (" ", "\t"):
+                                        k += 1
+                                    if k < n and text[k] in ("w", "W") and (k + 1 >= n or text[k + 1] in (" ", "\t")):
+                                        return True
+                                break
+                            i = j
+                            continue
                 i += 1
             return False
 

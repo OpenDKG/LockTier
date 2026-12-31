@@ -81,13 +81,16 @@ public static class ResolvedLinkDns
                 return null;
             }
 
-            var output = process.StandardOutput.ReadToEnd();
+            var outTask = process.StandardOutput.ReadToEndAsync();
+            var errTask = process.StandardError.ReadToEndAsync();
             if (!process.WaitForExit(3000))
             {
-                process.Kill();
+                try { process.Kill(entireProcessTree: true); } catch { }
                 return null;
             }
 
+            var output = outTask.Wait(500) ? outTask.Result : string.Empty;
+            _ = errTask.Wait(200);
             return process.ExitCode == 0 ? Parse(output) : null;
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)

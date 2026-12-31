@@ -204,7 +204,7 @@ public sealed class McpStreamableHttpGuard
     /// - Trusted loopback origins (127.0.0.1 / localhost / [::1]) and explicitly configured TrustedOrigins are allowed.
     /// - All other browser Origin headers are rejected with HTTP 403 to stop DNS-rebinding &amp; cross-origin MCP hijacks.
     /// </summary>
-    public McpHttpGuardDecision ValidateOrigin(string? originHeader)
+    public McpHttpGuardDecision ValidateOrigin(string? originHeader, bool requireAuthForLoopbackOrigin = false)
     {
         if (originHeader is null)
         {
@@ -242,7 +242,8 @@ public sealed class McpStreamableHttpGuard
                 $"Rejected untrusted or invalid browser Origin '{trimmed}' on MCP Streamable HTTP endpoint (DNS-rebinding protection).");
         }
 
-        if (IsLoopbackOriginUri(parsedUri) || _trustedOrigins.Contains(normalized))
+        if (_trustedOrigins.Contains(normalized) ||
+            (!requireAuthForLoopbackOrigin && IsLoopbackOriginUri(parsedUri)))
         {
             return Allow();
         }
@@ -908,6 +909,13 @@ public sealed class McpStreamableHttpGuard
             {
                 status = "schema_pin_store_unsafe_path";
                 reason = "MCP HTTP schema pin store lock path contains a symlink/reparse point (fail-closed).";
+                return false;
+            }
+
+            if (crossProcessLock is null)
+            {
+                status = "schema_pin_store_lock_timeout";
+                reason = "Could not acquire exclusive cross-process lock on MCP HTTP schema pin store (fail-closed).";
                 return false;
             }
 

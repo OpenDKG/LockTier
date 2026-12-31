@@ -42,30 +42,82 @@ public sealed class ManagedRuleStore
 
     public string Path => _path;
 
+    /// <summary>True when the last Load() encountered an unreadable/corrupt managed-rules.json (fail-closed against overwrite).</summary>
+    public bool IsDegraded { get; private set; }
+
+    public string? LastLoadError { get; private set; }
+
+    private readonly object _cacheGate = new();
+    private (long Length, long LastWriteTicks)? _cachedStamp;
+    private ManagedRuleState? _cachedState;
+
     public ManagedRuleState Load()
     {
         try
         {
-            if (!File.Exists(_path))
+            var info = new FileInfo(_path);
+            if (!info.Exists)
             {
+                lock (_cacheGate)
+                {
+                    _cachedStamp = null;
+                    _cachedState = null;
+                }
+
+                IsDegraded = false;
+                LastLoadError = null;
                 return new ManagedRuleState();
             }
 
-            var state = JsonSerializer.Deserialize<ManagedRuleState>(File.ReadAllText(_path), StateJson);
-            return state is { SchemaVersion: ManagedRuleState.CurrentSchemaVersion }
-                ? state with
+            var stamp = (info.Length, info.LastWriteTimeUtc.Ticks);
+            lock (_cacheGate)
+            {
+                if (_cachedState is not null && _cachedStamp == stamp)
                 {
-                    Rules = (state.Rules ?? [])
-                        .Where(rule => rule.ManagedRuleId != Guid.Empty)
-                        .Select(rule => string.IsNullOrWhiteSpace(rule.OwnershipGroup)
-                            ? rule with { OwnershipGroup = OwnedRuleOwnership.GroupName }
-                            : rule)
-                        .ToList(),
+                    IsDegraded = false;
+                    LastLoadError = null;
+                    return _cachedState with { Rules = [.. _cachedState.Rules] };
                 }
-                : new ManagedRuleState();
+            }
+
+            var state = JsonSerializer.Deserialize<ManagedRuleState>(File.ReadAllText(_path), StateJson);
+            if (state is not { SchemaVersion: ManagedRuleState.CurrentSchemaVersion })
+            {
+                IsDegraded = true;
+                LastLoadError = $"Unsupported or null schema version in '{_path}'.";
+                return new ManagedRuleState();
+            }
+
+            var normalized = state with
+            {
+                Rules = (state.Rules ?? [])
+                    .Where(rule => rule.ManagedRuleId != Guid.Empty)
+                    .Select(rule => string.IsNullOrWhiteSpace(rule.OwnershipGroup)
+                        ? rule with { OwnershipGroup = OwnedRuleOwnership.GroupName }
+                        : rule)
+                    .ToList(),
+            };
+
+            lock (_cacheGate)
+            {
+                _cachedStamp = stamp;
+                _cachedState = normalized;
+            }
+
+            IsDegraded = false;
+            LastLoadError = null;
+            return normalized with { Rules = [.. normalized.Rules] };
+        }
+        catch (FileNotFoundException)
+        {
+            IsDegraded = false;
+            LastLoadError = null;
+            return new ManagedRuleState();
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {
+            IsDegraded = true;
+            LastLoadError = exception.Message;
             return new ManagedRuleState();
         }
     }
@@ -73,6 +125,12 @@ public sealed class ManagedRuleStore
     public void Save(ManagedRuleState state)
     {
         ArgumentNullException.ThrowIfNull(state);
+        if (IsDegraded)
+        {
+            throw new InvalidOperationException(
+                $"Refusing to overwrite '{_path}' while the existing rule store is unreadable or corrupt ({LastLoadError ?? "load error"}).");
+        }
+
         FilterRulesFile.WriteAtomic(_path, JsonSerializer.Serialize(state, StateJson) + "\n", FilterRulesFile.PrivateMode);
     }
 }

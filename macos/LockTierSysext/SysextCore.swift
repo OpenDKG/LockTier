@@ -212,9 +212,13 @@ func submit(_ request: OSSystemExtensionRequest, _ delegate: RequestDelegate) {
     request.delegate = delegate
     OSSystemExtensionManager.shared.submitRequest(request)
     // Safety release if the OS never delivers a terminal callback.
-    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 600) {
+    // Check object identity via weak capture so ObjectIdentifier address reuse can never evict a newer delegate.
+    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 600) { [weak delegate] in
+        guard let delegate else { return }
         liveDelegatesLock.lock()
-        liveDelegates.removeValue(forKey: key)
+        if liveDelegates[key] === delegate {
+            liveDelegates.removeValue(forKey: key)
+        }
         liveDelegatesLock.unlock()
     }
 }

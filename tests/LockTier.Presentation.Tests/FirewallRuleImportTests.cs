@@ -170,7 +170,8 @@ public sealed class FirewallRuleImportTests
 
         var plan = FirewallRuleImport.PlanApply([block, allow], "lab", "rules.json");
 
-        Assert.Single(plan.Rules);
+        // Fail-closed: when both Block and Allow target the same app+direction, neither rule is applied.
+        Assert.Empty(plan.Rules);
         Assert.Single(plan.Conflicts);
         Assert.Contains("both Block and Allow", plan.Conflicts[0]);
     }

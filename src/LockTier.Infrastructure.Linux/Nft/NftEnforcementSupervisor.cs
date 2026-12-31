@@ -229,7 +229,14 @@ public sealed class NftEnforcementSupervisor
             // An executable was replaced at its path (package upgrade, rename(2)): the old exe key no
             // longer matches the new binary. Re-resolve and rewrite the maps from the stored rules.
             _log($"BPF exe key(s) re-resolved: the executable of rule(s) {string.Join(", ", replaced)} changed identity since the last sync; resyncing the maps.");
-            await _adapter.ResyncLayerAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await _adapter.ResyncLayerAsync(ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or TimeoutException or InvalidOperationException)
+            {
+                _log($"BPF resync transient error: {ex.Message}");
+            }
         }
         if (_layer is { Neutralised: true } or { StaleProgramsAttached: true } or { AttachmentUnknown: true, Active: false })
         {
@@ -250,7 +257,14 @@ public sealed class NftEnforcementSupervisor
         {
             // Readable again: resync so pending removals are confirmed (or kept) by a real read-back.
             _log("BPF layer: attachment confirmed again; resyncing the maps from managed-rules.json.");
-            await _adapter.ResyncLayerAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await _adapter.ResyncLayerAsync(ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or TimeoutException or InvalidOperationException)
+            {
+                _log($"BPF resync transient error: {ex.Message}");
+            }
         }
 
         return republished;

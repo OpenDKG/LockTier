@@ -920,7 +920,8 @@ public sealed class PersistenceAndHostsGuard
         }
         catch (RegexMatchTimeoutException)
         {
-            return false;
+            // Fail closed on regex timeout for oversized/obfuscated persistence command lines.
+            return true;
         }
     }
 
@@ -2122,36 +2123,28 @@ public sealed class PersistenceAndHostsGuard
 
             tempPath = $"{_statePath}.{Guid.NewGuid():N}.tmp";
             var payload = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(state));
-            using (var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            if (!OperatingSystem.IsWindows())
             {
+                var options = new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                };
+                using var fs = new FileStream(tempPath, options);
+                fs.Write(payload, 0, payload.Length);
+                fs.Flush(flushToDisk: true);
+            }
+            else
+            {
+                using var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                 fs.Write(payload, 0, payload.Length);
                 fs.Flush(flushToDisk: true);
             }
 
-            if (!OperatingSystem.IsWindows())
-            {
-                try
-                {
-                    File.SetUnixFileMode(tempPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-                }
-                catch
-                {
-                }
-            }
-
             File.Move(tempPath, _statePath, overwrite: true);
             tempPath = null;
-
-            if (!OperatingSystem.IsWindows())
-            {
-                try
-                {
-                    File.SetUnixFileMode(_statePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-                }
-                catch
-                {
-                }
-            }
 
             var info = new FileInfo(_statePath);
             if (info.Exists)
@@ -2160,9 +2153,9 @@ public sealed class PersistenceAndHostsGuard
                 _cachedStateStamp = (info.Length, info.LastWriteTimeUtc.Ticks);
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Ignore write errors
+            System.Diagnostics.Trace.TraceWarning($"PersistenceAndHostsGuard: failed to persist baseline state to {_statePath}: {ex.Message}");
         }
         finally
         {

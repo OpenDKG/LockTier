@@ -152,24 +152,10 @@ public static class OfflineGeoIpResolver
 
     public static GeoOrigin Resolve(string? remoteEndpoint, string? hostName = null)
     {
-        if (!string.IsNullOrWhiteSpace(hostName))
-        {
-            var trimmedHost = hostName.Trim().TrimEnd('.');
-            var lastDot = trimmedHost.LastIndexOf('.');
-            if (lastDot > 0 && lastDot < trimmedHost.Length - 1)
-            {
-                var tld = trimmedHost[(lastDot + 1)..];
-                if (CountryTlds.TryGetValue(tld, out var tldOrigin))
-                {
-                    return tldOrigin;
-                }
-            }
-        }
-
         var ip = ExtractIp(remoteEndpoint);
         if (ip is null)
         {
-            return Unknown;
+            return TryResolveCountryTld(hostName) ?? Unknown;
         }
 
         if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any))
@@ -234,7 +220,29 @@ public static class OfflineGeoIpResolver
         }
 
         // Accurate IANA /8 RIR regional fallback (zero external lookups)
-        return ResolveIpv4Rir(b[0]);
+        var rir = ResolveIpv4Rir(b[0]);
+        return rir.Code != Unknown.Code ? rir : (TryResolveCountryTld(hostName) ?? Unknown);
+    }
+
+    private static GeoOrigin? TryResolveCountryTld(string? hostName)
+    {
+        if (string.IsNullOrWhiteSpace(hostName))
+        {
+            return null;
+        }
+
+        var trimmedHost = hostName.Trim().TrimEnd('.');
+        var lastDot = trimmedHost.LastIndexOf('.');
+        if (lastDot > 0 && lastDot < trimmedHost.Length - 1)
+        {
+            var tld = trimmedHost[(lastDot + 1)..];
+            if (CountryTlds.TryGetValue(tld, out var tldOrigin))
+            {
+                return tldOrigin;
+            }
+        }
+
+        return null;
     }
 
     private static GeoOrigin ResolveIpv4Rir(byte firstOctet) => firstOctet switch
@@ -258,8 +266,18 @@ public static class OfflineGeoIpResolver
         41 or 102 or 105 or 154 or 196 or 197
             => new("AF", "🌍", "Africa (AFRINIC)"),
 
-        // ARIN (North America / Global US clouds)
-        _ => new("US", "🇺🇸", "North America (ARIN)"),
+        // ARIN (North America / Global US clouds — explicit IANA allocations only)
+        3 or 4 or (>= 6 and <= 9) or (>= 11 and <= 13) or (>= 15 and <= 26) or (>= 28 and <= 30)
+            or (>= 32 and <= 35) or 38 or 40 or 44 or 45 or 47 or 48 or 50 or (>= 52 and <= 57)
+            or (>= 63 and <= 76) or (>= 96 and <= 100) or 104 or 107 or 108
+            or (>= 128 and <= 140) or (>= 142 and <= 144) or (>= 146 and <= 149)
+            or 151 or 152 or (>= 155 and <= 162) or (>= 164 and <= 170)
+            or 172 or 173 or 174 or 184 or 192 or 198 or 199 or (>= 204 and <= 209)
+            or 214 or 215 or 216
+            => new("US", "🇺🇸", "North America (ARIN)"),
+
+        // Reserved / unallocated /8 blocks (0/8, 224-255/8, etc.)
+        _ => Unknown,
     };
 
     private static GeoOrigin ResolveIpv6Rir(byte[] bytes)

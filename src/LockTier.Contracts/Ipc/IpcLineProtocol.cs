@@ -98,7 +98,17 @@ public static class IpcLineProtocol
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(line);
 
+        if (line.Contains('\r') || line.Contains('\n'))
+        {
+            throw new ArgumentException("IPC line payload must not contain CR or LF characters.", nameof(line));
+        }
+
         var bytes = Encoding.UTF8.GetBytes(line + "\n");
+        if (bytes.Length > IpcProtocol.MaxResponseBytes)
+        {
+            throw new IpcMessageTooLargeException(IpcProtocol.MaxResponseBytes);
+        }
+
         await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
         await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
     }

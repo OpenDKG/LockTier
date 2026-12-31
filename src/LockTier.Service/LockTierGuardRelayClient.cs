@@ -37,6 +37,7 @@ public sealed class LockTierGuardRelayClient : IDisposable
     private readonly string? _token;
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
+    private readonly SemaphoreSlim _refreshGate = new(1, 1);
     private volatile LockTierGuardBloomFilter? _bloom;
 
     public LockTierGuardRelayClient(
@@ -140,6 +141,7 @@ public sealed class LockTierGuardRelayClient : IDisposable
             return false;
         }
 
+        await _refreshGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             // The ECDSA P-256 signed TUF trust manifest (/v1/trust/manifest.json) is mandatory: the
@@ -190,6 +192,11 @@ public sealed class LockTierGuardRelayClient : IDisposable
                 return false;
             }
 
+            if (sequence < ReadLastAcceptedSequence())
+            {
+                return false;
+            }
+
             _bloom = LockTierGuardBloomFilter.FromBytes(raw);
             WriteLastAcceptedSequence(sequence);
             return true;
@@ -197,6 +204,10 @@ public sealed class LockTierGuardRelayClient : IDisposable
         catch
         {
             return false;
+        }
+        finally
+        {
+            _refreshGate.Release();
         }
     }
 
@@ -573,5 +584,7 @@ public sealed class LockTierGuardRelayClient : IDisposable
         {
             _http.Dispose();
         }
+
+        _refreshGate.Dispose();
     }
 }

@@ -660,6 +660,21 @@ public static class EnterpriseDlpPacks
         return true;
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Regex> CompiledRuleRegexCache = new(StringComparer.Ordinal);
+
+    static EnterpriseDlpPacks()
+    {
+        if (Regex.CacheSize < 128)
+        {
+            Regex.CacheSize = 128;
+        }
+    }
+
+    private static Regex GetCompiledRuleRegex(string pattern) =>
+        CompiledRuleRegexCache.GetOrAdd(
+            pattern,
+            static p => new Regex(p, RegexOptions.NonBacktracking | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250)));
+
     /// <summary>
     /// Evaluates selected (or all) DLP pack rules against <paramref name="text"/>, applying
     /// deterministic post-match validation.
@@ -687,7 +702,7 @@ public static class EnterpriseDlpPacks
 
             foreach (var rule in pack.Rules)
             {
-                var rx = new Regex(rule.Pattern, RegexOptions.NonBacktracking | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
+                var rx = GetCompiledRuleRegex(rule.Pattern);
                 foreach (Match match in rx.Matches(text))
                 {
                     if (match.Success && IsValidRuleMatch(rule.Name, match.Value))

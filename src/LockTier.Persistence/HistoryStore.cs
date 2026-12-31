@@ -265,11 +265,10 @@ public sealed class HistoryStore : IDisposable
         try
         {
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-            await ExecuteAsync(connection, "PRAGMA busy_timeout=5000;", cancellationToken).ConfigureAwait(false);
-            await ExecuteAsync(connection, "PRAGMA synchronous=NORMAL;", cancellationToken).ConfigureAwait(false);
-            await ExecuteAsync(connection, "PRAGMA temp_store=MEMORY;", cancellationToken).ConfigureAwait(false);
-            await ExecuteAsync(connection, "PRAGMA cache_size=-4000;", cancellationToken).ConfigureAwait(false);
-            await ExecuteAsync(connection, "PRAGMA wal_autocheckpoint=1000;", cancellationToken).ConfigureAwait(false);
+            await ExecuteAsync(
+                connection,
+                "PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-4000; PRAGMA wal_autocheckpoint=1000;",
+                cancellationToken).ConfigureAwait(false);
             return connection;
         }
         catch
@@ -934,28 +933,35 @@ public sealed class HistoryStore : IDisposable
             await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
 
             int deleted;
-
-            await using (var deleteFlows = connection.CreateCommand())
+            await using (var tx = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false))
             {
-                deleteFlows.CommandText = "DELETE FROM flows WHERE last_seen_utc < $cutoff;";
-                deleteFlows.Parameters.AddWithValue("$cutoff", cutoff);
-                deleted = await deleteFlows.ExecuteNonQueryAsync(cancellationToken);
-            }
+                await using (var deleteFlows = connection.CreateCommand())
+                {
+                    deleteFlows.Transaction = (SqliteTransaction)tx;
+                    deleteFlows.CommandText = "DELETE FROM flows WHERE last_seen_utc < $cutoff;";
+                    deleteFlows.Parameters.AddWithValue("$cutoff", cutoff);
+                    deleted = await deleteFlows.ExecuteNonQueryAsync(cancellationToken);
+                }
 
-            await using (var deleteApps = connection.CreateCommand())
-            {
-                deleteApps.CommandText = "DELETE FROM apps WHERE id NOT IN (SELECT DISTINCT app_id FROM flows);";
-                await deleteApps.ExecuteNonQueryAsync(cancellationToken);
-            }
+                await using (var deleteApps = connection.CreateCommand())
+                {
+                    deleteApps.Transaction = (SqliteTransaction)tx;
+                    deleteApps.CommandText = "DELETE FROM apps WHERE id NOT IN (SELECT DISTINCT app_id FROM flows);";
+                    await deleteApps.ExecuteNonQueryAsync(cancellationToken);
+                }
 
-            await using (var deleteThroughput = connection.CreateCommand())
-            {
-                deleteThroughput.CommandText =
-                    "DELETE FROM throughput_buckets WHERE bucket_start_unix < $cutoff;";
-                deleteThroughput.Parameters.AddWithValue(
-                    "$cutoff",
-                    nowUtc.Subtract(retention).ToUnixTimeSeconds());
-                await deleteThroughput.ExecuteNonQueryAsync(cancellationToken);
+                await using (var deleteThroughput = connection.CreateCommand())
+                {
+                    deleteThroughput.Transaction = (SqliteTransaction)tx;
+                    deleteThroughput.CommandText =
+                        "DELETE FROM throughput_buckets WHERE bucket_start_unix < $cutoff;";
+                    deleteThroughput.Parameters.AddWithValue(
+                        "$cutoff",
+                        nowUtc.Subtract(retention).ToUnixTimeSeconds());
+                    await deleteThroughput.ExecuteNonQueryAsync(cancellationToken);
+                }
+
+                await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
             }
 
             // Reclaim WAL growth and shrink the database file once substantial dead pages accumulate.

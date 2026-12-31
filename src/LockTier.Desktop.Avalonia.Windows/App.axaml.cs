@@ -515,6 +515,8 @@ public partial class App : Application
         });
     }
 
+    private readonly Dictionary<string, WindowIcon> _trayIconCache = new(StringComparer.Ordinal);
+
     private void UpdateTrayIconVisual()
     {
         if (_tray is null || _exiting)
@@ -537,8 +539,15 @@ public partial class App : Application
                 (false, 1) => new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-partial.ico"),
                 _ => new Uri("avares://LockTier.UI.Avalonia/Assets/locktier-inactive.ico"),
             };
-            using var iconStream = AssetLoader.Open(iconUri);
-            _tray.Icon = new WindowIcon(iconStream);
+            var iconKey = iconUri.ToString();
+            if (!_trayIconCache.TryGetValue(iconKey, out var cachedIcon))
+            {
+                using var iconStream = AssetLoader.Open(iconUri);
+                cachedIcon = new WindowIcon(iconStream);
+                _trayIconCache[iconKey] = cachedIcon;
+            }
+
+            _tray.Icon = cachedIcon;
             _tray.ToolTipText = visualState switch
             {
                 2 => "LockTier — All Defenses Active",

@@ -21,8 +21,9 @@ public partial class SettingsView : UserControl
                 await shell.RunOnboardingAsync(window);
             }
         }
-        catch
+        catch (Exception ex)
         {
+            System.Diagnostics.Trace.TraceWarning($"Onboarding wizard failed to open: {ex.Message}");
         }
     }
 }

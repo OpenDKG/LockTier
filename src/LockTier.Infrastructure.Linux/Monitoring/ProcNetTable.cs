@@ -102,16 +102,26 @@ public static class ProcNetTable
         var bytes = new byte[hex.Length / 2];
         for (var word = 0; word < bytes.Length / 4; word++)
         {
-            // Each 32-bit word is written in host (little-endian) order.
+            // Each 32-bit word is written in host byte order.
             if (!uint.TryParse(hex.Slice(word * 8, 8), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var value))
             {
                 return false;
             }
 
-            bytes[word * 4] = (byte)value;
-            bytes[(word * 4) + 1] = (byte)(value >> 8);
-            bytes[(word * 4) + 2] = (byte)(value >> 16);
-            bytes[(word * 4) + 3] = (byte)(value >> 24);
+            if (BitConverter.IsLittleEndian)
+            {
+                bytes[word * 4] = (byte)value;
+                bytes[(word * 4) + 1] = (byte)(value >> 8);
+                bytes[(word * 4) + 2] = (byte)(value >> 16);
+                bytes[(word * 4) + 3] = (byte)(value >> 24);
+            }
+            else
+            {
+                bytes[word * 4] = (byte)(value >> 24);
+                bytes[(word * 4) + 1] = (byte)(value >> 16);
+                bytes[(word * 4) + 2] = (byte)(value >> 8);
+                bytes[(word * 4) + 3] = (byte)value;
+            }
         }
 
         address = new IPAddress(bytes);

@@ -59,7 +59,7 @@ public sealed class StatInodeReader : IInodeReader
     public BpfInode? Stat(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        var result = _runner.Run("stat", ["-L", "-c", "%Hd %Ld %i", path], Timeout);
+        var result = _runner.Run("stat", ["-L", "-c", "%Hd %Ld %i", "--", path], Timeout);
         return result.Succeeded ? Parse(result.StandardOutput) : null;
     }
 
@@ -67,7 +67,7 @@ public sealed class StatInodeReader : IInodeReader
     {
         ArgumentNullException.ThrowIfNull(cgroupPath);
         var absolute = Path.Combine(_cgroupRoot, cgroupPath.TrimStart('/'));
-        var result = _runner.Run("stat", ["-c", "%i", absolute], Timeout);
+        var result = _runner.Run("stat", ["-c", "%i", "--", absolute], Timeout);
         return result.Succeeded && ulong.TryParse(result.StandardOutput.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var id) ? id : null;
     }
 

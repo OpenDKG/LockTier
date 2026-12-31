@@ -32,10 +32,12 @@ internal sealed class DkgMemoryToolService
              string.Equals(explicitUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) &&
             explicitUri.IsLoopback)
         {
+            // Never forward the local DKG home's auth.token to an arbitrary LOCKTIER_DKG_URL
+            // unless the caller explicitly provided LOCKTIER_DKG_TOKEN or the port matches api.port.
             if (string.IsNullOrWhiteSpace(envToken))
             {
                 var home = ResolveDkgHome();
-                if (!string.IsNullOrWhiteSpace(home))
+                if (!string.IsNullOrWhiteSpace(home) && MatchesHomeApiPort(home, explicitUri.Port))
                 {
                     envToken = ReadTokenFromHome(home);
                 }
@@ -99,16 +101,39 @@ internal sealed class DkgMemoryToolService
         return null;
     }
 
+    private static bool MatchesHomeApiPort(string dkgHome, int port)
+    {
+        var portPath = Path.Combine(dkgHome, "api.port");
+        try
+        {
+            var info = new FileInfo(portPath);
+            if (!info.Exists || info.Length <= 0 || info.Length > 4096 ||
+                (info.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                return false;
+            }
+
+            var configuredPort = DkgHomeResolver.ReadApiPort(File.ReadAllText(portPath));
+            return configuredPort.HasValue && configuredPort.Value == port;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     private static string? ReadTokenFromHome(string dkgHome)
     {
         var tokenPath = Path.Combine(dkgHome, "auth.token");
-        if (!File.Exists(tokenPath))
-        {
-            return null;
-        }
-
         try
         {
+            var info = new FileInfo(tokenPath);
+            if (!info.Exists || info.Length <= 0 || info.Length > 16 * 1024 ||
+                (info.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                return null;
+            }
+
             return DkgHomeResolver.ReadToken(File.ReadAllText(tokenPath));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

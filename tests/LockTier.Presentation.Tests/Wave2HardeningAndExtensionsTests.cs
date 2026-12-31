@@ -503,8 +503,17 @@ public sealed class Wave2HardeningAndExtensionsTests : IDisposable
             explicitBrowserDirs: [("Chrome", extRoot)],
             explicitIdeDirs: Array.Empty<(string, string)>());
 
-        Assert.Contains(findings, f => f.Indicator == $"ext:risk:high-privilege-manifest:{fakeExtId}" && f.Severity == "medium");
-        Assert.DoesNotContain(findings, f => f.Indicator.Contains(validExtId, StringComparison.Ordinal));
+        // Neither fake nor structurally-valid-but-cryptographically-unverified verified_contents.json
+        // may suppress high-privilege-manifest warnings; both remain medium-severity findings with
+        // distinct labels ("Sideloaded/unverified" vs "Store-declared (signature unverified)").
+        Assert.Contains(findings, f =>
+            f.Indicator == $"ext:risk:high-privilege-manifest:{fakeExtId}" &&
+            f.Severity == "medium" &&
+            f.Summary.Contains("Sideloaded/unverified", StringComparison.Ordinal));
+        Assert.Contains(findings, f =>
+            f.Indicator == $"ext:risk:high-privilege-manifest:{validExtId}" &&
+            f.Severity == "medium" &&
+            f.Summary.Contains("Store-declared (signature unverified)", StringComparison.Ordinal));
     }
 
     [Fact]

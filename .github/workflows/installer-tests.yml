@@ -1,0 +1,69 @@
+name: Installer Security & Drift Gate
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/install-*.sh'
+      - 'scripts/install-*.ps1'
+      - 'scripts/test-installers.py'
+      - 'scripts/verify-release-manifest.py'
+      - 'release-manifest.json'
+      - 'Directory.Build.props'
+      - 'README.md'
+      - 'docs/CHANGELOG.md'
+      - '.github/workflows/installer-tests.yml'
+      - '.github/workflows/publish-release.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/install-*.sh'
+      - 'scripts/install-*.ps1'
+      - 'release-manifest.json'
+      - 'Directory.Build.props'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unix-installers-and-drift:
+    name: Unix Installers (shellcheck + 7 negative tests + drift gate)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Run release-manifest.json drift gate
+        run: python3 scripts/verify-release-manifest.py
+
+      - name: Run shellcheck on Unix installer scripts
+        run: |
+          shellcheck -S warning scripts/install-cli.sh
+          bash -n scripts/install-from-github.sh
+
+      - name: Run 7 negative mock-HTTP security & schema tests
+        run: python3 scripts/test-installers.py
+
+  windows-installers:
+    name: Windows Installers (PSScriptAnalyzer + negative tests)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Run PSScriptAnalyzer (Error severity)
+        shell: pwsh
+        run: |
+          Install-Module -Name PSScriptAnalyzer -Force -Scope CurrentUser -ErrorAction Stop
+          $findings = @()
+          foreach ($file in @('scripts/install-cli.ps1', 'scripts/install-from-github.ps1')) {
+            $findings += @(Invoke-ScriptAnalyzer -Path $file -Severity Error)
+          }
+          if ($findings.Count -gt 0) {
+            $findings | Format-Table -AutoSize
+            throw "PSScriptAnalyzer reported $($findings.Count) error(s)."
+          }
+
+      - name: Run Windows installer negative tests
+        run: python scripts/test-installers.py

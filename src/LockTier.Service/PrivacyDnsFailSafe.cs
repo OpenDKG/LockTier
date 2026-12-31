@@ -385,16 +385,33 @@ public static class PrivacyDnsFailSafe
                   $ownerSid -in @('S-1-5-18', 'S-1-5-32-544')) {
                 $snapshot = Get-Content -LiteralPath $backup -Raw | ConvertFrom-Json
                 $valid = $true
+                $sanitizedEntries = @()
                 foreach ($entry in @($snapshot.interfaces)) {
+                  $cleanAddrs = @()
                   foreach ($address in @($entry.serverAddresses)) {
                     $parsed = $null
-                    if (-not [System.Net.IPAddress]::TryParse([string]$address, [ref]$parsed)) { $valid = $false }
+                    if (-not [System.Net.IPAddress]::TryParse([string]$address, [ref]$parsed)) {
+                      $valid = $false
+                      break
+                    }
+                    if ([System.Net.IPAddress]::IsLoopback($parsed) -or
+                        $parsed.Equals([System.Net.IPAddress]::Any) -or
+                        $parsed.Equals([System.Net.IPAddress]::IPv6Any)) {
+                      continue
+                    }
+                    $cleanAddrs += $parsed.ToString()
+                  }
+                  if (-not $valid) { break }
+                  $sanitizedEntries += [pscustomobject]@{
+                    interfaceAlias = $entry.interfaceAlias
+                    addressFamily = [int]$entry.addressFamily
+                    serverAddresses = $cleanAddrs
                   }
                 }
                 if ($valid) {
                   $usable = $true
                   $covered = @()
-                  foreach ($entry in @($snapshot.interfaces)) {
+                  foreach ($entry in $sanitizedEntries) {
                     $familyInt = [int]$entry.addressFamily
                     $matching = @($targets | Where-Object {
                       $_.InterfaceAlias -eq $entry.interfaceAlias -and [int]$_.AddressFamily -eq $familyInt

@@ -18,17 +18,29 @@ internal sealed class ModuleWindowHider : IDisposable
     private readonly CancellationTokenSource _cancellation = new();
 
     private Task? _loop;
+    private int _disposed;
 
     public void Start()
     {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
         var cancellationToken = _cancellation.Token;
         _loop ??= Task.Run(() => RunAsync(cancellationToken));
     }
 
     public void Dispose()
     {
-        _cancellation.Cancel();
-        _cancellation.Dispose();
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        try { _cancellation.Cancel(); } catch { }
+        try { _loop?.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
+        try { _cancellation.Dispose(); } catch { }
     }
 
     private static async Task RunAsync(CancellationToken cancellationToken)
@@ -43,7 +55,7 @@ internal sealed class ModuleWindowHider : IDisposable
                 return;
             }
 
-            HideModuleWindows();
+            HideModuleWindows(cancellationToken);
             try
             {
                 await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
@@ -55,8 +67,13 @@ internal sealed class ModuleWindowHider : IDisposable
         }
     }
 
-    private static void HideModuleWindows()
+    private static void HideModuleWindows(CancellationToken cancellationToken)
     {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+
         try
         {
             using var searcher = new ManagementObjectSearcher(

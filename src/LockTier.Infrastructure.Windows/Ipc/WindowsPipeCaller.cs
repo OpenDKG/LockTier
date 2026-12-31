@@ -214,7 +214,8 @@ public static class WindowsPipeCaller
         string? clientImagePath,
         string? serviceDirectory,
         string? trustedClientsManifestPath = null,
-        Func<string, bool>? authenticodeVerifier = null)
+        Func<string, bool>? authenticodeVerifier = null,
+        bool? isProtectedServiceDirOverride = null)
     {
         if (string.IsNullOrWhiteSpace(clientImagePath) || string.IsNullOrWhiteSpace(serviceDirectory))
         {
@@ -247,10 +248,15 @@ public static class WindowsPipeCaller
             // P1-5 / Wave 2: Inspect the PE single-file bundle header directly (never mutable
             // sibling File.Exists checks) to classify whether the client binary is a true .NET
             // single-file bundle. For any non-single-file executable running outside Admin-protected
-            // %ProgramFiles%\LockTier\, require BOTH publisher-verified Authenticode AND
-            // SYSTEM-protected ProgramData runtime/config hash pinning (managed DLL, runtimeconfig,
-            // deps, hostfxr).
+            // %ProgramFiles%\LockTier\, signed/Enterprise builds require BOTH publisher-verified
+            // Authenticode AND SYSTEM-protected ProgramData runtime/config hash pinning.
+            // Unsigned OSS releases (where LockTier.Service.exe itself in Admin-protected
+            // %ProgramFiles%\LockTier\ is unsigned) require Microsoft Authenticode on hostfxr.dll
+            // (when present) PLUS mandatory SHA-256 + NTFS #pin (inode/change-time) pinning in
+            // SYSTEM-protected ProgramData\LockTier\trusted-clients.json for the exe, managed DLL,
+            // .runtimeconfig.json, .deps.json, and hostfxr.dll.
             var isNonSingleFile = !isProtectedClientDir && IsNonSingleFileAppHost(fullClientPath);
+            var requireFilePinningFingerprint = false;
             if (isNonSingleFile)
             {
 #if DEBUG
@@ -271,10 +277,28 @@ public static class WindowsPipeCaller
                         allowMissingManifest: IsDebugBuildDirectory(clientDir));
                 }
 #endif
-                if (!VerifyNonSingleFileAppHostAuthenticode(
-                        fullClientPath,
-                        clientDir!,
-                        authenticodeVerifier ?? VerifyWindowsAuthenticodeWithPublisher))
+                var verifier = authenticodeVerifier ?? VerifyWindowsAuthenticodeWithPublisher;
+                var serviceExePath = Path.Combine(fullServiceDir, "LockTier.Service.exe");
+                var isProtectedServiceDir = isProtectedServiceDirOverride ?? IsProtectedInstallDirectory(fullServiceDir);
+                var isUnsignedProtectedServiceBuild =
+                    isProtectedServiceDir &&
+                    File.Exists(serviceExePath) &&
+                    !verifier(serviceExePath);
+
+                if (isUnsignedProtectedServiceBuild)
+                {
+                    var hostFxr = Path.Combine(clientDir!, "hostfxr.dll");
+                    if (File.Exists(hostFxr) && !verifier(hostFxr))
+                    {
+                        return false;
+                    }
+
+                    requireFilePinningFingerprint = true;
+                }
+                else if (!VerifyNonSingleFileAppHostAuthenticode(
+                             fullClientPath,
+                             clientDir!,
+                             verifier))
                 {
                     return false;
                 }
@@ -287,7 +311,8 @@ public static class WindowsPipeCaller
                     fullClientPath,
                     fileName,
                     trustedClientsManifestPath,
-                    requireRuntimeConfigPins: isNonSingleFile))
+                    requireRuntimeConfigPins: isNonSingleFile,
+                    requireFilePinningFingerprint: requireFilePinningFingerprint))
             {
                 return false;
             }
@@ -309,12 +334,15 @@ public static class WindowsPipeCaller
         return false;
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Path, long StampTicks, long Length), Dictionary<string, string>> ManifestCache = new();
+
     private static bool VerifyPinnedClientHashIfPresent(
         string fullClientPath,
         string fileName,
         string? manifestPath,
         bool requireRuntimeConfigPins = false,
-        bool allowMissingManifest = false)
+        bool allowMissingManifest = false,
+        bool requireFilePinningFingerprint = false)
     {
         if (string.IsNullOrWhiteSpace(manifestPath))
         {
@@ -324,7 +352,8 @@ public static class WindowsPipeCaller
         var clientDir = Path.GetDirectoryName(fullClientPath);
         var isProtectedDir = !string.IsNullOrWhiteSpace(clientDir) && IsProtectedInstallDirectory(clientDir);
 
-        if (!File.Exists(manifestPath))
+        var manifestInfo = new FileInfo(manifestPath);
+        if (!manifestInfo.Exists)
         {
             // Fail closed for user-writable install paths when the ProgramData pin manifest is missing,
             // unless explicitly allowed by the DEBUG bin\Debug dev opt-in path.
@@ -333,11 +362,29 @@ public static class WindowsPipeCaller
 
         try
         {
-            var json = File.ReadAllText(manifestPath);
-            var hashes = JsonSerializer.Deserialize<Dictionary<string, string>>(json);
-            if (hashes is null || hashes.Count == 0)
+            if ((manifestInfo.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                manifestInfo.Length <= 0 || manifestInfo.Length > 512 * 1024)
             {
-                return isProtectedDir;
+                return false;
+            }
+
+            var manifestKey = (manifestInfo.FullName, manifestInfo.LastWriteTimeUtc.Ticks ^ manifestInfo.CreationTimeUtc.Ticks, manifestInfo.Length);
+            if (!ManifestCache.TryGetValue(manifestKey, out var hashes))
+            {
+                var json = File.ReadAllText(manifestPath);
+                var parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(json);
+                if (parsed is null || parsed.Count == 0)
+                {
+                    return isProtectedDir;
+                }
+
+                if (ManifestCache.Count >= 16)
+                {
+                    ManifestCache.Clear();
+                }
+
+                hashes = parsed;
+                ManifestCache[manifestKey] = hashes;
             }
 
             if (!TryGetManifestEntry(hashes, fileName, out var expectedHex))
@@ -347,7 +394,7 @@ public static class WindowsPipeCaller
                 return isProtectedDir;
             }
 
-            if (!VerifyFileHashAndOptionalPin(fullClientPath, fileName, expectedHex, hashes))
+            if (!VerifyFileHashAndOptionalPin(fullClientPath, fileName, expectedHex, hashes, requireFilePinningFingerprint))
             {
                 return false;
             }
@@ -376,7 +423,7 @@ public static class WindowsPipeCaller
                     }
 
                     var siblingPath = Path.Combine(clientDir, siblingName);
-                    if (!VerifyFileHashAndOptionalPin(siblingPath, siblingName, siblingHex, hashes))
+                    if (!VerifyFileHashAndOptionalPin(siblingPath, siblingName, siblingHex, hashes, requireFilePinningFingerprint))
                     {
                         return false;
                     }
@@ -394,7 +441,7 @@ public static class WindowsPipeCaller
                     var existsOnDisk = File.Exists(siblingPath);
                     if (hasPin || existsOnDisk)
                     {
-                        if (!hasPin || !VerifyFileHashAndOptionalPin(siblingPath, siblingName, siblingHex, hashes))
+                        if (!hasPin || !VerifyFileHashAndOptionalPin(siblingPath, siblingName, siblingHex, hashes, requireFilePinningFingerprint))
                         {
                             return false;
                         }
@@ -433,7 +480,8 @@ public static class WindowsPipeCaller
         string fullPath,
         string manifestKey,
         string expectedHex,
-        Dictionary<string, string> hashes)
+        Dictionary<string, string> hashes,
+        bool requirePin = false)
     {
         if (!File.Exists(fullPath))
         {
@@ -453,8 +501,9 @@ public static class WindowsPipeCaller
             return false;
         }
 
-        // H1 follow-up: when the installer pinned a file fingerprint (#pin), require the
-        // on-disk inode/change-time to still match so rename-and-restore races fail closed.
+        // H1 follow-up: when the installer pinned a file fingerprint (#pin) — or when mandatory
+        // pinning is required for an unsigned OSS shared-runtime release — require the on-disk
+        // inode/change-time to still match so rename-and-restore races fail closed.
         if (TryGetManifestEntry(hashes, manifestKey + "#pin", out var expectedPin))
         {
             var actualPin = TryGetFilePinningFingerprint(fullPath);
@@ -463,6 +512,10 @@ public static class WindowsPipeCaller
             {
                 return false;
             }
+        }
+        else if (requirePin)
+        {
+            return false;
         }
 
         return true;
