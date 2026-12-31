@@ -343,32 +343,9 @@ public sealed record SetupOptions(
                             installDkg = false;
                             installAgentHooks = true;
                         }
-                        else if (profileVal is "enterprise")
-                        {
-                            if (hasExplicitMode && mode != SetupInstallMode.Enterprise)
-                            {
-                                parseError ??= $"Conflicting install mode flags: cannot combine '--profile {profileVal}' with '{mode}' mode.";
-                                break;
-                            }
-                            if (hasComponentOverride)
-                            {
-                                parseError ??= $"Conflicting flags: '--profile {profileVal}' cannot be passed after component-level --with/--no flags.";
-                                break;
-                            }
-                            hasExplicitMode = true;
-                            mode = SetupInstallMode.Enterprise;
-                            enableFirewallShield = true;
-                            enablePrivacyShield = true;
-                            enableDeviceShield = true;
-                            enableNeuralGuard = true;
-                            enableAutostartAndFeed = true;
-                            installBlackbox = false;
-                            installDkg = false;
-                            installAgentHooks = true;
-                        }
                         else if (profileVal is not ("full" or "standard" or "personal" or "complete"))
                         {
-                            parseError ??= $"Unsupported --profile value '{profileVal}'. Allowed: personal, ai-only, complete, enterprise (aliases: standard, full, ai-devsecops).";
+                            parseError ??= $"Unsupported --profile value '{profileVal}'. Allowed: personal, ai-only, complete (aliases: standard, full, ai-devsecops). Enterprise requires signed license/policy flags.";
                         }
                     }
                     else

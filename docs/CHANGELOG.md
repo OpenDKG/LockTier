@@ -9,7 +9,7 @@
 - **Layer 10 Clipboard 1 MiB Streaming Scanner (15 ms Budget):**
   - Expanded `ClipboardClickFixGuard` deep interior scan from 256 KiB to 1 MiB with a 15 ms full-surface time budget and keyword-guided interior window scanning to close the 32 KiB–1 MiB comment-padding blind spot without UI stalls.
 - **Unified Profile Aliases (`SetupOptions`):**
-  - Added `--profile personal`, `--profile complete`, and `--profile enterprise` alongside `--profile ai-only` while preserving all legacy aliases (`standard`, `full`, `ai-devsecops`).
+  - Added `--profile personal` and `--profile complete` alongside `--profile ai-only` while preserving all legacy aliases (`standard`, `full`, `ai-devsecops`) and keeping Enterprise strictly gated on signed license/policy flags.
 
 ## [1.5.4] - 2026-12-31
 
