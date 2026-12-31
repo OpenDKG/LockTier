@@ -159,8 +159,6 @@ internal static class SetupProcessCloser
                 Arguments = $"/F /PID {pid}",
                 UseShellExecute = false,
                 CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
             });
             killer?.WaitForExit(4000);
         }

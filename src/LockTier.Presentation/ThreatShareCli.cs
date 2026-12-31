@@ -222,8 +222,8 @@ public sealed class ThreatShareCli
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(PlanTimeout);
 
-            var stdoutTask = process.StandardOutput.ReadToEndAsync(timeout.Token);
-            var stderrTask = process.StandardError.ReadToEndAsync(timeout.Token);
+            var stdoutTask = ReadBoundedAsync(process.StandardOutput, 256 * 1024, timeout.Token);
+            var stderrTask = ReadBoundedAsync(process.StandardError, 256 * 1024, timeout.Token);
             try
             {
                 await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
@@ -849,5 +849,22 @@ public sealed class ThreatShareCli
         }
 
         return null;
+    }
+
+    private static async Task<string> ReadBoundedAsync(StreamReader reader, int maxChars, CancellationToken ct)
+    {
+        var sb = new System.Text.StringBuilder();
+        var buffer = new char[4096];
+        int read;
+        while ((read = await reader.ReadAsync(buffer.AsMemory(), ct).ConfigureAwait(false)) > 0)
+        {
+            var remaining = maxChars - sb.Length;
+            if (remaining > 0)
+            {
+                sb.Append(buffer, 0, Math.Min(read, remaining));
+            }
+        }
+
+        return sb.ToString();
     }
 }
