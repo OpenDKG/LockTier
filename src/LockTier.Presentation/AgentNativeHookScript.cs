@@ -42,7 +42,7 @@ public static class AgentNativeHookScript
             #!/usr/bin/env node
             // Managed by LockTier. Python-free native Node.js pre-execution guard hook for {{fw}}.
             import { createHash } from "node:crypto"
-            import { appendFileSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+            import { appendFileSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
             import { homedir } from "node:os"
             import { join } from "node:path"
 
@@ -156,9 +156,19 @@ public static class AgentNativeHookScript
               try {
                 mkdirSync(DATA_ROOT, { recursive: true })
                 try {
-                  if (statSync(EVIDENCE).size > 1_000_000) {
-                    const lines = readFileSync(EVIDENCE, "utf8").split(/\r?\n/).filter(Boolean).slice(-500)
-                    writeFileSync(EVIDENCE, lines.join("\n") + "\n", "utf8")
+                  const st = lstatSync(EVIDENCE)
+                  if (st.isSymbolicLink()) return
+                  if (st.size > 1_000_000) {
+                    const rotated = EVIDENCE + ".prev"
+                    try {
+                      if (!lstatSync(rotated).isSymbolicLink()) {
+                        renameSync(EVIDENCE, rotated)
+                      }
+                    } catch (rotErr) {
+                      if (rotErr && rotErr.code === "ENOENT") {
+                        renameSync(EVIDENCE, rotated)
+                      }
+                    }
                   }
                 } catch {
                 }
@@ -202,12 +212,14 @@ public static class AgentNativeHookScript
             function isSessionQuarantined(session) {
               if (!session) return false
               try {
+                if (lstatSync(QUARANTINE_PATH).isSymbolicLink()) return isFailClosed()
                 const data = JSON.parse(readFileSync(QUARANTINE_PATH, "utf8").replace(/^\uFEFF/, ""))
                 if (String(data?.session || "") !== String(session)) return false
                 const ageSec = (Date.now() / 1000) - Number(data?.at || 0)
                 return Number.isFinite(ageSec) && ageSec >= 0 && ageSec < 900
-              } catch {
-                return false
+              } catch (err) {
+                if (err && err.code === "ENOENT") return false
+                return isFailClosed()
               }
             }
 
@@ -1918,11 +1930,37 @@ public static class AgentNativeHookScript
               let call = ""
               let event = "pretooluse"
               try {
+                const MAX_STDIN_BYTES = 8 * 1024 * 1024
                 const chunks = []
-                for await (const chunk of process.stdin) chunks.push(chunk)
+                let totalBytes = 0
+                const stdinTimeout = setTimeout(() => {
+                  process.stdin.destroy(new Error("Hook stdin read timed out"))
+                }, 5000)
+                stdinTimeout.unref?.()
+                try {
+                  for await (const chunk of process.stdin) {
+                    totalBytes += chunk.length
+                    if (totalBytes > MAX_STDIN_BYTES) {
+                      throw new Error("Hook stdin payload exceeds 8 MiB limit")
+                    }
+                    chunks.push(chunk)
+                  }
+                } finally {
+                  clearTimeout(stdinTimeout)
+                }
                 const raw = Buffer.concat(chunks).toString("utf8")
-                const payload = raw.trim() ? JSON.parse(raw) : {}
-                if (!payload || typeof payload !== "object") {
+                if (!raw.trim()) {
+                  if (isFailClosed()) {
+                    throw new Error("Empty hook stdin payload in fail-closed mode")
+                  }
+                  emitAllow()
+                  return
+                }
+                const payload = JSON.parse(raw)
+                if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+                  if (isFailClosed()) {
+                    throw new Error("Non-object JSON hook payload in fail-closed mode")
+                  }
                   emitAllow()
                   return
                 }
@@ -1948,7 +1986,9 @@ public static class AgentNativeHookScript
                       if (session) {
                         try {
                           mkdirSync(DATA_ROOT, { recursive: true })
-                          writeFileSync(QUARANTINE_PATH, JSON.stringify({ session: String(session), at: Math.floor(Date.now() / 1000), reason: "prompt-injection" }), "utf8")
+                          const tmpQ = QUARANTINE_PATH + ".tmp-" + process.pid + "-" + Date.now()
+                          writeFileSync(tmpQ, JSON.stringify({ session: String(session), at: Math.floor(Date.now() / 1000), reason: "prompt-injection" }), { encoding: "utf8", mode: 0o600 })
+                          renameSync(tmpQ, QUARANTINE_PATH)
                         } catch {
                         }
                       }
@@ -2160,11 +2200,20 @@ public static class AgentNativeHookScript
                         [System.IO.Directory]::CreateDirectory($DataRoot) | Out-Null
                     }
                     if (Test-Path -LiteralPath $EvidencePath) {
-                        $fi = Get-Item -LiteralPath $EvidencePath -ErrorAction SilentlyContinue
+                        $fi = Get-Item -LiteralPath $EvidencePath -Force -ErrorAction SilentlyContinue
+                        if ($fi -and (($fi.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+                            return
+                        }
                         if ($fi -and $fi.Length -gt 1000000) {
-                            $lines = [System.IO.File]::ReadAllLines($EvidencePath)
-                            $tail = if ($lines.Length -gt 500) { $lines[($lines.Length - 500)..($lines.Length - 1)] } else { $lines }
-                            [System.IO.File]::WriteAllText($EvidencePath, ($tail -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
+                            $rotated = $EvidencePath + '.prev'
+                            try {
+                                [System.IO.File]::Move($EvidencePath, $rotated, $true)
+                            } catch {
+                                try {
+                                    if (Test-Path -LiteralPath $rotated) { [System.IO.File]::Delete($rotated) }
+                                    [System.IO.File]::Move($EvidencePath, $rotated)
+                                } catch {}
+                            }
                         }
                     }
                     $entryObj = [ordered]@{
@@ -2285,13 +2334,19 @@ public static class AgentNativeHookScript
                 param([string]$Session)
                 if ([string]::IsNullOrWhiteSpace($Session) -or -not (Test-Path -LiteralPath $QuarantinePath)) { return $false }
                 try {
+                    $qItem = Get-Item -LiteralPath $QuarantinePath -Force -ErrorAction Stop
+                    if (($qItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                        return (Test-FailClosed)
+                    }
                     $data = [System.IO.File]::ReadAllText($QuarantinePath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
                     if ([string](Get-Prop $data 'session') -ne $Session) { return $false }
                     $nowUnix = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
                     $age = $nowUnix - [double](Get-Prop $data 'at')
                     return ($age -ge 0 -and $age -lt 900)
-                } catch {
+                } catch [System.IO.FileNotFoundException] {
                     return $false
+                } catch {
+                    return (Test-FailClosed)
                 }
             }
 
@@ -3877,14 +3932,31 @@ public static class AgentNativeHookScript
             $SessionId = ''
             $CallId = ''
             try {
-                $raw = [Console]::In.ReadToEnd()
+                $maxStdinChars = 8 * 1024 * 1024
+                $sbRaw = New-Object System.Text.StringBuilder
+                $buf = New-Object char[] 8192
+                while ($true) {
+                    $nRead = [Console]::In.Read($buf, 0, $buf.Length)
+                    if ($nRead -le 0) { break }
+                    if (($sbRaw.Length + $nRead) -gt $maxStdinChars) {
+                        throw 'Hook stdin payload exceeds 8 MiB limit.'
+                    }
+                    [void]$sbRaw.Append($buf, 0, $nRead)
+                }
+                $raw = $sbRaw.ToString()
                 $script:RawStdinPayload = $raw
                 if ([string]::IsNullOrWhiteSpace($raw)) {
+                    if (Test-FailClosed) {
+                        throw 'Empty hook stdin payload in fail-closed mode.'
+                    }
                     Emit-Allow
                     exit 0
                 }
                 $payload = ConvertFrom-JsonSafe $raw
-                if ($null -eq $payload) {
+                if ($null -eq $payload -or $payload -is [System.Array] -or $payload -is [string] -or $payload -is [ValueType]) {
+                    if (Test-FailClosed) {
+                        throw 'Non-object JSON hook payload in fail-closed mode.'
+                    }
                     Emit-Allow
                     exit 0
                 }
@@ -3977,7 +4049,12 @@ public static class AgentNativeHookScript
                                 try {
                                     New-Item -ItemType Directory -Path $DataRoot -Force | Out-Null
                                     $qObj = @{ session = $SessionId; at = [int64][DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); reason = 'prompt-injection' } | ConvertTo-Json -Compress
-                                    [System.IO.File]::WriteAllText($QuarantinePath, $qObj, [System.Text.UTF8Encoding]::new($false))
+                                    $tmpQ = $QuarantinePath + '.tmp-' + [Guid]::NewGuid().ToString('N')
+                                    [System.IO.File]::WriteAllText($tmpQ, $qObj, [System.Text.UTF8Encoding]::new($false))
+                                    try { [System.IO.File]::Move($tmpQ, $QuarantinePath, $true) } catch {
+                                        if (Test-Path -LiteralPath $QuarantinePath) { [System.IO.File]::Delete($QuarantinePath) }
+                                        [System.IO.File]::Move($tmpQ, $QuarantinePath)
+                                    }
                                 } catch {}
                             }
                             Write-Evidence 'PROMPT_BLOCKED' '' 'block' 'quarantined' ([int]$StartedAt.ElapsedMilliseconds) 'injection-heuristic' $SessionId $CallId
@@ -4110,24 +4187,28 @@ public static class AgentNativeHookScript
                 MODE_VAL="block"
               fi
             fi
-            PAYLOAD="$(cat 2>/dev/null || true)"
+            # Bounded stdin read (max 8 MiB) so an oversized payload cannot exhaust memory.
+            PAYLOAD="$(head -c 8388608 2>/dev/null || true)"
             LOWER="$(printf '%s' "$PAYLOAD" | tr '[:upper:]' '[:lower:]')"
             DISABLE_KEY="disable""all""hooks"
 
-            TOP_EVENT="$(printf '%s' "$LOWER" | sed -E 's/\\["\\]//g' | awk 'BEGIN { d=0; q=0; out="" } {
-              for (i=1; i<=length($0); i++) {
-                c=substr($0,i,1)
-                if (c=="\"") { q=!q; if (d<=1) out=out c; continue }
-                if (!q) {
-                  if (c=="{") { d++; if (d==1) out=out c; continue }
-                  if (c=="}") { if (d==1) out=out c; d--; continue }
-                }
-                if (d<=1) out=out c
-              }
-            } END { print out }')"
+            # Use jq when available for structural event classification; otherwise NEVER short-circuit
+            # PostToolUse allow via regex/sed/awk quote tracking (prevents JSON escape desync bypass).
             IS_ANTIGRAVITY=0
-            if [ "$FRAMEWORK" = "antigravity" ] || printf '%s' "$TOP_EVENT" | grep -Eq '"toolcall"[[:space:]]*:[[:space:]]*\{'; then
+            IS_POST_TOOL=0
+            if [ "$FRAMEWORK" = "antigravity" ]; then
               IS_ANTIGRAVITY=1
+            fi
+            if command -v jq >/dev/null 2>&1; then
+              if printf '%s' "$PAYLOAD" | jq -e 'type == "object" and (.toolCall | type == "object")' >/dev/null 2>&1; then
+                IS_ANTIGRAVITY=1
+              fi
+              JQ_EVENT="$(printf '%s' "$PAYLOAD" | jq -r 'if type == "object" then (.hook_event_name // .event // "") else "" end' 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+              case "$JQ_EVENT" in
+                posttooluse|post_tool_use|aftertool|after_tool|after_tool_use|post_write_code|post_run_command|post_mcp_tool_use)
+                  IS_POST_TOOL=1
+                  ;;
+              esac
             fi
 
             emit_allow() {
@@ -4148,7 +4229,7 @@ public static class AgentNativeHookScript
               exit 0
             fi
 
-            if printf '%s' "$TOP_EVENT" | grep -Eq '"hook_event_name"[[:space:]]*:[[:space:]]*"(posttooluse|post_tool_use|aftertool|after_tool|after_tool_use|post_write_code|post_run_command|post_mcp_tool_use)"'; then
+            if [ "$IS_POST_TOOL" = "1" ]; then
               emit_allow
               exit 0
             fi
@@ -4177,10 +4258,9 @@ public static class AgentNativeHookScript
 
             case "$LOWER" in
               *locktier-blackbox*|*locktier-guard-bridge*|*locktier-t3code-hook*|*neurald-endpoint.json*|*neural-guard-settings.json*|*agent-guard-allowlist.json*|*payment-guard.json*|*approved-mcp.json*|*injection-quarantine.json*|*tamper-sentinel.json*|*guard-failure-policy.txt*|*agent-guard-mode.txt*|*agent-guard-paths.json*|*"locktier remove-hooks"*|*"locktier neural disable"*|*"locktier vault"*)
-                if ! (printf '%s' "$LOWER" | grep -Eq '"command"[[:space:]]*:[[:space:]]*"[[:space:]]*(rg|grep|git[[:space:]]+(status|diff|log))([[:space:]]|")' && ! printf '%s' "$LOWER" | grep -Eq '(\.claude/|\.codex/|\.cursor/|\.codeium/|\.copilot/|\.gemini/|\.t3/|/etc/locktier|programdata/locktier|appdata/local/locktier|\.local/share/locktier|application support/locktier|[;|&`<>]|\$\()'); then
-                  emit_deny "LockTier blocked this call: it modifies or disables the local LockTier guard."
-                  exit 0
-                fi ;;
+                # POSIX shell fallback: never exempt tamper hits via raw-text substring matching.
+                emit_deny "LockTier blocked this call: it modifies or disables the local LockTier guard."
+                exit 0 ;;
             esac
 
             SSH_CHECK="$LOWER"
