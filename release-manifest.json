@@ -1,0 +1,16 @@
+{
+  "productName": "OpenDKG LockTier",
+  "version": "1.5.3",
+  "layersCount": 13,
+  "aiHarnessesCount": 12,
+  "stack": {
+    "desktopAndCore": "C# (.NET 10)",
+    "neuralSidecar": "Rust (locktier-neurald / ONNX Runtime)"
+  },
+  "linuxDesktopSupport": "Ubuntu 24.04 LTS (amd64 .deb)",
+  "linuxCliSupport": "Linux x86_64 static tarball (glibc 2.31+)",
+  "signingStatus": {
+    "windows": "unsigned_pending_ca",
+    "macos": "adhoc_pending_notarization"
+  }
+}
