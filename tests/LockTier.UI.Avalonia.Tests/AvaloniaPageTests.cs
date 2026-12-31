@@ -20,10 +20,10 @@ namespace LockTier.UI.Avalonia.Tests;
 public sealed class AvaloniaPageTests
 {
     [Theory]
-    [InlineData("SUSPICIOUS", "high", "High-priority finding", "#E0525E", "#DC2626")]
-    [InlineData("SUSPICIOUS", "medium", "Flagged for review", "#D9A13B", "#B45309")]
-    [InlineData("LOW_OBSERVED_RISK", "low", "Low observed risk", "#34A876", "#059669")]
-    [InlineData("UNKNOWN", "unknown", "Inconclusive", "#6E7480", "#475569")]
+    [InlineData("SUSPICIOUS", "high", "High-priority finding", "#F06470", "#B91C1C")]
+    [InlineData("SUSPICIOUS", "medium", "Flagged for review", "#D9A13B", "#92400E")]
+    [InlineData("LOW_OBSERVED_RISK", "low", "Low observed risk", "#34A876", "#047857")]
+    [InlineData("UNKNOWN", "unknown", "Inconclusive", "#8A909E", "#475569")]
     public void Analyst_shows_matching_badges_in_history_and_details(
         string status, string severity, string label, string dark, string light)
     {
