@@ -727,11 +727,7 @@ enum EncryptedDnsBypassExemption {
         "/usr/libexec/nesessionmanager",
         "/usr/libexec/neagent",
         "/usr/sbin/dnsmasq",
-        "/usr/local/sbin/dnsmasq",
-        "/opt/homebrew/sbin/dnsmasq",
         "/usr/sbin/unbound",
-        "/usr/local/sbin/unbound",
-        "/opt/homebrew/sbin/unbound",
         "/usr/sbin/named",
     ]
 
@@ -742,10 +738,6 @@ enum EncryptedDnsBypassExemption {
         "/usr/bin/",
         "/usr/sbin/",
         "/usr/libexec/",
-        "/usr/local/bin/",
-        "/usr/local/sbin/",
-        "/opt/homebrew/",
-        "/opt/",
     ]
 
     static let exemptVpnProcessNames: Set<String> = [

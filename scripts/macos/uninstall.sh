@@ -6,6 +6,7 @@
 set -euo pipefail
 
 APP_BUNDLE="${LOCKTIER_APP_BUNDLE:-/Applications/LockTier.app}"
+APP_BUNDLE="${APP_BUNDLE%/}"
 HELPER_DAEMON="/Library/PrivilegedHelperTools/com.locktier.service/locktierd"
 BUNDLED_DAEMON_MACOS="${APP_BUNDLE}/Contents/MacOS/locktierd"
 BUNDLED_DAEMON_LEGACY="${APP_BUNDLE}/Contents/Resources/service/locktierd"
@@ -38,8 +39,8 @@ if [[ -x "$SYSEXT_HELPER" ]]; then
 fi
 
 echo "[LockTier] Step 5/5: Removing application bundle (if present)..."
-if [[ -d "$APP_BUNDLE" && "${LOCKTIER_KEEP_APP:-0}" != "1" ]]; then
-    sudo rm -rf "$APP_BUNDLE"
+if [[ -n "$APP_BUNDLE" && "$APP_BUNDLE" != "/" && "$APP_BUNDLE" == *.app && ! -L "$APP_BUNDLE" && -d "$APP_BUNDLE" && "${LOCKTIER_KEEP_APP:-0}" != "1" ]]; then
+    sudo rm -rf -- "$APP_BUNDLE"
 fi
 
 echo "[LockTier] Uninstall complete. User data (if any) remains in ~/Library/Application Support/LockTier."

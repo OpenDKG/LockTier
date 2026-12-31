@@ -147,13 +147,21 @@ if ($RequireSignedRelease -or (Test-Path -LiteralPath $localSig -PathType Leaf))
     [Array]::Copy($spki, 27, $blob, 8, 64)
     $der = [Convert]::FromBase64String((Get-Content -LiteralPath $localSig -Raw).Trim())
     if ($der.Length -lt 8 -or $der[0] -ne 0x30) { throw "Invalid DER ECDSA signature." }
-    $pos = 2; if (($der[1] -band 0x80) -ne 0) { $pos += ($der[1] -band 0x7F) }
+    $seqLen = [int]$der[1]; $pos = 2
+    if (($seqLen -band 0x80) -ne 0) {
+        $lenBytes = $seqLen -band 0x7F
+        if ($lenBytes -lt 1 -or $lenBytes -gt 2 -or ($pos + $lenBytes) -gt $der.Length) { throw "Invalid DER SEQUENCE length." }
+        $seqLen = 0
+        for ($i = 0; $i -lt $lenBytes; $i++) { $seqLen = ($seqLen -shl 8) -bor $der[$pos + $i] }
+        $pos += $lenBytes
+    }
+    if (($pos + $seqLen) -ne $der.Length) { throw "Invalid DER SEQUENCE total length or trailing bytes." }
     if ($pos + 2 -gt $der.Length -or $der[$pos] -ne 0x02) { throw "Invalid DER signature (missing R)." }
-    $rLen = $der[$pos + 1]; $rStart = $pos + 2; $pos = $rStart + $rLen
-    if ($pos -gt $der.Length) { throw "Truncated DER ECDSA signature (R)." }
+    $rLen = [int]$der[$pos + 1]; $rStart = $pos + 2; $pos = $rStart + $rLen
+    if ($rLen -le 0 -or $pos -gt $der.Length -or ($der[$rStart] -band 0x80) -ne 0 -or ($rLen -gt 1 -and $der[$rStart] -eq 0 -and ($der[$rStart + 1] -band 0x80) -eq 0)) { throw "Invalid DER integer (R)." }
     if ($pos + 2 -gt $der.Length -or $der[$pos] -ne 0x02) { throw "Invalid DER signature (missing S)." }
-    $sLen = $der[$pos + 1]; $sStart = $pos + 2
-    if ($sStart + $sLen -gt $der.Length) { throw "Truncated DER ECDSA signature." }
+    $sLen = [int]$der[$pos + 1]; $sStart = $pos + 2
+    if ($sLen -le 0 -or ($sStart + $sLen) -ne $der.Length -or ($der[$sStart] -band 0x80) -ne 0 -or ($sLen -gt 1 -and $der[$sStart] -eq 0 -and ($der[$sStart + 1] -band 0x80) -eq 0)) { throw "Invalid DER integer (S)." }
     $p1363 = New-Object byte[] 64
     function Copy-Int32($src, $start, $len, $dst, $dstOff) {
         while ($len -gt 0 -and $src[$start] -eq 0) { $start++; $len-- }
@@ -313,13 +321,13 @@ if ($hasService) {
 }
 # Migrate the legacy executable/shortcut names. User data is handled by the app.
 $legacyInstallDir = Join-Path $env:LOCALAPPDATA "Programs\Netpetra"
-if (Test-Path $legacyInstallDir) {
+if ((Test-Path $legacyInstallDir) -and -not (Test-ReparsePath $legacyInstallDir)) {
     foreach ($legacyFile in @("Netpetra.Desktop.exe", "Netpetra.Service.exe", "install.json", "LockTier.Desktop.exe", "LockTier.Service.exe")) {
         $candidate = Join-Path $legacyInstallDir $legacyFile
-        if (Test-Path $candidate) { Remove-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue }
+        if ((Test-Path $candidate) -and -not (Test-ReparsePath $candidate)) { Remove-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue }
     }
     $legacyCommunity = Join-Path $legacyInstallDir "community"
-    if (Test-Path $legacyCommunity) {
+    if ((Test-Path $legacyCommunity) -and -not (Test-ReparsePath $legacyCommunity)) {
         $legacyRemaining = @(Get-ChildItem $legacyCommunity -Force -ErrorAction SilentlyContinue)
         $legacyOnlyFeed = $legacyRemaining.Count -le 1 -and ($legacyRemaining.Count -eq 0 -or $legacyRemaining[0].Name -eq "feed.json")
         if ($legacyOnlyFeed) { Remove-Item -LiteralPath $legacyCommunity -Recurse -Force -ErrorAction SilentlyContinue }

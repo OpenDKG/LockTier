@@ -79,12 +79,17 @@ public static class LegacyDataMigration
 
         try
         {
-            if (!Directory.Exists(newDirectory))
+            if (!Directory.Exists(newDirectory) && !requireTrustedOwner)
             {
                 Directory.Move(oldDirectory, newDirectory);
             }
             else
             {
+                if (!Directory.Exists(newDirectory))
+                {
+                    Directory.CreateDirectory(newDirectory);
+                }
+
                 MergeDirectory(oldDirectory, newDirectory, requireTrustedOwner);
             }
         }

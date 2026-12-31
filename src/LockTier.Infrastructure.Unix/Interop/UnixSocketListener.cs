@@ -33,7 +33,10 @@ internal static class UnixSocketListener
             Directory.CreateDirectory(directory);
             if (created || Environment.IsPrivilegedProcess)
             {
-                TrySetMode(directory, RunDirectoryMode);
+                var dirMode = mode == PrivateSocketMode
+                    ? UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+                    : RunDirectoryMode;
+                TrySetMode(directory, dirMode);
             }
         }
 

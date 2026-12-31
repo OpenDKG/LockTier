@@ -178,17 +178,17 @@ final class RequestDelegate: NSObject, OSSystemExtensionRequestDelegate {
     func requestNeedsUserApproval(_ request: OSSystemExtensionRequest) { onApprovalNeeded() }
 
     func request(_ request: OSSystemExtensionRequest, didFinishWithResult result: OSSystemExtensionRequest.Result) {
-        releaseDelegate(self)
+        defer { releaseDelegate(self) }
         onFinish(result)
     }
 
     func request(_ request: OSSystemExtensionRequest, didFailWithError error: Error) {
-        releaseDelegate(self)
+        defer { releaseDelegate(self) }
         onFail(error)
     }
 
     func request(_ request: OSSystemExtensionRequest, foundProperties properties: [OSSystemExtensionProperties]) {
-        releaseDelegate(self)
+        defer { releaseDelegate(self) }
         onProperties(properties)
     }
 }
@@ -376,7 +376,8 @@ private func activate(_ out: SysextResult, queue: DispatchQueue, wait: Bool, for
             save()
         }
     }
-    delegate.onFail = { [unowned delegate] error in
+    delegate.onFail = { [weak delegate] error in
+        guard let delegate else { return }
         let ns = error as NSError
         if delegate.keptExisting, ns.domain == OSSystemExtensionErrorDomain,
            ns.code == OSSystemExtensionError.Code.requestCanceled.rawValue {
@@ -387,7 +388,8 @@ private func activate(_ out: SysextResult, queue: DispatchQueue, wait: Bool, for
         }
         out.finish(.error, state: "error", error: error)
     }
-    delegate.onFinish = { [unowned delegate] result in
+    delegate.onFinish = { [weak delegate] result in
+        guard let delegate else { return }
         out["replaced"] = delegate.sawExisting
         if let h = delegate.installedCdhash { out["installedCdhash"] = h }
         if result == .willCompleteAfterReboot {

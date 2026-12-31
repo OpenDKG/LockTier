@@ -172,7 +172,7 @@ public static class ProtectedProcesses
             {
                 cbStruct = (uint)Marshal.SizeOf<WinTrustData>(),
                 dwUIChoice = 2, // WTD_UI_NONE
-                fdwRevocationChecks = 0, // WTD_REVOKE_NONE (fast offline verification)
+                fdwRevocationChecks = 1, // WTD_REVOKE_WHOLECHAIN (cache-only offline verification via dwProvFlags)
                 dwUnionChoice = 1, // WTD_CHOICE_FILE
                 pFile = pFileInfo,
                 dwStateAction = 0, // WTD_STATEACTION_IGNORE

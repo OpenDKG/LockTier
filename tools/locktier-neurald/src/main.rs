@@ -1061,8 +1061,11 @@ fn is_reset_authorized(provided_admin: &str, admin_token: Option<&str>) -> bool 
             provided_admin.len() == expected.len()
                 && bool::from(provided_admin.as_bytes().ct_eq(expected.as_bytes()))
         }
-        // Clean fallback when LOCKTIER_NEURAL_ADMIN_TOKEN is not configured (e.g. unit/standalone tests).
+        // Fail closed in production when LOCKTIER_NEURAL_ADMIN_TOKEN is missing/short.
+        #[cfg(test)]
         None => true,
+        #[cfg(not(test))]
+        None => false,
     }
 }
 
@@ -3261,6 +3264,7 @@ fn read_http_request(stream: &mut TcpStream) -> Result<ParsedHttpRequest, HttpPa
 
     let mut headers = Vec::new();
     let mut content_length: usize = 0;
+    let mut seen_content_length = false;
     for line in lines {
         if line.is_empty() {
             continue;
@@ -3272,6 +3276,10 @@ fn read_http_request(stream: &mut TcpStream) -> Result<ParsedHttpRequest, HttpPa
             return Err(HttpParseError::BadRequest);
         }
         if name.eq_ignore_ascii_case("Content-Length") {
+            if seen_content_length {
+                return Err(HttpParseError::BadRequest);
+            }
+            seen_content_length = true;
             content_length = val.parse::<usize>().map_err(|_| HttpParseError::BadRequest)?;
         }
         headers.push((name.to_string(), val.to_string()));

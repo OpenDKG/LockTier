@@ -3358,7 +3358,12 @@ public sealed class LockTierGatewayEngine : IDisposable
                 var wireVal = PseudonymizeTelemetryHeaderValue(headerName, val);
                 if (_secretVault is not null && wireVal.Contains(AgentSecretVault.PlaceholderPrefix, StringComparison.OrdinalIgnoreCase))
                 {
-                    if (canRehydrateOverHttps)
+                    if (!UpstreamAuthHeaderNames.Contains(headerName))
+                    {
+                        await logOutput.WriteLineAsync(
+                            $"[VAULT BLOCKED] Refusing to rehydrate vault placeholder in non-auth header '{headerName}' (Secret Vault Rehydration Boundary).").ConfigureAwait(false);
+                    }
+                    else if (canRehydrateOverHttps)
                     {
                         wireVal = _secretVault.SubstitutePlaceholders(wireVal, targetUri.Host, injectedSecrets, out var hdrInjected);
                         vaultInjectedCount += hdrInjected;

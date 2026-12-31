@@ -598,6 +598,7 @@ public sealed class BpfEngine : IEnforcementLayer, IDisposable
             var now = ListAttachedLockTierPrograms(out unreadable);
             if (now is null)
             {
+                RollBackNewSet(new Handover(attached, []), unreadable, markStale: true);
                 MarkUnknownAtStart(unreadable);
                 return;
             }
@@ -1252,7 +1253,12 @@ public sealed class BpfEngine : IEnforcementLayer, IDisposable
                     if (!string.Equals(valueHex, BpfLayout.HexString(entry.Value), StringComparison.Ordinal))
                     {
                         consistent = false;
-                        if (!TryUpdate(entry, out var error))
+                        if (TryUpdate(entry, out var error))
+                        {
+                            applied[map + ":" + keyHex] = entry;
+                            failedUpdates.RemoveAll(failure => failure.Map == map && failure.KeyHex == keyHex);
+                        }
+                        else
                         {
                             failedUpdates.RemoveAll(failure => failure.Map == map && failure.KeyHex == keyHex);
                             failedUpdates.Add(Failure("update", entry, error));

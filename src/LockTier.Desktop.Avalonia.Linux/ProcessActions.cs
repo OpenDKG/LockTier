@@ -128,7 +128,7 @@ public sealed class ProcessActions : IProcessActions
     {
         ArgumentNullException.ThrowIfNull(processIds);
 
-        var signalled = new List<int>();
+        var signalled = new List<(int Pid, long? StartTime)>();
         foreach (var pid in processIds)
         {
             var refusal = Decide(pid, _ownPid, _ownUid, _ownerUid(pid));
@@ -138,9 +138,10 @@ public sealed class ProcessActions : IProcessActions
                 continue;
             }
 
+            var startTime = ReadStartTimeTicks(pid);
             if (_signal(pid, SigTerm))
             {
-                signalled.Add(pid);
+                signalled.Add((pid, startTime));
             }
         }
 
@@ -150,17 +151,86 @@ public sealed class ProcessActions : IProcessActions
         }
 
         var deadline = DateTime.UtcNow + _grace;
-        while (DateTime.UtcNow < deadline && signalled.Any(_isAlive))
+        while (DateTime.UtcNow < deadline && signalled.Any(entry => IsAliveNonZombie(entry.Pid)))
         {
             Thread.Sleep(100);
         }
 
-        foreach (var pid in signalled.Where(_isAlive))
+        foreach (var (pid, startTime) in signalled)
         {
+            if (!IsAliveNonZombie(pid))
+            {
+                continue;
+            }
+
+            // Re-verify owner UID and /proc/<pid>/stat starttime before SIGKILL to prevent PID-reuse kills.
+            if (Decide(pid, _ownPid, _ownUid, _ownerUid(pid)) != ProcessActionRefusal.None)
+            {
+                continue;
+            }
+
+            var currentStartTime = ReadStartTimeTicks(pid);
+            if (startTime.HasValue && currentStartTime.HasValue && currentStartTime.Value != startTime.Value)
+            {
+                continue;
+            }
+
             _signal(pid, SigKill);
         }
 
         return signalled.Count;
+    }
+
+    internal static long? ReadStartTimeTicks(int pid)
+    {
+        try
+        {
+            var stat = File.ReadAllText($"/proc/{pid.ToString(CultureInfo.InvariantCulture)}/stat");
+            var closeParen = stat.LastIndexOf(')');
+            if (closeParen < 0 || closeParen + 2 >= stat.Length)
+            {
+                return null;
+            }
+
+            var fields = stat[(closeParen + 2)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            // Field 3 is state (index 0 after ") "), field 22 is starttime (index 19 after ") ").
+            return fields.Length > 19 && long.TryParse(fields[19], NumberStyles.None, CultureInfo.InvariantCulture, out var ticks)
+                ? ticks
+                : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private bool IsAliveNonZombie(int pid)
+    {
+        if (!_isAlive(pid))
+        {
+            return false;
+        }
+
+        try
+        {
+            var statPath = $"/proc/{pid.ToString(CultureInfo.InvariantCulture)}/stat";
+            if (!File.Exists(statPath))
+            {
+                return true; // Unit tests with custom _isAlive delegates may not have /proc/<pid>/stat.
+            }
+
+            var stat = File.ReadAllText(statPath);
+            var closeParen = stat.LastIndexOf(')');
+            if (closeParen >= 0 && closeParen + 2 < stat.Length && stat[closeParen + 2] == 'Z')
+            {
+                return false;
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        return true;
     }
 
     /// <summary>Owner of a pid from <c>/proc/&lt;pid&gt;/status</c> (real uid), or null when gone.</summary>

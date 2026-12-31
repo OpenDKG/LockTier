@@ -38,7 +38,9 @@ public sealed class BpfEventProcessSource : IBpfEventSource
         start.Environment.Remove("NOTIFY_SOCKET");
         start.ArgumentList.Add(_mapPin);
         using var process = new Process { StartInfo = start };
+        process.ErrorDataReceived += (_, _) => { };
         process.Start();
+        process.BeginErrorReadLine();
         try
         {
             while (!ct.IsCancellationRequested)
