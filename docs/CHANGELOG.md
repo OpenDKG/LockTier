@@ -1,3 +1,11 @@
+## [1.5.3] - 2026-12-31
+
+- **Windows OSS Shared-Runtime IPC Authorization Fix:**
+  - Updated `WindowsPipeCaller.IsAuthorizedWriteClient` so unsigned OSS GitHub Release builds (where `LockTier.Service.exe` in Admin-protected `%ProgramFiles%\LockTier\Service\` is itself unsigned) authorize installed non-single-file per-user clients (`%LOCALAPPDATA%\Programs\LockTier\LockTier.Desktop.exe`) via Microsoft Authenticode on `hostfxr.dll` plus mandatory SHA-256 and NTFS `#pin` (volume serial + file index + MFT change-time) verification from SYSTEM-only `C:\ProgramData\LockTier\trusted-clients.json` across the executable, managed entry DLL, `.runtimeconfig.json`, `.deps.json`, and `hostfxr.dll`.
+  - Restores full desktop-to-service IPC for Windows Firewall Shield, Privacy Shield DNS resolver & filter lists, Network Recovery baseline, and Agent Protection `HOOK BLOCKING ACTIVE` status on per-user Windows installs, while keeping full publisher Authenticode enforcement mandatory for signed/Enterprise builds.
+- **Per-User In-App Service Elevation Fallback:**
+  - Updated `ProtectionServiceInstall.InstallAndStart` to resolve an already-staged `%ProgramFiles%\LockTier\Service\LockTier.Service.exe` (and pass `--client-dir`) when invoked from a per-user `%LOCALAPPDATA%\Programs\LockTier\` installation instead of rejecting the local copy.
+
 ## [1.5.2] - 2026-12-31
 
 - **Phase 20 Static Audit Remediation (52 Verified Findings — 15 High, 28 Medium, 9 Low):**
