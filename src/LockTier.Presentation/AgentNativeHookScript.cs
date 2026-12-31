@@ -4049,7 +4049,7 @@ public static class AgentNativeHookScript
                                 try {
                                     New-Item -ItemType Directory -Path $DataRoot -Force | Out-Null
                                     $qObj = @{ session = $SessionId; at = [int64][DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); reason = 'prompt-injection' } | ConvertTo-Json -Compress
-                                    $tmpQ = $QuarantinePath + '.tmp-' + [Guid]::NewGuid().ToString('N')
+                                    $tmpQ = $QuarantinePath + '.tmp-' + $PID + '-' + [System.IO.Path]::GetRandomFileName()
                                     [System.IO.File]::WriteAllText($tmpQ, $qObj, [System.Text.UTF8Encoding]::new($false))
                                     try { [System.IO.File]::Move($tmpQ, $QuarantinePath, $true) } catch {
                                         if (Test-Path -LiteralPath $QuarantinePath) { [System.IO.File]::Delete($QuarantinePath) }

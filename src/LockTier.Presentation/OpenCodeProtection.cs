@@ -376,7 +376,7 @@ public sealed class OpenCodeProtection
         }
 
         StorageSafety.BackupFile(path);
-        File.WriteAllText(path, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        StorageSafety.WriteTextAtomically(path, content);
     }
 
     private void RemovePreRenameManagedFiles()
@@ -393,11 +393,21 @@ public sealed class OpenCodeProtection
                 if (!string.IsNullOrWhiteSpace(pluginBase))
                 {
                     var legacyDir = Path.Combine(pluginBase, $"{prefix}-blackbox");
-                    if (Directory.Exists(legacyDir) &&
-                        Directory.EnumerateFiles(legacyDir, "*", SearchOption.AllDirectories)
-                            .Any(file => LegacyHookIdentity.IsLegacyManagedText(SafeRead(file))))
+                    if (Directory.Exists(legacyDir) && !StorageSafety.IsReparsePointInPath(legacyDir))
                     {
-                        Directory.Delete(legacyDir, recursive: true);
+                        foreach (var file in Directory.EnumerateFiles(legacyDir, "*", SearchOption.AllDirectories))
+                        {
+                            if (!StorageSafety.IsReparsePointInPath(file) &&
+                                LegacyHookIdentity.IsLegacyManagedText(SafeRead(file)))
+                            {
+                                File.Delete(file);
+                            }
+                        }
+
+                        if (!Directory.EnumerateFileSystemEntries(legacyDir).Any())
+                        {
+                            Directory.Delete(legacyDir, recursive: false);
+                        }
                     }
                 }
 
@@ -408,7 +418,9 @@ public sealed class OpenCodeProtection
 
                 foreach (var path in legacyFiles)
                 {
-                    if (File.Exists(path) && LegacyHookIdentity.IsLegacyManagedText(SafeRead(path)))
+                    if (File.Exists(path) &&
+                        !StorageSafety.IsReparsePointInPath(path) &&
+                        LegacyHookIdentity.IsLegacyManagedText(SafeRead(path)))
                     {
                         File.Delete(path);
                     }

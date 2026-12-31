@@ -854,27 +854,34 @@ public static class AiAgentConfigAuditScanner
     {
         var value = rawValue.Trim().Trim('"');
         if (string.IsNullOrWhiteSpace(value)) return null;
+        // Reject UNC/device/extended paths and home-directory escapes in untrusted repo .git/config.
+        if (LockTier.Core.RuntimeGuards.RuntimeGuardFileSafety.IsDisallowedUncOrDevicePath(value) ||
+            value.StartsWith("~/", StringComparison.Ordinal) ||
+            value.StartsWith("~\\", StringComparison.Ordinal) ||
+            value == "~" ||
+            Path.IsPathRooted(value))
+        {
+            return null;
+        }
+
         try
         {
-            if (value.StartsWith("~/", StringComparison.Ordinal) || value.StartsWith("~\\", StringComparison.Ordinal))
+            var configDir = Path.GetDirectoryName(configPath);
+            if (string.IsNullOrWhiteSpace(configDir)) return null;
+            var repoRoot = Path.GetFileName(configDir).Equals(".git", StringComparison.OrdinalIgnoreCase)
+                ? (Path.GetDirectoryName(configDir) ?? configDir)
+                : configDir;
+            var fullRepoRoot = Path.GetFullPath(repoRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            var resolved = Path.GetFullPath(Path.Combine(configDir, value));
+            if (LockTier.Core.RuntimeGuards.RuntimeGuardFileSafety.IsDisallowedUncOrDevicePath(resolved) ||
+                !resolved.StartsWith(fullRepoRoot, StringComparison.OrdinalIgnoreCase) ||
+                StorageSafety.IsReparsePointInPath(resolved))
             {
-                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-                if (string.IsNullOrWhiteSpace(home)) return null;
-                value = Path.Combine(home, value[2..]);
-            }
-            else if (value == "~")
-            {
-                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-                if (string.IsNullOrWhiteSpace(home)) return null;
-                value = home;
-            }
-
-            if (!Path.IsPathRooted(value))
-            {
-                value = Path.Combine(Path.GetDirectoryName(configPath) ?? string.Empty, value);
+                return null;
             }
 
-            return Path.GetFullPath(value);
+            return resolved;
         }
         catch
         {

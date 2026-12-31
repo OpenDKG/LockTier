@@ -541,8 +541,19 @@ public sealed class DeepSeekProtection
 
     private static Version? ParseVersion(string text)
     {
-        var match = System.Text.RegularExpressions.Regex.Match(text, @"\d+\.\d+\.\d+");
-        return match.Success && Version.TryParse(match.Value, out var parsed) ? parsed : null;
+        try
+        {
+            var match = System.Text.RegularExpressions.Regex.Match(
+                text,
+                @"\d+\.\d+\.\d+",
+                System.Text.RegularExpressions.RegexOptions.None,
+                TimeSpan.FromMilliseconds(250));
+            return match.Success && Version.TryParse(match.Value, out var parsed) ? parsed : null;
+        }
+        catch (System.Text.RegularExpressions.RegexMatchTimeoutException)
+        {
+            return null;
+        }
     }
 
     private string? ReadNodeRequirement()

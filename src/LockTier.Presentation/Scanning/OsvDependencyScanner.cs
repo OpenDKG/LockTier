@@ -463,6 +463,12 @@ public sealed class OsvDependencyScanner : IDisposable
         var name = Path.GetFileName(lockfilePath);
         try
         {
+            if (LockTier.Core.RuntimeGuards.RuntimeGuardFileSafety.IsDisallowedUncOrDevicePath(lockfilePath) ||
+                StorageSafety.IsReparsePointInPath(lockfilePath))
+            {
+                return Array.Empty<ParsedPackage>();
+            }
+
             var info = new FileInfo(lockfilePath);
             if (!info.Exists || info.Length <= 0 || info.Length > 32 * 1024 * 1024)
             {

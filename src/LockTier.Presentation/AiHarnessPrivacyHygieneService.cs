@@ -387,34 +387,8 @@ public sealed class AiHarnessPrivacyHygieneService
             .FirstOrDefault();
     }
 
-    private static void WriteAtomicText(string path, string content)
-    {
-        var dir = Path.GetDirectoryName(path);
-        if (!string.IsNullOrWhiteSpace(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-
-        var tmp = path + $".locktier-tmp-{Guid.NewGuid():N}";
-        try
-        {
-            File.WriteAllText(tmp, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            File.Move(tmp, path, overwrite: true);
-        }
-        finally
-        {
-            try
-            {
-                if (File.Exists(tmp))
-                {
-                    File.Delete(tmp);
-                }
-            }
-            catch
-            {
-            }
-        }
-    }
+    private static void WriteAtomicText(string path, string content) =>
+        StorageSafety.WriteTextAtomically(path, content);
 
     private static string ApplyJsonFlags(string harnessId, string originalContent, bool includeAdvancedAutoupdateOptOut = false)
     {

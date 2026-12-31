@@ -188,7 +188,9 @@ public sealed class CopilotProtection
     {
         try
         {
-            if (StorageSafety.IsReparsePointInPath(HookScriptPath) ||
+            if (StorageSafety.IsReparsePointInPath(ConfigDirectory) ||
+                StorageSafety.IsReparsePointInPath(HooksDirectory) ||
+                StorageSafety.IsReparsePointInPath(HookScriptPath) ||
                 StorageSafety.IsReparsePointInPath(HooksPath))
             {
                 return;
@@ -231,6 +233,7 @@ public sealed class CopilotProtection
             foreach (var path in legacyFiles.Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 if (File.Exists(path) &&
+                    !StorageSafety.IsReparsePointInPath(path) &&
                     LegacyHookIdentity.IsLegacyManagedText(File.ReadAllText(path)))
                 {
                     StorageSafety.BackupFile(path);
