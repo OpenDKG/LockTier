@@ -42,7 +42,6 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     private DateTimeOffset _lastProbeUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastProtectionProbeUtc = DateTimeOffset.MinValue;
     private const int TransientProbeFailureThreshold = 3;
-    private bool _isProbing;
     private Task? _inFlightServiceProbe;
     private long _serviceProbeGeneration;
     private Task? _inFlightProtectionProbe;
@@ -2571,7 +2570,6 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             return;
         }
 
-        _isProbing = true;
         _lastProbeUtc = DateTimeOffset.UtcNow;
         var generation = ++_serviceProbeGeneration;
         CancellationToken token;
@@ -2581,7 +2579,6 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
         catch (ObjectDisposedException)
         {
-            _isProbing = false;
             return;
         }
         try
@@ -2632,7 +2629,6 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
         finally
         {
-            _isProbing = false;
         }
     }
 }
