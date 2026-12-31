@@ -289,20 +289,31 @@ final class EventSink: @unchecked Sendable {
             object = ["type": "filter.hello", "ts": timestampFormatter.string(from: ts), "version": version,
                       "generation": generation, "dropped": totalDroppedOnQueue()]
         case let .rules(ts, generation, applied, rejected, error, ruleIds):
-            // Cap rejected entries and reason lengths so the encoded NDJSON line always fits safely
+            // Cap rejected entries and UTF-8 byte lengths so the encoded NDJSON line always fits safely
             // under FilterEventServer.MaxLineBytes (16 KiB) without being dropped by BoundedLineReader.
-            let maxRejectedCount = 40
-            let maxReasonChars = 160
-            let boundedRejected: [[String: Any]] = rejected.prefix(maxRejectedCount).map { item in
-                let truncatedReason = item.reason.count > maxReasonChars
-                    ? String(item.reason.prefix(maxReasonChars - 3)) + "..."
-                    : item.reason
-                return ["id": item.id, "reason": truncatedReason]
+            func truncateUtf8(_ text: String, maxBytes: Int) -> String {
+                guard text.utf8.count > maxBytes else { return text }
+                let budget = max(0, maxBytes - 3)
+                var out = ""
+                var used = 0
+                for scalar in text.unicodeScalars {
+                    let sz = scalar.utf8.count
+                    if used + sz > budget { break }
+                    out.unicodeScalars.append(scalar)
+                    used += sz
+                }
+                return out + "..."
             }
+
+            let maxRejectedCount = 40
+            let boundedRejected: [[String: Any]] = rejected.prefix(maxRejectedCount).map { item in
+                ["id": truncateUtf8(item.id, maxBytes: 128), "reason": truncateUtf8(item.reason, maxBytes: 160)]
+            }
+            let boundedError: Any = error.map { truncateUtf8($0, maxBytes: 512) } ?? null
             var rules: [String: Any] = ["type": "filter.rules", "ts": timestampFormatter.string(from: ts), "generation": generation,
                                         "applied": applied,
                                         "rejected": boundedRejected,
-                                        "error": error ?? null, "dropped": totalDroppedOnQueue()]
+                                        "error": boundedError, "dropped": totalDroppedOnQueue()]
             if rejected.count > maxRejectedCount {
                 rules["rejectedTruncated"] = rejected.count - maxRejectedCount
             }
@@ -314,15 +325,34 @@ final class EventSink: @unchecked Sendable {
         guard var data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else {
             return nil
         }
-        // Guarantee line stays below FilterEventServer.MaxLineBytes (16,384 bytes).
+        // Guarantee line stays strictly below FilterEventServer.MaxLineBytes (16,384 bytes).
         if data.count + 1 > 15_360, object["type"] as? String == "filter.rules" {
             var dict = object
             dict.removeValue(forKey: "ruleIds")
-            if let rej = dict["rejected"] as? [[String: Any]], rej.count > 10 {
-                dict["rejected"] = Array(rej.prefix(10))
-            }
-            if let shrunk = try? JSONSerialization.data(withJSONObject: dict, options: [.withoutEscapingSlashes]) {
-                data = shrunk
+            var rej = (dict["rejected"] as? [[String: Any]]) ?? []
+            while true {
+                dict["rejected"] = rej
+                if let shrunk = try? JSONSerialization.data(withJSONObject: dict, options: [.withoutEscapingSlashes]),
+                   shrunk.count + 1 <= 15_360 {
+                    data = shrunk
+                    break
+                }
+                if rej.isEmpty {
+                    let minimal: [String: Any] = [
+                        "type": "filter.rules",
+                        "ts": dict["ts"] ?? "",
+                        "generation": dict["generation"] ?? 0,
+                        "applied": dict["applied"] ?? 0,
+                        "rejected": [],
+                        "error": "truncated",
+                        "dropped": dict["dropped"] ?? 0,
+                    ]
+                    if let fallback = try? JSONSerialization.data(withJSONObject: minimal, options: [.withoutEscapingSlashes]) {
+                        data = fallback
+                    }
+                    break
+                }
+                rej.removeLast()
             }
         }
         data.append(0x0a) // '\n'

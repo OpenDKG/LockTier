@@ -79,7 +79,7 @@ public func locktier_sysext_status(_ timeoutSeconds: Int32) -> UnsafeMutablePoin
 public func locktier_sysext_exit_code(_ json: UnsafePointer<CChar>?) -> Int32 {
     guard let json, let object = try? JSONSerialization.jsonObject(with: Data(bytes: json, count: strlen(json))),
           let dict = object as? [String: Any], let code = dict["exitCode"] as? Int else { return -1 }
-    return Int32(code)
+    return Int32(exactly: code) ?? -1
 }
 
 @_cdecl("locktier_sysext_free")

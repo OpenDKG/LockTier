@@ -574,7 +574,7 @@ public sealed partial class SecurityPageViewModel
     [RelayCommand]
     private async Task UninstallModuleAsync(string? module)
     {
-        if (string.IsNullOrWhiteSpace(module))
+        if (_moduleActionRunning || string.IsNullOrWhiteSpace(module))
         {
             return;
         }
@@ -605,14 +605,17 @@ public sealed partial class SecurityPageViewModel
             return;
         }
 
-        var confirmed = await _ui.ConfirmAsync(
-            "Uninstall optional module",
-            message,
-            "Remove",
-            destructive: true,
-            CancellationToken.None).ConfigureAwait(true);
+        _moduleActionRunning = true;
+        try
+        {
+            var confirmed = await _ui.ConfirmAsync(
+                "Uninstall optional module",
+                message,
+                "Remove",
+                destructive: true,
+                CancellationToken.None).ConfigureAwait(true);
 
-        if (!confirmed)
+            if (!confirmed)
         {
             return;
         }
@@ -685,8 +688,13 @@ public sealed partial class SecurityPageViewModel
                   $"{restoreFailures.Count} could not be restored. Review agent sessions, projects, credentials and Antigravity history.";
         }
 
-        await Task.Delay(500).ConfigureAwait(true);
-        await RefreshAsync().ConfigureAwait(true);
+            await Task.Delay(500).ConfigureAwait(true);
+            await RefreshAsync().ConfigureAwait(true);
+        }
+        finally
+        {
+            _moduleActionRunning = false;
+        }
     }
 
     private static OptionalModuleStatus StoreModule(string detail) => new()

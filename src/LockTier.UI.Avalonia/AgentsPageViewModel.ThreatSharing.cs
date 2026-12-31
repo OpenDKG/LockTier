@@ -550,6 +550,12 @@ public sealed partial class AgentsPageViewModel
                 return;
             }
 
+            if (IsStrictOfflineActive())
+            {
+                ThreatShareActionText = "Strict Offline Mode was enabled — publication aborted before sending.";
+                return;
+            }
+
             ThreatShareActionText = "Submitting through the Blackbox reporter...";
             var knownIdentifiers = ThreatShareCli.FindKnownIdentifiersInRuleset(publishable.Select(item => item.Candidate));
             var blocked = new List<string>();
@@ -561,6 +567,11 @@ public sealed partial class AgentsPageViewModel
             ThreatShareQueueStatus? latest = null;
             foreach (var item in publishable)
             {
+                if (IsStrictOfflineActive())
+                {
+                    ThreatShareActionText = "Strict Offline Mode enabled — stopped remaining submissions.";
+                    break;
+                }
                 var alreadyKnown = !string.IsNullOrEmpty(item.Candidate.IndicatorType) &&
                     !string.IsNullOrEmpty(item.Candidate.Value) &&
                     knownIdentifiers.Contains(ThreatSharePreflight.KnownIdentifier(item.Candidate.IndicatorType, item.Candidate.Value));

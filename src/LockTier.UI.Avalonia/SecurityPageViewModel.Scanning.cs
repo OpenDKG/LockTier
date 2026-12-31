@@ -283,7 +283,12 @@ public sealed partial class SecurityPageViewModel
 
     private async Task LoadCommunityAsync(bool updateEntries)
     {
-        if (LockTierGuardModeStore.IsStrictOfflineActive())
+        if (IsFetchingCommunity)
+        {
+            return;
+        }
+
+        if (IsStrictOfflineActive())
         {
             _communityConnected = false;
             ReplaceCommunityModule();
@@ -544,10 +549,15 @@ public sealed partial class SecurityPageViewModel
     [RelayCommand]
     private async Task ScanFilesAsync()
     {
+        if (IsScanning)
+        {
+            return;
+        }
+
         var folder = await _ui
             .PickFolderAsync("Select a folder to hash locally", CancellationToken.None)
             .ConfigureAwait(true);
-        if (folder is null)
+        if (folder is null || IsScanning)
         {
             return;
         }
