@@ -35,7 +35,9 @@ public sealed class NftTraceProcessSource : INftTraceSource
         start.ArgumentList.Add("monitor");
         start.ArgumentList.Add("trace");
         using var process = new Process { StartInfo = start };
+        process.ErrorDataReceived += (_, _) => { };
         process.Start();
+        process.BeginErrorReadLine();
         try
         {
             while (!ct.IsCancellationRequested)

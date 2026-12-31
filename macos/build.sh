@@ -83,9 +83,18 @@ else
   SIGN_ARGS=(--sign - --options runtime)
 fi
 
+escape_sed() {
+  printf '%s' "$1" | sed -e 's/[\\|&]/\\&/g'
+}
+
 # substitute <template> <output>: fills @VERSION@ @BUILD@ @GIT@ @APP_GROUP@
 substitute() {
-  sed -e "s|@VERSION@|$VERSION|g" -e "s|@BUILD@|$BUILD|g" -e "s|@GIT@|$GIT_REV|g" -e "s|@APP_GROUP@|$APP_GROUP|g" "$1" > "$2"
+  local v b g a
+  v="$(escape_sed "$VERSION")"
+  b="$(escape_sed "$BUILD")"
+  g="$(escape_sed "$GIT_REV")"
+  a="$(escape_sed "$APP_GROUP")"
+  sed -e "s|@VERSION@|$v|g" -e "s|@BUILD@|$b|g" -e "s|@GIT@|$g|g" -e "s|@APP_GROUP@|$a|g" "$1" > "$2"
 }
 
 # Warnings are errors: the macOS 13/14 code paths wrap deprecated APIs in helpers that are

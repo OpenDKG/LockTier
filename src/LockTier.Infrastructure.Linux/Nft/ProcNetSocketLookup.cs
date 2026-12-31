@@ -43,17 +43,33 @@ public sealed class ProcNetSocketLookup : ISocketOwnerLookup
         var v6 = address.AddressFamily == AddressFamily.InterNetworkV6;
         var file = Path.Combine(_procRoot, "net", protocol + (v6 ? "6" : string.Empty));
         long inode = -1;
+        long wildcardInode = -1;
         try
         {
             foreach (var line in File.ReadLines(file).Skip(1))
             {
-                if (TryParseProcNetLine(line, out var lineAddress, out var linePort, out var lineInode) &&
-                    linePort == localPort &&
-                    (lineAddress.Equals(address) || lineAddress.Equals(IPAddress.Any) || lineAddress.Equals(IPAddress.IPv6Any)))
+                if (!TryParseProcNetLine(line, out var lineAddress, out var linePort, out var lineInode) ||
+                    linePort != localPort)
+                {
+                    continue;
+                }
+
+                if (lineAddress.Equals(address))
                 {
                     inode = lineInode;
                     break;
                 }
+
+                if (wildcardInode <= 0 &&
+                    (lineAddress.Equals(IPAddress.Any) || lineAddress.Equals(IPAddress.IPv6Any)))
+                {
+                    wildcardInode = lineInode;
+                }
+            }
+
+            if (inode <= 0)
+            {
+                inode = wildcardInode;
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -123,11 +139,23 @@ public sealed class ProcNetSocketLookup : ISocketOwnerLookup
             return false;
         }
 
-        var bytes = Convert.FromHexString(hex);
-        // The kernel prints each 32-bit word in host (little-endian) order.
-        for (var i = 0; i < bytes.Length; i += 4)
+        byte[] bytes;
+        try
         {
-            Array.Reverse(bytes, i, 4);
+            bytes = Convert.FromHexString(hex);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+
+        // The kernel prints each 32-bit word in host byte order.
+        if (BitConverter.IsLittleEndian)
+        {
+            for (var i = 0; i < bytes.Length; i += 4)
+            {
+                Array.Reverse(bytes, i, 4);
+            }
         }
 
         localAddress = new IPAddress(bytes);

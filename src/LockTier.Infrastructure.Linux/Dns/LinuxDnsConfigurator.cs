@@ -210,8 +210,11 @@ public sealed class LinuxDnsConfigurator
                 _backend.FlushCache();
             }
 
-            var stillRedirected = _backend.ListLinks().Any(link => IsLoopbackOnly(link.Servers));
-            if (backup is not null && !stillRedirected)
+            var currentLinks = _backend.ListLinks();
+            var stillRedirected = currentLinks.Any(link => IsLoopbackOnly(link.Servers));
+            var missingBackupLink = backup is not null &&
+                backup.Links.Any(saved => currentLinks.All(link => !string.Equals(link.Name, saved.Name, StringComparison.Ordinal)));
+            if (backup is not null && !stillRedirected && !missingBackupLink)
             {
                 TryDeleteBackup();
             }

@@ -182,14 +182,15 @@ final class RuleStore: @unchecked Sendable {
     private func reloadIfChanged(reason: String) {
         let sig = signature()
         guard sig != lastSignature else { return }
-        lastSignature = sig
 
         guard sig != nil else {
+            lastSignature = nil
             log.notice("rules file missing (\(reason, privacy: .public)); keeping generation \(self.snapshot().generation)")
             return
         }
         do {
             let table = try RuleStore.loadFile(path, requiredOwner: requiredOwner)
+            lastSignature = sig
             current.withLock { $0 = table }
             loggedFileRejection = nil
             log.notice("rules loaded (\(reason, privacy: .public)): generation \(table.generation) block=\(table.blockRules.count) allow=\(table.allowRules.count) rejected=\(table.rejected.count)")
