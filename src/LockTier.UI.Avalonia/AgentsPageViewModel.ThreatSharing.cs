@@ -22,6 +22,29 @@ namespace LockTier.UI.Avalonia;
 
 public sealed partial class AgentsPageViewModel
 {
+    internal async Task ApplyYoloThreatSharingAsync(bool enable)
+    {
+        UpdateThreatSharingPermission();
+        if (_client is null || (enable && IsStrictOfflineActive()))
+        {
+            return;
+        }
+
+        try
+        {
+            var result = await _client.SaveSettingsAsync(
+                new JsonObject { ["report"] = enable },
+                CancellationToken.None).ConfigureAwait(true);
+            if (result.Ok)
+            {
+                BlackboxAutomaticSharing = enable;
+            }
+        }
+        catch
+        {
+        }
+    }
+
     [RelayCommand]
     private async Task ToggleThreatSharingAsync()
     {

@@ -1,5 +1,7 @@
 ## [1.5.5] - 2026-12-31 (Local Preview)
 
+- **YOLO Mode (`YOLO: ON / OFF` Header Switch + Explicit Consent Popout):**
+  - Added a dedicated `YOLO: ON / OFF` button directly before `Total Scan` in the main header. Turning it ON presents a transparent consent popout listing every protection and opt-in feature (`I Agree — Enable YOLO`), then enables 100% of shields in one click: all Core Shields, Neural AI Auto-Sync, Hybrid Edge Neural Judge, Auto-Block Untrusted High-Confidence Threats, Strict ClickFix remote-pipe blocking, and Community Threat Sharing / Bloom Filter sync. Clicking `YOLO: ON` cleanly turns off the opt-in extras while keeping core shields active.
 - **1-Click "Connect AI Tool" Wizard (`ConnectAiToolWizardService` & `AgentsView`):**
   - Auto-detects installed AI coding tools (Cursor, Claude Code, VS Code, Windsurf, Codex, Antigravity), scans workspace `.env` files for raw API keys, displays an exact diff preview, migrates secrets into `AgentSecretVault` (`lt_vault_*`, optional 24-hour ephemeral TTL), and saves an owner-only rollback backup for 1-click restoration.
 - **Layer 11 Vault Ephemeral TTL Sessions & HTTP Method Policies:**
