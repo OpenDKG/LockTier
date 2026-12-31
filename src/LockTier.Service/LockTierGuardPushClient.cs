@@ -63,6 +63,13 @@ public sealed class LockTierGuardPushClient : IDisposable
         }
         catch
         {
+            // Fail closed: if managed policy cannot be evaluated, disable outbound push rather
+            // than falling back to the default relay URL and leaking a bearer token.
+            _enabled = false;
+            _baseUri = null;
+            _http = httpClient ?? new HttpClient();
+            _ownsHttp = httpClient is null;
+            return;
         }
 
         var rawUrl = (baseUrl

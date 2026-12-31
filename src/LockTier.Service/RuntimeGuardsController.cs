@@ -410,7 +410,18 @@ public sealed partial class RuntimeGuardsController : IDisposable
 
             if (_wormAlertCooldown.Count > 512)
             {
-                _wormAlertCooldown.Clear();
+                foreach (var expired in _wormAlertCooldown.Where(kv => kv.Value <= now).Select(kv => kv.Key).ToArray())
+                {
+                    _wormAlertCooldown.TryRemove(expired, out _);
+                }
+
+                if (_wormAlertCooldown.Count > 512)
+                {
+                    foreach (var oldest in _wormAlertCooldown.OrderBy(kv => kv.Value).Take(_wormAlertCooldown.Count - 256).Select(kv => kv.Key).ToArray())
+                    {
+                        _wormAlertCooldown.TryRemove(oldest, out _);
+                    }
+                }
             }
 
             _wormAlertCooldown[cooldownKey] = now.AddMinutes(10);
@@ -638,13 +649,16 @@ public sealed partial class RuntimeGuardsController : IDisposable
             sentinelToDispose = _reconSentinel;
         }
 
-        // Unsubscribe FIRST and stop/dispose outside _sync so an in-flight AlertRaised callback
-        // waiting on _sync can never AB-BA deadlock with sentinel shutdown.
+        // Unsubscribe FIRST and stop/dispose outside _sync (serialized via _sentinelGate) so an
+        // in-flight AlertRaised callback waiting on _sync can never AB-BA deadlock with shutdown.
         if (sentinelToDispose is not null)
         {
             sentinelToDispose.AlertRaised -= OnLocalReconBurstAlert;
-            try { sentinelToDispose.Stop(); } catch { }
-            try { sentinelToDispose.Dispose(); } catch { }
+            lock (_sentinelGate)
+            {
+                try { sentinelToDispose.Stop(); } catch { }
+                try { sentinelToDispose.Dispose(); } catch { }
+            }
         }
     }
 
@@ -695,6 +709,8 @@ public sealed partial class RuntimeGuardsController : IDisposable
         Stop = 2,
     }
 
+    private readonly object _sentinelGate = new();
+
     private void ApplySentinelAction(SentinelAction action)
     {
         if (_reconSentinel is null || action == SentinelAction.None)
@@ -702,22 +718,29 @@ public sealed partial class RuntimeGuardsController : IDisposable
             return;
         }
 
-        try
+        lock (_sentinelGate)
         {
-            if (action == SentinelAction.Start)
+            try
             {
-                if (!_disposed)
+                if (action == SentinelAction.Start)
                 {
-                    _reconSentinel.Start();
+                    if (!_disposed)
+                    {
+                        _reconSentinel.Start();
+                    }
+                }
+                else if (action == SentinelAction.Stop)
+                {
+                    _reconSentinel.Stop();
                 }
             }
-            else if (action == SentinelAction.Stop)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
             {
-                _reconSentinel.Stop();
+                lock (_sync)
+                {
+                    _lastError = $"ETW recon sentinel {action}: {ex.Message}";
+                }
             }
-        }
-        catch
-        {
         }
     }
 
@@ -1062,7 +1085,9 @@ public sealed partial class RuntimeGuardsController : IDisposable
         RuntimeGuardsConfigDto incoming,
         string? userProfile)
     {
-        var requireProfile = !string.IsNullOrWhiteSpace(userProfile);
+        // Always require user-profile containment (fail closed if interactive userProfile is unresolved;
+        // CommonStartup on Windows is still explicitly permitted via allowCommonStartup: true).
+        const bool requireProfile = true;
 
         IReadOnlyList<string>? validatedWatched = incoming.WatchedPaths;
         if (incoming.WatchedPaths is not null)
@@ -1246,7 +1271,7 @@ public sealed partial class RuntimeGuardsController : IDisposable
         {
             foreach (var raw in configured)
             {
-                var valid = ValidateExistingDirectory(raw, userProfile, requireUnderUserProfile: true);
+                var valid = ValidateExistingDirectory(raw, userProfile, requireUnderUserProfile: true, allowCommonStartup: true);
                 if (valid is not null)
                 {
                     dirs.Add(valid);
