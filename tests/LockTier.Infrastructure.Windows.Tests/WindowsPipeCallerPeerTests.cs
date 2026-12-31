@@ -250,6 +250,105 @@ public sealed class WindowsPipeCallerPeerTests
     }
 
     [Fact]
+    public void Unsigned_protected_service_allows_pinned_non_single_file_client_with_signed_hostfxr_and_mandatory_ntfs_pins()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), "locktier-pipe-oss-" + Guid.NewGuid().ToString("N"));
+        var clientDir = Directory.CreateDirectory(tempRoot).FullName;
+        var serviceDir = clientDir;
+        try
+        {
+            var serviceExe = Path.Combine(serviceDir, "LockTier.Service.exe");
+            File.WriteAllBytes(serviceExe, BuildMinimalSingleFilePeBundle(bundleHeaderOffset: 0));
+
+            var fakeClient = Path.Combine(clientDir, "LockTier.Desktop.exe");
+            var managedDll = Path.Combine(clientDir, "LockTier.Desktop.dll");
+            var runtimeConfig = Path.Combine(clientDir, "LockTier.Desktop.runtimeconfig.json");
+            var depsJson = Path.Combine(clientDir, "LockTier.Desktop.deps.json");
+            var hostFxr = Path.Combine(clientDir, "hostfxr.dll");
+
+            File.WriteAllBytes(fakeClient, BuildMinimalSingleFilePeBundle(bundleHeaderOffset: 0));
+            File.WriteAllText(managedDll, "managed-dll");
+            File.WriteAllText(runtimeConfig, "{\"runtimeOptions\":{}}");
+            File.WriteAllText(depsJson, "{\"targets\":{}}");
+            File.WriteAllText(hostFxr, "hostfxr-bytes");
+
+            static string Sha(string p) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(p)));
+            static string Pin(string p) => WindowsPipeCaller.TryGetFilePinningFingerprint(p)
+                ?? throw new InvalidOperationException($"Missing NTFS pin for {p}");
+
+            // Simulate unsigned OSS release: only Microsoft hostfxr.dll is Authenticode-signed.
+            bool OssVerifier(string path) => path.EndsWith("hostfxr.dll", StringComparison.OrdinalIgnoreCase);
+
+            var hashOnlyManifest = Path.Combine(tempRoot, "trusted-clients-hash-only.json");
+            File.WriteAllText(hashOnlyManifest, JsonSerializer.Serialize(new Dictionary<string, string>
+            {
+                ["LockTier.Desktop.exe"] = Sha(fakeClient),
+                ["LockTier.Desktop.dll"] = Sha(managedDll),
+                ["LockTier.Desktop.runtimeconfig.json"] = Sha(runtimeConfig),
+                ["LockTier.Desktop.deps.json"] = Sha(depsJson),
+                ["hostfxr.dll"] = Sha(hostFxr),
+            }));
+
+            // 1. Missing mandatory NTFS #pin entries MUST fail closed for unsigned OSS builds.
+            Assert.False(WindowsPipeCaller.IsAuthorizedWriteClient(
+                fakeClient,
+                serviceDir,
+                hashOnlyManifest,
+                OssVerifier,
+                isProtectedServiceDirOverride: true));
+
+            var fullPinnedManifest = Path.Combine(tempRoot, "trusted-clients-full.json");
+            File.WriteAllText(fullPinnedManifest, JsonSerializer.Serialize(new Dictionary<string, string>
+            {
+                ["LockTier.Desktop.exe"] = Sha(fakeClient),
+                ["LockTier.Desktop.exe#pin"] = Pin(fakeClient),
+                ["LockTier.Desktop.dll"] = Sha(managedDll),
+                ["LockTier.Desktop.dll#pin"] = Pin(managedDll),
+                ["LockTier.Desktop.runtimeconfig.json"] = Sha(runtimeConfig),
+                ["LockTier.Desktop.runtimeconfig.json#pin"] = Pin(runtimeConfig),
+                ["LockTier.Desktop.deps.json"] = Sha(depsJson),
+                ["LockTier.Desktop.deps.json#pin"] = Pin(depsJson),
+                ["hostfxr.dll"] = Sha(hostFxr),
+                ["hostfxr.dll#pin"] = Pin(hostFxr),
+            }));
+
+            // 2. Full SHA-256 + NTFS #pin + signed Microsoft hostfxr.dll -> ALLOW for unsigned OSS release.
+            Assert.True(WindowsPipeCaller.IsAuthorizedWriteClient(
+                fakeClient,
+                serviceDir,
+                fullPinnedManifest,
+                OssVerifier,
+                isProtectedServiceDirOverride: true));
+
+            // 3. Unsigned/tampered hostfxr.dll MUST still fail closed even when all pins match.
+            Assert.False(WindowsPipeCaller.IsAuthorizedWriteClient(
+                fakeClient,
+                serviceDir,
+                fullPinnedManifest,
+                _ => false,
+                isProtectedServiceDirOverride: true));
+
+            // 4. Signed/Enterprise service build MUST still require Authenticode on Desktop exe/dll.
+            Assert.False(WindowsPipeCaller.IsAuthorizedWriteClient(
+                fakeClient,
+                serviceDir,
+                fullPinnedManifest,
+                path => path.EndsWith("LockTier.Service.exe", StringComparison.OrdinalIgnoreCase) ||
+                        path.EndsWith("hostfxr.dll", StringComparison.OrdinalIgnoreCase),
+                isProtectedServiceDirOverride: true));
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
     public void IsSingleFileDotNetBundle_and_IsTrustedPublisherSubject_validate_PE_and_publisher()
     {
         var tempRoot = Path.Combine(Path.GetTempPath(), "locktier-pipe-pe-" + Guid.NewGuid().ToString("N"));
