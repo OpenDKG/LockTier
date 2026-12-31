@@ -101,14 +101,16 @@ public static class TraderShieldProvisioner
 
         var normalized = configYaml.Replace("\r\n", "\n");
         var lines = normalized.Split('\n').ToList();
-        var shieldsIndex = lines.FindIndex(line => Regex.IsMatch(line, @"^([ \t]+)shields:[ \t]*$"));
+        var regexTimeout = TimeSpan.FromMilliseconds(250);
+        var shieldsIndex = lines.FindIndex(line =>
+            Regex.IsMatch(line, @"^([ \t]+)shields:[ \t]*$", RegexOptions.NonBacktracking, regexTimeout));
         if (shieldsIndex >= 0)
         {
             // Replace only the shields block: it ends at the first non-blank line whose indentation
             // is not deeper than the shields key. A regex over indented lines used to swallow every
             // key after the block (mode, protected paths, enabled), which silently disabled
             // protection on the next start.
-            var indent = Regex.Match(lines[shieldsIndex], @"^([ \t]+)").Groups[1].Value;
+            var indent = Regex.Match(lines[shieldsIndex], @"^([ \t]+)", RegexOptions.NonBacktracking, regexTimeout).Groups[1].Value;
             var end = shieldsIndex + 1;
             while (end < lines.Count)
             {
@@ -118,7 +120,7 @@ public static class TraderShieldProvisioner
                     break;
                 }
 
-                var lineIndent = Regex.Match(line, @"^([ \t]*)").Groups[1].Value;
+                var lineIndent = Regex.Match(line, @"^([ \t]*)", RegexOptions.NonBacktracking, regexTimeout).Groups[1].Value;
                 if (lineIndent.Length <= indent.Length)
                 {
                     break;
@@ -137,7 +139,11 @@ public static class TraderShieldProvisioner
             return string.Join("\n", lines);
         }
 
-        var anchor = Regex.Match(normalized, @"(?m)^(?<indent>\s*)blackbox:\s*$");
+        var anchor = Regex.Match(
+            normalized,
+            @"(?m)^(?<indent>\s*)blackbox:\s*$",
+            RegexOptions.None,
+            regexTimeout);
         if (!anchor.Success)
         {
             return normalized.TrimEnd() + "\n    blackbox:\n" + section + "\n";
@@ -156,7 +162,9 @@ public static class TraderShieldProvisioner
         }
 
         var lines = configYaml.Replace("\r\n", "\n").Split('\n');
-        var traderIndex = Array.FindIndex(lines, line => Regex.IsMatch(line, @"^[ \t]+trader:[ \t]*$"));
+        var regexTimeout = TimeSpan.FromMilliseconds(250);
+        var traderIndex = Array.FindIndex(lines, line =>
+            Regex.IsMatch(line, @"^[ \t]+trader:[ \t]*$", RegexOptions.NonBacktracking, regexTimeout));
         if (traderIndex < 0)
         {
             return new TraderShieldSettings(false, SupportedWallets, []);
@@ -205,7 +213,11 @@ public static class TraderShieldProvisioner
             }
 
             activeList = null;
-            var enabledMatch = Regex.Match(trimmed, @"^enabled:\s*(true|false)\b", RegexOptions.IgnoreCase);
+            var enabledMatch = Regex.Match(
+                trimmed,
+                @"^enabled:\s*(true|false)\b",
+                RegexOptions.IgnoreCase | RegexOptions.NonBacktracking,
+                regexTimeout);
             if (enabledMatch.Success)
             {
                 enabled = string.Equals(enabledMatch.Groups[1].Value, "true", StringComparison.OrdinalIgnoreCase);
@@ -316,7 +328,7 @@ public static class TraderShieldProvisioner
     /// <summary>EVM address: 0x plus forty hex characters.</summary>
     public static bool IsWalletAddress(string? value) =>
         !string.IsNullOrWhiteSpace(value) &&
-        Regex.IsMatch(value.Trim(), @"^0x[0-9a-fA-F]{40}$");
+        Regex.IsMatch(value.Trim(), @"^0x[0-9a-fA-F]{40}$", RegexOptions.NonBacktracking, TimeSpan.FromMilliseconds(250));
 
     /// <summary>
     /// Applies the section to the Hermes config the guard reads. A missing config is left alone:
