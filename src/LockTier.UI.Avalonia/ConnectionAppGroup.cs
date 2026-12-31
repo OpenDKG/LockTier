@@ -56,6 +56,54 @@ public sealed partial class ConnectionAppGroup : ObservableObject
     public string ProtocolText =>
         $"{Rows.Count(row => row.ProtocolText == "TCP")} TCP · {Rows.Count(row => row.ProtocolText == "UDP")} UDP";
 
+    public string EndpointSummaryText
+    {
+        get
+        {
+            var distinct = Rows
+                .Select(r => r.RemoteEndpoint)
+                .Where(ep => !string.IsNullOrWhiteSpace(ep) && ep != "—" && !ep.StartsWith("0.0.0.0", StringComparison.Ordinal) && !ep.StartsWith("[::]", StringComparison.Ordinal))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(3)
+                .ToArray();
+            if (distinct.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            var totalDistinct = Rows
+                .Select(r => r.RemoteEndpoint)
+                .Where(ep => !string.IsNullOrWhiteSpace(ep) && ep != "—" && !ep.StartsWith("0.0.0.0", StringComparison.Ordinal) && !ep.StartsWith("[::]", StringComparison.Ordinal))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Count();
+            var suffix = totalDistinct > distinct.Length ? $" +{totalDistinct - distinct.Length} more" : string.Empty;
+            return $"→ {string.Join(", ", distinct)}{suffix}";
+        }
+    }
+
+    public bool HasEndpointSummary => !string.IsNullOrEmpty(EndpointSummaryText);
+
+    private BinarySignerBadgeCache.SignerBadgeInfo SignerInfo =>
+        BinarySignerBadgeCache.LookupOrQueue(Path, () =>
+            global::Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                OnPropertyChanged(nameof(SignerBadgeText));
+                OnPropertyChanged(nameof(SignerBadgeTooltip));
+                OnPropertyChanged(nameof(IsSignedBinary));
+                OnPropertyChanged(nameof(IsUnsignedBinary));
+                OnPropertyChanged(nameof(HasSignerBadge));
+            }));
+
+    public string SignerBadgeText => SignerInfo.Label;
+
+    public string SignerBadgeTooltip => SignerInfo.Tooltip;
+
+    public bool IsSignedBinary => SignerInfo.IsSigned;
+
+    public bool IsUnsignedBinary => SignerInfo.IsUnsigned;
+
+    public bool HasSignerBadge => SignerInfo.IsVisible;
+
     public string PathText => Path.Length == 0 ? "Executable path not readable" : Path;
 
     public string TrafficText => HasMeasurement

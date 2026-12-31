@@ -207,6 +207,7 @@ public partial class MainWindow : Window
         _pageAnimCts = null;
         _pageViewCache.Clear();
 
+        Interlocked.Increment(ref _themeBackgroundGeneration);
         if (ThemeBackgroundImage is not null)
         {
             ThemeBackgroundImage.Source = null;
@@ -567,6 +568,7 @@ public partial class MainWindow : Window
         var (assetUri, opacity) = ResolveActiveThemeBackground();
         if (assetUri is null)
         {
+            Interlocked.Increment(ref _themeBackgroundGeneration);
             ThemeBackgroundImage.IsVisible = false;
             ThemeBackgroundImage.Source = null;
             _themeBackgroundBitmap?.Dispose();
@@ -584,21 +586,42 @@ public partial class MainWindow : Window
             return;
         }
 
-        try
+        var generation = Interlocked.Increment(ref _themeBackgroundGeneration);
+        _ = Task.Run(() =>
         {
-            using var stream = AssetLoader.Open(new Uri(assetUri));
-            var decoded = Bitmap.DecodeToWidth(stream, 1280, BitmapInterpolationMode.MediumQuality);
-            ThemeBackgroundImage.Source = decoded;
-            ThemeBackgroundImage.IsVisible = true;
-            _themeBackgroundBitmap?.Dispose();
-            _themeBackgroundBitmap = decoded;
-            _themeBackgroundAssetUri = assetUri;
-        }
-        catch
-        {
-            ThemeBackgroundImage.IsVisible = false;
-        }
+            try
+            {
+                using var stream = AssetLoader.Open(new Uri(assetUri));
+                var decoded = Bitmap.DecodeToWidth(stream, 1280, BitmapInterpolationMode.MediumQuality);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (generation != Volatile.Read(ref _themeBackgroundGeneration) || ThemeBackgroundImage is null)
+                    {
+                        decoded.Dispose();
+                        return;
+                    }
+
+                    ThemeBackgroundImage.Source = decoded;
+                    ThemeBackgroundImage.IsVisible = true;
+                    _themeBackgroundBitmap?.Dispose();
+                    _themeBackgroundBitmap = decoded;
+                    _themeBackgroundAssetUri = assetUri;
+                });
+            }
+            catch
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (generation == Volatile.Read(ref _themeBackgroundGeneration) && ThemeBackgroundImage is not null)
+                    {
+                        ThemeBackgroundImage.IsVisible = false;
+                    }
+                });
+            }
+        });
     }
+
+    private int _themeBackgroundGeneration;
 
     private (string? AssetUri, double Opacity) ResolveActiveThemeBackground()
     {
@@ -662,7 +685,6 @@ public partial class MainWindow : Window
             return;
         }
 
-        ApplyThemeTypography();
         _applyingBackdrop = true;
         try
         {
