@@ -55,7 +55,7 @@ foreach ($directory in $PublishDir) {
         [void]$runtimePackNatives.Add($knownHostDll)
     }
     $knownCompanions = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    foreach ($knownCompanion in @("locktier-neurald.exe", "onnxruntime.dll", "membridged.exe", "membridge-mcp.exe", "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll")) {
+    foreach ($knownCompanion in @("LockTier.McpGuard.exe", "locktier-neurald.exe", "onnxruntime.dll", "membridged.exe", "membridge-mcp.exe", "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll")) {
         [void]$knownCompanions.Add($knownCompanion)
     }
     $appHostExes = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
