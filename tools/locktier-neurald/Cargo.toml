@@ -6,7 +6,7 @@ license = "GPL-3.0-or-later"
 description = "100% local CPU ONNX behavioral AI sidecar for LockTier Neural Guard"
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 hex = "0.4"
 lru = "0.12"
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic"] }
