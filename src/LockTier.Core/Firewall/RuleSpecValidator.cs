@@ -307,11 +307,12 @@ public static class RuleSpecValidator
             return;
         }
 
-        if (appPath.StartsWith(@"\\", StringComparison.Ordinal))
+        if ((appPath.Length >= 2 && (appPath[0] is '\\' or '/') && (appPath[1] is '\\' or '/')) ||
+            appPath.StartsWith(@"\??", StringComparison.Ordinal) ||
+            appPath.StartsWith("/??", StringComparison.Ordinal))
         {
-            // UNC and extended-length prefixes need a separate policy decision (FND-006). Checked
-            // before the absolute test: on Linux a UNC path is not "fully qualified", which would
-            // report the wrong reason and diverge from the Windows build.
+            // UNC, mixed-slash UNC, and NT/extended-length device prefixes are disallowed (FND-006).
+            // Checked before the absolute test so Windows and Linux report the same error code.
             errors.Add(new RuleSpecValidationError("rule.path.unc_not_supported", "UNC and extended-length paths are not supported yet."));
             return;
         }

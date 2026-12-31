@@ -1083,7 +1083,7 @@ public sealed class BlackboxDashboardClient : IDisposable
             return value;
         }
 
-        return property.TryGetDouble(out var number)
+        return property.TryGetDouble(out var number) && double.IsFinite(number) && number is >= int.MinValue and <= int.MaxValue
             ? (int)Math.Round(number)
             : null;
     }
@@ -1102,7 +1102,7 @@ public sealed class BlackboxDashboardClient : IDisposable
             return value;
         }
 
-        return property.TryGetDouble(out var number)
+        return property.TryGetDouble(out var number) && double.IsFinite(number) && number is >= long.MinValue and <= long.MaxValue
             ? (long)Math.Round(number)
             : null;
     }
@@ -1206,9 +1206,15 @@ public sealed class BlackboxDashboardClient : IDisposable
                 return parsed;
             }
 
-            if (property.ValueKind == JsonValueKind.Number && property.TryGetDouble(out var seconds))
+            if (property.ValueKind == JsonValueKind.Number &&
+                property.TryGetDouble(out var seconds) &&
+                double.IsFinite(seconds))
             {
-                return DateTimeOffset.FromUnixTimeMilliseconds((long)(seconds * 1000));
+                var msDouble = seconds * 1000.0;
+                if (msDouble is >= -62135596800000.0 and <= 253402300799999.0)
+                {
+                    return DateTimeOffset.FromUnixTimeMilliseconds((long)msDouble);
+                }
             }
         }
 

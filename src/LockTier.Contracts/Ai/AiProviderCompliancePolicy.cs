@@ -183,6 +183,13 @@ public static class AiProviderCompliancePolicy
             Uri.TryCreate(settings.Endpoint.Trim(), UriKind.Absolute, out var endpointUri) &&
             (endpointUri.Scheme == Uri.UriSchemeHttp || endpointUri.Scheme == Uri.UriSchemeHttps))
         {
+            var isLocalProvider = settings.Provider is AiProviderKind.LocalOpenAiCompatible or AiProviderKind.OpenChamberLocal;
+            if (!isLocalProvider && endpointUri.Scheme != Uri.UriSchemeHttps)
+            {
+                error = "Remote AI provider endpoints must use HTTPS so API keys and prompts are never sent in cleartext.";
+                return false;
+            }
+
             var host = endpointUri.Host.TrimEnd('.');
             foreach (var (domain, description) in BlockedEndpointDomains)
             {

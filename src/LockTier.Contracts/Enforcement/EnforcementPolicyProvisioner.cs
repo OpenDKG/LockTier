@@ -2,6 +2,7 @@
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace LockTier.Contracts.Enforcement;
@@ -142,22 +143,48 @@ public static class EnforcementPolicyProvisioner
         var overwrite = false;
         if (File.Exists(path))
         {
-            if (!repairSystemProfile)
+            if (!repairSystemProfile || PathSafety.IsReparsePointInPath(path))
             {
                 return null;
             }
 
             try
             {
-                var existing = File.ReadAllText(path);
-                if (!existing.Contains("systemprofile", StringComparison.OrdinalIgnoreCase))
+                var info = new FileInfo(path);
+                if (info.Length <= 0 || info.Length > 1024 * 1024)
+                {
+                    return null;
+                }
+
+                using var doc = JsonDocument.Parse(File.ReadAllText(path));
+                var hasSystemProfileScope = false;
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("policy", out var policyObj) &&
+                    policyObj.ValueKind == JsonValueKind.Object &&
+                    policyObj.TryGetProperty("protectedResources", out var resources) &&
+                    resources.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var resource in resources.EnumerateArray())
+                    {
+                        if (resource.ValueKind == JsonValueKind.Object &&
+                            resource.TryGetProperty("scope", out var scopeProp) &&
+                            scopeProp.ValueKind == JsonValueKind.String &&
+                            (scopeProp.GetString()?.Contains("systemprofile", StringComparison.OrdinalIgnoreCase) == true))
+                        {
+                            hasSystemProfileScope = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (!hasSystemProfileScope)
                 {
                     return null;
                 }
 
                 overwrite = true;
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
             {
                 return null;
             }

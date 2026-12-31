@@ -51,18 +51,20 @@ public static class NetworkRecoverySnapshotStore
 
         try
         {
-            if (!File.Exists(path))
+            if (!File.Exists(path) || PathSafety.IsReparsePointInPath(path))
             {
                 return NetworkRecoverySnapshotRead.Missing;
             }
 
-            if (new FileInfo(path).Length > MaxFileBytes)
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (stream.Length > MaxFileBytes)
             {
                 return NetworkRecoverySnapshotRead.Corrupt(
                     $"The recovery snapshot is larger than {MaxFileBytes} bytes.");
             }
 
-            return Parse(File.ReadAllText(path, Encoding.UTF8));
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            return Parse(reader.ReadToEnd());
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -92,11 +94,22 @@ public static class NetworkRecoverySnapshotStore
             }
 
             temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(temporary, Serialize(snapshot), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            var streamOptions = new FileStreamOptions
+            {
+                Mode = FileMode.Create,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+            };
             if (!OperatingSystem.IsWindows())
             {
                 // Machine-wide state written by the root daemon: not readable by other local users.
-                File.SetUnixFileMode(temporary, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                streamOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            }
+
+            using (var stream = new FileStream(temporary, streamOptions))
+            using (var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
+            {
+                writer.Write(Serialize(snapshot));
             }
 
             File.Move(temporary, path, overwrite: true);
