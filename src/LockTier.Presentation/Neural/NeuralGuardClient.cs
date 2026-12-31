@@ -936,13 +936,17 @@ public sealed class NeuralGuardClient : IDisposable
         try
         {
             using var req = CreateRequest(HttpMethod.Get, "/health", null);
-            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 return new NeuralGuardHealth(false, "", 0, 0, 0f, $"HTTP {(int)resp.StatusCode}");
             }
 
-            var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var json = await ReadBoundedResponseStringAsync(resp.Content, 64 * 1024, ct).ConfigureAwait(false);
+            if (json is null)
+            {
+                return new NeuralGuardHealth(false, "", 0, 0, 0f, "Oversized /health response");
+            }
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
             var schemaVersion = root.TryGetProperty("schemaVersion", out var sv) &&
@@ -2563,14 +2567,14 @@ public sealed class NeuralGuardClient : IDisposable
 
                 try
                 {
-                    using var resp = await client.GetAsync(uri, ct).ConfigureAwait(false);
+                    using var resp = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
                     if (!resp.IsSuccessStatusCode)
                     {
                         continue;
                     }
 
-                    var raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                    if (raw.Length > 8192)
+                    var raw = await ReadBoundedResponseStringAsync(resp.Content, 8192, ct).ConfigureAwait(false);
+                    if (raw is null)
                     {
                         continue;
                     }

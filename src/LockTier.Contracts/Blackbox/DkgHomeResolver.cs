@@ -274,14 +274,35 @@ public static class DkgHomeResolver
             return null;
         }
 
-        var match = Regex.Match(configYaml, @"(?m)^\s*dkg_bin:\s*(?<value>.+?)\s*$");
+        Match match;
+        try
+        {
+            match = Regex.Match(
+                configYaml,
+                @"(?m)^\s*dkg_bin:\s*(?<value>.+?)\s*$",
+                RegexOptions.None,
+                TimeSpan.FromMilliseconds(250));
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return null;
+        }
+
         if (!match.Success)
         {
             return null;
         }
 
         var value = match.Groups["value"].Value.Trim().Trim('"', '\'');
-        return value.Length == 0 ? null : value;
+        if (value.Length == 0 ||
+            value.Length > 512 ||
+            value.Any(char.IsControl) ||
+            value.IndexOfAny(['&', '|', '^', '%', '!', '"', '`', ';', '<', '>']) >= 0)
+        {
+            return null;
+        }
+
+        return value;
     }
 
     /// <summary>

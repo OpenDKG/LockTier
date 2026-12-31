@@ -1642,6 +1642,12 @@ public sealed class McpStdioWrapperGuard
         {
             Directory.CreateDirectory(_stateDir);
             using var crossProcessLock = AcquireStateFileLock();
+            if (crossProcessLock is null)
+            {
+                status = "schema_pin_store_lock_timeout";
+                reason = "Could not acquire exclusive cross-process lock on MCP schema pin store (fail-closed).";
+                return false;
+            }
             var pins = LoadPinsUnlocked();
             if (pins is null)
             {
@@ -2632,6 +2638,10 @@ public sealed class McpStdioWrapperGuard
         {
             Directory.CreateDirectory(_stateDir);
             using var crossProcessLock = AcquireStateFileLock();
+            if (crossProcessLock is null)
+            {
+                throw new IOException("Could not acquire exclusive cross-process lock on MCP receipt store (fail-closed).");
+            }
             using var ecdsa = LoadOrCreateSigningKeyUnlocked(out var keyFingerprint);
             var (prevSeq, prevHash) = ReadLastChainTipUnlocked();
             var seq = prevSeq + 1;
@@ -2658,6 +2668,10 @@ public sealed class McpStdioWrapperGuard
         {
             Directory.CreateDirectory(_stateDir);
             using var crossProcessLock = AcquireStateFileLock();
+            if (crossProcessLock is null)
+            {
+                throw new IOException("Could not acquire exclusive cross-process lock on MCP signing key store (fail-closed).");
+            }
             using var ecdsa = LoadOrCreateSigningKeyUnlocked(out _);
             return ecdsa.ExportSubjectPublicKeyInfoPem();
         }
