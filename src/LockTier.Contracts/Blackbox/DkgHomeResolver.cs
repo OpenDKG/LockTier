@@ -179,7 +179,10 @@ public static class DkgHomeResolver
 
     /// <summary>Reads the node's loopback API port from <c>api.port</c>.</summary>
     public static int? ReadApiPort(string? portText) =>
-        int.TryParse(portText?.Trim(), out var port) && port is > 0 and <= 65535 ? port : null;
+        int.TryParse(portText?.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var port) &&
+        port is > 0 and <= 65535
+            ? port
+            : null;
 
     /// <summary>
     /// The home that exists on disk: a configured home wins when it is present, otherwise the
@@ -254,14 +257,46 @@ public static class DkgHomeResolver
             return null;
         }
 
-        var match = Regex.Match(configYaml, @"(?m)^\s*dkg_home:\s*(?<value>.+?)\s*$");
+        Match match;
+        try
+        {
+            match = Regex.Match(
+                configYaml,
+                @"(?m)^\s*dkg_home:\s*(?<value>.+?)\s*$",
+                RegexOptions.None,
+                TimeSpan.FromMilliseconds(250));
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return null;
+        }
+
         if (!match.Success)
         {
             return null;
         }
 
-        var value = match.Groups["value"].Value.Trim().Trim('"', '\'');
+        var value = StripInlineYamlComment(match.Groups["value"].Value).Trim().Trim('"', '\'');
         return value.Length == 0 ? null : value;
+    }
+
+    private static string StripInlineYamlComment(string raw)
+    {
+        var trimmed = raw.Trim();
+        if (trimmed.Length == 0)
+        {
+            return trimmed;
+        }
+
+        if (trimmed[0] is '"' or '\'')
+        {
+            var quote = trimmed[0];
+            var end = trimmed.IndexOf(quote, 1);
+            return end > 0 ? trimmed[..(end + 1)] : trimmed;
+        }
+
+        var hash = trimmed.IndexOf(" #", StringComparison.Ordinal);
+        return hash >= 0 ? trimmed[..hash].TrimEnd() : trimmed;
     }
 
     /// <summary>

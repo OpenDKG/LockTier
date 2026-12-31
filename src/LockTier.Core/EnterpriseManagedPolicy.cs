@@ -134,7 +134,19 @@ public sealed record EnterpriseManagedPolicy
         return loaded;
     }
 
-    private static EnterpriseManagedPolicy LoadUncached(LockTierLicenseInfo license, string? policyPath)
+    public static EnterpriseManagedPolicy Load(
+        LockTierLicenseInfo license,
+        string? policyPath,
+        string? machineProfilePath)
+    {
+        ArgumentNullException.ThrowIfNull(license);
+        return LoadUncached(license, policyPath, machineProfilePath);
+    }
+
+    private static EnterpriseManagedPolicy LoadUncached(
+        LockTierLicenseInfo license,
+        string? policyPath,
+        string? machineProfilePath = null)
     {
 
         string path;
@@ -314,7 +326,7 @@ public sealed record EnterpriseManagedPolicy
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
         {
-            return FailClosed($"Managed policy could not be loaded ({ex.Message}). Failing closed with all managed controls locked.");
+            return FailClosed($"Managed policy could not be loaded ({ex.Message}). Failing closed with all managed controls locked.", machineProfilePath);
         }
     }
 
@@ -323,9 +335,12 @@ public sealed record EnterpriseManagedPolicy
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "LockTier", "install-profile.json")
             : "/etc/locktier/install-profile.json";
 
-    private static EnterpriseManagedPolicy FailClosed(string reason)
+    private static EnterpriseManagedPolicy FailClosed(string reason, string? machineProfilePath = null)
     {
-        var aiOnlyInstalled = IsMachineInstallProfileAiOnly();
+        var aiOnlyInstalled = string.Equals(
+            TryReadMachineDeploymentProfile(machineProfilePath),
+            "ai-only",
+            StringComparison.OrdinalIgnoreCase);
         return new EnterpriseManagedPolicy
         {
             IsEnforced = true,

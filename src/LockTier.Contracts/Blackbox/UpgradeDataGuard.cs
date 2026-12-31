@@ -150,7 +150,7 @@ public static class UpgradeDataGuard
         var failed = new List<string>();
 
         var manifestPath = Path.Combine(backupDirectory, ManifestName);
-        if (!File.Exists(manifestPath))
+        if (!File.Exists(manifestPath) || IsReparsePointInPath(manifestPath))
         {
             failed.Add("the backup manifest is missing");
             return new UpgradeDataRestoreResult(restored, shrunk, failed);
@@ -159,15 +159,22 @@ public static class UpgradeDataGuard
         BackupManifest? manifest;
         try
         {
+            var manifestInfo = new FileInfo(manifestPath);
+            if (manifestInfo.Length <= 0 || manifestInfo.Length > 8L * 1024 * 1024)
+            {
+                failed.Add("the backup manifest is unreadable");
+                return new UpgradeDataRestoreResult(restored, shrunk, failed);
+            }
+
             manifest = JsonSerializer.Deserialize<BackupManifest>(File.ReadAllText(manifestPath), JsonOptions);
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
             failed.Add("the backup manifest is unreadable");
             return new UpgradeDataRestoreResult(restored, shrunk, failed);
         }
 
-        if (manifest is null)
+        if (manifest is null || manifest.Entries is null)
         {
             failed.Add("the backup manifest is empty");
             return new UpgradeDataRestoreResult(restored, shrunk, failed);
@@ -250,7 +257,23 @@ public static class UpgradeDataGuard
         var tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
         try
         {
-            File.WriteAllText(tempPath, content, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.Create,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+            };
+            if (!OperatingSystem.IsWindows())
+            {
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            }
+
+            using (var stream = new FileStream(tempPath, options))
+            using (var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
+            {
+                writer.Write(content);
+            }
+
             File.Move(tempPath, path, overwrite: true);
             tempPath = null;
         }
