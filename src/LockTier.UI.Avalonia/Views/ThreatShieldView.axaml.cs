@@ -48,9 +48,10 @@ public partial class ThreatShieldView : UserControl
             }
         }
 #pragma warning disable CA1031 // Never let an async void UI click handler crash the host process.
-        catch (Exception)
+        catch (Exception ex)
 #pragma warning restore CA1031
         {
+            System.Diagnostics.Trace.TraceWarning($"Threat Shield file/folder picker failed: {ex.Message}");
         }
     }
 
@@ -82,9 +83,10 @@ public partial class ThreatShieldView : UserControl
             }
         }
 #pragma warning disable CA1031 // Never let an async void UI click handler crash the host process.
-        catch (Exception)
+        catch (Exception ex)
 #pragma warning restore CA1031
         {
+            System.Diagnostics.Trace.TraceWarning($"Threat Shield file/folder picker failed: {ex.Message}");
         }
     }
 }

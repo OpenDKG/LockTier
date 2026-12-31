@@ -21,7 +21,7 @@
       <SolidColorBrush x:Key="LockTier.BorderStrong" Color="#FF353844" />
       <SolidColorBrush x:Key="LockTier.TextPrimary" Color="#ECEEF2" />
       <SolidColorBrush x:Key="LockTier.TextSecondary" Color="#A3A8B4" />
-      <SolidColorBrush x:Key="LockTier.TextMuted" Color="#6E7480" />
+      <SolidColorBrush x:Key="LockTier.TextMuted" Color="#8A909E" />
       <SolidColorBrush x:Key="LockTier.Accent" Color="#D4D8E0" />
       <SolidColorBrush x:Key="LockTier.AccentSoft" Color="#1ED4D8E0" />
       <SolidColorBrush x:Key="LockTier.AccentStrong" Color="#F0F2F6" />
@@ -30,7 +30,7 @@
       <SolidColorBrush x:Key="LockTier.Download" Color="#D4D8E0" />
       <SolidColorBrush x:Key="LockTier.Success" Color="#34A876" />
       <SolidColorBrush x:Key="LockTier.Warning" Color="#D9A13B" />
-      <SolidColorBrush x:Key="LockTier.Critical" Color="#E0525E" />
+      <SolidColorBrush x:Key="LockTier.Critical" Color="#F06470" />
       <SolidColorBrush x:Key="LockTier.NavHover" Color="#12ECEEF2" />
       <SolidColorBrush x:Key="LockTier.NavSelected" Color="#20D4D8E0" />
       <SolidColorBrush x:Key="LockTier.GridLine" Color="#FF202229" />
@@ -61,15 +61,15 @@
       <SolidColorBrush x:Key="LockTier.TextPrimary" Color="#1D1D1F" />
       <SolidColorBrush x:Key="LockTier.TextSecondary" Color="#48484A" />
       <SolidColorBrush x:Key="LockTier.TextMuted" Color="#475569" />
-      <SolidColorBrush x:Key="LockTier.Accent" Color="#007AFF" />
-      <SolidColorBrush x:Key="LockTier.AccentSoft" Color="#1F007AFF" />
-      <SolidColorBrush x:Key="LockTier.AccentStrong" Color="#0062CC" />
+      <SolidColorBrush x:Key="LockTier.Accent" Color="#005FC7" />
+      <SolidColorBrush x:Key="LockTier.AccentSoft" Color="#1F005FC7" />
+      <SolidColorBrush x:Key="LockTier.AccentStrong" Color="#004DA3" />
       <SolidColorBrush x:Key="LockTier.AccentContrast" Color="#FFFFFF" />
-      <SolidColorBrush x:Key="LockTier.Upload" Color="#007AFF" />
+      <SolidColorBrush x:Key="LockTier.Upload" Color="#005FC7" />
       <SolidColorBrush x:Key="LockTier.Download" Color="#5856D6" />
-      <SolidColorBrush x:Key="LockTier.Success" Color="#059669" />
-      <SolidColorBrush x:Key="LockTier.Warning" Color="#B45309" />
-      <SolidColorBrush x:Key="LockTier.Critical" Color="#DC2626" />
+      <SolidColorBrush x:Key="LockTier.Success" Color="#047857" />
+      <SolidColorBrush x:Key="LockTier.Warning" Color="#92400E" />
+      <SolidColorBrush x:Key="LockTier.Critical" Color="#B91C1C" />
       <SolidColorBrush x:Key="LockTier.NavHover" Color="#0E000000" />
       <SolidColorBrush x:Key="LockTier.NavSelected" Color="#1F007AFF" />
       <SolidColorBrush x:Key="LockTier.GridLine" Color="#E5E5EA" />
