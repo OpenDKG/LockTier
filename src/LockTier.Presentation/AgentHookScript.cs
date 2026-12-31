@@ -176,14 +176,14 @@ public static class AgentHookScript
             tool = ""
             sid = ""
             call = ""
-            is_ag = False
+            is_ag = (FRAMEWORK == "antigravity")
             try:
                 raw = sys.stdin.read(4 * 1024 * 1024 + 1)
                 if len(raw) > 4 * 1024 * 1024:
                     raise ValueError("Hook stdin payload exceeds 4 MiB limit")
                 payload = json.loads(raw) if raw.strip() else {}
                 if not isinstance(payload, dict):
-                    return
+                    raise ValueError("Hook stdin payload must be a JSON object")
                 is_ag = is_antigravity_payload(payload)
                 event = event_name(payload)
                 sid = session_id(payload)

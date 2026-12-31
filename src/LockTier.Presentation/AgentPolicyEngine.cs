@@ -562,20 +562,25 @@ public static class AgentPolicyEngine
         var effectiveSlashNorm = isSimpleSshIdentityCommand
             ? SshIdentityFlagArgRegex.Replace(slashNorm, match =>
             {
+                // Allowlist: only strip -i <path> when <path> is an explicit SSH private key
+                // (never authorized_keys, cloud credentials, wallet, or config files).
                 var argLower = match.Value.ToLowerInvariant();
-                if (argLower.Contains("/.aws/", StringComparison.Ordinal) ||
-                    argLower.Contains("/.kube/", StringComparison.Ordinal) ||
-                    argLower.Contains("/.gnupg/", StringComparison.Ordinal) ||
-                    argLower.Contains("/.env", StringComparison.Ordinal) ||
-                    argLower.Contains(".netrc", StringComparison.Ordinal) ||
-                    argLower.Contains(".npmrc", StringComparison.Ordinal) ||
-                    argLower.Contains("vault", StringComparison.Ordinal) ||
-                    argLower.Contains("credentials", StringComparison.Ordinal))
+                if (argLower.Contains("authorized_keys", StringComparison.Ordinal) ||
+                    argLower.Contains("known_hosts", StringComparison.Ordinal))
                 {
                     return match.Value;
                 }
 
-                return string.Empty;
+                if (Regex.IsMatch(
+                        argLower,
+                        @"(?:/\.ssh/id_[a-z0-9_.-]+|\.(?:pem|ppk|key))[""']?\s*$",
+                        RegexOptions.None,
+                        TimeSpan.FromMilliseconds(250)))
+                {
+                    return string.Empty;
+                }
+
+                return match.Value;
             })
             : isRsyncEmbeddedSshIdentity
                 ? Regex.Replace(

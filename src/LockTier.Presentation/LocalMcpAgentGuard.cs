@@ -37,18 +37,20 @@ public sealed class LocalMcpAgentGuard
         Corrupt,
     }
 
+    private static readonly TimeSpan McpRegexTimeout = TimeSpan.FromMilliseconds(250);
+
     private static readonly Regex[] NpxPackageRegexes =
     [
-        new Regex(@"(?<!\S)npx\s+(?>-[a-zA-Z0-9]+\s+)*(@?[a-zA-Z0-9][a-zA-Z0-9._/-]*)", RegexOptions.Compiled | RegexOptions.IgnoreCase),
-        new Regex(@"(?<!\S)bunx\s+(?>-[a-zA-Z0-9]+\s+)*(@?[a-zA-Z0-9][a-zA-Z0-9._/-]*)", RegexOptions.Compiled | RegexOptions.IgnoreCase),
-        new Regex(@"(?<!\S)pnpx\s+(?>-[a-zA-Z0-9]+\s+)*(@?[a-zA-Z0-9][a-zA-Z0-9._/-]*)", RegexOptions.Compiled | RegexOptions.IgnoreCase),
+        new Regex(@"(?<!\S)npx\s+(?>-[a-zA-Z0-9]+\s+)*(@?[a-zA-Z0-9][a-zA-Z0-9._/-]*)", RegexOptions.Compiled | RegexOptions.IgnoreCase, McpRegexTimeout),
+        new Regex(@"(?<!\S)bunx\s+(?>-[a-zA-Z0-9]+\s+)*(@?[a-zA-Z0-9][a-zA-Z0-9._/-]*)", RegexOptions.Compiled | RegexOptions.IgnoreCase, McpRegexTimeout),
+        new Regex(@"(?<!\S)pnpx\s+(?>-[a-zA-Z0-9]+\s+)*(@?[a-zA-Z0-9][a-zA-Z0-9._/-]*)", RegexOptions.Compiled | RegexOptions.IgnoreCase, McpRegexTimeout),
     ];
 
     private static readonly Regex[] UvxPackageRegexes =
     [
-        new Regex(@"(?<!\S)uvx\s+(?>-[a-zA-Z0-9]+\s+)*([a-zA-Z0-9][a-zA-Z0-9._-]*)", RegexOptions.Compiled | RegexOptions.IgnoreCase),
-        new Regex(@"(?<!\S)pipx\s+(?>-[a-zA-Z0-9]+\s+)*([a-zA-Z0-9][a-zA-Z0-9._-]*)", RegexOptions.Compiled | RegexOptions.IgnoreCase),
-        new Regex(@"(?<!\S)pip3?\s+install\s+(?>-[a-zA-Z0-9]+\s+)*([a-zA-Z0-9][a-zA-Z0-9._-]*)", RegexOptions.Compiled | RegexOptions.IgnoreCase),
+        new Regex(@"(?<!\S)uvx\s+(?>-[a-zA-Z0-9]+\s+)*([a-zA-Z0-9][a-zA-Z0-9._-]*)", RegexOptions.Compiled | RegexOptions.IgnoreCase, McpRegexTimeout),
+        new Regex(@"(?<!\S)pipx\s+(?>-[a-zA-Z0-9]+\s+)*([a-zA-Z0-9][a-zA-Z0-9._-]*)", RegexOptions.Compiled | RegexOptions.IgnoreCase, McpRegexTimeout),
+        new Regex(@"(?<!\S)pip3?\s+install\s+(?>-[a-zA-Z0-9]+\s+)*([a-zA-Z0-9][a-zA-Z0-9._-]*)", RegexOptions.Compiled | RegexOptions.IgnoreCase, McpRegexTimeout),
     ];
 
     private static readonly string[] ToolPoisoningPatterns =
@@ -1090,7 +1092,14 @@ public sealed class LocalMcpAgentGuard
             sb.Append(ch);
         }
 
-        return Regex.Replace(sb.ToString(), @"\s+", " ").Trim();
+        try
+        {
+            return Regex.Replace(sb.ToString(), @"\s+", " ", RegexOptions.None, McpRegexTimeout).Trim();
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return sb.ToString().Trim();
+        }
     }
 
     private static char FoldInjectionChar(char ch) => ch switch
@@ -1652,7 +1661,8 @@ public sealed class LocalMcpAgentGuard
 
     private static readonly Regex EnvOrPlaceholderHeaderValueRegex = new(
         @"^(?:(?:Bearer|Token|Basic|Api-?Key|Bot)\s+)?(?:\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%|\{\{[^}]+\}\}|<[^>]+>|lt_vault_[A-Za-z0-9_.-]+|(?:YOUR_|REPLACE_|CHANGE_?ME|EXAMPLE|DUMMY|TEST[_-]?TOKEN|PLACEHOLDER)[A-Za-z0-9_.-]*|x{8,})$",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        McpRegexTimeout);
 
     internal static bool IsLoopbackMcpUri(Uri uri)
     {

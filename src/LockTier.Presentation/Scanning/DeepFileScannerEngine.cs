@@ -129,10 +129,17 @@ public sealed class DeepFileScannerEngine : IDisposable
                     };
                 }
 
+                var largeOsAvClean = largeOsAv is { Available: true, Malicious: false };
+                var largeVerified = largeSigned || largeOsAvClean;
+                var avSummary = largeOsAvClean
+                    ? $"{largeOsAv!.EngineName} reported no threats"
+                    : options.EnableOsAv
+                        ? "OS AV was unavailable or did not return a verdict"
+                        : "OS AV corroboration was disabled";
                 return new DeepScanResult
                 {
                     TargetKind = targetKind,
-                    Verdict = DeepScanVerdict.Clean,
+                    Verdict = largeVerified ? DeepScanVerdict.Clean : DeepScanVerdict.Suspicious,
                     DisplayName = largeDisplayName,
                     TargetPath = fullPath,
                     FileSize = info.Length,
@@ -142,13 +149,16 @@ public sealed class DeepFileScannerEngine : IDisposable
                     OsAv = largeOsAv,
                     EngineChipsSummary = largeSigned
                         ? "Signed · >64 MB (Static Skipped)"
-                        : ">64 MB (Static Skipped)",
+                        : largeOsAvClean
+                            ? $"{largeOsAv!.EngineName} · >64 MB (Static Skipped)"
+                            : "Unverified · >64 MB (Static Skipped)",
                     Explanation = string.Format(
                         CultureInfo.InvariantCulture,
-                        "{0} ({1:0.1} MB) exceeds the 64 MB local static YARA-X/EMBER cap. Signature check ({2}) and OS AV reported no threats.",
+                        "{0} ({1:0.1} MB) exceeds the 64 MB local static YARA-X/EMBER cap. Signature check ({2}); {3}.",
                         largeFileName,
                         sizeMb,
-                        largeSigSummary),
+                        largeSigSummary,
+                        avSummary),
                 };
             }
 
@@ -380,11 +390,15 @@ public sealed class DeepFileScannerEngine : IDisposable
         var emberHigh = emberScore is >= 0.85f;
         var emberMedium = emberScore is >= 0.55f and < 0.85f;
         var nsrlKnownGood = nsrl?.IsKnownGood == true;
-        var isBuiltInHeuristicYaraOnly = yaraHit &&
+        var hasEicarMatch = yaraHit &&
+            neural!.YaraMatches.Any(m =>
+                m.Rule.Contains("EICAR", StringComparison.OrdinalIgnoreCase) ||
+                m.Tags.Any(t => string.Equals(t, "eicar", StringComparison.OrdinalIgnoreCase)));
+        var isBuiltInHeuristicYaraOnly = yaraHit && !hasEicarMatch &&
             neural!.YaraMatches.All(m =>
                 m.Tags.Any(t => string.Equals(t, "heuristic", StringComparison.OrdinalIgnoreCase)) ||
                 string.Equals(m.Rule, "LockTier_PE_ProcessInjection_Imports", StringComparison.OrdinalIgnoreCase));
-        var isBuiltInNonEicarYaraOnly = yaraHit &&
+        var isBuiltInNonEicarHeuristicOnly = isBuiltInHeuristicYaraOnly &&
             (string.Equals(neural?.YaraRulesSource, "built-in", StringComparison.OrdinalIgnoreCase) ||
              neural!.YaraMatches.All(m =>
                  m.Rule.StartsWith("LockTier_", StringComparison.OrdinalIgnoreCase) ||
@@ -392,9 +406,10 @@ public sealed class DeepFileScannerEngine : IDisposable
         // Validly signed OS/vendor binaries (e.g. Chrome, Edge WebView2, Vivaldi, Electron)
         // legitimately import process-sandbox APIs and update frequently ahead of CIRCL NSRL.
         // Never classify a validly signed binary as Malicious from a built-in heuristic import
-        // rule alone when OS AV and EMBER2024 report clean.
+        // rule alone when OS AV and EMBER2024 report clean. EICAR and non-heuristic YARA rules
+        // are NEVER suppressed.
         var yaraSuppressedBySignedVendor = isBuiltInHeuristicYaraOnly && isSigned && !osAvHit && !emberHigh;
-        var yaraSuppressedByNsrlAndSignature = isBuiltInNonEicarYaraOnly && nsrlKnownGood && isSigned && !osAvHit;
+        var yaraSuppressedByNsrlAndSignature = isBuiltInNonEicarHeuristicOnly && nsrlKnownGood && isSigned && !osAvHit;
         var yaraSuppressed = yaraSuppressedBySignedVendor || yaraSuppressedByNsrlAndSignature;
 
         var chipParts = new List<string>();

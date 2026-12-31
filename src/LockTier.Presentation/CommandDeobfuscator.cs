@@ -1455,8 +1455,11 @@ public static class CommandDeobfuscator
                     variables.TryGetValue(match.Groups[1].Value, out var val) ? val : match.Value));
             }
 
-            var expandedRhs = PowerShellVariableReferenceRegex.Replace(assignment.Groups[3].Value, match =>
-                variables.TryGetValue(match.Groups[1].Value, out var val) ? val : match.Value);
+            // PowerShell only expands $var references inside double quotes ("..."); single quotes ('...') are literal.
+            var expandedRhs = assignment.Groups[2].Value == "\""
+                ? PowerShellVariableReferenceRegex.Replace(assignment.Groups[3].Value, match =>
+                    variables.TryGetValue(match.Groups[1].Value, out var val) ? val : match.Value)
+                : assignment.Groups[3].Value;
             variables[assignment.Groups[1].Value] = expandedRhs;
             sb.Append(assignment.Value);
             cursor = assignment.Index + assignment.Length;
