@@ -161,13 +161,13 @@ public sealed class Wave4BMcpHttpAndOwaspTests : IDisposable
                 Assert.Equal(HttpStatusCode.OK, cliResp.StatusCode);
             }
 
-            // Trusted loopback Origin -> 200 OK
+            // Loopback browser Origin without gateway auth token -> HTTP 403 (cross-port CSRF protection)
             using (var loopReq = new HttpRequestMessage(HttpMethod.Post, "/mcp"))
             {
                 loopReq.Headers.TryAddWithoutValidation("Origin", "http://localhost:5173");
                 loopReq.Content = new StringContent("""{"jsonrpc":"2.0","id":2,"method":"ping"}""", Encoding.UTF8, "application/json");
                 using var loopResp = await client.SendAsync(loopReq);
-                Assert.Equal(HttpStatusCode.OK, loopResp.StatusCode);
+                Assert.Equal(HttpStatusCode.Forbidden, loopResp.StatusCode);
             }
 
             // Explicitly configured TrustedOrigin -> 200 OK
@@ -179,7 +179,7 @@ public sealed class Wave4BMcpHttpAndOwaspTests : IDisposable
                 Assert.Equal(HttpStatusCode.OK, trustedResp.StatusCode);
             }
 
-            Assert.Equal(3, handler.CallCount);
+            Assert.Equal(2, handler.CallCount);
         }
         finally
         {

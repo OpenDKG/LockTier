@@ -1420,10 +1420,20 @@ public static class ClipboardClickFixGuard
                 }
 
                 var spanLower = CommandDeobfuscator.NormalizeAndDecode(span);
-                if (IsHardClickFixLureCommand(span, spanLower) ||
-                    HasSuspiciousShellCandidate(span))
+                if (IsHardClickFixLureCommand(span, spanLower))
                 {
                     return true;
+                }
+
+                if (HasSuspiciousShellCandidate(span))
+                {
+                    // Allow discussing official protected-infra install one-liners (e.g. sh.rustup.rs)
+                    // inside short human prose, while still rejecting untrusted/malicious remote pipes.
+                    var (_, isProtectedInfra) = ExtractPrimaryUrlDomain(span);
+                    if (!isProtectedInfra)
+                    {
+                        return true;
+                    }
                 }
             }
         }

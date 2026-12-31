@@ -223,19 +223,19 @@ public sealed class Handoff2Wave5McpGatewayPaymentTests : IDisposable
     {
         var now = DateTimeOffset.UtcNow;
 
-        // Benign-FP: Temp build dirs (pip-build-env, CMakeTmp, cargo-, .NET tmp*.exec.cmd) -> Record, not Block
+        // Benign-FP: Temp build dirs (pip-build-env, CMakeTmp, .NET tmp*.exec.cmd) spawned by real build tools in agent lineage -> Record, not Block
         var pipSpawn = AgentProcessSpawnPolicy.Evaluate(
-            new ProcessSpawnEvent(2, 1, "/tmp/pip-build-env-abc123/overlay/bin/python", "/usr/bin/claude", now),
+            new ProcessSpawnEvent(2, 1, "/tmp/pip-build-env-abc123/overlay/bin/python", "/usr/bin/pip3", now),
             parentInAgentLineage: true);
         Assert.Equal(ProcessSpawnVerdict.Record, pipSpawn.Verdict);
 
         var msbuildSpawn = AgentProcessSpawnPolicy.Evaluate(
-            new ProcessSpawnEvent(3, 1, @"C:\Users\dev\AppData\Local\Temp\tmp12ab34.exec.cmd", @"C:\Tools\claude.exe", now),
+            new ProcessSpawnEvent(3, 1, @"C:\Users\dev\AppData\Local\Temp\tmp12ab34.exec.cmd", @"C:\Program Files\dotnet\dotnet.exe", now),
             parentInAgentLineage: true);
         Assert.Equal(ProcessSpawnVerdict.Record, msbuildSpawn.Verdict);
 
         var cmakeSpawn = AgentProcessSpawnPolicy.Evaluate(
-            new ProcessSpawnEvent(4, 1, "/tmp/CMakeTmp/cmTC_1234", "/usr/bin/codex", now),
+            new ProcessSpawnEvent(4, 1, "/tmp/CMakeTmp/cmTC_1234", "/usr/bin/cmake", now),
             parentInAgentLineage: true);
         Assert.Equal(ProcessSpawnVerdict.Record, cmakeSpawn.Verdict);
 
