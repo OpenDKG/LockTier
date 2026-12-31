@@ -105,12 +105,27 @@ public sealed class WindowsFirewallPolicyAdapterTests
             Action = 0,
             Profiles = (int)FirewallProfile.All,
             Protocol = 6,
-            RemoteAddresses = "*",
+            RemoteAddresses = string.Join(",", LockTier.Core.Protection.NonLoopbackRanges.All),
             RemotePorts = "443",
             Enabled = true,
         };
 
         Assert.True(WindowsFirewallPolicyAdapter.MatchesSpec(rule, spec));
+
+        // A widened "*" remote address on a default Block rule would block loopback and must fail read-back verification.
+        var widenedRule = new FakeRule
+        {
+            Name = name,
+            ApplicationName = spec.AppPath,
+            Direction = 2,
+            Action = 0,
+            Profiles = (int)FirewallProfile.All,
+            Protocol = 6,
+            RemoteAddresses = "*",
+            RemotePorts = "443",
+            Enabled = true,
+        };
+        Assert.False(WindowsFirewallPolicyAdapter.MatchesSpec(widenedRule, spec));
 
         var anyPort = spec with { RemotePorts = null };
         Assert.False(WindowsFirewallPolicyAdapter.MatchesSpec(rule, anyPort));

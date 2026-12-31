@@ -233,6 +233,14 @@ public sealed class WindowsEtwReconSentinel : ILocalReconSentinel
             }
             catch (Exception ex)
             {
+                _isRunning = false;
+                _channel?.Writer.TryComplete();
+                try { _cts?.Cancel(); } catch { }
+                try { _cts?.Dispose(); } catch { }
+                _cts = null;
+                _channel = null;
+                _consumerTask = null;
+                _processTraceThread = null;
                 StopSessionLocked();
                 CloseTraceLocked();
                 MarkUnavailable("Unavailable (requires elevated service)", logCode: null, ex);

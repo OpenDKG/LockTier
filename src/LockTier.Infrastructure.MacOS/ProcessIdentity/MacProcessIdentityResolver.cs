@@ -97,6 +97,11 @@ public sealed class MacProcessIdentityResolver : IProcessIdentitySource
         var path = string.IsNullOrEmpty(knownPath) && processId > 0 ? _pidPath(processId) : knownPath ?? string.Empty;
         var bsd = processId > 0 ? _bsdInfo(processId) : null;
         var bundlePath = MacBundleInfo.FindEnclosingBundle(path);
+        if (_bundles.Count > 2048)
+        {
+            _bundles.Clear();
+        }
+
         var bundle = bundlePath is null ? null : _bundles.GetOrAdd(bundlePath, ReadBundle);
 
         var displayName = bundle?.Name is { Length: > 0 } bundleName
@@ -139,6 +144,11 @@ public sealed class MacProcessIdentityResolver : IProcessIdentitySource
             return null;
         }
 
+        if (_signatures.Count > 2048)
+        {
+            _signatures.Clear();
+        }
+
         var lazy = _signatures.GetOrAdd(
             path,
             key => new Lazy<Task<CodeSignatureInfo>>(() => Task.Run(() => CheckSignature(key))));
@@ -162,7 +172,7 @@ public sealed class MacProcessIdentityResolver : IProcessIdentitySource
 
     private CodeSignatureInfo CheckSignature(string path)
     {
-        var display = _runner.Run("/usr/bin/codesign", ["-dv", "--verbose=2", path], ToolTimeout);
+        var display = _runner.Run("/usr/bin/codesign", ["-dv", "--verbose=2", "--", path], ToolTimeout);
         var text = display.StandardError + "\n" + display.StandardOutput;
         if (text.Contains("not signed at all", StringComparison.OrdinalIgnoreCase))
         {
@@ -174,11 +184,41 @@ public sealed class MacProcessIdentityResolver : IProcessIdentitySource
             return CodeSignatureInfo.Unavailable;
         }
 
-        var verify = _runner.Run("/usr/bin/codesign", ["--verify", "--no-strict", path], ToolTimeout);
+        var verify = _runner.Run("/usr/bin/codesign", ["--verify", "--no-strict", "--", path], ToolTimeout);
         return CodeSignatureInfo.Parse(text, verify.ExitCode is 0 or 1 ? verify.Succeeded : null);
     }
 
     private const long MaxInfoPlistBytes = 1024 * 1024;
+
+    private static bool HasReparsePointInPath(string fullPath)
+    {
+        try
+        {
+            var current = Path.GetFullPath(fullPath);
+            while (!string.IsNullOrEmpty(current))
+            {
+                if ((File.Exists(current) || Directory.Exists(current)) &&
+                    (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                {
+                    return true;
+                }
+
+                var parent = Path.GetDirectoryName(current);
+                if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                current = parent;
+            }
+
+            return false;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return true;
+        }
+    }
 
     private MacBundleInfo? ReadBundle(string bundlePath)
     {
@@ -190,7 +230,7 @@ public sealed class MacProcessIdentityResolver : IProcessIdentitySource
                 return null;
             }
 
-            if ((File.GetAttributes(plistPath) & FileAttributes.ReparsePoint) != 0)
+            if (HasReparsePointInPath(plistPath))
             {
                 return null;
             }
@@ -206,7 +246,7 @@ public sealed class MacProcessIdentityResolver : IProcessIdentitySource
             if (plist is null)
             {
                 // Binary plist: let plutil convert it.
-                var converted = _runner.Run("/usr/bin/plutil", ["-convert", "xml1", "-o", "-", plistPath], ToolTimeout);
+                var converted = _runner.Run("/usr/bin/plutil", ["-convert", "xml1", "-o", "-", "--", plistPath], ToolTimeout);
                 plist = converted.Succeeded ? MacBundleInfo.ParseXmlPlist(converted.StandardOutput) : null;
             }
 
