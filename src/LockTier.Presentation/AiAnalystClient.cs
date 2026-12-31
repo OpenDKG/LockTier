@@ -1094,21 +1094,37 @@ public sealed class AiAnalystClient : IDisposable
             return content;
         }
 
-        var result = System.Text.RegularExpressions.Regex.Replace(
-            content,
-            @"<think>[\s\S]*?</think>",
-            string.Empty,
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase,
-            TimeSpan.FromMilliseconds(200));
-
-        // Also strip an unclosed trailing <think> block if present before returning.
-        var openIdx = result.IndexOf("<think>", StringComparison.OrdinalIgnoreCase);
-        if (openIdx >= 0)
+        // Linear-time O(n) stripper for <think>...</think> pairs and any unclosed trailing <think>
+        // (avoids RegexMatchTimeoutException on adversarial multi-open LLM responses).
+        const string openTag = "<think>";
+        const string closeTag = "</think>";
+        var sb = new StringBuilder(content.Length);
+        var cursor = 0;
+        while (cursor < content.Length)
         {
-            result = result[..openIdx];
+            var openIdx = content.IndexOf(openTag, cursor, StringComparison.OrdinalIgnoreCase);
+            if (openIdx < 0)
+            {
+                sb.Append(content, cursor, content.Length - cursor);
+                break;
+            }
+
+            if (openIdx > cursor)
+            {
+                sb.Append(content, cursor, openIdx - cursor);
+            }
+
+            var closeIdx = content.IndexOf(closeTag, openIdx + openTag.Length, StringComparison.OrdinalIgnoreCase);
+            if (closeIdx < 0)
+            {
+                // Unclosed trailing <think> block: drop the remainder.
+                break;
+            }
+
+            cursor = closeIdx + closeTag.Length;
         }
 
-        return result;
+        return sb.ToString();
     }
 
     private static IEnumerable<string> BuildJsonCandidates(string content)

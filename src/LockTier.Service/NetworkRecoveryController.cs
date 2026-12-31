@@ -223,7 +223,7 @@ public sealed partial class NetworkRecoveryController : IDisposable
     public Task<NetworkRecoveryRestoreResult> RestoreAsync(
         string actor,
         CancellationToken cancellationToken) =>
-        RestoreCoreAsync(actor, restoreRules: true, cancellationToken);
+        RestoreCoreAsync(actor, restoreRules: true, isInternalWatchdogFallback: false, cancellationToken);
 
     /// <summary>
     /// Watchdog path: repairs DNS only and never removes a firewall rule, so an intentionally
@@ -232,11 +232,21 @@ public sealed partial class NetworkRecoveryController : IDisposable
     public Task<NetworkRecoveryRestoreResult> RestoreDnsOnlyAsync(
         string actor,
         CancellationToken cancellationToken) =>
-        RestoreCoreAsync(actor, restoreRules: false, cancellationToken);
+        RestoreCoreAsync(actor, restoreRules: false, isInternalWatchdogFallback: false, cancellationToken);
+
+    /// <summary>
+    /// Internal self-healing DNS-only fallback invoked exclusively by <see cref="NetworkRecoveryWorker"/>
+    /// when the local Privacy Shield resolver dies and fails to restart. Exempt from MDM lock so
+    /// an enterprise endpoint is never left with broken DNS, while user IPC calls remain MDM-blocked.
+    /// </summary>
+    internal Task<NetworkRecoveryRestoreResult> RestoreDnsForWatchdogAsync(
+        CancellationToken cancellationToken) =>
+        RestoreCoreAsync("service-watchdog", restoreRules: false, isInternalWatchdogFallback: true, cancellationToken);
 
     private async Task<NetworkRecoveryRestoreResult> RestoreCoreAsync(
         string actor,
         bool restoreRules,
+        bool isInternalWatchdogFallback,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(actor);
@@ -252,7 +262,8 @@ public sealed partial class NetworkRecoveryController : IDisposable
         var managedPolicy = _loadManagedPolicy();
         if (managedPolicy.IsEnforced &&
             (managedPolicy.LockProtectionOn || managedPolicy.LockPrivacyShieldOn) &&
-            !_isElevatedBreakGlass)
+            !_isElevatedBreakGlass &&
+            !isInternalWatchdogFallback)
         {
             return RestoreFailure(
                 NetworkRecoveryStatus.NotAuthorized,
@@ -403,10 +414,11 @@ public sealed partial class NetworkRecoveryController : IDisposable
             }
 
             _dns.FlushDnsCache();
-            var adaptersVerified = VerifyAdapters(snapshot, problems);
+            var (adaptersVerified, absentAdapters) = VerifyAdapters(snapshot, problems);
+            var expectedPresentAdapters = Math.Max(0, snapshot.Adapters.Count - absentAdapters);
             var rulesVerified = rulesRemoved + rulesAbsent;
             var verified = problems.Count == 0 &&
-                           adaptersVerified == snapshot.Adapters.Count &&
+                           adaptersVerified == expectedPresentAdapters &&
                            (!restoreRules || rulesVerified == snapshot.Rules.Count);
 
             var status = verified
@@ -435,13 +447,13 @@ public sealed partial class NetworkRecoveryController : IDisposable
         }
     }
 
-    private int VerifyAdapters(
+    private (int Verified, int Absent) VerifyAdapters(
         NetworkRecoverySnapshot snapshot,
         List<NetworkRecoveryProblem> problems)
     {
         if (snapshot.Adapters.Count == 0)
         {
-            return 0;
+            return (0, 0);
         }
 
         IReadOnlyList<NetworkAdapterDnsState> current;
@@ -456,21 +468,18 @@ public sealed partial class NetworkRecoveryController : IDisposable
                 Code = exception.Code,
                 Message = $"The restored DNS could not be verified: {exception.Message}",
             });
-            return 0;
+            return (0, 0);
         }
 
         var verified = 0;
+        var absent = 0;
         foreach (var expected in snapshot.Adapters)
         {
             var actual = current.FirstOrDefault(adapter => adapter.AdapterId == expected.AdapterId);
             if (actual is null)
             {
-                problems.Add(new NetworkRecoveryProblem
-                {
-                    Code = "adapter.not_available",
-                    Message = "The adapter is not connected or no longer present, so its DNS could not be verified.",
-                    Item = expected.InterfaceAlias,
-                });
+                // Disconnected USB/VPN/virtual adapters are legitimately absent; exclude from failure denominator.
+                absent++;
                 continue;
             }
 
@@ -488,7 +497,7 @@ public sealed partial class NetworkRecoveryController : IDisposable
             });
         }
 
-        return verified;
+        return (verified, absent);
     }
 
     private async Task AuditRemovalAsync(

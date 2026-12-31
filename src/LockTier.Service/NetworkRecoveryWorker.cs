@@ -171,7 +171,7 @@ public sealed partial class NetworkRecoveryWorker(
                     _lastRestoreUtc = now;
                     _restartAttempted = false;
                     var result = await controller
-                        .RestoreDnsOnlyAsync("service-watchdog", cancellationToken)
+                        .RestoreDnsForWatchdogAsync(cancellationToken)
                         .ConfigureAwait(false);
                     if (result.Status == NetworkRecoveryStatus.Succeeded)
                     {
