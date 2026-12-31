@@ -222,9 +222,8 @@ main() {
   fi
   BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 
-  local TMP_DIR
   TMP_DIR="$(mktemp -d)"
-  trap 'rm -rf "$TMP_DIR"' EXIT
+  trap 'rm -rf "${TMP_DIR:-}"' EXIT
 
   # Step 1: Fetch & verify signed SHA256SUMS.txt BEFORE downloading the binary archive.
   echo "[LockTier CLI] Fetching and verifying SHA256SUMS.txt and SHA256SUMS.txt.sig from ${REPO} (${TAG})..."

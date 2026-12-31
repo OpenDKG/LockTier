@@ -120,9 +120,7 @@ public sealed class LinuxDnsRecoveryAdapter : INetworkRecoveryDnsAdapter
                 continue;
             }
 
-            var text = address.AddressFamily == AddressFamily.InterNetworkV6 && address.IsIPv6LinkLocal && percent > 0
-                ? server
-                : address.ToString();
+            var text = address.ToString();
             var list = address.AddressFamily == AddressFamily.InterNetworkV6 ? ipv6 : ipv4;
             if (!list.Contains(text, StringComparer.OrdinalIgnoreCase))
             {

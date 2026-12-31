@@ -56,8 +56,11 @@ jobs:
         shell: pwsh
         run: |
           Install-Module -Name PSScriptAnalyzer -Force -Scope CurrentUser -ErrorAction Stop
-          $findings = Invoke-ScriptAnalyzer -Path scripts/install-cli.ps1,scripts/install-from-github.ps1 -Severity Error
-          if ($findings) {
+          $findings = @()
+          foreach ($file in @('scripts/install-cli.ps1', 'scripts/install-from-github.ps1')) {
+            $findings += @(Invoke-ScriptAnalyzer -Path $file -Severity Error)
+          }
+          if ($findings.Count -gt 0) {
             $findings | Format-Table -AutoSize
             throw "PSScriptAnalyzer reported $($findings.Count) error(s)."
           }
