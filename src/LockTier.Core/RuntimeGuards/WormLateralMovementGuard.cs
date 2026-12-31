@@ -272,7 +272,7 @@ public sealed class WormLateralMovementGuard
 
         try
         {
-            if (!File.Exists(normalized))
+            if (!File.Exists(normalized) || LockTier.Contracts.PathSafety.IsReparsePointInPath(normalized))
             {
                 return false;
             }
@@ -283,7 +283,7 @@ public sealed class WormLateralMovementGuard
                 return false;
             }
 
-            return IsRootOwnedLinuxFile(normalized);
+            return IsRootOwnedLinuxFileCached(normalized);
         }
         catch
         {
@@ -303,6 +303,36 @@ public sealed class WormLateralMovementGuard
                baseName.StartsWith("impacket-", StringComparison.OrdinalIgnoreCase);
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (bool IsRoot, DateTime LastWriteUtc, long Length)> RootOwnedCache = new(StringComparer.Ordinal);
+
+    private static bool IsRootOwnedLinuxFileCached(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists) return false;
+            if (RootOwnedCache.TryGetValue(path, out var cached) &&
+                cached.LastWriteUtc == info.LastWriteTimeUtc &&
+                cached.Length == info.Length)
+            {
+                return cached.IsRoot;
+            }
+
+            var isRoot = IsRootOwnedLinuxFile(path);
+            if (RootOwnedCache.Count > 512)
+            {
+                RootOwnedCache.Clear();
+            }
+
+            RootOwnedCache[path] = (isRoot, info.LastWriteTimeUtc, info.Length);
+            return isRoot;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static bool IsRootOwnedLinuxFile(string path)
     {
         try
@@ -314,6 +344,7 @@ public sealed class WormLateralMovementGuard
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             };
+            psi.ArgumentList.Add("-L");
             psi.ArgumentList.Add("-c");
             psi.ArgumentList.Add("%u");
             psi.ArgumentList.Add("--");
@@ -326,7 +357,7 @@ public sealed class WormLateralMovementGuard
             }
 
             var errTask = proc.StandardError.ReadToEndAsync();
-            var output = proc.StandardOutput.ReadToEnd();
+            var outTask = proc.StandardOutput.ReadToEndAsync();
             if (!proc.WaitForExit(1500))
             {
                 try { proc.Kill(entireProcessTree: true); } catch { }
@@ -334,12 +365,32 @@ public sealed class WormLateralMovementGuard
             }
 
             _ = errTask.Wait(250);
+            var output = outTask.Wait(250) ? outTask.Result : string.Empty;
             return proc.ExitCode == 0 && string.Equals(output.Trim(), "0", StringComparison.Ordinal);
         }
         catch
         {
             return false;
         }
+    }
+
+    private static bool IsCanonicalTrustedInstallPath(string? processPath)
+    {
+        if (string.IsNullOrWhiteSpace(processPath))
+        {
+            return false;
+        }
+
+        var norm = processPath.Trim().Replace('/', '\\');
+        return norm.StartsWith(@"C:\Windows\", StringComparison.OrdinalIgnoreCase) ||
+               norm.StartsWith(@"C:\Program Files\", StringComparison.OrdinalIgnoreCase) ||
+               norm.StartsWith(@"C:\Program Files (x86)\", StringComparison.OrdinalIgnoreCase) ||
+               processPath.StartsWith("/usr/bin/", StringComparison.Ordinal) ||
+               processPath.StartsWith("/usr/sbin/", StringComparison.Ordinal) ||
+               processPath.StartsWith("/bin/", StringComparison.Ordinal) ||
+               processPath.StartsWith("/sbin/", StringComparison.Ordinal) ||
+               processPath.StartsWith("/Applications/", StringComparison.Ordinal) ||
+               processPath.StartsWith("/System/", StringComparison.Ordinal);
     }
 
     public static bool IsExcludedProcess(string? processName, string? processPath, bool isSignedTrustedBinary)
@@ -355,10 +406,19 @@ public sealed class WormLateralMovementGuard
             return false;
         }
 
-        // Never let an unsigned binary dropped in Temp/Downloads spoof an excluded process name (e.g. Temp\svchost.exe).
-        if (!isSignedTrustedBinary && IsTempOrDownloadsPath(processPath))
+        // Never let an unsigned binary outside canonical system/Program Files directories spoof
+        // an excluded process name (e.g. %LOCALAPPDATA%\svchost.exe or Desktop\chrome.exe).
+        if (!isSignedTrustedBinary)
         {
-            return false;
+            if (IsTempOrDownloadsPath(processPath))
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(processPath) && !IsCanonicalTrustedInstallPath(processPath))
+            {
+                return false;
+            }
         }
 
         return true;

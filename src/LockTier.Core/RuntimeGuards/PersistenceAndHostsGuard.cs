@@ -920,7 +920,8 @@ public sealed class PersistenceAndHostsGuard
         }
         catch (RegexMatchTimeoutException)
         {
-            return false;
+            // Fail closed on regex timeout for oversized/obfuscated persistence command lines.
+            return true;
         }
     }
 
