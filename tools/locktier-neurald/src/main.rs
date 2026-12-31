@@ -1196,9 +1196,14 @@ fn required_file<'a>(payload: &'a ManifestPayload, name: &str) -> Result<&'a Man
 }
 
 fn read_verified_file(bundle_dir: &Path, name: &str, entry: &ManifestFileEntry) -> Result<Vec<u8>, String> {
+    const MAX_BUNDLE_FILE_BYTES: u64 = 64 * 1024 * 1024;
+    if entry.bytes > MAX_BUNDLE_FILE_BYTES {
+        return Err(format!("manifest file {name} exceeds maximum supported size ({} bytes)", entry.bytes));
+    }
     let file_path = bundle_dir.join(name);
     check_no_symlink(&file_path)?;
-    let bytes = fs::read(&file_path).map_err(|e| format!("read {name}: {e}"))?;
+    let (bytes, _) = scanner::read_bounded_regular_file(&file_path.to_string_lossy(), entry.bytes)
+        .map_err(|e| format!("read {name}: {e}"))?;
     if bytes.len() as u64 != entry.bytes {
         return Err(format!("size mismatch for {name}: expected {}, got {}", entry.bytes, bytes.len()));
     }
@@ -1235,11 +1240,10 @@ fn verify_bundle(bundle_dir: &Path) -> Result<VerifiedBundle, String> {
     check_no_symlink(bundle_dir)?;
     let manifest_path = bundle_dir.join("manifest.json");
     check_no_symlink(&manifest_path)?;
-    let manifest_meta = fs::metadata(&manifest_path).map_err(|e| format!("stat manifest.json: {e}"))?;
-    if manifest_meta.len() > MAX_MANIFEST_BYTES {
-        return Err("manifest.json exceeds maximum supported size".to_string());
-    }
-    let raw = fs::read_to_string(&manifest_path).map_err(|e| format!("read manifest.json: {e}"))?;
+    let (manifest_bytes, _) =
+        scanner::read_bounded_regular_file(&manifest_path.to_string_lossy(), MAX_MANIFEST_BYTES)
+            .map_err(|e| format!("read manifest.json: {e}"))?;
+    let raw = String::from_utf8(manifest_bytes).map_err(|_| "manifest.json is not valid UTF-8".to_string())?;
     let signed: SignedManifest = serde_json::from_str(&raw).map_err(|e| format!("parse manifest.json: {e}"))?;
     if signed.signature_alg != "ECDSA-P256-SHA256" {
         return Err(format!("unsupported signatureAlg: {}", signed.signature_alg));
@@ -2910,9 +2914,15 @@ impl Engine {
                 .encoder
                 .run(ort::inputs!["input_ids" => ids_tensor, "feats" => feat_tensor])
                 .map_err(|e| format!("encoder run: {e}"))?;
+            if enc_out.len() < 1 {
+                return Err("encoder returned 0 outputs".to_string());
+            }
             let (_, emb_slice) = enc_out[0]
                 .try_extract_tensor::<f32>()
                 .map_err(|e| format!("extract embedding: {e}"))?;
+            if emb_slice.is_empty() {
+                return Err("encoder returned empty embedding tensor".to_string());
+            }
             emb_slice.to_vec()
         };
 
@@ -2954,11 +2964,15 @@ impl Engine {
                 .state_step
                 .run(ort::inputs!["embedding" => emb_tensor, "delta_t" => dt_tensor, "h_in" => h_tensor])
                 .map_err(|e| format!("state_step run: {e}"))?;
+            if st_out.len() < 4 {
+                return Err(format!("state_step returned {} outputs (expected 4)", st_out.len()));
+            }
             let (_, r) = st_out[0].try_extract_tensor::<f32>().map_err(|e| format!("risk: {e}"))?;
             let (_, f) = st_out[1].try_extract_tensor::<f32>().map_err(|e| format!("fam: {e}"))?;
             let (_, c) = st_out[2].try_extract_tensor::<f32>().map_err(|e| format!("conc: {e}"))?;
             let (_, ho) = st_out[3].try_extract_tensor::<f32>().map_err(|e| format!("h_out: {e}"))?;
-            (r[0], f.to_vec(), c.to_vec(), ho.to_vec())
+            let r0 = r.first().copied().ok_or_else(|| "state_step risk tensor was empty".to_string())?;
+            (r0, f.to_vec(), c.to_vec(), ho.to_vec())
         };
 
         let mut risk_score = sigmoid(risk_logit / temp);
@@ -2988,10 +3002,14 @@ impl Engine {
                     .state_step
                     .run(ort::inputs!["embedding" => ss_emb_tensor, "delta_t" => ss_dt_tensor, "h_in" => ss_h_tensor])
                     .map_err(|e| format!("single-shot state_step run: {e}"))?;
+                if st_out.len() < 3 {
+                    return Err(format!("single-shot state_step returned {} outputs (expected >= 3)", st_out.len()));
+                }
                 let (_, r) = st_out[0].try_extract_tensor::<f32>().map_err(|e| format!("ss risk: {e}"))?;
                 let (_, f) = st_out[1].try_extract_tensor::<f32>().map_err(|e| format!("ss fam: {e}"))?;
                 let (_, c) = st_out[2].try_extract_tensor::<f32>().map_err(|e| format!("ss conc: {e}"))?;
-                (r[0], f.to_vec(), c.to_vec())
+                let r0 = r.first().copied().ok_or_else(|| "single-shot risk tensor was empty".to_string())?;
+                (r0, f.to_vec(), c.to_vec())
             };
             let single_shot_risk = sigmoid(ss_risk_logit / temp);
             single_shot_risk_out = Some(single_shot_risk);

@@ -598,6 +598,15 @@ mod win_fs {
         c_alternate_file_name: [u16; 14],
     }
 
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_TAG_INFO_CLASS: u32 = 9;
+
+    #[repr(C)]
+    struct FileAttributeTagInfo {
+        file_attributes: u32,
+        reparse_tag: u32,
+    }
+
     #[link(name = "kernel32")]
     extern "system" {
         fn FindFirstFileW(
@@ -606,6 +615,47 @@ mod win_fs {
         ) -> *mut c_void;
         fn FindClose(h_find_file: *mut c_void) -> i32;
         fn GetFileType(h_file: *mut c_void) -> u32;
+        fn GetFileInformationByHandleEx(
+            h_file: *mut c_void,
+            file_information_class: u32,
+            lp_file_information: *mut c_void,
+            dw_buffer_size: u32,
+        ) -> i32;
+    }
+
+    pub(crate) fn open_flag_no_reparse() -> u32 {
+        FILE_FLAG_OPEN_REPARSE_POINT
+    }
+
+    /// Inspects the open handle's reparse attributes/tag without re-walking the path.
+    /// Returns Ok(true) if the handle is a benign reparse point (e.g. WOF compression) that
+    /// needs a normal open to read decompressed bytes, Ok(false) if not a reparse point,
+    /// or Err(...) if it is a disallowed symlink/junction or could not be inspected.
+    pub(crate) fn check_open_handle_reparse(file: &File) -> Result<bool, String> {
+        let handle = file.as_raw_handle() as *mut c_void;
+        let mut info = FileAttributeTagInfo {
+            file_attributes: 0,
+            reparse_tag: 0,
+        };
+        // SAFETY: `handle` is an open Win32 file handle and `info` is valid writable storage.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                FILE_ATTRIBUTE_TAG_INFO_CLASS,
+                (&mut info as *mut FileAttributeTagInfo).cast::<c_void>(),
+                std::mem::size_of::<FileAttributeTagInfo>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err("failed to inspect file handle reparse attributes".to_string());
+        }
+        if (info.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 {
+            return Ok(false);
+        }
+        if is_benign_reparse_tag(info.reparse_tag) {
+            return Ok(true);
+        }
+        Err("target path is a disallowed symbolic link or reparse point".to_string())
     }
 
     pub(crate) fn is_benign_reparse_tag(tag: u32) -> bool {
@@ -673,8 +723,9 @@ fn open_regular_disk_file(path: &Path, max_bytes: u64) -> Result<File, String> {
     #[cfg(target_os = "macos")]
     const O_NONBLOCK: i32 = 0x0004;
 
+    // Linux ARM/ARM64 asm-generic/fcntl.h: O_NOFOLLOW = 00100000 octal = 0x8000 (0x10000 is O_DIRECT).
     #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-    const O_NOFOLLOW: i32 = 0x10000;
+    const O_NOFOLLOW: i32 = 0x8000;
     #[cfg(all(
         target_os = "linux",
         not(any(target_arch = "aarch64", target_arch = "arm"))
@@ -710,10 +761,23 @@ fn open_regular_disk_file(path: &Path, max_bytes: u64) -> Result<File, String> {
 
 #[cfg(windows)]
 fn open_regular_disk_file(path: &Path, max_bytes: u64) -> Result<File, String> {
-    let file = OpenOptions::new()
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let probe = OpenOptions::new()
         .read(true)
+        .custom_flags(win_fs::open_flag_no_reparse())
         .open(path)
         .map_err(|e| format!("failed to open file: {e}"))?;
+    let is_benign_reparse = win_fs::check_open_handle_reparse(&probe)?;
+    let file = if is_benign_reparse {
+        drop(probe);
+        OpenOptions::new()
+            .read(true)
+            .open(path)
+            .map_err(|e| format!("failed to open file: {e}"))?
+    } else {
+        probe
+    };
     if !win_fs::is_disk_file_handle(&file) {
         return Err("target path is not a regular disk file".to_string());
     }
@@ -761,7 +825,15 @@ fn verify_signed_manifest(
 ) -> Result<Option<SignedAssetManifest>, String> {
     let manifest_path = dir.join("manifest.json");
     let sig_path = dir.join("manifest.json.sig");
-    if !manifest_path.exists() || !sig_path.exists() {
+    let manifest_missing = matches!(
+        fs::symlink_metadata(&manifest_path),
+        Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
+    );
+    let sig_missing = matches!(
+        fs::symlink_metadata(&sig_path),
+        Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
+    );
+    if manifest_missing || sig_missing {
         return Ok(None);
     }
     let (manifest_bytes, _) =
@@ -1248,6 +1320,9 @@ fn parse_pe_features(
         }
     }
 
+    const MAX_SECTION_ENTROPY_BYTES: usize = 8 * 1024 * 1024;
+    const MAX_TOTAL_ENTROPY_BYTES: usize = 64 * 1024 * 1024;
+    let mut total_entropy_bytes = 0usize;
     let mut max_end = 0usize;
     let mut max_ent = 0.0f32;
     for i in 0..num_sections.min(96) {
@@ -1289,9 +1364,14 @@ fn parse_pe_features(
                 if end > max_end {
                     max_end = end;
                 }
-                let ent = shannon_entropy(&bytes[raw_ptr..end]);
-                if ent > max_ent {
-                    max_ent = ent;
+                let remaining = MAX_TOTAL_ENTROPY_BYTES.saturating_sub(total_entropy_bytes);
+                let sample_len = (end - raw_ptr).min(MAX_SECTION_ENTROPY_BYTES).min(remaining);
+                if sample_len > 0 {
+                    total_entropy_bytes += sample_len;
+                    let ent = shannon_entropy(&bytes[raw_ptr..raw_ptr + sample_len]);
+                    if ent > max_ent {
+                        max_ent = ent;
+                    }
                 }
             }
         }
@@ -1331,6 +1411,9 @@ fn parse_elf_features(
         return;
     }
 
+    const MAX_SEG_ENTROPY_BYTES: usize = 8 * 1024 * 1024;
+    const MAX_TOTAL_ENTROPY_BYTES: usize = 64 * 1024 * 1024;
+    let mut total_entropy_bytes = 0usize;
     let mut max_ent = 0.0f32;
     for i in 0..phnum.min(64) {
         let Some(off) = i.checked_mul(phentsize).and_then(|d| phoff.checked_add(d)) else {
@@ -1354,9 +1437,14 @@ fn parse_elf_features(
             if p_type == 1 && p_filesz > 0 && p_offset < bytes.len() {
                 if let Some(seg_end) = p_offset.checked_add(p_filesz) {
                     let end = seg_end.min(bytes.len());
-                    let ent = shannon_entropy(&bytes[p_offset..end]);
-                    if ent > max_ent {
-                        max_ent = ent;
+                    let remaining = MAX_TOTAL_ENTROPY_BYTES.saturating_sub(total_entropy_bytes);
+                    let sample_len = (end - p_offset).min(MAX_SEG_ENTROPY_BYTES).min(remaining);
+                    if sample_len > 0 {
+                        total_entropy_bytes += sample_len;
+                        let ent = shannon_entropy(&bytes[p_offset..p_offset + sample_len]);
+                        if ent > max_ent {
+                            max_ent = ent;
+                        }
                     }
                 }
             }
