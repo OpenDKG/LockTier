@@ -170,7 +170,8 @@ $dotnetPrograms = @(
 )
 foreach ($extraDotnetExe in "locktier.exe", "LockTier.McpGuard.exe") {
     $cand = Join-Path $payloadOut $extraDotnetExe
-    if (Test-Path -LiteralPath $cand -PathType Leaf) {
+    $candDeps = [System.IO.Path]::ChangeExtension($cand, ".deps.json")
+    if ((Test-Path -LiteralPath $cand -PathType Leaf) -and (Test-Path -LiteralPath $candDeps -PathType Leaf)) {
         $dotnetPrograms += $cand
     }
 }
