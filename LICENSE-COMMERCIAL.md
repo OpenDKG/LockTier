@@ -18,6 +18,7 @@ This repository and distribution maintain a strict separation between free open-
    - Self-hosted Enterprise Fleet Dashboard, SSO/Azure/Sentinel connectors, and any additional modules marked `LicenseRef-Commercial`.
    - Pre-trained LockTier Neural ONNX model weights & calibration bundles are governed by [`docs/NEURAL_MODEL_LICENSE.md`](docs/NEURAL_MODEL_LICENSE.md) (free for Community & personal use; commercial redistribution requires M3VC FZE authorization).
    - Separate B2B consulting and 48-hour hardening audits are professional services contracted by M3VC FZE and do not alter the free `GPL-3.0-or-later` status of Community builds.
+3. **Dual-Licensing & Official Combined Releases (Sole Copyright Holder):** All original code in `OpenDKG/LockTier` is solely copyrighted by `a-51-50` (contributions require an equivalent rights grant). Building directly from the public `OpenDKG/LockTier` repository produces a pure `GPL-3.0-or-later` Community build with zero proprietary modules. Official pre-built GitHub Release binaries that include the compiled `LicenseRef-Commercial` overlay are dual-licensed by the copyright holder: users without a commercial key receive Community functionality free of charge, while commercial activation of Enterprise/Pro/Team modules is governed exclusively by this commercial license from **M3VC FZE** without imposing `GPL-3.0` obligations on the separate proprietary overlay.
 
 ## 2. License Grant
 
