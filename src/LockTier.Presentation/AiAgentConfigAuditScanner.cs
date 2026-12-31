@@ -241,6 +241,7 @@ public static class AiAgentConfigAuditScanner
     {
         var fn = Path.GetFileName(normalizedLowerPath);
         return fn is "opencode.json" or "opencode.jsonc" or ".aider.conf.yml" or "aider.conf.yml" or "mcp.json" or ".mcp.json"
+            or "claude_desktop_config.json" or "mcp_config.json" or "cline_mcp_settings.json"
             or ".env" or ".env.local" or "docker-compose.yml" or "docker-compose.yaml" or "compose.yml" or "compose.yaml"
             || normalizedLowerPath.Contains("/.claude/settings", StringComparison.Ordinal)
             || normalizedLowerPath.Contains("/.claude/hooks", StringComparison.Ordinal)
@@ -2813,7 +2814,7 @@ public static class AiAgentConfigAuditScanner
     {
         if (el.ValueKind == JsonValueKind.Object)
         {
-            foreach (var propName in new[] { "url", "serverUrl", "endpoint" })
+            foreach (var propName in new[] { "url", "serverUrl", "baseUrl", "endpoint" })
             {
                 if (el.TryGetProperty(propName, out var urlEl) && urlEl.ValueKind == JsonValueKind.String)
                 {
@@ -2944,15 +2945,33 @@ public static class AiAgentConfigAuditScanner
             sb.AppendLine("|---|---|---|---|---|---|");
             foreach (var f in enrichedAgent)
             {
-                sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"| `{f.RuleId}` | **{f.Severity.ToUpperInvariant()}** | `{f.OwaspAgenticId}` | `{f.OwaspMcpId}` | `{f.FilePath}` | ({f.Harness}) {f.Summary} |");
+                sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"| `{EscapeMarkdownTableCell(f.RuleId, insideCodeSpan: true)}` | **{EscapeMarkdownTableCell(f.Severity.ToUpperInvariant())}** | `{EscapeMarkdownTableCell(f.OwaspAgenticId, insideCodeSpan: true)}` | `{EscapeMarkdownTableCell(f.OwaspMcpId, insideCodeSpan: true)}` | `{EscapeMarkdownTableCell(f.FilePath, insideCodeSpan: true)}` | ({EscapeMarkdownTableCell(f.Harness)}) {EscapeMarkdownTableCell(f.Summary)} |");
             }
 
             foreach (var f in enrichedMcp)
             {
-                sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"| `MCP` | **{f.Severity.ToUpperInvariant()}** | `{f.OwaspAgenticId}` | `{f.OwaspMcpId}` | `{f.ConfigPath}` | {f.Indicator} — {f.Summary} |");
+                sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"| `MCP` | **{EscapeMarkdownTableCell(f.Severity.ToUpperInvariant())}** | `{EscapeMarkdownTableCell(f.OwaspAgenticId, insideCodeSpan: true)}` | `{EscapeMarkdownTableCell(f.OwaspMcpId, insideCodeSpan: true)}` | `{EscapeMarkdownTableCell(f.ConfigPath, insideCodeSpan: true)}` | {EscapeMarkdownTableCell(f.Indicator)} — {EscapeMarkdownTableCell(f.Summary)} |");
             }
         }
 
         return sb.ToString();
+    }
+
+    internal static string EscapeMarkdownTableCell(string? value, bool insideCodeSpan = false)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        var normalized = value
+            .Replace("\r\n", " ", StringComparison.Ordinal)
+            .Replace("\r", " ", StringComparison.Ordinal)
+            .Replace("\n", " ", StringComparison.Ordinal)
+            .Replace("|", "\\|", StringComparison.Ordinal);
+
+        return insideCodeSpan
+            ? normalized.Replace('`', '\'')
+            : normalized.Replace("`", "\\`", StringComparison.Ordinal);
     }
 }

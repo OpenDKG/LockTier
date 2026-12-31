@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using LockTier.Core;
+using LockTier.Core.RuntimeGuards;
 
 namespace LockTier.Presentation;
 
@@ -28,7 +29,8 @@ public sealed record ComplianceEvidenceInput(
     int VaultSecretCount,
     bool NeuralGuardOn = false,
     int? BlocksAllTime = null,
-    IReadOnlyList<string>? ExternalAttestationPaths = null);
+    IReadOnlyList<string>? ExternalAttestationPaths = null,
+    string? ExpectedExternalAttestationPublicKeySha256 = null);
 
 public sealed record ComplianceBundleResult(
     bool Succeeded,
@@ -165,7 +167,10 @@ public static class ComplianceEvidencePackBuilder
             var neuralGuardActive = input.NeuralGuardOn || input.ManagedPolicy.ForceNeuralGuardOn;
             var effectiveZeroTelemetry = ComputeEffectiveZeroTelemetry(input.ManagedPolicy);
             var (receiptsStatusJson, hasReceipts) = BuildReceiptsStatusJson(generatedUtc);
-            var verifiedExternalAttestations = LoadVerifiedExternalAttestations(input.ExternalAttestationPaths, out var externalAttestationError);
+            var verifiedExternalAttestations = LoadVerifiedExternalAttestations(
+                input.ExternalAttestationPaths,
+                input.ExpectedExternalAttestationPublicKeySha256,
+                out var externalAttestationError);
             if (externalAttestationError is not null)
             {
                 return new ComplianceBundleResult(false, string.Empty, string.Empty, externalAttestationError);
@@ -251,7 +256,7 @@ public static class ComplianceEvidencePackBuilder
 
             for (var i = 0; i < verifiedExternalAttestations.Count; i++)
             {
-                files[$"external-attestation-{i + 1}.json"] = verifiedExternalAttestations[i].RawJson;
+                files[$"external-attestation-{i + 1}.json"] = verifiedExternalAttestations[i].CanonicalJson;
             }
 
             var sumsBuilder = new StringBuilder();
@@ -375,12 +380,13 @@ public static class ComplianceEvidencePackBuilder
     }
 
     private sealed record VerifiedExternalAttestationEntry(
-        string RawJson,
+        string CanonicalJson,
         string PublicKeyFingerprintSha256,
         LockTier.Presentation.Verification.ExternalAttestationEnvelope Envelope);
 
     private static List<VerifiedExternalAttestationEntry> LoadVerifiedExternalAttestations(
         IReadOnlyList<string>? paths,
+        string? expectedPublicKeySha256,
         out string? error)
     {
         error = null;
@@ -392,11 +398,15 @@ public static class ComplianceEvidencePackBuilder
 
         const int maxExternalAttestations = 16;
         const int maxSingleAttestationBytes = 2 * 1024 * 1024;
+        const int maxCumulativeExternalAttestationBytes = 4 * 1024 * 1024;
         if (paths.Count > maxExternalAttestations)
         {
             error = $"Too many external attestation files ({paths.Count}; max {maxExternalAttestations}).";
             return list;
         }
+
+        long cumulativeRawBytes = 0;
+        long cumulativeCanonicalBytes = 0;
 
         foreach (var rawPath in paths)
         {
@@ -410,22 +420,72 @@ public static class ComplianceEvidencePackBuilder
                 return [];
             }
 
-            var info = new FileInfo(fullPath);
-            if (info.Length > maxSingleAttestationBytes)
+            var safeName = SanitizeEvidenceField(Path.GetFileName(fullPath), 80);
+            byte[] rawBytes;
+            using (var fs = RuntimeGuardFileSafety.TryOpenSafeReadStream(fullPath, maxSingleAttestationBytes, allowEmpty: false))
             {
-                error = $"External attestation '{SanitizeEvidenceField(Path.GetFileName(fullPath), 80)}' exceeds 2 MiB bundle attachment limit.";
-                return [];
+                if (fs is null)
+                {
+                    error = $"Refused to read external attestation '{safeName}': file is missing, empty, unsafe (symlink/FIFO/special file), or exceeds 2 MiB limit.";
+                    return [];
+                }
+
+                using var ms = new MemoryStream();
+                var buffer = new byte[65536];
+                long totalRead = 0;
+                int read;
+                while ((read = fs.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    totalRead += read;
+                    if (totalRead > maxSingleAttestationBytes)
+                    {
+                        error = $"External attestation '{safeName}' exceeds 2 MiB bundle attachment limit.";
+                        return [];
+                    }
+
+                    if (cumulativeRawBytes + totalRead > maxCumulativeExternalAttestationBytes)
+                    {
+                        error = $"Total attached external attestations exceed the 4 MiB cumulative bundle limit ({maxCumulativeExternalAttestationBytes} bytes).";
+                        return [];
+                    }
+
+                    ms.Write(buffer, 0, read);
+                }
+
+                rawBytes = ms.ToArray();
+                cumulativeRawBytes += rawBytes.Length;
             }
 
-            var rawJson = File.ReadAllText(fullPath, Encoding.UTF8);
-            var verify = LockTier.Presentation.Verification.ExternalReportAttester.VerifyAttestationJson(rawJson);
+            var rawJson = rawBytes.Length >= 3 && rawBytes[0] == 0xEF && rawBytes[1] == 0xBB && rawBytes[2] == 0xBF
+                ? Encoding.UTF8.GetString(rawBytes, 3, rawBytes.Length - 3)
+                : Encoding.UTF8.GetString(rawBytes);
+
+            var verify = LockTier.Presentation.Verification.ExternalReportAttester.VerifyAttestationJson(
+                rawJson,
+                originalReportSha256: null,
+                expectedPublicKeySha256: expectedPublicKeySha256);
             if (!verify.Verified || verify.Envelope is null)
             {
-                error = $"Refused to embed unverified external attestation '{SanitizeEvidenceField(Path.GetFileName(fullPath), 80)}': {verify.Detail}";
+                error = $"Refused to embed unverified external attestation '{safeName}': {verify.Detail}";
                 return [];
             }
 
-            list.Add(new VerifiedExternalAttestationEntry(rawJson, verify.PublicKeyFingerprintSha256, verify.Envelope));
+            var canonicalJson = LockTier.Presentation.Verification.ExternalReportAttester.SerializeJson(verify.Envelope);
+            var canonicalByteCount = Encoding.UTF8.GetByteCount(canonicalJson);
+            if (canonicalByteCount > maxSingleAttestationBytes)
+            {
+                error = $"External attestation '{safeName}' canonical JSON exceeds 2 MiB bundle attachment limit.";
+                return [];
+            }
+
+            cumulativeCanonicalBytes += canonicalByteCount;
+            if (cumulativeCanonicalBytes > maxCumulativeExternalAttestationBytes)
+            {
+                error = $"Total attached external attestations exceed the 4 MiB cumulative bundle limit ({maxCumulativeExternalAttestationBytes} bytes).";
+                return [];
+            }
+
+            list.Add(new VerifiedExternalAttestationEntry(canonicalJson, verify.PublicKeyFingerprintSha256, verify.Envelope));
         }
 
         return list;
@@ -891,6 +951,10 @@ public static class ComplianceEvidencePackBuilder
 
             using var attDoc = JsonDocument.Parse(attBytes);
             var root = attDoc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || McpStdioWrapperGuard.HasDuplicateJsonProperties(root))
+            {
+                return Fail("Attestation metadata is malformed or contains duplicate JSON keys.");
+            }
             if (!string.Equals(root.GetProperty("schema").GetString(), "locktier.attestation.v1", StringComparison.Ordinal) ||
                 !string.Equals(root.GetProperty("algorithm").GetString(), "ECDSA-P256-SHA256", StringComparison.Ordinal) ||
                 !string.Equals(root.GetProperty("signed_target").GetString(), "SHA256SUMS.txt", StringComparison.Ordinal))

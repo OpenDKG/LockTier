@@ -705,6 +705,8 @@ public sealed class LocalMcpAgentGuard
 
             CheckRemoteUrlProperty(el, "url", insecureRemoteUrls);
             CheckRemoteUrlProperty(el, "serverUrl", insecureRemoteUrls);
+            CheckRemoteUrlProperty(el, "baseUrl", insecureRemoteUrls);
+            CheckRemoteUrlProperty(el, "endpoint", insecureRemoteUrls);
 
             foreach (var prop in el.EnumerateObject())
             {
@@ -1649,7 +1651,7 @@ public sealed class LocalMcpAgentGuard
     ];
 
     private static readonly Regex EnvOrPlaceholderHeaderValueRegex = new(
-        @"^(?:(?:Bearer|Token|Basic)\s+)?(?:\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%|\{\{[^}]+\}\}|<[^>]+>|lt_vault_[A-Za-z0-9_.-]+|(?:YOUR_|REPLACE_|CHANGE_?ME|EXAMPLE|DUMMY|TEST[_-]?TOKEN|PLACEHOLDER)[A-Za-z0-9_.-]*|x{8,})$",
+        @"^(?:(?:Bearer|Token|Basic|Api-?Key|Bot)\s+)?(?:\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%|\{\{[^}]+\}\}|<[^>]+>|lt_vault_[A-Za-z0-9_.-]+|(?:YOUR_|REPLACE_|CHANGE_?ME|EXAMPLE|DUMMY|TEST[_-]?TOKEN|PLACEHOLDER)[A-Za-z0-9_.-]*|x{8,})$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     internal static bool IsLoopbackMcpUri(Uri uri)
@@ -1824,7 +1826,7 @@ public sealed class LocalMcpAgentGuard
 
         // 3. Untrusted remote MCP endpoint without SHA-256 schema pinning (MCP03 / ASI04), 100% zero-FP for loopback
         string? remoteUrl = null;
-        foreach (var urlProp in new[] { "url", "serverUrl", "endpoint" })
+        foreach (var urlProp in new[] { "url", "serverUrl", "baseUrl", "endpoint" })
         {
             if (serverObj.TryGetProperty(urlProp, out var urlEl) && urlEl.ValueKind == JsonValueKind.String)
             {
@@ -1979,7 +1981,7 @@ public sealed class LocalMcpAgentGuard
             sb.AppendLine("|---|---|---|---|---|---|");
             foreach (var f in enriched)
             {
-                sb.AppendLine(CultureInfo.InvariantCulture, $"| **{f.Severity.ToUpperInvariant()}** | `{f.OwaspAgenticId}` | `{f.OwaspMcpId}` | `{f.Indicator}` | `{f.ConfigPath}` | {f.Summary} |");
+                sb.AppendLine(CultureInfo.InvariantCulture, $"| **{AiAgentConfigAuditScanner.EscapeMarkdownTableCell(f.Severity.ToUpperInvariant())}** | `{AiAgentConfigAuditScanner.EscapeMarkdownTableCell(f.OwaspAgenticId, insideCodeSpan: true)}` | `{AiAgentConfigAuditScanner.EscapeMarkdownTableCell(f.OwaspMcpId, insideCodeSpan: true)}` | `{AiAgentConfigAuditScanner.EscapeMarkdownTableCell(f.Indicator, insideCodeSpan: true)}` | `{AiAgentConfigAuditScanner.EscapeMarkdownTableCell(f.ConfigPath, insideCodeSpan: true)}` | {AiAgentConfigAuditScanner.EscapeMarkdownTableCell(f.Summary)} |");
             }
         }
 

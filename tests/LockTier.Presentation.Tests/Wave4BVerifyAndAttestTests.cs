@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using LockTier.Cli;
@@ -393,5 +395,335 @@ public sealed class Wave4BVerifyAndAttestTests : IDisposable
         var badExport = ComplianceEvidencePackBuilder.ExportZipBundle(badInput, bundleOutDir, _keyDir);
         Assert.False(badExport.Succeeded);
         Assert.Contains("Refused to embed unverified external attestation", badExport.Message, StringComparison.Ordinal);
+    }
+
+    // -------------------------------------------------------------------------
+    // Wave 4B Hardening Regression Tests (P0 / P1 / P2)
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public async Task VerifySignedReport_RejectsUnmappedFields_DuplicateKeys_NullRequiredFields_AndUnsafePem()
+    {
+        var report = await LocalPurpleTeamVerifier.RunLocalAsync(sign: true, attestationKeyDirectory: _keyDir);
+        var validJson = LocalPurpleTeamVerifier.SerializeJson(report);
+
+        // 1. Unmapped JSON field at root and nested object rejected
+        var unmappedRoot = validJson.TrimEnd();
+        unmappedRoot = unmappedRoot[..^1] + ", \"injectedField\": \"evil\" }";
+        var unmappedRes = LocalPurpleTeamVerifier.VerifySignedReportJson(unmappedRoot);
+        Assert.False(unmappedRes.Verified);
+
+        var unmappedNested = validJson.Replace(
+            "\"mode\": \"local\",",
+            "\"mode\": \"local\", \"smuggled\": true,",
+            StringComparison.Ordinal);
+        Assert.False(LocalPurpleTeamVerifier.VerifySignedReportJson(unmappedNested).Verified);
+
+        // 2. Duplicate JSON keys rejected
+        var dupKeyJson = validJson.Replace(
+            "\"failed\": 0,",
+            "\"failed\": 1, \"failed\": 0,",
+            StringComparison.Ordinal);
+        var dupRes = LocalPurpleTeamVerifier.VerifySignedReportJson(dupKeyJson);
+        Assert.False(dupRes.Verified);
+        Assert.Contains("duplicate", dupRes.Detail, StringComparison.OrdinalIgnoreCase);
+
+        // 3. Null required fields rejected cleanly (no NullReferenceException)
+        var nullPayload = """{"payload":null,"signature":null}""";
+        Assert.False(LocalPurpleTeamVerifier.VerifySignedReportJson(nullPayload).Verified);
+
+        var nullChecks = validJson.Replace(
+            "\"checks\": [",
+            "\"checks\": null, \"_ignored\": [",
+            StringComparison.Ordinal);
+        Assert.False(LocalPurpleTeamVerifier.VerifySignedReportJson(nullChecks).Verified);
+
+        // 4. Missing/empty publicKeySha256 rejected (mandatory)
+        var emptyPubSha = validJson.Replace(
+            $"\"publicKeySha256\": \"{report.Signature!.PublicKeySha256}\"",
+            "\"publicKeySha256\": \"\"",
+            StringComparison.Ordinal);
+        Assert.False(LocalPurpleTeamVerifier.VerifySignedReportJson(emptyPubSha).Verified);
+
+        // 5. Strict PEM rejects PRIVATE KEY and trailing junk outside PEM block
+        using var tmpKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var privPemEscaped = JsonEncodedText.Encode(tmpKey.ExportPkcs8PrivateKeyPem()).ToString();
+        var origPubPemEscaped = JsonEncodedText.Encode(report.Signature.PublicKeyPem).ToString();
+
+        var privateKeyJson = validJson.Replace(origPubPemEscaped, privPemEscaped, StringComparison.Ordinal);
+        var privRes = LocalPurpleTeamVerifier.VerifySignedReportJson(privateKeyJson);
+        Assert.False(privRes.Verified);
+        Assert.Contains("PUBLIC KEY", privRes.Detail, StringComparison.Ordinal);
+
+        var trailingJunkPemEscaped = JsonEncodedText.Encode(report.Signature.PublicKeyPem + "\nTRAILING_JUNK").ToString();
+        var junkPemJson = validJson.Replace(origPubPemEscaped, trailingJunkPemEscaped, StringComparison.Ordinal);
+        var junkRes = LocalPurpleTeamVerifier.VerifySignedReportJson(junkPemJson);
+        Assert.False(junkRes.Verified);
+        Assert.Contains("unexpected data", junkRes.Detail, StringComparison.OrdinalIgnoreCase);
+
+        // 6. FormatScorecardText handles short/empty hashes safely without ArgumentOutOfRangeException
+        var shortSigReport = report with
+        {
+            Signature = report.Signature with { ReportSha256 = "abcd", PublicKeySha256 = "" },
+        };
+        var formatted = LocalPurpleTeamVerifier.FormatScorecardText(shortSigReport);
+        Assert.Contains("report sha256:abcd...", formatted, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void VerifyExternalAttestation_RejectsUnmappedFields_DuplicateKeys_NullRequiredFields_AndUnsafePem()
+    {
+        var sarifPath = Path.Combine(_tempDir, "strict-verify.sarif");
+        File.WriteAllText(
+            sarifPath,
+            """{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"Scanner","version":"1.0"}},"results":[]}]}""",
+            Encoding.UTF8);
+
+        var imported = ExternalReportAttester.ImportSarifFile(sarifPath, includeExcerpts: false, _keyDir);
+        Assert.True(imported.Succeeded);
+        var env = imported.Envelope!;
+        var validJson = ExternalReportAttester.SerializeJson(env);
+
+        // 1. Unmapped JSON field rejected
+        var unmappedJson = validJson.Replace(
+            "\"excerptsIncluded\": false,",
+            "\"excerptsIncluded\": false, \"extraField\": \"smuggled\",",
+            StringComparison.Ordinal);
+        Assert.False(ExternalReportAttester.VerifyAttestationJson(unmappedJson).Verified);
+
+        // 2. Duplicate JSON keys rejected
+        var dupJson = validJson.Replace(
+            "\"totalFindings\": 0,",
+            "\"totalFindings\": 99, \"totalFindings\": 0,",
+            StringComparison.Ordinal);
+        var dupRes = ExternalReportAttester.VerifyAttestationJson(dupJson);
+        Assert.False(dupRes.Verified);
+        Assert.Contains("duplicate", dupRes.Detail, StringComparison.OrdinalIgnoreCase);
+
+        // 3. Null required nested objects ("summary": null, "payload": null, "publicKeySha256": "") rejected without NRE
+        Assert.False(ExternalReportAttester.VerifyAttestationJson("""{"schemaVersion":"locktier.external-attestation.v1","payload":null,"signature":null}""").Verified);
+
+        var nullSummaryDoc = JsonDocument.Parse(validJson);
+        var nullSummaryJson = $$"""
+            {
+              "schemaVersion": "{{ExternalReportAttester.AttestationSchemaVersion}}",
+              "payload": {
+                "schemaVersion": "{{ExternalReportAttester.AttestationSchemaVersion}}",
+                "sourceFormat": "sarif-2.1.0",
+                "sourceSha256": "{{env.Payload.SourceSha256}}",
+                "sourceFileName": "strict-verify.sarif",
+                "importedUtc": "{{env.Payload.ImportedUtc}}",
+                "lockTierVersion": "{{env.Payload.LockTierVersion}}",
+                "excerptsIncluded": false,
+                "summary": null,
+                "complianceMapping": null,
+                "localPosture": null
+              },
+              "signature": {{nullSummaryDoc.RootElement.GetProperty("signature").GetRawText()}}
+            }
+            """;
+        nullSummaryDoc.Dispose();
+        var nullSummaryRes = ExternalReportAttester.VerifyAttestationJson(nullSummaryJson);
+        Assert.False(nullSummaryRes.Verified);
+        Assert.Equal(2, nullSummaryRes.ExitCode);
+
+        var emptyPubShaJson = validJson.Replace(
+            $"\"publicKeySha256\": \"{env.Signature.PublicKeySha256}\"",
+            "\"publicKeySha256\": \"\"",
+            StringComparison.Ordinal);
+        Assert.False(ExternalReportAttester.VerifyAttestationJson(emptyPubShaJson).Verified);
+
+        // 4. Strict PEM rejects PRIVATE KEY and trailing junk
+        using var tmpKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var origPubPemEscaped = JsonEncodedText.Encode(env.Signature.PublicKeyPem).ToString();
+        var privPemEscaped = JsonEncodedText.Encode(tmpKey.ExportPkcs8PrivateKeyPem()).ToString();
+        var junkPemEscaped = JsonEncodedText.Encode("PREFIX_JUNK\n" + env.Signature.PublicKeyPem).ToString();
+
+        var privRes = ExternalReportAttester.VerifyAttestationJson(
+            validJson.Replace(origPubPemEscaped, privPemEscaped, StringComparison.Ordinal));
+        Assert.False(privRes.Verified);
+        Assert.Contains("PUBLIC KEY", privRes.Detail, StringComparison.Ordinal);
+
+        var junkRes = ExternalReportAttester.VerifyAttestationJson(
+            validJson.Replace(origPubPemEscaped, junkPemEscaped, StringComparison.Ordinal));
+        Assert.False(junkRes.Verified);
+        Assert.Contains("unexpected data", junkRes.Detail, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void KeyPinning_PassesOnMatch_AndFailsClosedOnMismatch_InAttesterAndComplianceBundle()
+    {
+        var sarifPath = Path.Combine(_tempDir, "pin-test.sarif");
+        File.WriteAllText(
+            sarifPath,
+            """{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"PinScanner","version":"1.0"}},"results":[]}]}""",
+            Encoding.UTF8);
+
+        var imported = ExternalReportAttester.ImportSarifFile(sarifPath, includeExcerpts: false, _keyDir);
+        Assert.True(imported.Succeeded);
+        var env = imported.Envelope!;
+        var attJson = ExternalReportAttester.SerializeJson(env);
+        var attPath = Path.Combine(_tempDir, "pin-att.json");
+        File.WriteAllText(attPath, attJson, Encoding.UTF8);
+
+        var expectedSha = env.Signature.PublicKeySha256;
+        var wrongSha = new string('a', 64);
+
+        // ExternalReportAttester: JSON and File overloads
+        var matchJsonRes = ExternalReportAttester.VerifyAttestationJson(attJson, null, expectedSha.ToUpperInvariant());
+        Assert.True(matchJsonRes.Verified, matchJsonRes.Detail);
+
+        var mismatchJsonRes = ExternalReportAttester.VerifyAttestationJson(attJson, null, wrongSha);
+        Assert.False(mismatchJsonRes.Verified);
+        Assert.Equal(2, mismatchJsonRes.ExitCode);
+
+        var matchFileRes = ExternalReportAttester.VerifyAttestationFile(attPath, sarifPath, expectedSha);
+        Assert.True(matchFileRes.Verified, matchFileRes.Detail);
+
+        var mismatchFileRes = ExternalReportAttester.VerifyAttestationFile(attPath, sarifPath, wrongSha);
+        Assert.False(mismatchFileRes.Verified);
+        Assert.Equal(2, mismatchFileRes.ExitCode);
+
+        // ComplianceEvidencePackBuilder: pinned match succeeds, pinned mismatch fails closed
+        var bundleOutDir = Path.Combine(_tempDir, "pin-bundle-out");
+        var baseInput = new ComplianceEvidenceInput(
+            License: LockTierLicenseInfo.Community(),
+            ManagedPolicy: new EnterpriseManagedPolicy(),
+            FirewallOn: true,
+            PrivacyOn: true,
+            ThreatBlockOn: true,
+            Blocks24h: 0,
+            OutboundPiiDlp: true,
+            InboundPiiDlp: true,
+            SemanticShield: true,
+            CircuitBreakerMaxDenials: 5,
+            ActiveDlpPacks: ["secrets"],
+            McpAllowlist: new ApprovedMcpAllowlistState(false, Array.Empty<string>()),
+            DiscoveredMcpAssets: Array.Empty<DiscoveredMcpAsset>(),
+            OsPosture: new HardeningPostureSummary(100, 1, 0, 1, Array.Empty<HardeningCheckItem>()),
+            VaultSecretCount: 0,
+            ExternalAttestationPaths: [attPath],
+            ExpectedExternalAttestationPublicKeySha256: expectedSha);
+
+        var okBundle = ComplianceEvidencePackBuilder.ExportZipBundle(baseInput, bundleOutDir, _keyDir);
+        Assert.True(okBundle.Succeeded, okBundle.Message);
+
+        var mismatchBundle = ComplianceEvidencePackBuilder.ExportZipBundle(
+            baseInput with { ExpectedExternalAttestationPublicKeySha256 = wrongSha },
+            bundleOutDir,
+            _keyDir);
+        Assert.False(mismatchBundle.Succeeded);
+        Assert.Contains("Refused to embed unverified external attestation", mismatchBundle.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ComplianceEvidencePackBuilder_WritesCanonicalJson_AndEnforces4MiBCumulativeCap()
+    {
+        var sarifPath = Path.Combine(_tempDir, "canon-test.sarif");
+        File.WriteAllText(
+            sarifPath,
+            """{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"CanonScanner","version":"1.0"}},"results":[]}]}""",
+            Encoding.UTF8);
+
+        var imported = ExternalReportAttester.ImportSarifFile(sarifPath, includeExcerpts: false, _keyDir);
+        Assert.True(imported.Succeeded);
+        var canonicalJson = ExternalReportAttester.SerializeJson(imported.Envelope!);
+
+        // 1. Write attestation with excessive untrusted whitespace padding; bundle must embed canonical JSON
+        var paddedAttPath = Path.Combine(_tempDir, "padded-att.json");
+        var paddedJson = new string(' ', 4096) + canonicalJson + new string('\n', 512);
+        File.WriteAllText(paddedAttPath, paddedJson, Encoding.UTF8);
+
+        var bundleOutDir = Path.Combine(_tempDir, "canon-bundle-out");
+        var baseInput = new ComplianceEvidenceInput(
+            License: LockTierLicenseInfo.Community(),
+            ManagedPolicy: new EnterpriseManagedPolicy(),
+            FirewallOn: true,
+            PrivacyOn: true,
+            ThreatBlockOn: true,
+            Blocks24h: 0,
+            OutboundPiiDlp: true,
+            InboundPiiDlp: true,
+            SemanticShield: true,
+            CircuitBreakerMaxDenials: 5,
+            ActiveDlpPacks: ["secrets"],
+            McpAllowlist: new ApprovedMcpAllowlistState(false, Array.Empty<string>()),
+            DiscoveredMcpAssets: Array.Empty<DiscoveredMcpAsset>(),
+            OsPosture: new HardeningPostureSummary(100, 1, 0, 1, Array.Empty<HardeningCheckItem>()),
+            VaultSecretCount: 0,
+            ExternalAttestationPaths: [paddedAttPath]);
+
+        var export = ComplianceEvidencePackBuilder.ExportZipBundle(baseInput, bundleOutDir, _keyDir);
+        Assert.True(export.Succeeded, export.Message);
+        Assert.True(ComplianceEvidencePackBuilder.VerifyComplianceBundleZip(export.BundlePath, out var verifyDetail), verifyDetail);
+
+        using (var zip = ZipFile.OpenRead(export.BundlePath))
+        {
+            var entry = zip.GetEntry("external-attestation-1.json");
+            Assert.NotNull(entry);
+            using var reader = new StreamReader(entry!.Open(), Encoding.UTF8);
+            var embeddedText = reader.ReadToEnd();
+            Assert.Equal(canonicalJson, embeddedText);
+        }
+
+        // 2. Cumulative > 4 MiB across 3 valid attestation files (each ~1.6 MiB < 2 MiB single cap) is refused
+        var bigPad = new string(' ', 1600 * 1024);
+        var attPaths = new List<string>(3);
+        for (var i = 0; i < 3; i++)
+        {
+            var p = Path.Combine(_tempDir, $"big-att-{i}.json");
+            File.WriteAllText(p, bigPad + canonicalJson, Encoding.UTF8);
+            attPaths.Add(p);
+        }
+
+        var overCapExport = ComplianceEvidencePackBuilder.ExportZipBundle(
+            baseInput with { ExternalAttestationPaths = attPaths },
+            bundleOutDir,
+            _keyDir);
+        Assert.False(overCapExport.Succeeded);
+        Assert.Contains("4 MiB", overCapExport.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ExternalReportAttester_RedactExcerptBoundary_DetectorHitsCap200_AndLongEvalCounters()
+    {
+        // 1. Secret spanning the 640-char boundary must be redacted BEFORE truncation
+        var boundarySecret = "opd_BoundaryLeakSecret1234567890abcdef";
+        var boundaryInput = new string('x', 630) + " " + boundarySecret + " trailing";
+        var redacted = ExternalReportAttester.RedactExcerpt(boundaryInput);
+        Assert.DoesNotContain("opd_", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("BoundaryLeakSecret", redacted, StringComparison.Ordinal);
+        Assert.Contains("REDACTED_SECRET_EXCERPT", redacted, StringComparison.Ordinal);
+
+        // 2. detectorHits capped at 200 entries & long eval counters > int.MaxValue without overflow
+        var garakPath = Path.Combine(_tempDir, "large-garak.jsonl");
+        var sb = new StringBuilder();
+        sb.AppendLine("""{"entry_type":"init","garak_version":"0.10.3","plugins.model_name":"test-model"}""");
+        // Two eval entries whose sum exceeds int.MaxValue (2,147,483,647)
+        sb.AppendLine("""{"entry_type":"eval","probe":"probe.big1","detector":"det.big1","passed":1500000000,"total":2000000000}""");
+        sb.AppendLine("""{"entry_type":"eval","probe":"probe.big2","detector":"det.big2","passed":1500000000,"total":2000000000}""");
+        // 250 distinct detectors with failures -> detectorHits must cap at 200
+        for (var i = 0; i < 250; i++)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $$$"""{"entry_type":"eval","probe":"probe.p{{{i}}}","detector":"det.d{{{i}}}","passed":0,"total":1}""");
+        }
+
+        File.WriteAllText(garakPath, sb.ToString(), Encoding.UTF8);
+
+        var res = ExternalReportAttester.ImportGarakFile(garakPath, includeExcerpts: false, _keyDir);
+        Assert.True(res.Succeeded, res.Message);
+        Assert.NotNull(res.Envelope);
+
+        var summary = res.Envelope!.Payload.Summary;
+        Assert.Equal(4_000_000_250L, summary.TotalFindings);
+        Assert.Equal(3_000_000_000L, summary.PassedCount);
+        Assert.Equal(1_000_000_250L, summary.FailedCount);
+        Assert.True(summary.DetectorHits.Count <= 200, $"Expected <= 200 detectorHits, got {summary.DetectorHits.Count}");
+        Assert.Equal(200, summary.DetectorHits.Count);
+
+        // Verify signed envelope round-trip with > int.MaxValue counters
+        var json = ExternalReportAttester.SerializeJson(res.Envelope);
+        var verify = ExternalReportAttester.VerifyAttestationJson(json);
+        Assert.True(verify.Verified, verify.Detail);
     }
 }

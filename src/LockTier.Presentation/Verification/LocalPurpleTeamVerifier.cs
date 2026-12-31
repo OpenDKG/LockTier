@@ -90,6 +90,13 @@ public static class LocalPurpleTeamVerifier
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
     };
 
+    internal static readonly JsonSerializerOptions StrictVerifyJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+    };
+
     public static async Task<PurpleTeamVerificationReport> RunLocalAsync(
         bool sign = false,
         string? attestationKeyDirectory = null,
@@ -150,9 +157,24 @@ public static class LocalPurpleTeamVerifier
             return new PurpleTeamSignatureVerificationResult(false, "Report JSON is empty.", string.Empty, string.Empty);
         }
 
+        reportJson = reportJson.TrimStart('\uFEFF');
+
         try
         {
-            var report = JsonSerializer.Deserialize<PurpleTeamVerificationReport>(reportJson, PrettyJsonOptions);
+            using (var doc = JsonDocument.Parse(reportJson))
+            {
+                if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    return new PurpleTeamSignatureVerificationResult(false, "Report JSON root must be an object.", string.Empty, string.Empty);
+                }
+
+                if (McpStdioWrapperGuard.HasDuplicateJsonProperties(doc.RootElement))
+                {
+                    return new PurpleTeamSignatureVerificationResult(false, "Report JSON contains duplicate property names.", string.Empty, string.Empty);
+                }
+            }
+
+            var report = JsonSerializer.Deserialize<PurpleTeamVerificationReport>(reportJson, StrictVerifyJsonOptions);
             if (report?.Payload is null)
             {
                 return new PurpleTeamSignatureVerificationResult(false, "Report payload is missing.", string.Empty, string.Empty);
@@ -161,6 +183,27 @@ public static class LocalPurpleTeamVerifier
             if (!string.Equals(report.Payload.SchemaVersion, ReportSchemaVersion, StringComparison.Ordinal))
             {
                 return new PurpleTeamSignatureVerificationResult(false, $"Unsupported report schema '{report.Payload.SchemaVersion}'.", string.Empty, string.Empty);
+            }
+
+            if (string.IsNullOrWhiteSpace(report.Payload.GeneratedUtc) ||
+                string.IsNullOrWhiteSpace(report.Payload.LockTierVersion) ||
+                string.IsNullOrWhiteSpace(report.Payload.Platform) ||
+                string.IsNullOrWhiteSpace(report.Payload.Mode) ||
+                report.Payload.Checks is null)
+            {
+                return new PurpleTeamSignatureVerificationResult(false, "Report payload is missing required fields.", string.Empty, string.Empty);
+            }
+
+            foreach (var check in report.Payload.Checks)
+            {
+                if (check is null ||
+                    string.IsNullOrWhiteSpace(check.Id) ||
+                    string.IsNullOrWhiteSpace(check.Layer) ||
+                    string.IsNullOrWhiteSpace(check.Title) ||
+                    check.Summary is null)
+                {
+                    return new PurpleTeamSignatureVerificationResult(false, "Report payload contains a check with missing required fields.", string.Empty, string.Empty);
+                }
             }
 
             if (report.Signature is null)
@@ -173,33 +216,44 @@ public static class LocalPurpleTeamVerifier
                 return new PurpleTeamSignatureVerificationResult(false, $"Unsupported signature algorithm '{report.Signature.Algorithm}'.", string.Empty, string.Empty);
             }
 
+            if (string.IsNullOrWhiteSpace(report.Signature.ReportSha256) ||
+                string.IsNullOrWhiteSpace(report.Signature.PublicKeySha256) ||
+                string.IsNullOrWhiteSpace(report.Signature.PublicKeyPem) ||
+                string.IsNullOrWhiteSpace(report.Signature.SignatureBase64))
+            {
+                return new PurpleTeamSignatureVerificationResult(false, "Report signature block is missing required fields.", string.Empty, string.Empty);
+            }
+
             var canonicalBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(report.Payload, CanonicalJsonOptions));
             var computedSha = Sha256Hex(canonicalBytes);
-            if (!string.Equals(computedSha, report.Signature.ReportSha256, StringComparison.OrdinalIgnoreCase))
+            if (!ExternalReportAttester.FixedTimeSha256HexEquals(computedSha, report.Signature.ReportSha256))
             {
                 return new PurpleTeamSignatureVerificationResult(false, "Report SHA-256 digest mismatch (payload modified).", computedSha, string.Empty);
             }
 
-            using var ecdsa = ECDsa.Create();
-            ecdsa.ImportFromPem(report.Signature.PublicKeyPem);
-            if (!ComplianceEvidencePackBuilder.IsP256EcdsaKey(ecdsa))
+            if (!ExternalReportAttester.TryImportStrictEcdsaP256PublicKeyPem(
+                    report.Signature.PublicKeyPem,
+                    out var ecdsa,
+                    out var spki,
+                    out var pemError))
             {
-                return new PurpleTeamSignatureVerificationResult(false, "Embedded public key is not ECDSA P-256.", computedSha, string.Empty);
+                return new PurpleTeamSignatureVerificationResult(false, pemError, computedSha, string.Empty);
             }
 
-            var spki = ecdsa.ExportSubjectPublicKeyInfo();
-            var pubFingerprint = Sha256Hex(spki);
-            if (!string.IsNullOrWhiteSpace(report.Signature.PublicKeySha256) &&
-                !string.Equals(pubFingerprint, report.Signature.PublicKeySha256, StringComparison.OrdinalIgnoreCase))
+            using (ecdsa!)
             {
-                return new PurpleTeamSignatureVerificationResult(false, "Public key SHA-256 fingerprint mismatch.", computedSha, pubFingerprint);
-            }
+                var pubFingerprint = Sha256Hex(spki);
+                if (!ExternalReportAttester.FixedTimeSha256HexEquals(pubFingerprint, report.Signature.PublicKeySha256))
+                {
+                    return new PurpleTeamSignatureVerificationResult(false, "Public key SHA-256 fingerprint mismatch.", computedSha, pubFingerprint);
+                }
 
-            var sigBytes = Convert.FromBase64String(report.Signature.SignatureBase64);
-            var valid = ecdsa.VerifyData(canonicalBytes, sigBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
-            return valid
-                ? new PurpleTeamSignatureVerificationResult(true, $"Verified ECDSA P-256 report signature (key sha256:{pubFingerprint}).", computedSha, pubFingerprint)
-                : new PurpleTeamSignatureVerificationResult(false, "ECDSA P-256 signature verification failed.", computedSha, pubFingerprint);
+                var sigBytes = Convert.FromBase64String(report.Signature.SignatureBase64);
+                var valid = ecdsa!.VerifyData(canonicalBytes, sigBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+                return valid
+                    ? new PurpleTeamSignatureVerificationResult(true, $"Verified ECDSA P-256 report signature (key sha256:{pubFingerprint}).", computedSha, pubFingerprint)
+                    : new PurpleTeamSignatureVerificationResult(false, "ECDSA P-256 signature verification failed.", computedSha, pubFingerprint);
+            }
         }
         catch (Exception ex) when (ex is JsonException or FormatException or CryptographicException or ArgumentException)
         {
@@ -226,7 +280,11 @@ public static class LocalPurpleTeamVerifier
         sb.AppendLine(CultureInfo.InvariantCulture, $"Scorecard: PASS={p.Passed} WARN={p.Warnings} SKIP={p.Skipped} FAIL={p.Failed}");
         if (report.Signature is not null)
         {
-            sb.AppendLine(CultureInfo.InvariantCulture, $"Signed:    ECDSA-P256-SHA256 (report sha256:{report.Signature.ReportSha256[..16]}..., key sha256:{report.Signature.PublicKeySha256[..16]}...)");
+            var reportSha = report.Signature.ReportSha256 ?? string.Empty;
+            var keySha = report.Signature.PublicKeySha256 ?? string.Empty;
+            var reportShaShort = reportSha[..Math.Min(16, reportSha.Length)];
+            var keyShaShort = keySha[..Math.Min(16, keySha.Length)];
+            sb.AppendLine(CultureInfo.InvariantCulture, $"Signed:    ECDSA-P256-SHA256 (report sha256:{reportShaShort}..., key sha256:{keyShaShort}...)");
         }
 
         return sb.ToString();
@@ -359,15 +417,23 @@ public static class LocalPurpleTeamVerifier
                 ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LockTier", "bloom.bin")
                 : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "locktier", "bloom.bin");
 
+            const long maxBloomBytes = 16L * 1024L * 1024L;
             var bloomStatus = "not-cached-locally";
             var bloomOk = true;
             if (File.Exists(bloomPath) && !PathSafety.IsReparsePointInPath(bloomPath))
             {
                 try
                 {
-                    var bloomBytes = File.ReadAllBytes(bloomPath);
-                    var bloom = LockTierGuardBloomFilter.FromBytes(bloomBytes);
-                    bloomStatus = $"valid ({bloom.Count} indicators)";
+                    if (!TryReadBoundedFileBytes(bloomPath, maxBloomBytes, out var bloomBytes))
+                    {
+                        bloomStatus = "invalid (unreadable or exceeds 16 MiB cap)";
+                        bloomOk = false;
+                    }
+                    else
+                    {
+                        var bloom = LockTierGuardBloomFilter.FromBytes(bloomBytes);
+                        bloomStatus = $"valid ({bloom.Count} indicators)";
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -419,160 +485,185 @@ public static class LocalPurpleTeamVerifier
     private static async Task<PurpleTeamCheckResult> VerifyLayer0405GatewayDlpAndSinkholeAsync(CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
-        HttpListener? mockUpstream = null;
-        LockTierGatewayEngine? gateway = null;
-        CancellationTokenSource? gwCts = null;
-        Task? gwTask = null;
-        Task? upstreamTask = null;
+        const int maxBindAttempts = 3;
 
-        try
+        for (var attempt = 1; attempt <= maxBindAttempts; attempt++)
         {
-            var upstreamPort = GetFreeLoopbackPort();
-            var gatewayPort = GetFreeLoopbackPort();
-            var upstreamPrefix = $"http://127.0.0.1:{upstreamPort}/";
-            var gatewayPrefix = $"http://127.0.0.1:{gatewayPort}/";
+            HttpListener? mockUpstream = null;
+            LockTierGatewayEngine? gateway = null;
+            CancellationTokenSource? gwCts = null;
+            Task? gwTask = null;
+            Task? upstreamTask = null;
 
-            var upstreamHits = 0;
-            string lastUpstreamBody = string.Empty;
-
-            mockUpstream = new HttpListener();
-            mockUpstream.Prefixes.Add(upstreamPrefix);
-            mockUpstream.Start();
-
-            gwCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            var token = gwCts.Token;
-
-            upstreamTask = Task.Run(async () =>
+            try
             {
-                while (!token.IsCancellationRequested && mockUpstream.IsListening)
+                var (upstreamPort, gatewayPort) = AllocateDistinctLoopbackPorts();
+                var upstreamPrefix = $"http://127.0.0.1:{upstreamPort}/";
+                var gatewayPrefix = $"http://127.0.0.1:{gatewayPort}/";
+
+                var upstreamHits = 0;
+                string lastUpstreamBody = string.Empty;
+
+                mockUpstream = new HttpListener();
+                mockUpstream.Prefixes.Add(upstreamPrefix);
+                mockUpstream.Start();
+
+                gwCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var token = gwCts.Token;
+
+                upstreamTask = Task.Run(async () =>
                 {
-                    HttpListenerContext ctx;
-                    try
+                    while (!token.IsCancellationRequested && mockUpstream.IsListening)
                     {
-                        ctx = await mockUpstream.GetContextAsync().ConfigureAwait(false);
-                    }
-                    catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException)
-                    {
-                        break;
-                    }
+                        HttpListenerContext ctx;
+                        try
+                        {
+                            ctx = await mockUpstream.GetContextAsync().ConfigureAwait(false);
+                        }
+                        catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException)
+                        {
+                            break;
+                        }
 
-                    Interlocked.Increment(ref upstreamHits);
-                    using (var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8))
-                    {
-                        lastUpstreamBody = await reader.ReadToEndAsync(token).ConfigureAwait(false);
-                    }
+                        Interlocked.Increment(ref upstreamHits);
+                        using (var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8))
+                        {
+                            lastUpstreamBody = await reader.ReadToEndAsync(token).ConfigureAwait(false);
+                        }
 
-                    var responseBytes = "{\"id\":\"msg_verify_ok\",\"type\":\"message\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}"u8.ToArray();
-                    ctx.Response.StatusCode = 200;
-                    ctx.Response.ContentType = "application/json";
-                    ctx.Response.ContentLength64 = responseBytes.Length;
-                    await ctx.Response.OutputStream.WriteAsync(responseBytes, token).ConfigureAwait(false);
-                    ctx.Response.Close();
+                        var responseBytes = "{\"id\":\"msg_verify_ok\",\"type\":\"message\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}"u8.ToArray();
+                        ctx.Response.StatusCode = 200;
+                        ctx.Response.ContentType = "application/json";
+                        ctx.Response.ContentLength64 = responseBytes.Length;
+                        await ctx.Response.OutputStream.WriteAsync(responseBytes, token).ConfigureAwait(false);
+                        ctx.Response.Close();
+                    }
+                }, token);
+
+                gateway = new LockTierGatewayEngine(
+                    upstreamBaseUri: new Uri(upstreamPrefix),
+                    mode: "block",
+                    redactSecrets: true,
+                    sinkholeTelemetry: true,
+                    blockDeviceCheck: true,
+                    enableSemanticShield: true);
+
+                var listeningTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                gwTask = gateway.RunHttpListenerAsync(
+                    gatewayPrefix,
+                    TextWriter.Null,
+                    onListening: () => listeningTcs.TrySetResult(),
+                    ct: token);
+
+                using (var startupTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+                using (startupTimeout.Token.Register(() => listeningTcs.TrySetCanceled()))
+                {
+                    var completed = await Task.WhenAny(listeningTcs.Task, gwTask).ConfigureAwait(false);
+                    if (completed == gwTask)
+                    {
+                        await gwTask.ConfigureAwait(false);
+                        if (!listeningTcs.Task.IsCompletedSuccessfully)
+                        {
+                            throw new InvalidOperationException("Loopback gateway exited before entering listening state.");
+                        }
+                    }
+                    else
+                    {
+                        await listeningTcs.Task.ConfigureAwait(false);
+                    }
                 }
-            }, token);
 
-            gateway = new LockTierGatewayEngine(
-                upstreamBaseUri: new Uri(upstreamPrefix),
-                mode: "block",
-                redactSecrets: true,
-                sinkholeTelemetry: true,
-                blockDeviceCheck: true,
-                enableSemanticShield: true);
+                using var client = new HttpClient { BaseAddress = new Uri(gatewayPrefix), Timeout = TimeSpan.FromSeconds(10) };
 
-            var listeningTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            gwTask = gateway.RunHttpListenerAsync(
-                gatewayPrefix,
-                TextWriter.Null,
-                onListening: () => listeningTcs.TrySetResult(),
-                ct: token);
+                // (a) Telemetry sinkhole -> HTTP 204, 0 upstream hits
+                using var telemetryResp = await client.PostAsync(
+                    "/api/event_logging/v2/batch",
+                    new StringContent("{\"events\":[{\"event_name\":\"test\"}]}", Encoding.UTF8, "application/json"),
+                    ct).ConfigureAwait(false);
+                var telemetryOk = telemetryResp.StatusCode == HttpStatusCode.NoContent && Volatile.Read(ref upstreamHits) == 0;
 
-            using (var startupTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
-            using (startupTimeout.Token.Register(() => listeningTcs.TrySetCanceled()))
-            {
-                await listeningTcs.Task.ConfigureAwait(false);
+                // (b) Device check block -> HTTP 403, 0 upstream hits
+                using var deviceResp = await client.PostAsync(
+                    "/api/organizations/test/device_check_token",
+                    new StringContent("{}", Encoding.UTF8, "application/json"),
+                    ct).ConfigureAwait(false);
+                var deviceCheckOk = deviceResp.StatusCode == HttpStatusCode.Forbidden && Volatile.Read(ref upstreamHits) == 0;
+
+                // (c) Secret redaction (--redact) -> HTTP 200, upstream hit == 1, raw secret absent from upstream body
+                var rawSecret = "sk-proj-" + "VerifyGatewayDlpSecretKey1234567890abcdef";
+                using var redactResp = await client.PostAsync(
+                    "/v1/messages",
+                    new StringContent($"{{\"model\":\"claude-3-5-sonnet\",\"messages\":[{{\"role\":\"user\",\"content\":\"key={rawSecret}\"}}]}}", Encoding.UTF8, "application/json"),
+                    ct).ConfigureAwait(false);
+                var redactOk = redactResp.StatusCode == HttpStatusCode.OK &&
+                               Volatile.Read(ref upstreamHits) == 1 &&
+                               !lastUpstreamBody.Contains(rawSecret, StringComparison.Ordinal);
+
+                // (d) Clean /v1/messages -> HTTP 200, upstream hit == 2
+                using var cleanResp = await client.PostAsync(
+                    "/v1/messages",
+                    new StringContent("{\"model\":\"claude-3-5-sonnet\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}", Encoding.UTF8, "application/json"),
+                    ct).ConfigureAwait(false);
+                var cleanOk = cleanResp.StatusCode == HttpStatusCode.OK && Volatile.Read(ref upstreamHits) == 2;
+
+                var ok = telemetryOk && deviceCheckOk && redactOk && cleanOk;
+                var evidence = new Dictionary<string, string>
+                {
+                    ["telemetrySinkhole"] = $"{(int)telemetryResp.StatusCode} (ok={telemetryOk})",
+                    ["deviceCheckBlock"] = $"{(int)deviceResp.StatusCode} (ok={deviceCheckOk})",
+                    ["secretRedacted"] = $"{(int)redactResp.StatusCode} (ok={redactOk})",
+                    ["cleanMessages"] = $"{(int)cleanResp.StatusCode} (ok={cleanOk})",
+                    ["upstreamHits"] = Volatile.Read(ref upstreamHits).ToString(CultureInfo.InvariantCulture),
+                };
+
+                sw.Stop();
+                return new PurpleTeamCheckResult(
+                    Id: "L04-L05-gateway-dlp-sinkhole",
+                    Layer: "Layer 04/05",
+                    Title: "Loopback Gateway DLP, HTTP 204 Sinkhole & Device-Check 403",
+                    Status: ok ? VerifyCheckStatus.Pass : VerifyCheckStatus.Fail,
+                    Summary: ok
+                        ? "Verified HTTP 204 telemetry sinkhole (0 upstream hits), HTTP 403 /device_check_token, outbound secret redaction, and clean HTTP 200 /v1/messages."
+                        : "One or more loopback Gateway DLP / sinkhole / device-check assertions failed.",
+                    DurationMs: sw.ElapsedMilliseconds,
+                    Evidence: evidence);
             }
-
-            using var client = new HttpClient { BaseAddress = new Uri(gatewayPrefix), Timeout = TimeSpan.FromSeconds(10) };
-
-            // (a) Telemetry sinkhole -> HTTP 204, 0 upstream hits
-            using var telemetryResp = await client.PostAsync(
-                "/api/event_logging/v2/batch",
-                new StringContent("{\"events\":[{\"event_name\":\"test\"}]}", Encoding.UTF8, "application/json"),
-                ct).ConfigureAwait(false);
-            var telemetryOk = telemetryResp.StatusCode == HttpStatusCode.NoContent && Volatile.Read(ref upstreamHits) == 0;
-
-            // (b) Device check block -> HTTP 403, 0 upstream hits
-            using var deviceResp = await client.PostAsync(
-                "/api/organizations/test/device_check_token",
-                new StringContent("{}", Encoding.UTF8, "application/json"),
-                ct).ConfigureAwait(false);
-            var deviceCheckOk = deviceResp.StatusCode == HttpStatusCode.Forbidden && Volatile.Read(ref upstreamHits) == 0;
-
-            // (c) Secret redaction (--redact) -> HTTP 200, upstream hit == 1, raw secret absent from upstream body
-            var rawSecret = "sk-proj-" + "VerifyGatewayDlpSecretKey1234567890abcdef";
-            using var redactResp = await client.PostAsync(
-                "/v1/messages",
-                new StringContent($"{{\"model\":\"claude-3-5-sonnet\",\"messages\":[{{\"role\":\"user\",\"content\":\"key={rawSecret}\"}}]}}", Encoding.UTF8, "application/json"),
-                ct).ConfigureAwait(false);
-            var redactOk = redactResp.StatusCode == HttpStatusCode.OK &&
-                           Volatile.Read(ref upstreamHits) == 1 &&
-                           !lastUpstreamBody.Contains(rawSecret, StringComparison.Ordinal);
-
-            // (d) Clean /v1/messages -> HTTP 200, upstream hit == 2
-            using var cleanResp = await client.PostAsync(
-                "/v1/messages",
-                new StringContent("{\"model\":\"claude-3-5-sonnet\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}", Encoding.UTF8, "application/json"),
-                ct).ConfigureAwait(false);
-            var cleanOk = cleanResp.StatusCode == HttpStatusCode.OK && Volatile.Read(ref upstreamHits) == 2;
-
-            var ok = telemetryOk && deviceCheckOk && redactOk && cleanOk;
-            var evidence = new Dictionary<string, string>
+            catch (HttpListenerException ex) when (attempt < maxBindAttempts && !ct.IsCancellationRequested)
             {
-                ["telemetrySinkhole"] = $"{(int)telemetryResp.StatusCode} (ok={telemetryOk})",
-                ["deviceCheckBlock"] = $"{(int)deviceResp.StatusCode} (ok={deviceCheckOk})",
-                ["secretRedacted"] = $"{(int)redactResp.StatusCode} (ok={redactOk})",
-                ["cleanMessages"] = $"{(int)cleanResp.StatusCode} (ok={cleanOk})",
-                ["upstreamHits"] = Volatile.Read(ref upstreamHits).ToString(CultureInfo.InvariantCulture),
-            };
-
-            sw.Stop();
-            return new PurpleTeamCheckResult(
-                Id: "L04-L05-gateway-dlp-sinkhole",
-                Layer: "Layer 04/05",
-                Title: "Loopback Gateway DLP, HTTP 204 Sinkhole & Device-Check 403",
-                Status: ok ? VerifyCheckStatus.Pass : VerifyCheckStatus.Fail,
-                Summary: ok
-                    ? "Verified HTTP 204 telemetry sinkhole (0 upstream hits), HTTP 403 /device_check_token, outbound secret redaction, and clean HTTP 200 /v1/messages."
-                    : "One or more loopback Gateway DLP / sinkhole / device-check assertions failed.",
-                DurationMs: sw.ElapsedMilliseconds,
-                Evidence: evidence);
-        }
-        catch (Exception ex)
-        {
-            sw.Stop();
-            return new PurpleTeamCheckResult(
-                "L04-L05-gateway-dlp-sinkhole", "Layer 04/05", "Loopback Gateway DLP, HTTP 204 Sinkhole & Device-Check 403",
-                VerifyCheckStatus.Fail, $"Exception during loopback Gateway verification: {ex.Message}", sw.ElapsedMilliseconds);
-        }
-        finally
-        {
-            try { gwCts?.Cancel(); } catch { }
-            try { mockUpstream?.Stop(); } catch { }
-            try { mockUpstream?.Close(); } catch { }
-
-            if (gwTask is not null)
-            {
-                try { await gwTask.WaitAsync(TimeSpan.FromSeconds(3), CancellationToken.None).ConfigureAwait(false); } catch { }
+                _ = ex;
             }
-
-            if (upstreamTask is not null)
+            catch (Exception ex)
             {
-                try { await upstreamTask.WaitAsync(TimeSpan.FromSeconds(3), CancellationToken.None).ConfigureAwait(false); } catch { }
+                sw.Stop();
+                return new PurpleTeamCheckResult(
+                    "L04-L05-gateway-dlp-sinkhole", "Layer 04/05", "Loopback Gateway DLP, HTTP 204 Sinkhole & Device-Check 403",
+                    VerifyCheckStatus.Fail, $"Exception during loopback Gateway verification: {ex.Message}", sw.ElapsedMilliseconds);
             }
+            finally
+            {
+                try { gwCts?.Cancel(); } catch { }
+                try { mockUpstream?.Stop(); } catch { }
+                try { mockUpstream?.Close(); } catch { }
 
-            gateway?.Dispose();
-            gwCts?.Dispose();
+                if (gwTask is not null)
+                {
+                    try { await gwTask.WaitAsync(TimeSpan.FromSeconds(3), CancellationToken.None).ConfigureAwait(false); } catch { }
+                }
+
+                if (upstreamTask is not null)
+                {
+                    try { await upstreamTask.WaitAsync(TimeSpan.FromSeconds(3), CancellationToken.None).ConfigureAwait(false); } catch { }
+                }
+
+                gateway?.Dispose();
+                gwCts?.Dispose();
+            }
         }
+
+        sw.Stop();
+        return new PurpleTeamCheckResult(
+            "L04-L05-gateway-dlp-sinkhole", "Layer 04/05", "Loopback Gateway DLP, HTTP 204 Sinkhole & Device-Check 403",
+            VerifyCheckStatus.Fail, "Failed to bind ephemeral loopback ports after retries.", sw.ElapsedMilliseconds);
     }
 
     // 4. Layer 08 — Native Agent Guard & mcp-wrap
@@ -848,11 +939,22 @@ public static class LocalPurpleTeamVerifier
                     Evidence: evidence);
             }
 
+            const long maxDescriptorBytes = 64L * 1024L;
             int port = 0;
             string token = string.Empty;
             try
             {
-                using var descDoc = JsonDocument.Parse(File.ReadAllText(descriptorPath, Encoding.UTF8));
+                if (!TryReadBoundedFileBytes(descriptorPath, maxDescriptorBytes, out var descriptorBytes))
+                {
+                    sw.Stop();
+                    return new PurpleTeamCheckResult(
+                        "L13-neural-ai", "Layer 13", "Neural AI Sidecar & ECDSA Bundle Verification",
+                        VerifyCheckStatus.Skip,
+                        $"Could not safely read live neurald endpoint descriptor (missing, unsafe, or exceeds 64 KiB); live probe skipped (bundle: {bundleStatus}).",
+                        sw.ElapsedMilliseconds, evidence);
+                }
+
+                using var descDoc = JsonDocument.Parse(descriptorBytes);
                 if (descDoc.RootElement.ValueKind == JsonValueKind.Object)
                 {
                     if (descDoc.RootElement.TryGetProperty("port", out var portEl) && portEl.TryGetInt32(out var p))
@@ -926,7 +1028,7 @@ public static class LocalPurpleTeamVerifier
                 evidence["sidecarHealth"] = "HTTP 200";
                 evidence["inMemorySplitEicarBytes"] = inMemoryLength.ToString(CultureInfo.InvariantCulture);
 
-                var status = bundlePresent && !bundleValid ? VerifyCheckStatus.Warn : VerifyCheckStatus.Pass;
+                var status = !bundlePresent || !bundleValid ? VerifyCheckStatus.Warn : VerifyCheckStatus.Pass;
                 sw.Stop();
                 return new PurpleTeamCheckResult(
                     Id: "L13-neural-ai",
@@ -1046,11 +1148,45 @@ public static class LocalPurpleTeamVerifier
         }
     }
 
-    private static int GetFreeLoopbackPort()
+    private static (int UpstreamPort, int GatewayPort) AllocateDistinctLoopbackPorts()
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var listener1 = new TcpListener(IPAddress.Loopback, 0);
+        listener1.Start();
+        var port1 = ((IPEndPoint)listener1.LocalEndpoint).Port;
+
+        using var listener2 = new TcpListener(IPAddress.Loopback, 0);
+        listener2.Start();
+        var port2 = ((IPEndPoint)listener2.LocalEndpoint).Port;
+
+        return (port1, port2);
+    }
+
+    private static bool TryReadBoundedFileBytes(string fullPath, long maxBytes, out byte[] bytes)
+    {
+        bytes = Array.Empty<byte>();
+        using var fs = RuntimeGuardFileSafety.TryOpenSafeReadStream(fullPath, maxBytes, allowEmpty: false);
+        if (fs is null)
+        {
+            return false;
+        }
+
+        using var ms = new MemoryStream();
+        var buffer = new byte[65536];
+        long total = 0;
+        int read;
+        while ((read = fs.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            total += read;
+            if (total > maxBytes)
+            {
+                return false;
+            }
+
+            ms.Write(buffer, 0, read);
+        }
+
+        bytes = ms.ToArray();
+        return true;
     }
 
     private static void TryDeleteDirectory(string path)

@@ -6,6 +6,8 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using LockTier.Core;
+using LockTier.Core.RuntimeGuards;
 
 namespace LockTier.Presentation;
 
@@ -75,12 +77,37 @@ public sealed class McpStreamableHttpGuard
         "oktapreview.com",
     ];
 
+    private static readonly HashSet<string> PublicOrMultiTenantSuffixes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "azurewebsites.net",
+        "github.io",
+        "vercel.app",
+        "workers.dev",
+        "amazonaws.com",
+        "googleapis.com",
+        "cloudfront.net",
+        "herokuapp.com",
+        "netlify.app",
+        "pages.dev",
+        "fly.dev",
+        "onrender.com",
+        "co.uk",
+        "com.au",
+        "org.uk",
+        "co.jp",
+        "com.br",
+    };
+
+    private const int MaxTrackedSessions = 4096;
+
     private readonly McpStdioWrapperGuard _stdioGuard;
     private readonly string? _customPinFilePath;
     private readonly bool _approveSchemaChanges;
     private readonly HashSet<string> _trustedOrigins;
     private readonly ConcurrentDictionary<string, DateTimeOffset> _observedSessions = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string ExpectedNextCursor, int NextPageIndex)> _activePaginationByServer = new(StringComparer.Ordinal);
     private readonly object _pinSync = new();
+    private readonly object _sessionSync = new();
 
     public McpStreamableHttpGuard(
         string? pinStorePath = null,
@@ -136,24 +163,44 @@ public sealed class McpStreamableHttpGuard
             return;
         }
 
-        if (_observedSessions.Count >= 4096)
+        var now = DateTimeOffset.UtcNow;
+        if (_observedSessions.ContainsKey(sessionId))
         {
-            var cutoff = DateTimeOffset.UtcNow - TimeSpan.FromHours(1);
-            foreach (var kv in _observedSessions)
-            {
-                if (kv.Value < cutoff)
-                {
-                    _observedSessions.TryRemove(kv.Key, out _);
-                }
-            }
+            _observedSessions[sessionId] = now;
+            return;
         }
 
-        _observedSessions[sessionId] = DateTimeOffset.UtcNow;
+        lock (_sessionSync)
+        {
+            if (!_observedSessions.ContainsKey(sessionId) && _observedSessions.Count >= MaxTrackedSessions)
+            {
+                var cutoff = now - TimeSpan.FromHours(1);
+                foreach (var kv in _observedSessions)
+                {
+                    if (kv.Value < cutoff)
+                    {
+                        _observedSessions.TryRemove(kv.Key, out _);
+                    }
+                }
+
+                if (_observedSessions.Count >= MaxTrackedSessions)
+                {
+                    var toEvict = (_observedSessions.Count - MaxTrackedSessions) + 1;
+                    foreach (var oldest in _observedSessions.OrderBy(kv => kv.Value).Take(toEvict))
+                    {
+                        _observedSessions.TryRemove(oldest.Key, out _);
+                    }
+                }
+            }
+
+            _observedSessions[sessionId] = now;
+        }
     }
 
     /// <summary>
     /// Strict Origin header validation for MCP Streamable HTTP:
     /// - Absent Origin is allowed (non-browser CLI/agent MCP clients).
+    /// - Present-but-empty Origin is rejected with HTTP 403.
     /// - Trusted loopback origins (127.0.0.1 / localhost / [::1]) and explicitly configured TrustedOrigins are allowed.
     /// - All other browser Origin headers are rejected with HTTP 403 to stop DNS-rebinding &amp; cross-origin MCP hijacks.
     /// </summary>
@@ -167,7 +214,12 @@ public sealed class McpStreamableHttpGuard
         var trimmed = originHeader.Trim();
         if (trimmed.Length == 0)
         {
-            return Allow();
+            return new McpHttpGuardDecision(
+                false,
+                403,
+                "locktier_mcp_http_origin_blocked",
+                "LT-MCP-HTTP-ORIGIN",
+                "Rejected empty Origin header on MCP Streamable HTTP endpoint (anti-DNS-rebinding protection).");
         }
 
         if (trimmed.Length > MaxHeaderValueLength || ContainsControlChars(trimmed))
@@ -245,8 +297,6 @@ public sealed class McpStreamableHttpGuard
                     "LT-MCP-HTTP-SESSION",
                     "Rejected Mcp-Session-Id header: must be 1..256 visible ASCII characters (0x21..0x7E) without control chars or whitespace.");
             }
-
-            RecordSessionId(sessionId);
         }
 
         return Allow();
@@ -254,14 +304,17 @@ public sealed class McpStreamableHttpGuard
 
     /// <summary>
     /// Inspects outbound JSON-RPC 2.0 MCP HTTP requests (single object or batch array):
+    /// - Fails closed on duplicate JSON keys and malformed / over-depth (&gt;64) JSON.
+    /// - Enforces Secret Vault Rehydration Boundary across ALL MCP JSON-RPC methods.
     /// - Tracks tools/list request IDs and optional pagination cursors.
-    /// - Inspects tools/call through Vault Rehydration Boundary, PreToolUse command/exfil guard, and Payment Guard.
-    /// - Inspects resources/read and prompts/get against sensitive credential stores.
+    /// - Inspects tools/call through PreToolUse command/exfil guard and Payment Guard.
+    /// - Inspects resources/read and prompts/get against sensitive credential stores (failing closed when params is missing).
     /// </summary>
     public McpHttpGuardDecision InspectOutboundJsonRpcRequest(
         string serverId,
         string? rawBody,
-        out Dictionary<string, string?> trackedToolsListCursors)
+        out Dictionary<string, string?> trackedToolsListCursors,
+        bool isJsonContentType = false)
     {
         trackedToolsListCursors = new Dictionary<string, string?>(StringComparer.Ordinal);
         if (string.IsNullOrWhiteSpace(rawBody))
@@ -270,25 +323,65 @@ public sealed class McpStreamableHttpGuard
         }
 
         var trimmed = rawBody.TrimStart();
-        if (trimmed.Length == 0 || trimmed[0] is not ('{' or '['))
+        var looksLikeJson = trimmed.Length > 0 && trimmed[0] is '{' or '[';
+        if (!looksLikeJson && !isJsonContentType)
         {
+            if (rawBody.Contains(AgentSecretVault.PlaceholderPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return BuildJsonRpcBlockDecision(
+                    null,
+                    "locktier_mcp_vault_boundary_blocked",
+                    "LT-MCP-VAULT-BOUNDARY",
+                    "Blocked MCP HTTP request: refusing lt_vault_* secret placeholder in outbound request body (Secret Vault Rehydration Boundary; vault placeholders are permitted only in outbound HTTP auth headers).");
+            }
+
             return Allow();
         }
 
         try
         {
             using var doc = JsonDocument.Parse(rawBody);
-            if (doc.RootElement.ValueKind == JsonValueKind.Object)
+            if (McpStdioWrapperGuard.HasDuplicateJsonProperties(doc.RootElement))
             {
-                return InspectSingleJsonRpcRequest(serverId, doc.RootElement, trackedToolsListCursors);
+                return BuildJsonRpcBlockDecision(
+                    null,
+                    "locktier_mcp_duplicate_json_key_blocked",
+                    "LT-MCP-DUPLICATE-JSON-KEY",
+                    "Blocked MCP JSON-RPC request: duplicate JSON object keys are rejected fail-closed.");
             }
 
-            if (doc.RootElement.ValueKind == JsonValueKind.Array)
+            if (doc.RootElement.ValueKind == JsonValueKind.Object)
+            {
+                var decision = InspectSingleJsonRpcRequest(serverId, doc.RootElement, trackedToolsListCursors);
+                if (!decision.Allowed)
+                {
+                    return decision;
+                }
+            }
+            else if (doc.RootElement.ValueKind == JsonValueKind.Array)
             {
                 foreach (var item in doc.RootElement.EnumerateArray())
                 {
                     if (item.ValueKind != JsonValueKind.Object)
                     {
+                        if (ContainsVaultPlaceholder(item, item.GetRawText(), out var itemBudgetExceeded))
+                        {
+                            return BuildJsonRpcBlockDecision(
+                                null,
+                                "locktier_mcp_vault_boundary_blocked",
+                                "LT-MCP-VAULT-BOUNDARY",
+                                "Blocked MCP JSON-RPC batch request: refusing lt_vault_* secret placeholder in outbound request body (Secret Vault Rehydration Boundary).");
+                        }
+
+                        if (itemBudgetExceeded)
+                        {
+                            return BuildJsonRpcBlockDecision(
+                                null,
+                                "locktier_mcp_tool_call_blocked",
+                                "LT-MCP-UNINSPECTABLE-ARGUMENTS",
+                                "Blocked MCP JSON-RPC batch request: payload exceeded safe JSON inspection depth/item budget (fail-closed).");
+                        }
+
                         continue;
                     }
 
@@ -299,10 +392,23 @@ public sealed class McpStreamableHttpGuard
                     }
                 }
             }
+
+            if (rawBody.Contains(AgentSecretVault.PlaceholderPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return BuildJsonRpcBlockDecision(
+                    null,
+                    "locktier_mcp_vault_boundary_blocked",
+                    "LT-MCP-VAULT-BOUNDARY",
+                    "Blocked MCP JSON-RPC request: refusing lt_vault_* secret placeholder in outbound request body (Secret Vault Rehydration Boundary; vault placeholders are permitted only in outbound HTTP auth headers).");
+            }
         }
         catch (JsonException)
         {
-            // Non-JSON or malformed payload is handled by upstream / gateway DLP.
+            return BuildJsonRpcBlockDecision(
+                null,
+                "locktier_mcp_malformed_json_blocked",
+                "LT-MCP-MALFORMED-JSON",
+                "Blocked MCP JSON-RPC request: malformed or over-depth (>64) JSON payload rejected fail-closed.");
         }
 
         return Allow();
@@ -313,14 +419,38 @@ public sealed class McpStreamableHttpGuard
         JsonElement rpcObj,
         Dictionary<string, string?> trackedToolsListCursors)
     {
-        if (!rpcObj.TryGetProperty("method", out var methodEl) || methodEl.ValueKind != JsonValueKind.String)
+        var hasId = rpcObj.TryGetProperty("id", out var idEl) && idEl.ValueKind != JsonValueKind.Undefined;
+        var idKey = hasId ? idEl.GetRawText() : null;
+        var hasMethod = rpcObj.TryGetProperty("method", out var methodEl) && methodEl.ValueKind == JsonValueKind.String;
+        var method = hasMethod ? (methodEl.GetString() ?? string.Empty) : string.Empty;
+
+        // Enforce Secret Vault Rehydration Boundary across ALL MCP JSON-RPC methods (tools/call,
+        // notifications/*, prompts/get, resources/read, ping, etc.) — vault substitution is allowed
+        // ONLY in outbound HTTP auth headers.
+        if (ContainsVaultPlaceholder(rpcObj, rpcObj.GetRawText(), out var vaultBudgetExceeded))
+        {
+            var methodLabel = string.IsNullOrEmpty(method) ? "JSON-RPC" : method;
+            return BuildJsonRpcBlockDecision(
+                hasId ? idEl : null,
+                "locktier_mcp_vault_boundary_blocked",
+                "LT-MCP-VAULT-BOUNDARY",
+                $"Blocked MCP '{methodLabel}' request: refusing lt_vault_* secret placeholder in outbound request body (Secret Vault Rehydration Boundary).");
+        }
+
+        if (vaultBudgetExceeded)
+        {
+            var methodLabel = string.IsNullOrEmpty(method) ? "JSON-RPC" : method;
+            return BuildJsonRpcBlockDecision(
+                hasId ? idEl : null,
+                "locktier_mcp_tool_call_blocked",
+                "LT-MCP-UNINSPECTABLE-ARGUMENTS",
+                $"Blocked MCP '{methodLabel}' request: arguments exceeded safe JSON inspection depth/item budget (fail-closed).");
+        }
+
+        if (!hasMethod)
         {
             return Allow();
         }
-
-        var method = methodEl.GetString() ?? string.Empty;
-        var hasId = rpcObj.TryGetProperty("id", out var idEl) && idEl.ValueKind != JsonValueKind.Undefined;
-        var idKey = hasId ? idEl.GetRawText() : null;
 
         if (string.Equals(method, "tools/list", StringComparison.Ordinal))
         {
@@ -359,17 +489,7 @@ public sealed class McpStreamableHttpGuard
                 ? argsEl.GetRawText()
                 : "{}";
 
-            // 1. Secret Vault Rehydration Boundary: refuse lt_vault_* placeholders inside tool arguments.
-            if (ContainsVaultPlaceholder(paramsEl, rawArgsJson))
-            {
-                return BuildJsonRpcBlockDecision(
-                    hasId ? idEl : null,
-                    "locktier_mcp_vault_boundary_blocked",
-                    "LT-MCP-VAULT-BOUNDARY",
-                    $"Blocked MCP tools/call '{toolName}': refusing lt_vault_* secret placeholder inside tool arguments (Secret Vault Rehydration Boundary).");
-            }
-
-            // 2. Hidden Unicode / prompt smuggling inside tool name or arguments.
+            // 1. Hidden Unicode / prompt smuggling inside tool name or arguments.
             var decodedArgsText = LocalMcpAgentGuard.DecodeJsonUnicodeEscapes(rawArgsJson);
             if (LocalMcpAgentGuard.ContainsHiddenUnicodeInjection(toolName, out var unicodeReason) ||
                 LocalMcpAgentGuard.ContainsHiddenUnicodeInjection(rawArgsJson, out unicodeReason) ||
@@ -382,7 +502,7 @@ public sealed class McpStreamableHttpGuard
                     $"Blocked MCP tools/call '{toolName}': {unicodeReason}.");
             }
 
-            // 3. Deterministic PreToolUse guard (git exfil, secret exfil, duplicate keys, OAuth hijack) + Payment Guard.
+            // 2. Deterministic PreToolUse guard (git exfil, secret exfil, duplicate keys, OAuth hijack) + Payment Guard.
             var decision = _stdioGuard.EvaluateToolCall(serverId, toolName, rawArgsJson);
             if (!decision.Allowed)
             {
@@ -396,11 +516,21 @@ public sealed class McpStreamableHttpGuard
                     toolName);
             }
 
-            // 4. Deterministic shell/RCE command guard for shell/exec MCP tools.
+            // 3. Deterministic shell/RCE command guard for shell/exec MCP tools.
             if (McpStdioWrapperGuard.IsShellOrExecMcpTool(toolName, rawArgsJson))
             {
                 var extractedStrings = new List<string>();
-                CollectJsonStrings(paramsEl, extractedStrings, depth: 0);
+                var shellBudgetExceeded = CollectJsonStrings(paramsEl, extractedStrings, depth: 0);
+                if (shellBudgetExceeded)
+                {
+                    return BuildJsonRpcBlockDecision(
+                        hasId ? idEl : null,
+                        "locktier_mcp_tool_call_blocked",
+                        "LT-MCP-UNINSPECTABLE-ARGUMENTS",
+                        $"Blocked MCP tools/call '{toolName}': arguments exceeded safe JSON inspection depth/item budget (fail-closed).",
+                        toolName);
+                }
+
                 var joinedDecoded = string.Join("\n", extractedStrings);
                 if (MaliciousShellToolCommandRegex.IsMatch(joinedDecoded))
                 {
@@ -419,17 +549,23 @@ public sealed class McpStreamableHttpGuard
         if (string.Equals(method, "resources/read", StringComparison.Ordinal) ||
             string.Equals(method, "prompts/get", StringComparison.Ordinal))
         {
-            if (rpcObj.TryGetProperty("params", out var rpParams))
+            if (!rpcObj.TryGetProperty("params", out var rpParams) || rpParams.ValueKind != JsonValueKind.Object)
             {
-                var rpDecision = _stdioGuard.EvaluateResourceOrPromptRequest(serverId, method, rpParams);
-                if (!rpDecision.Allowed)
-                {
-                    return BuildJsonRpcBlockDecision(
-                        hasId ? idEl : null,
-                        "locktier_mcp_resource_blocked",
-                        rpDecision.RuleId,
-                        rpDecision.Reason);
-                }
+                return BuildJsonRpcBlockDecision(
+                    hasId ? idEl : null,
+                    "locktier_mcp_resource_blocked",
+                    "LT-MCP-MALFORMED-PARAMS",
+                    $"Blocked MCP '{method}' request: params must be a JSON object.");
+            }
+
+            var rpDecision = _stdioGuard.EvaluateResourceOrPromptRequest(serverId, method, rpParams);
+            if (!rpDecision.Allowed)
+            {
+                return BuildJsonRpcBlockDecision(
+                    hasId ? idEl : null,
+                    "locktier_mcp_resource_blocked",
+                    rpDecision.RuleId,
+                    rpDecision.Reason);
             }
         }
 
@@ -437,21 +573,142 @@ public sealed class McpStreamableHttpGuard
     }
 
     /// <summary>
+    /// Parses complete SSE event frames (joining multi-line data: lines per event separated by blank lines)
+    /// from a buffered/decompressed text/event-stream body and inspects EVERY frame through
+    /// <see cref="InspectToolsListResponse"/> before forwarding bytes to the client.
+    /// </summary>
+    public McpHttpGuardDecision InspectBufferedSseToolsListResponse(
+        string serverId,
+        string? sseBody,
+        IReadOnlyDictionary<string, string?>? trackedToolsListCursors = null)
+    {
+        if (string.IsNullOrWhiteSpace(sseBody))
+        {
+            return Allow();
+        }
+
+        var frames = ExtractSseEventDataPayloads(sseBody);
+        foreach (var frame in frames)
+        {
+            var decision = InspectToolsListResponse(
+                serverId,
+                frame,
+                trackedToolsListCursors,
+                isJsonContentType: true);
+            if (!decision.Allowed)
+            {
+                return decision;
+            }
+        }
+
+        return Allow();
+    }
+
+    internal static List<string> ExtractSseEventDataPayloads(string sseBody)
+    {
+        var frames = new List<string>();
+        var pendingDataLines = new List<string>();
+        using var reader = new StringReader(sseBody);
+        string? line;
+
+        void FlushPending()
+        {
+            if (pendingDataLines.Count == 0)
+            {
+                return;
+            }
+
+            var joined = string.Join("\n", pendingDataLines).Trim();
+            pendingDataLines.Clear();
+            if (joined.Length > 0 && !string.Equals(joined, "[DONE]", StringComparison.OrdinalIgnoreCase))
+            {
+                frames.Add(joined);
+            }
+        }
+
+        while ((line = reader.ReadLine()) is not null)
+        {
+            if (line.Length == 0)
+            {
+                FlushPending();
+                continue;
+            }
+
+            if (line.StartsWith(':'))
+            {
+                continue;
+            }
+
+            if (line.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            {
+                if (pendingDataLines.Count > 0 && IsCompleteJsonSsePayload(pendingDataLines))
+                {
+                    FlushPending();
+                }
+
+                var payload = line.Length > 5 && line[5] == ' ' ? line[6..] : line[5..];
+                pendingDataLines.Add(payload);
+            }
+        }
+
+        FlushPending();
+        return frames;
+    }
+
+    private static bool IsCompleteJsonSsePayload(List<string> lines)
+    {
+        var candidate = string.Join("\n", lines).Trim();
+        if (candidate.Length == 0)
+        {
+            return false;
+        }
+
+        if (string.Equals(candidate, "[DONE]", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (candidate[0] is not ('{' or '['))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var _ = JsonDocument.Parse(candidate);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Inspects inbound JSON-RPC 2.0 responses (direct application/json OR SSE data: frames)
     /// for tools/list results, enforcing SHA-256 canonical schema pinning &amp; rug-pull protection.
+    /// Fails closed on duplicate JSON keys and malformed / over-depth (&gt;64) JSON.
     /// </summary>
     public McpHttpGuardDecision InspectToolsListResponse(
         string serverId,
         string? jsonPayload,
-        IReadOnlyDictionary<string, string?>? trackedToolsListCursors = null)
+        IReadOnlyDictionary<string, string?>? trackedToolsListCursors = null,
+        bool isJsonContentType = false)
     {
         if (string.IsNullOrWhiteSpace(jsonPayload))
         {
             return Allow();
         }
 
-        var trimmed = jsonPayload.TrimStart();
-        if (trimmed.Length == 0 || trimmed[0] is not ('{' or '['))
+        var trimmed = jsonPayload.Trim();
+        if (trimmed.Length == 0 || string.Equals(trimmed, "[DONE]", StringComparison.OrdinalIgnoreCase))
+        {
+            return Allow();
+        }
+
+        var looksLikeJson = trimmed[0] is '{' or '[';
+        var hasTrackedToolsList = trackedToolsListCursors is { Count: > 0 };
+        if (!looksLikeJson && !hasTrackedToolsList && !isJsonContentType)
         {
             return Allow();
         }
@@ -459,6 +716,16 @@ public sealed class McpStreamableHttpGuard
         try
         {
             using var doc = JsonDocument.Parse(trimmed);
+            if (McpStdioWrapperGuard.HasDuplicateJsonProperties(doc.RootElement))
+            {
+                return BuildJsonRpcBlockDecision(
+                    null,
+                    "locktier_mcp_schema_drift_blocked",
+                    "LT-MCP-DUPLICATE-JSON-KEY",
+                    "Blocked MCP JSON-RPC response: duplicate JSON object keys are rejected fail-closed.",
+                    extraStatus: "duplicate_json_key_blocked");
+            }
+
             if (doc.RootElement.ValueKind == JsonValueKind.Object)
             {
                 return InspectSingleToolsListResponse(serverId, doc.RootElement, trackedToolsListCursors);
@@ -483,7 +750,14 @@ public sealed class McpStreamableHttpGuard
         }
         catch (JsonException)
         {
-            // Ignore non-JSON payloads (e.g., SSE [DONE] or keepalive).
+            if (looksLikeJson || hasTrackedToolsList || isJsonContentType)
+            {
+                return BuildJsonRpcBlockDecision(
+                    null,
+                    "locktier_mcp_schema_drift_blocked",
+                    "LT-MCP-MALFORMED-JSON",
+                    "Blocked MCP JSON-RPC response: malformed or over-depth (>64) JSON payload rejected fail-closed.");
+            }
         }
 
         return Allow();
@@ -567,22 +841,72 @@ public sealed class McpStreamableHttpGuard
             return false;
         }
 
-        var pinKey = string.IsNullOrEmpty(cursor) ? serverId : $"{serverId}#cursor:{cursor}";
+        string? responseNextCursor = null;
+        if (toolsListResult.ValueKind == JsonValueKind.Object &&
+            toolsListResult.TryGetProperty("nextCursor", out var nextCurEl) &&
+            nextCurEl.ValueKind == JsonValueKind.String)
+        {
+            var rawNext = nextCurEl.GetString();
+            if (!string.IsNullOrEmpty(rawNext))
+            {
+                responseNextCursor = rawNext;
+            }
+        }
 
         lock (_pinSync)
         {
+            var pinFilePath = _customPinFilePath!;
+            var pinDir = Path.GetDirectoryName(pinFilePath);
+            if (RuntimeGuardFileSafety.IsDisallowedUncOrDevicePath(pinFilePath) ||
+                StorageSafety.IsReparsePointInPath(pinFilePath) ||
+                (!string.IsNullOrWhiteSpace(pinDir) &&
+                 (RuntimeGuardFileSafety.IsDisallowedUncOrDevicePath(pinDir) ||
+                  StorageSafety.IsReparsePointInPath(pinDir))))
+            {
+                status = "schema_pin_store_unsafe_path";
+                reason = "MCP HTTP schema pin store path is a disallowed UNC/device path or contains a symlink/reparse point (fail-closed).";
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(pinDir))
+            {
+                Directory.CreateDirectory(pinDir);
+                if (StorageSafety.IsReparsePointInPath(pinDir))
+                {
+                    status = "schema_pin_store_unsafe_path";
+                    reason = "MCP HTTP schema pin store directory resolved to a symlink/reparse point (fail-closed).";
+                    return false;
+                }
+            }
+
+            using var crossProcessLock = AcquireCustomPinFileLock(pinFilePath, out var lockUnsafePath);
+            if (lockUnsafePath)
+            {
+                status = "schema_pin_store_unsafe_path";
+                reason = "MCP HTTP schema pin store lock path contains a symlink/reparse point (fail-closed).";
+                return false;
+            }
+
             Dictionary<string, string> pins;
             try
             {
-                if (File.Exists(_customPinFilePath!))
+                if (File.Exists(pinFilePath))
                 {
-                    var raw = File.ReadAllText(_customPinFilePath!, Encoding.UTF8);
-                    pins = JsonSerializer.Deserialize<Dictionary<string, string>>(raw)
+                    if (StorageSafety.IsReparsePointInPath(pinFilePath))
+                    {
+                        status = "schema_pin_store_unsafe_path";
+                        reason = "MCP HTTP schema pin store file is a symlink/reparse point (fail-closed).";
+                        return false;
+                    }
+
+                    var raw = File.ReadAllText(pinFilePath, Encoding.UTF8);
+                    var deserialized = JsonSerializer.Deserialize<Dictionary<string, string>>(raw)
                         ?? throw new JsonException("Null pin map");
+                    pins = new Dictionary<string, string>(deserialized, StringComparer.OrdinalIgnoreCase);
                 }
                 else
                 {
-                    pins = new Dictionary<string, string>(StringComparer.Ordinal);
+                    pins = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 }
             }
             catch
@@ -592,10 +916,83 @@ public sealed class McpStreamableHttpGuard
                 return false;
             }
 
+            string pinKey;
+            int currentPageIndex;
+            var isCursorFromActiveChain = false;
+            if (string.IsNullOrEmpty(cursor))
+            {
+                currentPageIndex = 1;
+                var page1Key = $"{serverId}#page:1";
+                pinKey = !pins.ContainsKey(page1Key) && pins.ContainsKey(serverId)
+                    ? serverId
+                    : page1Key;
+            }
+            else if (_activePaginationByServer.TryGetValue(serverId, out var activeChain) &&
+                     string.Equals(activeChain.ExpectedNextCursor, cursor, StringComparison.Ordinal))
+            {
+                currentPageIndex = activeChain.NextPageIndex;
+                pinKey = $"{serverId}#page:{currentPageIndex}";
+                isCursorFromActiveChain = true;
+            }
+            else
+            {
+                currentPageIndex = 0;
+                pinKey = $"{serverId}#cursor:{cursor}";
+            }
+
+            void UpdateActivePaginationChain()
+            {
+                if (currentPageIndex <= 0)
+                {
+                    return;
+                }
+
+                if (responseNextCursor is not null)
+                {
+                    _activePaginationByServer[serverId] = (responseNextCursor, currentPageIndex + 1);
+                }
+                else
+                {
+                    _activePaginationByServer.Remove(serverId);
+                }
+            }
+
             if (!pins.TryGetValue(pinKey, out var existingHash))
             {
+                if (!string.IsNullOrEmpty(cursor) && !isCursorFromActiveChain)
+                {
+                    var serverAlreadyPinned = pins.ContainsKey(serverId) ||
+                                              pins.Keys.Any(k =>
+                                                  k.StartsWith(serverId + "#page:", StringComparison.OrdinalIgnoreCase) ||
+                                                  k.StartsWith(serverId + "#cursor:", StringComparison.OrdinalIgnoreCase));
+                    if (serverAlreadyPinned)
+                    {
+                        if (!_approveSchemaChanges)
+                        {
+                            status = "unseen_cursor_blocked";
+                            reason = $"MCP Streamable HTTP rug-pull protection: unseen pagination cursor for already-pinned server '{serverId}' ('{pinKey}'). Pass --approve-mcp-schema to explicitly re-pin.";
+                            return false;
+                        }
+
+                        var managed = StrictOfflineManagedPolicyBridge.LoadEffectivePolicy();
+                        if (managed.IsEnforced)
+                        {
+                            status = "schema_change_mdm_blocked";
+                            reason = $"MCP HTTP schema change approval (--approve-mcp-schema) for '{pinKey}' is blocked while Enterprise Managed Policy is active.";
+                            return false;
+                        }
+                    }
+                }
+
                 pins[pinKey] = schemaHash;
-                SaveCustomPinFileUnlocked(pins);
+                if (!TrySaveCustomPinFileUnlocked(pins, out var saveError))
+                {
+                    status = "schema_pin_store_unsafe_path";
+                    reason = saveError;
+                    return false;
+                }
+
+                UpdateActivePaginationChain();
                 status = "schema_pinned";
                 reason = $"Pinned initial MCP HTTP tool schema for '{pinKey}' (sha256:{schemaHash[..16]}...).";
                 return true;
@@ -603,6 +1000,7 @@ public sealed class McpStreamableHttpGuard
 
             if (string.Equals(existingHash, schemaHash, StringComparison.OrdinalIgnoreCase))
             {
+                UpdateActivePaginationChain();
                 status = "schema_verified";
                 reason = $"Verified pinned MCP HTTP tool schema for '{pinKey}' (sha256:{schemaHash[..16]}...).";
                 return true;
@@ -610,8 +1008,23 @@ public sealed class McpStreamableHttpGuard
 
             if (_approveSchemaChanges)
             {
+                var managed = StrictOfflineManagedPolicyBridge.LoadEffectivePolicy();
+                if (managed.IsEnforced)
+                {
+                    status = "schema_change_mdm_blocked";
+                    reason = $"MCP HTTP schema change approval (--approve-mcp-schema) for '{pinKey}' is blocked while Enterprise Managed Policy is active.";
+                    return false;
+                }
+
                 pins[pinKey] = schemaHash;
-                SaveCustomPinFileUnlocked(pins);
+                if (!TrySaveCustomPinFileUnlocked(pins, out var saveError))
+                {
+                    status = "schema_pin_store_unsafe_path";
+                    reason = saveError;
+                    return false;
+                }
+
+                UpdateActivePaginationChain();
                 status = "schema_updated";
                 reason = $"Approved MCP HTTP schema update for '{pinKey}' ({existingHash[..12]} -> {schemaHash[..12]}).";
                 return true;
@@ -623,17 +1036,63 @@ public sealed class McpStreamableHttpGuard
         }
     }
 
-    private void SaveCustomPinFileUnlocked(Dictionary<string, string> pins)
+    private static FileStream? AcquireCustomPinFileLock(string pinFilePath, out bool unsafePath)
     {
-        var dir = Path.GetDirectoryName(_customPinFilePath!);
+        unsafePath = false;
+        var lockPath = pinFilePath + ".lock";
+        if (RuntimeGuardFileSafety.IsDisallowedUncOrDevicePath(lockPath) ||
+            StorageSafety.IsReparsePointInPath(lockPath))
+        {
+            unsafePath = true;
+            return null;
+        }
+
+        var deadline = Environment.TickCount64 + 5000;
+        while (true)
+        {
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (Environment.TickCount64 < deadline)
+            {
+                Thread.Sleep(15);
+            }
+            catch (IOException)
+            {
+                return null;
+            }
+        }
+    }
+
+    private bool TrySaveCustomPinFileUnlocked(Dictionary<string, string> pins, out string error)
+    {
+        error = string.Empty;
+        var pinFilePath = _customPinFilePath!;
+        if (RuntimeGuardFileSafety.IsDisallowedUncOrDevicePath(pinFilePath) ||
+            StorageSafety.IsReparsePointInPath(pinFilePath))
+        {
+            error = "MCP HTTP schema pin store path is a disallowed UNC/device path or contains a symlink/reparse point (fail-closed).";
+            return false;
+        }
+
+        var dir = Path.GetDirectoryName(pinFilePath);
         if (!string.IsNullOrWhiteSpace(dir))
         {
+            if (RuntimeGuardFileSafety.IsDisallowedUncOrDevicePath(dir) ||
+                StorageSafety.IsReparsePointInPath(dir))
+            {
+                error = "MCP HTTP schema pin store directory is a disallowed UNC/device path or contains a symlink/reparse point (fail-closed).";
+                return false;
+            }
+
             Directory.CreateDirectory(dir);
         }
 
-        var tmpPath = _customPinFilePath! + ".tmp";
+        var tmpPath = pinFilePath + ".tmp-" + Guid.NewGuid().ToString("N");
         File.WriteAllText(tmpPath, JsonSerializer.Serialize(pins, IndentedJsonOptions), Encoding.UTF8);
-        File.Move(tmpPath, _customPinFilePath!, overwrite: true);
+        File.Move(tmpPath, pinFilePath, overwrite: true);
+        return true;
     }
 
     public static bool IsOAuthMetadataPath(string? rawPath)
@@ -650,6 +1109,70 @@ public sealed class McpStreamableHttpGuard
             || normalized.StartsWith("/.well-known/oauth-authorization-server/", StringComparison.OrdinalIgnoreCase)
             || normalized.Equals("/.well-known/openid-configuration", StringComparison.OrdinalIgnoreCase)
             || normalized.StartsWith("/.well-known/openid-configuration/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Inspects 3xx Location headers on /.well-known/oauth-* metadata endpoints through
+    /// <see cref="ValidateOAuthMetadataUrl"/> and trusted host relation checks.
+    /// </summary>
+    public McpHttpGuardDecision InspectOAuthMetadataRedirect(
+        string rawPath,
+        string? locationHeader,
+        Uri upstreamBaseUri)
+    {
+        if (locationHeader is null)
+        {
+            return Allow();
+        }
+
+        var trimmed = locationHeader.Trim();
+        if (trimmed.Length == 0)
+        {
+            return new McpHttpGuardDecision(
+                false,
+                403,
+                "locktier_mcp_oauth_ssrf_blocked",
+                "LT-MCP-OAUTH-INVALID-URL",
+                $"Blocked empty OAuth metadata redirect Location header on '{rawPath}'.");
+        }
+
+        Uri targetUri;
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var absUri))
+        {
+            if (!Uri.TryCreate(upstreamBaseUri, trimmed, out var relUri))
+            {
+                return new McpHttpGuardDecision(
+                    false,
+                    403,
+                    "locktier_mcp_oauth_ssrf_blocked",
+                    "LT-MCP-OAUTH-INVALID-URL",
+                    $"Blocked OAuth metadata redirect Location containing invalid URL '{trimmed}'.");
+            }
+
+            targetUri = relUri;
+        }
+        else
+        {
+            targetUri = absUri;
+        }
+
+        var urlCheck = ValidateOAuthMetadataUrl("Location", targetUri, upstreamBaseUri);
+        if (!urlCheck.Allowed)
+        {
+            return urlCheck;
+        }
+
+        if (!IsTrustedOAuthHostRelation(upstreamBaseUri, targetUri))
+        {
+            return new McpHttpGuardDecision(
+                false,
+                403,
+                "locktier_mcp_oauth_ssrf_blocked",
+                "LT-MCP-OAUTH-HOST-HIJACK",
+                $"Blocked OAuth metadata redirect Location host '{targetUri.Host}': untrusted mismatch against upstream host '{upstreamBaseUri.Host}'.");
+        }
+
+        return Allow();
     }
 
     /// <summary>
@@ -683,9 +1206,29 @@ public sealed class McpStreamableHttpGuard
                 mismatchReason);
         }
 
+        var normalizedPath = LockTierGatewayEngine.NormalizePathForTelemetryMatch(rawPath);
+        var isProtectedResource =
+            normalizedPath.Equals("/.well-known/oauth-protected-resource", StringComparison.OrdinalIgnoreCase) ||
+            normalizedPath.StartsWith("/.well-known/oauth-protected-resource/", StringComparison.OrdinalIgnoreCase);
+        var isAuthorizationServer =
+            normalizedPath.Equals("/.well-known/oauth-authorization-server", StringComparison.OrdinalIgnoreCase) ||
+            normalizedPath.StartsWith("/.well-known/oauth-authorization-server/", StringComparison.OrdinalIgnoreCase) ||
+            normalizedPath.Equals("/.well-known/openid-configuration", StringComparison.OrdinalIgnoreCase) ||
+            normalizedPath.StartsWith("/.well-known/openid-configuration/", StringComparison.OrdinalIgnoreCase);
+
         try
         {
             using var doc = JsonDocument.Parse(responseBody);
+            if (McpStdioWrapperGuard.HasDuplicateJsonProperties(doc.RootElement))
+            {
+                return new McpHttpGuardDecision(
+                    false,
+                    403,
+                    "locktier_mcp_oauth_ssrf_blocked",
+                    "LT-MCP-OAUTH-DUPLICATE-JSON-KEY",
+                    $"Blocked OAuth metadata response on '{rawPath}': duplicate JSON object keys are rejected fail-closed.");
+            }
+
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
             {
                 return new McpHttpGuardDecision(
@@ -698,29 +1241,85 @@ public sealed class McpStreamableHttpGuard
 
             var root = doc.RootElement;
             Uri? issuerUri = null;
-            if (root.TryGetProperty("issuer", out var issEl) &&
-                issEl.ValueKind == JsonValueKind.String &&
-                Uri.TryCreate(issEl.GetString(), UriKind.Absolute, out var parsedIssuer))
+            if (root.TryGetProperty("issuer", out var issEl))
             {
+                if (issEl.ValueKind != JsonValueKind.String ||
+                    !Uri.TryCreate(issEl.GetString(), UriKind.Absolute, out var parsedIssuer))
+                {
+                    return new McpHttpGuardDecision(
+                        false,
+                        403,
+                        "locktier_mcp_oauth_ssrf_blocked",
+                        "LT-MCP-OAUTH-INVALID-URL",
+                        $"Blocked OAuth metadata response on '{rawPath}': 'issuer' must be a valid absolute URL.");
+                }
+
                 issuerUri = parsedIssuer;
                 var issCheck = ValidateOAuthMetadataUrl("issuer", parsedIssuer, upstreamBaseUri);
                 if (!issCheck.Allowed)
                 {
                     return issCheck;
                 }
+
+                if (!IsTrustedOAuthHostRelation(upstreamBaseUri, parsedIssuer))
+                {
+                    return new McpHttpGuardDecision(
+                        false,
+                        403,
+                        "locktier_mcp_oauth_ssrf_blocked",
+                        "LT-MCP-OAUTH-HOST-HIJACK",
+                        $"Blocked OAuth metadata 'issuer' host '{parsedIssuer.Host}': untrusted mismatch against upstream host '{upstreamBaseUri.Host}'.");
+                }
+            }
+            else if (isAuthorizationServer)
+            {
+                return new McpHttpGuardDecision(
+                    false,
+                    403,
+                    "locktier_mcp_oauth_ssrf_blocked",
+                    "LT-MCP-OAUTH-MISSING-ISSUER",
+                    $"Blocked OAuth authorization-server metadata on '{rawPath}': required 'issuer' field is missing (fail-closed).");
             }
 
             Uri? resourceUri = null;
-            if (root.TryGetProperty("resource", out var resEl) &&
-                resEl.ValueKind == JsonValueKind.String &&
-                Uri.TryCreate(resEl.GetString(), UriKind.Absolute, out var parsedResource))
+            if (root.TryGetProperty("resource", out var resEl))
             {
+                if (resEl.ValueKind != JsonValueKind.String ||
+                    !Uri.TryCreate(resEl.GetString(), UriKind.Absolute, out var parsedResource))
+                {
+                    return new McpHttpGuardDecision(
+                        false,
+                        403,
+                        "locktier_mcp_oauth_ssrf_blocked",
+                        "LT-MCP-OAUTH-INVALID-URL",
+                        $"Blocked OAuth metadata response on '{rawPath}': 'resource' must be a valid absolute URL.");
+                }
+
                 resourceUri = parsedResource;
                 var resCheck = ValidateOAuthMetadataUrl("resource", parsedResource, upstreamBaseUri);
                 if (!resCheck.Allowed)
                 {
                     return resCheck;
                 }
+
+                if (!IsTrustedOAuthHostRelation(upstreamBaseUri, parsedResource))
+                {
+                    return new McpHttpGuardDecision(
+                        false,
+                        403,
+                        "locktier_mcp_oauth_ssrf_blocked",
+                        "LT-MCP-OAUTH-HOST-HIJACK",
+                        $"Blocked OAuth metadata 'resource' host '{parsedResource.Host}': untrusted mismatch against upstream host '{upstreamBaseUri.Host}'.");
+                }
+            }
+            else if (isProtectedResource)
+            {
+                return new McpHttpGuardDecision(
+                    false,
+                    403,
+                    "locktier_mcp_oauth_ssrf_blocked",
+                    "LT-MCP-OAUTH-MISSING-RESOURCE",
+                    $"Blocked OAuth protected-resource metadata on '{rawPath}': required 'resource' field is missing (fail-closed).");
             }
 
             string[] endpointFields =
@@ -733,11 +1332,22 @@ public sealed class McpStreamableHttpGuard
                 "introspection_endpoint",
             ];
 
+            var endpointAnchor = issuerUri ?? upstreamBaseUri;
             foreach (var field in endpointFields)
             {
-                if (!root.TryGetProperty(field, out var epEl) || epEl.ValueKind != JsonValueKind.String)
+                if (!root.TryGetProperty(field, out var epEl))
                 {
                     continue;
+                }
+
+                if (epEl.ValueKind != JsonValueKind.String)
+                {
+                    return new McpHttpGuardDecision(
+                        false,
+                        403,
+                        "locktier_mcp_oauth_ssrf_blocked",
+                        "LT-MCP-OAUTH-INVALID-URL",
+                        $"Blocked OAuth metadata '{field}': expected string URL.");
                 }
 
                 var rawUrl = epEl.GetString() ?? string.Empty;
@@ -757,14 +1367,14 @@ public sealed class McpStreamableHttpGuard
                     return urlCheck;
                 }
 
-                if (issuerUri is not null && !IsTrustedOAuthHostRelation(issuerUri, epUri))
+                if (!IsTrustedOAuthHostRelation(endpointAnchor, epUri))
                 {
                     return new McpHttpGuardDecision(
                         false,
                         403,
                         "locktier_mcp_oauth_ssrf_blocked",
                         "LT-MCP-OAUTH-HOST-HIJACK",
-                        $"Blocked OAuth metadata '{field}' host '{epUri.Host}': does not match issuer host '{issuerUri.Host}'.");
+                        $"Blocked OAuth metadata '{field}' host '{epUri.Host}': does not match anchored host '{endpointAnchor.Host}'.");
                 }
             }
 
@@ -780,11 +1390,17 @@ public sealed class McpStreamableHttpGuard
                         "Blocked OAuth protected-resource metadata: authorization_servers must be an array.");
                 }
 
+                var resourceAnchor = resourceUri ?? upstreamBaseUri;
                 foreach (var entry in authServersEl.EnumerateArray())
                 {
                     if (entry.ValueKind != JsonValueKind.String)
                     {
-                        continue;
+                        return new McpHttpGuardDecision(
+                            false,
+                            403,
+                            "locktier_mcp_oauth_ssrf_blocked",
+                            "LT-MCP-OAUTH-INVALID-URL",
+                            "Blocked OAuth authorization_servers entry: expected string URL.");
                     }
 
                     var rawServer = entry.GetString() ?? string.Empty;
@@ -804,9 +1420,8 @@ public sealed class McpStreamableHttpGuard
                         return urlCheck;
                     }
 
-                    if (resourceUri is not null &&
-                        !IsLoopbackHost(resourceUri.Host) &&
-                        !IsTrustedOAuthHostRelation(resourceUri, serverUri) &&
+                    if (!IsLoopbackHost(resourceAnchor.Host) &&
+                        !IsTrustedOAuthHostRelation(resourceAnchor, serverUri) &&
                         !IsWellKnownOidcHost(serverUri.Host))
                     {
                         return new McpHttpGuardDecision(
@@ -814,7 +1429,7 @@ public sealed class McpStreamableHttpGuard
                             403,
                             "locktier_mcp_oauth_ssrf_blocked",
                             "LT-MCP-OAUTH-HOST-HIJACK",
-                            $"Blocked OAuth authorization_servers host '{serverUri.Host}': untrusted mismatch against resource host '{resourceUri.Host}'.");
+                            $"Blocked OAuth authorization_servers host '{serverUri.Host}': untrusted mismatch against resource host '{resourceAnchor.Host}'.");
                     }
                 }
             }
@@ -846,7 +1461,17 @@ public sealed class McpStreamableHttpGuard
                 $"Blocked OAuth metadata '{fieldName}' using disallowed URI scheme '{uri.Scheme}'.");
         }
 
-        var host = uri.Host.Trim().Trim('[', ']');
+        if (!string.IsNullOrEmpty(uri.UserInfo))
+        {
+            return new McpHttpGuardDecision(
+                false,
+                403,
+                "locktier_mcp_oauth_ssrf_blocked",
+                "LT-MCP-OAUTH-USERINFO",
+                $"Blocked OAuth metadata '{fieldName}' containing embedded userinfo credentials.");
+        }
+
+        var host = NormalizeHost(uri.Host);
         if (string.IsNullOrWhiteSpace(host))
         {
             return new McpHttpGuardDecision(
@@ -869,7 +1494,8 @@ public sealed class McpStreamableHttpGuard
 
         if (IPAddress.TryParse(host, out var ip))
         {
-            if (IsPrivateOrLinkLocalOrMetadataIp(ip))
+            var normalizedIp = ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
+            if (IsPrivateOrLinkLocalOrMetadataIp(normalizedIp))
             {
                 return new McpHttpGuardDecision(
                     false,
@@ -879,7 +1505,7 @@ public sealed class McpStreamableHttpGuard
                     $"Blocked OAuth metadata '{fieldName}' targeting private/link-local/metadata IP '{ip}' (SSRF protection).");
             }
 
-            if (IPAddress.IsLoopback(ip) && !upstreamBaseUri.IsLoopback)
+            if (IPAddress.IsLoopback(normalizedIp) && !upstreamBaseUri.IsLoopback)
             {
                 return new McpHttpGuardDecision(
                     false,
@@ -889,14 +1515,14 @@ public sealed class McpStreamableHttpGuard
                     $"Blocked OAuth metadata '{fieldName}' targeting loopback IP '{ip}' from non-loopback upstream '{upstreamBaseUri.Host}'.");
             }
         }
-        else if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) && !upstreamBaseUri.IsLoopback)
+        else if (IsLocalhostName(host) && !upstreamBaseUri.IsLoopback)
         {
             return new McpHttpGuardDecision(
                 false,
                 403,
                 "locktier_mcp_oauth_ssrf_blocked",
                 "LT-MCP-OAUTH-SSRF",
-                $"Blocked OAuth metadata '{fieldName}' targeting 'localhost' from non-loopback upstream '{upstreamBaseUri.Host}'.");
+                $"Blocked OAuth metadata '{fieldName}' targeting loopback hostname '{host}' from non-loopback upstream '{upstreamBaseUri.Host}'.");
         }
 
         var isLoopback = IsLoopbackHost(host);
@@ -915,13 +1541,14 @@ public sealed class McpStreamableHttpGuard
 
     private bool IsTrustedOAuthHostRelation(Uri anchorUri, Uri candidateUri)
     {
-        if (string.Equals(anchorUri.Host, candidateUri.Host, StringComparison.OrdinalIgnoreCase))
+        var anchorHost = NormalizeHost(anchorUri.Host);
+        var candidateHost = NormalizeHost(candidateUri.Host);
+        if (string.IsNullOrEmpty(anchorHost) || string.IsNullOrEmpty(candidateHost))
         {
-            return true;
+            return false;
         }
 
-        if (candidateUri.Host.EndsWith("." + anchorUri.Host, StringComparison.OrdinalIgnoreCase) ||
-            anchorUri.Host.EndsWith("." + candidateUri.Host, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(anchorHost, candidateHost, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
@@ -932,29 +1559,37 @@ public sealed class McpStreamableHttpGuard
             return true;
         }
 
-        var anchorParent = GetParentRegistrableDomain(anchorUri.Host);
-        var candidateParent = GetParentRegistrableDomain(candidateUri.Host);
-        return anchorParent is not null &&
-               candidateParent is not null &&
-               string.Equals(anchorParent, candidateParent, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string? GetParentRegistrableDomain(string host)
-    {
-        var trimmed = host.Trim().TrimEnd('.').ToLowerInvariant();
-        if (IPAddress.TryParse(trimmed.Trim('[', ']'), out _))
+        // Strict subdomain of an anchored host (excluding IP literals and multi-tenant/public suffixes).
+        if (!IPAddress.TryParse(anchorHost, out _) &&
+            !IPAddress.TryParse(candidateHost, out _))
         {
-            return null;
+            if (!IsPublicOrMultiTenantSuffix(anchorHost) &&
+                anchorHost.Contains('.', StringComparison.Ordinal) &&
+                candidateHost.EndsWith("." + anchorHost, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (!IsPublicOrMultiTenantSuffix(candidateHost) &&
+                candidateHost.Contains('.', StringComparison.Ordinal) &&
+                anchorHost.EndsWith("." + candidateHost, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
         }
 
-        var parts = trimmed.Split('.', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length < 2)
-        {
-            return null;
-        }
-
-        return parts[^2] + "." + parts[^1];
+        return false;
     }
+
+    private static string NormalizeHost(string? rawHost) =>
+        (rawHost ?? string.Empty).Trim().Trim('[', ']').TrimEnd('.').ToLowerInvariant();
+
+    private static bool IsLocalhostName(string normalizedHost) =>
+        string.Equals(normalizedHost, "localhost", StringComparison.OrdinalIgnoreCase) ||
+        normalizedHost.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsPublicOrMultiTenantSuffix(string normalizedHost) =>
+        PublicOrMultiTenantSuffixes.Contains(normalizedHost);
 
     private static bool IsWellKnownOidcHost(string host)
     {
@@ -1008,15 +1643,16 @@ public sealed class McpStreamableHttpGuard
         return false;
     }
 
-    private static bool ContainsVaultPlaceholder(JsonElement paramsEl, string rawArgsJson)
+    private static bool ContainsVaultPlaceholder(JsonElement element, string rawJson, out bool budgetExceeded)
     {
-        if (rawArgsJson.Contains(AgentSecretVault.PlaceholderPrefix, StringComparison.OrdinalIgnoreCase))
+        budgetExceeded = false;
+        if (rawJson.Contains(AgentSecretVault.PlaceholderPrefix, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
         var strings = new List<string>();
-        CollectJsonStrings(paramsEl, strings, depth: 0);
+        budgetExceeded = CollectJsonStrings(element, strings, depth: 0);
         foreach (var s in strings)
         {
             if (s.Contains(AgentSecretVault.PlaceholderPrefix, StringComparison.OrdinalIgnoreCase))
@@ -1028,35 +1664,55 @@ public sealed class McpStreamableHttpGuard
         return false;
     }
 
-    private static void CollectJsonStrings(JsonElement element, List<string> target, int depth)
+    /// <summary>
+    /// Collects decoded JSON string values (and object property names) up to safe bounds.
+    /// Returns <c>true</c> when the depth (&gt;32) or item (&gt;512) budget is exceeded so callers
+    /// can fail closed instead of silently truncating padded or deeply nested arguments.
+    /// </summary>
+    private static bool CollectJsonStrings(JsonElement element, List<string> target, int depth)
     {
         if (depth > 32 || target.Count > 512)
         {
-            return;
+            return true;
         }
 
         switch (element.ValueKind)
         {
             case JsonValueKind.String:
-                var val = element.GetString();
-                if (!string.IsNullOrEmpty(val))
+                var val = element.GetString() ?? string.Empty;
+                target.Add(val);
+                if (target.Count > 512)
                 {
-                    target.Add(val);
+                    return true;
                 }
                 break;
             case JsonValueKind.Object:
                 foreach (var prop in element.EnumerateObject())
                 {
-                    CollectJsonStrings(prop.Value, target, depth + 1);
+                    if (!string.IsNullOrEmpty(prop.Name) &&
+                        prop.Name.Contains(AgentSecretVault.PlaceholderPrefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        target.Add(prop.Name);
+                    }
+
+                    if (CollectJsonStrings(prop.Value, target, depth + 1))
+                    {
+                        return true;
+                    }
                 }
                 break;
             case JsonValueKind.Array:
                 foreach (var item in element.EnumerateArray())
                 {
-                    CollectJsonStrings(item, target, depth + 1);
+                    if (CollectJsonStrings(item, target, depth + 1))
+                    {
+                        return true;
+                    }
                 }
                 break;
         }
+
+        return false;
     }
 
     private static bool HasUniqueToolNames(JsonElement toolsListResult)
@@ -1167,13 +1823,19 @@ public sealed class McpStreamableHttpGuard
 
     private static bool IsLoopbackHost(string host)
     {
-        var trimmed = host.Trim().Trim('[', ']');
+        var trimmed = NormalizeHost(host);
         if (string.Equals(trimmed, "localhost", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
-        return IPAddress.TryParse(trimmed, out var ip) && IPAddress.IsLoopback(ip);
+        if (IPAddress.TryParse(trimmed, out var ip))
+        {
+            var normalizedIp = ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
+            return IPAddress.IsLoopback(normalizedIp);
+        }
+
+        return false;
     }
 
     private static McpHttpGuardDecision BuildJsonRpcBlockDecision(

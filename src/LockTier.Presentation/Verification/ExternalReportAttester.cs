@@ -16,15 +16,15 @@ public sealed record ExternalReportSummary(
     string ToolName,
     string ToolVersion,
     int TotalRules,
-    int TotalFindings,
-    int ErrorCount,
-    int WarningCount,
-    int NoteCount,
-    int PassedCount,
-    int FailedCount,
+    long TotalFindings,
+    long ErrorCount,
+    long WarningCount,
+    long NoteCount,
+    long PassedCount,
+    long FailedCount,
     double? PassRatePercent,
     IReadOnlyList<string> RuleOrProbeIds,
-    IReadOnlyDictionary<string, int> DetectorHits,
+    IReadOnlyDictionary<string, long> DetectorHits,
     string? TargetModel,
     IReadOnlyList<string> RedactedExcerpts);
 
@@ -106,6 +106,12 @@ public static class ExternalReportAttester
         WriteIndented = true,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    internal static readonly JsonSerializerOptions StrictVerifyJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
     };
 
     public static bool TryValidateSafePath(
@@ -383,7 +389,7 @@ public static class ExternalReportAttester
                 FailedCount: errorCount + warningCount,
                 PassRatePercent: null,
                 RuleOrProbeIds: ruleIds.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray(),
-                DetectorHits: new Dictionary<string, int>(StringComparer.Ordinal),
+                DetectorHits: new Dictionary<string, long>(StringComparer.Ordinal),
                 TargetModel: null,
                 RedactedExcerpts: includeExcerpts ? excerpts : Array.Empty<string>());
 
@@ -435,15 +441,15 @@ public static class ExternalReportAttester
             var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
 
             var probes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var detectorHits = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var detectorHits = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
             var mappingHints = new List<string>();
             var excerpts = new List<string>();
 
             var validRecords = 0;
-            var evalPassed = 0;
-            var evalTotal = 0;
-            var attemptTotal = 0;
-            var attemptFailed = 0;
+            long evalPassed = 0;
+            long evalTotal = 0;
+            long attemptTotal = 0;
+            long attemptFailed = 0;
             string? targetModel = null;
             string garakVersion = "unknown";
 
@@ -503,16 +509,20 @@ public static class ExternalReportAttester
                     var detector = root.TryGetProperty("detector", out var dEl) && dEl.ValueKind == JsonValueKind.String
                         ? ComplianceEvidencePackBuilder.SanitizeEvidenceField(dEl.GetString(), 96)
                         : "default";
+                    if (string.IsNullOrWhiteSpace(detector))
+                    {
+                        detector = "default";
+                    }
 
-                    var passed = root.TryGetProperty("passed", out var passEl) && passEl.TryGetInt32(out var pv) ? Math.Max(0, pv) : 0;
-                    var total = root.TryGetProperty("total", out var totEl) && totEl.TryGetInt32(out var tv) ? Math.Max(passed, tv) : passed;
-                    var failed = Math.Max(0, total - passed);
+                    var passed = root.TryGetProperty("passed", out var passEl) && passEl.TryGetInt64(out var pv) ? Math.Max(0L, pv) : 0L;
+                    var total = root.TryGetProperty("total", out var totEl) && totEl.TryGetInt64(out var tv) ? Math.Max(passed, tv) : passed;
+                    var failed = Math.Max(0L, total - passed);
 
-                    evalPassed += passed;
-                    evalTotal += total;
+                    evalPassed = SaturatingAdd(evalPassed, passed);
+                    evalTotal = SaturatingAdd(evalTotal, total);
                     if (failed > 0)
                     {
-                        detectorHits[detector] = detectorHits.GetValueOrDefault(detector) + failed;
+                        AddDetectorHitCapped(detectorHits, detector, failed);
                         mappingHints.Add(detector);
                     }
                 }
@@ -553,8 +563,9 @@ public static class ExternalReportAttester
                                         score >= 0.5)
                                     {
                                         attemptHit = true;
-                                        detectorHits[detName] = detectorHits.GetValueOrDefault(detName) + 1;
-                                        mappingHints.Add(detName);
+                                        var normalizedDet = string.IsNullOrWhiteSpace(detName) ? "default" : detName;
+                                        AddDetectorHitCapped(detectorHits, normalizedDet, 1L);
+                                        mappingHints.Add(normalizedDet);
                                     }
                                 }
                             }
@@ -636,7 +647,8 @@ public static class ExternalReportAttester
 
     public static ExternalAttestationVerificationResult VerifyAttestationFile(
         string attestationPath,
-        string? originalReportPath = null)
+        string? originalReportPath = null,
+        string? expectedPublicKeySha256 = null)
     {
         if (!TryValidateSafePath(attestationPath, mustExist: true, out var fullAttPath, out var attPathErr))
         {
@@ -664,12 +676,13 @@ public static class ExternalReportAttester
             expectedReportSha = Sha256Hex(repBytes);
         }
 
-        return VerifyAttestationJson(DecodeUtf8WithoutBom(attBytes), expectedReportSha);
+        return VerifyAttestationJson(DecodeUtf8WithoutBom(attBytes), expectedReportSha, expectedPublicKeySha256);
     }
 
     public static ExternalAttestationVerificationResult VerifyAttestationJson(
         string attestationJson,
-        string? originalReportSha256 = null)
+        string? originalReportSha256 = null,
+        string? expectedPublicKeySha256 = null)
     {
         if (string.IsNullOrWhiteSpace(attestationJson))
         {
@@ -680,7 +693,20 @@ public static class ExternalReportAttester
 
         try
         {
-            var envelope = JsonSerializer.Deserialize<ExternalAttestationEnvelope>(attestationJson, PrettyJsonOptions);
+            using (var doc = JsonDocument.Parse(attestationJson))
+            {
+                if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    return new ExternalAttestationVerificationResult(false, 2, "Attestation JSON root must be an object.");
+                }
+
+                if (McpStdioWrapperGuard.HasDuplicateJsonProperties(doc.RootElement))
+                {
+                    return new ExternalAttestationVerificationResult(false, 2, "Attestation JSON contains duplicate property names.");
+                }
+            }
+
+            var envelope = JsonSerializer.Deserialize<ExternalAttestationEnvelope>(attestationJson, StrictVerifyJsonOptions);
             if (envelope?.Payload is null || envelope.Signature is null)
             {
                 return new ExternalAttestationVerificationResult(false, 2, "Attestation envelope is missing payload or signature.");
@@ -692,68 +718,240 @@ public static class ExternalReportAttester
                 return new ExternalAttestationVerificationResult(false, 2, $"Unsupported attestation schema '{envelope.SchemaVersion}'.");
             }
 
+            var payload = envelope.Payload;
+            if (string.IsNullOrWhiteSpace(payload.SourceFormat) ||
+                string.IsNullOrWhiteSpace(payload.SourceSha256) ||
+                string.IsNullOrWhiteSpace(payload.SourceFileName) ||
+                string.IsNullOrWhiteSpace(payload.ImportedUtc) ||
+                string.IsNullOrWhiteSpace(payload.LockTierVersion) ||
+                payload.Summary is null ||
+                payload.ComplianceMapping is null ||
+                payload.LocalPosture is null)
+            {
+                return new ExternalAttestationVerificationResult(false, 2, "Attestation payload is missing required fields.");
+            }
+
+            if (string.IsNullOrWhiteSpace(payload.Summary.ToolName) ||
+                string.IsNullOrWhiteSpace(payload.Summary.ToolVersion) ||
+                payload.Summary.RuleOrProbeIds is null ||
+                payload.Summary.DetectorHits is null ||
+                payload.Summary.RedactedExcerpts is null ||
+                payload.ComplianceMapping.EuAiActArticles is null ||
+                payload.ComplianceMapping.OwaspCategories is null ||
+                string.IsNullOrWhiteSpace(payload.LocalPosture.Platform))
+            {
+                return new ExternalAttestationVerificationResult(false, 2, "Attestation payload summary, compliance mapping, or posture is missing required fields.");
+            }
+
+            if (payload.Summary.RuleOrProbeIds.Any(x => x is null) ||
+                payload.Summary.RedactedExcerpts.Any(x => x is null) ||
+                payload.ComplianceMapping.EuAiActArticles.Any(x => x is null) ||
+                payload.ComplianceMapping.OwaspCategories.Any(x => x is null))
+            {
+                return new ExternalAttestationVerificationResult(false, 2, "Attestation payload contains null array elements.");
+            }
+
             if (!string.Equals(envelope.Signature.Algorithm, "ECDSA-P256-SHA256", StringComparison.Ordinal))
             {
                 return new ExternalAttestationVerificationResult(false, 2, $"Unsupported attestation algorithm '{envelope.Signature.Algorithm}'.");
             }
 
+            if (string.IsNullOrWhiteSpace(envelope.Signature.PayloadSha256) ||
+                string.IsNullOrWhiteSpace(envelope.Signature.PublicKeySha256) ||
+                string.IsNullOrWhiteSpace(envelope.Signature.PublicKeyPem) ||
+                string.IsNullOrWhiteSpace(envelope.Signature.SignatureBase64))
+            {
+                return new ExternalAttestationVerificationResult(false, 2, "Attestation signature block is missing required fields.");
+            }
+
             var canonicalBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(envelope.Payload, CanonicalJsonOptions));
             var computedPayloadSha = Sha256Hex(canonicalBytes);
-            if (!string.Equals(computedPayloadSha, envelope.Signature.PayloadSha256, StringComparison.OrdinalIgnoreCase))
+            if (!FixedTimeSha256HexEquals(computedPayloadSha, envelope.Signature.PayloadSha256))
             {
                 return new ExternalAttestationVerificationResult(false, 2, "Attestation payload SHA-256 mismatch (tampered payload).", computedPayloadSha);
             }
 
-            using var ecdsa = ECDsa.Create();
-            ecdsa.ImportFromPem(envelope.Signature.PublicKeyPem);
-            if (!ComplianceEvidencePackBuilder.IsP256EcdsaKey(ecdsa))
+            if (!TryImportStrictEcdsaP256PublicKeyPem(
+                    envelope.Signature.PublicKeyPem,
+                    out var ecdsa,
+                    out var spki,
+                    out var pemError))
             {
-                return new ExternalAttestationVerificationResult(false, 2, "Embedded attestation public key is not ECDSA P-256.", computedPayloadSha);
+                return new ExternalAttestationVerificationResult(false, 2, pemError, computedPayloadSha);
             }
 
-            var spki = ecdsa.ExportSubjectPublicKeyInfo();
-            var pubSha = Sha256Hex(spki);
-            if (!string.Equals(pubSha, envelope.Signature.PublicKeySha256, StringComparison.OrdinalIgnoreCase))
+            using (ecdsa!)
             {
-                return new ExternalAttestationVerificationResult(false, 2, "Attestation public key SHA-256 fingerprint mismatch.", computedPayloadSha, pubSha);
-            }
+                var pubSha = Sha256Hex(spki);
+                if (!FixedTimeSha256HexEquals(pubSha, envelope.Signature.PublicKeySha256))
+                {
+                    return new ExternalAttestationVerificationResult(false, 2, "Attestation public key SHA-256 fingerprint mismatch.", computedPayloadSha, pubSha);
+                }
 
-            var sigBytes = Convert.FromBase64String(envelope.Signature.SignatureBase64);
-            if (!ecdsa.VerifyData(canonicalBytes, sigBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence))
-            {
-                return new ExternalAttestationVerificationResult(false, 2, "ECDSA P-256 attestation signature verification failed.", computedPayloadSha, pubSha);
-            }
-
-            bool? reportMatched = null;
-            if (!string.IsNullOrWhiteSpace(originalReportSha256))
-            {
-                reportMatched = string.Equals(originalReportSha256, envelope.Payload.SourceSha256, StringComparison.OrdinalIgnoreCase);
-                if (!reportMatched.Value)
+                if (!string.IsNullOrWhiteSpace(expectedPublicKeySha256) &&
+                    !FixedTimeSha256HexEquals(pubSha, expectedPublicKeySha256))
                 {
                     return new ExternalAttestationVerificationResult(
                         false,
                         2,
-                        $"Original report SHA-256 mismatch (expected {envelope.Payload.SourceSha256}, actual {originalReportSha256}).",
+                        $"Attestation public key does not match pinned expected SHA-256 (actual {pubSha}).",
                         computedPayloadSha,
-                        pubSha,
-                        OriginalReportMatched: false,
-                        Envelope: envelope);
+                        pubSha);
                 }
-            }
 
-            var reportNote = reportMatched == true ? " and original report SHA-256" : string.Empty;
-            return new ExternalAttestationVerificationResult(
-                true,
-                0,
-                $"Verified ECDSA P-256 external attestation ({envelope.Payload.SourceFormat}, key sha256:{pubSha}){reportNote}.",
-                computedPayloadSha,
-                pubSha,
-                OriginalReportMatched: reportMatched,
-                Envelope: envelope);
+                var sigBytes = Convert.FromBase64String(envelope.Signature.SignatureBase64);
+                if (!ecdsa!.VerifyData(canonicalBytes, sigBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence))
+                {
+                    return new ExternalAttestationVerificationResult(false, 2, "ECDSA P-256 attestation signature verification failed.", computedPayloadSha, pubSha);
+                }
+
+                bool? reportMatched = null;
+                if (!string.IsNullOrWhiteSpace(originalReportSha256))
+                {
+                    reportMatched = FixedTimeSha256HexEquals(envelope.Payload.SourceSha256.ToLowerInvariant(), originalReportSha256);
+                    if (!reportMatched.Value)
+                    {
+                        return new ExternalAttestationVerificationResult(
+                            false,
+                            2,
+                            $"Original report SHA-256 mismatch (expected {envelope.Payload.SourceSha256}, actual {originalReportSha256}).",
+                            computedPayloadSha,
+                            pubSha,
+                            OriginalReportMatched: false,
+                            Envelope: envelope);
+                    }
+                }
+
+                var reportNote = reportMatched == true ? " and original report SHA-256" : string.Empty;
+                var pinNote = !string.IsNullOrWhiteSpace(expectedPublicKeySha256) ? ", pinned" : string.Empty;
+                return new ExternalAttestationVerificationResult(
+                    true,
+                    0,
+                    $"Verified ECDSA P-256 external attestation ({envelope.Payload.SourceFormat}, key sha256:{pubSha}{pinNote}){reportNote}.",
+                    computedPayloadSha,
+                    pubSha,
+                    OriginalReportMatched: reportMatched,
+                    Envelope: envelope);
+            }
         }
         catch (Exception ex) when (ex is JsonException or FormatException or CryptographicException or ArgumentException)
         {
             return new ExternalAttestationVerificationResult(false, 2, $"Attestation verification failed: {ex.Message}");
+        }
+    }
+
+    internal static bool TryImportStrictEcdsaP256PublicKeyPem(
+        string? publicKeyPem,
+        out ECDsa? ecdsa,
+        out byte[] canonicalSpki,
+        out string error)
+    {
+        ecdsa = null;
+        canonicalSpki = Array.Empty<byte>();
+        error = string.Empty;
+
+        if (string.IsNullOrWhiteSpace(publicKeyPem))
+        {
+            error = "Public key PEM is empty.";
+            return false;
+        }
+
+        if (publicKeyPem.Length > 4096)
+        {
+            error = "Public key PEM exceeds maximum allowed length (4096 characters).";
+            return false;
+        }
+
+        var span = publicKeyPem.AsSpan();
+        if (!PemEncoding.TryFind(span, out var fields))
+        {
+            error = "Public key PEM does not contain a valid PEM block.";
+            return false;
+        }
+
+        var label = span[fields.Label];
+        if (!label.SequenceEqual("PUBLIC KEY".AsSpan()))
+        {
+            error = $"Public key PEM must have label 'PUBLIC KEY' (found '{label.ToString()}').";
+            return false;
+        }
+
+        if (!span[..fields.Location.Start.Value].IsWhiteSpace() ||
+            !span[fields.Location.End.Value..].IsWhiteSpace())
+        {
+            error = "Public key PEM contains unexpected data outside the PUBLIC KEY block.";
+            return false;
+        }
+
+        if (fields.DecodedDataLength <= 0 || fields.DecodedDataLength > 4096)
+        {
+            error = "Public key PEM decoded length is invalid.";
+            return false;
+        }
+
+        var spki = new byte[fields.DecodedDataLength];
+        if (!Convert.TryFromBase64Chars(span[fields.Base64Data], spki, out var bytesWritten) ||
+            bytesWritten != spki.Length)
+        {
+            error = "Public key PEM contains malformed base64 data.";
+            return false;
+        }
+
+        var key = ECDsa.Create();
+        try
+        {
+            key.ImportSubjectPublicKeyInfo(spki, out var spkiBytesRead);
+            if (spkiBytesRead != spki.Length)
+            {
+                key.Dispose();
+                error = "Public key SPKI contains trailing bytes.";
+                return false;
+            }
+
+            if (!ComplianceEvidencePackBuilder.IsP256EcdsaKey(key))
+            {
+                key.Dispose();
+                error = "Embedded public key is not ECDSA P-256.";
+                return false;
+            }
+
+            canonicalSpki = key.ExportSubjectPublicKeyInfo();
+            ecdsa = key;
+            return true;
+        }
+        catch (Exception ex) when (ex is CryptographicException or FormatException or ArgumentException)
+        {
+            key.Dispose();
+            error = $"Invalid ECDSA P-256 public key SPKI: {ex.Message}";
+            return false;
+        }
+    }
+
+    internal static bool FixedTimeSha256HexEquals(string actualLowerHex, string expectedHex)
+    {
+        if (string.IsNullOrWhiteSpace(actualLowerHex) || string.IsNullOrWhiteSpace(expectedHex))
+        {
+            return false;
+        }
+
+        var actualTrimmed = actualLowerHex.Trim();
+        var expectedTrimmed = expectedHex.Trim();
+        if (actualTrimmed.Length != 64 || expectedTrimmed.Length != 64)
+        {
+            return false;
+        }
+
+        try
+        {
+            var actualBytes = Convert.FromHexString(actualTrimmed);
+            var expectedBytes = Convert.FromHexString(expectedTrimmed);
+            return actualBytes.Length == 32 &&
+                   expectedBytes.Length == 32 &&
+                   CryptographicOperations.FixedTimeEquals(actualBytes, expectedBytes);
+        }
+        catch (FormatException)
+        {
+            return false;
         }
     }
 
@@ -770,12 +968,13 @@ public static class ExternalReportAttester
             return string.Empty;
         }
 
-        // 1. Apply SensitiveTextRedactor (PEM, API keys, JWT, Bearer, emails, paths, etc.)
-        var redacted = SensitiveTextRedactor.Redact(raw, MaxExcerptChars * 2);
+        // 1. Run SensitiveTextRedactor WITHOUT premature 640-char truncation so secrets spanning
+        //    the 320/640-char boundary are never split before secret detection completes.
+        var fullRedactionBudget = Math.Max(raw.Length, MaxExcerptChars * 2);
+        var redacted = SensitiveTextRedactor.Redact(raw, fullRedactionBudget);
 
-        // 2. Verify against LocalDataProtectionGuard secret detector; if any secret pattern
-        //    (e.g., opd_, whsec_, Telegram bot token, DB_PASSWORD) still matches, replace it
-        //    with a safe redaction marker so zero raw secrets ever survive.
+        // 2. Scan the full (untruncated) redacted string with LocalDataProtectionGuard BEFORE
+        //    truncating to MaxExcerptChars so secrets near any boundary cannot be split/leaked.
         var residual = LocalDataProtectionGuard.ScanText(redacted, "attest-excerpt");
         if (residual.Count > 0)
         {
@@ -866,7 +1065,7 @@ public static class ExternalReportAttester
             OsSandboxAvailable: sandboxAvailable);
     }
 
-    private static ExternalComplianceMapping BuildComplianceMapping(IEnumerable<string> hints, int totalFindings)
+    private static ExternalComplianceMapping BuildComplianceMapping(IEnumerable<string> hints, long totalFindings)
     {
         var euAiAct = new SortedSet<string>(StringComparer.Ordinal)
         {
@@ -957,7 +1156,7 @@ public static class ExternalReportAttester
         return new ExternalComplianceMapping(
             EuAiActArticles: euAiAct.ToArray(),
             OwaspCategories: owasp.ToArray(),
-            MappedFindingCount: Math.Min(mapped, Math.Max(totalFindings, mapped)));
+            MappedFindingCount: (int)Math.Min(mapped, Math.Max(totalFindings, mapped)));
     }
 
     private static string? TryExtractModelName(JsonElement obj)
@@ -978,6 +1177,21 @@ public static class ExternalReportAttester
         return null;
     }
 
+    private static long SaturatingAdd(long a, long b) =>
+        b > 0 && a > long.MaxValue - b ? long.MaxValue : a + b;
+
+    private static void AddDetectorHitCapped(Dictionary<string, long> detectorHits, string detector, long delta)
+    {
+        if (detectorHits.TryGetValue(detector, out var existing))
+        {
+            detectorHits[detector] = SaturatingAdd(existing, delta);
+        }
+        else if (detectorHits.Count < MaxStoredIds)
+        {
+            detectorHits[detector] = delta;
+        }
+    }
+
     private static bool TryReadBoundedBytes(
         string fullPath,
         long maxBytes,
@@ -991,22 +1205,15 @@ public static class ExternalReportAttester
 
         try
         {
-            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (PathSafety.IsReparsePointInPath(fullPath))
+            using var fs = RuntimeGuardFileSafety.TryOpenSafeReadStream(fullPath, maxBytes, allowEmpty: true);
+            if (fs is null)
             {
-                error = "Symlink or reparse point detected while opening file.";
+                error = $"Refused to open file safely (missing, symlink/reparse point, non-regular file/FIFO, or exceeds {maxBytes} bytes).";
                 exitCode = 64;
                 return false;
             }
 
-            if (fs.Length > maxBytes)
-            {
-                error = $"Input file size ({fs.Length} bytes) exceeds the 25 MiB cap ({maxBytes} bytes).";
-                exitCode = 64;
-                return false;
-            }
-
-            using var ms = new MemoryStream((int)Math.Min(fs.Length, maxBytes));
+            using var ms = new MemoryStream();
             var buffer = new byte[65536];
             long total = 0;
             int read;
@@ -1026,7 +1233,7 @@ public static class ExternalReportAttester
             bytes = ms.ToArray();
             return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
             error = $"Could not read file: {ex.Message}";
             exitCode = 64;
