@@ -65,7 +65,7 @@ internal static class Program
     }
 
     private static string ResolveVersion() =>
-        typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.4.0";
+        typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.5.0";
 
     private static int PrintVersion()
     {
@@ -2556,7 +2556,7 @@ internal static class Program
                 sign: sign,
                 attestationKeyDirectory: attestationKeyDirectoryOverride).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or InvalidDataException)
         {
             Console.Error.WriteLine($"[ERROR] Local verification failed: {ex.Message}");
             return 2;

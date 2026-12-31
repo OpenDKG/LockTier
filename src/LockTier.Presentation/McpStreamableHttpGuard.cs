@@ -594,7 +594,7 @@ public sealed class McpStreamableHttpGuard
                 serverId,
                 frame,
                 trackedToolsListCursors,
-                isJsonContentType: true);
+                isJsonContentType: false);
             if (!decision.Allowed)
             {
                 return decision;

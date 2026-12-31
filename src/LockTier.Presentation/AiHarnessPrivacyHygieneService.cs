@@ -1307,7 +1307,7 @@ public sealed class AiHarnessPrivacyHygieneService
         return
         [
             new("claude", "Claude Code", Path.Combine(_homeDir, ".claude", "settings.json"), ConfigFormat.Json),
-            new("codex", "Codex CLI", Path.Combine(_homeDir, ".codex", "config.toml"), ConfigFormat.Toml),
+            new("codex", "Codex (App & CLI)", Path.Combine(_homeDir, ".codex", "config.toml"), ConfigFormat.Toml),
             new("gemini", "Gemini CLI", Path.Combine(_homeDir, ".gemini", "settings.json"), ConfigFormat.Json),
             new("opencode", "OpenCode", openCodePath, ConfigFormat.Json),
             new("antigravity", "Antigravity", GetEditorSettingsPath("Antigravity"), ConfigFormat.Json),
