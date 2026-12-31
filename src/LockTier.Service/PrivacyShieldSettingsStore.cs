@@ -29,14 +29,35 @@ public sealed class PrivacyShieldSettingsStore
         return TryLoad(out var settings) ? settings : new PrivacyShieldSettings();
     }
 
+    private readonly object _cacheGate = new();
+    private (long Length, long LastWriteTicks)? _cachedStamp;
+    private PrivacyShieldSettings? _cachedSettings;
+
     public bool TryLoad(out PrivacyShieldSettings settings)
     {
         settings = new PrivacyShieldSettings();
         try
         {
-            if (!File.Exists(_path))
+            var info = new FileInfo(_path);
+            if (!info.Exists)
             {
+                lock (_cacheGate)
+                {
+                    _cachedStamp = null;
+                    _cachedSettings = null;
+                }
+
                 return false;
+            }
+
+            var stamp = (info.Length, info.LastWriteTimeUtc.Ticks);
+            lock (_cacheGate)
+            {
+                if (_cachedSettings is not null && _cachedStamp == stamp)
+                {
+                    settings = _cachedSettings;
+                    return true;
+                }
             }
 
             var raw = File.ReadAllText(_path);
@@ -49,6 +70,12 @@ public sealed class PrivacyShieldSettingsStore
             if (parsed is null)
             {
                 return false;
+            }
+
+            lock (_cacheGate)
+            {
+                _cachedStamp = stamp;
+                _cachedSettings = parsed;
             }
 
             settings = parsed;

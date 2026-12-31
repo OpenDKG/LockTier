@@ -180,6 +180,8 @@ public static class PeerAuthorization
         };
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Path, long StampTicks, long Length), byte[][]> ManifestHashCache = new();
+
     internal static bool VerifyPinnedClientHash(string? peerExecutablePath, string manifestPath)
     {
         if (string.IsNullOrWhiteSpace(peerExecutablePath) || !File.Exists(peerExecutablePath))
@@ -196,10 +198,36 @@ public static class PeerAuthorization
                 return false;
             }
 
-            var hashes = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(manifestPath));
-            if (hashes is null || hashes.Count == 0)
+            var manifestKey = (manifestInfo.FullName, manifestInfo.LastWriteTimeUtc.Ticks ^ manifestInfo.CreationTimeUtc.Ticks, manifestInfo.Length);
+            if (!ManifestHashCache.TryGetValue(manifestKey, out var expectedHashes))
             {
-                return false;
+                var hashes = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(manifestPath));
+                if (hashes is null || hashes.Count == 0)
+                {
+                    return false;
+                }
+
+                var decoded = new List<byte[]>(hashes.Count);
+                foreach (var expectedHex in hashes.Values)
+                {
+                    if (!string.IsNullOrWhiteSpace(expectedHex))
+                    {
+                        decoded.Add(Convert.FromHexString(expectedHex.Trim()));
+                    }
+                }
+
+                if (decoded.Count == 0)
+                {
+                    return false;
+                }
+
+                expectedHashes = decoded.ToArray();
+                if (ManifestHashCache.Count >= 16)
+                {
+                    ManifestHashCache.Clear();
+                }
+
+                ManifestHashCache[manifestKey] = expectedHashes;
             }
 
             var fileInfo = new FileInfo(peerExecutablePath);
@@ -219,14 +247,8 @@ public static class PeerAuthorization
                 PeerBinaryHashCache[cacheKey] = actualBytes;
             }
 
-            foreach (var expectedHex in hashes.Values)
+            foreach (var expectedBytes in expectedHashes)
             {
-                if (string.IsNullOrWhiteSpace(expectedHex))
-                {
-                    continue;
-                }
-
-                var expectedBytes = Convert.FromHexString(expectedHex.Trim());
                 if (actualBytes.Length == expectedBytes.Length &&
                     CryptographicOperations.FixedTimeEquals(actualBytes, expectedBytes))
                 {
