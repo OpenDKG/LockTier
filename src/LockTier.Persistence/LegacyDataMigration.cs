@@ -274,17 +274,29 @@ public static class LegacyDataMigration
 
     private static void RenameDatabaseFiles(string directory)
     {
+        var destDb = Path.Combine(directory, DatabasePaths.DatabaseFileName);
+        if (File.Exists(destDb))
+        {
+            // Never pair -wal/-shm from a different legacy database onto an already-migrated DB.
+            return;
+        }
+
         foreach (var legacyDb in new[] { LegacyIdentity.DatabaseFileName, "axiom.db", "ironshroud.db" })
         {
-            RenameIfNeeded(
-                Path.Combine(directory, legacyDb),
-                Path.Combine(directory, DatabasePaths.DatabaseFileName));
+            var srcDb = Path.Combine(directory, legacyDb);
+            if (!File.Exists(srcDb))
+            {
+                continue;
+            }
+
+            RenameIfNeeded(srcDb, destDb);
             RenameIfNeeded(
                 Path.Combine(directory, legacyDb + "-wal"),
                 Path.Combine(directory, DatabasePaths.DatabaseFileName + "-wal"));
             RenameIfNeeded(
                 Path.Combine(directory, legacyDb + "-shm"),
                 Path.Combine(directory, DatabasePaths.DatabaseFileName + "-shm"));
+            return;
         }
     }
 
@@ -402,6 +414,13 @@ public static class LegacyDataMigration
             {
                 using (process)
                 {
+                    string? imagePath = null;
+                    try { imagePath = process.MainModule?.FileName; } catch { }
+                    if (!IsExpectedLegacyInstallPath(imagePath))
+                    {
+                        continue;
+                    }
+
                     process.Kill(entireProcessTree: true);
                     process.WaitForExit(5_000);
                 }
@@ -409,6 +428,46 @@ public static class LegacyDataMigration
         }
         catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
+        }
+    }
+
+    private static bool IsExpectedLegacyInstallPath(string? imagePath)
+    {
+        if (string.IsNullOrWhiteSpace(imagePath))
+        {
+            return false;
+        }
+
+        try
+        {
+            var full = Path.GetFullPath(imagePath);
+            var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var roots = new[]
+            {
+                string.IsNullOrWhiteSpace(programFiles) ? null : Path.Combine(programFiles, "LockTier"),
+                string.IsNullOrWhiteSpace(programFiles) ? null : Path.Combine(programFiles, "Axiom"),
+                string.IsNullOrWhiteSpace(programFiles) ? null : Path.Combine(programFiles, "Ironshroud"),
+                string.IsNullOrWhiteSpace(programFiles) ? null : Path.Combine(programFiles, LegacyIdentity.ProductName),
+                string.IsNullOrWhiteSpace(localAppData) ? null : Path.Combine(localAppData, "Programs", "LockTier"),
+                string.IsNullOrWhiteSpace(localAppData) ? null : Path.Combine(localAppData, "Programs", "Axiom"),
+                string.IsNullOrWhiteSpace(localAppData) ? null : Path.Combine(localAppData, "Programs", "Ironshroud"),
+                string.IsNullOrWhiteSpace(localAppData) ? null : Path.Combine(localAppData, "Programs", LegacyIdentity.ProductName),
+            };
+            foreach (var root in roots)
+            {
+                if (!string.IsNullOrWhiteSpace(root) &&
+                    full.StartsWith(Path.GetFullPath(root) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
         }
     }
 

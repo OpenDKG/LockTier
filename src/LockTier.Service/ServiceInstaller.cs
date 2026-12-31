@@ -1370,7 +1370,10 @@ internal static class ServiceInstaller
                 }
 
                 Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
-                File.Copy(legacyPath, targetPath, overwrite: false);
+                // Persist the already-validated configuration atomically instead of copying the
+                // raw legacy file (eliminates TOCTOU between validation and copy) and enforce ACLs.
+                new PrivacyShieldSettingsStore(targetPath).Save(validated);
+                MachineStateSecurity.EnsureFile(targetPath, usersMayRead: false);
                 ServiceInstallLog.Write($"install: migrated legacy Privacy Shield config from {legacyPath} to ProgramData\\LockTier");
                 return;
             }
@@ -1430,6 +1433,14 @@ internal static class ServiceInstaller
                     {
                         if (!serviceStoppedCleanly || !proc.HasExited)
                         {
+                            string? imagePath = null;
+                            try { imagePath = proc.MainModule?.FileName; } catch { }
+                            if (!IsExpectedLegacyServiceImagePath(imagePath))
+                            {
+                                ServiceInstallLog.Write($"install: skipped unrelated process {processName} (pid={proc.Id}, path={imagePath ?? "unknown"}).");
+                                continue;
+                            }
+
                             ServiceInstallLog.Write($"install: terminating lingering legacy process {processName} (pid={proc.Id}) to release port 53.");
                             proc.Kill(entireProcessTree: true);
                             proc.WaitForExit(5000);
@@ -1456,6 +1467,46 @@ internal static class ServiceInstaller
         {
             // Give the OS TCP/UDP stack a brief moment to finish releasing port 53 sockets.
             Thread.Sleep(500);
+        }
+    }
+
+    private static bool IsExpectedLegacyServiceImagePath(string? imagePath)
+    {
+        if (string.IsNullOrWhiteSpace(imagePath))
+        {
+            return false;
+        }
+
+        try
+        {
+            var full = Path.GetFullPath(imagePath);
+            var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var roots = new[]
+            {
+                string.IsNullOrWhiteSpace(programFiles) ? null : Path.Combine(programFiles, "LockTier"),
+                string.IsNullOrWhiteSpace(programFiles) ? null : Path.Combine(programFiles, "Axiom"),
+                string.IsNullOrWhiteSpace(programFiles) ? null : Path.Combine(programFiles, "Ironshroud"),
+                string.IsNullOrWhiteSpace(programFiles) ? null : Path.Combine(programFiles, LockTier.Contracts.LegacyIdentity.ProductName),
+                string.IsNullOrWhiteSpace(localAppData) ? null : Path.Combine(localAppData, "Programs", "LockTier"),
+                string.IsNullOrWhiteSpace(localAppData) ? null : Path.Combine(localAppData, "Programs", "Axiom"),
+                string.IsNullOrWhiteSpace(localAppData) ? null : Path.Combine(localAppData, "Programs", "Ironshroud"),
+                string.IsNullOrWhiteSpace(localAppData) ? null : Path.Combine(localAppData, "Programs", LockTier.Contracts.LegacyIdentity.ProductName),
+            };
+            foreach (var root in roots)
+            {
+                if (!string.IsNullOrWhiteSpace(root) &&
+                    full.StartsWith(Path.GetFullPath(root) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
         }
     }
 

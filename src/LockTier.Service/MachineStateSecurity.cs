@@ -525,12 +525,6 @@ internal static class MachineStateSecurity
             throw new IOException($"Refusing to apply ACL to reparse point directory '{path}'.");
         }
 
-        var info = new DirectoryInfo(path);
-        if (!info.Exists)
-        {
-            info.Create();
-        }
-
         var security = new DirectorySecurity();
         security.SetOwner(IsRunningAsSystem() ? SystemSid() : AdministratorsSid());
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
@@ -555,7 +549,16 @@ internal static class MachineStateSecurity
                 AccessControlType.Allow));
         }
 
-        info.SetAccessControl(security);
+        var info = new DirectoryInfo(path);
+        if (!info.Exists)
+        {
+            FileSystemAclExtensions.CreateDirectory(security, path);
+            info.Refresh();
+        }
+        else
+        {
+            info.SetAccessControl(security);
+        }
     }
 
     public static void EnsureFile(string path, bool usersMayRead)

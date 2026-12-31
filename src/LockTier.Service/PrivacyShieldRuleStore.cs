@@ -45,9 +45,13 @@ public sealed class PrivacyShieldRuleStore
         return TryLoadFromPath(PreviousPath);
     }
 
+    private const long MaxCompressedBytes = 32L * 1024 * 1024;
+    private const long MaxDecompressedBytes = 128L * 1024 * 1024;
+    private const int MaxRules = 2_000_000;
+
     private static List<PrivacyShieldStoredRule> TryLoadFromPath(string path)
     {
-        if (!File.Exists(path))
+        if (!File.Exists(path) || LockTier.Contracts.PathSafety.IsReparsePointInPath(path))
         {
             return [];
         }
@@ -55,7 +59,8 @@ public sealed class PrivacyShieldRuleStore
         try
         {
             // Stream the ruleset directly (auto-detecting GZip 0x1F 0x8B vs legacy plain JSON)
-            // instead of allocating a ~90 MB string on the Large Object Heap.
+            // instead of allocating a ~90 MB string on the Large Object Heap, with a hard
+            // decompressed byte cap to prevent GZip-bomb OOM in the privileged service.
             using var fileStream = new FileStream(
                 path,
                 FileMode.Open,
@@ -63,7 +68,7 @@ public sealed class PrivacyShieldRuleStore
                 FileShare.Read,
                 bufferSize: 64 * 1024,
                 FileOptions.SequentialScan);
-            if (fileStream.Length == 0)
+            if (fileStream.Length == 0 || fileStream.Length > MaxCompressedBytes)
             {
                 return [];
             }
@@ -77,14 +82,16 @@ public sealed class PrivacyShieldRuleStore
             if (isGzip)
             {
                 using var gzip = new GZipStream(fileStream, CompressionMode.Decompress, leaveOpen: true);
-                loaded = JsonSerializer.Deserialize<List<PrivacyShieldStoredRule>>(gzip, JsonOptions);
+                using var bounded = new BoundedReadStream(gzip, MaxDecompressedBytes);
+                loaded = JsonSerializer.Deserialize<List<PrivacyShieldStoredRule>>(bounded, JsonOptions);
             }
             else
             {
-                loaded = JsonSerializer.Deserialize<List<PrivacyShieldStoredRule>>(fileStream, JsonOptions);
+                using var bounded = new BoundedReadStream(fileStream, MaxDecompressedBytes);
+                loaded = JsonSerializer.Deserialize<List<PrivacyShieldStoredRule>>(bounded, JsonOptions);
             }
 
-            if (loaded is null || loaded.Count == 0)
+            if (loaded is null || loaded.Count == 0 || loaded.Count > MaxRules)
             {
                 return [];
             }
@@ -124,12 +131,19 @@ public sealed class PrivacyShieldRuleStore
             Directory.CreateDirectory(directory);
 
             var temporary = _path + ".tmp-" + Guid.NewGuid().ToString("N");
-            using (var fileStream = new FileStream(
-                       temporary,
-                       FileMode.Create,
-                       FileAccess.Write,
-                       FileShare.None,
-                       bufferSize: 64 * 1024))
+            var streamOptions = new FileStreamOptions
+            {
+                Mode = FileMode.Create,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                BufferSize = 64 * 1024,
+            };
+            if (!OperatingSystem.IsWindows())
+            {
+                streamOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            }
+
+            using (var fileStream = new FileStream(temporary, streamOptions))
             using (var gzip = new GZipStream(fileStream, CompressionLevel.Fastest, leaveOpen: false))
             {
                 JsonSerializer.Serialize(gzip, rules, JsonOptions);
@@ -137,10 +151,34 @@ public sealed class PrivacyShieldRuleStore
 
             ServiceFiles.SetOwnerOnly(temporary);
 
-            if (File.Exists(_path))
+            // Only rotate _path into PreviousPath when _path is a non-reparse, verified non-empty
+            // ruleset so a corrupted primary file never overwrites a known-good .previous backup.
+            if (File.Exists(_path) &&
+                !LockTier.Contracts.PathSafety.IsReparsePointInPath(_path) &&
+                !LockTier.Contracts.PathSafety.IsReparsePointInPath(PreviousPath) &&
+                TryLoadFromPath(_path).Count > 0)
             {
-                File.Copy(_path, PreviousPath, overwrite: true);
-                ServiceFiles.SetOwnerOnly(PreviousPath);
+                var prevTemp = PreviousPath + ".tmp-" + Guid.NewGuid().ToString("N");
+                var prevOptions = new FileStreamOptions
+                {
+                    Mode = FileMode.Create,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None,
+                    BufferSize = 64 * 1024,
+                };
+                if (!OperatingSystem.IsWindows())
+                {
+                    prevOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                }
+
+                using (var src = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var dst = new FileStream(prevTemp, prevOptions))
+                {
+                    src.CopyTo(dst);
+                }
+
+                ServiceFiles.SetOwnerOnly(prevTemp);
+                File.Move(prevTemp, PreviousPath, overwrite: true);
             }
 
             File.Move(temporary, _path, overwrite: true);
@@ -151,5 +189,45 @@ public sealed class PrivacyShieldRuleStore
         {
             return false;
         }
+    }
+
+    private sealed class BoundedReadStream(Stream inner, long maxBytes) : Stream
+    {
+        private long _totalRead;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => _totalRead; set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var read = inner.Read(buffer, offset, count);
+            _totalRead += read;
+            if (_totalRead > maxBytes)
+            {
+                throw new InvalidDataException($"Ruleset stream exceeded maximum allowed size of {maxBytes} bytes.");
+            }
+
+            return read;
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            var read = inner.Read(buffer);
+            _totalRead += read;
+            if (_totalRead > maxBytes)
+            {
+                throw new InvalidDataException($"Ruleset stream exceeded maximum allowed size of {maxBytes} bytes.");
+            }
+
+            return read;
+        }
+
+        public override void Flush() => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }
