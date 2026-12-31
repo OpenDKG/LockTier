@@ -772,6 +772,56 @@ public sealed class Wave3DeepScannerTests : IDisposable
         Assert.Equal(">=2.0.0, <2.5.0", betaVuln.AffectedRange);
     }
 
+    [Fact]
+    public async Task DeepFileScannerEngine_does_not_flag_signed_chromium_heuristic_imports_as_malicious_without_nsrl()
+    {
+        var sample = Path.Combine(_dir, "chrome.exe");
+        File.WriteAllText(sample, "signed browser binary stub");
+
+        var heuristicMatch = new NeuralStaticScanResult(
+            Available: true,
+            Sha256: new string('a', 64),
+            FileSize: 26,
+            Format: "pe",
+            YaraMatches: [new YaraMatchInfo("LockTier_PE_ProcessInjection_Imports", "default", ["pe", "injection", "heuristic"])],
+            YaraRulesSource: "built-in",
+            EmberScore: null,
+            EmberModelVersion: null,
+            EmberLoaded: false,
+            Entropy: 6.5f,
+            MaxSectionEntropy: 6.8f,
+            HasRwxSection: false,
+            TopFeatures: ["Suspicious API/symbols: VirtualAllocEx, WriteProcessMemory, CreateRemoteThread"],
+            Malicious: false,
+            Suspicious: false,
+            TaintInjected: false);
+
+        using var signedEngine = new DeepFileScannerEngine(
+            nsrlClient: new CirclNsrlClient(isOfflineCheck: () => true),
+            osAvCorroborator: new OsAvCorroborator(
+                runner: (_, _, _) => Task.FromResult((0, "clean", "")),
+                defenderPathResolver: () => null,
+                clamPathResolver: () => null),
+            neuralScanOverride: (_, _, _) => Task.FromResult<NeuralStaticScanResult?>(heuristicMatch),
+            signatureCheckOverride: _ => true);
+
+        var signedRes = await signedEngine.ScanFileAsync(sample);
+        Assert.Equal(DeepScanVerdict.Clean, signedRes.Verdict);
+        Assert.Contains("sandbox", signedRes.Explanation, StringComparison.OrdinalIgnoreCase);
+
+        using var unsignedEngine = new DeepFileScannerEngine(
+            nsrlClient: new CirclNsrlClient(isOfflineCheck: () => true),
+            osAvCorroborator: new OsAvCorroborator(
+                runner: (_, _, _) => Task.FromResult((0, "clean", "")),
+                defenderPathResolver: () => null,
+                clamPathResolver: () => null),
+            neuralScanOverride: (_, _, _) => Task.FromResult<NeuralStaticScanResult?>(heuristicMatch with { Malicious = true }),
+            signatureCheckOverride: _ => false);
+
+        var unsignedRes = await unsignedEngine.ScanFileAsync(sample);
+        Assert.Equal(DeepScanVerdict.Malicious, unsignedRes.Verdict);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

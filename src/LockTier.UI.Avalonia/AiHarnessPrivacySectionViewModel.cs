@@ -37,9 +37,11 @@ public sealed partial class AiHarnessHygieneRow : ObservableObject
     [ObservableProperty]
     private string _summary = string.Empty;
 
-    public bool CanApply => Detected;
+    public bool CanApply => Detected && !FlagsApplied;
 
     public bool CanRestore => HasBackup;
+
+    public string ApplyButtonLabel => FlagsApplied ? "✓ Applied" : "Apply";
 
     public void Update(AiHarnessHygieneStatus status)
     {
@@ -49,6 +51,7 @@ public sealed partial class AiHarnessHygieneRow : ObservableObject
         Summary = status.Summary;
         OnPropertyChanged(nameof(CanApply));
         OnPropertyChanged(nameof(CanRestore));
+        OnPropertyChanged(nameof(ApplyButtonLabel));
     }
 }
 

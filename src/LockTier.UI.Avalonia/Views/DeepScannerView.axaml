@@ -32,11 +32,16 @@
         </Grid>
 
         <WrapPanel Orientation="Horizontal">
-          <Button Content="Scan File…" Classes="primary" Click="OnScanFileClick" IsEnabled="{Binding !IsScanning}" Padding="11,5" Margin="0,2,8,2" />
-          <Button Content="Scan Folder…" Click="OnScanFolderClick" IsEnabled="{Binding !IsScanning}" Padding="11,5" Margin="0,2,8,2" />
-          <Button Content="Scan Running Processes" Command="{Binding ScanRunningProcessesCommand}" IsEnabled="{Binding !IsScanning}" Padding="11,5" Margin="0,2,8,2" />
-          <Button Content="Scan Project Deps (OSV)" Click="OnScanDepsClick" IsEnabled="{Binding !IsScanning}" Padding="11,5" Margin="0,2,8,2" />
-          <Button Content="Stop" Command="{Binding StopScanCommand}" IsVisible="{Binding IsScanning}" Padding="10,5" Margin="0,2,8,2" />
+          <Button Content="Scan File…" Classes="primary" Click="OnScanFileClick" IsEnabled="{Binding !IsScanning}" Padding="11,5" Margin="0,2,8,2"
+                  ToolTip.Tip="Pick a local file to inspect with YARA-X, lazy EMBER2024 ML, CIRCL NSRL hash baseline, and OS antivirus (no bytes uploaded)." />
+          <Button Content="Scan Folder…" Click="OnScanFolderClick" IsEnabled="{Binding !IsScanning}" Padding="11,5" Margin="0,2,8,2"
+                  ToolTip.Tip="Scan files inside a chosen local folder using all enabled zero-key engines." />
+          <Button Content="Scan Running Processes" Command="{Binding ScanRunningProcessesCommand}" IsEnabled="{Binding !IsScanning}" Padding="11,5" Margin="0,2,8,2"
+                  ToolTip.Tip="Inspect unique executable binaries of currently running processes (replaces prior process scan rows)." />
+          <Button Content="Scan Project Deps (OSV)" Click="OnScanDepsClick" IsEnabled="{Binding !IsScanning}" Padding="11,5" Margin="0,2,8,2"
+                  ToolTip.Tip="Audit npm, Cargo, NuGet, PyPI, and Go lockfiles in a project folder against OSV.dev for known CVEs." />
+          <Button Content="Stop" Command="{Binding StopScanCommand}" IsVisible="{Binding IsScanning}" Padding="10,5" Margin="0,2,8,2"
+                  ToolTip.Tip="Cancel the currently running deep scan." />
         </WrapPanel>
 
         <WrapPanel Orientation="Horizontal">
@@ -75,8 +80,13 @@
       <!-- LEFT: Findings List -->
       <Border Name="FindingsPane" Grid.Column="0" Grid.Row="0" Classes="card" Padding="10">
         <Grid RowDefinitions="Auto,*">
-          <controls:LockTierSelectableTextBlock Grid.Row="0" Text="Scan Findings (drop files or folders anywhere)" FontSize="11.5" FontWeight="SemiBold"
-                                                 Foreground="{DynamicResource LockTier.TextSecondary}" Margin="4,0,4,8" />
+          <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="4,0,4,8" ColumnSpacing="8">
+            <controls:LockTierSelectableTextBlock Grid.Column="0" Text="{Binding FindingsHeaderText}" FontSize="11.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource LockTier.TextSecondary}" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Content="Clear Results" Classes="ghost" Command="{Binding ClearResultsCommand}"
+                    IsEnabled="{Binding CanClearFindings}" Padding="8,3" FontSize="10.5"
+                    ToolTip.Tip="Clear all current scan findings and reset search/verdict filters." />
+          </Grid>
           <ListBox Grid.Row="1" Classes="flat-list" ItemsSource="{Binding FilteredFindings}" SelectedItem="{Binding SelectedFinding}" IsVisible="{Binding HasFindings}">
             <ListBox.ItemTemplate>
               <DataTemplate>
@@ -181,12 +191,18 @@
 
               <!-- 1-Click Actions -->
               <WrapPanel Orientation="Horizontal">
-                <Button Content="Quarantine File…" Command="{Binding QuarantineSelectedCommand}" IsEnabled="{Binding CanQuarantineSelectedFile}" Padding="9,5" Margin="0,2,6,4" FontSize="10.5" />
-                <Button Content="Block Outbound (Firewall)" Command="{Binding BlockSelectedOutboundCommand}" IsEnabled="{Binding CanBlockSelectedOutbound}" Padding="9,5" Margin="0,2,6,4" FontSize="10.5" />
-                <Button Content="Kill Process (PID)" Command="{Binding KillSelectedProcessCommand}" IsVisible="{Binding CanKillSelectedProcess}" Padding="9,5" Margin="0,2,6,4" FontSize="10.5" />
-                <Button Content="Allow / Mark Benign (SHA-256)" Command="{Binding MarkSelectedBenignCommand}" IsEnabled="{Binding CanMarkSelectedBenign}" Padding="9,5" Margin="0,2,6,4" FontSize="10.5" />
-                <Button Content="VT Hash Check" Command="{Binding CheckSelectedVirusTotalCommand}" IsEnabled="{Binding CanCheckSelectedVirusTotal}" Padding="9,5" Margin="0,2,6,4" FontSize="10.5" />
-                <Button Content="Copy JSON Report" Command="{Binding CopySelectedJsonReportCommand}" Padding="9,5" Margin="0,2,0,4" FontSize="10.5" />
+                <Button Content="Quarantine File…" Command="{Binding QuarantineSelectedCommand}" IsEnabled="{Binding CanQuarantineSelectedFile}" Padding="9,5" Margin="0,2,6,4" FontSize="10.5"
+                        ToolTip.Tip="Move this non-system file into LockTier's reversible .quar quarantine vault (asks confirmation first; never deletes silently)." />
+                <Button Content="Block Outbound (Firewall)" Command="{Binding BlockSelectedOutboundCommand}" IsEnabled="{Binding CanBlockSelectedOutbound}" Padding="9,5" Margin="0,2,6,4" FontSize="10.5"
+                        ToolTip.Tip="Create an OS Firewall outbound block rule for this executable path." />
+                <Button Content="Kill Process (PID)" Command="{Binding KillSelectedProcessCommand}" IsVisible="{Binding CanKillSelectedProcess}" Padding="9,5" Margin="0,2,6,4" FontSize="10.5"
+                        ToolTip.Tip="Terminate this specific running process PID after confirming (never terminates LockTier or critical OS processes)." />
+                <Button Content="Allow / Mark Benign (SHA-256)" Command="{Binding MarkSelectedBenignCommand}" IsEnabled="{Binding CanMarkSelectedBenign}" Padding="9,5" Margin="0,2,6,4" FontSize="10.5"
+                        ToolTip.Tip="Allowlist this exact file SHA-256 locally so future scans treat this unchanged binary as Known Good." />
+                <Button Content="VT Hash Check" Command="{Binding CheckSelectedVirusTotalCommand}" IsEnabled="{Binding CanCheckSelectedVirusTotal}" Padding="9,5" Margin="0,2,6,4" FontSize="10.5"
+                        ToolTip.Tip="Look up only the SHA-256 hash on VirusTotal (requires an optional API key in Integrations; never uploads files)." />
+                <Button Content="Copy JSON Report" Command="{Binding CopySelectedJsonReportCommand}" Padding="9,5" Margin="0,2,0,4" FontSize="10.5"
+                        ToolTip.Tip="Copy the structured JSON scan finding report to your clipboard." />
               </WrapPanel>
             </StackPanel>
           </StackPanel>

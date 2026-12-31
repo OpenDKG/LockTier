@@ -329,17 +329,21 @@
               </Border>
               <Button Content="{Binding PrivacyShield.AiHarnessPrivacy.HygieneToggleLabel}"
                       Command="{Binding PrivacyShield.AiHarnessPrivacy.ToggleHygienePanelCommand}"
-                      Padding="10,5" FontSize="10.5" Margin="0,2,8,2" />
+                      Padding="10,5" FontSize="10.5" Margin="0,2,8,2"
+                      ToolTip.Tip="Show or hide all 12 AI coding tools to apply or restore official vendor telemetry opt-out flags (backed up before editing)." />
               <ComboBox ItemsSource="{Binding PrivacyShield.AiHarnessPrivacy.CanaryHarnessOptions}"
                         SelectedItem="{Binding PrivacyShield.AiHarnessPrivacy.SelectedCanaryHarness}"
-                        FontSize="10.5" MinWidth="96" Margin="0,2,6,2" VerticalAlignment="Center" />
+                        FontSize="10.5" MinWidth="96" Margin="0,2,6,2" VerticalAlignment="Center"
+                        ToolTip.Tip="Select which AI coding tool to check with a passive 15-second telemetry canary audit." />
               <Button Content="Run Canary Audit"
                       Command="{Binding PrivacyShield.AiHarnessPrivacy.RunCanaryAuditCommand}"
                       IsEnabled="{Binding !PrivacyShield.AiHarnessPrivacy.IsCanaryRunning}"
-                      Padding="10,5" FontSize="10.5" Margin="0,2,8,2" />
+                      Padding="10,5" FontSize="10.5" Margin="0,2,8,2"
+                      ToolTip.Tip="Runs a safe 15-second passive check on the selected AI tool to see which telemetry endpoints it contacts without modifying your setup." />
               <Button Content="Open Agent Health"
                       Command="{Binding OpenAgentsCommand}"
-                      Padding="10,5" FontSize="10.5" Margin="0,2,0,2" />
+                      Padding="10,5" FontSize="10.5" Margin="0,2,0,2"
+                      ToolTip.Tip="Open AI Agents -> Agent Health to inspect passive AI binary supply-chain watch and hook status." />
             </WrapPanel>
           </Grid>
 
@@ -361,15 +365,19 @@
                       <controls:LockTierSelectableTextBlock Grid.Column="0" Text="{Binding DisplayName}" FontSize="11" FontWeight="SemiBold"
                                                               Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
                       <controls:LockTierSelectableTextBlock Grid.Column="1" Text="{Binding Summary}" FontSize="10.5"
-                                                              Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                      <Button Grid.Column="2" Content="Apply" Padding="9,3" FontSize="10"
+                                                              Classes.tone-ok="{Binding FlagsApplied}"
+                                                              Classes.tone-idle="{Binding !FlagsApplied}"
+                                                              TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                      <Button Grid.Column="2" Content="{Binding ApplyButtonLabel}" Padding="9,3" FontSize="10"
                               IsEnabled="{Binding CanApply}"
                               Command="{Binding $parent[UserControl].DataContext.PrivacyShield.AiHarnessPrivacy.ApplyHarnessCommand}"
-                              CommandParameter="{Binding}" />
+                              CommandParameter="{Binding}"
+                              ToolTip.Tip="Writes official vendor telemetry opt-out flags into this tool's local config file (creates a timestamped backup first)." />
                       <Button Grid.Column="3" Content="Restore" Padding="9,3" FontSize="10"
                               IsEnabled="{Binding CanRestore}"
                               Command="{Binding $parent[UserControl].DataContext.PrivacyShield.AiHarnessPrivacy.RestoreHarnessCommand}"
-                              CommandParameter="{Binding}" />
+                              CommandParameter="{Binding}"
+                              ToolTip.Tip="Restores this tool's config file to its exact previous state from LockTier's saved backup." />
                     </Grid>
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>

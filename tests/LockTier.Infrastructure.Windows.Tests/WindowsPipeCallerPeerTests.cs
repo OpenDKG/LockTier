@@ -258,6 +258,9 @@ public sealed class WindowsPipeCallerPeerTests
         {
             var validBundle = Path.Combine(tempRoot, "valid.exe");
             File.WriteAllBytes(validBundle, BuildMinimalSingleFilePeBundle());
+            Assert.Equal(
+                "8B1202B96A612038727B930214D7A03213F5B9E6EFAE3318EE3B2DCE24B36AAE",
+                Convert.ToHexString(WindowsPipeCaller.DotNetSingleFileBundleSignature));
             Assert.True(WindowsPipeCaller.IsSingleFileDotNetBundle(validBundle));
             Assert.False(WindowsPipeCaller.IsNonSingleFileAppHost(validBundle));
 

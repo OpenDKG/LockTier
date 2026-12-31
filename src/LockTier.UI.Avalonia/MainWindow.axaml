@@ -628,10 +628,12 @@
           </ScrollViewer>
 
           <!-- Footer -->
-          <Grid Grid.Row="4" ColumnDefinitions="*,Auto" ColumnSpacing="10">
+          <Grid Grid.Row="4" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
             <TextBlock Grid.Column="0" Text="Nothing is deleted or quarantined without your explicit confirmation."
                        FontSize="9.5" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" VerticalAlignment="Center" />
-            <Button Grid.Column="1" Content="Close" Click="OnTotalScanCloseClicked" Padding="12,4" FontSize="10.5" />
+            <Button Grid.Column="1" Content="Deep Scanner" Click="OnTotalScanOpenDeepScannerClicked" Classes="ghost" Padding="10,4" FontSize="10.5"
+                    ToolTip.Tip="Open Deep File, Process &amp; Dependency Scanner" />
+            <Button Grid.Column="2" Content="Close" Click="OnTotalScanCloseClicked" Padding="12,4" FontSize="10.5" />
           </Grid>
         </Grid>
       </Border>

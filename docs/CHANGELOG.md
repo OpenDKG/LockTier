@@ -1,3 +1,15 @@
+## [1.5.1] - 2026-12-31
+
+- **Windows Setup Single-File Bundle Signature Fix:**
+  - Fixed the final 4 bytes of `DotNetSingleFileBundleSignature` (`24 B3 6A AE`) in `ProtectionServiceInstall` and `WindowsPipeCaller` so `LockTier-Setup.exe` recognizes itself as a valid `.NET` single-file bundle, elevates cleanly to stage `LockTier.Service.exe` into `%ProgramFiles%\LockTier\Service\`, and keeps service/desktop IPC in sync on upgrades.
+- **Deep Scanner Chromium False-Positive Fix, `>64 MB` Handling & `Clear Results` UX:**
+  - Reclassified the built-in `LockTier_PE_ProcessInjection_Imports` YARA-X rule as `heuristic` so validly signed browser/sandbox binaries (e.g., `chrome.exe`, `msedgewebview2.exe`, `vivaldi.exe`) with clean OS AV and no EMBER2024 hit are never flagged `Malicious` when ahead of CIRCL NSRL, while unsigned PE binaries continue to be flagged.
+  - Replaced the red `Scan Error` on files larger than 64 MB with signature + OS AV verification and a clear `>64 MB (Static Skipped)` summary.
+  - Added a **`Clear Results`** button and live finding counter in `DeepScannerView`, automatic replacement of stale process findings when re-running `Scan Running Processes`, positioned `Deep Scanner` directly above `Integrations` in the sidebar, and added a 1-click **`Deep Scanner`** shortcut in the `Total Scan` popup footer.
+- **AI Harness Privacy Antigravity Detection & UI Feedback:**
+  - Expanded `AiHarnessPrivacyHygieneService` detection to recognize Antigravity via `~/.gemini/antigravity` and the product root directory (in addition to `User/settings.json`) and cleanly create/restore `settings.json` on 1-click apply/restore.
+  - Added clear `✓ Applied` state indicators and hover tooltips (`ToolTip.Tip`) across AI Harness Privacy, Passive Supply-Chain Watch, and Deep Scanner controls.
+
 ## [1.5.0] - 2026-12-31
 
 - **Shared `.NET 10` Runtime Deduplication (40–55% Smaller Packages) & Elevation Pinning:**

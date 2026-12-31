@@ -159,18 +159,22 @@
             </StackPanel>
             <WrapPanel Grid.Row="1" Orientation="Horizontal" VerticalAlignment="Top">
               <Button Content="{Binding AiHarnessPrivacy.HygieneToggleLabel}"
-                      Command="{Binding AiHarnessPrivacy.ToggleHygienePanelCommand}" Padding="9,4" FontSize="10" Margin="0,0,6,4" />
+                      Command="{Binding AiHarnessPrivacy.ToggleHygienePanelCommand}" Padding="9,4" FontSize="10" Margin="0,0,6,4"
+                      ToolTip.Tip="Show or hide all 12 AI coding tools to apply or restore official vendor telemetry opt-out flags (backed up before editing)." />
               <ComboBox ItemsSource="{Binding AiHarnessPrivacy.CanaryHarnessOptions}"
                         SelectedItem="{Binding AiHarnessPrivacy.SelectedCanaryHarness}"
                         FontSize="10" MinWidth="92" Margin="0,0,6,4" VerticalAlignment="Center"
-                        ToolTip.Tip="Select AI harness for passive canary audit" />
+                        ToolTip.Tip="Select which AI coding tool to check with a passive 15-second telemetry canary audit." />
               <Button Content="Canary Audit"
                       Command="{Binding AiHarnessPrivacy.RunCanaryAuditCommand}"
-                      IsEnabled="{Binding !AiHarnessPrivacy.IsCanaryRunning}" Padding="9,4" FontSize="10" Margin="0,0,6,4" />
+                      IsEnabled="{Binding !AiHarnessPrivacy.IsCanaryRunning}" Padding="9,4" FontSize="10" Margin="0,0,6,4"
+                      ToolTip.Tip="Runs a safe 15-second passive check on the selected AI tool to see which telemetry endpoints it contacts without modifying your setup." />
               <Button Content="Scan Binaries"
-                      Command="{Binding AiHarnessPrivacy.ScanBinariesCommand}" Padding="9,4" FontSize="10" Margin="0,0,6,4" />
+                      Command="{Binding AiHarnessPrivacy.ScanBinariesCommand}" Padding="9,4" FontSize="10" Margin="0,0,6,4"
+                      ToolTip.Tip="Hashes installed AI app binaries (.bin/.wasm/.node/.asar) and compares them against your saved baseline to spot unexpected changes." />
               <Button Content="Accept Baseline"
-                      Command="{Binding AiHarnessPrivacy.AcceptBaselineCommand}" Padding="9,4" FontSize="10" Margin="0,0,0,4" />
+                      Command="{Binding AiHarnessPrivacy.AcceptBaselineCommand}" Padding="9,4" FontSize="10" Margin="0,0,0,4"
+                      ToolTip.Tip="Records the current SHA-256 hashes of your installed AI app binaries as trusted after a normal app update." />
             </WrapPanel>
           </Grid>
           <controls:LockTierSelectableTextBlock Text="{Binding AiHarnessPrivacy.BinaryWatchSummaryText}" FontSize="10.5"
@@ -188,19 +192,23 @@
               <ItemsControl ItemsSource="{Binding AiHarnessPrivacy.HygieneRows}">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate>
-                    <Grid ColumnDefinitions="104,*,Auto,Auto" ColumnSpacing="8" Margin="0,2">
+                    <Grid ColumnDefinitions="116,*,Auto,Auto" ColumnSpacing="8" Margin="0,2">
                       <controls:LockTierSelectableTextBlock Grid.Column="0" Text="{Binding DisplayName}" FontSize="10.5" FontWeight="SemiBold"
                                                               Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
                       <controls:LockTierSelectableTextBlock Grid.Column="1" Text="{Binding Summary}" FontSize="10"
-                                                              Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                      <Button Grid.Column="2" Content="Apply" Padding="8,2" FontSize="9.5"
+                                                              Classes.tone-ok="{Binding FlagsApplied}"
+                                                              Classes.tone-idle="{Binding !FlagsApplied}"
+                                                              TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                      <Button Grid.Column="2" Content="{Binding ApplyButtonLabel}" Padding="8,2" FontSize="9.5"
                               IsEnabled="{Binding CanApply}"
                               Command="{Binding $parent[UserControl].DataContext.AiHarnessPrivacy.ApplyHarnessCommand}"
-                              CommandParameter="{Binding}" />
+                              CommandParameter="{Binding}"
+                              ToolTip.Tip="Writes official vendor telemetry opt-out flags into this tool's local config file (creates a timestamped backup first)." />
                       <Button Grid.Column="3" Content="Restore" Padding="8,2" FontSize="9.5"
                               IsEnabled="{Binding CanRestore}"
                               Command="{Binding $parent[UserControl].DataContext.AiHarnessPrivacy.RestoreHarnessCommand}"
-                              CommandParameter="{Binding}" />
+                              CommandParameter="{Binding}"
+                              ToolTip.Tip="Restores this tool's config file to its exact previous state from LockTier's saved backup." />
                     </Grid>
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
