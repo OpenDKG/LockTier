@@ -1564,6 +1564,11 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsAboutPageSelected));
         OnPropertyChanged(nameof(IsPlansPricingPageSelected));
 
+        if (ReferenceEquals(value, PrivacyShield) || ReferenceEquals(value, PrivacyOverview))
+        {
+            PrivacyShield.RefreshCommunitySharingState();
+        }
+
         if (_presentationVisible)
         {
             (_activePage as IActivatablePage)?.Deactivate();

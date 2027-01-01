@@ -224,7 +224,7 @@
                   Command="{Binding ToggleYoloModeCommand}"
                   IsEnabled="{Binding !IsTogglingYoloMode}"
                   ToolTip.Tip="{Binding YoloModeTooltip}"
-                  AutomationProperties.Name="Toggle YOLO 100% Protection Mode"
+                  AutomationProperties.Name="Toggle MAX Shield 100% Protection Mode"
                   Margin="0,0,8,0" Padding="0" Background="Transparent" BorderThickness="0"
                   VerticalAlignment="Center" Cursor="Hand"
                   chrome:WindowDecorationProperties.ElementRole="User">

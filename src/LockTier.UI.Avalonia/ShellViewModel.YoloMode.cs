@@ -18,11 +18,11 @@ public sealed partial class ShellViewModel
     [ObservableProperty]
     private bool _isTogglingYoloMode;
 
-    public string YoloModeButtonText => IsYoloModeOn ? "YOLO: ON" : "YOLO: OFF";
+    public string YoloModeButtonText => IsYoloModeOn ? "MAX Shield: ON" : "MAX Shield: OFF";
 
     public string YoloModeTooltip => IsYoloModeOn
-        ? "YOLO Mode is ON — 100% shields, Neural Edge Judge, Auto-Sync, Strict ClickFix & Bloom Threat Sharing are active. Click to turn off opt-in extras."
-        : "Enable YOLO Mode (100% maximum protection + opt-in Neural Edge Judge, Auto-Sync & Bloom Threat Sharing — asks for your explicit consent first).";
+        ? "MAX Shield is ON — 100% shields, Neural Edge Judge, Auto-Sync, Strict ClickFix & Bloom Threat Sharing are active. Click to turn off opt-in extras."
+        : "Enable MAX Shield (100% maximum protection + opt-in Neural Edge Judge, Auto-Sync & Bloom Threat Sharing — asks for your explicit consent first).";
 
     internal void SyncYoloModeFromCurrentState()
     {
@@ -51,7 +51,7 @@ public sealed partial class ShellViewModel
                 {
                     _ = await _ui.ConfirmAsync(
                         "Strict Offline Mode Active",
-                        "Strict Offline Mode (LOCKTIER_OFFLINE / MDM) is active. Disable Strict Offline Mode before enabling YOLO cloud sharing & Neural Edge Judge.",
+                        "Strict Offline Mode (LOCKTIER_OFFLINE / MDM) is active. Disable Strict Offline Mode before enabling MAX Shield cloud sharing & Neural Edge Judge.",
                         "OK",
                         destructive: false,
                         CancellationToken.None).ConfigureAwait(true);
@@ -59,17 +59,17 @@ public sealed partial class ShellViewModel
                 }
 
                 const string consentText =
-                    "YOLO Mode turns ON 100% of LockTier's protections, automated defenses, and opt-in threat intelligence sharing in one click:\n\n" +
+                    "MAX Shield turns ON 100% of LockTier's protections, automated defenses, and opt-in threat intelligence sharing in one click:\n\n" +
                     "• All Core Shields ON — Firewall Shield, Privacy Shield DNS, 24/7 Service Runtime Guards (Anti-Ransomware, WORM, Persistence, Downloads Watcher, ETW Recon), and AI Agent Protection (Block mode).\n" +
                     "• Neural AI Max Power — Local Neural Guard ON, Automatic Signed Model Sync ON, Hybrid Edge Neural Judge escalation ON, and Auto-Block Untrusted High-Confidence Threats ON.\n" +
                     "• Strict Clipboard & ClickFix Shield — Strict remote-pipe auto-block & auto-clear enabled.\n" +
                     "• Threat Sharing & Bloom Filter Sync — Community threat indicator sharing enabled (anonymized malicious indicators only; your private files, API keys, and prompts never leave this device).\n\n" +
-                    "You can click 'YOLO: ON' at any time to turn off the opt-in sharing and aggressive extras while keeping your core shields running.";
+                    "You can click 'MAX Shield: ON' at any time to turn off the opt-in sharing and aggressive extras while keeping your core shields running.";
 
                 var agreed = await _ui.ConfirmAsync(
-                    "Enable YOLO Mode — 100% Protection & Sharing",
+                    "Enable MAX Shield — 100% Protection & Sharing",
                     consentText,
-                    "I Agree — Enable YOLO",
+                    "I Agree — Enable MAX Shield",
                     destructive: false,
                     CancellationToken.None).ConfigureAwait(true);
 
@@ -110,6 +110,7 @@ public sealed partial class ShellViewModel
                 Agents.IsAutoSyncEnabled = true;
                 await Agents.ApplyYoloThreatSharingAsync(enable: true).ConfigureAwait(true);
                 ThreatShield.RefreshCommunitySharingState();
+                PrivacyShield.RefreshCommunitySharingState();
 
                 // 5. Refresh Neural health & Bloom state in background
                 if (LockTierNeural.RefreshHealthCommand.CanExecute(null))
@@ -122,9 +123,9 @@ public sealed partial class ShellViewModel
             else
             {
                 var confirmOff = await _ui.ConfirmAsync(
-                    "Turn YOLO Mode Off?",
-                    "This will disable the opt-in YOLO extras (Hybrid Edge Neural Judge, Auto-Block Untrusted High-Confidence, Strict ClickFix remote-pipe block, and Threat Sharing) while keeping your core shields active.",
-                    "Turn YOLO Off",
+                    "Turn MAX Shield Off?",
+                    "This will disable the opt-in MAX Shield extras (Hybrid Edge Neural Judge, Auto-Block Untrusted High-Confidence, Strict ClickFix remote-pipe block, and Threat Sharing) while keeping your core shields active.",
+                    "Turn MAX Shield Off",
                     destructive: false,
                     CancellationToken.None).ConfigureAwait(true);
 
@@ -142,6 +143,7 @@ public sealed partial class ShellViewModel
                 Agents.IsAutoSyncEnabled = false;
                 await Agents.ApplyYoloThreatSharingAsync(enable: false).ConfigureAwait(true);
                 ThreatShield.RefreshCommunitySharingState();
+                PrivacyShield.RefreshCommunitySharingState();
 
                 IsYoloModeOn = false;
             }
