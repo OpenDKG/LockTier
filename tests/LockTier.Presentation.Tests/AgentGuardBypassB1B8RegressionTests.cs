@@ -171,6 +171,7 @@ public sealed class AgentGuardBypassB1B8RegressionTests : IDisposable
     [Fact]
     public void OpenCode_plugin_contains_hardened_B1_to_B8_guards()
     {
+        Directory.CreateDirectory(Path.Combine(_root, ".config", "opencode"));
         var protection = new OpenCodeProtection(_root, _root, _root);
         Assert.True(protection.EnsureInstalled());
         var plugin = File.ReadAllText(protection.PluginPath);
