@@ -73,7 +73,22 @@ public sealed class LockTierGuardModeStore
                 return (cached.Mode, cached.Offline);
             }
 
-            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            string rawJson;
+            try
+            {
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var sr = new StreamReader(fs, Encoding.UTF8);
+                rawJson = sr.ReadToEnd();
+            }
+            catch (IOException)
+            {
+                Thread.Sleep(15);
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var sr = new StreamReader(fs, Encoding.UTF8);
+                rawJson = sr.ReadToEnd();
+            }
+
+            using var doc = JsonDocument.Parse(rawJson);
             var parsedMode = AuditMode;
             if (doc.RootElement.TryGetProperty("mode", out var modeProp))
             {
@@ -96,9 +111,11 @@ public sealed class LockTierGuardModeStore
         }
         catch
         {
-            // Fail closed when an existing mode file is corrupt/truncated.
+            // Fail safe when an existing mode file is temporarily locked or corrupt:
+            // preserve BlockMode if file exists instead of silently downgrading to AuditMode.
             FileCache.TryRemove(path, out _);
-            return (AuditMode, true);
+            var exists = !string.IsNullOrWhiteSpace(path) && File.Exists(path);
+            return (exists ? BlockMode : AuditMode, true);
         }
     }
 
