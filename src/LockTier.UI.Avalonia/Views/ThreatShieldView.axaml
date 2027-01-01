@@ -86,34 +86,6 @@
         </StackPanel>
       </Border>
 
-      <!-- Collective LockTierGuard Community Sharing Card -->
-      <Border Classes="card" Padding="16,12">
-        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
-          <StackPanel Grid.Column="0" Spacing="4" VerticalAlignment="Center">
-            <StackPanel Orientation="Horizontal" Spacing="8">
-              <controls:LockTierSelectableTextBlock Text="Collective LockTierGuard Intelligence Sharing" FontSize="12.5" FontWeight="SemiBold"
-                                                      Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
-              <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="10" Padding="8,2" VerticalAlignment="Center">
-                <controls:LockTierSelectableTextBlock Text="{Binding CommunitySharingBadgeText}" FontSize="9" FontWeight="Bold"
-                                                        Classes.tone-ok="{Binding IsCommunitySharingEnabled}"
-                                                        Classes.tone-idle="{Binding IsCommunitySharingDisabled}" />
-              </Border>
-            </StackPanel>
-            <controls:LockTierSelectableTextBlock Text="{Binding CommunitySharingDetailText}" FontSize="11"
-                                                    Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
-          </StackPanel>
-          <Border Grid.Column="1" Classes="segmented-control" VerticalAlignment="Center"
-                  ToolTip.Tip="Optional (OFF by default — strict opt-in across Community and Enterprise). Share anonymized non-PII threat indicators (hashes, domains, package IDs) to strengthen the shared LockTierGuard graph.">
-            <StackPanel Orientation="Horizontal" Spacing="2">
-              <Button Content="Sharing On" Classes="segment" Classes.primary="{Binding IsCommunitySharingEnabled}"
-                      Command="{Binding SetCommunitySharingOnCommand}" Padding="11,4" />
-              <Button Content="Sharing Off" Classes="segment" Classes.primary="{Binding IsCommunitySharingDisabled}"
-                      Command="{Binding SetCommunitySharingOffCommand}" Padding="11,4" />
-            </StackPanel>
-          </Border>
-        </Grid>
-      </Border>
-
       <!-- On-Demand Full Local Scan Status Banner -->
       <Border Classes="card" Padding="14,10" IsVisible="{Binding HasFullScanStatus}">
         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
@@ -182,44 +154,57 @@
         </Button>
       </Grid>
 
-      <!-- Mini Live Threat Graph + Category Breakdown -->
-      <Grid ColumnDefinitions="1.35*,14,*">
-        <Border Grid.Column="0" Classes="card" Padding="16">
-          <StackPanel Spacing="10">
-            <Grid ColumnDefinitions="*,Auto">
-              <StackPanel Grid.Column="0" Spacing="2">
-                <controls:LockTierSelectableTextBlock Text="Live Threat Graph (LockTierGuard)" Classes="section-title" />
-                <controls:LockTierSelectableTextBlock Text="{Binding CorpusDetail}" FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+      <!-- 4-Pill Top Sub-Tab Switcher -->
+      <Border Classes="segmented-control" HorizontalAlignment="Left">
+        <WrapPanel Orientation="Horizontal">
+          <Button Content="24/7 Guards" Classes="segment" Classes.primary="{Binding IsGuardsTab}"
+                  Command="{Binding SelectSubTabCommand}" CommandParameter="0"
+                  Padding="13,5" Margin="1" FontSize="11" />
+          <Button Content="Quarantine" Classes="segment" Classes.primary="{Binding IsQuarantineTab}"
+                  Command="{Binding SelectSubTabCommand}" CommandParameter="1"
+                  Padding="13,5" Margin="1" FontSize="11" />
+          <Button Content="Clipboard &amp; ClickFix" Classes="segment" Classes.primary="{Binding IsClipboardTab}"
+                  Command="{Binding SelectSubTabCommand}" CommandParameter="2"
+                  Padding="13,5" Margin="1" FontSize="11" />
+          <Button Content="Threat DB" Classes="segment" Classes.primary="{Binding IsThreatDbTab}"
+                  Command="{Binding SelectSubTabCommand}" CommandParameter="3"
+                  Padding="13,5" Margin="1" FontSize="11" />
+        </WrapPanel>
+      </Border>
+
+      <!-- ================================================================= -->
+      <!-- SUB-TAB 0: 24/7 GUARDS (Live Hit Feed + Inspector + Sharing)      -->
+      <!-- ================================================================= -->
+      <StackPanel Spacing="14" IsVisible="{Binding IsGuardsTab}">
+        <!-- Collective LockTierGuard Community Sharing Card -->
+        <Border Classes="card" Padding="16,12">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+            <StackPanel Grid.Column="0" Spacing="4" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <controls:LockTierSelectableTextBlock Text="Collective LockTierGuard Intelligence Sharing" FontSize="12.5" FontWeight="SemiBold"
+                                                        Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
+                <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="10" Padding="8,2" VerticalAlignment="Center">
+                  <controls:LockTierSelectableTextBlock Text="{Binding CommunitySharingBadgeText}" FontSize="9" FontWeight="Bold"
+                                                          Classes.tone-ok="{Binding IsCommunitySharingEnabled}"
+                                                          Classes.tone-idle="{Binding IsCommunitySharingDisabled}" />
+                </Border>
               </StackPanel>
-              <Button Grid.Column="1" Content="Open Full Observatory" Padding="10,4" FontSize="11"
-                      Command="{Binding OpenThreatGraphCommand}" VerticalAlignment="Top" />
-            </Grid>
-            <controls:LockTierGuardMiniGraphControl
-                CategoryTotals="{Binding GraphCategoryTotals}"
-                TotalIndicators="{Binding SyncedIndicatorsCount}"
-                StateText="{Binding VerificationBadge}"
-                TextBrush="{DynamicResource LockTier.TextPrimary}"
-                MutedBrush="{DynamicResource LockTier.TextMuted}"
-                SurfaceBrush="{DynamicResource LockTier.SurfaceAlt}"
-                BorderBrush="{DynamicResource LockTier.Border}" />
-          </StackPanel>
-        </Border>
-
-        <Border Grid.Column="2" Classes="card" Padding="16">
-          <StackPanel Spacing="10">
-            <StackPanel Spacing="2">
-              <controls:LockTierSelectableTextBlock Text="Hits by category" Classes="section-title" />
-              <controls:LockTierSelectableTextBlock Text="{Binding HitSummaryText}" FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+              <controls:LockTierSelectableTextBlock Text="{Binding CommunitySharingDetailText}" FontSize="11"
+                                                      Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
             </StackPanel>
-            <controls:BlockedActionsChart Bars="{Binding HitCategoryBars}"
-                       TextBrush="{DynamicResource LockTier.TextSecondary}"
-                       MutedBrush="{DynamicResource LockTier.TextMuted}"
-                       BarBrush="{DynamicResource LockTier.Critical}" />
-          </StackPanel>
+            <Border Grid.Column="1" Classes="segmented-control" VerticalAlignment="Center"
+                    ToolTip.Tip="Optional (OFF by default — strict opt-in across Community and Enterprise). Share anonymized non-PII threat indicators (hashes, domains, package IDs) to strengthen the shared LockTierGuard graph.">
+              <StackPanel Orientation="Horizontal" Spacing="2">
+                <Button Content="Sharing On" Classes="segment" Classes.primary="{Binding IsCommunitySharingEnabled}"
+                        Command="{Binding SetCommunitySharingOnCommand}" Padding="11,4" />
+                <Button Content="Sharing Off" Classes="segment" Classes.primary="{Binding IsCommunitySharingDisabled}"
+                        Command="{Binding SetCommunitySharingOffCommand}" Padding="11,4" />
+              </StackPanel>
+            </Border>
+          </Grid>
         </Border>
-      </Grid>
 
-      <!-- Live Hit Feed + Right-Side Threat Inspector -->
+        <!-- Live Hit Feed + Right-Side Threat Inspector -->
       <Border Classes="card" Padding="16">
         <StackPanel Spacing="10">
           <Grid ColumnDefinitions="*,Auto">
@@ -384,128 +369,206 @@
           </Grid>
         </StackPanel>
       </Border>
+      </StackPanel>
 
-      <!-- Local Data Protection (DLP & Secret Guard) -->
-      <Border Classes="card" Padding="16">
-        <StackPanel Spacing="10">
-          <StackPanel Spacing="2">
-            <controls:LockTierSelectableTextBlock Text="Data Protection (Local DLP &amp; Secret Guard)" Classes="section-title" />
-            <controls:LockTierSelectableTextBlock Text="Prevent API keys, private keys, and credentials from leaking into AI chats or public repos. Scan local folders for exposed secrets or check password exposure anonymously via 5-char k-anonymity."
-                                               FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
-          </StackPanel>
-
-          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
-            <TextBox Grid.Column="0" Text="{Binding DlpFolderInput}" PlaceholderText="{x:Static presentation:PlatformText.DlpFolderPlaceholder}" />
-            <Button Grid.Column="1" Content="Browse…" Padding="10,6" FontSize="11.5" Click="OnBrowseDlpFolderClick" />
-            <Button Grid.Column="2" Content="Scan Folder for Secrets" Padding="12,6" FontSize="11.5" Command="{Binding ScanFolderForSecretsCommand}" />
-          </Grid>
-          <Border IsVisible="{Binding HasDlpFolderResult}" Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="6" Padding="10,7">
-            <controls:LockTierSelectableTextBlock Text="{Binding DlpFolderResultText}" Classes="mono" FontSize="11" Foreground="{DynamicResource LockTier.TextPrimary}" TextWrapping="Wrap" />
-          </Border>
-
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-            <TextBox Grid.Column="0" Text="{Binding DlpBreachInput}" PasswordChar="•" PlaceholderText="Check if a password or token appeared in public breaches (anonymous k-anonymity — never leaves PC)" />
-            <Button Grid.Column="1" Content="Check Exposure" Padding="12,6" FontSize="11.5" Command="{Binding CheckBreachExposureCommand}" />
-          </Grid>
-          <Border IsVisible="{Binding HasDlpBreachResult}" Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="6" Padding="10,7">
-            <controls:LockTierSelectableTextBlock Text="{Binding DlpBreachResultText}" FontSize="11.5" Foreground="{DynamicResource LockTier.TextPrimary}" TextWrapping="Wrap" />
-          </Border>
-        </StackPanel>
-      </Border>
-
-      <!-- Safe Local Quarantine (user-initiated, always reversible) -->
-      <Border Classes="card" Padding="16">
-        <StackPanel Spacing="10">
-          <StackPanel Spacing="2">
-            <controls:LockTierSelectableTextBlock Text="Safe Quarantine Vault" Classes="section-title" />
-            <controls:LockTierSelectableTextBlock Text="Isolate suspicious files (stops matching process, strips execute rights, renames to .quar). Files are never auto-deleted — Restore or Delete permanently anytime."
-                                               FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
-          </StackPanel>
-          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
-            <TextBox Grid.Column="0" Text="{Binding QuarantinePathInput}" PlaceholderText="{x:Static presentation:PlatformText.QuarantineFilePlaceholder}" />
-            <Button Grid.Column="1" Content="Browse…" Padding="10,6" FontSize="11.5" Click="OnBrowseQuarantineFileClick" />
-            <Button Grid.Column="2" Content="Quarantine File" Classes="danger" Padding="12,6" FontSize="11.5" Command="{Binding QuarantineFileFromInputCommand}" />
-          </Grid>
-          <Border IsVisible="{Binding HasQuarantineStatus}" Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="6" Padding="10,7">
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-              <controls:LockTierSelectableTextBlock Grid.Column="0" Text="{Binding QuarantineStatusText}" FontSize="11.5" Foreground="{DynamicResource LockTier.TextPrimary}" TextWrapping="Wrap" VerticalAlignment="Center" />
-              <Button Grid.Column="1" Content="Cancel" Padding="8,3" FontSize="10.5"
-                      IsVisible="{Binding HasPendingDeleteConfirmation}"
-                      Command="{Binding CancelPendingQuarantineConfirmationsCommand}" />
+      <!-- ================================================================= -->
+      <!-- SUB-TAB 1: SAFE QUARANTINE VAULT                                  -->
+      <!-- ================================================================= -->
+      <StackPanel Spacing="14" IsVisible="{Binding IsQuarantineTab}">
+        <!-- Safe Local Quarantine (user-initiated, always reversible) -->
+        <Border Classes="card" Padding="16">
+          <StackPanel Spacing="10">
+            <StackPanel Spacing="2">
+              <controls:LockTierSelectableTextBlock Text="Safe Quarantine Vault" Classes="section-title" />
+              <controls:LockTierSelectableTextBlock Text="Isolate suspicious files (stops matching process, strips execute rights, renames to .quar). Files are never auto-deleted — Restore or Delete permanently anytime."
+                                                 FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+            </StackPanel>
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+              <TextBox Grid.Column="0" Text="{Binding QuarantinePathInput}" PlaceholderText="{x:Static presentation:PlatformText.QuarantineFilePlaceholder}" />
+              <Button Grid.Column="1" Content="Browse…" Padding="10,6" FontSize="11.5" Click="OnBrowseQuarantineFileClick" />
+              <Button Grid.Column="2" Content="Quarantine File" Classes="danger" Padding="12,6" FontSize="11.5" Command="{Binding QuarantineFileFromInputCommand}" />
             </Grid>
-          </Border>
-          <Border IsVisible="{Binding HasNoQuarantinedItems}" Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="8" Padding="12,10">
-            <controls:LockTierSelectableTextBlock Text="Quarantine vault is empty." FontSize="11.5" Foreground="{DynamicResource LockTier.TextMuted}" />
-          </Border>
-          <ListBox IsVisible="{Binding HasQuarantinedItems}" Classes="flat-list" Background="Transparent" BorderThickness="0" MaxHeight="200" ItemsSource="{Binding QuarantinedItems}">
-            <ListBox.ItemTemplate>
-              <DataTemplate>
-                <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="8" Margin="0,0,0,6" Padding="10,8" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1">
-                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
-                    <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
-                      <StackPanel Orientation="Horizontal" Spacing="8">
-                        <controls:LockTierSelectableTextBlock Text="{Binding FileName}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
-                        <controls:LockTierSelectableTextBlock Text="{Binding SizeLabel}" FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
-                        <controls:LockTierSelectableTextBlock Text="{Binding ShortSha256}" Classes="mono" FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
-                        <controls:LockTierSelectableTextBlock Text="{Binding TimeLabel}" FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
-                      </StackPanel>
-                      <controls:LockTierSelectableTextBlock Text="{Binding OriginalPath}" Classes="mono" FontSize="10.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextTrimming="CharacterEllipsis" />
-                      <controls:LockTierSelectableTextBlock Text="{Binding Reason}" FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                      <Button Content="Restore &amp; Trust" Padding="9,4" FontSize="11"
-                              ToolTip.Tip="Restore this file and permanently trust its SHA-256 hash locally so LockTier won't re-quarantine it."
-                              Command="{Binding $parent[ListBox].DataContext.RestoreQuarantinedCommand}"
-                              CommandParameter="{Binding}" />
-                      <Button Content="Delete" Classes="danger" Padding="9,4" FontSize="11"
-                              ToolTip.Tip="First click arms confirmation; click again within 8s to permanently delete."
-                              Command="{Binding $parent[ListBox].DataContext.DeleteQuarantinedCommand}"
-                              CommandParameter="{Binding}" />
-                    </StackPanel>
-                  </Grid>
-                </Border>
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-          <StackPanel IsVisible="{Binding HasAllowedHashes}" Spacing="6" Margin="0,4,0,0">
-            <controls:LockTierSelectableTextBlock Text="PERMANENTLY TRUSTED FILE HASHES (ALLOWLIST)" Classes="kpi-label" />
-            <ItemsControl ItemsSource="{Binding AllowedHashes}">
-              <ItemsControl.ItemTemplate>
+            <Border IsVisible="{Binding HasQuarantineStatus}" Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="6" Padding="10,7">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <controls:LockTierSelectableTextBlock Grid.Column="0" Text="{Binding QuarantineStatusText}" FontSize="11.5" Foreground="{DynamicResource LockTier.TextPrimary}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Content="Cancel" Padding="8,3" FontSize="10.5"
+                        IsVisible="{Binding HasPendingDeleteConfirmation}"
+                        Command="{Binding CancelPendingQuarantineConfirmationsCommand}" />
+              </Grid>
+            </Border>
+            <Border IsVisible="{Binding HasNoQuarantinedItems}" Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="8" Padding="12,10">
+              <controls:LockTierSelectableTextBlock Text="Quarantine vault is empty." FontSize="11.5" Foreground="{DynamicResource LockTier.TextMuted}" />
+            </Border>
+            <ListBox IsVisible="{Binding HasQuarantinedItems}" Classes="flat-list" Background="Transparent" BorderThickness="0" MaxHeight="200" ItemsSource="{Binding QuarantinedItems}">
+              <ListBox.ItemTemplate>
                 <DataTemplate>
-                  <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="6" Margin="0,0,0,4" Padding="8,5" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1">
-                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                      <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <controls:LockTierSelectableTextBlock Text="{Binding FileName}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.Success}" />
-                        <controls:LockTierSelectableTextBlock Text="{Binding ShortSha256}" FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" />
-                        <controls:LockTierSelectableTextBlock Text="{Binding TimeLabel}" FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" />
+                  <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="8" Margin="0,0,0,6" Padding="10,8" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                      <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                          <controls:LockTierSelectableTextBlock Text="{Binding FileName}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
+                          <controls:LockTierSelectableTextBlock Text="{Binding SizeLabel}" FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
+                          <controls:LockTierSelectableTextBlock Text="{Binding ShortSha256}" Classes="mono" FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
+                          <controls:LockTierSelectableTextBlock Text="{Binding TimeLabel}" FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <controls:LockTierSelectableTextBlock Text="{Binding OriginalPath}" Classes="mono" FontSize="10.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextTrimming="CharacterEllipsis" />
+                        <controls:LockTierSelectableTextBlock Text="{Binding Reason}" FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
                       </StackPanel>
-                      <Button Grid.Column="1" Content="Revoke" Padding="8,2" FontSize="10.5"
-                              Command="{Binding $parent[ItemsControl].DataContext.RevokeAllowedHashCommand}"
-                              CommandParameter="{Binding}" />
+                      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <Button Content="Restore &amp; Trust" Padding="9,4" FontSize="11"
+                                ToolTip.Tip="Restore this file and permanently trust its SHA-256 hash locally so LockTier won't re-quarantine it."
+                                Command="{Binding $parent[ListBox].DataContext.RestoreQuarantinedCommand}"
+                                CommandParameter="{Binding}" />
+                        <Button Content="Delete" Classes="danger" Padding="9,4" FontSize="11"
+                                ToolTip.Tip="First click arms confirmation; click again within 8s to permanently delete."
+                                Command="{Binding $parent[ListBox].DataContext.DeleteQuarantinedCommand}"
+                                CommandParameter="{Binding}" />
+                      </StackPanel>
                     </Grid>
                   </Border>
                 </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            <StackPanel IsVisible="{Binding HasAllowedHashes}" Spacing="6" Margin="0,4,0,0">
+              <controls:LockTierSelectableTextBlock Text="PERMANENTLY TRUSTED FILE HASHES (ALLOWLIST)" Classes="kpi-label" />
+              <ItemsControl ItemsSource="{Binding AllowedHashes}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="6" Margin="0,0,0,4" Padding="8,5" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1">
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                          <controls:LockTierSelectableTextBlock Text="{Binding FileName}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.Success}" />
+                          <controls:LockTierSelectableTextBlock Text="{Binding ShortSha256}" FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" />
+                          <controls:LockTierSelectableTextBlock Text="{Binding TimeLabel}" FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Content="Revoke" Padding="8,2" FontSize="10.5"
+                                Command="{Binding $parent[ItemsControl].DataContext.RevokeAllowedHashCommand}"
+                                CommandParameter="{Binding}" />
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
           </StackPanel>
-        </StackPanel>
-      </Border>
+        </Border>
+      </StackPanel>
 
-      <!-- Quick Live Indicator Check -->
-      <Border Classes="card" Padding="16">
-        <StackPanel Spacing="10">
-          <controls:LockTierSelectableTextBlock Text="Quick Threat &amp; Heuristic Lookup" Classes="section-title" />
-          <controls:LockTierSelectableTextBlock Text="Check any npm/PyPI package, domain, URL, or SHA-256 hash against LockTierGuard + local LockTier heuristics."
-                                             FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-            <TextBox Grid.Column="0" Text="{Binding LookupInput}" PlaceholderText="dep:npm:--hiljson@1.0.0 or metamask-verify-wallet.xyz" />
-            <Button Grid.Column="1" Content="Check" Padding="14,6" FontSize="11.5" Command="{Binding CheckIndicatorCommand}" />
-          </Grid>
-          <Border IsVisible="{Binding HasLookupResult}" Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="6" Padding="10,8">
-            <controls:LockTierSelectableTextBlock Text="{Binding LookupResult}" Classes="mono" FontSize="11.5" Foreground="{DynamicResource LockTier.TextPrimary}" TextWrapping="Wrap" />
+      <!-- ================================================================= -->
+      <!-- SUB-TAB 2: CLIPBOARD & CLICKFIX + LOCAL DLP                       -->
+      <!-- ================================================================= -->
+      <StackPanel Spacing="14" IsVisible="{Binding IsClipboardTab}">
+        <!-- Clipboard & ClickFix Quick Controls -->
+        <Border Classes="card" Padding="16">
+          <StackPanel Spacing="10">
+            <StackPanel Spacing="2">
+              <controls:LockTierSelectableTextBlock Text="Clipboard &amp; ClickFix Shield (Layer 10)" Classes="section-title" />
+              <controls:LockTierSelectableTextBlock Text="Real-time protection against fake-CAPTCHA / Win+R ClickFix lures, crypto-clipper wallet swaps, and copied secrets."
+                                                 FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+            </StackPanel>
+            <WrapPanel Orientation="Horizontal">
+              <CheckBox Content="Clipboard Shield Enabled" IsChecked="{Binding ClipboardShieldEnabled, Mode=TwoWay}"
+                        Foreground="{DynamicResource LockTier.TextPrimary}" FontWeight="SemiBold" Margin="0,0,18,6" />
+              <CheckBox Content="Block Fake-CAPTCHA / ClickFix Lures" IsChecked="{Binding ClipboardClickFixEnabled, Mode=TwoWay}"
+                        IsEnabled="{Binding ClipboardShieldEnabled}" Foreground="{DynamicResource LockTier.TextPrimary}" Margin="0,0,18,6" />
+              <CheckBox Content="Block Crypto-Clipper Swaps" IsChecked="{Binding ClipboardCryptoClipperEnabled, Mode=TwoWay}"
+                        IsEnabled="{Binding ClipboardShieldEnabled}" Foreground="{DynamicResource LockTier.TextPrimary}" Margin="0,0,18,6" />
+              <CheckBox Content="Auto-Clear on Confirmed Threat" IsChecked="{Binding ClipboardAutoClearOnThreat, Mode=TwoWay}"
+                        IsEnabled="{Binding ClipboardShieldEnabled}" Foreground="{DynamicResource LockTier.TextPrimary}" Margin="0,0,18,6" />
+              <CheckBox Content="Strict Remote Pipe Block (curl|bash)" IsChecked="{Binding ClipboardStrictRemotePipeBlock, Mode=TwoWay}"
+                        IsEnabled="{Binding ClipboardShieldEnabled}" Foreground="{DynamicResource LockTier.TextPrimary}" Margin="0,0,18,6" />
+              <CheckBox Content="Guard Copied API / Private Keys" IsChecked="{Binding ClipboardSecretAutoClearEnabled, Mode=TwoWay}"
+                        IsEnabled="{Binding ClipboardShieldEnabled}" Foreground="{DynamicResource LockTier.TextPrimary}" Margin="0,0,0,6" />
+            </WrapPanel>
+          </StackPanel>
+        </Border>
+
+        <!-- Local Data Protection (DLP & Secret Guard) -->
+        <Border Classes="card" Padding="16">
+          <StackPanel Spacing="10">
+            <StackPanel Spacing="2">
+              <controls:LockTierSelectableTextBlock Text="Data Protection (Local DLP &amp; Secret Guard)" Classes="section-title" />
+              <controls:LockTierSelectableTextBlock Text="Prevent API keys, private keys, and credentials from leaking into AI chats or public repos. Scan local folders for exposed secrets or check password exposure anonymously via 5-char k-anonymity."
+                                                 FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+            </StackPanel>
+
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+              <TextBox Grid.Column="0" Text="{Binding DlpFolderInput}" PlaceholderText="{x:Static presentation:PlatformText.DlpFolderPlaceholder}" />
+              <Button Grid.Column="1" Content="Browse…" Padding="10,6" FontSize="11.5" Click="OnBrowseDlpFolderClick" />
+              <Button Grid.Column="2" Content="Scan Folder for Secrets" Padding="12,6" FontSize="11.5" Command="{Binding ScanFolderForSecretsCommand}" />
+            </Grid>
+            <Border IsVisible="{Binding HasDlpFolderResult}" Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="6" Padding="10,7">
+              <controls:LockTierSelectableTextBlock Text="{Binding DlpFolderResultText}" Classes="mono" FontSize="11" Foreground="{DynamicResource LockTier.TextPrimary}" TextWrapping="Wrap" />
+            </Border>
+
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+              <TextBox Grid.Column="0" Text="{Binding DlpBreachInput}" PasswordChar="•" PlaceholderText="Check if a password or token appeared in public breaches (anonymous k-anonymity — never leaves PC)" />
+              <Button Grid.Column="1" Content="Check Exposure" Padding="12,6" FontSize="11.5" Command="{Binding CheckBreachExposureCommand}" />
+            </Grid>
+            <Border IsVisible="{Binding HasDlpBreachResult}" Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="6" Padding="10,7">
+              <controls:LockTierSelectableTextBlock Text="{Binding DlpBreachResultText}" FontSize="11.5" Foreground="{DynamicResource LockTier.TextPrimary}" TextWrapping="Wrap" />
+            </Border>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+
+      <!-- ================================================================= -->
+      <!-- SUB-TAB 3: THREAT DB (Live Graph + Category Chart + Lookup)       -->
+      <!-- ================================================================= -->
+      <StackPanel Spacing="14" IsVisible="{Binding IsThreatDbTab}">
+        <!-- Mini Live Threat Graph + Category Breakdown -->
+        <Grid ColumnDefinitions="1.35*,14,*">
+          <Border Grid.Column="0" Classes="card" Padding="16">
+            <StackPanel Spacing="10">
+              <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Grid.Column="0" Spacing="2">
+                  <controls:LockTierSelectableTextBlock Text="Live Threat Graph (LockTierGuard)" Classes="section-title" />
+                  <controls:LockTierSelectableTextBlock Text="{Binding CorpusDetail}" FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+                </StackPanel>
+                <Button Grid.Column="1" Content="Open Full Observatory" Padding="10,4" FontSize="11"
+                        Command="{Binding OpenThreatGraphCommand}" VerticalAlignment="Top" />
+              </Grid>
+              <controls:LockTierGuardMiniGraphControl
+                  CategoryTotals="{Binding GraphCategoryTotals}"
+                  TotalIndicators="{Binding SyncedIndicatorsCount}"
+                  StateText="{Binding VerificationBadge}"
+                  TextBrush="{DynamicResource LockTier.TextPrimary}"
+                  MutedBrush="{DynamicResource LockTier.TextMuted}"
+                  SurfaceBrush="{DynamicResource LockTier.SurfaceAlt}"
+                  BorderBrush="{DynamicResource LockTier.Border}" />
+            </StackPanel>
           </Border>
-        </StackPanel>
-      </Border>
+
+          <Border Grid.Column="2" Classes="card" Padding="16">
+            <StackPanel Spacing="10">
+              <StackPanel Spacing="2">
+                <controls:LockTierSelectableTextBlock Text="Hits by category" Classes="section-title" />
+                <controls:LockTierSelectableTextBlock Text="{Binding HitSummaryText}" FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+              </StackPanel>
+              <controls:BlockedActionsChart Bars="{Binding HitCategoryBars}"
+                         TextBrush="{DynamicResource LockTier.TextSecondary}"
+                         MutedBrush="{DynamicResource LockTier.TextMuted}"
+                         BarBrush="{DynamicResource LockTier.Critical}" />
+            </StackPanel>
+          </Border>
+        </Grid>
+
+        <!-- Quick Live Indicator Check -->
+        <Border Classes="card" Padding="16">
+          <StackPanel Spacing="10">
+            <controls:LockTierSelectableTextBlock Text="Quick Threat &amp; Heuristic Lookup" Classes="section-title" />
+            <controls:LockTierSelectableTextBlock Text="Check any npm/PyPI package, domain, URL, or SHA-256 hash against LockTierGuard + local LockTier heuristics."
+                                               FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+              <TextBox Grid.Column="0" Text="{Binding LookupInput}" PlaceholderText="dep:npm:--hiljson@1.0.0 or metamask-verify-wallet.xyz" />
+              <Button Grid.Column="1" Content="Check" Padding="14,6" FontSize="11.5" Command="{Binding CheckIndicatorCommand}" />
+            </Grid>
+            <Border IsVisible="{Binding HasLookupResult}" Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="6" Padding="10,8">
+              <controls:LockTierSelectableTextBlock Text="{Binding LookupResult}" Classes="mono" FontSize="11.5" Foreground="{DynamicResource LockTier.TextPrimary}" TextWrapping="Wrap" />
+            </Border>
+          </StackPanel>
+        </Border>
+      </StackPanel>
 
     </StackPanel>
   </ScrollViewer>

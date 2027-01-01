@@ -269,6 +269,34 @@ public sealed partial class ThreatShieldPageViewModel : PageViewModel, IDisposab
     private string _mode;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsGuardsTab))]
+    [NotifyPropertyChangedFor(nameof(IsQuarantineTab))]
+    [NotifyPropertyChangedFor(nameof(IsClipboardTab))]
+    [NotifyPropertyChangedFor(nameof(IsThreatDbTab))]
+    private int _activeSubTabIndex;
+
+    public bool IsGuardsTab => ActiveSubTabIndex == 0;
+
+    public bool IsQuarantineTab => ActiveSubTabIndex == 1;
+
+    public bool IsClipboardTab => ActiveSubTabIndex == 2;
+
+    public bool IsThreatDbTab => ActiveSubTabIndex == 3;
+
+    [RelayCommand]
+    private void SelectSubTab(object? indexParam)
+    {
+        if (indexParam is int idx)
+        {
+            ActiveSubTabIndex = Math.Clamp(idx, 0, 3);
+        }
+        else if (indexParam is string text && int.TryParse(text, CultureInfo.InvariantCulture, out var parsed))
+        {
+            ActiveSubTabIndex = Math.Clamp(parsed, 0, 3);
+        }
+    }
+
+    [ObservableProperty]
     private string _statusBadge = "CHECKING";
 
     [ObservableProperty]

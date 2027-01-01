@@ -16,6 +16,7 @@ public partial class ThreatShieldView : UserControl
     {
         if (sender is Button { Tag: string filter } && DataContext is ThreatShieldPageViewModel vm)
         {
+            vm.ActiveSubTabIndex = 0;
             vm.SelectedActionFilter = filter;
         }
     }
