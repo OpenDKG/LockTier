@@ -338,7 +338,14 @@ if [[ -n "$IDENTITY" && $HAS_FILTER -eq 1 ]] && command -v dsymutil >/dev/null; 
 fi
 
 ENTITLEMENTS="$OUT/LockTier.entitlements"
-sed -e "s|@APP_GROUP@|$APP_GROUP|g" "$ROOT/scripts/macos/LockTier.entitlements" > "$ENTITLEMENTS"
+if [[ -n "$IDENTITY" && -n "${LOCKTIER_APP_PROFILE:-}" ]]; then
+  sed -e "s|@APP_GROUP@|$APP_GROUP|g" "$ROOT/scripts/macos/LockTier.entitlements" > "$ENTITLEMENTS"
+else
+  # Ad-hoc / unprofiled builds must not embed Apple-restricted NetworkExtension or
+  # SystemExtension entitlements; otherwise macOS AMFI kills LockTier with SIGKILL (exit 137) under SIP.
+  cp "$ROOT/scripts/macos/LockTier.adhoc.entitlements" "$ENTITLEMENTS"
+  log "using ad-hoc .NET runtime entitlements (SIP-safe; NetworkExtension requires Developer ID + profile)"
+fi
 plutil -lint -s "$ENTITLEMENTS"
 
 sign_tree() { # sign_tree <dir> <macho|all> <skip-name...>: deepest first (review #16)
