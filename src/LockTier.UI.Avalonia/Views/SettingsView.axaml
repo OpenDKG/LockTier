@@ -256,6 +256,33 @@
 
         <Border Classes="card" Padding="16">
           <StackPanel Spacing="8">
+            <Grid ColumnDefinitions="*,Auto">
+              <controls:LockTierSelectableTextBlock Grid.Column="0" Text="Human Tamper Lock" FontSize="15" FontWeight="SemiBold"
+                                                 Foreground="{DynamicResource LockTier.TextPrimary}" />
+              <controls:LockTierSelectableTextBlock Grid.Column="1" Text="{Binding HumanTamperLockBadgeText}" FontSize="10.5" FontWeight="SemiBold"
+                                                 Foreground="{DynamicResource LockTier.Accent}" VerticalAlignment="Center" />
+            </Grid>
+            <controls:LockTierSelectableTextBlock Text="{Binding HumanTamperLockStatusText}" FontSize="10.5"
+                                               Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+              <TextBox Grid.Column="0" Text="{Binding HumanTamperPinInput}" PlaceholderText="Tamper PIN (4+ chars)"
+                       PasswordChar="•" />
+              <Button Grid.Column="1" Content="Enable Lock" Command="{Binding EnableHumanTamperLockCommand}"
+                      IsVisible="{Binding CanEnableHumanTamperLock}" Padding="12,6" />
+              <Button Grid.Column="1" Content="Disable Lock" Command="{Binding DisableHumanTamperLockCommand}"
+                      IsVisible="{Binding IsHumanTamperLockEnabled}" Padding="12,6" />
+              <Button Grid.Column="2" Content="Issue 60s Override Code" Command="{Binding IssueHumanOverrideCodeCommand}"
+                      IsVisible="{Binding IsHumanTamperLockEnabled}" Padding="12,6" />
+            </Grid>
+            <controls:LockTierSelectableTextBlock Text="{Binding ActiveHumanOverrideCodeText}"
+                                               IsVisible="{Binding ActiveHumanOverrideCodeText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                               FontSize="11" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource LockTier.Accent}" TextWrapping="Wrap" />
+          </StackPanel>
+        </Border>
+
+        <Border Classes="card" Padding="16">
+          <StackPanel Spacing="8">
             <controls:LockTierSelectableTextBlock Text="Updates" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
             <CheckBox Content="Check for updates" IsChecked="{Binding CheckForUpdates}"
                       Foreground="{DynamicResource LockTier.TextPrimary}" />

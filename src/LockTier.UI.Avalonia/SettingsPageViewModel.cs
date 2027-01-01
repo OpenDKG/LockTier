@@ -91,6 +91,7 @@ public sealed partial class SettingsPageViewModel : PageViewModel, IDisposable
         PaymentGuardSummaryText = payPolicy.FormatSummary();
         _updatingStartup = false;
         UpdateStartupStatus();
+        RefreshHumanTamperLockState();
     }
 
     public bool IsAutostartSupported { get; }
