@@ -185,6 +185,8 @@ public sealed partial class ShellViewModel
             _allQuickJumpItems.Add(new QuickJumpItem("AI Agents", "Agent Protection (12)", "Native hooks for all 12 AI coding harnesses", Agents));
             _allQuickJumpItems.Add(new QuickJumpItem("AI Agents", "Agent Health", "Protected workspaces, hook status & relays", AgentHealth));
             _allQuickJumpItems.Add(new QuickJumpItem("AI Agents", "AI Analyst", "Evidence-based local security investigation", AiAnalyst));
+            _allQuickJumpItems.Add(new QuickJumpItem("AI Privacy", "Telemetry DNS & Harness Opt-Out", "Block AI telemetry DNS, reversible 15-tool opt-out, canary audit & binary watch", AiPrivacy));
+            _allQuickJumpItems.Add(new QuickJumpItem("Vault & Gateway", "Connect AI Tool Wizard & Secret Vault", "1-click .env Vault migration, lt_vault_* keys, AI Gateway, Kill Switch & Payment Guard", VaultGateway));
         }
 
         _allQuickJumpItems.Add(new QuickJumpItem("Threat Guard", "Dashboard", "Threat shield, verified sync, scans & quarantine", ThreatShield));

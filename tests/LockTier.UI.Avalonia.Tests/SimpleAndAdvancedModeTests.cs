@@ -63,20 +63,22 @@ public sealed class SimpleAndAdvancedModeTests : IDisposable
             Assert.True(simpleBtn.IsVisible);
             Assert.True(advancedBtn.IsVisible);
 
-            // Starts in Simple mode cleanly with 7 clear 1:1 HOME items (including Neural AI; Settings/Guide/About pinned in footer)
+            // Starts in Simple mode cleanly with 10 items (including AI Privacy, Vault & Gateway & Neural AI; Settings/Guide/About pinned in footer)
             Assert.True(shell.IsSimpleMode);
             Assert.False(shell.IsAdvancedMode);
-            Assert.Equal(8, shell.NavigationPages.Count);
+            Assert.Equal(10, shell.NavigationPages.Count);
             Assert.Contains(shell.LockTierNeural, shell.NavigationPages);
+            Assert.Contains(shell.AiPrivacy, shell.NavigationPages);
+            Assert.Contains(shell.VaultGateway, shell.NavigationPages);
             Assert.DoesNotContain(shell.Enterprise, shell.NavigationPages);
             Assert.Same(shell.SimpleHome, shell.SelectedPage);
             Assert.Contains(window.GetVisualDescendants(), v => v is SimpleHomeView);
 
-            // Switch to Advanced mode -> shows 8 clean domains with horizontal sub-tabs
+            // Switch to Advanced mode -> shows 11 clean domains organized by section dividers with horizontal sub-tabs
             shell.SwitchToAdvancedModeCommand.Execute(null);
             Dispatcher.UIThread.RunJobs();
             Assert.True(shell.IsAdvancedMode);
-            Assert.Equal(9, shell.NavigationPages.Count);
+            Assert.Equal(11, shell.NavigationPages.Count);
             Assert.Same(shell.AgentDashboard, shell.SelectedPage);
             Assert.True(shell.HasActiveDomainSubTabs);
             Assert.Equal(4, shell.ActiveDomainSubTabs.Count);
@@ -100,7 +102,7 @@ public sealed class SimpleAndAdvancedModeTests : IDisposable
             shell.SwitchToSimpleModeCommand.Execute(null);
             Dispatcher.UIThread.RunJobs();
             Assert.True(shell.IsSimpleMode);
-            Assert.Equal(8, shell.NavigationPages.Count);
+            Assert.Equal(10, shell.NavigationPages.Count);
             Assert.Same(shell.SimpleHome, shell.SelectedPage);
 
             // SimpleHome surfaces AI agent activity cleanly and OpenAgents switches to Advanced -> Agents

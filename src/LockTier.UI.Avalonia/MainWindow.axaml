@@ -93,6 +93,12 @@
     <DataTemplate DataType="local:AgentHealthPageViewModel">
       <views:AgentHealthView />
     </DataTemplate>
+    <DataTemplate DataType="local:AiPrivacyPageViewModel">
+      <views:AiPrivacyView />
+    </DataTemplate>
+    <DataTemplate DataType="local:VaultGatewayPageViewModel">
+      <views:VaultGatewayView />
+    </DataTemplate>
     <DataTemplate DataType="local:OverviewPageViewModel">
       <views:OverviewView />
     </DataTemplate>

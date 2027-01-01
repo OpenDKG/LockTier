@@ -242,6 +242,11 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         AgentStats = new AgentStatsPageViewModel(Agents);
         AgentDashboard = new AgentDashboardPageViewModel(Agents, LockTierNeural);
         AgentHealth = new AgentHealthPageViewModel(Agents, Security, PrivacyShield.AiHarnessPrivacy);
+        AiPrivacy = new AiPrivacyPageViewModel(
+            PrivacyShield,
+            Agents,
+            gatewayBaseUrlProvider: () => DeviceShield?.GatewayListenUrl);
+        VaultGateway = new VaultGatewayPageViewModel(Agents, DeviceShield, Settings);
         AboutLockTier = new AboutLockTierPageViewModel(VersionText);
         EnterpriseGuide = new EnterpriseGuidePageViewModel(interaction);
         EnterpriseHowTo = new EnterpriseHowToPageViewModel();
@@ -327,6 +332,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         var allPages = new List<PageViewModel>
         {
             AgentDashboard,
+            AiPrivacy,
+            VaultGateway,
             ThreatShield,
             DeepScanner,
             LockTierNeural,
@@ -1135,71 +1142,86 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
         else if (mode == UiMode.Simple)
         {
-            // Clean 1:1 Simple sidebar under HOME matching the exact Advanced domain icon order
-            // (7 items in Full, 6 in Slim; Settings / Guide / About / Plans pinned in footer).
+            // Clean Simple sidebar organized by subtle section dividers (HOME, AI DEFENSE, ENDPOINT, NETWORK).
             SimpleHome.GroupLabel = "HOME";
             SimpleHome.NavDisplayTitle = "Home";
+            ThreatShield.GroupLabel = "ENDPOINT";
             ThreatShield.NavDisplayTitle = "Threats & Quarantine";
             DeepScanner.NavDisplayTitle = "Deep Scanner";
             LockTierNeural.NavDisplayTitle = "Neural AI";
             DeviceDashboard.NavDisplayTitle = "Device & Vault";
+            PrivacyOverview.GroupLabel = "NETWORK";
             PrivacyOverview.NavDisplayTitle = "Privacy & DNS";
             Firewall.NavDisplayTitle = "Firewall & Network";
 
             NavigationPages.Add(SimpleHome);
             if (!IsSlimInstallProfile)
             {
+                AgentDashboard.GroupLabel = "AI DEFENSE";
                 AgentDashboard.NavDisplayTitle = "AI Agents";
+                AiPrivacy.NavDisplayTitle = "AI Privacy";
+                VaultGateway.NavDisplayTitle = "Vault & Gateway";
                 NavigationPages.Add(AgentDashboard);
+                NavigationPages.Add(AiPrivacy);
+                NavigationPages.Add(VaultGateway);
             }
 
             NavigationPages.Add(ThreatShield);
             NavigationPages.Add(LockTierNeural);
             NavigationPages.Add(DeviceDashboard);
+            NavigationPages.Add(DeepScanner);
             NavigationPages.Add(PrivacyOverview);
             NavigationPages.Add(Firewall);
-            NavigationPages.Add(DeepScanner);
         }
         else
         {
-            // Clean Advanced sidebar with horizontal sub-tabs per domain (Deep Scanner right above Integrations).
+            // Clean Advanced sidebar organized by subtle section dividers (AI DEFENSE, ENDPOINT, NETWORK, SYSTEM).
             if (IsSlimInstallProfile)
             {
-                ThreatShield.GroupLabel = "DOMAINS";
+                ThreatShield.GroupLabel = "ENDPOINT";
                 ThreatShield.NavDisplayTitle = "Threat Guard";
                 LockTierNeural.NavDisplayTitle = "Neural AI";
                 DeviceDashboard.NavDisplayTitle = "Device Shield";
+                DeepScanner.NavDisplayTitle = "Deep Scanner";
+                PrivacyOverview.GroupLabel = "NETWORK";
                 PrivacyOverview.NavDisplayTitle = "Privacy DNS";
                 Overview.NavDisplayTitle = "Network";
-                DeepScanner.NavDisplayTitle = "Deep Scanner";
+                Security.GroupLabel = "SYSTEM";
                 Security.NavDisplayTitle = "Integrations";
                 NavigationPages.Add(ThreatShield);
                 NavigationPages.Add(LockTierNeural);
                 NavigationPages.Add(DeviceDashboard);
+                NavigationPages.Add(DeepScanner);
                 NavigationPages.Add(PrivacyOverview);
                 NavigationPages.Add(Overview);
-                NavigationPages.Add(DeepScanner);
                 NavigationPages.Add(Security);
             }
             else
             {
-                AgentDashboard.GroupLabel = "DOMAINS";
+                AgentDashboard.GroupLabel = "AI DEFENSE";
                 AgentDashboard.NavDisplayTitle = "AI Agents";
+                AiPrivacy.NavDisplayTitle = "AI Privacy";
+                VaultGateway.NavDisplayTitle = "Vault & Gateway";
+                ThreatShield.GroupLabel = "ENDPOINT";
                 ThreatShield.NavDisplayTitle = "Threat Guard";
                 LockTierNeural.NavDisplayTitle = "Neural AI";
                 DeviceDashboard.NavDisplayTitle = "Device Shield";
+                DeepScanner.NavDisplayTitle = "Deep Scanner";
+                PrivacyOverview.GroupLabel = "NETWORK";
                 PrivacyOverview.NavDisplayTitle = "Privacy DNS";
                 Overview.NavDisplayTitle = "Network";
-                DeepScanner.NavDisplayTitle = "Deep Scanner";
+                Security.GroupLabel = "SYSTEM";
                 Security.NavDisplayTitle = "Integrations";
                 Enterprise.NavDisplayTitle = "Enterprise";
                 NavigationPages.Add(AgentDashboard);
+                NavigationPages.Add(AiPrivacy);
+                NavigationPages.Add(VaultGateway);
                 NavigationPages.Add(ThreatShield);
                 NavigationPages.Add(LockTierNeural);
                 NavigationPages.Add(DeviceDashboard);
+                NavigationPages.Add(DeepScanner);
                 NavigationPages.Add(PrivacyOverview);
                 NavigationPages.Add(Overview);
-                NavigationPages.Add(DeepScanner);
                 NavigationPages.Add(Security);
                 NavigationPages.Add(Enterprise);
             }
@@ -1521,6 +1543,10 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     public AgentStatsPageViewModel AgentStats { get; }
 
     public AgentHealthPageViewModel AgentHealth { get; }
+
+    public AiPrivacyPageViewModel AiPrivacy { get; }
+
+    public VaultGatewayPageViewModel VaultGateway { get; }
 
     public AiAnalystPageViewModel AiAnalyst { get; }
 
@@ -1932,6 +1958,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         PrivacyShield.Dispose();
         Security.Dispose();
         AgentDashboard.Dispose();
+        AiPrivacy.Dispose();
+        VaultGateway.Dispose();
         Agents.Dispose();
         DeviceDashboard.Dispose();
         DeviceShield.Dispose();

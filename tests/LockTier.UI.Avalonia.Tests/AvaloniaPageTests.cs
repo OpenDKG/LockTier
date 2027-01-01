@@ -125,10 +125,13 @@ public sealed class AvaloniaPageTests
 
         Assert.Equal(
             [
-                ("Agent Dashboard", "DOMAINS"),
+                ("Agent Dashboard", "AI DEFENSE"),
+                ("Guard Dashboard", "ENDPOINT"),
+                ("Privacy Dashboard", "NETWORK"),
+                ("Integrations", "SYSTEM"),
             ],
             groups);
-        Assert.Equal(9, shell.NavigationPages.Count);
+        Assert.Equal(11, shell.NavigationPages.Count);
 
         shell.Dispose();
     }

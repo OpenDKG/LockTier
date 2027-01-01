@@ -215,25 +215,29 @@ public sealed class MiniAndSimpleNavigationV138Tests
 
             Assert.True(shell.IsSimpleMode);
             Assert.True(shell.IsSidebarCollapsed);
-            Assert.Equal(8, shell.NavigationPages.Count);
+            Assert.Equal(10, shell.NavigationPages.Count);
 
             var nav = shell.NavigationPages.Select(p => (Page: p, Title: p.NavDisplayTitle)).ToList();
             Assert.Equal(shell.SimpleHome, nav[0].Page);
             Assert.Equal("Home", nav[0].Title);
             Assert.Equal(shell.AgentDashboard, nav[1].Page);
             Assert.Equal("AI Agents", nav[1].Title);
-            Assert.Equal(shell.ThreatShield, nav[2].Page);
-            Assert.Equal("Threats & Quarantine", nav[2].Title);
-            Assert.Equal(shell.LockTierNeural, nav[3].Page);
-            Assert.Equal("Neural AI", nav[3].Title);
-            Assert.Equal(shell.DeviceDashboard, nav[4].Page);
-            Assert.Equal("Device & Vault", nav[4].Title);
-            Assert.Equal(shell.PrivacyOverview, nav[5].Page);
-            Assert.Equal("Privacy & DNS", nav[5].Title);
-            Assert.Equal(shell.Firewall, nav[6].Page);
-            Assert.Equal("Firewall & Network", nav[6].Title);
+            Assert.Equal(shell.AiPrivacy, nav[2].Page);
+            Assert.Equal("AI Privacy", nav[2].Title);
+            Assert.Equal(shell.VaultGateway, nav[3].Page);
+            Assert.Equal("Vault & Gateway", nav[3].Title);
+            Assert.Equal(shell.ThreatShield, nav[4].Page);
+            Assert.Equal("Threats & Quarantine", nav[4].Title);
+            Assert.Equal(shell.LockTierNeural, nav[5].Page);
+            Assert.Equal("Neural AI", nav[5].Title);
+            Assert.Equal(shell.DeviceDashboard, nav[6].Page);
+            Assert.Equal("Device & Vault", nav[6].Title);
             Assert.Equal(shell.DeepScanner, nav[7].Page);
             Assert.Equal("Deep Scanner", nav[7].Title);
+            Assert.Equal(shell.PrivacyOverview, nav[8].Page);
+            Assert.Equal("Privacy & DNS", nav[8].Title);
+            Assert.Equal(shell.Firewall, nav[9].Page);
+            Assert.Equal("Firewall & Network", nav[9].Title);
         });
     }
 

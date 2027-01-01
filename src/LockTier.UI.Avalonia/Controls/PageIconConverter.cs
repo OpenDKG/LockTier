@@ -54,6 +54,8 @@ public sealed class PageIconConverter : IValueConverter
             "Agent Protection" => "LockTier.Icon.Agents",
             "Agent Activity" => "LockTier.Icon.AgentStats",
             "Agent Health" => "LockTier.Icon.AgentHealth",
+            "AI Privacy" => "LockTier.Icon.Privacy",
+            "Vault & Gateway" => "LockTier.Icon.DeviceShield",
             "AI Analyst" => "LockTier.Icon.AiAnalyst",
             "Network Control" => "LockTier.Icon.Firewall",
             "Live Connections" => "LockTier.Icon.Connections",
