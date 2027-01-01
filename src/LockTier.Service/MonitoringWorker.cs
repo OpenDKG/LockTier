@@ -29,6 +29,7 @@ public sealed partial class MonitoringWorker(
     private static readonly TimeSpan RuleCacheLifetime = TimeSpan.FromSeconds(10);
 
     private IReadOnlyList<ManagedRule> _rules = [];
+    private OwnedRuleIndex _ruleIndex = OwnedRuleIndex.Empty;
     private DateTimeOffset _rulesUtc = DateTimeOffset.MinValue;
     private bool _rulesAvailable;
 
@@ -111,6 +112,7 @@ public sealed partial class MonitoringWorker(
             try
             {
                 _rules = await firewall.ListAsync(cancellationToken).ConfigureAwait(false);
+                _ruleIndex = OwnedRuleMatcher.BuildIndex(_rules);
                 _rulesUtc = now;
                 _rulesAvailable = true;
             }
@@ -135,7 +137,7 @@ public sealed partial class MonitoringWorker(
         var connections = snapshot.Connections
             .Select(connection => connection with
             {
-                RuleStatus = OwnedRuleMatcher.Evaluate(_rules, connection),
+                RuleStatus = OwnedRuleMatcher.Evaluate(_ruleIndex, connection),
             })
             .ToArray();
 

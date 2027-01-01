@@ -5,12 +5,320 @@ using LockTier.Contracts.Monitoring;
 
 namespace LockTier.Service;
 
+public sealed class OwnedRuleIndex
+{
+    internal static readonly OwnedRuleIndex Empty = new(new Dictionary<string, OwnedRuleMatcher.CompiledRule[]>(StringComparer.OrdinalIgnoreCase));
+
+    internal Dictionary<string, OwnedRuleMatcher.CompiledRule[]> ByAppPath { get; }
+
+    internal OwnedRuleIndex(Dictionary<string, OwnedRuleMatcher.CompiledRule[]> byAppPath)
+    {
+        ByAppPath = byAppPath;
+    }
+}
+
 /// <summary>
 /// Preserves verdicts reported by a platform filter and matches other flows against the firewall
 /// rules LockTier owns. The rule list alone does not establish the OS default or third-party policy.
 /// </summary>
 public static class OwnedRuleMatcher
 {
+    internal readonly record struct PortRange(int From, int To);
+
+    internal readonly record struct CompiledCidr(byte[] NetworkBytes, int Prefix);
+
+    internal sealed class CompiledRule
+    {
+        public required FirewallAction Action { get; init; }
+        public required ConnectionDirection Direction { get; init; }
+        public required bool MatchAnyProtocol { get; init; }
+        public required TransportProtocol Protocol { get; init; }
+        public required PortRange[]? Ports { get; init; }
+        public required bool MatchAnyAddress { get; init; }
+        public required IPAddress[]? ExactAddresses { get; init; }
+        public required CompiledCidr[]? Cidrs { get; init; }
+    }
+
+    public static OwnedRuleIndex BuildIndex(IReadOnlyList<ManagedRule> rules)
+    {
+        if (rules.Count == 0)
+        {
+            return OwnedRuleIndex.Empty;
+        }
+
+        var buckets = new Dictionary<string, List<CompiledRule>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var managed in rules)
+        {
+            if (!managed.Spec.Enabled || managed.State != RuleState.Applied)
+            {
+                continue;
+            }
+
+            var appPath = managed.Spec.AppPath?.Trim();
+            if (string.IsNullOrWhiteSpace(appPath))
+            {
+                continue;
+            }
+
+            var compiled = CompileRule(managed.Spec);
+            if (!buckets.TryGetValue(appPath, out var list))
+            {
+                list = [];
+                buckets[appPath] = list;
+            }
+
+            list.Add(compiled);
+        }
+
+        if (buckets.Count == 0)
+        {
+            return OwnedRuleIndex.Empty;
+        }
+
+        var finalized = new Dictionary<string, CompiledRule[]>(buckets.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, list) in buckets)
+        {
+            finalized[key] = list.ToArray();
+        }
+
+        return new OwnedRuleIndex(finalized);
+    }
+
+    public static ConnectionRuleStatus Evaluate(
+        OwnedRuleIndex index,
+        LiveConnection connection)
+    {
+        if (connection.RuleStatus is ConnectionRuleStatus.BlockedByOwnedRule or ConnectionRuleStatus.BlockedByExternalPolicy)
+        {
+            return connection.RuleStatus;
+        }
+
+        if (index.ByAppPath.Count == 0 || string.IsNullOrWhiteSpace(connection.AppPath))
+        {
+            return ConnectionRuleStatus.NoOwnedRule;
+        }
+
+        var appKey = connection.AppPath.Trim();
+        if (!index.ByAppPath.TryGetValue(appKey, out var rules))
+        {
+            return ConnectionRuleStatus.NoOwnedRule;
+        }
+
+        var allow = false;
+        var block = false;
+        var portParsed = false;
+        var hasPort = false;
+        var remotePort = 0;
+        var addrParsed = false;
+        var hasAddr = false;
+        IPAddress remoteAddr = IPAddress.None;
+        Span<byte> remoteAddrBytes = stackalloc byte[16];
+        var remoteAddrLen = 0;
+
+        foreach (var rule in rules)
+        {
+            if (connection.Direction != rule.Direction)
+            {
+                continue;
+            }
+
+            if (!rule.MatchAnyProtocol && connection.Protocol != rule.Protocol)
+            {
+                continue;
+            }
+
+            if (rule.Ports is not null)
+            {
+                if (!portParsed)
+                {
+                    hasPort = TryGetRemotePort(connection.RemoteEndpoint, out remotePort);
+                    portParsed = true;
+                }
+
+                if (!hasPort || !MatchesCompiledPorts(rule.Ports, remotePort))
+                {
+                    continue;
+                }
+            }
+
+            if (!rule.MatchAnyAddress)
+            {
+                if (!addrParsed)
+                {
+                    hasAddr = TryGetRemoteAddress(connection.RemoteEndpoint, out remoteAddr);
+                    if (hasAddr)
+                    {
+                        remoteAddr.TryWriteBytes(remoteAddrBytes, out remoteAddrLen);
+                    }
+
+                    addrParsed = true;
+                }
+
+                if (!hasAddr || !MatchesCompiledAddresses(rule, remoteAddr, remoteAddrBytes[..remoteAddrLen]))
+                {
+                    continue;
+                }
+            }
+
+            if (rule.Action == FirewallAction.Block)
+            {
+                block = true;
+                break; // Block always wins over Allow
+            }
+
+            allow = true;
+        }
+
+        return block
+            ? ConnectionRuleStatus.BlockedByOwnedRule
+            : allow
+                ? ConnectionRuleStatus.AllowedByOwnedRule
+                : ConnectionRuleStatus.NoOwnedRule;
+    }
+
+    private static CompiledRule CompileRule(RuleSpec spec)
+    {
+        var direction = spec.Direction == FirewallDirection.Outbound
+            ? ConnectionDirection.Outbound
+            : ConnectionDirection.Inbound;
+
+        var matchAnyProtocol = spec.Protocol == NetworkProtocol.Any;
+        var protocol = spec.Protocol switch
+        {
+            NetworkProtocol.Tcp => TransportProtocol.Tcp,
+            NetworkProtocol.Udp => TransportProtocol.Udp,
+            _ => TransportProtocol.Tcp,
+        };
+
+        PortRange[]? ports = null;
+        if (!string.IsNullOrWhiteSpace(spec.RemotePorts))
+        {
+            var portList = new List<PortRange>();
+            foreach (var part in spec.RemotePorts.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var range = part.Split('-', StringSplitOptions.TrimEntries);
+                if (range.Length == 1 && int.TryParse(range[0], out var single))
+                {
+                    portList.Add(new PortRange(single, single));
+                }
+                else if (range.Length == 2 &&
+                         int.TryParse(range[0], out var from) &&
+                         int.TryParse(range[1], out var to))
+                {
+                    portList.Add(new PortRange(from, to));
+                }
+            }
+
+            ports = portList.ToArray();
+        }
+
+        var matchAnyAddr = spec.RemoteAddresses.Count == 0;
+        List<IPAddress>? exact = null;
+        List<CompiledCidr>? cidrs = null;
+        if (!matchAnyAddr)
+        {
+            foreach (var address in spec.RemoteAddresses)
+            {
+                if (string.IsNullOrWhiteSpace(address) ||
+                    address is "*" or "any" ||
+                    string.Equals(address, "Any", StringComparison.OrdinalIgnoreCase))
+                {
+                    matchAnyAddr = true;
+                    break;
+                }
+
+                if (TryParseCidr(address, out var net, out var prefix))
+                {
+                    cidrs ??= [];
+                    cidrs.Add(new CompiledCidr(net.GetAddressBytes(), prefix));
+                }
+                else if (IPAddress.TryParse(address, out var single))
+                {
+                    exact ??= [];
+                    exact.Add(single);
+                }
+            }
+        }
+
+        return new CompiledRule
+        {
+            Action = spec.Action,
+            Direction = direction,
+            MatchAnyProtocol = matchAnyProtocol,
+            Protocol = protocol,
+            Ports = ports,
+            MatchAnyAddress = matchAnyAddr,
+            ExactAddresses = matchAnyAddr ? null : exact?.ToArray(),
+            Cidrs = matchAnyAddr ? null : cidrs?.ToArray(),
+        };
+    }
+
+    private static bool MatchesCompiledPorts(PortRange[] ports, int port)
+    {
+        foreach (var range in ports)
+        {
+            if (port >= range.From && port <= range.To)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool MatchesCompiledAddresses(CompiledRule rule, IPAddress remote, ReadOnlySpan<byte> remoteBytes)
+    {
+        if (rule.Cidrs is not null)
+        {
+            foreach (var cidr in rule.Cidrs)
+            {
+                if (IsInNetworkSpan(remoteBytes, cidr.NetworkBytes, cidr.Prefix))
+                {
+                    return true;
+                }
+            }
+        }
+
+        if (rule.ExactAddresses is not null)
+        {
+            foreach (var exact in rule.ExactAddresses)
+            {
+                if (exact.Equals(remote))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsInNetworkSpan(ReadOnlySpan<byte> addressBytes, ReadOnlySpan<byte> networkBytes, int prefix)
+    {
+        if (addressBytes.Length != networkBytes.Length)
+        {
+            return false;
+        }
+
+        var fullBytes = prefix / 8;
+        var remainingBits = prefix % 8;
+        for (var i = 0; i < fullBytes; i++)
+        {
+            if (addressBytes[i] != networkBytes[i])
+            {
+                return false;
+            }
+        }
+
+        if (remainingBits == 0)
+        {
+            return true;
+        }
+
+        var mask = (byte)(0xFF << (8 - remainingBits));
+        return (addressBytes[fullBytes] & mask) == (networkBytes[fullBytes] & mask);
+    }
+
     public static ConnectionRuleStatus Evaluate(
         IReadOnlyList<ManagedRule> rules,
         LiveConnection connection)
