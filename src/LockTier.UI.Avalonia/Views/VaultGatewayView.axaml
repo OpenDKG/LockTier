@@ -1,0 +1,240 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:LockTier.UI.Avalonia.Controls"
+             x:Class="LockTier.UI.Avalonia.Views.VaultGatewayView">
+  <UserControl.Styles>
+    <Style Selector=":is(TextBlock).tone-ok">
+      <Setter Property="Foreground" Value="{DynamicResource LockTier.Success}" />
+    </Style>
+    <Style Selector=":is(TextBlock).tone-warn">
+      <Setter Property="Foreground" Value="{DynamicResource LockTier.Warning}" />
+    </Style>
+    <Style Selector=":is(TextBlock).tone-fail">
+      <Setter Property="Foreground" Value="{DynamicResource LockTier.Critical}" />
+    </Style>
+    <Style Selector=":is(TextBlock).tone-idle">
+      <Setter Property="Foreground" Value="{DynamicResource LockTier.TextMuted}" />
+    </Style>
+  </UserControl.Styles>
+  <ScrollViewer x:Name="PageScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" BringIntoViewOnFocusChange="False">
+    <StackPanel Margin="24,18,24,24" Spacing="14">
+
+      <!-- 1. 1-Click Connect AI Tool Wizard (Immediately Open — NOT collapsed) -->
+      <Border Classes="card" Padding="16">
+        <StackPanel Spacing="10">
+          <StackPanel Spacing="2">
+            <WrapPanel Orientation="Horizontal">
+              <controls:LockTierSelectableTextBlock Text="1-Click Connect AI Tool Wizard (Vault .env Migration &amp; Rollback)" FontSize="14.5" FontWeight="SemiBold"
+                                                      Foreground="{DynamicResource LockTier.TextPrimary}" Margin="0,0,8,2" VerticalAlignment="Center" />
+              <Border Background="{DynamicResource LockTier.AccentSoft}" CornerRadius="10" Padding="8,2" Margin="0,0,0,2" VerticalAlignment="Center">
+                <controls:LockTierSelectableTextBlock Text="ZERO-KNOWLEDGE" FontSize="9" FontWeight="Bold"
+                                                        Foreground="{DynamicResource LockTier.Accent}" />
+              </Border>
+            </WrapPanel>
+            <controls:LockTierSelectableTextBlock Text="{Binding Agents.WizardDetectedToolsSummary}" FontSize="11"
+                                                    Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+          </StackPanel>
+
+          <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="6">
+            <TextBox Grid.Column="0" Text="{Binding Agents.WizardEnvPathInput, Mode=TwoWay}"
+                     PlaceholderText="Full path to workspace .env file (e.g. C:\Projects\app\.env)…" />
+            <Button Grid.Column="1" Content="Preview Diff" Command="{Binding Agents.PreviewConnectAiToolCommand}"
+                    Padding="11,5" FontSize="11" ToolTip.Tip="Inspect raw API keys and preview lt_vault_* replacements without modifying disk." />
+            <Button Grid.Column="2" Content="Migrate to Vault" Classes="primary" Command="{Binding Agents.ApplyConnectAiToolCommand}"
+                    Padding="11,5" FontSize="11" ToolTip.Tip="Move raw API keys into LockTier Vault and save a 1-click rollback backup." />
+            <Button Grid.Column="3" Content="Rollback" Command="{Binding Agents.RollbackConnectAiToolCommand}"
+                    IsVisible="{Binding Agents.WizardHasBackup}"
+                    Padding="11,5" FontSize="11" ToolTip.Tip="Restore the exact original .env file from the saved backup." />
+          </Grid>
+
+          <CheckBox Content="Use 24-hour ephemeral Vault TTL session for migrated keys (recommended)"
+                    IsChecked="{Binding Agents.WizardUse24hTtl, Mode=TwoWay}"
+                    Foreground="{DynamicResource LockTier.TextPrimary}" FontSize="11" />
+
+          <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="6" Padding="10,8"
+                  BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1">
+            <controls:LockTierSelectableTextBlock Text="{Binding Agents.WizardDiffPreview}" Classes="mono" FontSize="10.5"
+                                                    Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+          </Border>
+          <controls:LockTierSelectableTextBlock Text="{Binding Agents.WizardStatusText}" FontSize="11"
+                                                  Foreground="{DynamicResource LockTier.Accent}" TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+
+      <!-- 2. Agent Secret Vault (lt_vault_*, 24h TTL sessions, host & HTTP method policies) -->
+      <Border Classes="card" Padding="16">
+        <StackPanel Spacing="10">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+            <StackPanel Grid.Column="0" Spacing="3">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <controls:LockTierSelectableTextBlock Text="Zero-Knowledge Agent Secret Vault" FontSize="14" FontWeight="SemiBold"
+                                                        Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
+                <Border CornerRadius="6" Padding="7,2" VerticalAlignment="Center"
+                        Background="{DynamicResource LockTier.SurfaceAlt}">
+                  <controls:LockTierSelectableTextBlock Text="{Binding DeviceShield.VaultSummaryBadge}" FontSize="9.5" FontWeight="Bold"
+                                                          Foreground="{DynamicResource LockTier.Accent}" />
+                </Border>
+              </StackPanel>
+              <controls:LockTierSelectableTextBlock Text="{Binding DeviceShield.VaultDescriptionText}"
+                                                      ToolTip.Tip="{Binding DeviceShield.VaultTooltipText}"
+                                                      FontSize="11" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+              <controls:LockTierSelectableTextBlock Text="Supports lt_vault_* opaque placeholders, 24h ephemeral TTL sessions, destination host pinning, and strict outbound-only HTTP method policies (zero secret echo-back)."
+                                                      FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+            </StackPanel>
+          </Grid>
+
+          <!-- Inline Add Secret Form -->
+          <Border Classes="inset-card" Padding="12,10">
+            <StackPanel Spacing="8">
+              <Grid ColumnDefinitions="*,10,*">
+                <TextBox Grid.Column="0" Text="{Binding DeviceShield.NewSecretAlias, Mode=TwoWay}" PlaceholderText="Alias (e.g. openai)" />
+                <TextBox Grid.Column="2" Text="{Binding DeviceShield.NewSecretHost, Mode=TwoWay}" PlaceholderText="Allowed host (e.g. api.openai.com)" />
+              </Grid>
+              <Grid ColumnDefinitions="*,8,Auto">
+                <TextBox Grid.Column="0" Text="{Binding DeviceShield.NewSecretValue, Mode=TwoWay}" PlaceholderText="Paste API key or token" PasswordChar="•" />
+                <Button Grid.Column="2" Content="+ Add Secret" Classes="primary" Command="{Binding DeviceShield.AddVaultSecretCommand}"
+                        Padding="12,5" VerticalAlignment="Center" Cursor="Hand" />
+              </Grid>
+            </StackPanel>
+          </Border>
+
+          <controls:LockTierSelectableTextBlock Text="{Binding DeviceShield.VaultStatusMessage}"
+                                                  IsVisible="{Binding DeviceShield.HasVaultStatusMessage}"
+                                                  FontSize="11" Foreground="{DynamicResource LockTier.Accent}" TextWrapping="Wrap" />
+
+          <Border Classes="inset-card" Padding="12,10" IsVisible="{Binding DeviceShield.HasNoVaultEntries}">
+            <controls:LockTierSelectableTextBlock Text="No secrets stored in the vault yet. Add an API key above or migrate a workspace .env file using the wizard to generate safe lt_vault_* placeholders."
+                                                    FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+          </Border>
+
+          <StackPanel Spacing="6" IsVisible="{Binding DeviceShield.HasVaultEntries}">
+            <ItemsControl ItemsSource="{Binding DeviceShield.VaultEntries}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Classes="inset-card" Padding="10,8" Margin="0,2">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                      <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                        <WrapPanel Orientation="Horizontal">
+                          <controls:LockTierSelectableTextBlock Text="{Binding Alias}" FontSize="11.5" FontWeight="SemiBold"
+                                                                  Foreground="{DynamicResource LockTier.TextPrimary}" Margin="0,0,10,0" VerticalAlignment="Center" />
+                          <controls:LockTierSelectableTextBlock Text="{Binding Placeholder}" Classes="mono" FontSize="11"
+                                                                  Foreground="{DynamicResource LockTier.Accent}" VerticalAlignment="Center" />
+                        </WrapPanel>
+                        <WrapPanel Orientation="Horizontal">
+                          <controls:LockTierSelectableTextBlock Text="{Binding AllowedHostDisplay}" FontSize="10.5"
+                                                                  Foreground="{DynamicResource LockTier.TextSecondary}" Margin="0,0,10,0" />
+                          <controls:LockTierSelectableTextBlock Text="{Binding MaskedPreview}" Classes="mono" FontSize="10"
+                                                                  Foreground="{DynamicResource LockTier.TextMuted}" />
+                        </WrapPanel>
+                      </StackPanel>
+                      <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Content="Copy Placeholder" Padding="8,4" FontSize="10.5" Margin="0,2,6,2"
+                                Command="{Binding $parent[UserControl].DataContext.DeviceShield.CopyVaultPlaceholderCommand}"
+                                CommandParameter="{Binding}" />
+                        <Button Content="Remove" Padding="8,4" FontSize="10.5" Margin="0,2,0,2"
+                                Command="{Binding $parent[UserControl].DataContext.DeviceShield.RemoveVaultSecretCommand}"
+                                CommandParameter="{Binding}" />
+                      </WrapPanel>
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <!-- 3. Local AI Security Gateway + Global AI Kill Switch + Payment / x402 Guard -->
+      <Grid ColumnDefinitions="1.25*,14,*">
+        <!-- Local AI Security Gateway -->
+        <Border Grid.Column="0" Classes="card" Padding="16">
+          <StackPanel Spacing="10">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+              <StackPanel Grid.Column="0" Spacing="2">
+                <WrapPanel Orientation="Horizontal">
+                  <controls:LockTierSelectableTextBlock Text="Local AI Security Gateway (127.0.0.1:8787)" FontSize="13.5" FontWeight="SemiBold"
+                                                          Foreground="{DynamicResource LockTier.TextPrimary}" Margin="0,0,8,0" VerticalAlignment="Center" />
+                  <Border CornerRadius="6" Padding="7,2" VerticalAlignment="Center" Background="{DynamicResource LockTier.SurfaceAlt}">
+                    <controls:LockTierSelectableTextBlock Text="{Binding DeviceShield.GatewayStatusBadge}" FontSize="9.5" FontWeight="Bold"
+                                                            Foreground="{DynamicResource LockTier.Accent}" />
+                  </Border>
+                </WrapPanel>
+                <controls:LockTierSelectableTextBlock Text="Loopback HTTPS egress proxy for 2-Way DLP, Vault key rehydration, telemetry sinkhole &amp; x402 guardrails."
+                                                        FontSize="10.5" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+              </StackPanel>
+              <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Content="{Binding DeviceShield.GatewayToggleLabel}" Classes.primary="{Binding !DeviceShield.IsGatewayRunning}"
+                        Command="{Binding DeviceShield.ToggleLocalGatewayCommand}" Padding="10,5" FontSize="11" Margin="0,2,6,2" />
+                <Button Content="Copy Env" Command="{Binding DeviceShield.CopyGatewayEnvCommand}" Padding="9,5" FontSize="11" Margin="0,2,0,2"
+                        ToolTip.Tip="Copy OPENAI_BASE_URL / ANTHROPIC_BASE_URL (and gateway token if Vault is active)" />
+              </WrapPanel>
+            </Grid>
+            <Grid ColumnDefinitions="*,10,170">
+              <ComboBox Grid.Column="0" ItemsSource="{Binding DeviceShield.GatewayUpstreamPresets}"
+                        SelectedItem="{Binding DeviceShield.GatewayUpstreamUrl}"
+                        IsEnabled="{Binding !DeviceShield.IsGatewayRunning}" HorizontalAlignment="Stretch" />
+              <TextBox Grid.Column="2" Text="{Binding DeviceShield.GatewayListenUrl}" IsEnabled="{Binding !DeviceShield.IsGatewayRunning}" />
+            </Grid>
+            <controls:LockTierSelectableTextBlock Text="{Binding DeviceShield.GatewayStatusMessage}" FontSize="10.5"
+                                                    Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+          </StackPanel>
+        </Border>
+
+        <!-- Global AI Kill Switch & Payment / x402 Guard -->
+        <StackPanel Grid.Column="2" Spacing="14">
+          <!-- Global AI Kill Switch -->
+          <Border Classes="card" Padding="14">
+            <StackPanel Spacing="8">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                  <controls:LockTierSelectableTextBlock Text="Global AI Kill Switch" FontSize="13.5" FontWeight="SemiBold"
+                                                          Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
+                  <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="6" Padding="7,2" VerticalAlignment="Center">
+                    <controls:LockTierSelectableTextBlock Text="{Binding GlobalAiKillSwitchBadgeText}" FontSize="9" FontWeight="Bold"
+                                                            Classes.tone-fail="{Binding IsGlobalAiKillSwitchActive}"
+                                                            Classes.tone-idle="{Binding !IsGlobalAiKillSwitchActive}" />
+                  </Border>
+                </StackPanel>
+                <Button Grid.Column="1" Content="{Binding GlobalAiKillSwitchButtonText}"
+                        Classes.danger="{Binding !IsGlobalAiKillSwitchActive}"
+                        Classes.primary="{Binding IsGlobalAiKillSwitchActive}"
+                        Command="{Binding ToggleGlobalAiKillSwitchCommand}"
+                        Padding="11,5" FontSize="10.5" />
+              </Grid>
+              <controls:LockTierSelectableTextBlock Text="{Binding GlobalAiKillSwitchStatusText}" FontSize="10.5"
+                                                      Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
+
+          <!-- Payment / x402 Guard -->
+          <Border Classes="card" Padding="14">
+            <StackPanel Spacing="8">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                  <controls:LockTierSelectableTextBlock Text="Payment / x402 Guard" FontSize="13.5" FontWeight="SemiBold"
+                                                          Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
+                  <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="6" Padding="7,2" VerticalAlignment="Center">
+                    <controls:LockTierSelectableTextBlock Text="{Binding PaymentGuardBadgeText}" FontSize="9" FontWeight="Bold"
+                                                            Classes.tone-ok="{Binding IsPaymentGuardEnabled}"
+                                                            Classes.tone-warn="{Binding IsPaymentGuardDisabled}" />
+                  </Border>
+                </StackPanel>
+                <Border Grid.Column="1" Classes="segmented-control" VerticalAlignment="Center">
+                  <StackPanel Orientation="Horizontal" Spacing="2">
+                    <Button Content="On" Classes="segment" Classes.primary="{Binding IsPaymentGuardEnabled}"
+                            Command="{Binding SetPaymentGuardOnCommand}" Padding="10,4" FontSize="10.5" />
+                    <Button Content="Off" Classes="segment" Classes.primary="{Binding IsPaymentGuardDisabled}"
+                            Command="{Binding SetPaymentGuardOffCommand}" Padding="9,4" FontSize="10.5" />
+                  </StackPanel>
+                </Border>
+              </Grid>
+              <controls:LockTierSelectableTextBlock Text="{Binding Settings.PaymentGuardSummaryText}" FontSize="10.5"
+                                                      Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </Grid>
+
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>
