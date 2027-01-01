@@ -1,0 +1,235 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:LockTier.UI.Avalonia.Controls"
+             x:Class="LockTier.UI.Avalonia.Views.AiPrivacyView">
+  <UserControl.Styles>
+    <Style Selector=":is(TextBlock).tone-ok">
+      <Setter Property="Foreground" Value="{DynamicResource LockTier.Success}" />
+    </Style>
+    <Style Selector=":is(TextBlock).tone-warn">
+      <Setter Property="Foreground" Value="{DynamicResource LockTier.Warning}" />
+    </Style>
+    <Style Selector=":is(TextBlock).tone-idle">
+      <Setter Property="Foreground" Value="{DynamicResource LockTier.TextMuted}" />
+    </Style>
+  </UserControl.Styles>
+  <ScrollViewer x:Name="PageScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" BringIntoViewOnFocusChange="False">
+    <StackPanel Margin="24,18,24,24" Spacing="14">
+
+      <!-- 1. Master 1-Click Block All AI Telemetry + Live DNS & Gateway Status -->
+      <Border Classes="card" Padding="16,14">
+        <StackPanel Spacing="10">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
+            <StackPanel Grid.Column="0" Spacing="3">
+              <WrapPanel Orientation="Horizontal">
+                <controls:LockTierSelectableTextBlock Text="Block All AI Telemetry" FontSize="15" FontWeight="SemiBold"
+                                                        Foreground="{DynamicResource LockTier.TextPrimary}" Margin="0,0,8,2" VerticalAlignment="Center" />
+                <Border Background="{DynamicResource LockTier.AccentSoft}" CornerRadius="10" Padding="8,2" Margin="0,0,6,2" VerticalAlignment="Center">
+                  <controls:LockTierSelectableTextBlock Text="{Binding AiTelemetryStatusBadge}" FontSize="9.5" FontWeight="Bold"
+                                                          Classes.tone-ok="{Binding IsAiTelemetryActive}"
+                                                          Classes.tone-warn="{Binding !IsAiTelemetryActive}" />
+                </Border>
+                <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="10" Padding="8,2" Margin="0,0,0,2" VerticalAlignment="Center">
+                  <controls:LockTierSelectableTextBlock Text="ZERO-MITM" FontSize="9" FontWeight="Bold"
+                                                          Foreground="{DynamicResource LockTier.Accent}" />
+                </Border>
+              </WrapPanel>
+              <controls:LockTierSelectableTextBlock Text="{Binding AiTelemetryStatusDetail}" FontSize="11"
+                                                      Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+              <controls:LockTierSelectableTextBlock Text="{Binding AiHarnessPrivacy.GatewayPrivacyCountersText}" FontSize="10.5"
+                                                      Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+              <Border Classes="segmented-control" VerticalAlignment="Center"
+                      ToolTip.Tip="1-click toggle for Layer 02 curated AI Telemetry DNS blocking">
+                <StackPanel Orientation="Horizontal" Spacing="2">
+                  <Button Content="Block AI Telemetry: On" Classes="segment" Classes.primary="{Binding PrivacyShield.AiTelemetry}"
+                          Command="{Binding PrivacyShield.SetAiTelemetryOnCommand}" Padding="11,5" FontSize="11" />
+                  <Button Content="Off" Classes="segment" Classes.primary="{Binding PrivacyShield.IsAiTelemetryOff}"
+                          Command="{Binding PrivacyShield.SetAiTelemetryOffCommand}" Padding="9,5" FontSize="11" />
+                </StackPanel>
+              </Border>
+              <Button Content="Refresh" Command="{Binding PrivacyShield.RefreshCommand}" Padding="10,5" FontSize="11" />
+            </StackPanel>
+          </Grid>
+          <controls:LockTierSelectableTextBlock Text="Boundary Disclosure: no system MITM Root CA is installed; HTTPS payloads remain encrypted end-to-end and all LLM work/auth routes stay open."
+                                                  FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+
+      <!-- 2. Live Counter & Filtered Blocked AI Telemetry Domains -->
+      <Border Classes="card" Padding="16">
+        <StackPanel Spacing="10">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+            <StackPanel Grid.Column="0" Spacing="2">
+              <controls:LockTierSelectableTextBlock Text="Blocked AI Telemetry Domains (Live)" Classes="section-title" />
+              <controls:LockTierSelectableTextBlock Text="{Binding BlockedAiTelemetrySummary}" FontSize="11"
+                                                      Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+              <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="8" Padding="10,4"
+                      BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <controls:LockTierSelectableTextBlock Text="HITS" FontSize="9.5" FontWeight="Bold"
+                                                          Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
+                  <controls:LockTierSelectableTextBlock Text="{Binding BlockedAiTelemetryCount}" FontSize="13" FontWeight="Bold"
+                                                          Foreground="{DynamicResource LockTier.Critical}" VerticalAlignment="Center" />
+                </StackPanel>
+              </Border>
+              <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="8" Padding="10,4"
+                      BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <controls:LockTierSelectableTextBlock Text="DOMAINS" FontSize="9.5" FontWeight="Bold"
+                                                          Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
+                  <controls:LockTierSelectableTextBlock Text="{Binding BlockedAiTelemetryDomainCount}" FontSize="13" FontWeight="Bold"
+                                                          Foreground="{DynamicResource LockTier.Accent}" VerticalAlignment="Center" />
+                </StackPanel>
+              </Border>
+            </StackPanel>
+          </Grid>
+
+          <Border IsVisible="{Binding HasNoBlockedAiTelemetry}" Background="{DynamicResource LockTier.SurfaceAlt}"
+                  CornerRadius="8" Padding="12,10">
+            <controls:LockTierSelectableTextBlock Text="No AI telemetry domains blocked yet in this live session. When AI tools attempt to contact telemetry hosts (Statsig, Sentry, PostHog, Datadog, etc.) while DNS filtering is active, they appear here."
+                                                    FontSize="11" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+          </Border>
+
+          <ScrollViewer IsVisible="{Binding HasBlockedAiTelemetry}" MaxHeight="240" VerticalScrollBarVisibility="Auto">
+            <ItemsControl ItemsSource="{Binding BlockedAiTelemetryDomains}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="8" Margin="0,0,0,6" Padding="10,7"
+                          BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1"
+                          ToolTip.Tip="{Binding Tooltip}">
+                    <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
+                      <Border Grid.Column="0" Background="{DynamicResource LockTier.Surface}" CornerRadius="5" Padding="6,2" VerticalAlignment="Center">
+                        <controls:LockTierSelectableTextBlock Text="AI TELEMETRY" FontSize="9" FontWeight="Bold"
+                                                                Foreground="{DynamicResource LockTier.Critical}" />
+                      </Border>
+                      <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                        <controls:LockTierSelectableTextBlock Text="{Binding Domain}" Classes="mono" FontSize="11.5"
+                                                                Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
+                        <controls:LockTierSelectableTextBlock Text="{Binding AppDisplay}" FontSize="10"
+                                                                Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+                      <controls:LockTierSelectableTextBlock Grid.Column="2" Text="{Binding CountText}" FontSize="10.5" FontWeight="SemiBold"
+                                                              Foreground="{DynamicResource LockTier.Accent}" VerticalAlignment="Center" />
+                      <controls:LockTierSelectableTextBlock Grid.Column="3" Text="{Binding LastLocalDateTimeText}" Classes="mono" FontSize="9.5"
+                                                              Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </StackPanel>
+      </Border>
+
+      <!-- 3. 1-Click Harness Opt-Out (All 15 AI Tools) -->
+      <Border Classes="card" Padding="16">
+        <StackPanel Spacing="10">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+            <StackPanel Grid.Column="0" Spacing="2">
+              <controls:LockTierSelectableTextBlock Text="1-Click AI Harness Telemetry Opt-Out" Classes="section-title" />
+              <controls:LockTierSelectableTextBlock Text="{Binding AiHarnessPrivacy.HygieneStatusText}" FontSize="11"
+                                                      Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+              <Button Content="Opt Out All Detected" Classes="primary"
+                      Command="{Binding ApplyAllDetectedHarnessesCommand}" Padding="11,5" FontSize="11"
+                      ToolTip.Tip="Applies official vendor telemetry opt-out flags to all detected AI tools (each file is backed up first for 1-click Restore)." />
+              <Button Content="Re-Scan Tools" Command="{Binding AiHarnessPrivacy.RefreshHygieneCommand}"
+                      Padding="10,5" FontSize="11" />
+            </StackPanel>
+          </Grid>
+
+          <Border Background="{DynamicResource LockTier.SurfaceAlt}" BorderBrush="{DynamicResource LockTier.Border}"
+                  BorderThickness="1" CornerRadius="8" Padding="12,10">
+            <ItemsControl ItemsSource="{Binding AiHarnessPrivacy.HygieneRows}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Grid ColumnDefinitions="136,*,Auto,Auto" ColumnSpacing="8" Margin="0,3">
+                    <controls:LockTierSelectableTextBlock Grid.Column="0" Text="{Binding DisplayName}" FontSize="11" FontWeight="SemiBold"
+                                                            Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
+                    <controls:LockTierSelectableTextBlock Grid.Column="1" Text="{Binding Summary}" FontSize="10.5"
+                                                            Classes.tone-ok="{Binding FlagsApplied}"
+                                                            Classes.tone-idle="{Binding !FlagsApplied}"
+                                                            TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    <Button Grid.Column="2" Content="{Binding ApplyButtonLabel}" Padding="9,3" FontSize="10"
+                            IsEnabled="{Binding CanApply}"
+                            Command="{Binding $parent[UserControl].DataContext.AiHarnessPrivacy.ApplyHarnessCommand}"
+                            CommandParameter="{Binding}"
+                            ToolTip.Tip="Writes official vendor telemetry opt-out flags into this tool's local config file (creates a timestamped backup first)." />
+                    <Button Grid.Column="3" Content="Restore" Padding="9,3" FontSize="10"
+                            IsEnabled="{Binding CanRestore}"
+                            Command="{Binding $parent[UserControl].DataContext.AiHarnessPrivacy.RestoreHarnessCommand}"
+                            CommandParameter="{Binding}"
+                            ToolTip.Tip="Restores this tool's config file to its exact previous state from LockTier's saved backup." />
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </Border>
+        </StackPanel>
+      </Border>
+
+      <!-- 4 & 5. Canary Audit + Passive Binary / Supply-Chain Watch side-by-side -->
+      <Grid ColumnDefinitions="*,14,*">
+        <!-- 4. 1-Click Canary Audit -->
+        <Border Grid.Column="0" Classes="card" Padding="16">
+          <StackPanel Spacing="10">
+            <StackPanel Spacing="2">
+              <controls:LockTierSelectableTextBlock Text="1-Click Passive Canary Audit" Classes="section-title" />
+              <controls:LockTierSelectableTextBlock Text="Creates a temporary git repo with 3 decoys (zero MITM Root CA) and verifies 0 telemetry leaks over 15 seconds."
+                                                      FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <ComboBox ItemsSource="{Binding AiHarnessPrivacy.CanaryHarnessOptions}"
+                        SelectedItem="{Binding AiHarnessPrivacy.SelectedCanaryHarness}"
+                        FontSize="11" MinWidth="120" VerticalAlignment="Center" />
+              <Button Content="Run Canary Audit" Classes="primary"
+                      Command="{Binding AiHarnessPrivacy.RunCanaryAuditCommand}"
+                      IsEnabled="{Binding !AiHarnessPrivacy.IsCanaryRunning}"
+                      Padding="12,5" FontSize="11" />
+            </StackPanel>
+            <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="6" Padding="10,8">
+              <controls:LockTierSelectableTextBlock Text="{Binding AiHarnessPrivacy.CanaryStatusText}" FontSize="10.5"
+                                                      Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
+            </Border>
+          </StackPanel>
+        </Border>
+
+        <!-- 5. Passive Binary / Supply-Chain Watch -->
+        <Border Grid.Column="2" Classes="card" Padding="16">
+          <StackPanel Spacing="10">
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Grid.Column="0" Spacing="2">
+                <controls:LockTierSelectableTextBlock Text="Passive Binary / Supply-Chain Watch" Classes="section-title" />
+                <controls:LockTierSelectableTextBlock Text="Advisory-only SHA-256 baseline check on AI app .bin/.wasm/.node/.asar binaries. Never blocks startup."
+                                                        FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
+              </StackPanel>
+              <Border Grid.Column="1" Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="4" Padding="7,2" VerticalAlignment="Top">
+                <controls:LockTierSelectableTextBlock Text="{Binding AiHarnessPrivacy.BinaryWatchBadgeText}" FontSize="9.5" FontWeight="Bold"
+                                                        Classes.tone-warn="{Binding AiHarnessPrivacy.HasBinaryAdvisory}"
+                                                        Classes.tone-ok="{Binding !AiHarnessPrivacy.HasBinaryAdvisory}" />
+              </Border>
+            </Grid>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Button Content="Scan Binaries" Classes="primary"
+                      Command="{Binding AiHarnessPrivacy.ScanBinariesCommand}" Padding="11,5" FontSize="11" />
+              <Button Content="Accept Baseline"
+                      Command="{Binding AiHarnessPrivacy.AcceptBaselineCommand}" Padding="11,5" FontSize="11" />
+            </StackPanel>
+            <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="6" Padding="10,8">
+              <controls:LockTierSelectableTextBlock Text="{Binding AiHarnessPrivacy.BinaryWatchSummaryText}" FontSize="10.5"
+                                                      Classes.tone-warn="{Binding AiHarnessPrivacy.HasBinaryAdvisory}"
+                                                      Classes.tone-idle="{Binding !AiHarnessPrivacy.HasBinaryAdvisory}"
+                                                      TextWrapping="Wrap" />
+            </Border>
+          </StackPanel>
+        </Border>
+      </Grid>
+
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

@@ -141,80 +141,12 @@
         </StackPanel>
       </Border>
 
-      <Border Classes="card" Padding="16">
-        <StackPanel Spacing="8">
-          <Grid RowDefinitions="Auto,Auto" RowSpacing="8">
-            <StackPanel Grid.Row="0" Spacing="3">
-              <StackPanel Orientation="Horizontal" Spacing="8">
-                <controls:LockTierSelectableTextBlock Text="AI Harness Privacy &amp; Supply-Chain Watch (Passive)" FontSize="14" FontWeight="SemiBold"
-                                                        Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
-                <Border Background="{DynamicResource LockTier.SurfaceAlt}" CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
-                  <controls:LockTierSelectableTextBlock Text="{Binding AiHarnessPrivacy.BinaryWatchBadgeText}" FontSize="9" FontWeight="Bold"
-                                                          Classes.tone-warn="{Binding AiHarnessPrivacy.HasBinaryAdvisory}"
-                                                          Classes.tone-ok="{Binding !AiHarnessPrivacy.HasBinaryAdvisory}" />
-                </Border>
-              </StackPanel>
-              <controls:LockTierSelectableTextBlock Text="Advisory-only SHA-256 watch on AI app .bin/.wasm/.node/.asar resources, plus reversible telemetry opt-out flags and passive canary audits. Never blocks IDE/CLI startup."
-                                                      FontSize="10" Foreground="{DynamicResource LockTier.TextMuted}" TextWrapping="Wrap" />
-            </StackPanel>
-            <WrapPanel Grid.Row="1" Orientation="Horizontal" VerticalAlignment="Top">
-              <Button Content="{Binding AiHarnessPrivacy.HygieneToggleLabel}"
-                      Command="{Binding AiHarnessPrivacy.ToggleHygienePanelCommand}" Padding="9,4" FontSize="10" Margin="0,0,6,4"
-                      ToolTip.Tip="Show or hide all 12 AI coding tools to apply or restore official vendor telemetry opt-out flags (backed up before editing)." />
-              <ComboBox ItemsSource="{Binding AiHarnessPrivacy.CanaryHarnessOptions}"
-                        SelectedItem="{Binding AiHarnessPrivacy.SelectedCanaryHarness}"
-                        FontSize="10" MinWidth="92" Margin="0,0,6,4" VerticalAlignment="Center"
-                        ToolTip.Tip="Select which AI coding tool to check with a passive 15-second telemetry canary audit." />
-              <Button Content="Canary Audit"
-                      Command="{Binding AiHarnessPrivacy.RunCanaryAuditCommand}"
-                      IsEnabled="{Binding !AiHarnessPrivacy.IsCanaryRunning}" Padding="9,4" FontSize="10" Margin="0,0,6,4"
-                      ToolTip.Tip="Runs a safe 15-second passive check on the selected AI tool to see which telemetry endpoints it contacts without modifying your setup." />
-              <Button Content="Scan Binaries"
-                      Command="{Binding AiHarnessPrivacy.ScanBinariesCommand}" Padding="9,4" FontSize="10" Margin="0,0,6,4"
-                      ToolTip.Tip="Hashes installed AI app binaries (.bin/.wasm/.node/.asar) and compares them against your saved baseline to spot unexpected changes." />
-              <Button Content="Accept Baseline"
-                      Command="{Binding AiHarnessPrivacy.AcceptBaselineCommand}" Padding="9,4" FontSize="10" Margin="0,0,0,4"
-                      ToolTip.Tip="Records the current SHA-256 hashes of your installed AI app binaries as trusted after a normal app update." />
-            </WrapPanel>
-          </Grid>
-          <controls:LockTierSelectableTextBlock Text="{Binding AiHarnessPrivacy.BinaryWatchSummaryText}" FontSize="10.5"
-                                                  Classes.tone-warn="{Binding AiHarnessPrivacy.HasBinaryAdvisory}"
-                                                  Classes.tone-idle="{Binding !AiHarnessPrivacy.HasBinaryAdvisory}"
-                                                  TextWrapping="Wrap" />
-          <controls:LockTierSelectableTextBlock Text="{Binding AiHarnessPrivacy.CanaryStatusText}" FontSize="10"
-                                                  Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
-          <Border IsVisible="{Binding AiHarnessPrivacy.IsHygienePanelExpanded}"
-                  Background="{DynamicResource LockTier.SurfaceAlt}" BorderBrush="{DynamicResource LockTier.Border}"
-                  BorderThickness="1" CornerRadius="6" Padding="10,8">
-            <StackPanel Spacing="6">
-              <controls:LockTierSelectableTextBlock Text="{Binding AiHarnessPrivacy.HygieneStatusText}" FontSize="10"
-                                                      Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" />
-              <ItemsControl ItemsSource="{Binding AiHarnessPrivacy.HygieneRows}">
-                <ItemsControl.ItemTemplate>
-                  <DataTemplate>
-                    <Grid ColumnDefinitions="116,*,Auto,Auto" ColumnSpacing="8" Margin="0,2">
-                      <controls:LockTierSelectableTextBlock Grid.Column="0" Text="{Binding DisplayName}" FontSize="10.5" FontWeight="SemiBold"
-                                                              Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
-                      <controls:LockTierSelectableTextBlock Grid.Column="1" Text="{Binding Summary}" FontSize="10"
-                                                              Classes.tone-ok="{Binding FlagsApplied}"
-                                                              Classes.tone-idle="{Binding !FlagsApplied}"
-                                                              TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                      <Button Grid.Column="2" Content="{Binding ApplyButtonLabel}" Padding="8,2" FontSize="9.5"
-                              IsEnabled="{Binding CanApply}"
-                              Command="{Binding $parent[UserControl].DataContext.AiHarnessPrivacy.ApplyHarnessCommand}"
-                              CommandParameter="{Binding}"
-                              ToolTip.Tip="Writes official vendor telemetry opt-out flags into this tool's local config file (creates a timestamped backup first)." />
-                      <Button Grid.Column="3" Content="Restore" Padding="8,2" FontSize="9.5"
-                              IsEnabled="{Binding CanRestore}"
-                              Command="{Binding $parent[UserControl].DataContext.AiHarnessPrivacy.RestoreHarnessCommand}"
-                              CommandParameter="{Binding}"
-                              ToolTip.Tip="Restores this tool's config file to its exact previous state from LockTier's saved backup." />
-                    </Grid>
-                  </DataTemplate>
-                </ItemsControl.ItemTemplate>
-              </ItemsControl>
-            </StackPanel>
-          </Border>
+      <Border Classes="card" Padding="14,10">
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <controls:LockTierSelectableTextBlock Text="AI Harness Privacy, Telemetry Opt-Out, Canary Audit &amp; Binary Watch" FontSize="11.5" FontWeight="SemiBold"
+                                                  Foreground="{DynamicResource LockTier.TextPrimary}" VerticalAlignment="Center" />
+          <controls:LockTierSelectableTextBlock Text="— moved to the dedicated AI Privacy tab in the left sidebar." FontSize="11"
+                                                  Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
         </StackPanel>
       </Border>
 
