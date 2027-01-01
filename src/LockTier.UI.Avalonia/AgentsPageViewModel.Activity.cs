@@ -1016,6 +1016,7 @@ public sealed partial class AgentsPageViewModel
         if (added.Count > 0)
         {
             NotifyBlockedActivity(added);
+            NotifyFailOpenHookFailures(added);
             _allActivity.AddRange(added);
             _allActivity.Sort((left, right) =>
                 (right.Timestamp ?? DateTimeOffset.MinValue)
@@ -1175,6 +1176,42 @@ public sealed partial class AgentsPageViewModel
                 alert.Message,
                 page: typeof(AgentDashboardPageViewModel));
         }
+    }
+
+    private DateTimeOffset _lastHookFailureAlertUtc = DateTimeOffset.MinValue;
+
+    /// <summary>
+    /// Surfaces a visible UI and tray degradation alert whenever a fail-open IDE hook reports a
+    /// guard failure so users know immediately that agent enforcement degraded.
+    /// </summary>
+    private void NotifyFailOpenHookFailures(IReadOnlyList<BlackboxAuditEntry> added)
+    {
+        var failures = added.Where(entry =>
+            !IsSelfTestEntry(entry) &&
+            string.Equals(entry.Detail?.FindingCategory, "guard-failure", StringComparison.OrdinalIgnoreCase)).ToList();
+        if (failures.Count == 0)
+        {
+            return;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        if (now - _lastHookFailureAlertUtc < TimeSpan.FromMinutes(5))
+        {
+            return;
+        }
+
+        _lastHookFailureAlertUtc = now;
+        var first = failures[0];
+        var agentLabel = string.IsNullOrWhiteSpace(first.Agent) ? "AI agent" : first.Agent;
+        var id = first.Detail?.FindingIdentifier;
+        var detail = failures.Count == 1
+            ? $"{agentLabel} hook failed open on {first.Tool}{(string.IsNullOrWhiteSpace(id) ? string.Empty : $" ({id})")}. Open Agent Health to verify protection."
+            : $"{failures.Count} fail-open hook error(s) detected (latest: {agentLabel} on {first.Tool}). Open Agent Health to verify protection.";
+        LockTierAlertService.Show(
+            "IDE hook degraded (fail-open)",
+            detail,
+            page: typeof(AgentHealthPageViewModel),
+            critical: true);
     }
 
     internal void ApplyFindings(BlackboxFindingPage page)
