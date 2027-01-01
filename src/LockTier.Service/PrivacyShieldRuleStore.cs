@@ -156,7 +156,7 @@ public sealed class PrivacyShieldRuleStore
             if (File.Exists(_path) &&
                 !LockTier.Contracts.PathSafety.IsReparsePointInPath(_path) &&
                 !LockTier.Contracts.PathSafety.IsReparsePointInPath(PreviousPath) &&
-                TryLoadFromPath(_path).Count > 0)
+                HasAtLeastOneValidRule(_path))
             {
                 var prevTemp = PreviousPath + ".tmp-" + Guid.NewGuid().ToString("N");
                 var prevOptions = new FileStreamOptions
@@ -186,6 +186,79 @@ public sealed class PrivacyShieldRuleStore
         }
         catch (Exception exception) when (exception is
                      IOException or UnauthorizedAccessException or JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool HasAtLeastOneValidRule(string path)
+    {
+        try
+        {
+            using var fileStream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (fileStream.Length < 2)
+            {
+                return false;
+            }
+
+            var b0 = fileStream.ReadByte();
+            var b1 = fileStream.ReadByte();
+            fileStream.Position = 0;
+            var isGzip = b0 == 0x1F && b1 == 0x8B;
+
+            using Stream dataStream = isGzip
+                ? new GZipStream(fileStream, CompressionMode.Decompress, leaveOpen: false)
+                : fileStream;
+
+            var buffer = new byte[16 * 1024];
+            var totalRead = 0;
+            while (totalRead < buffer.Length)
+            {
+                var n = dataStream.Read(buffer, totalRead, buffer.Length - totalRead);
+                if (n <= 0)
+                {
+                    break;
+                }
+
+                totalRead += n;
+            }
+
+            if (totalRead < 2)
+            {
+                return false;
+            }
+
+            var reader = new Utf8JsonReader(buffer.AsSpan(0, totalRead), isFinalBlock: totalRead < buffer.Length, state: default);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray)
+            {
+                return false;
+            }
+
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            {
+                return false;
+            }
+
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.PropertyName &&
+                    reader.ValueTextEquals("domain"u8))
+                {
+                    return reader.Read() &&
+                           reader.TokenType == JsonTokenType.String &&
+                           !string.IsNullOrWhiteSpace(reader.GetString());
+                }
+
+                if (reader.TokenType == JsonTokenType.EndObject)
+                {
+                    break;
+                }
+            }
+
+            return false;
+        }
+        catch (Exception exception) when (exception is
+                     IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
             return false;
         }
