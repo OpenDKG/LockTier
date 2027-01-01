@@ -109,7 +109,11 @@ public sealed partial class AiHarnessPrivacySectionViewModel : ObservableObject
         }
     }
 
-    public IReadOnlyList<string> CanaryHarnessOptions { get; } = ["claude", "opencode", "codex", "gemini", "cursor"];
+    public IReadOnlyList<string> CanaryHarnessOptions { get; } =
+    [
+        "claude", "opencode", "openchamber", "codex", "gemini", "antigravity",
+        "cursor", "windsurf", "copilot", "cline", "kiro", "t3code", "deepseek", "zcode", "hermes"
+    ];
 
     [ObservableProperty]
     private string _selectedCanaryHarness = "claude";
@@ -201,7 +205,8 @@ public sealed partial class AiHarnessPrivacySectionViewModel : ObservableObject
     }
 
     private static bool IsCanarySupportedHarness(string harnessId) =>
-        harnessId is "claude" or "opencode" or "codex" or "gemini" or "cursor";
+        harnessId is "claude" or "opencode" or "openchamber" or "codex" or "gemini" or "antigravity"
+            or "cursor" or "windsurf" or "copilot" or "cline" or "kiro" or "t3code" or "deepseek" or "zcode" or "hermes";
 
     public ObservableCollection<AiHarnessHygieneRow> HygieneRows { get; } = [];
 

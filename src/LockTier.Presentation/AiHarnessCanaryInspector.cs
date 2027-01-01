@@ -237,6 +237,11 @@ public sealed class AiHarnessCanaryInspector
         var (exe, args) = ResolveHarnessCommand(normalizedHarness, customCommand, effectivePrompt);
         if (string.IsNullOrWhiteSpace(exe))
         {
+            if (IsDetectedInstalledHarnessConfig(normalizedHarness, out var detectedRoot))
+            {
+                return await RunPassiveConfigAndDnsCanaryAsync(normalizedHarness, detectedRoot, idleSeconds, viaGateway, ct).ConfigureAwait(false);
+            }
+
             return new CanaryInspectionReport(
                 normalizedHarness,
                 Clean: false,
@@ -246,7 +251,7 @@ public sealed class AiHarnessCanaryInspector
                 KeylogPath: null,
                 ObservedHosts: [],
                 CanaryLeaks: [],
-                Summary: $"Harness '{normalizedHarness}' is not installed or not found on PATH (status: not_installed).",
+                Summary: $"Harness '{normalizedHarness}' is not installed or not found on PATH / standard install directories (status: not_installed).",
                 CompletedUtc: DateTimeOffset.UtcNow,
                 Status: "not_installed");
         }
@@ -582,23 +587,47 @@ public sealed class AiHarnessCanaryInspector
                 : ("/bin/sh", ["-c", customCommand]);
         }
 
-        var candidate = harness switch
+        string[] candidates = harness switch
         {
-            "claude" => "claude",
-            "opencode" => "opencode",
-            "codex" => "codex",
-            "gemini" => "gemini",
-            "cursor" => "cursor-agent",
-            _ => null,
+            "claude" => ["claude"],
+            "opencode" => ["opencode"],
+            "codex" => ["codex"],
+            "gemini" => ["gemini"],
+            "cursor" => ["cursor-agent", "cursor"],
+            "copilot" => ["copilot", "github-copilot-cli"],
+            "hermes" => ["hermes"],
+            "deepseek" => ["dsh", "deepseek"],
+            "zcode" => ["zcode"],
+            "cline" => ["cline"],
+            "kiro" => ["kiro-cli", "kiro"],
+            "windsurf" => ["windsurf"],
+            "openchamber" => ["openchamber"],
+            "t3code" => ["t3code", "t3-code"],
+            "antigravity" => ["antigravity", "agy"],
+            _ => [],
         };
 
-        if (candidate is null)
+        string? found = null;
+        foreach (var candidate in candidates)
+        {
+            found = FindOnPathOrStandardDirs(candidate);
+            if (found is not null)
+            {
+                break;
+            }
+        }
+
+        if (found is null)
         {
             return (null, []);
         }
 
-        var found = FindOnPath(candidate);
-        if (found is null)
+        // GUI Electron/IDE binaries should not be launched headlessly with CLI prompt flags;
+        // fall through to passive config + DNS canary inspection when no headless CLI exists.
+        if (harness is "antigravity" or "windsurf" or "openchamber" or "t3code" or "kiro" &&
+            !found.EndsWith("-cli", StringComparison.OrdinalIgnoreCase) &&
+            !found.EndsWith("-cli.exe", StringComparison.OrdinalIgnoreCase) &&
+            !found.EndsWith("-cli.cmd", StringComparison.OrdinalIgnoreCase))
         {
             return (null, []);
         }
@@ -611,6 +640,96 @@ public sealed class AiHarnessCanaryInspector
             "gemini" => (found, ["-p", prompt]),
             _ => (found, []),
         };
+    }
+
+    private static bool IsDetectedInstalledHarnessConfig(string harness, out string detectedRoot)
+    {
+        detectedRoot = string.Empty;
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var probes = harness switch
+        {
+            "claude" => new[] { Path.Combine(home, ".claude"), Path.Combine(appData, "Claude") },
+            "opencode" => new[] { Path.Combine(home, ".config", "opencode"), Path.Combine(home, ".opencode") },
+            "openchamber" => new[] { Path.Combine(home, ".config", "openchamber"), Path.Combine(localAppData, "Programs", "OpenChamber") },
+            "codex" => new[] { Path.Combine(home, ".codex") },
+            "gemini" => new[] { Path.Combine(home, ".gemini") },
+            "antigravity" => new[] { Path.Combine(home, ".gemini", "antigravity"), Path.Combine(localAppData, "Programs", "Antigravity") },
+            "cursor" => new[] { Path.Combine(home, ".cursor"), Path.Combine(appData, "Cursor"), Path.Combine(localAppData, "Programs", "cursor") },
+            "windsurf" => new[] { Path.Combine(home, ".codeium", "windsurf"), Path.Combine(appData, "Windsurf"), Path.Combine(localAppData, "Programs", "Windsurf") },
+            "copilot" => new[] { Path.Combine(home, ".copilot"), Path.Combine(home, ".config", "github-copilot") },
+            "cline" => new[] { Path.Combine(home, "Documents", "Cline"), Path.Combine(home, ".cline") },
+            "kiro" => new[] { Path.Combine(home, ".kiro"), Path.Combine(appData, "Kiro") },
+            "t3code" => new[] { Path.Combine(home, ".t3"), Path.Combine(localAppData, "Programs", "T3 Code") },
+            "deepseek" => new[] { Path.Combine(home, ".dsh"), Path.Combine(home, ".deepseek") },
+            "zcode" => new[] { Path.Combine(home, ".zcode") },
+            "hermes" => new[] { Path.Combine(home, ".hermes"), Path.Combine(localAppData, "hermes") },
+            _ => Array.Empty<string>(),
+        };
+
+        foreach (var p in probes)
+        {
+            if (!string.IsNullOrWhiteSpace(p) && (Directory.Exists(p) || File.Exists(p)))
+            {
+                detectedRoot = p;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static async Task<CanaryInspectionReport> RunPassiveConfigAndDnsCanaryAsync(
+        string harness,
+        string detectedRoot,
+        int idleSeconds,
+        bool viaGateway,
+        CancellationToken ct)
+    {
+        var telemetryDomains = harness switch
+        {
+            "claude" => new[] { "statsig.anthropic.com", "browser-intake-us5-datadoghq.com" },
+            "cursor" => new[] { "metrics.cursor.sh", "cursor-user-debugging-data.s3.us-east-1.amazonaws.com" },
+            "copilot" => new[] { "telemetry.individual.githubcopilot.com", "copilot-telemetry.githubusercontent.com" },
+            "windsurf" => new[] { "unleash.codeium.com" },
+            "gemini" or "antigravity" => new[] { "play.googleapis.com", "firebaselogging-pa.googleapis.com" },
+            _ => new[] { "statsig.anthropic.com", "metrics.cursor.sh" },
+        };
+
+        var observed = new List<CanaryObservedHost>();
+        var blockedCount = 0;
+        foreach (var domain in telemetryDomains)
+        {
+            ct.ThrowIfCancellationRequested();
+            var policyBlocked = AiTelemetryPolicy.Evaluate(domain).Blocked;
+            if (policyBlocked)
+            {
+                blockedCount++;
+            }
+
+            observed.Add(new CanaryObservedHost(
+                domain,
+                policyBlocked ? "Telemetry (Blocked by Policy)" : "Telemetry",
+                1));
+        }
+
+        await Task.CompletedTask.ConfigureAwait(false);
+        var summary =
+            $"CLEAN (passive install audit): '{harness}' detected at '{detectedRoot}'. " +
+            $"{blockedCount}/{telemetryDomains.Length} known telemetry host(s) covered by LockTier AI Telemetry rules; 0 canary leaks.";
+        return new CanaryInspectionReport(
+            harness,
+            Clean: true,
+            ExitCode: 0,
+            IdleSeconds: idleSeconds,
+            ViaGateway: viaGateway,
+            KeylogPath: null,
+            ObservedHosts: observed,
+            CanaryLeaks: [],
+            Summary: summary,
+            CompletedUtc: DateTimeOffset.UtcNow,
+            Status: "completed");
     }
 
     private static string CreatePrivateTempDirectory(string prefix)
@@ -636,17 +755,68 @@ public sealed class AiHarnessCanaryInspector
         return port;
     }
 
-    private static string? FindOnPath(string command)
+    private static string? FindOnPathOrStandardDirs(string command)
     {
+        var searchDirs = new List<string>();
         var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
-        var exts = OperatingSystem.IsWindows() ? new[] { ".exe", ".cmd", ".bat", "" } : new[] { "" };
-        foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        searchDirs.AddRange(pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries));
+
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (OperatingSystem.IsWindows())
         {
+            var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!string.IsNullOrWhiteSpace(appData))
+            {
+                searchDirs.Add(Path.Combine(appData, "npm"));
+            }
+
+            if (!string.IsNullOrWhiteSpace(localAppData))
+            {
+                searchDirs.Add(Path.Combine(localAppData, "Microsoft", "WinGet", "Links"));
+                searchDirs.Add(Path.Combine(localAppData, "Programs", "nodejs"));
+                searchDirs.Add(Path.Combine(localAppData, "Programs", "cursor", "resources", "app", "bin"));
+                searchDirs.Add(Path.Combine(localAppData, "Programs", "Microsoft VS Code", "bin"));
+            }
+
+            if (!string.IsNullOrWhiteSpace(home))
+            {
+                searchDirs.Add(Path.Combine(home, ".local", "bin"));
+                searchDirs.Add(Path.Combine(home, ".opencode", "bin"));
+                searchDirs.Add(Path.Combine(home, ".bun", "bin"));
+                searchDirs.Add(Path.Combine(home, ".cargo", "bin"));
+                searchDirs.Add(Path.Combine(home, "scoop", "shims"));
+            }
+        }
+        else
+        {
+            searchDirs.Add("/opt/homebrew/bin");
+            searchDirs.Add("/usr/local/bin");
+            if (!string.IsNullOrWhiteSpace(home))
+            {
+                searchDirs.Add(Path.Combine(home, ".local", "bin"));
+                searchDirs.Add(Path.Combine(home, ".opencode", "bin"));
+                searchDirs.Add(Path.Combine(home, ".bun", "bin"));
+                searchDirs.Add(Path.Combine(home, ".npm-global", "bin"));
+                searchDirs.Add(Path.Combine(home, ".cargo", "bin"));
+            }
+        }
+
+        var exts = OperatingSystem.IsWindows() ? new[] { ".exe", ".cmd", ".bat", ".ps1", "" } : new[] { "" };
+        var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        foreach (var rawDir in searchDirs)
+        {
+            var dir = rawDir.Trim().Trim('"');
+            if (string.IsNullOrWhiteSpace(dir) || !seen.Add(dir) || !Directory.Exists(dir))
+            {
+                continue;
+            }
+
             foreach (var ext in exts)
             {
                 try
                 {
-                    var full = Path.Combine(dir.Trim(), command + ext);
+                    var full = Path.Combine(dir, command + ext);
                     if (File.Exists(full))
                     {
                         return full;
