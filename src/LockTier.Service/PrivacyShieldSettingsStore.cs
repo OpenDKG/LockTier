@@ -72,6 +72,29 @@ public sealed class PrivacyShieldSettingsStore
                 return false;
             }
 
+            // One-time upgrade migration: pre-v1.5.5 installs had all 7 legacy categories (127)
+            // enabled before PrivacyCategory.AiTelemetry (128) existed. Automatically opt those
+            // upgrading installs into AiTelemetry once, while respecting any subsequent user opt-out.
+            if (parsed.Enabled &&
+                ((int)parsed.Categories & (int)PrivacyCategory.AiTelemetry) == 0 &&
+                ((int)parsed.Categories & 0x7F) == 0x7F)
+            {
+                var dir = Path.GetDirectoryName(_path);
+                var marker = string.IsNullOrWhiteSpace(dir) ? null : Path.Combine(dir, "ai-telemetry-migrated-v157.marker");
+                if (marker is not null && !File.Exists(marker))
+                {
+                    parsed = parsed with { Categories = parsed.Categories | PrivacyCategory.AiTelemetry };
+                    try
+                    {
+                        Save(parsed);
+                        File.WriteAllText(marker, "1\n");
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+
             lock (_cacheGate)
             {
                 _cachedStamp = stamp;

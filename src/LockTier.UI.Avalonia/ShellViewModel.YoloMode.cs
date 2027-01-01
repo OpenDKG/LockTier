@@ -99,11 +99,16 @@ public sealed partial class ShellViewModel
                     LockTierNeural.SetNeuralOnCommand.Execute(null);
                 }
 
-                // 3. Enable Strict Clipboard ClickFix blocking + Threat Shield Block mode
+                // 3. Enable Strict Clipboard ClickFix blocking + Threat Shield Block mode + AI Telemetry DNS blocking
                 ThreatShield.ClipboardStrictRemotePipeBlock = true;
                 if (!ThreatShield.IsBlockMode && ThreatShield.SetBlockModeCommand.CanExecute(null))
                 {
                     ThreatShield.SetBlockModeCommand.Execute(null);
+                }
+
+                if (!PrivacyShield.AiTelemetry)
+                {
+                    PrivacyShield.AiTelemetry = true;
                 }
 
                 // 4. Enable ALL Threat Sharing, Community Sharing, Verified Graph Auto-Sync & Bloom Relay sync

@@ -11,6 +11,11 @@
 - **Human Tamper Lock (Core + CLI + Settings GUI):**
   - Added `HumanTamperLockStore` with salted PBKDF2-SHA256 (`100,000` iterations) Tamper PINs and single-use 60-second 6-digit override codes (hash-only persistence, fail-closed on corrupt lock files).
   - Enforced `--human-code <6-digit>` on `locktier neural disable` when Human Tamper Lock is enabled, protected `human-tamper-lock.json` in hook tamper markers, and added a **Human Tamper Lock** card in `SettingsView` (`Enable Lock` / `Disable Lock` + `Issue 60s Override Code`).
+- **Canary Audit, AI Telemetry, Upgrade Mode Preservation & Mini Mode Stability:**
+  - Expanded 1-Click Canary Audit (`AiHarnessCanaryInspector` & `AiHarnessPrivacySectionViewModel`) to all 15 supported harnesses, added standard install-directory resolution (`%APPDATA%\npm`, `.opencode\bin`, `.local\bin`, `.bun\bin`, WinGet/Scoop/Homebrew/Programs), and added passive config + AI Telemetry policy fallback for GUI/IDE harnesses.
+  - Hardened `LockTierGuardModeStore` with `FileShare.ReadWrite | FileShare.Delete` retry and fail-safe preservation of `BlockMode` so upgrades never silently reset Guard Dashboard to `audit`.
+  - Enabled `PrivacyCategory.AiTelemetry` automatically in **MAX Shield** (`ToggleYoloModeAsync`) and added a one-time upgrade migration in `PrivacyShieldSettingsStore` for pre-v1.5.5 `categories == 127` configs.
+  - Eliminated Mini Mode UI freezes on radial wheel `Guard` selection and `Advanced → Mini` switches by capping `FilteredGuardHits` to 50 rows and suppressing cascading child notifications during `MiniHomePageViewModel.Activate()`.
 
 ## [1.5.6] - 2027-01-01
 
