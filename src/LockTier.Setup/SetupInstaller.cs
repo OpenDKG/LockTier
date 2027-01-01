@@ -1184,6 +1184,7 @@ internal static class SetupInstaller
                 rawKey = File.ReadAllText(options.LicenseFilePath, Encoding.UTF8).Trim();
             }
 
+            string? verifiedTier = null;
             if (!string.IsNullOrWhiteSpace(rawKey))
             {
                 var verified = LockTierLicenseVerifier.Verify(rawKey);
@@ -1192,22 +1193,31 @@ internal static class SetupInstaller
                     return $"Enterprise license failed offline ECDSA P-256 verification: {verified.StatusMessage}";
                 }
 
-                if (TryWriteAtomicText(programDataDir, "license.key", rawKey + Environment.NewLine, out var machinePath))
+                verifiedTier = verified.Tier;
+                var isEnterpriseTier = string.Equals(verified.Tier, "Enterprise", StringComparison.OrdinalIgnoreCase);
+
+                if (isEnterpriseTier && TryWriteAtomicText(programDataDir, "license.key", rawKey + Environment.NewLine, out var machinePath))
                 {
                     report($"Enterprise license verified offline ({verified.Organization} · {verified.Tier} · {verified.Seats} seat(s)) and installed to {machinePath}.");
                 }
                 else if (TryWriteAtomicText(localDataDir, "license.key", rawKey + Environment.NewLine, out var userPath))
                 {
-                    report($"Enterprise license verified offline ({verified.Organization} · {verified.Tier}) and installed to per-user store {userPath}.");
+                    report($"{verified.Tier} license verified offline ({verified.Organization} · {verified.Seats} seat(s)) and installed to per-user store {userPath}.");
+                }
+                else if (!isEnterpriseTier && TryWriteAtomicText(programDataDir, "license.key", rawKey + Environment.NewLine, out var fallbackMachinePath))
+                {
+                    report($"{verified.Tier} license verified offline ({verified.Organization} · {verified.Seats} seat(s)) and installed to {fallbackMachinePath}.");
                 }
                 else
                 {
-                    return "Could not write Enterprise license.key to %ProgramData%\\LockTier or %LocalAppData%\\LockTier.";
+                    return "Could not write license.key to %LocalAppData%\\LockTier or %ProgramData%\\LockTier.";
                 }
             }
 
             string? policyJson = null;
             var strictOfflineInPolicy = options.ForceStrictOfflinePreset;
+            var isNonEnterprisePersonalLicense = !string.IsNullOrWhiteSpace(verifiedTier) &&
+                                                 !string.Equals(verifiedTier, "Enterprise", StringComparison.OrdinalIgnoreCase);
             if (!string.IsNullOrWhiteSpace(options.PolicyFilePath))
             {
                 var rawPolicy = File.ReadAllText(options.PolicyFilePath, Encoding.UTF8);
@@ -1221,7 +1231,7 @@ internal static class SetupInstaller
                                         soEl.ValueKind == JsonValueKind.True;
                 policyJson = rawPolicy;
             }
-            else if (options.ApplyEnterpriseHardenedPreset)
+            else if (options.ApplyEnterpriseHardenedPreset && !isNonEnterprisePersonalLicense)
             {
                 policyJson = JsonSerializer.Serialize(new
                 {
