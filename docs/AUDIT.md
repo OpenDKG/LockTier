@@ -1,4 +1,4 @@
-# LockTier Security Audit & Assurance Summary (`v1.5.5`)
+# LockTier Security Audit & Assurance Summary (`v1.5.7`)
 
 This document provides the public executive summary of LockTier's **21 consecutive internal hardening phases** (`116+` red-team, adversarial fuzzing, autonomous adversary, cross-runtime FP/TP sweep, Neural AI & soak marathon, Lean 4 formal verification, `v1.5.0` OS-native sandbox / service-hosted guard / purple-team verification & red-team attestation, Phase 20 52-finding full-codebase static audit, and Phase 21 12-pass cross-OS & installer hardening rounds) across LockTier Desktop, LockTier CLI, AI & MCP Streamable HTTP Gateway, Dual-Specialist LockTier Neural AI (`locktier-neurald` + lazy-loaded `EMBER2024` + opt-in Edge Judge), Enterprise Fleet Console, and LockTier Guard Edge.
 
@@ -6,14 +6,14 @@ This document provides the public executive summary of LockTier's **21 consecuti
 
 ---
 
-## 1. Assurance Snapshot (`v1.5.5`)
+## 1. Assurance Snapshot (`v1.5.7`)
 
 | Metric | Verified Result |
 | --- | --- |
-| **Hardening Phases & Red-Team Rounds** | **21 phases** (`116+` rounds `R1–R116` + `v1.3.5–v1.5.5` cross-runtime FP/TP, Dual-Specialist Neural `v2`, AI Harness Privacy, CRA Art. 24, OS-Native Sandbox, 24/7 Service Guards, Deep Scanner, ETW Recon, Purple-Team Verifier, External Attestation, MCP Streamable HTTP, Phase 20 52-finding static audit & Phase 21 12-pass cross-OS/installer hardening) · **350+ remediated findings through `v1.3.4`** + continuous `v1.3.5–v1.5.5` hardening (**0 Critical**) |
+| **Hardening Phases & Red-Team Rounds** | **22 phases** (`118+` rounds `R1–R118` + `v1.3.5–v1.5.7` cross-runtime FP/TP, Dual-Specialist Neural `v2`, AI Harness Privacy, CRA Art. 24, OS-Native Sandbox, 24/7 Service Guards, Deep Scanner, ETW Recon, Purple-Team Verifier, External Attestation, MCP Streamable HTTP, Phase 20 52-finding static audit, Phase 21 12-pass cross-OS/installer hardening & Phase 22 agent-guard/tamper-lock hardening) · **350+ remediated findings through `v1.3.4`** + continuous `v1.3.5–v1.5.7` hardening (**0 Critical**) |
 | **Lean 4 (`code-proof`) Formal Verification** | **5 / 5** core security modules verified (`R56–R60`; 2 vault counterexamples fixed in `R57`, measured at `v1.3.4`; see [`docs/verification/`](verification/)) |
 | **Native Purple-Team & External Attestation** | **`locktier verify --local --sign`** (8 zero-harm local end-to-end defense checks with ECDSA P-256 scorecard) + **`locktier attest`** (ECDSA P-256 `locktier.external-attestation.v1` envelopes for SARIF v2.1.0 & NVIDIA garak JSONL reports, 25 MiB cap, zero-secret default, verified attachment in `v3` compliance bundles; shipped `v1.5.0`, verified `v1.5.5`) |
-| **Automated Regression Suite** | **4,700+ tests** passing across Windows, Linux, macOS, Community, Enterprise, Rust `locktier-neurald` & macOS Swift filter (`0` warnings, `0` skipped, verified on `v1.5.5` CI) |
+| **Automated Regression Suite** | **4,700+ tests** passing across Windows, Linux, macOS, Community, Enterprise, Rust `locktier-neurald` & macOS Swift filter (`0` warnings, `0` skipped, verified on `v1.5.7` CI) |
 | **False-Positive & False-Negative Boundary** | **0.00%** deterministic FP across 40,000+ benign dev/SME/bank/Web3/gaming sessions (measured at `v1.3.4`); live zero-mock hook benchmark verified **0 / 31 benign FPs** across Node, PowerShell & POSIX runtimes (measured at `v1.3.8`). **FN / Recall honesty:** deterministic rules block known/structural patterns reliably on guarded paths, whereas Layer 13 Local Neural AI is a complementary probabilistic anomaly detector with **non-zero false-negative risk** on novel, heavily obfuscated, or out-of-distribution attacks (never a 100% guarantee). |
 | **Layer 13 Dual-Specialist Behavioral AI (`v2`)** | Single-process Rust ONNX sidecar (`~2–3 ms` CPU, `~65–75 MB` RSS, measured at `v1.4.0`) splitting `text_agent` (`mcp_agent_tool`, `clipboard_event`, `gateway_dlp`) and `endpoint_net` (`process_spawn`, `network_flow`, `dns_query`) with per-surface post-INT8 calibration, cross-language 60+ case feature-parity fixture, automatic `schemaVersion: "1"` fallback, and **opt-in (OFF by default)** stateless Edge Judge |
 | **Live Wire-Level Privacy Proof (`Win11-E2E`)** | Default mode = **0 POST requests, 0 `X-Client-*` headers, 0 external sockets** from `locktier-neurald`; Strict Offline = **0 external TCP sockets & 0 LockTier DNS queries** (measured at `v1.3.4`, live Win11 `v1.5.5` DNS/dev check logged in [`docs/qa/OPS-001-v1.5.5.md`](qa/OPS-001-v1.5.5.md)) |
@@ -25,7 +25,7 @@ For a transparent three-tier breakdown of what LockTier **deterministically bloc
 
 ---
 
-## 2. Recent Hardening Phases (`v1.3.5 – v1.5.5`)
+## 2. Recent Hardening Phases (`v1.3.5 – v1.5.7`)
 
 - **Phase 17 (`v1.3.5 – v1.3.8`) — Signed Package Managers, Nano/Mini/Simple UX, Deep 13-Layer FP/TP Sweep & CI Guardrails:**
   - Shipped automated signed developer channels (`OpenDKG/locktier-apt` RSA-4096 GPG, `OpenDKG/homebrew-tap`, `OpenDKG/scoop-bucket`) and extended ECDSA P-256 tag-bound `SHA256SUMS.txt.sig` verification across all installer scripts.
@@ -47,7 +47,10 @@ For a transparent three-tier breakdown of what LockTier **deterministically bloc
   - Closed all 52 verified findings (15 High, 28 Medium, 9 Low) across Linux `nftables`/eBPF, macOS port-853 & Sysext, Gateway Secret Vault auth-header-only rehydration, Rust `locktier-neurald` fail-closed `/reset-entity` & duplicate `Content-Length`, Windows uninstall ancestor reparse checks & cache-only `WTD_REVOKE_WHOLECHAIN`, linear-time ReDoS & SSE framing fixes, atomic Safe `execTransaction` / combined spend ledger, and Avalonia UI concurrency/disposal guards.
 - **Phase 21 (`v1.5.3 – v1.5.5`) — 12-Pass Cross-OS & Installer Hardening, Anti-Fatigue UX & AI DevSecOps Workflow:**
   - Closed 10 installer script defects (`BUG-01..BUG-10`) with unified 8-field `install-profile.json`, pre-archive ECDSA verification, anti-downgrade, `0640 root:locktier` license permissions, and `release-manifest.json` CI drift gates; hardened Windows IPC `ImpersonateNamedPipeClient` + NTFS `#pin` authorization, ARM64 Linux `O_NOFOLLOW`, bounded GZip/HTTP readers, and WCAG AA UI polish.
-  - Shipped **48-Hour Guided Learning Baseline** + offline signer badges (`v1.5.4`), plus **1-Click "Connect AI Tool" Wizard** (15 AI harnesses with live process detection & 1-click rollback), **Layer 11 Vault Ephemeral TTL Sessions & HTTP Method Policies**, **Layer 10 Clipboard 1 MiB Streaming Scanner (15 ms budget)**, unified profile aliases (`personal`, `complete`, `ai-only`), and explicit-consent **YOLO Mode** (`v1.5.5`).
+  - Shipped **48-Hour Guided Learning Baseline** + offline signer badges (`v1.5.4`), plus **1-Click "Connect AI Tool" Wizard** (15 AI harnesses with live process detection & 1-click rollback), **Layer 11 Vault Ephemeral TTL Sessions & HTTP Method Policies**, **Layer 10 Clipboard 1 MiB Streaming Scanner (15 ms budget)**, unified profile aliases (`personal`, `complete`, `ai-only`), and explicit-consent **MAX Shield** (`v1.5.5` / `v1.5.6`).
+- **Phase 22 (`v1.5.6 – v1.5.7`) — Cross-OS Packaging Reliability, Agent-Guard Anti-Bypass Hardening, Human Tamper Lock & Service Performance:**
+  - Fixed macOS SIP-safe ad-hoc entitlements & `locktierd` `libhostfxr.dylib` loading, Windows `PendingFileRenameOperations` post-reboot service scrub, Linux `.deb` `libicu77–libicu80` support, dedicated **`AI Privacy`** & **`Vault & Gateway`** sidebar tabs, and Mini Mode deep-links & inline quick actions (`v1.5.6`).
+  - Closed all 8 PowerShell/CIM/helper-script guard bypasses (`B1–B8`) and tamper obfuscation/runtime-write bypasses (`T1–T6`, `S3`) across OpenCode, Node.js, PowerShell, and Python hooks; shipped fail-closed **Human Tamper Lock** (PBKDF2 PIN + 60s single-use override codes + `LockTier.Service` Admin/SYSTEM `ProgramData`/`/etc/locktier` mode mirroring); fixed Unix dangling-symlink fail-open (`MachineStateSecurity.Unix.cs`), Authenticode revocation/handle hardening, and `rediss://` Gateway DLP; and shipped `OwnedRuleIndex`, streaming `PrivacyShieldRuleStore.Save()` rotation (3.5× faster, 112 MB → 0.1 MB), parallel `locktier verify --local` (2.2× faster), and zero-alloc `Bloom.MightContain()` (`v1.5.7`).
 
 *(Phases 1–16 covering `v1.0.0–v1.3.4`, `R1–R116`, 5 Lean 4 proofs, and Win11 VM wire-level privacy audits are archived in full at [opendkg.org/locktier/audit.html](https://opendkg.org/locktier/audit.html).)*
 

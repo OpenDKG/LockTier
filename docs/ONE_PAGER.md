@@ -1,4 +1,4 @@
-# LockTier `v1.5.5` — 1-Page Summary (5 Blocks · 5 Limits · 1 Command)
+# LockTier `v1.5.7` — 1-Page Summary (5 Blocks · 5 Limits · 1 Command)
 
 Want the honest picture in 30 seconds without reading 50 pages? Here is what LockTier deterministically blocks, what it cannot do, and how to verify it yourself locally.
 
