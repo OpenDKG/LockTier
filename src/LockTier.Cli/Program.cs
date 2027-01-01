@@ -2304,6 +2304,35 @@ internal static class Program
                     return 2;
                 }
 
+                var tamperLock = new LockTier.Core.HumanTamperLockStore();
+                if (tamperLock.IsEnabled())
+                {
+                    string? humanCode = null;
+                    for (var i = 0; i < args.Length; i++)
+                    {
+                        if (string.Equals(args[i], "--human-code", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                        {
+                            humanCode = args[i + 1];
+                            break;
+                        }
+                    }
+
+                    if (!tamperLock.AuthorizeSensitiveAction(humanCode))
+                    {
+                        const string humanLockedMsg = "Cannot disable LockTier Neural AI: Human Tamper Lock is enabled. Issue a 60s override code in the LockTier GUI and pass --human-code <6-digit-code>.";
+                        if (jsonMode)
+                        {
+                            Console.WriteLine(JsonSerializer.Serialize(new { enabled = true, humanTamperLocked = true, error = humanLockedMsg }, PrettyJson));
+                        }
+                        else
+                        {
+                            Console.Error.WriteLine("[LOCKED] " + humanLockedMsg);
+                        }
+
+                        return 2;
+                    }
+                }
+
                 if (!store.Save(settings with { Enabled = false }))
                 {
                     return ReportNeuralSaveFailure(jsonMode, settings.Enabled);
