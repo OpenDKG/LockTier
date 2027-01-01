@@ -1,3 +1,17 @@
+## [1.5.7] - 2027-01-01
+
+- **Agent Guard Hardening — Closed `B1–B8` PowerShell, CIM & Helper-Script Bypasses (`OpenCodeProtection.cs`, `AgentNativeHookScript.cs`, `AgentCommandGuard.cs`):**
+  - Blocked top-level `Start-Process`/`saps`, `[System.Diagnostics.Process]::Start(...)`, `[scriptblock]::Create(...)`, and PowerShell `Invoke-Expression`/`iex` without requiring `{ ... }` braces across OpenCode, Node.js, PowerShell, and Python hooks.
+  - Hardened `-EncodedCommand`/`-enc`/`-ec`/`-e` detection to catch variable arguments (`$e`) in addition to literal base64, blocked abbreviated `-WindowStyle` switches (`-w hid`, `-win hid`, `-w 1`), and blocked WMI/CIM process creation (`Invoke-CimMethod` / `Invoke-WmiMethod` / `[wmiclass]` `Win32_Process` `Create`).
+  - Added whole-script detection for written helper scripts (`.py`/`.js`/`.ts`/`.ps1`…) combining process-launcher primitives with encoded PowerShell/shell invocation, and synced Neural pre-exec feature extraction (`shouldRunNeuralPreExec`, `hasPsEnc`, `hasHid`) across all runtimes.
+- **Tamper Protection Hardening — Closed `T1–T6`, `Stop-Process`, and `S3` Mode-Downgrade Bypasses:**
+  - Added string-concatenation collapse (`"Lock"+"Tier"`, `'agent-guard-'+'mode.txt'`, backtick stripping) prior to tamper marker and service/process kill checks, expanded kill protection to `Stop-Process`/`pkill`/`killall` and dynamic `$var` targets, and extended runtime-root write protection (`~/.config/opencode/`, `~/.claude/`, `~/.cursor/`, etc.) to `write`/`edit`/`apply_patch` tools.
+  - Eliminated false positives (`T5`/`T6`) on read-only search (`grep`/`read`) and Markdown/text documentation mentioning hook-disable keys.
+  - Added machine-wide Admin/SYSTEM-owned `agent-guard-mode.txt` priority (`%ProgramData%\LockTier\agent-guard-mode.txt` / `/etc/locktier/agent-guard-mode.txt`) ahead of user-writable `%LocalAppData%` so unprivileged agents cannot downgrade `block` mode.
+- **Human Tamper Lock (Core + CLI + Settings GUI):**
+  - Added `HumanTamperLockStore` with salted PBKDF2-SHA256 (`100,000` iterations) Tamper PINs and single-use 60-second 6-digit override codes (hash-only persistence, fail-closed on corrupt lock files).
+  - Enforced `--human-code <6-digit>` on `locktier neural disable` when Human Tamper Lock is enabled, protected `human-tamper-lock.json` in hook tamper markers, and added a **Human Tamper Lock** card in `SettingsView` (`Enable Lock` / `Disable Lock` + `Issue 60s Override Code`).
+
 ## [1.5.6] - 2027-01-01
 
 - **P0 Fix — macOS Ad-Hoc Builds SIP-Safe Entitlements & `locktierd` Library Loading (`scripts/macos/package-app.sh`):**
