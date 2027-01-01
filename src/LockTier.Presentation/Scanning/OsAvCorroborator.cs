@@ -88,8 +88,24 @@ public sealed class OsAvCorroborator
                 if (exitCode == 2)
                 {
                     var match = DefenderThreatRx.Match(stdout ?? string.Empty);
-                    var threat = match.Success ? match.Groups["name"].Value.Trim() : "Defender threat match";
-                    return new OsAvResult(true, true, "Windows Defender", threat, $"Windows Defender detected: {threat}");
+                    if (match.Success)
+                    {
+                        var threat = match.Groups["name"].Value.Trim();
+                        if (!string.IsNullOrWhiteSpace(threat))
+                        {
+                            return new OsAvResult(true, true, "Windows Defender", threat, $"Windows Defender detected: {threat}");
+                        }
+                    }
+
+                    // MpCmdRun.exe also exits with code 2 when Defender is in passive/disabled mode,
+                    // blocked by another AV, or encounters an inconclusive scan error without naming
+                    // any threat. Never synthesize a Malicious verdict without an explicit threat name.
+                    return new OsAvResult(
+                        false,
+                        false,
+                        "Windows Defender",
+                        null,
+                        "Windows Defender returned exit code 2 without reporting a threat name (passive mode or inconclusive scan).");
                 }
 
                 if (exitCode == 0)

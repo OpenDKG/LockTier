@@ -225,6 +225,20 @@ public sealed class DeepFileScannerEngine : IDisposable
             var neural = await neuralTask.ConfigureAwait(false);
             var osAv = await osAvTask.ConfigureAwait(false);
 
+            // Windows catalog-signed system binaries (e.g. powershell.exe) carry their signature
+            // in the OS security catalog rather than an embedded PE Authenticode directory.
+            // Suppress the contradictory "Unsigned PE binary" static note when OS verification succeeded.
+            if (isSigned && neural is not null && neural.TopFeatures.Count > 0)
+            {
+                var filteredFeatures = neural.TopFeatures
+                    .Where(f => !f.Contains("Unsigned PE binary", StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+                if (filteredFeatures.Length != neural.TopFeatures.Count)
+                {
+                    neural = neural with { TopFeatures = filteredFeatures };
+                }
+            }
+
             var (verdict, chips, explanation) = SynthesizeVerdict(
                 fileName,
                 isSigned,
