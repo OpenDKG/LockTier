@@ -559,6 +559,78 @@ public sealed class NeuralGuardClient : IDisposable
         }
     }
 
+    private static readonly string[] DisallowedBenignHelperTokens =
+    [
+        "http://",
+        "https://",
+        "invoke-webrequest",
+        "invoke-restmethod",
+        "invoke-expression",
+        "downloadstring",
+        "downloadfile",
+        "encodedcommand",
+        " -enc ",
+        " -ec ",
+        "iex ",
+        "iex(",
+        "lsass",
+        "sekurlsa",
+        "mimikatz",
+        "cryptunprotectdata",
+        "credential",
+        "webclient",
+        "start-bitstransfer",
+    ];
+
+    /// <summary>
+    /// Suppresses well-known benign IDE/dev-tool helper invocations (such as T3 Code's
+    /// <c>SetThreadExecutionState</c> keep-awake PowerShell helper) that otherwise trigger
+    /// a high-confidence <c>credential_theft</c> false positive on P/Invoke <c>Add-Type</c>.
+    /// </summary>
+    internal static bool IsKnownBenignHelperEvent(NormalizedBehaviorEvent ev)
+    {
+        if (ev is null ||
+            !string.Equals(ev.Surface, "process_spawn", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var family = ev.AppFamily?.Trim();
+        if (!string.Equals(family, "powershell", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(family, "pwsh", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var text = ev.Text;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        var isT3KeepAwake =
+            text.Contains("Add-Type", StringComparison.OrdinalIgnoreCase) &&
+            text.Contains("-Namespace T3", StringComparison.OrdinalIgnoreCase) &&
+            (text.Contains("-Name Power", StringComparison.OrdinalIgnoreCase) ||
+             text.Contains("SetThreadExecutionState", StringComparison.OrdinalIgnoreCase)) &&
+            text.Contains("DllImport", StringComparison.OrdinalIgnoreCase);
+
+        if (!isT3KeepAwake)
+        {
+            return false;
+        }
+
+        foreach (var token in DisallowedBenignHelperTokens)
+        {
+            if (text.Contains(token, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     public async Task MarkBenignAsync(string appFamily, string? entityId = null, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(appFamily) || NeuralGuardSettingsStore.IsMdmForceOnActive()) return;
@@ -983,7 +1055,7 @@ public sealed class NeuralGuardClient : IDisposable
         {
             return null;
         }
-        if (IsAllowlisted(ev.AppFamily)) return null;
+        if (IsAllowlisted(ev.AppFamily) || IsKnownBenignHelperEvent(ev)) return null;
 
         int port;
         string token;
