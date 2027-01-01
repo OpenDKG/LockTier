@@ -47,5 +47,6 @@ public sealed class MacOsAdHocEntitlementsTests
 
         Assert.Contains("LOCKTIER_APP_PROFILE", text);
         Assert.Contains("LockTier.adhoc.entitlements", text);
+        Assert.Contains("LOCKTIERD_ENTITLEMENTS=\"$ROOT/scripts/macos/LockTier.adhoc.entitlements\"", text);
     }
 }

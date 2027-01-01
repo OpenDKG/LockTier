@@ -380,8 +380,15 @@ log "codesign the shared .NET runtime and libraries (Contents/MacOS)"
 sign_tree "$APP/Contents/MacOS" all LockTier locktierd locktier-sysext libLockTierSysext.dylib
 
 log "codesign locktierd (Contents/MacOS/locktierd)"
+if [[ -n "$IDENTITY" ]]; then
+  LOCKTIERD_ENTITLEMENTS="$ROOT/scripts/macos/locktierd.entitlements"
+else
+  # Ad-hoc signatures have no Team ID, so hardened-runtime library validation rejects
+  # dlopen(libhostfxr.dylib) with "different Team IDs" unless disable-library-validation is set.
+  LOCKTIERD_ENTITLEMENTS="$ROOT/scripts/macos/LockTier.adhoc.entitlements"
+fi
 codesign_checked --force "${SIGN_ARGS[@]}" --identifier com.locktier.service \
-  --entitlements "$ROOT/scripts/macos/locktierd.entitlements" "$APP/Contents/MacOS/locktierd"
+  --entitlements "$LOCKTIERD_ENTITLEMENTS" "$APP/Contents/MacOS/locktierd"
 
 if [[ $HAS_SYSEXT_LIB -eq 1 ]]; then
   codesign_checked --force "${SIGN_ARGS[@]}" --identifier com.locktier.firewall.sysextlib "$APP/Contents/MacOS/libLockTierSysext.dylib"

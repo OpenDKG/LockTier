@@ -1,7 +1,8 @@
 ## [1.5.6] - 2027-01-01
 
-- **P0 Fix — macOS Ad-Hoc Builds SIP-Safe Entitlements (`scripts/macos/package-app.sh`):**
+- **P0 Fix — macOS Ad-Hoc Builds SIP-Safe Entitlements & `locktierd` Library Loading (`scripts/macos/package-app.sh`):**
   - Added `scripts/macos/LockTier.adhoc.entitlements` (3 safe `.NET` runtime entitlements only) and updated `scripts/macos/package-app.sh` so ad-hoc / unprofiled builds no longer embed Apple-restricted `com.apple.developer.system-extension.install` and `com.apple.developer.networking.networkextension` entitlements, eliminating instant AMFI `SIGKILL` (`Killed: 9`, exit `137`) on standard SIP-enabled Macs.
+  - Applied `LockTier.adhoc.entitlements` (including `com.apple.security.cs.disable-library-validation`) to `locktierd` on ad-hoc builds so `locktierd --install-service` can load `libhostfxr.dylib` without macOS hardened-runtime `"different Team IDs"` `dlopen` failures.
 - **P0 Fix — Windows Service Post-Reboot Deletion Scrub (`ServiceInstaller.cs`):**
   - Scrubbed stale `PendingFileRenameOperations` delete-on-reboot entries under `%ProgramFiles%\LockTier\...` during `ServiceInstaller.Install`, preventing Windows `smss.exe` from deleting a newly reinstalled `LockTier.Service.exe` on the next reboot (SCM Event 7000 / Firewall elevation failure / Privacy Shield unavailable).
 - **Scanner & Neural False-Positive Fixes:**
