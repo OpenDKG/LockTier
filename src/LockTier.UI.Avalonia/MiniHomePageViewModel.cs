@@ -1836,12 +1836,23 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
     public string PrivacyBlockedCountText => PrivacyShield.BlockedCountText + " blocked";
 
+    private bool _suppressChildNotifications;
+
     public void Activate()
     {
         _isActive = true;
-        Overview.ActivateSummary();
-        (PrivacyShield as IActivatablePage).Activate();
-        (Agents as IActivatablePage).Activate();
+        _suppressChildNotifications = true;
+        try
+        {
+            Overview.ActivateSummary();
+            (PrivacyShield as IActivatablePage).Activate();
+            (Agents as IActivatablePage).Activate();
+        }
+        finally
+        {
+            _suppressChildNotifications = false;
+        }
+
         SyncBlockedNetwork();
         SyncBlockedAgents();
         SyncBlockedPrivacy();
@@ -2335,11 +2346,14 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
         }
     }
 
+    private const int MaxMiniGuardHits = 50;
+
     private void SyncFilteredGuardHits()
     {
         FilteredGuardHits.Clear();
         if (ThreatShield is not null)
         {
+            var added = 0;
             foreach (var hit in ThreatShield.LiveHits)
             {
                 var row = new MiniGuardHitRow(hit);
@@ -2352,6 +2366,10 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
                 if (include)
                 {
                     FilteredGuardHits.Add(row);
+                    if (++added >= MaxMiniGuardHits)
+                    {
+                        break;
+                    }
                 }
             }
         }
@@ -2523,7 +2541,7 @@ public sealed partial class MiniHomePageViewModel : PageViewModel, IActivatableP
 
     private void OnChildPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (!_isActive)
+        if (!_isActive || _suppressChildNotifications)
         {
             return;
         }
