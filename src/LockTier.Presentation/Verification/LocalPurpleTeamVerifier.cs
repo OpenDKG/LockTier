@@ -102,17 +102,16 @@ public static class LocalPurpleTeamVerifier
         string? attestationKeyDirectory = null,
         CancellationToken ct = default)
     {
-        var checks = new List<PurpleTeamCheckResult>(8)
-        {
-            VerifyLayer02PrivacyDns(),
-            VerifyLayer03GuardIntelAndShields(),
-            await VerifyLayer0405GatewayDlpAndSinkholeAsync(ct).ConfigureAwait(false),
-            VerifyLayer08AgentGuardAndMcpWrap(),
-            VerifyLayer10ClipboardInMemory(),
-            VerifyLayer11SecretVaultBoundary(),
-            await VerifyLayer13NeuralAiAsync(ct).ConfigureAwait(false),
-            VerifyOsSandboxAndEtwRecon(),
-        };
+        var t02 = Task.Run(VerifyLayer02PrivacyDns, ct);
+        var t03 = Task.Run(VerifyLayer03GuardIntelAndShields, ct);
+        var t0405 = VerifyLayer0405GatewayDlpAndSinkholeAsync(ct);
+        var t08 = Task.Run(VerifyLayer08AgentGuardAndMcpWrap, ct);
+        var t10 = Task.Run(VerifyLayer10ClipboardInMemory, ct);
+        var t11 = Task.Run(VerifyLayer11SecretVaultBoundary, ct);
+        var t13 = VerifyLayer13NeuralAiAsync(ct);
+        var tOs = Task.Run(VerifyOsSandboxAndEtwRecon, ct);
+
+        var checks = (await Task.WhenAll(t02, t03, t0405, t08, t10, t11, t13, tOs).ConfigureAwait(false)).ToList();
 
         var passed = checks.Count(c => c.Status == VerifyCheckStatus.Pass);
         var warnings = checks.Count(c => c.Status == VerifyCheckStatus.Warn);

@@ -100,7 +100,17 @@ public sealed class LockTierGuardBloomFilter
         }
 
         Span<byte> digest = stackalloc byte[32];
-        SHA256.HashData(Encoding.UTF8.GetBytes(value), digest);
+        var maxBytes = Encoding.UTF8.GetMaxByteCount(value.Length);
+        if (maxBytes <= 512)
+        {
+            Span<byte> utf8Buf = stackalloc byte[maxBytes];
+            var written = Encoding.UTF8.GetBytes(value, utf8Buf);
+            SHA256.HashData(utf8Buf[..written], digest);
+        }
+        else
+        {
+            SHA256.HashData(Encoding.UTF8.GetBytes(value), digest);
+        }
 
         UInt128 first = BinaryPrimitives.ReadUInt64BigEndian(digest[..8]);
         UInt128 second = BinaryPrimitives.ReadUInt64BigEndian(digest.Slice(8, 8)) | 1UL;
