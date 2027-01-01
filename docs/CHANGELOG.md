@@ -1,3 +1,24 @@
+## [1.5.6] - 2027-01-01
+
+- **P0 Fix — macOS Ad-Hoc Builds SIP-Safe Entitlements (`scripts/macos/package-app.sh`):**
+  - Added `scripts/macos/LockTier.adhoc.entitlements` (3 safe `.NET` runtime entitlements only) and updated `scripts/macos/package-app.sh` so ad-hoc / unprofiled builds no longer embed Apple-restricted `com.apple.developer.system-extension.install` and `com.apple.developer.networking.networkextension` entitlements, eliminating instant AMFI `SIGKILL` (`Killed: 9`, exit `137`) on standard SIP-enabled Macs.
+- **P0 Fix — Windows Service Post-Reboot Deletion Scrub (`ServiceInstaller.cs`):**
+  - Scrubbed stale `PendingFileRenameOperations` delete-on-reboot entries under `%ProgramFiles%\LockTier\...` during `ServiceInstaller.Install`, preventing Windows `smss.exe` from deleting a newly reinstalled `LockTier.Service.exe` on the next reboot (SCM Event 7000 / Firewall elevation failure / Privacy Shield unavailable).
+- **Scanner & Neural False-Positive Fixes:**
+  - Updated `OsAvCorroborator` so `MpCmdRun.exe` exit code `2` without an explicit `Threat :` name (e.g. Defender passive mode or inconclusive scan) returns inconclusive rather than `Malicious`, and suppressed the contradictory `"Unsigned PE binary"` static note in `DeepFileScannerEngine` for OS catalog-signed system binaries such as `powershell.exe`.
+  - Added benign helper suppression in `NeuralGuardClient` for T3 Code's `SetThreadExecutionState` keep-awake PowerShell helper (`Add-Type -Name Power -Namespace T3`) while rejecting any command containing network/credential/encoded tokens.
+- **Dedicated `AI Privacy` & `Vault & Gateway` Tabs + Threat Shield Sub-Tabs & Sidebar Dividers:**
+  - Added a dedicated **`AI Privacy`** sidebar tab unifying 1-click "Block All AI Telemetry", live filtered `AiTelemetry` DNS/Gateway counters, 1-click Harness Opt-Out, Passive Canary Audit, and Passive Binary / Supply-Chain Watch (removing duplicate cards from `Agent Health`).
+  - Added a dedicated **`Vault & Gateway`** sidebar tab surfacing the 1-Click Connect AI Tool Wizard immediately open alongside Agent Secret Vault (`lt_vault_*`), Local AI Security Gateway, Global AI Kill Switch, and Payment / x402 Guard controls.
+  - Split `ThreatShieldView` into 4 clean top sub-tabs (`24/7 Guards`, `Quarantine`, `Clipboard & ClickFix`, `Threat DB`) and added subtle sidebar section dividers (`AI DEFENSE`, `ENDPOINT`, `NETWORK`, `SYSTEM`).
+- **Mini Mode Deep-Links, Auto-Focus & Inline Quick Actions:**
+  - Fixed broken clicks on `Blocked` findings and module sub-options, added live auto-focus banners in `ALL 6 SHIELDS` mode when new blocked/high-risk events arrive, added contextual inline quick actions (`Allow`, `Block`, `Restore`, `Mark Benign`, `Report FP`, `Copy`) in the right panel, and added 1-click **`Unblock / Allow`** on `Blocked Network Rules` + **`Allow`** alongside `Block` on `Active Online Apps`.
+- **UX & Installer Polish:**
+  - Renamed header `YOLO: ON / OFF` switch to **`MAX Shield: ON / OFF`** and synced `PrivacyShield.RefreshCommunitySharingState()` on toggle and page activation.
+  - Displayed installed app version (`v1.5.6`) in the bottom-right status bar of `MainWindow.axaml`.
+  - Added a critical UI & tray degradation alert when a fail-open IDE hook reports a guard failure.
+  - Updated `SetupInstaller` so Pro/personal `islic1.` licenses install cleanly to `%LocalAppData%\LockTier\license.key` without requiring Admin rights for machine-wide policy files.
+
 ## [1.5.5] - 2026-12-31
 
 - **YOLO Mode (`YOLO: ON / OFF` Header Switch + Explicit Consent Popout):**
