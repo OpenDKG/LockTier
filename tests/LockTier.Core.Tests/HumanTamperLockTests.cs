@@ -71,4 +71,15 @@ public sealed class HumanTamperLockTests : IDisposable
         Assert.False(store.TryConsumeOverrideCode(receipt.Code));
         Assert.False(store.AuthorizeSensitiveAction(receipt.Code));
     }
+
+    [Fact]
+    public void Corrupt_lock_file_fails_closed()
+    {
+        var store = new HumanTamperLockStore(_dir);
+        File.WriteAllText(store.FilePath, "{ corrupt json");
+
+        Assert.True(store.IsEnabled());
+        Assert.False(store.AuthorizeSensitiveAction(null));
+        Assert.False(store.AuthorizeSensitiveAction("123456"));
+    }
 }

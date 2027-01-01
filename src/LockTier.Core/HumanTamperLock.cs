@@ -51,11 +51,22 @@ public sealed class HumanTamperLockStore
             }
 
             var json = File.ReadAllText(_filePath);
-            return JsonSerializer.Deserialize<HumanTamperLockState>(json, JsonOptions)
-                   ?? new HumanTamperLockState();
+            var parsed = JsonSerializer.Deserialize<HumanTamperLockState>(json, JsonOptions);
+            if (parsed is null)
+            {
+                // Fail-closed: an existing but corrupt lock file must never silently unlock.
+                return new HumanTamperLockState { Enabled = true, PinHashBase64 = "CORRUPT_FAIL_CLOSED" };
+            }
+
+            return parsed;
         }
         catch
         {
+            if (File.Exists(_filePath))
+            {
+                return new HumanTamperLockState { Enabled = true, PinHashBase64 = "CORRUPT_FAIL_CLOSED" };
+            }
+
             return new HumanTamperLockState();
         }
     }
