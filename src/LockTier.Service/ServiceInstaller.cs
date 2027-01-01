@@ -10,6 +10,7 @@ using LockTier.Contracts.Protection;
 using LockTier.Core.Protection;
 using LockTier.Infrastructure.Windows.Ipc;
 using LockTier.Service.Hosting.Dns;
+using Microsoft.Win32;
 
 namespace LockTier.Service;
 
@@ -212,6 +213,7 @@ internal static class ServiceInstaller
                     }
                 }
 
+                ClearPendingRebootDeletions(sourceDir);
                 ServiceInstallLog.Write($"install: hardened protected Program Files install directory {sourceDir}");
             }
             else
@@ -232,6 +234,7 @@ internal static class ServiceInstaller
                     expectedManifestSha256);
 
                 MachineStateSecurity.EnsureServiceImage();
+                ClearPendingRebootDeletions(MachineStateSecurity.ServiceDirectory);
                 if (!FilesMatch(source, target))
                 {
                     Console.Error.WriteLine("The protected service copy does not match the installer image.");
@@ -813,6 +816,129 @@ internal static class ServiceInstaller
         {
             return false;
         }
+    }
+
+    private const string SessionManagerKeyPath = @"SYSTEM\CurrentControlSet\Control\Session Manager";
+    private const string PendingFileRenameOperationsValue = "PendingFileRenameOperations";
+
+    /// <summary>
+    /// Removes stale delete-on-reboot pairs targeting <paramref name="directory"/> from
+    /// <c>HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\PendingFileRenameOperations</c>.
+    /// Without this scrub, uninstalling while the service binary is locked and reinstalling before
+    /// rebooting leaves Windows <c>smss.exe</c> deleting the newly staged <c>LockTier.Service.exe</c>
+    /// on the next reboot (SCM Event 7000).
+    /// </summary>
+    internal static int ClearPendingRebootDeletions(string directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory))
+        {
+            return 0;
+        }
+
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(SessionManagerKeyPath, writable: true);
+            if (key is null)
+            {
+                return 0;
+            }
+
+            if (key.GetValue(PendingFileRenameOperationsValue) is not string[] existing || existing.Length == 0)
+            {
+                return 0;
+            }
+
+            var filtered = FilterPendingFileRenameOperations(existing, directory, out var removedPairs);
+            if (removedPairs == 0)
+            {
+                return 0;
+            }
+
+            if (filtered.Length == 0)
+            {
+                key.DeleteValue(PendingFileRenameOperationsValue, throwOnMissingValue: false);
+            }
+            else
+            {
+                key.SetValue(PendingFileRenameOperationsValue, filtered, RegistryValueKind.MultiString);
+            }
+
+            ServiceInstallLog.Write(
+                $"install: cleared {removedPairs} stale PendingFileRenameOperations delete-on-reboot entry/entries under '{directory}'");
+            return removedPairs;
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+        {
+            ServiceInstallLog.Write(
+                $"install warning: could not scrub PendingFileRenameOperations for '{directory}': {exception.Message}");
+            return 0;
+        }
+    }
+
+    internal static string[] FilterPendingFileRenameOperations(
+        string[] entries,
+        string targetDirectory,
+        out int removedPairs)
+    {
+        removedPairs = 0;
+        if (entries.Length == 0 || string.IsNullOrWhiteSpace(targetDirectory))
+        {
+            return entries;
+        }
+
+        var normalizedDir = Path.GetFullPath(targetDirectory)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var normalizedPrefix = normalizedDir + Path.DirectorySeparatorChar;
+
+        var kept = new List<string>(entries.Length);
+        for (var i = 0; i < entries.Length; i += 2)
+        {
+            var src = entries[i] ?? string.Empty;
+            var hasDst = i + 1 < entries.Length;
+            var dst = hasDst ? (entries[i + 1] ?? string.Empty) : string.Empty;
+
+            if (string.IsNullOrEmpty(dst) && IsPendingPathUnderDirectory(src, normalizedDir, normalizedPrefix))
+            {
+                removedPairs++;
+                continue;
+            }
+
+            kept.Add(src);
+            if (hasDst)
+            {
+                kept.Add(dst);
+            }
+        }
+
+        return kept.ToArray();
+    }
+
+    private static bool IsPendingPathUnderDirectory(string rawEntry, string normalizedDir, string normalizedPrefix)
+    {
+        var candidate = rawEntry.Trim();
+        if (candidate.StartsWith('!'))
+        {
+            candidate = candidate[1..];
+        }
+
+        if (candidate.StartsWith(@"\??\", StringComparison.Ordinal))
+        {
+            candidate = candidate[4..];
+        }
+        else if (candidate.StartsWith(@"\\?\", StringComparison.Ordinal))
+        {
+            candidate = candidate[4..];
+        }
+
+        candidate = candidate.Replace('/', Path.DirectorySeparatorChar)
+            .TrimEnd(Path.DirectorySeparatorChar);
+        if (string.IsNullOrEmpty(candidate))
+        {
+            return false;
+        }
+
+        return string.Equals(candidate, normalizedDir, StringComparison.OrdinalIgnoreCase) ||
+               candidate.StartsWith(normalizedPrefix, StringComparison.OrdinalIgnoreCase);
     }
 
     internal static void WriteTrustedClientHashes(
