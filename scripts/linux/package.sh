@@ -287,7 +287,7 @@ fi
 # 4. Dependencies: dpkg-shlibdeps for everything in NEEDED; libraries the runtime and Avalonia
 #    dlopen at run time (ICU, OpenSSL, X11, fontconfig) are listed by hand.
 # ---------------------------------------------------------------------------------------------
-DLOPEN_DEPENDS='libicu76 | libicu74 | libicu72 | libicu70, libssl3t64 | libssl3, zlib1g, libx11-6, libxext6, libxrender1, libxi6, libxcursor1, libxrandr2, libice6, libsm6, libfontconfig1, libfreetype6'
+DLOPEN_DEPENDS='libicu80 | libicu79 | libicu78 | libicu77 | libicu76 | libicu75 | libicu74 | libicu72 | libicu70 | libicu67 | libicu-dev, libssl3t64 | libssl3, zlib1g, libx11-6, libxext6, libxrender1, libxi6, libxcursor1, libxrandr2, libice6, libsm6, libfontconfig1, libfreetype6'
 SHLIBS_DEPENDS=""
 SHLIBDEPS_DIR=""
 trap '[[ -n "${SHLIBDEPS_DIR:-}" ]] && rm -rf -- "$SHLIBDEPS_DIR"' EXIT
