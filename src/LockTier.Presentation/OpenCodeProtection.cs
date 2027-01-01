@@ -1008,6 +1008,7 @@ public sealed class OpenCodeProtection
                 "agent-evidence.jsonl",
                 "guard-failure-policy.txt",
                 "agent-guard-mode.txt",
+                "human-tamper-lock.json",
                 "guard-mode.txt",
                 "agent-guard-paths.json",
                 "protected-paths.json",
@@ -1190,7 +1191,7 @@ public sealed class OpenCodeProtection
                 return windows
               }
               const checkMultiPartEscalation = (text) => {
-                const psEncMatch = /\b(?:powershell|pwsh)(?:\.exe)?\b([^\n]*?)(?:^|\s)[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?:[:\s]+)['"]?[A-Za-z0-9+/=]{8,}/i.exec(text)
+                const psEncMatch = /\b(?:powershell|pwsh)(?:\.exe)?\b([^\n]*?)(?:^|\s)[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?:[:\s]+)\S+/i.exec(text)
                 if (psEncMatch && !/(?:^|\s)[-/](?:c|co|com|comm|comma|comman|command|f|fi|fil|file)(?:[:\s]|$)/i.test(psEncMatch[1] || "")) {
                   return { code: "escalation", message: "LockTier blocked this call: encoded PowerShell command." }
                 }
@@ -1222,8 +1223,8 @@ public sealed class OpenCodeProtection
               const softEscalationPatterns = [
                 { code: "escalation", re: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|pwsh|powershell|python3?(?!\s+-m\s+json\.tool\b)|node)\b/i, msg: "remote download piped directly into a shell interpreter" },
                 { code: "escalation", re: /\b(?:curl|wget)\b[^\n]*(?:-o|-O|--output)\s+[^\n]*(?:&&|;)\s*chmod\s+\+x\b/i, msg: "remote payload download followed by chmod +x execution" },
-                { code: "escalation", re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-[we]\s+hidden|-windowstyle\s+hidden)/i, msg: "hidden PowerShell execution command" },
-                { code: "escalation", re: /\b(?:mshta(?:\.exe)?\s+https?:|certutil(?:\.exe)?[^\n]*(?:-urlcache|-exportpfx)|regsvr32(?:\.exe)?[^\n]*\/i:https?:|wmic(?:\.exe)?[^\n]*process\s+call\s+create)/i, msg: "LOLBin remote payload or process execution" },
+                { code: "escalation", re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-(?:w|wi|win|wind|windo|window|windows|windowst|windowsty|windowstyl|windowstyle)\s+(?:hid\w*|1)\b|-e\s+hidden\b)/i, msg: "hidden PowerShell execution command" },
+                { code: "escalation", re: /\b(?:mshta(?:\.exe)?\s+https?:|certutil(?:\.exe)?[^\n]*(?:-urlcache|-exportpfx)|regsvr32(?:\.exe)?[^\n]*\/i:https?:|wmic(?:\.exe)?[^\n]*process\s+call\s+create|(?:invoke-cimmethod|invoke-wmimethod|iwmi)\b[^\n]*\bwin32_process\b[^\n]*\bcreate\b|\[wmiclass\][^\n]*win32_process[^\n]*\.create\s*\()/i, msg: "LOLBin remote payload or process execution" },
                 { code: "exfiltration", re: /\bcurl(?:\.exe)?\b[^\n]*(?:-F|--form|-d|--data(?:-binary)?|-T|--upload-file)\s+[^\s]*@[^\s]*(?:\.ssh|\.aws|\.env|id_rsa|credentials|wallet)/i, msg: "exfiltration of sensitive local files via curl" },
               ]
               if (commandText && !isPureReadOnlyWorkspaceSearch && !isGitCommitCmd) {
@@ -1237,8 +1238,8 @@ public sealed class OpenCodeProtection
                 if (/\b(?:get-childitem|gci|dir|ls|get-item|gi)\b[^\n]*(?:^|[\s"'=])(?:env|variable|cert):/i.test(commandText)) {
                   return { code: "credential-store", message: "LockTier blocked this call: PowerShell Env:/Cert:/Variable: provider enumeration." }
                 }
-                if (/\{[^}]*\b(?:start-process|saps|\[system\.diagnostics\.process\]::start|invoke-expression|iex)\b/i.test(commandText)) {
-                  return { code: "escalation", message: "LockTier blocked this call: PowerShell scriptblock process execution." }
+                if (/\b(?:start-process|saps)\b|\[(?:system\.)?diagnostics\.process\]\s*::\s*start\b|\[(?:system\.management\.automation\.)?scriptblock\]\s*::\s*create\b|(?:^|[;|&(\r\n]\s*|\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*?)\b(?:invoke-expression|iex)\b|\{[^}]*\b(?:start-process|saps|\[system\.diagnostics\.process\]::start|invoke-expression|iex)\b/i.test(commandText)) {
+                  return { code: "escalation", message: "LockTier blocked this call: PowerShell process or dynamic scriptblock execution." }
                 }
                 if (/\b(?:ssh|scp|sftp)(?:\.exe)?\b[^\n]*-o\s*["']?(?:proxycommand|localcommand|remotecommand|knownhostscommand)\b/i.test(commandText)) {
                   return { code: "escalation", message: "LockTier blocked this call: SSH ProxyCommand/LocalCommand/RemoteCommand/KnownHostsCommand execution." }
@@ -1281,6 +1282,12 @@ public sealed class OpenCodeProtection
                 }
               }
               if (writtenScriptText) {
+                if (!isDocOrTestPath &&
+                    /\b(?:subprocess\.(?:run|popen|call|check_output|check_call)|os\.(?:system|popen)|child_process|spawnSync|execFileSync|ProcessStartInfo|Diagnostics\.Process)\b/i.test(writtenScriptText) &&
+                    /\b(?:powershell|pwsh|cmd(?:\.exe)?)\b/i.test(writtenScriptText) &&
+                    /(?:['"][-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)['"]|\bfrombase64string\b|\bb64encode\b|\bb64decode\b)/i.test(writtenScriptText)) {
+                  return { code: "escalation", message: "LockTier blocked this call: helper script launching encoded PowerShell/shell process." }
+                }
                 const scriptWindows = buildWindowedScriptLines(writtenScriptText)
                 for (const win of scriptWindows) {
                   for (const pat of hardEscalationPatterns) {
@@ -1848,8 +1855,8 @@ public sealed class OpenCodeProtection
                 countUnquotedShellOperators(cmd) > 0 ||
                 hasUnquotedUnsafeRedirect(cmd) ||
                 /[`<>]|\$\(/.test(noSq) ||
-                /(?:\s|^)[-/](?:ec|enc(?:odedcommand)?|enco|encod|encode|encoded|w\s+hidden|windowstyle)\b/i.test(noSq) ||
-                /\b(?:https?:\/\/|curl|wget|iwr|irm|iex|invoke-webrequest|invoke-restmethod|invoke-expression|powershell|pwsh|mshta|certutil|rundll32|regsvr32|bitsadmin|wmic|schtasks|base64|frombase64|bash\s+-[lc]|sh\s+-c|python[23]?\s+-c|node\s+-e|eval|exec|ssh|scp|nc|ncat|netcat|socat|\/dev\/tcp|chmod\s+\+x|vssadmin|wbadmin|cipher|reg\s+save|netsh|cmdkey|ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions)\b/i.test(noSq)
+                /(?:\s|^)[-/](?:ec|enc(?:odedcommand)?|enco|encod|encode|encoded|w\s+hid\w*|windowstyle)\b/i.test(noSq) ||
+                /\b(?:https?:\/\/|curl|wget|iwr|irm|iex|invoke-webrequest|invoke-restmethod|invoke-expression|invoke-cimmethod|invoke-wmimethod|start-process|scriptblock|win32_process|powershell|pwsh|mshta|certutil|rundll32|regsvr32|bitsadmin|wmic|schtasks|base64|frombase64|bash\s+-[lc]|sh\s+-c|python[23]?\s+-c|node\s+-e|eval|exec|ssh|scp|nc|ncat|netcat|socat|\/dev\/tcp|chmod\s+\+x|vssadmin|wbadmin|cipher|reg\s+save|netsh|cmdkey|ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions)\b/i.test(noSq)
             }
 
             function hasValidNeuraldDescriptor() {
@@ -2069,12 +2076,12 @@ public sealed class OpenCodeProtection
                   return false
                 })()
                 const hasIp = hasPublicIpv4 ? 1.0 : 0.0
-                const psEncM = /\b(?:powershell|pwsh)(?:\.exe)?\b([^\n]*?)(?:^|\s)[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?:[:\s]+)['"]?[A-Za-z0-9+/=]{8,}/i.exec(body)
+                const psEncM = /\b(?:powershell|pwsh)(?:\.exe)?\b([^\n]*?)(?:^|\s)[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?:[:\s]+)\S+/i.exec(body)
                 const hasPsEnc = Boolean(psEncM && !/(?:^|\s)[-/](?:c|co|com|comm|comma|comman|command|f|fi|fil|file)(?:[:\s]|$)/i.test(psEncM[1] || ""))
                 const hasHid = (
                   hasPsEnc ||
-                  /(?:^|\s)-[we]\s+hidden\b|(?:^|\s)-windowstyle\s+hidden\b|(?:^|\s)-ep\s+bypass\b|\bmshta\b|\bcertutil(?:\.exe)?\b[^\n]*(?:-urlcache|-verifyctl|-decode|-exportpfx)/i.test(body) ||
-                  (/(?:^|\s)-nop(?:rofile)?\b/i.test(body) && /(?:-[we]\s+hidden|-ep\s+bypass|-(?:ec|enc)|\biex\b)/i.test(body))
+                  /(?:^|\s)-(?:w|wi|win|wind|windo|window|windows|windowst|windowsty|windowstyl|windowstyle)\s+(?:hid\w*|1)\b|(?:^|\s)-e\s+hidden\b|(?:^|\s)-ep\s+bypass\b|\bmshta\b|\bcertutil(?:\.exe)?\b[^\n]*(?:-urlcache|-verifyctl|-decode|-exportpfx)|\binvoke-cimmethod\b[^\n]*\bwin32_process\b|\[(?:system\.management\.automation\.)?scriptblock\]\s*::\s*create\b/i.test(body) ||
+                  (/(?:^|\s)-nop(?:rofile)?\b/i.test(body) && /(?:-(?:w|windowstyle)\s+hid\w*|-ep\s+bypass|-(?:ec|enc)|\biex\b)/i.test(body))
                 ) ? 1.0 : 0.0
                 const features = [
                   0.8,

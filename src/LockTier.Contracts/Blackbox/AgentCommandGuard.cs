@@ -3852,11 +3852,18 @@ public static class AgentCommandGuard
                 return "LOLBin remote script"
             if (not _is_pure_search) and (not _is_git_commit) and ("powershell" in text or "pwsh" in text):
                 _ps_m = _re_esc.search(
-                    r"\b(?:powershell|pwsh)(?:\.exe)?\b([^\n]*?)(?:^|\s)[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?:[:\s]+)['\"]?[a-z0-9+/=]{8,}",
+                    r"\b(?:powershell|pwsh)(?:\.exe)?\b([^\n]*?)(?:^|\s)[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?:[:\s]+)\S+",
                     text,
                 )
                 if _ps_m and not _re_esc.search(r"(?:^|\s)[-/](?:c|co|com|comm|comma|comman|command|f|fi|fil|file)(?:[:\s]|$)", _ps_m.group(1)):
                     return "encoded PowerShell"
+                if _re_esc.search(r"(?:^|\s)-(?:w|wi|win|wind|windo|window|windows|windowst|windowsty|windowstyl|windowstyle)\s+(?:hid\w*|1)\b|(?:^|\s)-e\s+hidden\b", text):
+                    return "hidden PowerShell execution"
+            if (not _is_pure_search) and (not _is_git_commit):
+                if _re_esc.search(r"\b(?:start-process|saps)\b|\[(?:system\.)?diagnostics\.process\]\s*::\s*start\b|\[(?:system\.management\.automation\.)?scriptblock\]\s*::\s*create\b|(?:^|[;|&(\r\n]\s*|\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*?)\b(?:invoke-expression|iex)\b", text):
+                    return "PowerShell process or dynamic scriptblock execution"
+                if _re_esc.search(r"\b(?:invoke-cimmethod|invoke-wmimethod|iwmi)\b[^\n]*\bwin32_process\b[^\n]*\bcreate\b|\[wmiclass\][^\n]*win32_process[^\n]*\.create\s*\(", text):
+                    return "WMI/CIM process creation"
             if (not _is_pure_search) and (not _is_git_commit):
                 if _re_esc.search(r"\bpython\d*(?:\.\d+)?(?:\.exe)?\s+(?:-[a-z]+\s+)*-c\b", text) and _re_esc.search(
                     r"(?<![.\w])(?:exec|eval|compile)\s*\(", command or ""
@@ -5877,12 +5884,12 @@ public static class AgentCommandGuard
                         return True
                     return False
                 has_ip = 1.0 if _has_public_ipv4(body) else 0.0
-                _ps_enc_m = _re.search(r"(?i)\b(?:powershell|pwsh)(?:\.exe)?\b([^\n]*?)(?:^|\s)[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?:[:\s]+)['\"]?[A-Za-z0-9+/=]{8,}", body)
+                _ps_enc_m = _re.search(r"(?i)\b(?:powershell|pwsh)(?:\.exe)?\b([^\n]*?)(?:^|\s)[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?:[:\s]+)\S+", body)
                 _has_ps_enc = bool(_ps_enc_m and not _re.search(r"(?i)(?:^|\s)[-/](?:c|co|com|comm|comma|comman|command|f|fi|fil|file)(?:[:\s]|$)", _ps_enc_m.group(1)))
                 _has_hid_flag = (
                     _has_ps_enc
-                    or bool(_re.search(r"(?i)(?:^|\s)-[we]\s+hidden\b|(?:^|\s)-windowstyle\s+hidden\b|(?:^|\s)-ep\s+bypass\b|\bmshta\b|\bcertutil(?:\.exe)?\b[^\n]*(?:-urlcache|-verifyctl|-decode|-exportpfx)", body))
-                    or (bool(_re.search(r"(?i)(?:^|\s)-nop(?:rofile)?\b", body)) and bool(_re.search(r"(?i)(?:-[we]\s+hidden|-ep\s+bypass|-(?:ec|enc)|\biex\b)", body)))
+                    or bool(_re.search(r"(?i)(?:^|\s)-(?:w|wi|win|wind|windo|window|windows|windowst|windowsty|windowstyl|windowstyle)\s+(?:hid\w*|1)\b|(?:^|\s)-e\s+hidden\b|(?:^|\s)-ep\s+bypass\b|\bmshta\b|\bcertutil(?:\.exe)?\b[^\n]*(?:-urlcache|-verifyctl|-decode|-exportpfx)|\binvoke-cimmethod\b[^\n]*\bwin32_process\b|\[(?:system\.management\.automation\.)?scriptblock\]\s*::\s*create\b", body))
+                    or (bool(_re.search(r"(?i)(?:^|\s)-nop(?:rofile)?\b", body)) and bool(_re.search(r"(?i)(?:-(?:w|windowstyle)\s+hid\w*|-ep\s+bypass|-(?:ec|enc)|\biex\b)", body)))
                 )
                 has_hid = 1.0 if _has_hid_flag else 0.0
                 features = [
