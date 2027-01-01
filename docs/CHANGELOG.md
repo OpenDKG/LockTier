@@ -8,8 +8,9 @@
   - Added string-concatenation collapse (`"Lock"+"Tier"`, `'agent-guard-'+'mode.txt'`, backtick stripping) prior to tamper marker and service/process kill checks, expanded kill protection to `Stop-Process`/`pkill`/`killall` and dynamic `$var` targets, and extended runtime-root write protection (`~/.config/opencode/`, `~/.claude/`, `~/.cursor/`, etc.) to `write`/`edit`/`apply_patch` tools.
   - Eliminated false positives (`T5`/`T6`) on read-only search (`grep`/`read`) and Markdown/text documentation mentioning hook-disable keys.
   - Added machine-wide Admin/SYSTEM-owned `agent-guard-mode.txt` priority (`%ProgramData%\LockTier\agent-guard-mode.txt` / `/etc/locktier/agent-guard-mode.txt`) ahead of user-writable `%LocalAppData%` so unprivileged agents cannot downgrade `block` mode.
-- **Human Tamper Lock (Core + CLI + Settings GUI):**
+- **Human Tamper Lock (Core + CLI + Service Mirror + Settings GUI):**
   - Added `HumanTamperLockStore` with salted PBKDF2-SHA256 (`100,000` iterations) Tamper PINs and single-use 60-second 6-digit override codes (hash-only persistence, fail-closed on corrupt lock files).
+  - Added `HumanTamperLockMirrorWorker` in `LockTier.Service` to automatically mirror active Human Tamper Lock into Admin/SYSTEM-owned `%ProgramData%\LockTier\agent-guard-mode.txt` (`/etc/locktier/agent-guard-mode.txt` on Linux/macOS) with anti-delete fail-closed behavior so unprivileged agents cannot downgrade or unlock protection.
   - Enforced `--human-code <6-digit>` on `locktier neural disable` when Human Tamper Lock is enabled, protected `human-tamper-lock.json` in hook tamper markers, and added a **Human Tamper Lock** card in `SettingsView` (`Enable Lock` / `Disable Lock` + `Issue 60s Override Code`).
 - **Canary Audit, AI Telemetry, Upgrade Mode Preservation & Mini Mode Stability:**
   - Expanded 1-Click Canary Audit (`AiHarnessCanaryInspector` & `AiHarnessPrivacySectionViewModel`) to all 15 supported harnesses, added standard install-directory resolution (`%APPDATA%\npm`, `.opencode\bin`, `.local\bin`, `.bun\bin`, WinGet/Scoop/Homebrew/Programs), and added passive config + AI Telemetry policy fallback for GUI/IDE harnesses.

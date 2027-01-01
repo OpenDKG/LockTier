@@ -63,6 +63,7 @@ builder.Services.AddSingleton<PrivacyShieldSettingsStore>();
 builder.Services.AddSingleton<McpPinStore>();
 builder.Services.AddSingleton<RuntimeGuardsController>();
 builder.Services.AddHostedService<RuntimeGuardsWorker>();
+builder.Services.AddHostedService<HumanTamperLockMirrorWorker>();
 builder.Services.AddSingleton<LockTierGuardRelayClient>();
 builder.Services.AddSingleton<LockTierGuardPushClient>();
 builder.Services.AddSingleton<ThreatShareController>();
