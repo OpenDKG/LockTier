@@ -243,7 +243,7 @@
                           HorizontalContentAlignment="Stretch"
                           Padding="0"
                           Cursor="Hand"
-                          ToolTip.Tip="Click to view these findings on the right panel">
+                          ToolTip.Tip="{Binding ClickTooltip}">
                     <Border Classes="mini-tile"
                             Background="{DynamicResource LockTier.SurfaceAlt}"
                             BorderBrush="{DynamicResource LockTier.Border}"
@@ -394,7 +394,7 @@
 
       <!-- Right Column: Dynamic Category Panel (Agent Activity primary when 6/6 ring is unselected) -->
       <Border Grid.Column="2" Classes="card" Padding="10">
-        <Grid RowDefinitions="Auto,*,Auto" RowSpacing="8">
+        <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="8">
 
           <!-- Dynamic Header -->
           <WrapPanel Grid.Row="0" Orientation="Horizontal">
@@ -569,8 +569,40 @@
             </StackPanel>
           </WrapPanel>
 
+          <!-- Auto-focus banner when a new Blocked / High-Risk finding surfaces in All mode -->
+          <Border Grid.Row="1"
+                  IsVisible="{Binding HasAutoFocusBanner}"
+                  Background="{DynamicResource LockTier.SurfaceAlt}"
+                  BorderBrush="{DynamicResource LockTier.Critical}"
+                  BorderThickness="1"
+                  CornerRadius="6"
+                  Padding="8,4">
+            <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="6">
+              <Ellipse Grid.Column="0" Width="7" Height="7" VerticalAlignment="Center" Classes="tone-fail" />
+              <TextBlock Grid.Column="1"
+                         Text="{Binding AutoFocusBannerText}"
+                         FontSize="10"
+                         FontWeight="SemiBold"
+                         Foreground="{DynamicResource LockTier.TextPrimary}"
+                         TextTrimming="CharacterEllipsis"
+                         VerticalAlignment="Center" />
+              <Button Grid.Column="2"
+                      Content="View Blocked"
+                      Classes="primary"
+                      IsVisible="{Binding ShowAutoFocusViewBlockedButton}"
+                      Command="{Binding FocusAutoFocusedBlockedCommand}"
+                      Padding="7,1" MinHeight="20" FontSize="9.5"
+                      VerticalAlignment="Center" />
+              <Button Grid.Column="3"
+                      Content="Dismiss"
+                      Command="{Binding ClearAutoFocusCommand}"
+                      Padding="6,1" MinHeight="20" FontSize="9.5"
+                      VerticalAlignment="Center" />
+            </Grid>
+          </Border>
+
           <!-- Dynamic Category Body -->
-          <Grid Grid.Row="1">
+          <Grid Grid.Row="2">
             <!-- 1. AGENT ACTIVITY (Primary) -->
             <Grid IsVisible="{Binding IsRightPanelAgent}">
             <ScrollViewer VerticalScrollBarVisibility="Auto"
@@ -586,14 +618,14 @@
                             CornerRadius="6"
                             Margin="0,0,0,4"
                             Padding="0">
-                      <Button Classes="ghost"
-                              Command="{Binding $parent[ItemsControl].DataContext.ToggleAgentActivityRowCommand}"
-                              CommandParameter="{Binding}"
-                              HorizontalAlignment="Stretch"
-                              HorizontalContentAlignment="Stretch"
-                              Padding="8,6"
-                              Cursor="Hand">
-                        <StackPanel Spacing="4">
+                      <StackPanel Spacing="0">
+                        <Button Classes="ghost"
+                                Command="{Binding $parent[ItemsControl].DataContext.ToggleAgentActivityRowCommand}"
+                                CommandParameter="{Binding}"
+                                HorizontalAlignment="Stretch"
+                                HorizontalContentAlignment="Stretch"
+                                Padding="8,6"
+                                Cursor="Hand">
                           <Grid ColumnDefinitions="54,74,*,Auto,Auto" ColumnSpacing="6">
                             <TextBlock Grid.Column="0"
                                        Text="{Binding TimeText}"
@@ -651,30 +683,46 @@
                                          Classes.outcome-passed="{Binding IsPassed}" />
                             </Border>
                           </Grid>
+                        </Button>
 
-                          <!-- Click-to-expand 1-line detail + Inspect -->
-                          <Border IsVisible="{Binding IsExpanded}"
-                                  BorderBrush="{DynamicResource LockTier.Border}"
-                                  BorderThickness="0,1,0,0"
-                                  Padding="0,4,0,0">
-                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                              <controls:LockTierSelectableTextBlock Grid.Column="0"
-                                                                    Text="{Binding DetailLine}"
-                                                                    FontSize="10"
-                                                                    Foreground="{DynamicResource LockTier.TextMuted}"
-                                                                    TextTrimming="CharacterEllipsis"
-                                                                    VerticalAlignment="Center"
-                                                                    IsHitTestVisible="False" />
-                              <Button Grid.Column="1"
-                                      Content="Inspect"
+                        <!-- Inline quick actions (auto-shown for Blocked/Flagged or when expanded) -->
+                        <Border IsVisible="{Binding ShowQuickActionBar}"
+                                BorderBrush="{DynamicResource LockTier.Border}"
+                                BorderThickness="0,1,0,0"
+                                Padding="8,4,8,6">
+                          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                            <controls:LockTierSelectableTextBlock Grid.Column="0"
+                                                                  Text="{Binding DetailLine}"
+                                                                  FontSize="10"
+                                                                  Foreground="{DynamicResource LockTier.TextMuted}"
+                                                                  TextTrimming="CharacterEllipsis"
+                                                                  VerticalAlignment="Center" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                              <Button Content="Allow"
+                                      Classes="primary"
+                                      IsVisible="{Binding CanAllowOrReport}"
+                                      Command="{Binding $parent[ItemsControl].DataContext.AllowAgentActivityRowCommand}"
+                                      CommandParameter="{Binding}"
+                                      ToolTip.Tip="Allow this tool in LockTier Neural allowlist"
+                                      Padding="7,2" MinHeight="20" FontSize="9.5" />
+                              <Button Content="Report FP"
+                                      IsVisible="{Binding CanAllowOrReport}"
+                                      Command="{Binding $parent[ItemsControl].DataContext.ReportAgentActivityFalsePositiveCommand}"
+                                      CommandParameter="{Binding}"
+                                      ToolTip.Tip="Mark benign / report false positive"
+                                      Padding="7,2" MinHeight="20" FontSize="9.5" />
+                              <Button Content="Copy"
+                                      Command="{Binding $parent[ItemsControl].DataContext.CopyAgentActivityRowCommand}"
+                                      CommandParameter="{Binding}"
+                                      Padding="6,2" MinHeight="20" FontSize="9.5" />
+                              <Button Content="Inspect"
                                       Command="{Binding $parent[ItemsControl].DataContext.InspectAgentActivityRowCommand}"
                                       CommandParameter="{Binding}"
-                                      Padding="8,2" MinHeight="20" FontSize="9.5"
-                                      VerticalAlignment="Center" />
-                            </Grid>
-                          </Border>
-                        </StackPanel>
-                      </Button>
+                                      Padding="7,2" MinHeight="20" FontSize="9.5" />
+                            </StackPanel>
+                          </Grid>
+                        </Border>
+                      </StackPanel>
                     </Border>
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
@@ -714,7 +762,7 @@
                         <Border Classes="mini-activity-row" Background="{DynamicResource LockTier.SurfaceAlt}"
                                 BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1"
                                 CornerRadius="6" Padding="8,6" Margin="0,0,0,4">
-                          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                          <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="5">
                             <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
                               <TextBlock Text="{Binding AppName}" FontSize="11" FontWeight="SemiBold"
                                          Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
@@ -726,6 +774,10 @@
                                     CommandParameter="{Binding}" />
                             <Button Grid.Column="2" Content="Allow" Classes="primary" Padding="8,2" MinHeight="22" FontSize="10"
                                     Command="{Binding $parent[ItemsControl].DataContext.Firewall.AllowPendingCommand}"
+                                    CommandParameter="{Binding}" />
+                            <Button Grid.Column="3" Content="Copy" Padding="6,2" MinHeight="22" FontSize="9.5"
+                                    ToolTip.Tip="Copy application executable path"
+                                    Command="{Binding $parent[ItemsControl].DataContext.Firewall.CopyPendingPathCommand}"
                                     CommandParameter="{Binding}" />
                           </Grid>
                         </Border>
@@ -748,7 +800,7 @@
                         <Border Classes="mini-activity-row" Background="{DynamicResource LockTier.SurfaceAlt}"
                                 BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1"
                                 CornerRadius="6" Padding="8,6" Margin="0,0,0,4">
-                          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
                             <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
                               <TextBlock Text="{Binding Name}" FontSize="11" FontWeight="SemiBold"
                                          Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
@@ -757,11 +809,23 @@
                             </StackPanel>
                             <TextBlock Grid.Column="1" Text="{Binding SocketsText}" FontSize="10"
                                        Foreground="{DynamicResource LockTier.TextSecondary}" VerticalAlignment="Center" />
-                            <Button Grid.Column="2" Content="Block" Classes="danger" Padding="8,2" MinHeight="22" FontSize="10"
-                                    IsEnabled="{Binding HasPath}"
-                                    ToolTip.Tip="Block outbound connections for this app (requires readable executable path)"
-                                    Command="{Binding $parent[ItemsControl].DataContext.Overview.BlockTopAppOutboundCommand}"
-                                    CommandParameter="{Binding}" />
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                              <Button Content="Allow" Classes="primary" Padding="7,2" MinHeight="22" FontSize="9.5"
+                                      IsEnabled="{Binding HasPath}"
+                                      ToolTip.Tip="Allow or unblock outbound connections for this app"
+                                      Command="{Binding $parent[ItemsControl].DataContext.AllowOnlineAppCommand}"
+                                      CommandParameter="{Binding}" />
+                              <Button Content="Block" Classes="danger" Padding="7,2" MinHeight="22" FontSize="9.5"
+                                      IsEnabled="{Binding HasPath}"
+                                      ToolTip.Tip="Block outbound connections for this app (requires readable executable path)"
+                                      Command="{Binding $parent[ItemsControl].DataContext.Overview.BlockTopAppOutboundCommand}"
+                                      CommandParameter="{Binding}" />
+                              <Button Content="Copy" Padding="6,2" MinHeight="22" FontSize="9.5"
+                                      IsEnabled="{Binding HasPath}"
+                                      ToolTip.Tip="Copy executable path"
+                                      Command="{Binding $parent[ItemsControl].DataContext.Overview.CopyTopAppPathCommand}"
+                                      CommandParameter="{Binding}" />
+                            </StackPanel>
                           </Grid>
                         </Border>
                       </DataTemplate>
@@ -783,14 +847,34 @@
                         <Border Classes="mini-activity-row" Background="{DynamicResource LockTier.SurfaceAlt}"
                                 BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1"
                                 CornerRadius="6" Padding="8,6" Margin="0,0,0,4">
-                          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
-                            <TextBlock Grid.Column="0" Text="{Binding Badge}" FontSize="9.5" FontWeight="Bold"
-                                       Classes="metric-critical" VerticalAlignment="Center" />
-                            <StackPanel Grid.Column="1" Spacing="1">
-                              <TextBlock Text="{Binding Title}" FontSize="11" FontWeight="SemiBold"
-                                         Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
-                              <TextBlock Text="{Binding Detail}" FontSize="9.5"
-                                         Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <Button Grid.Column="0" Classes="ghost" Padding="0"
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                    Cursor="Hand"
+                                    ToolTip.Tip="Open Firewall rules"
+                                    Command="{Binding $parent[ItemsControl].DataContext.InspectBlockedNetworkItemCommand}"
+                                    CommandParameter="{Binding}">
+                              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                                <TextBlock Grid.Column="0" Text="{Binding Badge}" FontSize="9.5" FontWeight="Bold"
+                                           Classes="metric-critical" VerticalAlignment="Center" />
+                                <StackPanel Grid.Column="1" Spacing="1">
+                                  <TextBlock Text="{Binding Title}" FontSize="11" FontWeight="SemiBold"
+                                             Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
+                                  <TextBlock Text="{Binding Detail}" FontSize="9.5"
+                                             Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                              </Grid>
+                            </Button>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                              <Button Content="Unblock / Allow" Classes="primary" Padding="7,2" MinHeight="22" FontSize="9.5"
+                                      IsEnabled="{Binding CanUnblock}"
+                                      ToolTip.Tip="Remove the block and restore network access for this app"
+                                      Command="{Binding $parent[ItemsControl].DataContext.UnblockNetworkItemCommand}"
+                                      CommandParameter="{Binding}" />
+                              <Button Content="Copy" Padding="6,2" MinHeight="22" FontSize="9.5"
+                                      ToolTip.Tip="Copy blocked app path"
+                                      Command="{Binding $parent[ItemsControl].DataContext.CopyBlockedNetworkItemCommand}"
+                                      CommandParameter="{Binding}" />
                             </StackPanel>
                           </Grid>
                         </Border>
@@ -816,15 +900,33 @@
                       <Border Classes="mini-activity-row" Background="{DynamicResource LockTier.SurfaceAlt}"
                               BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1"
                               CornerRadius="6" Padding="8,6" Margin="0,0,0,4">
-                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                          <StackPanel Grid.Column="0" Spacing="1">
-                            <TextBlock Text="{Binding Domain}" FontSize="11" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Text="{Binding CategoryText}" FontSize="9.5"
-                                       Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
-                          </StackPanel>
+                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                          <Button Grid.Column="0" Classes="ghost" Padding="0"
+                                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                  Cursor="Hand"
+                                  ToolTip.Tip="Open Privacy DNS Shield"
+                                  Command="{Binding $parent[ItemsControl].DataContext.InspectPrivacyBlockedDomainCommand}"
+                                  CommandParameter="{Binding}">
+                            <StackPanel Spacing="1">
+                              <TextBlock Text="{Binding Domain}" FontSize="11" FontWeight="SemiBold"
+                                         Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
+                              <TextBlock Text="{Binding CategoryText}" FontSize="9.5"
+                                         Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                          </Button>
                           <TextBlock Grid.Column="1" Text="{Binding CountText}" FontSize="10" FontWeight="SemiBold"
                                      Foreground="{DynamicResource LockTier.Warning}" VerticalAlignment="Center" />
+                          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                            <Button Content="Allow" Classes="primary" Padding="7,2" MinHeight="22" FontSize="9.5"
+                                    IsEnabled="{Binding CanAllow}"
+                                    ToolTip.Tip="Allow this domain in Privacy DNS"
+                                    Command="{Binding $parent[ItemsControl].DataContext.AllowPrivacyDomainCommand}"
+                                    CommandParameter="{Binding}" />
+                            <Button Content="Copy" Padding="6,2" MinHeight="22" FontSize="9.5"
+                                    ToolTip.Tip="Copy blocked domain"
+                                    Command="{Binding $parent[ItemsControl].DataContext.CopyPrivacyDomainCommand}"
+                                    CommandParameter="{Binding}" />
+                          </StackPanel>
                         </Grid>
                       </Border>
                     </DataTemplate>
@@ -848,20 +950,43 @@
                         <Border Classes="mini-activity-row" Background="{DynamicResource LockTier.SurfaceAlt}"
                                 BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1"
                                 CornerRadius="6" Padding="8,6" Margin="0,0,0,4">
-                          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
-                            <TextBlock Grid.Column="0" Text="{Binding SeverityLabel}" FontSize="9.5" FontWeight="Bold"
-                                       Classes.metric-critical="{Binding HighConfidence}"
-                                       Classes.metric-warn="{Binding IsAdvisory}"
-                                       VerticalAlignment="Center" />
-                            <StackPanel Grid.Column="1" Spacing="1">
-                              <TextBlock Text="{Binding Family}" FontSize="11" FontWeight="SemiBold"
-                                         Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
-                              <TextBlock Text="{Binding Detail}" FontSize="9.5"
-                                         Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                          <StackPanel Spacing="5">
+                            <Button Classes="ghost" Padding="0"
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                    Cursor="Hand"
+                                    ToolTip.Tip="Inspect this Neural AI detection"
+                                    Command="{Binding $parent[ItemsControl].DataContext.InspectNeuralFindingCommand}"
+                                    CommandParameter="{Binding}">
+                              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                                <TextBlock Grid.Column="0" Text="{Binding SeverityLabel}" FontSize="9.5" FontWeight="Bold"
+                                           Classes.metric-critical="{Binding HighConfidence}"
+                                           Classes.metric-warn="{Binding IsAdvisory}"
+                                           VerticalAlignment="Center" />
+                                <StackPanel Grid.Column="1" Spacing="1">
+                                  <TextBlock Text="{Binding Family}" FontSize="11" FontWeight="SemiBold"
+                                             Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
+                                  <TextBlock Text="{Binding Detail}" FontSize="9.5"
+                                             Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                                <TextBlock Grid.Column="2" Text="{Binding ScoreText}" Classes="mono" FontSize="10.5" FontWeight="Bold"
+                                           Foreground="{DynamicResource LockTier.Accent}" VerticalAlignment="Center" />
+                              </Grid>
+                            </Button>
+                            <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right">
+                              <Button Content="Block" Classes="danger" Padding="7,2" MinHeight="20" FontSize="9.5"
+                                      IsVisible="{Binding CanBlockOutbound}"
+                                      ToolTip.Tip="Block outbound network access for this process"
+                                      Command="{Binding $parent[ItemsControl].DataContext.BlockNeuralFindingCommand}"
+                                      CommandParameter="{Binding}" />
+                              <Button Content="Mark Benign" Classes="primary" Padding="7,2" MinHeight="20" FontSize="9.5"
+                                      ToolTip.Tip="Mark benign / allowlist false positive"
+                                      Command="{Binding $parent[ItemsControl].DataContext.MarkNeuralFindingBenignCommand}"
+                                      CommandParameter="{Binding}" />
+                              <Button Content="Copy" Padding="6,2" MinHeight="20" FontSize="9.5"
+                                      Command="{Binding $parent[ItemsControl].DataContext.CopyNeuralFindingCommand}"
+                                      CommandParameter="{Binding}" />
                             </StackPanel>
-                            <TextBlock Grid.Column="2" Text="{Binding ScoreText}" Classes="mono" FontSize="10.5" FontWeight="Bold"
-                                       Foreground="{DynamicResource LockTier.Accent}" VerticalAlignment="Center" />
-                          </Grid>
+                          </StackPanel>
                         </Border>
                       </DataTemplate>
                     </ItemsControl.ItemTemplate>
@@ -876,20 +1001,38 @@
                           <Border Classes="mini-activity-row" Background="{DynamicResource LockTier.SurfaceAlt}"
                                   BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1"
                                   CornerRadius="6" Padding="8,6" Margin="0,0,0,4">
-                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
-                              <TextBlock Grid.Column="0" Text="{Binding VerdictLabel}" FontSize="9.5" FontWeight="Bold"
-                                         Classes.metric-critical="{Binding HighConfidence}"
-                                         Classes.metric-warn="{Binding IsAdvisory}"
-                                         Classes.metric-ok="{Binding IsClear}"
-                                         VerticalAlignment="Center" />
-                              <StackPanel Grid.Column="1" Spacing="1">
-                                <TextBlock Text="{Binding AppFamily}" FontSize="11" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Text="{Binding Detail}" FontSize="9.5"
-                                           Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                              <Button Grid.Column="0" Classes="ghost" Padding="0"
+                                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                      Cursor="Hand"
+                                      ToolTip.Tip="Inspect scored event in Neural AI"
+                                      Command="{Binding $parent[ItemsControl].DataContext.InspectNeuralScoredEventCommand}"
+                                      CommandParameter="{Binding}">
+                                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                                  <TextBlock Grid.Column="0" Text="{Binding VerdictLabel}" FontSize="9.5" FontWeight="Bold"
+                                             Classes.metric-critical="{Binding HighConfidence}"
+                                             Classes.metric-warn="{Binding IsAdvisory}"
+                                             Classes.metric-ok="{Binding IsClear}"
+                                             VerticalAlignment="Center" />
+                                  <StackPanel Grid.Column="1" Spacing="1">
+                                    <TextBlock Text="{Binding AppFamily}" FontSize="11" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{Binding Detail}" FontSize="9.5"
+                                               Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                                  </StackPanel>
+                                  <TextBlock Grid.Column="2" Text="{Binding ScoreText}" Classes="mono" FontSize="10"
+                                             Foreground="{DynamicResource LockTier.TextSecondary}" VerticalAlignment="Center" />
+                                </Grid>
+                              </Button>
+                              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                <Button Content="Allow" Padding="6,2" MinHeight="20" FontSize="9.5"
+                                        ToolTip.Tip="Allowlist this app in Neural AI"
+                                        Command="{Binding $parent[ItemsControl].DataContext.AllowNeuralScoredEventCommand}"
+                                        CommandParameter="{Binding}" />
+                                <Button Content="Copy" Padding="6,2" MinHeight="20" FontSize="9.5"
+                                        Command="{Binding $parent[ItemsControl].DataContext.CopyNeuralScoredEventCommand}"
+                                        CommandParameter="{Binding}" />
                               </StackPanel>
-                              <TextBlock Grid.Column="2" Text="{Binding ScoreText}" Classes="mono" FontSize="10"
-                                         Foreground="{DynamicResource LockTier.TextSecondary}" VerticalAlignment="Center" />
                             </Grid>
                           </Border>
                         </DataTemplate>
@@ -924,21 +1067,44 @@
                       <Border Classes="mini-activity-row" Background="{DynamicResource LockTier.SurfaceAlt}"
                               BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1"
                               CornerRadius="6" Padding="8,6" Margin="0,0,0,4">
-                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
-                          <TextBlock Grid.Column="0" Text="{Binding Decision}" FontSize="9.5" FontWeight="Bold"
-                                     Classes.metric-critical="{Binding IsCritical}"
-                                     Classes.metric-warn="{Binding IsWarn}"
-                                     Classes.metric-ok="{Binding IsOk}"
-                                     VerticalAlignment="Center" />
-                          <StackPanel Grid.Column="1" Spacing="1">
-                            <TextBlock Text="{Binding Indicator}" FontSize="11" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Text="{Binding Detail}" FontSize="9.5"
-                                       Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                        <StackPanel Spacing="5">
+                          <Button Classes="ghost" Padding="0"
+                                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                  Cursor="Hand"
+                                  ToolTip.Tip="Inspect this LockTier Guard hit"
+                                  Command="{Binding $parent[ItemsControl].DataContext.InspectGuardHitCommand}"
+                                  CommandParameter="{Binding}">
+                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                              <TextBlock Grid.Column="0" Text="{Binding Decision}" FontSize="9.5" FontWeight="Bold"
+                                         Classes.metric-critical="{Binding IsCritical}"
+                                         Classes.metric-warn="{Binding IsWarn}"
+                                         Classes.metric-ok="{Binding IsOk}"
+                                         VerticalAlignment="Center" />
+                              <StackPanel Grid.Column="1" Spacing="1">
+                                <TextBlock Text="{Binding Indicator}" FontSize="11" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding Detail}" FontSize="9.5"
+                                           Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                              </StackPanel>
+                              <TextBlock Grid.Column="2" Text="{Binding TimeLabel}" Classes="mono" FontSize="9.5"
+                                         Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
+                            </Grid>
+                          </Button>
+                          <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right">
+                            <Button Content="Allow" Classes="primary" Padding="7,2" MinHeight="20" FontSize="9.5"
+                                    ToolTip.Tip="Trust this indicator / mark benign"
+                                    Command="{Binding $parent[ItemsControl].DataContext.AllowGuardHitCommand}"
+                                    CommandParameter="{Binding}" />
+                            <Button Content="Quarantine" Classes="danger" Padding="7,2" MinHeight="20" FontSize="9.5"
+                                    IsVisible="{Binding CanQuarantine}"
+                                    ToolTip.Tip="Quarantine the matched file"
+                                    Command="{Binding $parent[ItemsControl].DataContext.QuarantineGuardHitCommand}"
+                                    CommandParameter="{Binding}" />
+                            <Button Content="Copy" Padding="6,2" MinHeight="20" FontSize="9.5"
+                                    Command="{Binding $parent[ItemsControl].DataContext.CopyGuardHitCommand}"
+                                    CommandParameter="{Binding}" />
                           </StackPanel>
-                          <TextBlock Grid.Column="2" Text="{Binding TimeLabel}" Classes="mono" FontSize="9.5"
-                                     Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
-                        </Grid>
+                        </StackPanel>
                       </Border>
                     </DataTemplate>
                   </ItemsControl.ItemTemplate>
@@ -963,20 +1129,38 @@
                         <Border Classes="mini-activity-row" Background="{DynamicResource LockTier.SurfaceAlt}"
                                 BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1"
                                 CornerRadius="6" Padding="8,6" Margin="0,0,0,4">
-                          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
-                            <TextBlock Grid.Column="0" Text="{Binding VerdictText}" FontSize="9.5" FontWeight="Bold"
-                                       Classes.metric-critical="{Binding IsCritical}"
-                                       Classes.metric-warn="{Binding IsWarn}"
-                                       Classes.metric-ok="{Binding IsOk}"
-                                       VerticalAlignment="Center" />
-                            <StackPanel Grid.Column="1" Spacing="1">
-                              <TextBlock Text="{Binding Indicator}" FontSize="11" FontWeight="SemiBold"
-                                         Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
-                              <TextBlock Text="{Binding Detail}" FontSize="9.5"
-                                         Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <Button Grid.Column="0" Classes="ghost" Padding="0"
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                    Cursor="Hand"
+                                    ToolTip.Tip="Open Clipboard Shield"
+                                    Command="{Binding $parent[ItemsControl].DataContext.InspectDeviceClipboardRowCommand}"
+                                    CommandParameter="{Binding}">
+                              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                                <TextBlock Grid.Column="0" Text="{Binding VerdictText}" FontSize="9.5" FontWeight="Bold"
+                                           Classes.metric-critical="{Binding IsCritical}"
+                                           Classes.metric-warn="{Binding IsWarn}"
+                                           Classes.metric-ok="{Binding IsOk}"
+                                           VerticalAlignment="Center" />
+                                <StackPanel Grid.Column="1" Spacing="1">
+                                  <TextBlock Text="{Binding Indicator}" FontSize="11" FontWeight="SemiBold"
+                                             Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
+                                  <TextBlock Text="{Binding Detail}" FontSize="9.5"
+                                             Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                                <TextBlock Grid.Column="2" Text="{Binding TimeText}" Classes="mono" FontSize="9.5"
+                                           Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
+                              </Grid>
+                            </Button>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                              <Button Content="Restore" Classes="primary" Padding="7,2" MinHeight="20" FontSize="9.5"
+                                      IsVisible="{Binding $parent[ItemsControl].DataContext.CanRestoreDeviceClipboard}"
+                                      ToolTip.Tip="Restore last cleared clipboard payload"
+                                      Command="{Binding $parent[ItemsControl].DataContext.RestoreDeviceClipboardCommand}" />
+                              <Button Content="Copy" Padding="6,2" MinHeight="20" FontSize="9.5"
+                                      Command="{Binding $parent[ItemsControl].DataContext.CopyDeviceClipboardRowCommand}"
+                                      CommandParameter="{Binding}" />
                             </StackPanel>
-                            <TextBlock Grid.Column="2" Text="{Binding TimeText}" Classes="mono" FontSize="9.5"
-                                       Foreground="{DynamicResource LockTier.TextMuted}" VerticalAlignment="Center" />
                           </Grid>
                         </Border>
                       </DataTemplate>
@@ -999,17 +1183,36 @@
                         <Border Classes="mini-activity-row" Background="{DynamicResource LockTier.SurfaceAlt}"
                                 BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1"
                                 CornerRadius="6" Padding="8,6" Margin="0,0,0,4">
-                          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
-                            <TextBlock Grid.Column="0" Text="{Binding Status}" FontSize="9.5" FontWeight="Bold"
-                                       Classes.metric-ok="{Binding IsPass}"
-                                       Classes.metric-warn="{Binding IsWarn}"
-                                       Classes.metric-critical="{Binding IsFail}"
-                                       VerticalAlignment="Center" />
-                            <StackPanel Grid.Column="1" Spacing="1">
-                              <TextBlock Text="{Binding Title}" FontSize="11" FontWeight="SemiBold"
-                                         Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
-                              <TextBlock Text="{Binding Detail}" FontSize="9.5"
-                                         Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <Button Grid.Column="0" Classes="ghost" Padding="0"
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                    Cursor="Hand"
+                                    ToolTip.Tip="Open OS Hardening posture checks"
+                                    Command="{Binding $parent[ItemsControl].DataContext.InspectDevicePostureRowCommand}"
+                                    CommandParameter="{Binding}">
+                              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                                <TextBlock Grid.Column="0" Text="{Binding Status}" FontSize="9.5" FontWeight="Bold"
+                                           Classes.metric-ok="{Binding IsPass}"
+                                           Classes.metric-warn="{Binding IsWarn}"
+                                           Classes.metric-critical="{Binding IsFail}"
+                                           VerticalAlignment="Center" />
+                                <StackPanel Grid.Column="1" Spacing="1">
+                                  <TextBlock Text="{Binding Title}" FontSize="11" FontWeight="SemiBold"
+                                             Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
+                                  <TextBlock Text="{Binding Detail}" FontSize="9.5"
+                                             Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                              </Grid>
+                            </Button>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                              <Button Content="Fix" Classes="primary" Padding="7,2" MinHeight="20" FontSize="9.5"
+                                      IsVisible="{Binding CanApplyFix}"
+                                      Command="{Binding $parent[ItemsControl].DataContext.ApplyDevicePostureFixCommand}"
+                                      CommandParameter="{Binding}" />
+                              <Button Content="Copy" Padding="6,2" MinHeight="20" FontSize="9.5"
+                                      IsVisible="{Binding HasCommand}"
+                                      Command="{Binding $parent[ItemsControl].DataContext.CopyDevicePostureCommandCommand}"
+                                      CommandParameter="{Binding}" />
                             </StackPanel>
                           </Grid>
                         </Border>
@@ -1046,14 +1249,28 @@
                                 BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1"
                                 CornerRadius="6" Padding="8,6" Margin="0,0,0,4">
                           <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                            <StackPanel Grid.Column="0" Spacing="1">
-                              <TextBlock Text="{Binding Alias}" FontSize="11" FontWeight="SemiBold"
-                                         Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
-                              <TextBlock Text="{Binding AllowedHostDisplay}" FontSize="9.5"
-                                         Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
-                            </StackPanel>
-                            <TextBlock Grid.Column="1" Text="{Binding MaskedPreview}" Classes="mono" FontSize="9.5"
-                                       Foreground="{DynamicResource LockTier.Accent}" VerticalAlignment="Center" />
+                            <Button Grid.Column="0" Classes="ghost" Padding="0"
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                    Cursor="Hand"
+                                    ToolTip.Tip="Open Secret Vault"
+                                    Command="{Binding $parent[ItemsControl].DataContext.InspectDeviceVaultRowCommand}"
+                                    CommandParameter="{Binding}">
+                              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                <StackPanel Grid.Column="0" Spacing="1">
+                                  <TextBlock Text="{Binding Alias}" FontSize="11" FontWeight="SemiBold"
+                                             Foreground="{DynamicResource LockTier.TextPrimary}" TextTrimming="CharacterEllipsis" />
+                                  <TextBlock Text="{Binding AllowedHostDisplay}" FontSize="9.5"
+                                             Foreground="{DynamicResource LockTier.TextMuted}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                                <TextBlock Grid.Column="1" Text="{Binding MaskedPreview}" Classes="mono" FontSize="9.5"
+                                           Foreground="{DynamicResource LockTier.Accent}" VerticalAlignment="Center" />
+                              </Grid>
+                            </Button>
+                            <Button Grid.Column="1" Content="Copy" Padding="6,2" MinHeight="20" FontSize="9.5"
+                                    VerticalAlignment="Center"
+                                    ToolTip.Tip="Copy vault placeholder token"
+                                    Command="{Binding $parent[ItemsControl].DataContext.CopyDeviceVaultPlaceholderCommand}"
+                                    CommandParameter="{Binding}" />
                           </Grid>
                         </Border>
                       </DataTemplate>
@@ -1073,7 +1290,7 @@
           </Grid>
 
           <!-- Right Panel Footer: Dynamic Count + Open Active Category -->
-          <Grid Grid.Row="2" ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+          <Grid Grid.Row="3" ColumnDefinitions="*,Auto" VerticalAlignment="Center">
             <controls:LockTierSelectableTextBlock Grid.Column="0"
                                                   Text="{Binding RightPanelFooterSummary}"
                                                   FontSize="10"

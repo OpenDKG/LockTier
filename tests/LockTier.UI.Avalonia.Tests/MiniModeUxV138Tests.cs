@@ -157,11 +157,12 @@ public sealed class MiniModeUxV138Tests
             Assert.Equal(2, mini.FilteredDevicePostureChecks.Count);
             Assert.All(mini.FilteredDevicePostureChecks, c => Assert.False(c.IsPass));
 
-            // Static readout tiles (Checks pass, Clipboard) are NOT clickable
+            // Checks pass tile is clickable and opens the full OS posture list
             var checksPassTile = mini.SelectedShieldMetrics.Single(t => t.Label == "Checks pass");
-            Assert.False(checksPassTile.IsClickable);
+            Assert.True(checksPassTile.IsClickable);
             mini.ClickMetricTileCommand.Execute(checksPassTile);
-            Assert.True(mini.DevicePostureWarningsOnly);
+            Assert.True(mini.IsDeviceSubViewPosture);
+            Assert.False(mini.DevicePostureWarningsOnly);
 
             // Switch via Posture pill -> resets warnings-only filter to all 3 checks
             mini.SetDeviceSubViewCommand.Execute("posture");
@@ -176,10 +177,10 @@ public sealed class MiniModeUxV138Tests
             Assert.True(mini.IsDeviceSubViewVault);
             Assert.Equal("Open Vault", mini.RightPanelOpenButtonText);
 
-            // Clipboard tile is a static status readout (not clickable); use All pill to return
+            // Clipboard tile is clickable and switches back to the All clipboard feed
             var clipboardTile = mini.SelectedShieldMetrics.Single(t => t.Label == "Clipboard");
-            Assert.False(clipboardTile.IsClickable);
-            mini.SetDeviceSubViewCommand.Execute("all");
+            Assert.True(clipboardTile.IsClickable);
+            mini.ClickMetricTileCommand.Execute(clipboardTile);
             Assert.True(mini.IsDeviceSubViewAll);
             Assert.Equal(2, mini.FilteredDeviceClipboardEvents.Count);
         });
@@ -221,9 +222,7 @@ public sealed class MiniModeUxV138Tests
             Assert.All(mini.FilteredGuardHits, h => Assert.True(h.IsWarn));
 
             var modeTile = mini.SelectedShieldMetrics.Single(t => t.Label == "Mode");
-            Assert.False(modeTile.IsClickable);
-            mini.ClickMetricTileCommand.Execute(modeTile);
-            Assert.True(mini.IsGuardFilterFlagged);
+            Assert.True(modeTile.IsClickable);
 
             mini.SetGuardHitFilterCommand.Execute("all");
             Assert.True(mini.IsGuardFilterAll);
