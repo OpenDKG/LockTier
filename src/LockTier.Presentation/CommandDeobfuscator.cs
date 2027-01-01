@@ -22,18 +22,8 @@ public static class CommandDeobfuscator
         RegexOptions.NonBacktracking | RegexOptions.IgnoreCase,
         RegexTimeout);
 
-    private static readonly Regex PsEncodedCommandOptionRegex = new(
-        @"(?:^|\s)(?:[-/]{1,2}|[\u2013\u2014\u2015])(?:ec|e|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)[:\s]+[""']?([A-Za-z0-9+/]{8,}={0,2})[""']?(?:$|\s|[;|&)])",
-        RegexOptions.NonBacktracking | RegexOptions.IgnoreCase,
-        RegexTimeout);
-
     private static readonly Regex MidIdentifierEmptyQuoteSplitRegex = new(
         @"[A-Za-z0-9_./\\](?:""""|'')[A-Za-z0-9_./\\]",
-        RegexOptions.Compiled,
-        RegexTimeout);
-
-    private static readonly Regex IntraWordBacktickRegex = new(
-        @"[A-Za-z0-9_]`[A-Za-z0-9_]",
         RegexOptions.Compiled,
         RegexTimeout);
 

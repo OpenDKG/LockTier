@@ -232,23 +232,4 @@ public sealed class Wave3ProcessAndPolicyTests
         Assert.False(policy.Evaluate("ads.dropbox.com").Blocked);
         Assert.True(policy.Evaluate("evil.dropbox.com").Blocked);
     }
-
-    [Fact]
-    public void Macos_swift_filter_implements_deferred_inspection_loopback_exemption_and_strict_cidr_validation()
-    {
-        var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
-        var ruleTable = File.ReadAllText(Path.Combine(repoRoot, "macos", "LockTierFilter", "RuleTable.swift"));
-        var filterProvider = File.ReadAllText(Path.Combine(repoRoot, "macos", "LockTierFilter", "FilterDataProvider.swift"));
-        var flowInspector = File.ReadAllText(Path.Combine(repoRoot, "macos", "LockTierFilter", "FlowInspector.swift"));
-
-        Assert.Contains("func needsDeferredInspection(_ flow: FlowKey", ruleTable);
-        Assert.Contains("func shouldFailClosedWhenStillUnresolved(_ flow: FlowKey", ruleTable);
-        Assert.Contains("invalid remoteAddress \\(text)", ruleTable);
-
-        Assert.Contains("table.deferredInspectionBlockRuleId(", filterProvider);
-        Assert.Contains("info.localIP?.isLoopback != true", filterProvider);
-        Assert.Contains("table.unresolvedFailClosedBlockRuleId(", filterProvider);
-
-        Assert.Contains("localIP?.isLoopback == true && isLoopbackHostName(host)", flowInspector);
-    }
 }

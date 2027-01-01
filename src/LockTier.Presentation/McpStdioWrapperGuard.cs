@@ -402,11 +402,6 @@ public sealed class McpStdioWrapperGuard
         }
     }
 
-    private static readonly Regex PercentHexPairRegex = new(
-        @"%[0-9A-Fa-f]{2}",
-        RegexOptions.Compiled,
-        RegexTimeout);
-
     private static string SafePercentDecodeOnce(string value)
     {
         if (string.IsNullOrEmpty(value) || !value.Contains('%', StringComparison.Ordinal))

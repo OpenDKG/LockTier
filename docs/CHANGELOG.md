@@ -17,6 +17,10 @@
   - Hardened `LockTierGuardModeStore` with `FileShare.ReadWrite | FileShare.Delete` retry and fail-safe preservation of `BlockMode` so upgrades never silently reset Guard Dashboard to `audit`.
   - Enabled `PrivacyCategory.AiTelemetry` automatically in **MAX Shield** (`ToggleYoloModeAsync`) and added a one-time upgrade migration in `PrivacyShieldSettingsStore` for pre-v1.5.5 `categories == 127` configs.
   - Eliminated Mini Mode UI freezes on radial wheel `Guard` selection and `Advanced → Mini` switches by capping `FilteredGuardHits` to 50 rows and suppressing cascading child notifications during `MiniHomePageViewModel.Activate()`.
+- **Linux Packaging, Security & Performance Hardening:**
+  - Expanded Linux `.deb` `Depends` in `scripts/linux/package.sh` to `libicu80 | libicu79 | libicu78 | libicu77 | libicu76 | libicu75 | libicu74 | libicu72 | libicu70 | libicu67 | libicu-dev` so Ubuntu 25.10/26.04 and Debian Testing/Sid install cleanly out of the box.
+  - Fixed Unix dangling-symlink fail-open in `MachineStateSecurity.Unix.cs` by delegating to `PathSafety.IsReparsePointInPath`, hardened Authenticode verification in `RansomwareContainment.cs` (`WTD_REVOKE_WHOLECHAIN` + `DangerousAddRef`/`DangerousRelease`), added `[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]` in `ProtectedProcesses.cs` & `EnforcementPolicy.cs`, and added `rediss://` TLS Redis URL redaction in `LockTierGatewayEngine.cs`.
+  - Pre-compiled `OwnedRuleMatcher.BuildIndex` in `MonitoringWorker` (O(1) app-path lookup + zero-alloc CIDR matching), replaced full ruleset deserialization in `PrivacyShieldRuleStore.Save()` rotation with a streaming 16 KB `Utf8JsonReader` check, parallelized `LocalPurpleTeamVerifier.RunLocalAsync()` (`Task.WhenAll`), and eliminated per-lookup heap allocations in `LockTierGuardBloomFilter.MightContain()` (`stackalloc`).
 
 ## [1.5.6] - 2027-01-01
 

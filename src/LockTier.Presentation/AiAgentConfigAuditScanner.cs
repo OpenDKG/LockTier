@@ -166,11 +166,6 @@ public static class AiAgentConfigAuditScanner
         "build", "twine", "coverage", "ipython", "jupyter", "sphinx", "mkdocs",
     };
 
-    private static readonly Regex WorkflowSecretExfilMultilineRegex = new(
-        @"(?:curl|wget|Invoke-WebRequest|iwr)[\s\S]{0,300}\$\{\{\s*secrets\.[A-Za-z0-9_]+\s*\}\}|\$\{\{\s*secrets\.[A-Za-z0-9_]+\s*\}\}[\s\S]{0,300}(?:curl|wget|Invoke-WebRequest|iwr)",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase,
-        RegexTimeout);
-
     // LT-AI-003: Extract npx / npm install / uvx / pip install package references from skill/instruction/MCP files
     private static readonly Regex NpmExecPkgRegex = new(
         @"\b(?:npx\s+(?:-y\s+|--yes\s+)*|npm\s+(?:install|i)\s+(?:-[a-zA-Z]+\s+)*)(@?[a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._-]+)?)(@[0-9][0-9a-zA-Z.-]*)?",
@@ -214,16 +209,6 @@ public static class AiAgentConfigAuditScanner
 
     private static readonly Regex DevContainerLifecycleValueRegex = new(
         @"""(?<cmd>postCreateCommand|postStartCommand|onCreateCommand|updateContentCommand|postAttachCommand)""\s*:\s*(?<val>""(?:[^""\\]|\\.)*""|\[[^\]]*\]|\{[^}]*\})",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase,
-        RegexTimeout);
-
-    private static readonly Regex WorkflowSecretExfilRegex = new(
-        @"(?:curl|wget|Invoke-WebRequest|iwr)[^\r\n]{0,240}\$\{\{\s*secrets\.[A-Za-z0-9_]+\s*\}\}|\$\{\{\s*secrets\.[A-Za-z0-9_]+\s*\}\}[^\r\n]{0,240}(?:curl|wget|Invoke-WebRequest|iwr)",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase,
-        RegexTimeout);
-
-    private static readonly Regex WorkflowUrlHostRegex = new(
-        @"https?://([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})(?::\d+)?(?:/|$|\s|""|')",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         RegexTimeout);
 
