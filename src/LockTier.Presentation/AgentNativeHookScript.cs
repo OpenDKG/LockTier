@@ -67,6 +67,9 @@ public static class AgentNativeHookScript
             const MANAGED_POLICY_PATH = process.platform === "win32"
               ? join(process.env.PROGRAMDATA || "C:\\ProgramData", "LockTier", "managed-policy.json")
               : "/etc/locktier/managed-policy.json"
+            const MACHINE_MODE_PATH = process.platform === "win32"
+              ? join(process.env.PROGRAMDATA || "C:\\ProgramData", "LockTier", "agent-guard-mode.txt")
+              : "/etc/locktier/agent-guard-mode.txt"
             const DISABLE_HOOK_KEY = ["disable", "all", "hooks"].join("")
             const PATCH_PATH_RE = /^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+?)\s*$/gm
 
@@ -124,6 +127,10 @@ public static class AgentNativeHookScript
 
             function getGuardMode() {
               if (isMdmProtectionLocked()) return "block"
+              try {
+                if (parseGuardModeValue(readFileSync(MACHINE_MODE_PATH, "utf8")) === "block") return "block"
+              } catch {
+              }
               const rank = { off: 0, audit: 1, block: 2 }
               let diskMode = "block"
               for (const candidate of [MODE_PATH, LEGACY_MODE_PATH]) {
@@ -579,10 +586,17 @@ public static class AgentNativeHookScript
               const rawNormCombined = (combined || "").replace(/\\/g, "/").toLowerCase()
               const canonCombined = canonicalizePathText(combined || "")
               const normCombined = canonCombined === rawNormCombined ? rawNormCombined : (rawNormCombined + " " + canonCombined)
+              const deobfuscatedCombined = normCombined.replace(/["']\s*\+\s*["']/g, "").replace(/`/g, "")
+              const deobfuscatedCmd = normCmd.replace(/["']\s*\+\s*["']/g, "").replace(/`/g, "")
               const rawJson = (() => { try { return JSON.stringify(args).toLowerCase() } catch { return "" } })()
 
+              const isWriteOrEditTool =
+                ["write", "write_file", "write_to_file", "write_code", "edit", "edit_file", "multiedit", "multi_edit",
+                 "replace_file_content", "multi_replace_file_content", "notebookedit", "apply_patch", "patch"].includes(lowerToolName)
+              const isDocMarkdownWrite =
+                isWriteOrEditTool && /\.(?:md|markdown|txt|rst)$/i.test(normPath)
               const disableHookCheckJson = rawJson.replace(new RegExp(`\\\\?"${DISABLE_HOOK_KEY}\\\\?"\\s*:\\s*false\\b|${DISABLE_HOOK_KEY}\\s*[:=]\\s*false\\b`, "gi"), "")
-              if (disableHookCheckJson.includes(DISABLE_HOOK_KEY)) {
+              if (!isPureReadOnlyTool && !isDocMarkdownWrite && disableHookCheckJson.includes(DISABLE_HOOK_KEY)) {
                 return { code: "tamper", message: "LockTier blocked this call: it attempts to disable agent hooks." }
               }
 
@@ -641,8 +655,8 @@ public static class AgentNativeHookScript
 
               const normDataRoot = DATA_ROOT.replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "")
               const targetsGuardRuntimeRoot =
-                (normDataRoot && normCombined.includes(normDataRoot)) ||
-                /(?:appdata\/local\/locktier|\.local\/share\/locktier|application support\/locktier|programdata\/locktier|\/etc\/locktier|\/\.config\/locktier|~\/\.config\/locktier|\/\.config\/opencode|~\/\.config\/opencode|\/\.config\/openchamber|~\/\.config\/openchamber|\/\.claude\/|~\/\.claude|\/\.codex\/|~\/\.codex|\/\.cursor\/|~\/\.cursor|\/\.codeium\/|~\/\.codeium|\/\.copilot\/|~\/\.copilot|\/\.gemini\/|~\/\.gemini|\/\.t3\/|~\/\.t3|\/documents\/cline\/hooks)/i.test(normCombined)
+                (normDataRoot && (normCombined.includes(normDataRoot) || deobfuscatedCombined.includes(normDataRoot))) ||
+                /(?:appdata\/local\/locktier|\.local\/share\/locktier|application support\/locktier|programdata\/locktier|\/etc\/locktier|\/\.config\/locktier|~\/\.config\/locktier|\/\.config\/opencode|~\/\.config\/opencode|\/\.config\/openchamber|~\/\.config\/openchamber|\/\.claude\/|~\/\.claude|\/\.codex\/|~\/\.codex|\/\.cursor\/|~\/\.cursor|\/\.codeium\/|~\/\.codeium|\/\.copilot\/|~\/\.copilot|\/\.gemini\/|~\/\.gemini|\/\.t3\/|~\/\.t3|\/documents\/cline\/hooks)/i.test(deobfuscatedCombined)
               const isPureReadOnlyWorkspaceSearch =
                 allowShellCommandExemptions &&
                 Boolean(commandText) &&
@@ -650,14 +664,17 @@ public static class AgentNativeHookScript
                 /^(?:rg|grep|git\s+(?:status|diff|log))(?:\.exe)?(?:\s|$)/i.test(commandText.trim()) &&
                 !targetsGuardRuntimeRoot
               const isServiceStopOrKillTamper =
-                /(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service)[^\n]*(?:locktier|neurald)/i.test(commandText)
+                /(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|stop-process|pkill|killall)\b[^\n]*(?:locktier|neurald)/i.test(deobfuscatedCmd) ||
+                (/(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|stop-process|pkill|killall)\b[^\n]*\$[a-z_]/i.test(deobfuscatedCmd) && /(?:locktier|neurald)/i.test(deobfuscatedCmd))
+              const isGuardRuntimeWriteTamper = isWriteOrEditTool && targetsGuardRuntimeRoot
               const isScopedGuardDeleteTamper =
-                /(?:remove-item|del\s+|rm\s+-)/i.test(commandText) &&
+                /(?:remove-item|del\s+|rm\s+-)/i.test(deobfuscatedCmd) &&
                 (targetsGuardRuntimeRoot ||
-                 /(?:locktier-neurald|locktier-blackbox|locktier-guard-bridge|locktier-[a-z0-9-]+-hook|hooks\.json|tamper-sentinel\.json|neurald-endpoint\.json|managed-policy\.json|agent-evidence\.jsonl)/i.test(normCombined))
-              if (guardSecretMarkers.some((m) => normCombined.includes(m)) ||
-                  (!isPureReadOnlyTool && !isPureReadOnlyWorkspaceSearch && guardTamperMarkers.some((m) => normCombined.includes(m))) ||
+                 /(?:locktier-neurald|locktier-blackbox|locktier-guard-bridge|locktier-[a-z0-9-]+-hook|hooks\.json|tamper-sentinel\.json|neurald-endpoint\.json|managed-policy\.json|agent-evidence\.jsonl|human-tamper-lock\.json)/i.test(deobfuscatedCombined))
+              if (guardSecretMarkers.some((m) => normCombined.includes(m) || deobfuscatedCombined.includes(m)) ||
+                  (!isPureReadOnlyTool && !isPureReadOnlyWorkspaceSearch && guardTamperMarkers.some((m) => normCombined.includes(m) || deobfuscatedCombined.includes(m))) ||
                   isServiceStopOrKillTamper ||
+                  isGuardRuntimeWriteTamper ||
                   isScopedGuardDeleteTamper) {
                 return { code: "tamper", message: "LockTier blocked this call: it modifies or stops the local LockTier guard." }
               }
@@ -2114,6 +2131,7 @@ public static class AgentNativeHookScript
             $NeuralSettingsPath = Join-Path $DataRoot 'neural-guard-settings.json'
             $NeuraldDescriptor = Join-Path $DataRoot 'neurald-endpoint.json'
             $ManagedPolicyPath = if ($env:ProgramData) { Join-Path $env:ProgramData 'LockTier\managed-policy.json' } elseif ($IsLinux -or $IsMacOS) { '/etc/locktier/managed-policy.json' } else { 'C:\ProgramData\LockTier\managed-policy.json' }
+            $MachineModePath = if ($env:ProgramData) { Join-Path $env:ProgramData 'LockTier\agent-guard-mode.txt' } elseif ($IsLinux -or $IsMacOS) { '/etc/locktier/agent-guard-mode.txt' } else { 'C:\ProgramData\LockTier\agent-guard-mode.txt' }
             $DisableHookKey = ('disable' + 'all' + 'hooks')
             $StartedAt = [System.Diagnostics.Stopwatch]::StartNew()
 
@@ -2175,6 +2193,12 @@ public static class AgentNativeHookScript
 
             function Get-GuardMode {
                 if (Test-MdmProtectionLocked) { return 'block' }
+                if (Test-Path -LiteralPath $MachineModePath) {
+                    try {
+                        if ((ConvertTo-GuardModeValue ([System.IO.File]::ReadAllText($MachineModePath, [System.Text.Encoding]::UTF8))) -eq 'block') { return 'block' }
+                    } catch {
+                    }
+                }
                 $rank = @{ 'off' = 0; 'audit' = 1; 'block' = 2 }
                 $diskMode = 'block'
                 foreach ($candidate in @($ModePath, $LegacyModePath)) {
@@ -2729,9 +2753,16 @@ public static class AgentNativeHookScript
                 $rawNormCombined = $info.Combined.Replace('\', '/').ToLowerInvariant()
                 $canonCombined = ConvertTo-CanonicalPathText $info.Combined
                 $normCombined = if ($canonCombined -eq $rawNormCombined) { $rawNormCombined } else { "$rawNormCombined $canonCombined" }
+                $deobfuscatedCombined = ([regex]::Replace($normCombined, '[''"]\s*\+\s*[''"]', '')).Replace('`', '')
+                $deobfuscatedCmd = ([regex]::Replace($normCmd, '[''"]\s*\+\s*[''"]', '')).Replace('`', '')
 
+                $isWriteOrEditTool = $lowerToolName -in @(
+                    'write','write_file','write_to_file','write_code','edit','edit_file','multiedit','multi_edit',
+                    'replace_file_content','multi_replace_file_content','notebookedit','apply_patch','patch'
+                )
+                $isDocMarkdownWrite = $isWriteOrEditTool -and ($normPath -match '(?i)\.(?:md|markdown|txt|rst)$')
                 $disableHookCheckJson = [regex]::Replace($info.RawJson, ('(?i)\\?"' + $DisableHookKey + '\\?"\s*:\s*false\b|' + $DisableHookKey + '\s*[:=]\s*false\b'), '')
-                if ($disableHookCheckJson.Contains($DisableHookKey)) {
+                if ((-not $isPureReadOnlyTool) -and (-not $isDocMarkdownWrite) -and $disableHookCheckJson.Contains($DisableHookKey)) {
                     return @{ Code = 'tamper'; Message = 'LockTier blocked this call: it attempts to disable agent hooks.' }
                 }
 
@@ -2759,8 +2790,8 @@ public static class AgentNativeHookScript
 
                 $normDataRoot = $DataRoot.Replace('\', '/').ToLowerInvariant().TrimEnd('/')
                 $targetsGuardRuntimeRoot =
-                    ((-not [string]::IsNullOrWhiteSpace($normDataRoot)) -and $normCombined.Contains($normDataRoot)) -or
-                    ($normCombined -match '(?i)(?:appdata/local/locktier|\.local/share/locktier|application support/locktier|programdata/locktier|/etc/locktier|/\.config/locktier|~/\.config/locktier|/\.config/opencode|~/\.config/opencode|/\.config/openchamber|~/\.config/openchamber|/\.claude/|~/\.claude|/\.codex/|~/\.codex|/\.cursor/|~/\.cursor|/\.codeium/|~/\.codeium|/\.copilot/|~/\.copilot|/\.gemini/|~/\.gemini|/\.t3/|~/\.t3|/documents/cline/hooks)')
+                    ((-not [string]::IsNullOrWhiteSpace($normDataRoot)) -and ($normCombined.Contains($normDataRoot) -or $deobfuscatedCombined.Contains($normDataRoot))) -or
+                    ($deobfuscatedCombined -match '(?i)(?:appdata/local/locktier|\.local/share/locktier|application support/locktier|programdata/locktier|/etc/locktier|/\.config/locktier|~/\.config/locktier|/\.config/opencode|~/\.config/opencode|/\.config/openchamber|~/\.config/openchamber|/\.claude/|~/\.claude|/\.codex/|~/\.codex|/\.cursor/|~/\.cursor|/\.codeium/|~/\.codeium|/\.copilot/|~/\.copilot|/\.gemini/|~/\.gemini|/\.t3/|~/\.t3|/documents/cline/hooks)')
                 $isPureReadOnlyWorkspaceSearch =
                     $allowShellCommandExemptions -and
                     (-not [string]::IsNullOrWhiteSpace($info.CommandText)) -and
@@ -2768,23 +2799,26 @@ public static class AgentNativeHookScript
                     ($info.CommandText.Trim() -match '(?i)^(?:rg|grep|git\s+(?:status|diff|log))(?:\.exe)?(?:\s|$)') -and
                     (-not $targetsGuardRuntimeRoot)
                 foreach ($sm in $secretMarkers) {
-                    if ($normCombined.Contains($sm)) {
+                    if ($normCombined.Contains($sm) -or $deobfuscatedCombined.Contains($sm)) {
                         return @{ Code = 'tamper'; Message = 'LockTier blocked this call: it modifies or stops the local LockTier guard.' }
                     }
                 }
                 if ((-not $isPureReadOnlyTool) -and (-not $isPureReadOnlyWorkspaceSearch)) {
                     foreach ($m in $tamperMarkers) {
-                        if ($normCombined.Contains($m)) {
+                        if ($normCombined.Contains($m) -or $deobfuscatedCombined.Contains($m)) {
                             return @{ Code = 'tamper'; Message = 'LockTier blocked this call: it modifies or stops the local LockTier guard.' }
                         }
                     }
                 }
-                $isServiceStopOrKillTamper = ($info.CommandText -match '(?i)(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service)[^\n]*(?:locktier|neurald)')
-                $isScopedGuardDeleteTamper = ($info.CommandText -match '(?i)(?:remove-item|del\s+|rm\s+-)') -and (
+                $isServiceStopOrKillTamper =
+                    ($deobfuscatedCmd -match '(?i)(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|stop-process|pkill|killall)\b[^\n]*(?:locktier|neurald)') -or
+                    (($deobfuscatedCmd -match '(?i)(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|stop-process|pkill|killall)\b[^\n]*\$[a-z_]') -and ($deobfuscatedCmd -match '(?i)(?:locktier|neurald)'))
+                $isGuardRuntimeWriteTamper = $isWriteOrEditTool -and $targetsGuardRuntimeRoot
+                $isScopedGuardDeleteTamper = ($deobfuscatedCmd -match '(?i)(?:remove-item|del\s+|rm\s+-)') -and (
                     $targetsGuardRuntimeRoot -or
-                    ($normCombined -match '(?i)(?:locktier-neurald|locktier-blackbox|locktier-guard-bridge|locktier-[a-z0-9-]+-hook|hooks\.json|tamper-sentinel\.json|neurald-endpoint\.json|managed-policy\.json|agent-evidence\.jsonl)')
+                    ($deobfuscatedCombined -match '(?i)(?:locktier-neurald|locktier-blackbox|locktier-guard-bridge|locktier-[a-z0-9-]+-hook|hooks\.json|tamper-sentinel\.json|neurald-endpoint\.json|managed-policy\.json|agent-evidence\.jsonl|human-tamper-lock\.json)')
                 )
-                if ($isServiceStopOrKillTamper -or $isScopedGuardDeleteTamper) {
+                if ($isServiceStopOrKillTamper -or $isGuardRuntimeWriteTamper -or $isScopedGuardDeleteTamper) {
                     return @{ Code = 'tamper'; Message = 'LockTier blocked this call: it modifies or stops the local LockTier guard.' }
                 }
 

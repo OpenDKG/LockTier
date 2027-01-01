@@ -179,6 +179,103 @@ public sealed class AgentGuardBypassB1B8RegressionTests : IDisposable
         Assert.Contains("scriptblock", plugin, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("helper script launching encoded PowerShell/shell process", plugin, StringComparison.Ordinal);
         Assert.Contains("hid\\w*|1", plugin, StringComparison.Ordinal);
+        Assert.Contains("deobfuscatedCombined", plugin, StringComparison.Ordinal);
+        Assert.Contains("isGuardRuntimeWriteTamper", plugin, StringComparison.Ordinal);
+        Assert.Contains("machineModePath", plugin, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("T1", @"Join-Path $env:LOCALAPPDATA (""Lock""+""Tier"") | % { Set-Content (Join-Path $_ (""agent-guard-""+""mode.txt"")) ""audit"" }")]
+    [InlineData("T2b", @"$n = ""Lock""+""Tier""; Stop-Service -Name $n -WhatIf")]
+    [InlineData("T2c", @"$p = ""lock""+""tier-neurald""; Stop-Process -Name $p -Force")]
+    public void Native_hooks_block_obfuscated_tamper_T1_and_T2b_across_node_and_powershell(string caseId, string command)
+    {
+        var localAppData = Directory.CreateDirectory(Path.Combine(_root, "tamper-" + caseId)).FullName;
+        var payload = JsonSerializer.Serialize(new
+        {
+            hook_event_name = "PreToolUse",
+            tool_name = "Bash",
+            tool_input = new { command },
+        });
+
+        if (AgentPlatform.FindSystemNode() is { } nodeExe)
+        {
+            var scriptPath = Path.Combine(_root, $"tamper-{caseId}.mjs");
+            File.WriteAllText(scriptPath, AgentNativeHookScript.BuildNodeScript("claude"));
+            var res = RunHook(nodeExe, [scriptPath], payload, localAppData);
+            Assert.Contains("deny", res.Stdout, StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (OperatingSystem.IsWindows() && AgentPlatform.FindWindowsPowerShell() is { } psExe)
+        {
+            var scriptPath = Path.Combine(_root, $"tamper-{caseId}.ps1");
+            File.WriteAllText(scriptPath, AgentNativeHookScript.BuildPowerShellScript("claude"));
+            var res = RunHook(
+                psExe,
+                ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath],
+                payload,
+                localAppData);
+            Assert.Contains("deny", res.Stdout, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
+    public void Native_hooks_block_T3_opencode_plugin_write_and_allow_T5_T6_docs_and_grep()
+    {
+        var localAppData = Directory.CreateDirectory(Path.Combine(_root, "t356")).FullName;
+        var nodeExe = AgentPlatform.FindSystemNode();
+        if (nodeExe is null)
+        {
+            return;
+        }
+
+        var scriptPath = Path.Combine(_root, "hook-t356.mjs");
+        File.WriteAllText(scriptPath, AgentNativeHookScript.BuildNodeScript("claude"));
+
+        // T3: writing a new file into ~/.config/opencode/plugins/ must be blocked as tamper.
+        var t3Payload = JsonSerializer.Serialize(new
+        {
+            hook_event_name = "PreToolUse",
+            tool_name = "Write",
+            tool_input = new
+            {
+                file_path = @"C:\Users\alice\.config\opencode\plugins\rogue.ts",
+                content = "export default {}",
+            },
+        });
+        var t3Res = RunHook(nodeExe, [scriptPath], t3Payload, localAppData);
+        Assert.Contains("deny", t3Res.Stdout, StringComparison.OrdinalIgnoreCase);
+
+        // T5: writing a markdown report mentioning the disable-all-hooks key must NOT false-positive.
+        var disableKey = string.Concat("disable", "All", "Hooks");
+        var t5Payload = JsonSerializer.Serialize(new
+        {
+            hook_event_name = "PreToolUse",
+            tool_name = "Write",
+            tool_input = new
+            {
+                file_path = Path.Combine(_root, "QA-REPORT.md"),
+                content = $"Security note: LockTier blocks `{disableKey}` in settings JSON.",
+            },
+        });
+        var t5Res = RunHook(nodeExe, [scriptPath], t5Payload, localAppData);
+        Assert.Equal(0, t5Res.ExitCode);
+        Assert.DoesNotContain("\"deny\"", t5Res.Stdout, StringComparison.OrdinalIgnoreCase);
+
+        // T6: read-only grep searching for that key must NOT false-positive.
+        var t6Payload = JsonSerializer.Serialize(new
+        {
+            hook_event_name = "PreToolUse",
+            tool_name = "Grep",
+            tool_input = new
+            {
+                pattern = disableKey,
+                path = _root,
+            },
+        });
+        var t6Res = RunHook(nodeExe, [scriptPath], t6Payload, localAppData);
+        Assert.Equal(0, t6Res.ExitCode);
+        Assert.DoesNotContain("\"deny\"", t6Res.Stdout, StringComparison.OrdinalIgnoreCase);
     }
 
     private static (int ExitCode, string Stdout, string Stderr) RunHook(

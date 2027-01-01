@@ -471,6 +471,9 @@ public sealed class OpenCodeProtection
             const managedPolicyPath = process.platform === "win32"
               ? join(process.env.PROGRAMDATA || "C:\\ProgramData", "LockTier", "managed-policy.json")
               : "/etc/locktier/managed-policy.json"
+            const machineModePath = process.platform === "win32"
+              ? join(process.env.PROGRAMDATA || "C:\\ProgramData", "LockTier", "agent-guard-mode.txt")
+              : "/etc/locktier/agent-guard-mode.txt"
             const disableHookKey = ["disable", "all", "hooks"].join("")
 
             function detectHostFramework() {
@@ -545,6 +548,10 @@ public sealed class OpenCodeProtection
 
             function getGuardMode() {
               if (isMdmProtectionLocked()) return "block"
+              try {
+                if (parseGuardModeValue(readFileSync(machineModePath, "utf8")) === "block") return "block"
+              } catch {
+              }
               const rank = { off: 0, audit: 1, block: 2 }
               let diskMode = "block"
               for (const candidate of [modePath, legacyModePath]) {
@@ -973,10 +980,16 @@ public sealed class OpenCodeProtection
               const rawNormCombined = (combined || "").replace(/\\/g, "/").toLowerCase()
               const canonCombined = canonicalizePathText(combined || "")
               const normCombined = canonCombined === rawNormCombined ? rawNormCombined : (rawNormCombined + " " + canonCombined)
+              const deobfuscatedCombined = normCombined.replace(/["']\s*\+\s*["']/g, "").replace(/`/g, "")
+              const deobfuscatedCmd = normCmd.replace(/["']\s*\+\s*["']/g, "").replace(/`/g, "")
               const rawJson = (() => { try { return JSON.stringify(args).toLowerCase() } catch { return "" } })()
 
+              const isWriteOrEditTool =
+                /^(?:write|write_file|write_to_file|write_code|edit|edit_file|multiedit|multi_edit|replace_file_content|multi_replace_file_content|notebookedit|apply_patch|patch)$/.test(lowerToolName)
+              const isDocMarkdownWrite =
+                isWriteOrEditTool && /\.(?:md|markdown|txt|rst)$/i.test(normPath)
               const disableHookCheckJson = rawJson.replace(new RegExp(`\\\\?"${disableHookKey}\\\\?"\\s*:\\s*false\\b|${disableHookKey}\\s*[:=]\\s*false\\b`, "gi"), "")
-              if (disableHookCheckJson.includes(disableHookKey)) {
+              if (!isPureReadOnlyTool && !isDocMarkdownWrite && disableHookCheckJson.includes(disableHookKey)) {
                 return { code: "tamper", message: "LockTier blocked this call: it attempts to disable agent hooks." }
               }
 
@@ -1032,8 +1045,8 @@ public sealed class OpenCodeProtection
               const allowShellCommandExemptions = !hasExplicitFilePaths && !isNonPaymentFileOrSearchTool
               const normDataRoot = dataDir.replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "")
               const targetsGuardRuntimeRoot =
-                (normDataRoot && normCombined.includes(normDataRoot)) ||
-                /(?:appdata\/local\/locktier|\.local\/share\/locktier|application support\/locktier|programdata\/locktier|\/etc\/locktier|\/\.config\/locktier|~\/\.config\/locktier|\/\.config\/opencode|~\/\.config\/opencode|\/\.config\/openchamber|~\/\.config\/openchamber|\/\.claude\/|~\/\.claude|\/\.codex\/|~\/\.codex|\/\.cursor\/|~\/\.cursor|\/\.codeium\/|~\/\.codeium|\/\.copilot\/|~\/\.copilot|\/\.gemini\/|~\/\.gemini|\/\.t3\/|~\/\.t3|\/documents\/cline\/hooks)/i.test(normCombined)
+                (normDataRoot && (normCombined.includes(normDataRoot) || deobfuscatedCombined.includes(normDataRoot))) ||
+                /(?:appdata\/local\/locktier|\.local\/share\/locktier|application support\/locktier|programdata\/locktier|\/etc\/locktier|\/\.config\/locktier|~\/\.config\/locktier|\/\.config\/opencode|~\/\.config\/opencode|\/\.config\/openchamber|~\/\.config\/openchamber|\/\.claude\/|~\/\.claude|\/\.codex\/|~\/\.codex|\/\.cursor\/|~\/\.cursor|\/\.codeium\/|~\/\.codeium|\/\.copilot\/|~\/\.copilot|\/\.gemini\/|~\/\.gemini|\/\.t3\/|~\/\.t3|\/documents\/cline\/hooks)/i.test(deobfuscatedCombined)
               const isPureReadOnlyWorkspaceSearch =
                 allowShellCommandExemptions &&
                 Boolean(commandText) &&
@@ -1041,14 +1054,17 @@ public sealed class OpenCodeProtection
                 /^(?:rg|grep|git\s+(?:status|diff|log))(?:\.exe)?(?:\s|$)/i.test(commandText.trim()) &&
                 !targetsGuardRuntimeRoot
               const isServiceStopOrKillTamper =
-                /(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service)[^\n]*(?:locktier|neurald)/i.test(commandText)
+                /(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|stop-process|pkill|killall)\b[^\n]*(?:locktier|neurald)/i.test(deobfuscatedCmd) ||
+                (/(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|stop-process|pkill|killall)\b[^\n]*\$[a-z_]/i.test(deobfuscatedCmd) && /(?:locktier|neurald)/i.test(deobfuscatedCmd))
+              const isGuardRuntimeWriteTamper = isWriteOrEditTool && targetsGuardRuntimeRoot
               const isScopedGuardDeleteTamper =
-                /(?:remove-item|del\s+|rm\s+-)/i.test(commandText) &&
+                /(?:remove-item|del\s+|rm\s+-)/i.test(deobfuscatedCmd) &&
                 (targetsGuardRuntimeRoot ||
-                 /(?:locktier-neurald|locktier-blackbox|locktier-guard-bridge|locktier-[a-z0-9-]+-hook|hooks\.json|tamper-sentinel\.json|neurald-endpoint\.json|managed-policy\.json|agent-evidence\.jsonl)/i.test(normCombined))
-              if (guardSecretMarkers.some((m) => normCombined.includes(m)) ||
-                  (!isPureReadOnlyTool && !isPureReadOnlyWorkspaceSearch && guardTamperMarkers.some((m) => normCombined.includes(m))) ||
+                 /(?:locktier-neurald|locktier-blackbox|locktier-guard-bridge|locktier-[a-z0-9-]+-hook|hooks\.json|tamper-sentinel\.json|neurald-endpoint\.json|managed-policy\.json|agent-evidence\.jsonl|human-tamper-lock\.json)/i.test(deobfuscatedCombined))
+              if (guardSecretMarkers.some((m) => normCombined.includes(m) || deobfuscatedCombined.includes(m)) ||
+                  (!isPureReadOnlyTool && !isPureReadOnlyWorkspaceSearch && guardTamperMarkers.some((m) => normCombined.includes(m) || deobfuscatedCombined.includes(m))) ||
                   isServiceStopOrKillTamper ||
+                  isGuardRuntimeWriteTamper ||
                   isScopedGuardDeleteTamper) {
                 return { code: "tamper", message: "LockTier blocked this call: it modifies or stops the local LockTier guard." }
               }
