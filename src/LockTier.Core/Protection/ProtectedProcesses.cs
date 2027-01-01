@@ -197,6 +197,7 @@ public static class ProtectedProcesses
     }
 
     [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false, CharSet = CharSet.Unicode)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern int WinVerifyTrust(nint hwnd, ref Guid pgActionID, ref WinTrustData pWVTData);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]

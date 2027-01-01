@@ -143,7 +143,7 @@ public sealed class LockTierGatewayEngine : IDisposable
         ("OPENDKG-TOKEN", "OpenDKG Access Token", new Regex(@"\bopd_[A-Za-z0-9_-]{16,}\b", RegexOptions.Compiled, RegexTimeout)),
         ("TELEGRAM-BOT-TOKEN", "Telegram Bot Token", new Regex(@"\b\d{8,11}:AA[A-Za-z0-9_-]{33}\b", RegexOptions.NonBacktracking, RegexTimeout)),
         ("JWT-TOKEN", "JWT Token", new Regex(@"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b", RegexOptions.Compiled, RegexTimeout)),
-        ("DB-CONNECTION-STRING", "Database Connection String", new Regex(@"(?i)\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|amqp|mssql)://[^:\s/'""\\]+:[^@\s'""\\]{4,}@[^\s'""\\]+", RegexOptions.Compiled, RegexTimeout)),
+        ("DB-CONNECTION-STRING", "Database Connection String", new Regex(@"(?i)\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|rediss?|amqp|mssql)://[^:\s/'""\\]+:[^@\s'""\\]{4,}@[^\s'""\\]+", RegexOptions.Compiled, RegexTimeout)),
         ("BEARER-TOKEN", "Authorization Bearer Token", new Regex(@"(?i)\bAuthorization\s*:\s*Bearer\s+[A-Za-z0-9._-]{20,}", RegexOptions.Compiled, RegexTimeout)),
         ("HARDCODED-SECRET", "Hardcoded Password / Secret", new Regex(@"(?i)\b(?:DB_PASSWORD|DATABASE_PASSWORD|API_SECRET|CLIENT_SECRET|JWT_SECRET|APP_SECRET)\s*[:=]\s*(?:\\""[^\s'""#\\]{8,}\\""|'[^\s'""#\\]{8,}'|""[^\s'""#\\]{8,}""|[^\s'""#\\&]{8,})", RegexOptions.NonBacktracking, RegexTimeout)),
     ];

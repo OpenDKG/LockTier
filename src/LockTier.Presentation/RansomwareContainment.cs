@@ -317,7 +317,7 @@ public static class RansomwareContainment
             {
                 cbStruct = (uint)Marshal.SizeOf<WinTrustData>(),
                 dwUIChoice = 2, // WTD_UI_NONE
-                fdwRevocationChecks = 0, // WTD_REVOKE_NONE
+                fdwRevocationChecks = 1, // WTD_REVOKE_WHOLECHAIN (cache-only via dwProvFlags)
                 dwUnionChoice = 1, // WTD_CHOICE_FILE
                 pFile = pFileInfo,
                 dwStateAction = 0, // WTD_STATEACTION_IGNORE
@@ -358,71 +358,83 @@ public static class RansomwareContainment
             }
 
             using var handle = File.OpenHandle(executablePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            var rawHandle = handle.DangerousGetHandle();
-
-            uint hashSize = 0;
-            _ = CryptCATAdminCalcHashFromFileHandle2(hCatAdmin, rawHandle, ref hashSize, null, 0);
-            if (hashSize == 0 || hashSize > 128)
+            var handleAddedRef = false;
+            try
             {
-                return false;
+                handle.DangerousAddRef(ref handleAddedRef);
+                var rawHandle = handle.DangerousGetHandle();
+
+                uint hashSize = 0;
+                _ = CryptCATAdminCalcHashFromFileHandle2(hCatAdmin, rawHandle, ref hashSize, null, 0);
+                if (hashSize == 0 || hashSize > 128)
+                {
+                    return false;
+                }
+
+                var hashBytes = new byte[hashSize];
+                if (!CryptCATAdminCalcHashFromFileHandle2(hCatAdmin, rawHandle, ref hashSize, hashBytes, 0))
+                {
+                    return false;
+                }
+
+                hCatInfo = CryptCATAdminEnumCatalogFromHash(hCatAdmin, hashBytes, hashSize, 0, nint.Zero);
+                if (hCatInfo == nint.Zero)
+                {
+                    return false;
+                }
+
+                var catalogInfo = new CatalogInfo { cbStruct = (uint)Marshal.SizeOf<CatalogInfo>() };
+                if (!CryptCATCatalogInfoFromContext(hCatInfo, ref catalogInfo, 0) ||
+                    string.IsNullOrWhiteSpace(catalogInfo.wszCatalogFile))
+                {
+                    return false;
+                }
+
+                var memberTag = Convert.ToHexString(hashBytes);
+                pCatalogPath = Marshal.StringToCoTaskMemUni(catalogInfo.wszCatalogFile);
+                pMemberTag = Marshal.StringToCoTaskMemUni(memberTag);
+                pMemberFilePath = Marshal.StringToCoTaskMemUni(executablePath);
+                pHash = Marshal.AllocCoTaskMem(hashBytes.Length);
+                Marshal.Copy(hashBytes, 0, pHash, hashBytes.Length);
+
+                var wtCatInfo = new WinTrustCatalogInfo
+                {
+                    cbStruct = (uint)Marshal.SizeOf<WinTrustCatalogInfo>(),
+                    dwCatalogVersion = 0,
+                    pcwszCatalogFilePath = pCatalogPath,
+                    pcwszMemberTag = pMemberTag,
+                    pcwszMemberFilePath = pMemberFilePath,
+                    hMemberFile = rawHandle,
+                    pbCalculatedFileHash = pHash,
+                    cbCalculatedFileHash = hashSize,
+                    pcCatalogContext = nint.Zero,
+                    hCatAdmin = hCatAdmin,
+                };
+
+                pCatInfo = Marshal.AllocCoTaskMem(Marshal.SizeOf<WinTrustCatalogInfo>());
+                Marshal.StructureToPtr(wtCatInfo, pCatInfo, false);
+
+                var data = new WinTrustData
+                {
+                    cbStruct = (uint)Marshal.SizeOf<WinTrustData>(),
+                    dwUIChoice = 2, // WTD_UI_NONE
+                    fdwRevocationChecks = 1, // WTD_REVOKE_WHOLECHAIN (cache-only via dwProvFlags)
+                    dwUnionChoice = 2, // WTD_CHOICE_CATALOG
+                    pFile = pCatInfo,
+                    dwStateAction = 0, // WTD_STATEACTION_IGNORE
+                    dwProvFlags = 0x00001000, // WTD_CACHE_ONLY_URL_RETRIEVAL
+                };
+
+                var action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE"); // WINTRUST_ACTION_GENERIC_VERIFY_V2
+                return WinVerifyTrust(nint.Zero, ref action, ref data) == 0;
             }
-
-            var hashBytes = new byte[hashSize];
-            if (!CryptCATAdminCalcHashFromFileHandle2(hCatAdmin, rawHandle, ref hashSize, hashBytes, 0))
+            finally
             {
-                return false;
+                if (handleAddedRef)
+                {
+                    handle.DangerousRelease();
+                }
             }
-
-            hCatInfo = CryptCATAdminEnumCatalogFromHash(hCatAdmin, hashBytes, hashSize, 0, nint.Zero);
-            if (hCatInfo == nint.Zero)
-            {
-                return false;
-            }
-
-            var catalogInfo = new CatalogInfo { cbStruct = (uint)Marshal.SizeOf<CatalogInfo>() };
-            if (!CryptCATCatalogInfoFromContext(hCatInfo, ref catalogInfo, 0) ||
-                string.IsNullOrWhiteSpace(catalogInfo.wszCatalogFile))
-            {
-                return false;
-            }
-
-            var memberTag = Convert.ToHexString(hashBytes);
-            pCatalogPath = Marshal.StringToCoTaskMemUni(catalogInfo.wszCatalogFile);
-            pMemberTag = Marshal.StringToCoTaskMemUni(memberTag);
-            pMemberFilePath = Marshal.StringToCoTaskMemUni(executablePath);
-            pHash = Marshal.AllocCoTaskMem(hashBytes.Length);
-            Marshal.Copy(hashBytes, 0, pHash, hashBytes.Length);
-
-            var wtCatInfo = new WinTrustCatalogInfo
-            {
-                cbStruct = (uint)Marshal.SizeOf<WinTrustCatalogInfo>(),
-                dwCatalogVersion = 0,
-                pcwszCatalogFilePath = pCatalogPath,
-                pcwszMemberTag = pMemberTag,
-                pcwszMemberFilePath = pMemberFilePath,
-                hMemberFile = rawHandle,
-                pbCalculatedFileHash = pHash,
-                cbCalculatedFileHash = hashSize,
-                pcCatalogContext = nint.Zero,
-                hCatAdmin = hCatAdmin,
-            };
-
-            pCatInfo = Marshal.AllocCoTaskMem(Marshal.SizeOf<WinTrustCatalogInfo>());
-            Marshal.StructureToPtr(wtCatInfo, pCatInfo, false);
-
-            var data = new WinTrustData
-            {
-                cbStruct = (uint)Marshal.SizeOf<WinTrustData>(),
-                dwUIChoice = 2, // WTD_UI_NONE
-                fdwRevocationChecks = 0, // WTD_REVOKE_NONE
-                dwUnionChoice = 2, // WTD_CHOICE_CATALOG
-                pFile = pCatInfo,
-                dwStateAction = 0, // WTD_STATEACTION_IGNORE
-                dwProvFlags = 0x00001000, // WTD_CACHE_ONLY_URL_RETRIEVAL
-            };
-
-            var action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE"); // WINTRUST_ACTION_GENERIC_VERIFY_V2
-            return WinVerifyTrust(nint.Zero, ref action, ref data) == 0;
         }
         catch
         {
