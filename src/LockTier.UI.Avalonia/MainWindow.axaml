@@ -1066,6 +1066,9 @@
               </StackPanel>
             </Border>
             <controls:LockTierSelectableTextBlock Text="{Binding StatusIpcText}" Foreground="{DynamicResource LockTier.TextSecondary}" FontSize="10" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding StatusIpcText}" VerticalAlignment="Center" IsVisible="{Binding IsAdvancedMode}" />
+            <Border Background="{DynamicResource LockTier.Surface}" BorderBrush="{DynamicResource LockTier.Border}" BorderThickness="1" CornerRadius="10" Padding="7,2" ToolTip.Tip="Installed LockTier version">
+              <TextBlock Text="{Binding AppVersionText}" Foreground="{DynamicResource LockTier.TextMuted}" FontSize="9.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+            </Border>
           </StackPanel>
         </Grid>
       </Border>

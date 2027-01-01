@@ -2360,6 +2360,24 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     public ObservableCollection<AlertRecord> Alerts => AlertCenter.Items;
 
+    public string AppVersionText { get; } = ResolveAppVersionText();
+
+    private static string ResolveAppVersionText()
+    {
+        var info = typeof(ShellViewModel).Assembly
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
+            .FirstOrDefault()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(info))
+        {
+            var clean = info.Split('+', 2)[0].Trim();
+            return clean.StartsWith('v') ? clean : $"v{clean}";
+        }
+
+        var ver = typeof(ShellViewModel).Assembly.GetName().Version;
+        return ver is not null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "v1.5.6";
+    }
+
     public int UnreadAlertCount => AlertCenter.UnreadCount;
 
     public bool HasUnreadAlerts => UnreadAlertCount > 0;
