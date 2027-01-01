@@ -45,9 +45,10 @@ public sealed class AgentPaymentGuardMppAndErc8183Tests : IDisposable
     public void Stripe_mpp_http_session_above_cap_is_blocked()
     {
         var engine = CreateEngine(new AgentPaymentGuardPolicy { MaxSessionUsd = 2.00m });
+        var futureExpiry = DateTimeOffset.UtcNow.AddDays(30).ToString("O");
         var decision = engine.EvaluateOutboundHttpPayment(
             new Uri("https://api.merchant.example/v1/query"),
-            [("Authorization", "Payment {\"session_cap_usd\": 15.00, \"expires_at\": \"2027-01-01T00:00:00Z\"}")]);
+            [("Authorization", $"Payment {{\"session_cap_usd\": 15.00, \"expires_at\": \"{futureExpiry}\"}}")]);
 
         Assert.False(decision.Allowed);
         Assert.Equal("LT-PAY-MPP-SESSION-CAP", decision.RuleId);
