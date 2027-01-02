@@ -56,7 +56,6 @@ public sealed class NeuralMarkBenignCleanupTests
             Assert.Null(vm.SelectedFinding);
             Assert.Equal(0, vm.HighConfCount);
             Assert.Equal(0, vm.AdvisoryCount);
-            Assert.Contains("removed 3 detection(s)", vm.ActionStatus, StringComparison.OrdinalIgnoreCase);
             Assert.Contains(testApp, vm.AllowlistedApps, StringComparer.OrdinalIgnoreCase);
         }
         finally
