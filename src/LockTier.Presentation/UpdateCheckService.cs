@@ -65,7 +65,10 @@ public sealed class UpdateCheckService : IDisposable
         _currentVersion = NormalizeVersion(currentVersion);
         _settingsStore = settingsStore ?? new UpdateSettingsStore();
         _ownsHttpClient = httpClient is null;
-        _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        _http = httpClient ?? new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false })
+        {
+            Timeout = TimeSpan.FromSeconds(10),
+        };
         _releaseEndpoint = releaseEndpoint ?? new Uri(ProjectLinks.LatestReleaseApi, UriKind.Absolute);
         _timeProvider = timeProvider ?? TimeProvider.System;
         _pinnedSpkiBase64 = string.IsNullOrWhiteSpace(overrideReleaseSpkiBase64)
@@ -218,7 +221,7 @@ public sealed class UpdateCheckService : IDisposable
         progress?.Report(0);
         try
         {
-            using var response = await _http.GetAsync(
+            using var response = await SendGetWithValidatedRedirectsAsync(
                 asset.DownloadUri, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
             var maxBytes = asset.Size > 0 ? asset.Size : MaxInstallerBytes;
@@ -428,8 +431,23 @@ public sealed class UpdateCheckService : IDisposable
                 request.Headers.TryAddWithoutValidation("If-None-Match", _lastEtag);
             }
 
-            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-                .ConfigureAwait(false);
+            using var response = await SendWithValidatedRedirectsAsync(
+                uri =>
+                {
+                    var req = new HttpRequestMessage(HttpMethod.Get, uri);
+                    req.Headers.UserAgent.Clear();
+                    req.Headers.UserAgent.Add(new ProductInfoHeaderValue("LockTier", FormatVersion(_currentVersion)));
+                    req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+                    if (!force && !string.IsNullOrWhiteSpace(_lastEtag) && uri == _releaseEndpoint)
+                    {
+                        req.Headers.TryAddWithoutValidation("If-None-Match", _lastEtag);
+                    }
+
+                    return req;
+                },
+                _releaseEndpoint,
+                HttpCompletionOption.ResponseHeadersRead,
+                cancellationToken).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.NotModified)
             {
                 _lastCheckSucceeded = true;
@@ -617,6 +635,73 @@ public sealed class UpdateCheckService : IDisposable
         return _isUpdateAvailable;
     }
 
+    private static readonly HashSet<string> AllowedRedirectHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "github.com",
+        "api.github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "raw.githubusercontent.com",
+    };
+
+    private static bool IsAllowedRedirectTarget(Uri initialUri, Uri targetUri)
+    {
+        if (!targetUri.IsAbsoluteUri)
+        {
+            return false;
+        }
+
+        if (!string.Equals(targetUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return AllowedRedirectHosts.Contains(targetUri.Host) ||
+               string.Equals(targetUri.Host, initialUri.Host, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private Task<HttpResponseMessage> SendGetWithValidatedRedirectsAsync(
+        Uri initialUri,
+        HttpCompletionOption completionOption,
+        CancellationToken cancellationToken) =>
+        SendWithValidatedRedirectsAsync(
+            uri => new HttpRequestMessage(HttpMethod.Get, uri),
+            initialUri,
+            completionOption,
+            cancellationToken);
+
+    private async Task<HttpResponseMessage> SendWithValidatedRedirectsAsync(
+        Func<Uri, HttpRequestMessage> createRequest,
+        Uri initialUri,
+        HttpCompletionOption completionOption,
+        CancellationToken cancellationToken)
+    {
+        const int maxRedirects = 5;
+        var currentUri = initialUri;
+        for (var hop = 0; hop <= maxRedirects; hop++)
+        {
+            using var req = createRequest(currentUri);
+            var response = await _http.SendAsync(req, completionOption, cancellationToken).ConfigureAwait(false);
+            var status = (int)response.StatusCode;
+            if (status is 301 or 302 or 303 or 307 or 308 && response.Headers.Location is { } location)
+            {
+                var nextUri = location.IsAbsoluteUri ? location : new Uri(currentUri, location);
+                response.Dispose();
+                if (hop == maxRedirects || !IsAllowedRedirectTarget(initialUri, nextUri))
+                {
+                    throw new HttpRequestException($"Blocked unapproved redirect target '{nextUri}'.");
+                }
+
+                currentUri = nextUri;
+                continue;
+            }
+
+            return response;
+        }
+
+        throw new HttpRequestException("Too many redirects while contacting update endpoint.");
+    }
+
     private async Task<bool> TryCheckViaWebReleaseRedirectAsync(bool force, CancellationToken cancellationToken)
     {
         var latestWebUri = new Uri(DefaultReleasesPageUrl + "/latest", UriKind.Absolute);
@@ -767,12 +852,17 @@ public sealed class UpdateCheckService : IDisposable
             var checksumsUri = new Uri(
                 $"{DefaultReleasesPageUrl}/download/{Uri.EscapeDataString(tag)}/SHA256SUMS.txt",
                 UriKind.Absolute);
-            using var request = new HttpRequestMessage(HttpMethod.Get, checksumsUri);
-            request.Headers.UserAgent.Clear();
-            request.Headers.UserAgent.Add(new ProductInfoHeaderValue("LockTier", FormatVersion(_currentVersion)));
-
-            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-                .ConfigureAwait(false);
+            using var response = await SendWithValidatedRedirectsAsync(
+                uri =>
+                {
+                    var req = new HttpRequestMessage(HttpMethod.Get, uri);
+                    req.Headers.UserAgent.Clear();
+                    req.Headers.UserAgent.Add(new ProductInfoHeaderValue("LockTier", FormatVersion(_currentVersion)));
+                    return req;
+                },
+                checksumsUri,
+                HttpCompletionOption.ResponseHeadersRead,
+                cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 return null;
@@ -1033,7 +1123,7 @@ public sealed class UpdateCheckService : IDisposable
         string? expectedReleaseTag,
         CancellationToken cancellationToken)
     {
-        using var sumsResp = await _http.GetAsync(checksumsUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+        using var sumsResp = await SendGetWithValidatedRedirectsAsync(checksumsUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
             .ConfigureAwait(false);
         sumsResp.EnsureSuccessStatusCode();
         var sumsBytes = await ReadBoundedBytesAsync(sumsResp, MaxChecksumsBytes, cancellationToken)
@@ -1043,7 +1133,7 @@ public sealed class UpdateCheckService : IDisposable
             throw new InvalidDataException("Release SHA256SUMS.txt size is out of bounds.");
         }
 
-        using var sigResp = await _http.GetAsync(checksumsSigUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+        using var sigResp = await SendGetWithValidatedRedirectsAsync(checksumsSigUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
             .ConfigureAwait(false);
         sigResp.EnsureSuccessStatusCode();
         var sigText = await ReadBoundedStringAsync(sigResp, MaxChecksumsSignatureChars * 4, cancellationToken)

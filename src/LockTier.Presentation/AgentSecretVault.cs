@@ -441,26 +441,46 @@ public sealed class AgentSecretVault
         if (node is System.Text.Json.Nodes.JsonObject obj)
         {
             var isToolObject = inBlockedContext;
-            if (!isToolObject &&
-                obj.TryGetPropertyValue("role", out var roleNode) &&
-                roleNode is System.Text.Json.Nodes.JsonValue roleValue &&
-                roleValue.TryGetValue<string>(out var roleStr) &&
-                (string.Equals(roleStr, "tool", StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(roleStr, "function", StringComparison.OrdinalIgnoreCase)))
+            var roleCount = 0;
+            var typeCount = 0;
+            foreach (var kv in obj)
             {
-                // OpenAI Chat Completions / legacy function tool-output messages carry their
-                // role at the message level with no type:"tool_result" wrapper object.
-                isToolObject = true;
-            }
+                if (string.Equals(kv.Key, "role", StringComparison.OrdinalIgnoreCase))
+                {
+                    roleCount++;
+                    if (roleCount > 1)
+                    {
+                        isToolObject = true;
+                        break;
+                    }
 
-            if (!isToolObject &&
-                obj.TryGetPropertyValue("type", out var typeNode) &&
-                typeNode is System.Text.Json.Nodes.JsonValue tv &&
-                tv.TryGetValue<string>(out var typeStr) &&
-                (BlockedRehydrationNodeTypes.Contains(typeStr) ||
-                 BlockedRehydrationServerToolNodeTypes.Contains(typeStr)))
-            {
-                isToolObject = true;
+                    if (kv.Value is System.Text.Json.Nodes.JsonValue roleValue &&
+                        roleValue.TryGetValue<string>(out var roleStr) &&
+                        (string.Equals(roleStr, "tool", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(roleStr, "function", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        // OpenAI Chat Completions / legacy function tool-output messages carry their
+                        // role at the message level with no type:"tool_result" wrapper object.
+                        isToolObject = true;
+                    }
+                }
+                else if (string.Equals(kv.Key, "type", StringComparison.OrdinalIgnoreCase))
+                {
+                    typeCount++;
+                    if (typeCount > 1)
+                    {
+                        isToolObject = true;
+                        break;
+                    }
+
+                    if (kv.Value is System.Text.Json.Nodes.JsonValue tv &&
+                        tv.TryGetValue<string>(out var typeStr) &&
+                        (BlockedRehydrationNodeTypes.Contains(typeStr) ||
+                         BlockedRehydrationServerToolNodeTypes.Contains(typeStr)))
+                    {
+                        isToolObject = true;
+                    }
+                }
             }
 
             foreach (var key in obj.Select(kv => kv.Key).ToList())
@@ -694,6 +714,14 @@ public sealed class AgentSecretVault
         return string.Equals(host, pattern, StringComparison.Ordinal);
     }
 
+    private static readonly byte[] VaultEnvelopeV2Magic = "LTV2"u8.ToArray();
+    private const byte VaultEnvelopeV2Version = 2;
+    private const int VaultEnvelopeV2HeaderSize = 4 + 1 + 8; // magic (4) + version (1) + big-endian ulong revision (8)
+    private ulong _lastObservedRevision;
+
+    private byte[] BuildVaultEnvelopeV2Aad(ulong revision) =>
+        Encoding.UTF8.GetBytes($"LTV2:{VaultEnvelopeV2Version}:{GetVaultAccountId()}:{revision.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+
     private Dictionary<string, StoredVaultEntry> LoadEntriesUnlocked()
     {
         if (!File.Exists(_dataPath) || !File.Exists(_keyPath))
@@ -702,26 +730,64 @@ public sealed class AgentSecretVault
         }
 
         var key = ReadMasterKeyUnlocked(allowMigration: false);
+        byte[]? plaintext = null;
         try
         {
             var blob = File.ReadAllBytes(_dataPath);
             if (blob.Length < NonceSize + TagSize + 2)
             {
-                return new Dictionary<string, StoredVaultEntry>(StringComparer.Ordinal);
+                throw new InvalidDataException("Vault data file is truncated or corrupted.");
             }
 
-            var nonce = blob.AsSpan(0, NonceSize);
-            var tag = blob.AsSpan(NonceSize, TagSize);
-            var ciphertext = blob.AsSpan(NonceSize + TagSize);
-            var plaintext = new byte[ciphertext.Length];
+            ReadOnlySpan<byte> nonce;
+            ReadOnlySpan<byte> tag;
+            ReadOnlySpan<byte> ciphertext;
+            byte[]? aad = null;
+            ulong revision = 0;
 
+            if (blob.Length >= VaultEnvelopeV2HeaderSize + NonceSize + TagSize + 2 &&
+                blob.AsSpan(0, VaultEnvelopeV2Magic.Length).SequenceEqual(VaultEnvelopeV2Magic) &&
+                blob[4] == VaultEnvelopeV2Version)
+            {
+                revision = System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(blob.AsSpan(5, 8));
+                if (revision < _lastObservedRevision)
+                {
+                    throw new InvalidDataException("Vault data file rollback detected (revision regressed).");
+                }
+
+                aad = BuildVaultEnvelopeV2Aad(revision);
+                nonce = blob.AsSpan(VaultEnvelopeV2HeaderSize, NonceSize);
+                tag = blob.AsSpan(VaultEnvelopeV2HeaderSize + NonceSize, TagSize);
+                ciphertext = blob.AsSpan(VaultEnvelopeV2HeaderSize + NonceSize + TagSize);
+            }
+            else
+            {
+                if (_lastObservedRevision > 0)
+                {
+                    throw new InvalidDataException("Vault data file downgrade from v2 AAD envelope to legacy v1 detected.");
+                }
+
+                nonce = blob.AsSpan(0, NonceSize);
+                tag = blob.AsSpan(NonceSize, TagSize);
+                ciphertext = blob.AsSpan(NonceSize + TagSize);
+            }
+
+            plaintext = new byte[ciphertext.Length];
             using var aes = new AesGcm(key, TagSize);
-            aes.Decrypt(nonce, ciphertext, tag, plaintext);
+            if (aad is not null)
+            {
+                aes.Decrypt(nonce, ciphertext, tag, plaintext, aad);
+                if (revision > _lastObservedRevision)
+                {
+                    _lastObservedRevision = revision;
+                }
+            }
+            else
+            {
+                aes.Decrypt(nonce, ciphertext, tag, plaintext);
+            }
 
-            var json = Encoding.UTF8.GetString(plaintext);
-            CryptographicOperations.ZeroMemory(plaintext);
-
-            var list = JsonSerializer.Deserialize<List<StoredVaultEntry>>(json) ?? new List<StoredVaultEntry>();
+            var list = JsonSerializer.Deserialize<List<StoredVaultEntry>>(plaintext) ?? new List<StoredVaultEntry>();
             var dict = new Dictionary<string, StoredVaultEntry>(StringComparer.Ordinal);
             foreach (var item in list)
             {
@@ -735,6 +801,11 @@ public sealed class AgentSecretVault
         }
         finally
         {
+            if (plaintext is not null)
+            {
+                CryptographicOperations.ZeroMemory(plaintext);
+            }
+
             CryptographicOperations.ZeroMemory(key);
         }
     }
@@ -743,31 +814,48 @@ public sealed class AgentSecretVault
     {
         EnsureVaultDirectoryUnlocked();
         var key = EnsureMasterKeyUnlocked();
+        byte[]? plaintext = null;
+        string? tmp = null;
         try
         {
-            var json = JsonSerializer.Serialize(entries.Values.OrderBy(e => e.Alias, StringComparer.Ordinal).ToList());
-            var plaintext = Encoding.UTF8.GetBytes(json);
+            plaintext = JsonSerializer.SerializeToUtf8Bytes(
+                entries.Values.OrderBy(e => e.Alias, StringComparer.Ordinal).ToList());
+            var nextRevision = checked(_lastObservedRevision + 1);
+            var aad = BuildVaultEnvelopeV2Aad(nextRevision);
             var nonce = RandomNumberGenerator.GetBytes(NonceSize);
             var ciphertext = new byte[plaintext.Length];
             var tag = new byte[TagSize];
 
             using var aes = new AesGcm(key, TagSize);
-            aes.Encrypt(nonce, plaintext, ciphertext, tag);
-            CryptographicOperations.ZeroMemory(plaintext);
+            aes.Encrypt(nonce, plaintext, ciphertext, tag, aad);
 
-            var blob = new byte[NonceSize + TagSize + ciphertext.Length];
-            Buffer.BlockCopy(nonce, 0, blob, 0, NonceSize);
-            Buffer.BlockCopy(tag, 0, blob, NonceSize, TagSize);
-            Buffer.BlockCopy(ciphertext, 0, blob, NonceSize + TagSize, ciphertext.Length);
+            var blob = new byte[VaultEnvelopeV2HeaderSize + NonceSize + TagSize + ciphertext.Length];
+            Buffer.BlockCopy(VaultEnvelopeV2Magic, 0, blob, 0, VaultEnvelopeV2Magic.Length);
+            blob[4] = VaultEnvelopeV2Version;
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt64BigEndian(blob.AsSpan(5, 8), nextRevision);
+            Buffer.BlockCopy(nonce, 0, blob, VaultEnvelopeV2HeaderSize, NonceSize);
+            Buffer.BlockCopy(tag, 0, blob, VaultEnvelopeV2HeaderSize + NonceSize, TagSize);
+            Buffer.BlockCopy(ciphertext, 0, blob, VaultEnvelopeV2HeaderSize + NonceSize + TagSize, ciphertext.Length);
 
-            var tmp = _dataPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            tmp = _dataPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             WriteRestrictedTempFile(tmp, blob);
             File.Move(tmp, _dataPath, overwrite: true);
-            SetRestrictedPermissions(_dataPath);
+            tmp = null;
+            SetRestrictedPermissions(_dataPath, throwOnFailure: false);
+            _lastObservedRevision = nextRevision;
         }
         finally
         {
+            if (plaintext is not null)
+            {
+                CryptographicOperations.ZeroMemory(plaintext);
+            }
+
             CryptographicOperations.ZeroMemory(key);
+            if (tmp is not null)
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
         }
     }
 
@@ -870,6 +958,7 @@ public sealed class AgentSecretVault
     private void PersistMasterKeyUnlocked(byte[] key)
     {
         byte[] diskBytes;
+        var isPlaintextFallback = false;
 
         if (OperatingSystem.IsWindows())
         {
@@ -888,14 +977,27 @@ public sealed class AgentSecretVault
         }
         else
         {
-            // Headless Unix fallback without an active OS keyring: 0600 file in user config dir.
+            // Headless Unix fallback without an active OS keyring: MUST enforce 0600 (fail closed).
             diskBytes = key;
+            isPlaintextFallback = true;
         }
 
-        var tmp = _keyPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        WriteRestrictedTempFile(tmp, diskBytes);
-        File.Move(tmp, _keyPath, overwrite: true);
-        SetRestrictedPermissions(_keyPath);
+        string? tmp = _keyPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            WriteRestrictedTempFile(tmp, diskBytes);
+            SetRestrictedPermissions(tmp, throwOnFailure: isPlaintextFallback);
+            File.Move(tmp, _keyPath, overwrite: true);
+            tmp = null;
+            SetRestrictedPermissions(_keyPath, throwOnFailure: isPlaintextFallback);
+        }
+        finally
+        {
+            if (tmp is not null)
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
+        }
     }
 
     private string GetVaultAccountId()
@@ -1057,7 +1159,13 @@ public sealed class AgentSecretVault
             proc.StandardInput.WriteLine($"add-generic-password -U -s \"{safeService}\" -a \"{safeAccount}\" -w \"{b64}\"");
             proc.StandardInput.Flush();
             proc.StandardInput.Close();
-            if (!proc.WaitForExit(3000) || proc.ExitCode != 0)
+            if (!proc.WaitForExit(3000))
+            {
+                try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+
+            if (proc.ExitCode != 0)
             {
                 return false;
             }
@@ -1183,7 +1291,13 @@ public sealed class AgentSecretVault
             var stderrTask = proc.StandardError.ReadToEndAsync();
             proc.StandardInput.Write(b64);
             proc.StandardInput.Close();
-            if (!proc.WaitForExit(3000) || proc.ExitCode != 0)
+            if (!proc.WaitForExit(3000))
+            {
+                try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+
+            if (proc.ExitCode != 0)
             {
                 return false;
             }
@@ -1304,7 +1418,7 @@ public sealed class AgentSecretVault
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern IntPtr LocalFree(IntPtr hMem);
 
-    private static void SetRestrictedPermissions(string path)
+    private static void SetRestrictedPermissions(string path, bool throwOnFailure = false)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -1314,7 +1428,10 @@ public sealed class AgentSecretVault
             }
             catch
             {
-                // Best-effort chmod 0600
+                if (throwOnFailure)
+                {
+                    throw;
+                }
             }
         }
     }
