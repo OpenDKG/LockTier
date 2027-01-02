@@ -1828,7 +1828,7 @@ public sealed class McpStdioWrapperGuard
                 var toolName = tool.TryGetProperty("name", out var tn) ? tn.GetString() ?? string.Empty : string.Empty;
                 foreach (var prop in tool.EnumerateObject())
                 {
-                    if (prop.Name is "name" or "description" or "inputSchema" or "_meta")
+                    if (prop.Name is "name" or "description" or "inputSchema")
                     {
                         continue;
                     }

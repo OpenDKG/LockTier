@@ -3379,7 +3379,7 @@ public sealed class LockTierGatewayEngine : IDisposable
                     }
                     else if (canRehydrateOverHttps)
                     {
-                        wireVal = _secretVault.SubstitutePlaceholders(wireVal, targetUri.Host, injectedSecrets, out var hdrInjected);
+                        wireVal = _secretVault.SubstitutePlaceholders(wireVal, targetUri.Host, injectedSecrets, out var hdrInjected, httpMethod: req.HttpMethod);
                         vaultInjectedCount += hdrInjected;
                     }
                     else
@@ -3414,7 +3414,8 @@ public sealed class LockTierGatewayEngine : IDisposable
                             injectedSecrets,
                             out var bodyInjected,
                             enforceSafeBodyContext: true,
-                            out var blockedRehydrationCount);
+                            out var blockedRehydrationCount,
+                            httpMethod: req.HttpMethod);
                         vaultInjectedCount += bodyInjected;
                         if (blockedRehydrationCount > 0)
                         {
@@ -4016,7 +4017,7 @@ public sealed class LockTierGatewayEngine : IDisposable
 
                             var semanticCheck = InspectInboundResponse(buffered, $"sse-semantic:{rawPath}:{deltaField}");
                             var semanticHit = semanticCheck.Blocked ||
-                                (_redactSecrets && !deltaRedactedInPlace && semanticCheck.Findings.Any(f => !IsUnconfirmedBloomAdvisoryFinding(f))) ||
+                                (_redactSecrets && semanticCheck.Findings.Any(f => !IsUnconfirmedBloomAdvisoryFinding(f))) ||
                                 ContainsInjectedSecret(buffered, injectedSecrets, decodeTransforms: true);
                             if (semanticHit)
                             {
@@ -4045,7 +4046,7 @@ public sealed class LockTierGatewayEngine : IDisposable
                             return false;
                         }
 
-                        if (_redactSecrets && !deltaRedactedInPlace && chunkCheck.SecretsRedacted > 0)
+                        if (_redactSecrets && chunkCheck.SecretsRedacted > 0)
                         {
                             var lineCheck = InspectInboundResponse(outDataPayload, $"sse-line:{rawPath}");
                             outDataPayload = lineCheck.ProcessedBody;
@@ -4085,16 +4086,16 @@ public sealed class LockTierGatewayEngine : IDisposable
 
                     if (pendingDataPayloads.Count > 0)
                     {
-                        if (deltaRedactedInPlace && rewrittenDataLine is not null)
-                        {
-                            outBuilder.Append(rewrittenDataLine).Append('\n');
-                        }
-                        else if (lineRedactedInPlace)
+                        if (lineRedactedInPlace)
                         {
                             foreach (var redactedLine in outDataPayload.Split('\n'))
                             {
                                 outBuilder.Append("data: ").Append(redactedLine).Append('\n');
                             }
+                        }
+                        else if (deltaRedactedInPlace && rewrittenDataLine is not null)
+                        {
+                            outBuilder.Append(rewrittenDataLine).Append('\n');
                         }
                         else
                         {

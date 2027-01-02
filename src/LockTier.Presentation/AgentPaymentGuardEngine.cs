@@ -2348,14 +2348,18 @@ public sealed class AgentPaymentGuardEngine
                 $"Blocked ERC-8183 job '{effectiveMethod}': missing, past, or implausibly distant non-hookable expiry/deadline timestamp (funds could lock indefinitely).");
         }
 
-        if (!string.IsNullOrWhiteSpace(domainVal))
+        var host = !string.IsNullOrWhiteSpace(domainVal) ? ExtractHostOrDomain(domainVal) : string.Empty;
+        if (!string.IsNullOrEmpty(host))
         {
-            var host = ExtractHostOrDomain(domainVal);
-            if (!string.IsNullOrEmpty(host))
-            {
-                var domDecision = CheckDomainPolicy(host);
-                if (!domDecision.Allowed) return domDecision;
-            }
+            var domDecision = CheckDomainPolicy(host);
+            if (!domDecision.Allowed) return domDecision;
+        }
+        else if (_allowlistDomains.Count > 0)
+        {
+            return new PaymentGuardDecision(
+                false,
+                "LT-PAY-DOMAIN-NOT-ALLOWED",
+                $"Blocked ERC-8183 job '{effectiveMethod}': no valid merchant domain could be extracted while payment_guard.allowlist_domains is configured (fail-closed).");
         }
 
         foreach (var addr in new[] { evaluator, provider }.Concat(hookCandidates))
@@ -2430,6 +2434,36 @@ public sealed class AgentPaymentGuardEngine
         }
 
         var root = doc.RootElement;
+        var capValues = new HashSet<string>(StringComparer.Ordinal);
+        CollectX402ScalarValues(root, MppCapFieldNames, capValues, 0);
+        if (capValues.Count > 1)
+        {
+            return new PaymentGuardDecision(
+                false,
+                "LT-PAY-AMBIGUOUS-FIELDS",
+                $"Blocked conflicting Stripe MPP / Tempo spend cap fields in tool '{effectiveMethod}' (fail-closed).");
+        }
+
+        var absExpiryValues = new HashSet<string>(StringComparer.Ordinal);
+        CollectX402ScalarValues(root, MppAbsoluteExpiryFieldNames, absExpiryValues, 0);
+        if (absExpiryValues.Count > 1)
+        {
+            return new PaymentGuardDecision(
+                false,
+                "LT-PAY-AMBIGUOUS-FIELDS",
+                $"Blocked conflicting Stripe MPP / Tempo expiry fields in tool '{effectiveMethod}' (fail-closed).");
+        }
+
+        var ttlValues = new HashSet<string>(StringComparer.Ordinal);
+        CollectX402ScalarValues(root, MppTtlFieldNames, ttlValues, 0);
+        if (ttlValues.Count > 1)
+        {
+            return new PaymentGuardDecision(
+                false,
+                "LT-PAY-AMBIGUOUS-FIELDS",
+                $"Blocked conflicting Stripe MPP / Tempo TTL fields in tool '{effectiveMethod}' (fail-closed).");
+        }
+
         TryExtractFirstStringProperty(root, out var domainVal, "url", "merchant_url", "domain", "endpoint");
         TryExtractFirstScalarProperty(root, out var rawCap, MppCapFieldNames);
         TryExtractFirstScalarProperty(root, out var rawExpiry, MppAbsoluteExpiryFieldNames);
@@ -2440,6 +2474,13 @@ public sealed class AgentPaymentGuardEngine
         {
             var domDecision = CheckDomainPolicy(host);
             if (!domDecision.Allowed) return domDecision;
+        }
+        else if (_allowlistDomains.Count > 0)
+        {
+            return new PaymentGuardDecision(
+                false,
+                "LT-PAY-DOMAIN-NOT-ALLOWED",
+                $"Blocked Stripe MPP / Tempo session '{effectiveMethod}': no valid merchant domain could be extracted while payment_guard.allowlist_domains is configured (fail-closed).");
         }
 
         if (!TryParsePositiveUsdAmount(rawCap, out var sessionUsd))

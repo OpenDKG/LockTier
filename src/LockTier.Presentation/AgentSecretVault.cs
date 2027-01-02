@@ -327,12 +327,19 @@ public sealed class AgentSecretVault
                 return false;
             }
 
-            if (entry.AllowedMethods is { Length: > 0 } allowedMethods &&
-                !string.IsNullOrWhiteSpace(httpMethod) &&
-                !allowedMethods.Contains(httpMethod.Trim(), StringComparer.OrdinalIgnoreCase))
+            if (entry.AllowedMethods is { Length: > 0 } allowedMethods)
             {
-                policyDenialReason = $"Vault secret '{normalized}' does not permit HTTP method '{httpMethod.Trim().ToUpperInvariant()}'.";
-                return false;
+                if (string.IsNullOrWhiteSpace(httpMethod))
+                {
+                    policyDenialReason = $"Vault secret '{normalized}' requires an explicit HTTP method (allowed: {string.Join(", ", allowedMethods)}).";
+                    return false;
+                }
+
+                if (!allowedMethods.Contains(httpMethod.Trim(), StringComparer.OrdinalIgnoreCase))
+                {
+                    policyDenialReason = $"Vault secret '{normalized}' does not permit HTTP method '{httpMethod.Trim().ToUpperInvariant()}'.";
+                    return false;
+                }
             }
 
             // Default to headers-only rehydration for ALL secrets (including host-pinned secrets)
@@ -358,8 +365,9 @@ public sealed class AgentSecretVault
         string input,
         string? upstreamHost,
         ICollection<string>? injectedSecrets,
-        out int substitutedCount) =>
-        SubstitutePlaceholders(input, upstreamHost, injectedSecrets, out substitutedCount, enforceSafeBodyContext: false, out _);
+        out int substitutedCount,
+        string? httpMethod = null) =>
+        SubstitutePlaceholders(input, upstreamHost, injectedSecrets, out substitutedCount, enforceSafeBodyContext: false, out _, httpMethod);
 
     /// <summary>
     /// K150 (Rehydration Boundary): When <paramref name="enforceSafeBodyContext"/> is true, refuses to
@@ -373,7 +381,8 @@ public sealed class AgentSecretVault
         ICollection<string>? injectedSecrets,
         out int substitutedCount,
         bool enforceSafeBodyContext,
-        out int blockedContextCount)
+        out int blockedContextCount,
+        string? httpMethod = null)
     {
         substitutedCount = 0;
         blockedContextCount = 0;
@@ -384,7 +393,7 @@ public sealed class AgentSecretVault
 
         if (!enforceSafeBodyContext)
         {
-            return SubstituteRawText(input, upstreamHost, injectedSecrets, allowUnsafeContexts: true, out substitutedCount, out blockedContextCount);
+            return SubstituteRawText(input, upstreamHost, injectedSecrets, allowUnsafeContexts: true, out substitutedCount, out blockedContextCount, httpMethod);
         }
 
         var trimmed = input.TrimStart().TrimStart('\uFEFF');
@@ -405,7 +414,7 @@ public sealed class AgentSecretVault
             {
                 var localSub = 0;
                 var localBlocked = 0;
-                WalkJsonNodeForSafeSubstitution(rootNode, upstreamHost, injectedSecrets, inBlockedContext: false, ref localSub, ref localBlocked);
+                WalkJsonNodeForSafeSubstitution(rootNode, upstreamHost, injectedSecrets, inBlockedContext: false, ref localSub, ref localBlocked, httpMethod);
                 substitutedCount = localSub;
                 blockedContextCount = localBlocked;
                 return localSub > 0 ? rootNode.ToJsonString() : input;
@@ -417,7 +426,7 @@ public sealed class AgentSecretVault
             return input;
         }
 
-        return SubstituteRawText(input, upstreamHost, injectedSecrets, allowUnsafeContexts: false, out substitutedCount, out blockedContextCount);
+        return SubstituteRawText(input, upstreamHost, injectedSecrets, allowUnsafeContexts: false, out substitutedCount, out blockedContextCount, httpMethod);
     }
 
     private void WalkJsonNodeForSafeSubstitution(
@@ -426,7 +435,8 @@ public sealed class AgentSecretVault
         ICollection<string>? injectedSecrets,
         bool inBlockedContext,
         ref int substitutedCount,
-        ref int blockedContextCount)
+        ref int blockedContextCount,
+        string? httpMethod = null)
     {
         if (node is System.Text.Json.Nodes.JsonObject obj)
         {
@@ -470,7 +480,7 @@ public sealed class AgentSecretVault
                         continue;
                     }
 
-                    var replaced = SubstituteRawText(str, upstreamHost, injectedSecrets, allowUnsafeContexts: false, out var sub, out var blk);
+                    var replaced = SubstituteRawText(str, upstreamHost, injectedSecrets, allowUnsafeContexts: false, out var sub, out var blk, httpMethod);
                     substitutedCount += sub;
                     blockedContextCount += blk;
                     if (sub > 0)
@@ -480,7 +490,7 @@ public sealed class AgentSecretVault
                 }
                 else
                 {
-                    WalkJsonNodeForSafeSubstitution(child, upstreamHost, injectedSecrets, childBlocked, ref substitutedCount, ref blockedContextCount);
+                    WalkJsonNodeForSafeSubstitution(child, upstreamHost, injectedSecrets, childBlocked, ref substitutedCount, ref blockedContextCount, httpMethod);
                 }
             }
         }
@@ -502,7 +512,7 @@ public sealed class AgentSecretVault
                         continue;
                     }
 
-                    var replaced = SubstituteRawText(str, upstreamHost, injectedSecrets, allowUnsafeContexts: false, out var sub, out var blk);
+                    var replaced = SubstituteRawText(str, upstreamHost, injectedSecrets, allowUnsafeContexts: false, out var sub, out var blk, httpMethod);
                     substitutedCount += sub;
                     blockedContextCount += blk;
                     if (sub > 0)
@@ -512,7 +522,7 @@ public sealed class AgentSecretVault
                 }
                 else
                 {
-                    WalkJsonNodeForSafeSubstitution(item, upstreamHost, injectedSecrets, inBlockedContext, ref substitutedCount, ref blockedContextCount);
+                    WalkJsonNodeForSafeSubstitution(item, upstreamHost, injectedSecrets, inBlockedContext, ref substitutedCount, ref blockedContextCount, httpMethod);
                 }
             }
         }
@@ -524,7 +534,8 @@ public sealed class AgentSecretVault
         ICollection<string>? injectedSecrets,
         bool allowUnsafeContexts,
         out int substitutedCount,
-        out int blockedContextCount)
+        out int blockedContextCount,
+        string? httpMethod = null)
     {
         var unsafeSpans = allowUnsafeContexts
             ? null
@@ -543,7 +554,7 @@ public sealed class AgentSecretVault
             }
 
             var alias = m.Groups[1].Value.ToLowerInvariant();
-            if (TryGetSecretForHost(alias, upstreamHost, out var secret, isBodyContext: !allowUnsafeContexts, out var blockedByBodyPolicy))
+            if (TryGetSecretForHost(alias, upstreamHost, httpMethod, out var secret, isBodyContext: !allowUnsafeContexts, out var blockedByBodyPolicy, out _))
             {
                 localCount++;
                 injectedSecrets?.Add(secret);

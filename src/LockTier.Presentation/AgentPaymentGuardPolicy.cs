@@ -285,7 +285,8 @@ public sealed class PaymentSpendLedger
     private const long OneDayMs = 86_400_000L;
     private const int MaxRetainedEntries = 4096;
 
-    private static readonly ConcurrentDictionary<string, object> ProcessPathLocks = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, object> ProcessPathLocks = new(
+        OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
     private readonly string _path;
     private readonly Func<DateTimeOffset> _clock;
 
