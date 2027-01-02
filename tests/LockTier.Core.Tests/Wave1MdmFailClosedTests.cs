@@ -57,12 +57,40 @@ public sealed class Wave1MdmFailClosedTests
                 }
                 else
                 {
-                    // Wave 5 DACL hardening requires Admin/SYSTEM-only write permissions on Windows.
-                    var sec = new System.Security.AccessControl.FileSecurity();
-                    sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+                    // Wave 5 DACL hardening rejects even admin-owned files if the file OR parent
+                    // directory still inherits non-admin write ACEs from %TEMP%.
+                    Assert.Null(EnterpriseManagedPolicy.TryReadMachineDeploymentProfile(profilePath));
+
                     var admins = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid, null);
                     var system = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid, null);
                     var users = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinUsersSid, null);
+
+                    var dirSec = new System.Security.AccessControl.DirectorySecurity();
+                    dirSec.SetOwner(admins);
+                    dirSec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+                    dirSec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                        admins,
+                        System.Security.AccessControl.FileSystemRights.FullControl,
+                        System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit,
+                        System.Security.AccessControl.PropagationFlags.None,
+                        System.Security.AccessControl.AccessControlType.Allow));
+                    dirSec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                        system,
+                        System.Security.AccessControl.FileSystemRights.FullControl,
+                        System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit,
+                        System.Security.AccessControl.PropagationFlags.None,
+                        System.Security.AccessControl.AccessControlType.Allow));
+                    dirSec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                        users,
+                        System.Security.AccessControl.FileSystemRights.ReadAndExecute,
+                        System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit,
+                        System.Security.AccessControl.PropagationFlags.None,
+                        System.Security.AccessControl.AccessControlType.Allow));
+                    new DirectoryInfo(dir).SetAccessControl(dirSec);
+
+                    var sec = new System.Security.AccessControl.FileSecurity();
+                    sec.SetOwner(admins);
+                    sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
                     sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(admins, System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
                     sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(system, System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
                     sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(users, System.Security.AccessControl.FileSystemRights.ReadAndExecute, System.Security.AccessControl.AccessControlType.Allow));
