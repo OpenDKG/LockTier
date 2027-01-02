@@ -59,7 +59,7 @@ internal static class Program
             "attest" => RunAttestCommand(rest),
             "license-info" => RunLicenseInfo(rest),
             "diagnostics" => RunDiagnosticsCommand(rest),
-            "remove-hooks" => RunRemoveHooks(),
+            "remove-hooks" => RunRemoveHooks(rest),
             _ => UnknownCommand(args[0]),
         };
     }
@@ -250,7 +250,7 @@ internal static class Program
         return hasError ? 3 : 0;
     }
 
-    private static int RunRemoveHooks()
+    private static int RunRemoveHooks(string[] args)
     {
         var license = LockTierLicenseVerifier.LoadFromMachineOrEnvironment();
         var managedPolicy = EnterpriseManagedPolicy.Load(license);
@@ -258,6 +258,26 @@ internal static class Program
         {
             Console.Error.WriteLine("[ERROR] Refusing to remove LockTier AI agent hooks while Enterprise Managed Policy (lockProtectionOn) is active.");
             return 2;
+        }
+
+        var tamperLock = new LockTier.Core.HumanTamperLockStore();
+        if (tamperLock.IsEnabled())
+        {
+            string? humanCode = null;
+            for (var i = 0; i < args.Length; i++)
+            {
+                if (string.Equals(args[i], "--human-code", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    humanCode = args[i + 1];
+                    break;
+                }
+            }
+
+            if (!tamperLock.AuthorizeSensitiveAction(humanCode))
+            {
+                Console.Error.WriteLine("[LOCKED] Cannot remove LockTier AI agent hooks: Human Tamper Lock is enabled. Issue a 60s override code in the LockTier GUI and pass --human-code <code>.");
+                return 2;
+            }
         }
 
         try

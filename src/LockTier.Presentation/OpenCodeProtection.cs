@@ -1056,14 +1056,14 @@ public sealed class OpenCodeProtection
                 /^(?:rg|grep|git\s+(?:status|diff|log))(?:\.exe)?(?:\s|$)/i.test(commandText.trim()) &&
                 !targetsGuardRuntimeRoot
               const isServiceStopOrKillTamper =
-                /(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|stop-process|pkill|killall)\b[^\n]*(?:locktier|neurald)/i.test(deobfuscatedCmd) ||
-                (/(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|stop-process|pkill|killall)\b[^\n]*\$[a-z_]/i.test(deobfuscatedCmd) && /(?:locktier|neurald)/i.test(deobfuscatedCmd))
+                /(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|stop-process|\b(?:spps|spsv|pkill|killall|kill)\b)\b[^\n]*(?:locktier|neurald)/i.test(deobfuscatedCmd) ||
+                (/(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|stop-process|\b(?:spps|spsv|pkill|killall|kill)\b)\b[^\n]*\$[a-z_]/i.test(deobfuscatedCmd) && /(?:locktier|neurald)/i.test(deobfuscatedCmd))
               const isGuardRuntimeWriteTamper =
                 (isWriteOrEditTool ||
                  (Boolean(commandText) && /(?:set-content|add-content|out-file|new-item|move-item|copy-item|\b(?:mv|cp|tee|touch)\b|(?:^|[^0-9&])>>?\s*[^\s&])/i.test(deobfuscatedCmd))) &&
                 targetsGuardRuntimeRoot
               const isScopedGuardDeleteTamper =
-                /(?:remove-item|del\s+|rm\s+-)/i.test(deobfuscatedCmd) &&
+                /\b(?:remove-item|ri|del|erase|rm|unlink)\b/i.test(deobfuscatedCmd) &&
                 (targetsGuardRuntimeRoot ||
                  /(?:locktier-neurald|locktier-blackbox|locktier-guard-bridge|locktier-[a-z0-9-]+-hook|hooks\.json|tamper-sentinel\.json|neurald-endpoint\.json|managed-policy\.json|agent-evidence\.jsonl|human-tamper-lock\.json)/i.test(deobfuscatedCombined))
               if (guardSecretMarkers.some((m) => normCombined.includes(m) || deobfuscatedCombined.includes(m)) ||

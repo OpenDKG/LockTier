@@ -4083,6 +4083,21 @@ public static class AgentCommandGuard
         def _is_audit_mode() -> bool:
             if _is_mdm_protection_locked():
                 return False
+            try:
+                if os.name == "nt":
+                    prog_data = os.environ.get("ProgramData") or os.environ.get("PROGRAMDATA") or r"C:\ProgramData"
+                    mm_path = Path(prog_data) / "LockTier" / "agent-guard-mode.txt"
+                else:
+                    mm_path = Path("/etc/locktier/agent-guard-mode.txt")
+                if mm_path.exists():
+                    try:
+                        if mm_path.read_text(encoding="utf-8-sig").strip().lower() == "block":
+                            return False
+                    except Exception:
+                        # Fail-closed when machine-wide lock file exists but cannot be read.
+                        return False
+            except Exception:
+                pass
             for locktier_dir in _local_locktier_dirs():
                 mode_file = locktier_dir / "agent-guard-mode.txt"
                 try:
