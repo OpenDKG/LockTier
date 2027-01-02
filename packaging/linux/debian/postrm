@@ -91,6 +91,11 @@ case "$1" in
     purge)
         remove_service_leftovers || exit 1
         rm -rf "$LOCKTIER_DATA_DIR" "$LOCKTIER_LOG_DIR"
+        for marker in "$LOCKTIER_ROOT/etc/locktier/ai-only" "$LOCKTIER_ROOT/etc/locktier/install-profile.json"; do
+            if [ -f "$marker" ] && [ ! -L "$marker" ]; then
+                rm -f "$marker"
+            fi
+        done
         ;;
     upgrade|failed-upgrade|abort-install|abort-upgrade|disappear)
         ;;

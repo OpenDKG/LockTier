@@ -385,6 +385,7 @@ internal static class SetupInstaller
 
                 StopInstallDirServiceProcesses(options.InstallDir, Report);
                 StopInstallDirSidecarProcesses(options.InstallDir, Report);
+                CleanupDisplacedOldBinaries(options.InstallDir);
                 Report($"Installing to {options.InstallDir}");
 
                 var installedRelativeFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1405,8 +1406,18 @@ internal static class SetupInstaller
                         ? serviceExe
                         : null;
 
+            var programFilesRoot = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                "LockTier");
+            var isUninstallingProgramFiles = string.Equals(
+                Path.GetFullPath(options.InstallDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                Path.GetFullPath(programFilesRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                StringComparison.OrdinalIgnoreCase);
+            var activeProgramFilesDesktop = !isUninstallingProgramFiles &&
+                File.Exists(Path.Combine(programFilesRoot, "LockTier.Desktop.exe"));
+
             var serviceRegistered = await IsWindowsServiceRegisteredAsync(cancellationToken).ConfigureAwait(false);
-            if (uninstallHelper is not null)
+            if (uninstallHelper is not null && !activeProgramFilesDesktop)
             {
                 Report("Removing LockTier Windows service, LockTier:: firewall rules, and restoring DNS (elevation prompt)...");
                 var helperArgs = options.RemoveData
@@ -2474,6 +2485,28 @@ internal static class SetupInstaller
         return tempDir;
     }
 
+    private static void CleanupDisplacedOldBinaries(string installDir)
+    {
+        try
+        {
+            if (!Directory.Exists(installDir) || StorageSafety.IsReparsePointInPath(installDir))
+            {
+                return;
+            }
+
+            foreach (var oldFile in Directory.EnumerateFiles(installDir, "*.old-*", SearchOption.TopDirectoryOnly))
+            {
+                if (!StorageSafety.IsReparsePointInPath(oldFile))
+                {
+                    try { File.Delete(oldFile); } catch { }
+                }
+            }
+        }
+        catch
+        {
+        }
+    }
+
     private static void MoveFileWithRetry(string source, string destination, bool overwrite = true)
     {
         for (var attempt = 0; ; attempt++)
@@ -2495,16 +2528,22 @@ internal static class SetupInstaller
                     if (!StorageSafety.IsReparsePointInPath(destination) &&
                         !StorageSafety.IsReparsePointInPath(displacedPath))
                     {
+                        var displaced = false;
                         try
                         {
                             File.Move(destination, displacedPath, overwrite: false);
+                            displaced = true;
                             File.Move(source, destination, overwrite: false);
                             try { File.Delete(displacedPath); } catch { }
                             return;
                         }
                         catch (Exception)
                         {
-                            // Fall through to standard retry loop.
+                            // Roll back displacedPath so the installation is never left missing destination.
+                            if (displaced && !File.Exists(destination) && File.Exists(displacedPath))
+                            {
+                                try { File.Move(displacedPath, destination, overwrite: false); } catch { }
+                            }
                         }
                     }
                 }
@@ -3336,11 +3375,14 @@ internal static class SetupInstaller
                 Where-Object { $_.Path -and [IO.Path]::GetFullPath($_.Path).StartsWith($installPrefix, [StringComparison]::OrdinalIgnoreCase) } |
                 Stop-Process -Force
             Start-Sleep -Milliseconds 400
+            $pfLockTierDir = Join-Path $env:ProgramFiles 'LockTier'
+            $isUninstallingPf = [string]::Equals([IO.Path]::GetFullPath($installDir).TrimEnd('\','/'), [IO.Path]::GetFullPath($pfLockTierDir).TrimEnd('\','/'), [StringComparison]::OrdinalIgnoreCase)
+            $hasActivePfInstall = (-not $isUninstallingPf) -and (Test-Path -LiteralPath (Join-Path $pfLockTierDir 'LockTier.Desktop.exe') -PathType Leaf)
             $svc = Get-Service -Name 'LockTier'
             $programFilesSvcExe = Join-Path $env:ProgramFiles 'LockTier\Service\LockTier.Service.exe'
             $programFilesSharedSvcExe = Join-Path $env:ProgramFiles 'LockTier\LockTier.Service.exe'
             $svcExe = if (Test-Path -LiteralPath $programFilesSvcExe -PathType Leaf) { $programFilesSvcExe } elseif (Test-Path -LiteralPath $programFilesSharedSvcExe -PathType Leaf) { $programFilesSharedSvcExe } else { $null }
-            if ($svc) {
+            if ($svc -and (-not $hasActivePfInstall)) {
                 if ($svcExe -and (Test-Path -LiteralPath $svcExe -PathType Leaf)) {
                     $hasReparse = $false
                     $probePath = $svcExe
@@ -3416,6 +3458,7 @@ internal static class SetupInstaller
                         '$manifestPath = Join-Path $installDir ''install.json''; ' +
                         'if ((Test-Path -LiteralPath $manifestPath) -and (Test-SafePath $manifestPath)) { try { $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json; if ($manifest -and $manifest.managedFiles) { foreach ($f in @($manifest.managedFiles)) { if ($f -is [string] -and -not [string]::IsNullOrWhiteSpace($f) -and -not [IO.Path]::IsPathRooted($f) -and $f -notmatch ''(^|[\\/])\.\.([\\/]|$)'') { [void]$managed.Add($f.Replace(''/'', ''\'')) } } } } catch {} }; ' +
                         'foreach ($known in @(''LockTier.Desktop.exe'',''LockTier.Service.exe'',''locktier-neurald.exe'',''locktier.exe'',''LockTier.McpGuard.exe'',''membridged.exe'',''membridge-mcp.exe'',''e_sqlite3.dll'',''onnxruntime.dll'',''vcruntime140.dll'',''vcruntime140_1.dll'',''msvcp140.dll'',''msvcp140_1.dll'',''community\feed.json'',''licenses\LICENSE'',''licenses\LICENSE-COMMERCIAL.md'',''licenses\NOTICE'',''licenses\AUTHORS.md'',''licenses\SECURITY.md'',''licenses\THIRD_PARTY_NOTICES.md'',''licenses\dotnet\DOTNET-LIBRARY-LICENSE.txt'',''licenses\dotnet\LICENSE.TXT'',''licenses\dotnet\THIRD-PARTY-NOTICES.TXT'',''payload-sha256.json'',''install.json'',''uninstall-locktier.ps1'')) { [void]$managed.Add($known) }; ' +
+                        'foreach ($pat in @(''*.old-*'',''LockTier.*.dll'',''Avalonia.*.dll'',''*.deps.json'',''*.runtimeconfig.json'')) { Get-ChildItem -LiteralPath $installDir -Filter $pat -File -ErrorAction SilentlyContinue | ForEach-Object { [void]$managed.Add($_.Name) } }; ' +
                         '$failed = 0; foreach ($rel in $managed) { try { $target = [IO.Path]::GetFullPath((Join-Path $installDir $rel)); if ($target.StartsWith($installPrefix, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $target -PathType Leaf) -and (Test-SafePath $target)) { Remove-Item -LiteralPath $target -Force -ErrorAction Stop } } catch { $failed++ } }; ' +
                         'Get-ChildItem -LiteralPath $installDir -Directory -Recurse -Force -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending | ForEach-Object { if (-not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and (@(Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue).Count -eq 0)) { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue } }; ' +
                         'if ((Test-Path -LiteralPath $installDir -PathType Container) -and -not ((Get-Item -LiteralPath $installDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -and (@(Get-ChildItem -LiteralPath $installDir -Force -ErrorAction SilentlyContinue).Count -eq 0)) { Remove-Item -LiteralPath $installDir -Force -ErrorAction SilentlyContinue }; ' +
@@ -3454,6 +3497,9 @@ internal static class SetupInstaller
                     }
                     foreach ($known in @('LockTier.Desktop.exe','LockTier.Service.exe','locktier-neurald.exe','locktier.exe','LockTier.McpGuard.exe','membridged.exe','membridge-mcp.exe','e_sqlite3.dll','onnxruntime.dll','vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll','msvcp140_1.dll','community\feed.json','licenses\LICENSE','licenses\LICENSE-COMMERCIAL.md','licenses\NOTICE','licenses\AUTHORS.md','licenses\SECURITY.md','licenses\THIRD_PARTY_NOTICES.md','licenses\dotnet\DOTNET-LIBRARY-LICENSE.txt','licenses\dotnet\LICENSE.TXT','licenses\dotnet\THIRD-PARTY-NOTICES.TXT','payload-sha256.json','install.json')) {
                         [void]$managed.Add($known)
+                    }
+                    foreach ($pat in @('*.old-*','LockTier.*.dll','Avalonia.*.dll','*.deps.json','*.runtimeconfig.json')) {
+                        Get-ChildItem -LiteralPath $installDir -Filter $pat -File -ErrorAction SilentlyContinue | ForEach-Object { [void]$managed.Add($_.Name) }
                     }
                     foreach ($rel in $managed) {
                         try {

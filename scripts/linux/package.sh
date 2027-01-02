@@ -355,7 +355,7 @@ build_rpm() {
   local cfg="$OUT/nfpm.yaml" bpf_line='s| *# @IF_BPF@$||'
   # The libbpf.so.1 requirement only exists when the BPF helper is shipped.
   [[ -f "$PAYLOAD/bpf/locktier-bpf-events" ]] || bpf_line='/@IF_BPF@/d'
-  sed -e "s|@VERSION@|${VERSION//\~/_}|" -e "s|@ARCH@|$DEB_ARCH|" -e "s|@STAGE@|$STAGE|" -e "s|@PKG@|$PKG|" \
+  sed -e "s|@VERSION@|${VERSION}|" -e "s|@ARCH@|$DEB_ARCH|" -e "s|@STAGE@|$STAGE|" -e "s|@PKG@|$PKG|" \
       -e "$bpf_line" "$PKG/nfpm.yaml.in" >"$cfg"
   for script in pretrans postinstall preremove postremove; do sh -n "$PKG/rpm/$script"; done
   log "nfpm package -p rpm -> $OUT"

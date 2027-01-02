@@ -84,7 +84,7 @@ if (-not $hasService) {
     Write-Warning "LockTier.Service.exe was not found at '$ServiceSource'. Installing the desktop in-process mode only."
 }
 
-$legacyProcesses = Get-Process -Name "LockTier.Desktop","LockTier.Service","Netpetra.Desktop","Netpetra.Service" -ErrorAction SilentlyContinue
+$legacyProcesses = Get-Process -Name "LockTier.Desktop","LockTier.Service","Netpetra.Desktop","Netpetra.Service","locktier","locktier-neurald","LockTier.McpGuard","membridged","membridge-mcp" -ErrorAction SilentlyContinue
 if ($legacyProcesses) {
     throw "LockTier is running. Close it before installing."
 }
