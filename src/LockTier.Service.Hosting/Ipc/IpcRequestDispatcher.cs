@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Collections.Concurrent;
 using System.Text.Json;
 using LockTier.Contracts;
 using LockTier.Contracts.Firewall;
@@ -116,7 +117,25 @@ public sealed class IpcRequestDispatcher
 
     private readonly Func<bool> _writeGateOpen;
 
+    private const long RateWindowMs = 1_000;
+
+    private const long RateBucketStaleMs = 60_000;
+
+    private const int MaxTrackedRateBuckets = 1_024;
+
+    private readonly ConcurrentDictionary<string, CallerRateBucket> _callerRateBuckets = new(StringComparer.Ordinal);
+
+    private long _lastRateBucketSweepTickMs;
+
     private readonly Action<string>? _log;
+
+    private sealed class CallerRateBucket
+    {
+        public readonly object Sync = new();
+        public long WindowStartTickMs;
+        public int Count;
+        public long LastSeenTickMs;
+    }
 
     /// <param name="handlers">Command handlers.</param>
     /// <param name="writeGateOpen">Firewall write gate; defaults to <see cref="LockTier.Core.Firewall.FirewallWriteGate.IsOpen"/>.</param>
@@ -184,8 +203,6 @@ public sealed class IpcRequestDispatcher
         ArgumentException.ThrowIfNullOrWhiteSpace(caller.Actor);
 
         var reader = new IpcLineReader(stream);
-        var requestsInWindow = 0;
-        var windowStart = DateTime.UtcNow;
 
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -226,15 +243,7 @@ public sealed class IpcRequestDispatcher
 
             _clientActivity?.Touch();
 
-            var now = DateTime.UtcNow;
-            if (now - windowStart >= TimeSpan.FromSeconds(1))
-            {
-                requestsInWindow = 0;
-                windowStart = now;
-            }
-
-            requestsInWindow++;
-            if (requestsInWindow > MaxRequestsPerSecond)
+            if (!TryConsumeRateBudget(caller.Actor))
             {
                 await TryWriteErrorAsync(
                     stream,
@@ -259,6 +268,83 @@ public sealed class IpcRequestDispatcher
             catch (Exception exception) when (exception is IOException or ObjectDisposedException)
             {
                 return;
+            }
+        }
+    }
+
+    private bool TryConsumeRateBudget(string actor)
+    {
+        var nowTickMs = Environment.TickCount64;
+        MaybeSweepStaleRateBuckets(nowTickMs);
+
+        var bucket = _callerRateBuckets.GetOrAdd(
+            actor,
+            static (_, tick) => new CallerRateBucket
+            {
+                WindowStartTickMs = tick,
+                LastSeenTickMs = tick,
+            },
+            nowTickMs);
+
+        lock (bucket.Sync)
+        {
+            bucket.LastSeenTickMs = nowTickMs;
+            if (nowTickMs - bucket.WindowStartTickMs >= RateWindowMs)
+            {
+                bucket.WindowStartTickMs = nowTickMs;
+                bucket.Count = 0;
+            }
+
+            bucket.Count++;
+            return bucket.Count <= MaxRequestsPerSecond;
+        }
+    }
+
+    private void MaybeSweepStaleRateBuckets(long nowTickMs)
+    {
+        if (_callerRateBuckets.Count <= MaxTrackedRateBuckets / 2)
+        {
+            var lastSweep = Interlocked.Read(ref _lastRateBucketSweepTickMs);
+            if (nowTickMs - lastSweep < RateBucketStaleMs)
+            {
+                return;
+            }
+
+            if (Interlocked.CompareExchange(ref _lastRateBucketSweepTickMs, nowTickMs, lastSweep) != lastSweep)
+            {
+                return;
+            }
+        }
+        else
+        {
+            Interlocked.Exchange(ref _lastRateBucketSweepTickMs, nowTickMs);
+        }
+
+        foreach (var entry in _callerRateBuckets)
+        {
+            long lastSeen;
+            lock (entry.Value.Sync)
+            {
+                lastSeen = entry.Value.LastSeenTickMs;
+            }
+
+            if (nowTickMs - lastSeen >= RateBucketStaleMs)
+            {
+                _callerRateBuckets.TryRemove(entry);
+            }
+        }
+
+        if (_callerRateBuckets.Count > MaxTrackedRateBuckets)
+        {
+            var overflow = _callerRateBuckets.Count - MaxTrackedRateBuckets;
+            foreach (var entry in _callerRateBuckets)
+            {
+                if (overflow-- <= 0)
+                {
+                    break;
+                }
+
+                _callerRateBuckets.TryRemove(entry);
             }
         }
     }
@@ -554,6 +640,17 @@ public sealed class IpcRequestDispatcher
                         break;
                     }
 
+                    if (!Enum.IsDefined(spec.Direction) || !Enum.IsDefined(spec.Action))
+                    {
+                        await WriteErrorAsync(
+                            stream,
+                            envelope.Id,
+                            IpcErrorCodes.InvalidRequest,
+                            "Rule apply payload contains an unsupported direction or action.",
+                            cancellationToken).ConfigureAwait(false);
+                        break;
+                    }
+
                     // A same-user process can reach this pipe. Inbound allow is the one rule shape
                     // that opens a listening port to the network, so it is not accepted here even
                     // for the allowed SID; the interactive UI cannot request it either.
@@ -718,6 +815,17 @@ public sealed class IpcRequestDispatcher
                         break;
                     }
 
+                    if (!Enum.IsDefined(decideRequest.Action))
+                    {
+                        await WriteErrorAsync(
+                            stream,
+                            envelope.Id,
+                            IpcErrorCodes.InvalidRequest,
+                            "Decision payload contains an unsupported action.",
+                            cancellationToken).ConfigureAwait(false);
+                        break;
+                    }
+
                     // The desktop never offers to block core OS processes, Microsoft-signed
                     // executables or LockTier itself, but any same-user process can reach this
                     // endpoint. Enforce the same list here so a caller cannot cut DNS/DHCP or lock
@@ -864,7 +972,9 @@ public sealed class IpcRequestDispatcher
                         break;
                     }
 
-                    var enqueued = await _threatShareEnqueue(enqueueRequest, cancellationToken)
+                    var enqueued = await _threatShareEnqueue(
+                            enqueueRequest with { Reason = normalizedReason },
+                            cancellationToken)
                         .ConfigureAwait(false);
                     await WriteResultAsync(stream, envelope.Id, enqueued, cancellationToken).ConfigureAwait(false);
                     break;

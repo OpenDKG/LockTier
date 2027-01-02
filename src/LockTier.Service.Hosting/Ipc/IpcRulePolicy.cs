@@ -14,6 +14,11 @@ public static class IpcRulePolicy
     public static bool IsRejected(RuleSpec spec)
     {
         ArgumentNullException.ThrowIfNull(spec);
+        if (!Enum.IsDefined(spec.Direction) || !Enum.IsDefined(spec.Action))
+        {
+            return true;
+        }
+
         return spec.Direction == FirewallDirection.Inbound &&
                spec.Action == FirewallAction.Allow;
     }

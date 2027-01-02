@@ -1079,7 +1079,8 @@ public sealed class DnsProxyServer : IAsyncDisposable
 
         if (_resolvedBootstrapCache.TryGetValue(host, out var cached) &&
             cached.ExpiresUtc > DateTimeOffset.UtcNow &&
-            !DnsUpstream.IsDisallowedUpstreamAddress(cached.Address))
+            !DnsUpstream.IsDisallowedUpstreamAddress(cached.Address) &&
+            !DnsUpstream.IsPrivateOrVpnAddress(cached.Address))
         {
             return cached.Address;
         }
@@ -1133,8 +1134,17 @@ public sealed class DnsProxyServer : IAsyncDisposable
             }
         }
 
+        using var totalTimeout = CancellationTokenSource.CreateLinkedTokenSource(_cancellation.Token);
+        totalTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+        var ct = totalTimeout.Token;
+
         foreach (var qtype in new ushort[] { 1, 28 }) // A first, then AAAA
         {
+            if (ct.IsCancellationRequested)
+            {
+                return null;
+            }
+
             var query = BuildBootstrapQuery(host, qtype);
             if (query is null)
             {
@@ -1143,16 +1153,31 @@ public sealed class DnsProxyServer : IAsyncDisposable
 
             foreach (var resolver in resolvers)
             {
-                var response = await ForwardUdpEndpointAsync(
-                    resolver,
-                    query,
-                    query.Length,
-                    BootstrapUdpTimeout,
-                    _cancellation.Token).ConfigureAwait(false);
+                if (ct.IsCancellationRequested)
+                {
+                    return null;
+                }
+
+                byte[]? response;
+                try
+                {
+                    response = await ForwardUdpEndpointAsync(
+                        resolver,
+                        query,
+                        query.Length,
+                        BootstrapUdpTimeout,
+                        ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    return null;
+                }
+
                 if (response is not null &&
                     TryExtractBootstrapAddress(response, query.Length, qtype, out var resolvedIp, out var ttlSeconds) &&
                     resolvedIp is not null &&
-                    !DnsUpstream.IsDisallowedUpstreamAddress(resolvedIp))
+                    !DnsUpstream.IsDisallowedUpstreamAddress(resolvedIp) &&
+                    !DnsUpstream.IsPrivateOrVpnAddress(resolvedIp))
                 {
                     var ttl = TimeSpan.FromSeconds(Math.Clamp(ttlSeconds, 60, 300));
                     _resolvedBootstrapCache[host] = (resolvedIp, DateTimeOffset.UtcNow + ttl);

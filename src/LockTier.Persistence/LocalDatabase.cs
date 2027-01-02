@@ -33,11 +33,18 @@ public sealed class LocalDatabase(string databasePath)
 
     public async Task<DatabaseHealth> InitializeAsync(CancellationToken cancellationToken = default)
     {
+        if (PathSafety.IsReparsePointInPath(DatabasePath))
+        {
+            throw new IOException($"Refusing to open database through a reparse point or symbolic link: {DatabasePath}");
+        }
+
         var directory = Path.GetDirectoryName(DatabasePath);
         if (!string.IsNullOrEmpty(directory))
         {
             Directory.CreateDirectory(directory);
         }
+
+        PreCreateUnixDatabaseFile();
 
         var connectionString = new SqliteConnectionStringBuilder
         {
@@ -52,6 +59,7 @@ public sealed class LocalDatabase(string databasePath)
         await connection.OpenAsync(cancellationToken);
 
         var journalMode = await ExecuteScalarAsync(connection, "PRAGMA journal_mode=WAL;", cancellationToken);
+        RestrictUnixPermissions();
         await ExecuteNonQueryAsync(connection, "PRAGMA foreign_keys=ON;", cancellationToken);
         await ExecuteNonQueryAsync(connection, "PRAGMA busy_timeout=5000;", cancellationToken);
         await ExecuteNonQueryAsync(connection, "PRAGMA synchronous=NORMAL;", cancellationToken);
@@ -76,6 +84,56 @@ public sealed class LocalDatabase(string databasePath)
             SchemaVersion: version,
             FileSizeBytes: File.Exists(DatabasePath) ? new FileInfo(DatabasePath).Length : 0,
             Detail: isHealthy ? "integrity_check=ok" : $"integrity_check={integrity}");
+    }
+
+    private void PreCreateUnixDatabaseFile()
+    {
+        if (OperatingSystem.IsWindows() || File.Exists(DatabasePath) || PathSafety.IsReparsePointInPath(DatabasePath))
+        {
+            return;
+        }
+
+        try
+        {
+            var opts = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+            };
+            using var _ = new FileStream(DatabasePath, opts);
+        }
+        catch (IOException)
+        {
+            // Created concurrently; RestrictUnixPermissions will enforce 0600 below.
+        }
+    }
+
+    private void RestrictUnixPermissions()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        foreach (var suffix in new[] { string.Empty, "-wal", "-shm", "-journal" })
+        {
+            var path = DatabasePath + suffix;
+            try
+            {
+                if (File.Exists(path) &&
+                    !PathSafety.IsReparsePointInPath(path) &&
+                    new FileInfo(path).LinkTarget is null)
+                {
+                    File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Best effort; caller may lack ownership on an already-restricted sidecar.
+            }
+        }
     }
 
     private static async Task<string?> ExecuteScalarAsync(SqliteConnection connection, string sql, CancellationToken ct)

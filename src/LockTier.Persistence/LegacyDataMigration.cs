@@ -101,7 +101,7 @@ public static class LegacyDataMigration
             return;
         }
 
-        RenameDatabaseFiles(newDirectory);
+        RenameDatabaseFiles(newDirectory, requireTrustedOwner);
         MigrateStarterFeed(newDirectory);
         UpgradeLegacyNetworkRecoveryHeader(newDirectory);
     }
@@ -109,13 +109,20 @@ public static class LegacyDataMigration
     private static void UpgradeLegacyNetworkRecoveryHeader(string directory)
     {
         var path = Path.Combine(directory, NetworkRecoverySnapshotStore.FileName);
-        if (!File.Exists(path) || IsReparsePoint(path))
+        if (!File.Exists(path) || PathSafety.IsReparsePointInPath(path))
         {
             return;
         }
 
         try
         {
+            const long maxBytes = 1024 * 1024;
+            var info = new FileInfo(path);
+            if (info.Length <= 0 || info.Length > maxBytes)
+            {
+                return;
+            }
+
             var raw = File.ReadAllText(path);
             if (raw.StartsWith("locktier-network-recovery=2", StringComparison.Ordinal))
             {
@@ -147,14 +154,24 @@ public static class LegacyDataMigration
             }
 
             var target = Path.Combine(destination, Path.GetFileName(directory));
+            if (PathSafety.IsReparsePointInPath(target))
+            {
+                continue;
+            }
+
             try
             {
-                if (!Directory.Exists(target))
+                if (!requireTrustedOwner && !Directory.Exists(target))
                 {
                     Directory.Move(directory, target);
                 }
                 else
                 {
+                    if (!Directory.Exists(target))
+                    {
+                        Directory.CreateDirectory(target);
+                    }
+
                     MergeDirectory(directory, target, requireTrustedOwner);
                 }
             }
@@ -272,10 +289,10 @@ public static class LegacyDataMigration
         }
     }
 
-    private static void RenameDatabaseFiles(string directory)
+    private static void RenameDatabaseFiles(string directory, bool requireTrustedOwner)
     {
         var destDb = Path.Combine(directory, DatabasePaths.DatabaseFileName);
-        if (File.Exists(destDb))
+        if (File.Exists(destDb) || PathSafety.IsReparsePointInPath(destDb))
         {
             // Never pair -wal/-shm from a different legacy database onto an already-migrated DB.
             return;
@@ -289,28 +306,44 @@ public static class LegacyDataMigration
                 continue;
             }
 
-            RenameIfNeeded(srcDb, destDb);
-            RenameIfNeeded(
+            if (!RenameIfNeeded(srcDb, destDb, requireTrustedOwner))
+            {
+                continue;
+            }
+
+            _ = RenameIfNeeded(
                 Path.Combine(directory, legacyDb + "-wal"),
-                Path.Combine(directory, DatabasePaths.DatabaseFileName + "-wal"));
-            RenameIfNeeded(
+                Path.Combine(directory, DatabasePaths.DatabaseFileName + "-wal"),
+                requireTrustedOwner);
+            _ = RenameIfNeeded(
                 Path.Combine(directory, legacyDb + "-shm"),
-                Path.Combine(directory, DatabasePaths.DatabaseFileName + "-shm"));
+                Path.Combine(directory, DatabasePaths.DatabaseFileName + "-shm"),
+                requireTrustedOwner);
             return;
         }
     }
 
-    private static void RenameIfNeeded(string source, string destination)
+    private static bool RenameIfNeeded(string source, string destination, bool requireTrustedOwner)
     {
         if (!File.Exists(source))
         {
-            return;
+            return false;
+        }
+
+        if (PathSafety.IsReparsePointInPath(source) ||
+            PathSafety.IsReparsePointInPath(destination) ||
+            (requireTrustedOwner && !IsTrustedOwner(source, isDirectory: false)))
+        {
+            return false;
         }
 
         if (!File.Exists(destination))
         {
             File.Move(source, destination);
+            return true;
         }
+
+        return false;
     }
 
     private static void MigrateStarterFeed(string directory)

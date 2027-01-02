@@ -171,26 +171,7 @@ public sealed class HistoryStore : IDisposable
                 Directory.CreateDirectory(directory);
             }
 
-            // Pre-create the SQLite database file atomically as 0600 on Unix so there is no
-            // world-readable 0644 window before RestrictUnixPermissions runs.
-            if (!OperatingSystem.IsWindows() && !File.Exists(DatabasePath))
-            {
-                try
-                {
-                    var opts = new FileStreamOptions
-                    {
-                        Mode = FileMode.CreateNew,
-                        Access = FileAccess.Write,
-                        Share = FileShare.None,
-                        UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
-                    };
-                    using var _ = new FileStream(DatabasePath, opts);
-                }
-                catch (IOException)
-                {
-                    // Created concurrently; RestrictUnixPermissions will enforce 0600 below.
-                }
-            }
+            PreCreateUnixDatabaseFile();
 
             try
             {
@@ -200,6 +181,7 @@ public sealed class HistoryStore : IDisposable
             catch (SqliteException exception) when (IsCorruptDatabaseError(exception))
             {
                 RecoverCorruptDatabase();
+                PreCreateUnixDatabaseFile();
                 await MigrateAsync(cancellationToken).ConfigureAwait(false);
                 LastError = null;
             }
@@ -215,6 +197,32 @@ public sealed class HistoryStore : IDisposable
         finally
         {
             _initGate.Release();
+        }
+    }
+
+    private void PreCreateUnixDatabaseFile()
+    {
+        // Pre-create the SQLite database file atomically as 0600 on Unix so there is no
+        // world-readable 0644 window before RestrictUnixPermissions runs.
+        if (OperatingSystem.IsWindows() || File.Exists(DatabasePath) || PathSafety.IsReparsePointInPath(DatabasePath))
+        {
+            return;
+        }
+
+        try
+        {
+            var opts = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+            };
+            using var _ = new FileStream(DatabasePath, opts);
+        }
+        catch (IOException)
+        {
+            // Created concurrently; RestrictUnixPermissions will enforce 0600 below.
         }
     }
 
@@ -235,7 +243,9 @@ public sealed class HistoryStore : IDisposable
             var path = DatabasePath + suffix;
             try
             {
-                if (File.Exists(path))
+                if (File.Exists(path) &&
+                    !PathSafety.IsReparsePointInPath(path) &&
+                    new FileInfo(path).LinkTarget is null)
                 {
                     File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
                 }

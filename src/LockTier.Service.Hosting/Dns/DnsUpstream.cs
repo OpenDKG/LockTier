@@ -552,7 +552,7 @@ public static class DnsUpstream
 
     private static bool IsLoopbackHost(string host)
     {
-        var trimmed = host.Trim().Trim('[', ']');
+        var trimmed = host.Trim().Trim('[', ']').TrimEnd('.');
         if (string.Equals(trimmed, "localhost", StringComparison.OrdinalIgnoreCase) ||
             trimmed.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
         {
