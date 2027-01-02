@@ -1319,9 +1319,58 @@ public sealed class BpfEngine : IEnforcementLayer, IDisposable
             }
         }
 
-        // Successful deletes/updates during the repair are not reflected in failed* unless they failed;
-        // "verified" means the read-back happened and nothing needed repairing or every repair succeeded.
-        return consistent || (failedDeletes.Count == 0 && failedUpdates.Count == 0);
+        if (consistent)
+        {
+            return true;
+        }
+
+        if (failedDeletes.Count > 0 || failedUpdates.Count > 0)
+        {
+            return false;
+        }
+
+        // Repairs succeeded according to bpftool exit codes; re-read both live kernel maps to
+        // confirm the repaired state actually matches desired before claiming Verified = true.
+        return VerifyMapsMatchDesired(desired);
+    }
+
+    private bool VerifyMapsMatchDesired(Dictionary<string, BpfMapEntry> desired)
+    {
+        foreach (var map in new[] { BpfLayout.ExeMap, BpfLayout.CgroupMap })
+        {
+            var dump = Run("-j", "map", "dump", "pinned", _pins.MapPin(map));
+            if (!dump.Succeeded)
+            {
+                Log($"BPF layer: post-repair read-back of {map} failed: {Trim(dump.StandardError)}");
+                return false;
+            }
+
+            var live = BpfMapDump.Parse(dump.StandardOutput);
+            if (live is null)
+            {
+                Log($"BPF layer: post-repair read-back of {map} returned unexpected output.");
+                return false;
+            }
+
+            var wanted = desired.Values.Where(entry => entry.Map == map).ToDictionary(entry => entry.KeyHex, StringComparer.Ordinal);
+            if (live.Count != wanted.Count)
+            {
+                Log($"BPF layer: post-repair read-back of {map} found {live.Count} entr{(live.Count == 1 ? "y" : "ies")}, expected {wanted.Count}.");
+                return false;
+            }
+
+            foreach (var (keyHex, entry) in wanted)
+            {
+                if (!live.TryGetValue(keyHex, out var valueHex) ||
+                    !string.Equals(valueHex, BpfLayout.HexString(entry.Value), StringComparison.Ordinal))
+                {
+                    Log($"BPF layer: post-repair read-back of {map} key {keyHex} still mismatched.");
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     private bool TryDelete(BpfMapEntry entry, out string error)

@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using LockTier.Contracts;
 using LockTier.Core.Protection;
 using LockTier.Infrastructure.Unix.Interop;
 using LockTier.Service.Hosting.Ipc;
+using Microsoft.Win32.SafeHandles;
 
 namespace LockTier.Infrastructure.Unix.Ipc;
 
@@ -135,7 +138,14 @@ public static class PeerAuthorization
 
     private const int MaxCachedPeerBinaryHashes = 64;
 
-    private static readonly ConcurrentDictionary<(string Path, long LastWriteUtcTicks, long Length), byte[]> PeerBinaryHashCache = new();
+    private readonly record struct FileIdentityKey(
+        string Path,
+        string UnixStatIdentity,
+        long Length,
+        long LastWriteUtcTicks,
+        long CreationUtcTicks);
+
+    private static readonly ConcurrentDictionary<FileIdentityKey, byte[]> PeerBinaryHashCache = new();
 
     /// <summary>
     /// Enforces H1 parity on macOS and Linux: non-root peers must match a pinned SHA-256 hash in the
@@ -180,7 +190,76 @@ public static class PeerAuthorization
         };
     }
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Path, long StampTicks, long Length), byte[][]> ManifestHashCache = new();
+    private static readonly ConcurrentDictionary<FileIdentityKey, byte[][]> ManifestHashCache = new();
+
+    private static FileIdentityKey BuildFileIdentityKey(FileInfo info)
+    {
+        var unixIdentity = string.Empty;
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+        {
+            var args = OperatingSystem.IsMacOS()
+                ? new[] { "-f", "%d:%i:%z:%m:%c", info.FullName }
+                : new[] { "-c", "%d:%i:%s:%Y:%Z", info.FullName };
+            var res = ProcessRunner.Instance.Run(UnixFileStat.StatTool, args, TimeSpan.FromSeconds(5));
+            if (res.Succeeded)
+            {
+                unixIdentity = res.StandardOutput.Trim();
+            }
+        }
+
+        return new FileIdentityKey(
+            info.FullName,
+            unixIdentity,
+            info.Length,
+            info.LastWriteTimeUtc.Ticks,
+            info.CreationTimeUtc.Ticks);
+    }
+
+    private static FileStream? TryOpenReadNoFollow(string path)
+    {
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+        {
+            const int O_RDONLY = 0;
+            int flags;
+            if (OperatingSystem.IsMacOS())
+            {
+                const int O_NOFOLLOW_MAC = 0x0100;
+                const int O_CLOEXEC_MAC = 0x0100_0000;
+                flags = O_RDONLY | O_NOFOLLOW_MAC | O_CLOEXEC_MAC;
+            }
+            else
+            {
+                const int O_CLOEXEC_LINUX = 0x80000;
+                var oNoFollow = RuntimeInformation.ProcessArchitecture is Architecture.Arm64 or Architecture.Arm
+                    ? 0x8000
+                    : 0x20000;
+                flags = O_RDONLY | oNoFollow | O_CLOEXEC_LINUX;
+            }
+
+            var pathBytes = Encoding.UTF8.GetBytes(path + '\0');
+            var fd = PosixOpenReadOnly(pathBytes, flags);
+            if (fd < 0)
+            {
+                return null;
+            }
+
+            var handle = new SafeFileHandle((nint)fd, ownsHandle: true);
+            try
+            {
+                return new FileStream(handle, FileAccess.Read);
+            }
+            catch
+            {
+                handle.Dispose();
+                return null;
+            }
+        }
+
+        return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+    }
+
+    [DllImport("libc", EntryPoint = "open", SetLastError = true, ExactSpelling = true)]
+    private static extern int PosixOpenReadOnly(byte[] pathname, int flags);
 
     internal static bool VerifyPinnedClientHash(string? peerExecutablePath, string manifestPath)
     {
@@ -191,6 +270,17 @@ public static class PeerAuthorization
 
         try
         {
+            if (PathSafety.IsReparsePointInPath(manifestPath) || PathSafety.IsReparsePointInPath(peerExecutablePath))
+            {
+                return false;
+            }
+
+            if (Environment.IsPrivilegedProcess &&
+                (!IsRootOwnedAndNonWritable(manifestPath) || !IsRootOwnedAndNonWritable(peerExecutablePath)))
+            {
+                return false;
+            }
+
             var manifestInfo = new FileInfo(manifestPath);
             if (!manifestInfo.Exists || manifestInfo.Length <= 0 || manifestInfo.Length > 256 * 1024 ||
                 (manifestInfo.Attributes & FileAttributes.ReparsePoint) != 0)
@@ -198,10 +288,16 @@ public static class PeerAuthorization
                 return false;
             }
 
-            var manifestKey = (manifestInfo.FullName, manifestInfo.LastWriteTimeUtc.Ticks ^ manifestInfo.CreationTimeUtc.Ticks, manifestInfo.Length);
+            var manifestKey = BuildFileIdentityKey(manifestInfo);
             if (!ManifestHashCache.TryGetValue(manifestKey, out var expectedHashes))
             {
-                var hashes = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(manifestPath));
+                using var manifestStream = TryOpenReadNoFollow(manifestPath);
+                if (manifestStream is null)
+                {
+                    return false;
+                }
+
+                var hashes = JsonSerializer.Deserialize<Dictionary<string, string>>(manifestStream);
                 if (hashes is null || hashes.Count == 0)
                 {
                     return false;
@@ -231,13 +327,21 @@ public static class PeerAuthorization
             }
 
             var fileInfo = new FileInfo(peerExecutablePath);
-            var cacheKey = (fileInfo.FullName, fileInfo.LastWriteTimeUtc.Ticks ^ fileInfo.CreationTimeUtc.Ticks, fileInfo.Length);
+            if (!fileInfo.Exists || (fileInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                return false;
+            }
+
+            var cacheKey = BuildFileIdentityKey(fileInfo);
             if (!PeerBinaryHashCache.TryGetValue(cacheKey, out var actualBytes))
             {
-                using (var stream = new FileStream(peerExecutablePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using var stream = TryOpenReadNoFollow(peerExecutablePath);
+                if (stream is null)
                 {
-                    actualBytes = SHA256.HashData(stream);
+                    return false;
                 }
+
+                actualBytes = SHA256.HashData(stream);
 
                 if (PeerBinaryHashCache.Count >= MaxCachedPeerBinaryHashes)
                 {
@@ -392,13 +496,34 @@ public static class PeerAuthorization
             Directory.CreateDirectory(machineDataDirectory);
             var manifestPath = Path.Combine(machineDataDirectory, "trusted-clients.json");
             var tempPath = manifestPath + ".tmp-" + Guid.NewGuid().ToString("N");
-            File.WriteAllText(tempPath, JsonSerializer.Serialize(hashes));
-            if (!OperatingSystem.IsWindows())
+            try
             {
-                File.SetUnixFileMode(tempPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                var jsonBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(hashes));
+                var options = new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None,
+                };
+                if (!OperatingSystem.IsWindows())
+                {
+                    options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                }
+
+                using (var stream = new FileStream(tempPath, options))
+                {
+                    stream.Write(jsonBytes, 0, jsonBytes.Length);
+                    stream.Flush(flushToDisk: true);
+                }
+
+                File.Move(tempPath, manifestPath, overwrite: true);
+            }
+            catch
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                throw;
             }
 
-            File.Move(tempPath, manifestPath, overwrite: true);
             return hashes.Count;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

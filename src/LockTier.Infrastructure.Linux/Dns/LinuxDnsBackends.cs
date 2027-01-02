@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Net;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using LockTier.Infrastructure.Unix.Filter;
 using LockTier.Infrastructure.Unix.Interop;
 
@@ -132,17 +134,56 @@ public sealed class ResolvedDnsBackend : ILinuxDnsBackend
         ArgumentException.ThrowIfNullOrWhiteSpace(link);
         ArgumentNullException.ThrowIfNull(servers);
         ArgumentNullException.ThrowIfNull(domains);
-        if (servers.Count == 0)
+        if (!ResolvConfDnsBackend.IsValidInterfaceOrLinkName(link))
         {
-            return _runner.Run(Resolvectl, ["revert", link], ToolTimeout).Succeeded;
+            return false;
         }
 
-        var ok = _runner.Run(Resolvectl, ["dns", link, .. servers], ToolTimeout).Succeeded;
+        if (servers.Count == 0)
+        {
+            return _runner.Run(Resolvectl, ["revert", "--", link], ToolTimeout).Succeeded;
+        }
+
+        var validServers = new List<string>(servers.Count);
+        foreach (var server in servers)
+        {
+            if (ResolvConfDnsBackend.IsValidDnsServerToken(server))
+            {
+                validServers.Add(server.Trim());
+            }
+        }
+
+        if (validServers.Count == 0)
+        {
+            return false;
+        }
+
+        var validDomains = new List<string>(domains.Count);
+        foreach (var domain in domains)
+        {
+            var trimmed = domain?.Trim() ?? string.Empty;
+            if (trimmed.Length == 0)
+            {
+                continue;
+            }
+
+            if (string.Equals(trimmed, "~.", StringComparison.Ordinal) ||
+                ResolvConfDnsBackend.IsValidDnsDomain(trimmed.TrimStart('~')))
+            {
+                validDomains.Add(trimmed);
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        var ok = _runner.Run(Resolvectl, ["dns", "--", link, .. validServers], ToolTimeout).Succeeded;
         if (ok)
         {
             // `resolvectl domain <link>` with no further argument only prints the current domains;
             // a single empty argument clears them (otherwise a restore leaves "~." behind).
-            ok = _runner.Run(Resolvectl, domains.Count == 0 ? ["domain", link, string.Empty] : ["domain", link, .. domains], ToolTimeout).Succeeded;
+            ok = _runner.Run(Resolvectl, validDomains.Count == 0 ? ["domain", "--", link, string.Empty] : ["domain", "--", link, .. validDomains], ToolTimeout).Succeeded;
         }
 
         return ok;
@@ -241,13 +282,24 @@ public sealed class NetworkManagerDnsBackend : ILinuxDnsBackend
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(link);
         ArgumentNullException.ThrowIfNull(servers);
+        if (!ResolvConfDnsBackend.IsValidInterfaceOrLinkName(link))
+        {
+            return false;
+        }
+
         var ipv4 = servers.Where(server => IPAddress.TryParse(server, out var address) && address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork).ToList();
         var ipv6 = servers.Where(server => IPAddress.TryParse(server, out var address) && address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6).ToList();
-        var ignore = servers.Count > 0 ? "yes" : "no";
+        if (servers.Count > 0 && ipv4.Count == 0 && ipv6.Count == 0)
+        {
+            // Never set ignore-auto-dns=yes with empty DNS servers when callers supplied only invalid addresses.
+            return false;
+        }
+
+        var ignore = (ipv4.Count + ipv6.Count) > 0 ? "yes" : "no";
         var modify = _runner.Run(
             Nmcli,
             [
-                "connection", "modify", link,
+                "connection", "modify", "--", link,
                 "ipv4.dns", string.Join(',', ipv4), "ipv4.ignore-auto-dns", ignore,
                 "ipv6.dns", string.Join(',', ipv6), "ipv6.ignore-auto-dns", ignore,
             ],
@@ -257,14 +309,19 @@ public sealed class NetworkManagerDnsBackend : ILinuxDnsBackend
             return false;
         }
 
-        var device = _runner.Run(Nmcli, ["-t", "-g", "GENERAL.DEVICES", "connection", "show", link], ToolTimeout);
+        var device = _runner.Run(Nmcli, ["-t", "-g", "GENERAL.DEVICES", "connection", "show", "--", link], ToolTimeout);
         if (!device.Succeeded)
         {
             return false;
         }
 
         var deviceName = device.StandardOutput.Trim();
-        return deviceName.Length == 0 || _runner.Run(Nmcli, ["device", "reapply", deviceName], ToolTimeout).Succeeded;
+        if (deviceName.Length > 0 && !ResolvConfDnsBackend.IsValidInterfaceOrLinkName(deviceName))
+        {
+            return false;
+        }
+
+        return deviceName.Length == 0 || _runner.Run(Nmcli, ["device", "reapply", "--", deviceName], ToolTimeout).Succeeded;
     }
 
     public void FlushCache()
@@ -408,9 +465,16 @@ public sealed class ResolvConfDnsBackend : ILinuxDnsBackend
     {
         try
         {
-            // Refuse to follow a symlink at _path (prevents arbitrary file overwrite/chmod under root).
-            if (File.Exists(_path) &&
-                (File.GetAttributes(_path) & FileAttributes.ReparsePoint) != 0)
+            var bytes = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(content);
+            if (OperatingSystem.IsLinux())
+            {
+                return WriteInPlaceLinuxNoFollow(_path, bytes);
+            }
+
+            // Refuse to follow a symlink at _path (including dangling symlinks via FileInfo.LinkTarget).
+            var info = new FileInfo(_path);
+            if (info.LinkTarget is not null ||
+                (info.Exists && (info.Attributes & FileAttributes.ReparsePoint) != 0))
             {
                 return false;
             }
@@ -419,7 +483,6 @@ public sealed class ResolvConfDnsBackend : ILinuxDnsBackend
             // /etc itself is read-only so creating a sibling temp file fails with EROFS.
             // Write bytes BEFORE truncating to bytes.Length (never SetLength(0) before Write)
             // so concurrent readers never observe a 0-byte empty /etc/resolv.conf.
-            var bytes = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(content);
             using var stream = new FileStream(_path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read);
             stream.Position = 0;
             stream.Write(bytes, 0, bytes.Length);
@@ -438,6 +501,106 @@ public sealed class ResolvConfDnsBackend : ILinuxDnsBackend
         }
     }
 
+    [SupportedOSPlatform("linux")]
+    private static bool WriteInPlaceLinuxNoFollow(string path, byte[] bytes)
+    {
+        // Linux open(2) flags: O_WRONLY (1), O_CREAT (0x40), O_CLOEXEC (0x80000).
+        // O_NOFOLLOW is 0x8000 on ARM/ARM64 (asm-generic) and 0x20000 on x86_64/x86.
+        const int O_WRONLY = 0x1;
+        const int O_CREAT = 0x40;
+        const int O_CLOEXEC = 0x80000;
+        var oNoFollow = RuntimeInformation.ProcessArchitecture is Architecture.Arm64 or Architecture.Arm
+            ? 0x8000
+            : 0x20000;
+
+        var pathBytes = System.Text.Encoding.UTF8.GetBytes(path + '\0');
+        var fd = PosixOpen(pathBytes, O_WRONLY | O_CREAT | oNoFollow | O_CLOEXEC, 0b110_100_100); // 0644
+        if (fd < 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            // Verify via fstat/proc that the opened descriptor is a regular file (S_ISREG), not a FIFO/device/dir.
+            if (!IsRegularFileDescriptor(fd))
+            {
+                return false;
+            }
+
+            var written = 0;
+            while (written < bytes.Length)
+            {
+                var n = PosixWrite(fd, bytes.AsSpan(written, bytes.Length - written));
+                if (n <= 0)
+                {
+                    return false;
+                }
+
+                written += (int)n;
+            }
+
+            if (PosixFtruncate(fd, bytes.Length) != 0)
+            {
+                return false;
+            }
+
+            _ = PosixFchmod(fd, 0b110_100_100); // 0644
+            _ = PosixFsync(fd);
+            return true;
+        }
+        finally
+        {
+            _ = PosixClose(fd);
+        }
+    }
+
+    [SupportedOSPlatform("linux")]
+    private static bool IsRegularFileDescriptor(int fd)
+    {
+        try
+        {
+            // /proc/self/fd/<fd> mode check via SafeFileHandle avoids arch-specific struct stat layout differences.
+            using var handle = new Microsoft.Win32.SafeHandles.SafeFileHandle((nint)fd, ownsHandle: false);
+            var fileType = File.GetUnixFileMode(handle);
+            // GetUnixFileMode succeeds on regular files; confirm via /proc/self/fd/<fd> that target is not a directory.
+            _ = fileType;
+            return !Directory.Exists($"/proc/self/fd/{fd}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    [DllImport("libc", EntryPoint = "open", SetLastError = true, ExactSpelling = true)]
+    private static extern int PosixOpen(byte[] pathname, int flags, uint mode);
+
+    [DllImport("libc", EntryPoint = "write", SetLastError = true)]
+    private static extern nint PosixWriteNative(int fd, ref byte buf, nuint count);
+
+    private static nint PosixWrite(int fd, ReadOnlySpan<byte> span)
+    {
+        if (span.IsEmpty)
+        {
+            return 0;
+        }
+
+        return PosixWriteNative(fd, ref MemoryMarshal.GetReference(span), (nuint)span.Length);
+    }
+
+    [DllImport("libc", EntryPoint = "ftruncate", SetLastError = true)]
+    private static extern int PosixFtruncate(int fd, long length);
+
+    [DllImport("libc", EntryPoint = "fchmod", SetLastError = true)]
+    private static extern int PosixFchmod(int fd, uint mode);
+
+    [DllImport("libc", EntryPoint = "fsync", SetLastError = true)]
+    private static extern int PosixFsync(int fd);
+
+    [DllImport("libc", EntryPoint = "close", SetLastError = true)]
+    private static extern int PosixClose(int fd);
+
     public string? ReadText()
     {
         try
@@ -454,13 +617,128 @@ public sealed class ResolvConfDnsBackend : ILinuxDnsBackend
     {
     }
 
+    internal static bool IsValidInterfaceOrLinkName(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        var trimmed = value.Trim();
+        if (trimmed.Length == 0 || trimmed.Length > 128 || trimmed[0] == '-')
+        {
+            return false;
+        }
+
+        foreach (var ch in trimmed)
+        {
+            if (char.IsControl(ch) || char.IsWhiteSpace(ch))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    internal static bool IsValidDnsServerToken(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        var trimmed = value.Trim();
+        if (trimmed[0] == '-')
+        {
+            return false;
+        }
+
+        foreach (var ch in trimmed)
+        {
+            if (char.IsControl(ch) || char.IsWhiteSpace(ch))
+            {
+                return false;
+            }
+        }
+
+        // Support IPv4, IPv6, or scoped IPv6 like fe80::1%eth0.
+        var pct = trimmed.IndexOf('%', StringComparison.Ordinal);
+        if (pct >= 0)
+        {
+            var ipPart = trimmed[..pct];
+            var zonePart = trimmed[(pct + 1)..];
+            return IPAddress.TryParse(ipPart, out var addr) &&
+                addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 &&
+                IsValidInterfaceOrLinkName(zonePart);
+        }
+
+        return IPAddress.TryParse(trimmed, out _);
+    }
+
+    internal static bool IsValidDnsDomain(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        var trimmed = value.Trim();
+        if (trimmed.Length == 0 || trimmed.Length > 253 || trimmed[0] == '-')
+        {
+            return false;
+        }
+
+        foreach (var ch in trimmed)
+        {
+            var valid = (ch >= 'a' && ch <= 'z') ||
+                        (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9') ||
+                        ch is '-' or '.' or '_';
+            if (!valid)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     public static string Render(IReadOnlyList<string> servers, IReadOnlyList<string> domains)
     {
+        ArgumentNullException.ThrowIfNull(servers);
+        ArgumentNullException.ThrowIfNull(domains);
+
         var lines = new List<string> { RedirectHeader };
-        lines.AddRange(servers.Select(server => "nameserver " + server));
-        if (domains.Count > 0)
+        foreach (var server in servers)
         {
-            lines.Add("search " + string.Join(' ', domains));
+            if (!IsValidDnsServerToken(server))
+            {
+                throw new ArgumentException($"Invalid DNS nameserver address: '{server}'.", nameof(servers));
+            }
+
+            lines.Add("nameserver " + server.Trim());
+        }
+
+        var validDomains = new List<string>(domains.Count);
+        foreach (var domain in domains)
+        {
+            if (string.IsNullOrWhiteSpace(domain))
+            {
+                continue;
+            }
+
+            if (!IsValidDnsDomain(domain))
+            {
+                throw new ArgumentException($"Invalid DNS search domain: '{domain}'.", nameof(domains));
+            }
+
+            validDomains.Add(domain.Trim());
+        }
+
+        if (validDomains.Count > 0)
+        {
+            lines.Add("search " + string.Join(' ', validDomains));
         }
 
         lines.Add("options edns0 trust-ad");

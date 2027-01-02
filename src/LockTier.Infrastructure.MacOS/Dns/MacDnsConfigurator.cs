@@ -212,11 +212,13 @@ public sealed class MacDnsConfigurator
 
             var previous = ReadBackup();
             var saved = new List<MacDnsServiceBackup>();
+            var failed = new List<string>();
             foreach (var service in services)
             {
-                var servers = GetDnsServers(service.Name);
+                var servers = GetDnsServersWithRetry(service.Name);
                 if (servers is null)
                 {
+                    failed.Add(service.Name);
                     continue;
                 }
 
@@ -262,7 +264,6 @@ public sealed class MacDnsConfigurator
             });
 
             var changed = new List<string>();
-            var failed = new List<string>();
             foreach (var entry in saved)
             {
                 if (SetDnsServers(entry.Name, [LoopbackResolver]))

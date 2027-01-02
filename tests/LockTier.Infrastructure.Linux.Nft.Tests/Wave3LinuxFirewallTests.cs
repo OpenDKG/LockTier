@@ -34,9 +34,11 @@ public sealed class Wave3LinuxFirewallTests
     public void Genuine_rootless_flatpak_and_different_netns_containers_are_exempted_fp_fix()
     {
         var fs = new FakeCgroupFs();
+        const string flatpakFirefox = "/var/lib/flatpak/app/org.mozilla.firefox/current/active/files/bin/firefox";
+        fs.AddBinary(flatpakFirefox);
         fs.AddBinary("/usr/bin/curl");
-        // 1. Rootless Flatpak in user.slice with different mount ns
-        fs.AddProcess(201, "/usr/bin/curl", "user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-org.mozilla.firefox-1.scope");
+        // 1. Genuine rootless Flatpak in user.slice with different mount ns and Flatpak exe path
+        fs.AddProcess(201, flatpakFirefox, "user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-org.mozilla.firefox-1.scope");
         // 2. Rootless container with different mount ns AND different net ns
         fs.AddProcess(202, "/usr/bin/curl", "user.slice/user-1000.slice/session-2.scope");
 
@@ -47,10 +49,38 @@ public sealed class Wave3LinuxFirewallTests
             readNetNamespace: pid => pid == 202 ? "net:[4026539999]" : "net:[4026531992]",
             readSelfNetNamespace: () => "net:[4026531992]");
 
+        Assert.True(manager.TryResolve(flatpakFirefox, out _, out _));
         Assert.True(manager.TryResolve("/usr/bin/curl", out _, out _));
         var report = manager.Attribute();
 
         Assert.Empty(report.Placements);
+    }
+
+    [Fact]
+    public void Unshare_with_spoofed_flatpak_or_container_user_scope_still_herds_host_binary()
+    {
+        var fs = new FakeCgroupFs();
+        fs.AddBinary("/usr/bin/curl");
+        fs.AddProcess(211, "/usr/bin/curl", "user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-bypass-1.scope");
+        fs.AddProcess(212, "/usr/bin/curl", "user.slice/user-1000.slice/user@1000.service/app.slice/libpod-bypass-1.scope");
+        fs.AddProcess(213, "/usr/bin/curl", "user.slice/user-1000.slice/user@1000.service/app.slice/docker-bypass-1.scope");
+
+        var manager = new AppCgroupManager(
+            fs,
+            readMountNamespace: _ => "mnt:[4026532999]",
+            readSelfMountNamespace: () => "mnt:[4026531840]",
+            readNetNamespace: _ => "net:[4026531992]",
+            readSelfNetNamespace: () => "net:[4026531992]");
+
+        Assert.True(manager.TryResolve("/usr/bin/curl", out var target, out _));
+        var report = manager.Attribute();
+
+        Assert.Equal([211, 212, 213], report.Placements.Select(p => p.Pid).Order());
+        Assert.All(report.Placements, p =>
+        {
+            Assert.True(p.Moved);
+            Assert.Equal(target, p.TargetCgroup);
+        });
     }
 
     [Fact]

@@ -540,6 +540,15 @@ public sealed class AppCgroupManager : IAppCgroupResolver
         path.StartsWith("/snap/", StringComparison.Ordinal) ||
         path.StartsWith("/var/lib/snapd/snap/", StringComparison.Ordinal);
 
+    private static bool IsFlatpakAppPath(string path) =>
+        path.StartsWith("/app/", StringComparison.Ordinal) ||
+        path.StartsWith("/var/lib/flatpak/", StringComparison.Ordinal) ||
+        path.StartsWith("/usr/lib/flatpak/", StringComparison.Ordinal);
+
+    private static bool IsUserSliceCgroup(string normalizedCgroupPath) =>
+        normalizedCgroupPath.StartsWith("user.slice/", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(normalizedCgroupPath, "user.slice", StringComparison.OrdinalIgnoreCase);
+
     private static bool IsGenuineSandboxCgroupForExe(string? cgroupPath, string exePath)
     {
         if (string.IsNullOrWhiteSpace(cgroupPath))
@@ -547,26 +556,51 @@ public sealed class AppCgroupManager : IAppCgroupResolver
             return false;
         }
 
-        var hasSnapOnly = false;
-        var hasOtherSandbox = false;
-        foreach (var segment in cgroupPath.Trim().TrimStart('/').Split('/', StringSplitOptions.RemoveEmptyEntries))
+        var normalized = cgroupPath.Trim().TrimStart('/');
+        if (normalized.Length == 0)
+        {
+            return false;
+        }
+
+        var inUserSlice = IsUserSliceCgroup(normalized);
+        var hasSnap = false;
+        var hasFlatpak = false;
+        var hasContainerRuntime = false;
+        foreach (var segment in normalized.Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
             if (segment.StartsWith("snap.", StringComparison.OrdinalIgnoreCase))
             {
-                hasSnapOnly = true;
+                hasSnap = true;
             }
-            else if (segment.StartsWith("app-flatpak-", StringComparison.OrdinalIgnoreCase) ||
-                     segment.StartsWith("libpod-", StringComparison.OrdinalIgnoreCase) ||
+            else if (segment.StartsWith("app-flatpak-", StringComparison.OrdinalIgnoreCase))
+            {
+                hasFlatpak = true;
+            }
+            else if (segment.StartsWith("libpod-", StringComparison.OrdinalIgnoreCase) ||
                      segment.StartsWith("docker-", StringComparison.OrdinalIgnoreCase) ||
                      segment.StartsWith("lxc.", StringComparison.OrdinalIgnoreCase) ||
                      segment.StartsWith("cri-containerd-", StringComparison.OrdinalIgnoreCase) ||
                      segment.StartsWith("crio-", StringComparison.OrdinalIgnoreCase))
             {
-                hasOtherSandbox = true;
+                hasContainerRuntime = true;
             }
         }
 
-        if (hasOtherSandbox)
+        // Container runtime prefixes (docker-*, libpod-*, lxc.*, cri-containerd-*, crio-*)
+        // sharing the host network namespace are only trusted in root-managed hierarchies,
+        // never in unprivileged user.slice/ transient scopes that any user can spoof via
+        // `systemd-run --user --scope --unit=libpod-bypass unshare -U -m -r /usr/bin/curl`.
+        // Rootless containers with their own network namespace are already exempted via
+        // `inDifferentNetNs` in Attribute().
+        if (hasContainerRuntime && !inUserSlice)
+        {
+            return true;
+        }
+
+        // An `app-flatpak-*` scope sharing the host network namespace is only a genuine Flatpak
+        // sandbox when the executable itself resides under a Flatpak path (`/app/`,
+        // `/var/lib/flatpak/`, or `/usr/lib/flatpak/`).
+        if (hasFlatpak && IsFlatpakAppPath(exePath))
         {
             return true;
         }
@@ -574,7 +608,7 @@ public sealed class AppCgroupManager : IAppCgroupResolver
         // A `snap.*` user-slice scope with a private mount namespace is only a genuine Snap
         // sandbox when the executable itself resides under `/snap/` or `/var/lib/snapd/snap/`.
         // Otherwise an unprivileged user could run `systemd-run --user --scope --unit=snap.bypass unshare -U -m -r /usr/bin/curl`.
-        return hasSnapOnly && IsSnapAppPath(exePath);
+        return hasSnap && IsSnapAppPath(exePath);
     }
 
     public static bool HasContainerOrSandboxCgroupMarker(string? cgroupPath)

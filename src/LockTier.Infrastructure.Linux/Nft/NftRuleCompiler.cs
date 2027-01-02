@@ -665,7 +665,7 @@ public static class NftRuleCompiler
                 var end = ToUInt128(to);
                 var text = string.Create(CultureInfo.InvariantCulture, $"{from}-{to}");
                 interval = new AddressInterval(start, end, text);
-                isLoopback = IsLoopback(from) && IsLoopback(to);
+                isLoopback = OverlapsLoopback(family, start, end);
                 return true;
             }
 
