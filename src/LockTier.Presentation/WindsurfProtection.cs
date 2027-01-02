@@ -112,18 +112,15 @@ public sealed class WindsurfProtection
             AgentPlatform.DeleteInactiveScriptVariants(BlackboxAgentRoot, ScriptStem, HookScriptPath);
             var script = AgentNativeHookScript.Build(runtime.Kind, "windsurf", BuildHookScript);
             Directory.CreateDirectory(BlackboxAgentRoot);
-            if (!File.Exists(HookScriptPath) || File.ReadAllText(HookScriptPath) != script)
+            if (!File.Exists(HookScriptPath) || StorageSafety.ReadTextBounded(HookScriptPath) != script)
             {
-                File.WriteAllText(
-                    HookScriptPath,
-                    script,
-                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                StorageSafety.WriteTextAtomically(HookScriptPath, script);
             }
 
             return MergeHookEntries();
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException)
+                     IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
             return false;
         }
@@ -141,7 +138,7 @@ public sealed class WindsurfProtection
 
             if (File.Exists(HooksPath))
             {
-                var root = JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject;
+                var root = JsonNode.Parse(StorageSafety.ReadTextBounded(HooksPath), documentOptions: JsoncOptions) as JsonObject;
                 if (root?["hooks"] is JsonObject hooks)
                 {
                     var removed = false;
@@ -175,10 +172,7 @@ public sealed class WindsurfProtection
                         }
 
                         StorageSafety.BackupFile(HooksPath);
-                        File.WriteAllText(
-                            HooksPath,
-                            root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
-                            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                        StorageSafety.WriteTextAtomically(HooksPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
                     }
                 }
             }
@@ -192,7 +186,7 @@ public sealed class WindsurfProtection
             }
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException)
+                     IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
         }
     }
@@ -206,7 +200,7 @@ public sealed class WindsurfProtection
                 return false;
             }
 
-            var root = JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject;
+            var root = JsonNode.Parse(StorageSafety.ReadTextBounded(HooksPath), documentOptions: JsoncOptions) as JsonObject;
             if (root?["hooks"] is not JsonObject hooks)
             {
                 return false;
@@ -218,7 +212,7 @@ public sealed class WindsurfProtection
                 handlers.OfType<JsonObject>().Any(IsCurrentHandler));
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException)
+                     IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
             return false;
         }
@@ -244,7 +238,7 @@ public sealed class WindsurfProtection
     private bool MergeHookEntries()
     {
         var root = File.Exists(HooksPath)
-            ? JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject
+            ? JsonNode.Parse(StorageSafety.ReadTextBounded(HooksPath), documentOptions: JsoncOptions) as JsonObject
             : new JsonObject();
         if (root is null)
         {
@@ -297,10 +291,7 @@ public sealed class WindsurfProtection
 
         StorageSafety.BackupFile(HooksPath);
         Directory.CreateDirectory(ConfigDirectory);
-        File.WriteAllText(
-            HooksPath,
-            root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
-            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        StorageSafety.WriteTextAtomically(HooksPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         return true;
     }
 

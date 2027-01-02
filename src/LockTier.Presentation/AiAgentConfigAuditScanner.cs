@@ -284,6 +284,11 @@ public static class AiAgentConfigAuditScanner
         var results = new List<AiConfigAuditFinding>();
         try
         {
+            if (StorageSafety.IsReparsePointInPath(filePath))
+            {
+                return results;
+            }
+
             var info = new FileInfo(filePath);
             if (!info.Exists || info.Length == 0 || info.Length > MaxFileSizeBytes)
             {
@@ -874,22 +879,8 @@ public static class AiAgentConfigAuditScanner
         }
     }
 
-    private static bool IsReparsePointPath(string path)
-    {
-        try
-        {
-            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-            {
-                return true;
-            }
-
-            return new FileInfo(path).LinkTarget is not null;
-        }
-        catch
-        {
-            return true;
-        }
-    }
+    private static bool IsReparsePointPath(string path) =>
+        StorageSafety.IsReparsePointInPath(path);
 
     private static bool IsLoopbackListenAddress(IPAddress address)
     {
@@ -2778,6 +2769,11 @@ public static class AiAgentConfigAuditScanner
                     AllowTrailingCommas = true,
                 });
             CollectPlaintextRemoteMcpUrls(doc.RootElement, filePath, results, harness);
+        }
+        catch (JsonException)
+        {
+            // Continue into LocalMcpAgentGuard.InspectStreamableHttpMcpConfig so malformed JSON
+            // cannot silently bypass Streamable HTTP / MCP URL inspection.
         }
         catch
         {

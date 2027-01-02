@@ -90,7 +90,7 @@ public sealed class CopilotProtection
                     return false;
                 }
 
-                var root = JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject;
+                var root = JsonNode.Parse(StorageSafety.ReadTextBounded(HooksPath), documentOptions: JsoncOptions) as JsonObject;
                 if (root?["hooks"]?["preToolUse"] is not JsonArray handlers)
                 {
                     return false;
@@ -103,7 +103,7 @@ public sealed class CopilotProtection
                     cmdVal.TryGetValue<string>(out var cmd) &&
                     string.Equals(cmd, ManagedCommand, StringComparison.OrdinalIgnoreCase));
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
             {
                 return false;
             }
@@ -129,7 +129,7 @@ public sealed class CopilotProtection
             }
 
             if (File.Exists(HooksPath) &&
-                !File.ReadAllText(HooksPath).Contains("Managed by LockTier", StringComparison.Ordinal))
+                !StorageSafety.ReadTextBounded(HooksPath).Contains("Managed by LockTier", StringComparison.Ordinal))
             {
                 return false;
             }
@@ -137,12 +137,9 @@ public sealed class CopilotProtection
             AgentPlatform.DeleteInactiveScriptVariants(BlackboxAgentRoot, ScriptStem, HookScriptPath);
             var script = AgentNativeHookScript.Build(runtime.Kind, "copilot", BuildHookScript);
             Directory.CreateDirectory(BlackboxAgentRoot);
-            if (!File.Exists(HookScriptPath) || File.ReadAllText(HookScriptPath) != script)
+            if (!File.Exists(HookScriptPath) || StorageSafety.ReadTextBounded(HookScriptPath) != script)
             {
-                File.WriteAllText(
-                    HookScriptPath,
-                    script,
-                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                StorageSafety.WriteTextAtomically(HookScriptPath, script);
             }
 
             var handler = new JsonObject
@@ -165,20 +162,17 @@ public sealed class CopilotProtection
             };
             var content = hook.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
             RemovePreRenameHook();
-            if (!File.Exists(HooksPath) || File.ReadAllText(HooksPath) != content)
+            if (!File.Exists(HooksPath) || StorageSafety.ReadTextBounded(HooksPath) != content)
             {
                 StorageSafety.BackupFile(HooksPath);
                 Directory.CreateDirectory(HooksDirectory);
-                File.WriteAllText(
-                    HooksPath,
-                    content,
-                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                StorageSafety.WriteTextAtomically(HooksPath, content);
             }
 
             return true;
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException)
+                     IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
             return false;
         }
@@ -197,7 +191,7 @@ public sealed class CopilotProtection
             }
 
             if (File.Exists(HooksPath) &&
-                File.ReadAllText(HooksPath).Contains("Managed by LockTier", StringComparison.Ordinal))
+                StorageSafety.ReadTextBounded(HooksPath).Contains("Managed by LockTier", StringComparison.Ordinal))
             {
                 StorageSafety.BackupFile(HooksPath);
                 File.Delete(HooksPath);
@@ -234,7 +228,7 @@ public sealed class CopilotProtection
             {
                 if (File.Exists(path) &&
                     !StorageSafety.IsReparsePointInPath(path) &&
-                    LegacyHookIdentity.IsLegacyManagedText(File.ReadAllText(path)))
+                    LegacyHookIdentity.IsLegacyManagedText(StorageSafety.ReadTextBounded(path)))
                 {
                     StorageSafety.BackupFile(path);
                     File.Delete(path);

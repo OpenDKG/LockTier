@@ -354,24 +354,45 @@ public sealed class ConnectAiToolWizardService
 
     private static void WriteOwnerOnlyAtomic(string path, string content)
     {
-        var tmp = $"{path}.tmp-{Guid.NewGuid():N}";
-        var options = new FileStreamOptions
+        if (LockTier.Contracts.PathSafety.IsReparsePointInPath(path))
         {
-            Mode = FileMode.Create,
-            Access = FileAccess.Write,
-            Share = FileShare.None,
-        };
-        if (!OperatingSystem.IsWindows())
-        {
-            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            throw new IOException($"Refusing to write through symlink or reparse point: {path}");
         }
 
-        using (var stream = new FileStream(tmp, options))
-        using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
+        string? tmp = $"{path}.tmp-{Guid.NewGuid():N}";
+        try
         {
-            writer.Write(content);
-        }
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+            };
+            if (!OperatingSystem.IsWindows())
+            {
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            }
 
-        File.Move(tmp, path, overwrite: true);
+            using (var stream = new FileStream(tmp, options))
+            using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
+            {
+                writer.Write(content);
+            }
+
+            if (LockTier.Contracts.PathSafety.IsReparsePointInPath(path))
+            {
+                throw new IOException($"Refusing to replace symlink or reparse point: {path}");
+            }
+
+            File.Move(tmp, path, overwrite: true);
+            tmp = null;
+        }
+        finally
+        {
+            if (tmp is not null)
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
+        }
     }
 }

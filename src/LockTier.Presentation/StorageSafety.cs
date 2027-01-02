@@ -91,4 +91,48 @@ public static class StorageSafety
             }
         }
     }
+
+    public const int DefaultMaxConfigReadBytes = 512 * 1024;
+
+    /// <summary>
+    /// Reads a UTF-8 text file safely: refuses symlinks/junctions anywhere along the path and
+    /// bounds memory allocation to <paramref name="maxBytes"/> (default 512 KiB).
+    /// </summary>
+    public static string ReadTextBounded(string path, int maxBytes = DefaultMaxConfigReadBytes)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (IsReparsePointInPath(path))
+        {
+            throw new IOException($"Refusing to read through a symbolic link or reparse point: {path}");
+        }
+
+        var info = new FileInfo(path);
+        if (!info.Exists)
+        {
+            throw new FileNotFoundException("File not found.", path);
+        }
+
+        if (info.Length > maxBytes)
+        {
+            throw new IOException($"File '{path}' exceeds maximum safe read size of {maxBytes} bytes.");
+        }
+
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var ms = new MemoryStream((int)Math.Min(info.Length, maxBytes));
+        var buffer = new byte[8192];
+        var total = 0;
+        int read;
+        while ((read = stream.Read(buffer, 0, Math.Min(buffer.Length, maxBytes - total + 1))) > 0)
+        {
+            total += read;
+            if (total > maxBytes)
+            {
+                throw new IOException($"File '{path}' grew beyond maximum safe read size of {maxBytes} bytes while reading.");
+            }
+
+            ms.Write(buffer, 0, read);
+        }
+
+        return System.Text.Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length).TrimStart('\uFEFF');
+    }
 }

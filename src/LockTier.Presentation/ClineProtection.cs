@@ -107,7 +107,7 @@ public sealed class ClineProtection
             try
             {
                 if (!File.Exists(HookPath) ||
-                    !File.ReadAllText(HookPath).Contains(Marker, StringComparison.Ordinal))
+                    !StorageSafety.ReadTextBounded(HookPath).Contains(Marker, StringComparison.Ordinal))
                 {
                     return false;
                 }
@@ -115,7 +115,7 @@ public sealed class ClineProtection
                 if (UsesUnixWrapper)
                 {
                     return File.Exists(BackingScriptPath) &&
-                           File.ReadAllText(HookPath).StartsWith("#!/bin/sh", StringComparison.Ordinal);
+                           StorageSafety.ReadTextBounded(HookPath).StartsWith("#!/bin/sh", StringComparison.Ordinal);
                 }
 
                 return true;
@@ -142,7 +142,7 @@ public sealed class ClineProtection
                 return false;
             }
 
-            if (File.Exists(HookPath) && !IsManaged(File.ReadAllText(HookPath)))
+            if (File.Exists(HookPath) && !IsManaged(StorageSafety.ReadTextBounded(HookPath)))
             {
                 return false;
             }
@@ -167,12 +167,9 @@ public sealed class ClineProtection
                 AgentPlatform.DeleteInactiveScriptVariants(BlackboxAgentRoot, ScriptStem, BackingScriptPath);
                 var backingScript = AgentNativeHookScript.Build(runtimeKind, "cline", BuildHookScript);
                 Directory.CreateDirectory(BlackboxAgentRoot);
-                if (!File.Exists(BackingScriptPath) || File.ReadAllText(BackingScriptPath) != backingScript)
+                if (!File.Exists(BackingScriptPath) || StorageSafety.ReadTextBounded(BackingScriptPath) != backingScript)
                 {
-                    File.WriteAllText(
-                        BackingScriptPath,
-                        backingScript,
-                        new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                    StorageSafety.WriteTextAtomically(BackingScriptPath, backingScript);
                 }
 
                 script = $"#!/bin/sh\n# {Marker}. Launches the LockTier Cline PreToolUse hook.\nexec {AgentPlatform.QuotePosix(interpreter)} {AgentPlatform.QuotePosix(BackingScriptPath)} \"$@\"\n";
@@ -181,7 +178,7 @@ public sealed class ClineProtection
             {
                 script = AgentNativeHookScript.Build(runtimeKind, "cline", BuildHookScript);
             }
-            if (!File.Exists(HookPath) || File.ReadAllText(HookPath) != script)
+            if (!File.Exists(HookPath) || StorageSafety.ReadTextBounded(HookPath) != script)
             {
                 // On Windows with Defender Controlled Folder Access enabled, writing to
                 // %USERPROFILE%\Documents\Cline\Hooks from an un-allowlisted process is blocked
@@ -195,10 +192,7 @@ public sealed class ClineProtection
 
                 StorageSafety.BackupFile(HookPath);
                 Directory.CreateDirectory(HooksDirectory);
-                File.WriteAllText(
-                    HookPath,
-                    script,
-                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                StorageSafety.WriteTextAtomically(HookPath, script);
 
                 if (!OperatingSystem.IsWindows())
                 {
@@ -230,7 +224,7 @@ public sealed class ClineProtection
 
                 if (File.Exists(sibling) &&
                     !StorageSafety.IsReparsePointInPath(sibling) &&
-                    IsManaged(File.ReadAllText(sibling)))
+                    IsManaged(StorageSafety.ReadTextBounded(sibling)))
                 {
                     StorageSafety.BackupFile(sibling);
                     File.Delete(sibling);
@@ -303,7 +297,7 @@ public sealed class ClineProtection
             {
                 if (!File.Exists(path) ||
                     StorageSafety.IsReparsePointInPath(path) ||
-                    !IsManaged(File.ReadAllText(path)))
+                    !IsManaged(StorageSafety.ReadTextBounded(path)))
                 {
                     continue;
                 }

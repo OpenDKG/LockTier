@@ -88,12 +88,9 @@ public sealed class ZCodeProtection
             AgentPlatform.DeleteInactiveScriptVariants(BlackboxAgentRoot, ScriptStem, HookScriptPath);
             var script = AgentNativeHookScript.Build(runtime.Kind, "zcode", () => AgentHookScript.Build("zcode"));
             Directory.CreateDirectory(BlackboxAgentRoot);
-            if (!File.Exists(HookScriptPath) || File.ReadAllText(HookScriptPath) != script)
+            if (!File.Exists(HookScriptPath) || StorageSafety.ReadTextBounded(HookScriptPath) != script)
             {
-                File.WriteAllText(
-                    HookScriptPath,
-                    script,
-                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                StorageSafety.WriteTextAtomically(HookScriptPath, script);
             }
 
             var root = ReadConfig();
@@ -185,7 +182,7 @@ public sealed class ZCodeProtection
             return IsInstalled;
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException)
+                     IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
             return false;
         }
@@ -262,7 +259,7 @@ public sealed class ZCodeProtection
             }
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException)
+                     IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
         }
     }
@@ -284,7 +281,7 @@ public sealed class ZCodeProtection
                 groups.OfType<JsonObject>().Any(IsCurrentGroup));
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException)
+                     IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
             return false;
         }
@@ -362,16 +359,13 @@ public sealed class ZCodeProtection
             return new JsonObject();
         }
 
-        return JsonNode.Parse(File.ReadAllText(ConfigPath), documentOptions: JsoncOptions) as JsonObject;
+        return JsonNode.Parse(StorageSafety.ReadTextBounded(ConfigPath), documentOptions: JsoncOptions) as JsonObject;
     }
 
     private void WriteConfig(JsonObject root)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath)!);
         StorageSafety.BackupFile(ConfigPath);
-        File.WriteAllText(
-            ConfigPath,
-            root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
-            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        StorageSafety.WriteTextAtomically(ConfigPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     }
 }

@@ -85,18 +85,15 @@ public sealed class GeminiProtection
             AgentPlatform.DeleteInactiveScriptVariants(BlackboxAgentRoot, ScriptStem, HookScriptPath);
             var script = AgentNativeHookScript.Build(runtime.Kind, "gemini", BuildHookScript);
             Directory.CreateDirectory(BlackboxAgentRoot);
-            if (!File.Exists(HookScriptPath) || File.ReadAllText(HookScriptPath) != script)
+            if (!File.Exists(HookScriptPath) || StorageSafety.ReadTextBounded(HookScriptPath) != script)
             {
-                File.WriteAllText(
-                    HookScriptPath,
-                    script,
-                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                StorageSafety.WriteTextAtomically(HookScriptPath, script);
             }
 
             return MergeHookEntry();
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException)
+                     IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
             return false;
         }
@@ -114,7 +111,7 @@ public sealed class GeminiProtection
 
             if (File.Exists(SettingsPath))
             {
-                var root = JsonNode.Parse(File.ReadAllText(SettingsPath), documentOptions: JsoncOptions) as JsonObject;
+                var root = JsonNode.Parse(StorageSafety.ReadTextBounded(SettingsPath), documentOptions: JsoncOptions) as JsonObject;
                 if (root?["hooks"] is JsonObject hooks &&
                     hooks["BeforeTool"] is JsonArray groups)
                 {
@@ -157,10 +154,7 @@ public sealed class GeminiProtection
                         }
 
                         StorageSafety.BackupFile(SettingsPath);
-                        File.WriteAllText(
-                            SettingsPath,
-                            root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
-                            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                        StorageSafety.WriteTextAtomically(SettingsPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
                     }
                 }
             }
@@ -174,7 +168,7 @@ public sealed class GeminiProtection
             }
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException)
+                     IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
         }
     }
@@ -188,7 +182,7 @@ public sealed class GeminiProtection
                 return false;
             }
 
-            var root = JsonNode.Parse(File.ReadAllText(SettingsPath), documentOptions: JsoncOptions) as JsonObject;
+            var root = JsonNode.Parse(StorageSafety.ReadTextBounded(SettingsPath), documentOptions: JsoncOptions) as JsonObject;
             if (root?["hooks"] is not JsonObject hooks || hooks["BeforeTool"] is not JsonArray groups)
             {
                 return false;
@@ -205,7 +199,7 @@ public sealed class GeminiProtection
             return hasCurrent;
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException)
+                     IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
             return false;
         }
@@ -231,7 +225,7 @@ public sealed class GeminiProtection
     private bool MergeHookEntry()
     {
         var root = File.Exists(SettingsPath)
-            ? JsonNode.Parse(File.ReadAllText(SettingsPath), documentOptions: JsoncOptions) as JsonObject
+            ? JsonNode.Parse(StorageSafety.ReadTextBounded(SettingsPath), documentOptions: JsoncOptions) as JsonObject
             : new JsonObject();
         if (root is null)
         {
@@ -303,10 +297,7 @@ public sealed class GeminiProtection
 
         StorageSafety.BackupFile(SettingsPath);
         Directory.CreateDirectory(ConfigDirectory);
-        File.WriteAllText(
-            SettingsPath,
-            root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
-            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        StorageSafety.WriteTextAtomically(SettingsPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         return true;
     }
 

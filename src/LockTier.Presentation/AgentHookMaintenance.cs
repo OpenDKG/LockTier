@@ -121,6 +121,7 @@ public static class AgentHookMaintenance
         try
         {
             refreshExisting = !File.Exists(marker) ||
+                              StorageSafety.IsReparsePointInPath(marker) ||
                               !string.Equals(
                                   File.ReadAllText(marker).Trim(),
                                   version,
@@ -169,8 +170,12 @@ public static class AgentHookMaintenance
 
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
-            File.WriteAllText(marker, version);
+            var markerDir = Path.GetDirectoryName(marker);
+            if (!string.IsNullOrWhiteSpace(markerDir) && !StorageSafety.IsReparsePointInPath(markerDir))
+            {
+                Directory.CreateDirectory(markerDir);
+                StorageSafety.WriteTextAtomically(marker, version);
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

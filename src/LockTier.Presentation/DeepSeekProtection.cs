@@ -150,12 +150,9 @@ public sealed class DeepSeekProtection
             AgentPlatform.DeleteInactiveScriptVariants(BlackboxAgentRoot, ScriptStem, HookScriptPath);
             var script = AgentNativeHookScript.Build(runtime.Kind, "deepseek", () => AgentHookScript.Build("deepseek"));
             Directory.CreateDirectory(BlackboxAgentRoot);
-            if (!File.Exists(HookScriptPath) || File.ReadAllText(HookScriptPath) != script)
+            if (!File.Exists(HookScriptPath) || StorageSafety.ReadTextBounded(HookScriptPath) != script)
             {
-                File.WriteAllText(
-                    HookScriptPath,
-                    script,
-                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                StorageSafety.WriteTextAtomically(HookScriptPath, script);
             }
 
             var root = ReadHooks();
@@ -223,7 +220,7 @@ public sealed class DeepSeekProtection
             return IsInstalled;
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException)
+                     IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
             return false;
         }
@@ -304,7 +301,7 @@ public sealed class DeepSeekProtection
             }
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException)
+                     IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
         }
     }
@@ -319,7 +316,7 @@ public sealed class DeepSeekProtection
                 groups.OfType<JsonObject>().Any(IsCurrentGroup));
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException)
+                     IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
             return false;
         }
@@ -361,33 +358,27 @@ public sealed class DeepSeekProtection
             return new JsonObject();
         }
 
-        return JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject;
+        return JsonNode.Parse(StorageSafety.ReadTextBounded(HooksPath), documentOptions: JsoncOptions) as JsonObject;
     }
 
     private void WriteHooks(JsonObject root)
     {
         Directory.CreateDirectory(DshHome);
         StorageSafety.BackupFile(HooksPath);
-        File.WriteAllText(
-            HooksPath,
-            root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
-            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        StorageSafety.WriteTextAtomically(HooksPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     }
 
     private void EnsurePatchBlock()
     {
         var block = BuildPatchBlock();
-        var existing = File.Exists(PatchPath) ? File.ReadAllText(PatchPath) : string.Empty;
+        var existing = File.Exists(PatchPath) ? StorageSafety.ReadTextBounded(PatchPath) : string.Empty;
         var without = RemoveBlock(existing).TrimEnd();
         var combined = without.Length == 0
             ? block + Environment.NewLine
             : without + Environment.NewLine + Environment.NewLine + block + Environment.NewLine;
         Directory.CreateDirectory(DshHome);
         StorageSafety.BackupFile(PatchPath);
-        File.WriteAllText(
-            PatchPath,
-            combined,
-            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        StorageSafety.WriteTextAtomically(PatchPath, combined);
     }
 
     private void RemovePatchBlock()
@@ -397,7 +388,7 @@ public sealed class DeepSeekProtection
             return;
         }
 
-        var existing = File.ReadAllText(PatchPath);
+        var existing = StorageSafety.ReadTextBounded(PatchPath);
         var without = RemoveBlock(existing).TrimEnd();
         if (string.Equals(existing.TrimEnd(), without, StringComparison.Ordinal))
         {
@@ -411,17 +402,14 @@ public sealed class DeepSeekProtection
         }
 
         StorageSafety.BackupFile(PatchPath);
-        File.WriteAllText(
-            PatchPath,
-            without + Environment.NewLine,
-            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        StorageSafety.WriteTextAtomically(PatchPath, without + Environment.NewLine);
     }
 
     private bool HasPatchBlock() =>
         File.Exists(PatchPath) &&
-        File.ReadAllText(PatchPath).Contains(PatchBegin, StringComparison.Ordinal) &&
-        File.ReadAllText(PatchPath).Contains(PatchEnd, StringComparison.Ordinal) &&
-        File.ReadAllText(PatchPath).Contains(EscapeYaml(HooksPath), StringComparison.Ordinal);
+        StorageSafety.ReadTextBounded(PatchPath).Contains(PatchBegin, StringComparison.Ordinal) &&
+        StorageSafety.ReadTextBounded(PatchPath).Contains(PatchEnd, StringComparison.Ordinal) &&
+        StorageSafety.ReadTextBounded(PatchPath).Contains(EscapeYaml(HooksPath), StringComparison.Ordinal);
 
     private string BuildPatchBlock() =>
         string.Join(
@@ -494,7 +482,7 @@ public sealed class DeepSeekProtection
         try
         {
             var manifest = JsonNode.Parse(
-                File.ReadAllText(Path.Combine(packageRoot, "package.json"))) as JsonObject;
+                StorageSafety.ReadTextBounded(Path.Combine(packageRoot, "package.json"))) as JsonObject;
             return manifest?["version"] is JsonValue value &&
                    value.TryGetValue<string>(out var text) &&
                    !string.IsNullOrWhiteSpace(text)
@@ -502,7 +490,7 @@ public sealed class DeepSeekProtection
                 : null;
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException)
+                     IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
             return null;
         }
@@ -567,7 +555,7 @@ public sealed class DeepSeekProtection
         try
         {
             var manifest = JsonNode.Parse(
-                File.ReadAllText(Path.Combine(runtime, "package.json"))) as JsonObject;
+                StorageSafety.ReadTextBounded(Path.Combine(runtime, "package.json"))) as JsonObject;
             return manifest?["engines"] is JsonObject engines &&
                    engines["node"] is JsonValue value &&
                    value.TryGetValue<string>(out var text) &&
@@ -576,7 +564,7 @@ public sealed class DeepSeekProtection
                 : null;
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException)
+                     IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
             return null;
         }

@@ -264,12 +264,9 @@ public sealed class T3CodeProtection
             AgentPlatform.DeleteInactiveScriptVariants(HooksDirectory, ScriptStem, HookScriptPath);
             var script = AgentNativeHookScript.Build(runtime.Kind, "t3code", () => AgentHookScript.Build("t3code"));
             Directory.CreateDirectory(HooksDirectory);
-            if (!File.Exists(HookScriptPath) || File.ReadAllText(HookScriptPath) != script)
+            if (!File.Exists(HookScriptPath) || StorageSafety.ReadTextBounded(HookScriptPath) != script)
             {
-                File.WriteAllText(
-                    HookScriptPath,
-                    script,
-                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                StorageSafety.WriteTextAtomically(HookScriptPath, script);
             }
 
             if (ShouldManageRootSettingsHooks(claudePaths, agPaths) && !MergeClaudeStyleHooks(SettingsPath))
@@ -289,23 +286,17 @@ public sealed class T3CodeProtection
             {
                 AgentPlatform.DeleteInactiveScriptVariants(HooksDirectory, AntigravityScriptStem, AntigravityHookScriptPath);
                 var agScript = AgentNativeHookScript.Build(runtime.Kind, "antigravity", () => AgentHookScript.Build("antigravity"));
-                if (!File.Exists(AntigravityHookScriptPath) || File.ReadAllText(AntigravityHookScriptPath) != agScript)
+                if (!File.Exists(AntigravityHookScriptPath) || StorageSafety.ReadTextBounded(AntigravityHookScriptPath) != agScript)
                 {
-                    File.WriteAllText(
-                        AntigravityHookScriptPath,
-                        agScript,
-                        new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                    StorageSafety.WriteTextAtomically(AntigravityHookScriptPath, agScript);
                 }
 
                 if (RequiresAntigravityCmdWrapper)
                 {
                     var wrapper = BuildAntigravityCmdWrapper();
-                    if (!File.Exists(AntigravityHookCmdPath) || File.ReadAllText(AntigravityHookCmdPath) != wrapper)
+                    if (!File.Exists(AntigravityHookCmdPath) || StorageSafety.ReadTextBounded(AntigravityHookCmdPath) != wrapper)
                     {
-                        File.WriteAllText(
-                            AntigravityHookCmdPath,
-                            wrapper,
-                            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                        StorageSafety.WriteTextAtomically(AntigravityHookCmdPath, wrapper);
                     }
                 }
                 else if (File.Exists(AntigravityHookCmdPath))
@@ -325,7 +316,7 @@ public sealed class T3CodeProtection
             return IsInstalled;
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+                     IOException or UnauthorizedAccessException or JsonException or ArgumentException or InvalidOperationException)
         {
             return false;
         }
@@ -376,7 +367,7 @@ public sealed class T3CodeProtection
             }
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException)
+                     IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
         }
     }
@@ -479,7 +470,7 @@ public sealed class T3CodeProtection
 
         try
         {
-            var root = JsonNode.Parse(File.ReadAllText(SettingsPath), documentOptions: JsoncOptions) as JsonObject;
+            var root = JsonNode.Parse(StorageSafety.ReadTextBounded(SettingsPath), documentOptions: JsoncOptions) as JsonObject;
             return root?["hooks"] is JsonObject;
         }
         catch
@@ -493,7 +484,7 @@ public sealed class T3CodeProtection
         JsonObject root;
         if (File.Exists(path))
         {
-            root = JsonNode.Parse(File.ReadAllText(path), documentOptions: JsoncOptions) as JsonObject
+            root = JsonNode.Parse(StorageSafety.ReadTextBounded(path), documentOptions: JsoncOptions) as JsonObject
                    ?? throw new JsonException($"T3 Code settings file '{path}' is not a JSON object.");
         }
         else
@@ -577,10 +568,7 @@ public sealed class T3CodeProtection
         }
 
         StorageSafety.BackupFile(path);
-        File.WriteAllText(
-            path,
-            root.ToJsonString(WriteJsonOptions),
-            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        StorageSafety.WriteTextAtomically(path, root.ToJsonString(WriteJsonOptions));
         return true;
     }
 
@@ -591,7 +579,7 @@ public sealed class T3CodeProtection
             return;
         }
 
-        var root = JsonNode.Parse(File.ReadAllText(path), documentOptions: JsoncOptions) as JsonObject;
+        var root = JsonNode.Parse(StorageSafety.ReadTextBounded(path), documentOptions: JsoncOptions) as JsonObject;
         if (root?["hooks"] is not JsonObject hooks)
         {
             return;
@@ -645,10 +633,7 @@ public sealed class T3CodeProtection
         }
 
         StorageSafety.BackupFile(path);
-        File.WriteAllText(
-            path,
-            root.ToJsonString(WriteJsonOptions),
-            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        StorageSafety.WriteTextAtomically(path, root.ToJsonString(WriteJsonOptions));
     }
 
     private bool MergeAntigravityHook(string path)
@@ -656,7 +641,7 @@ public sealed class T3CodeProtection
         JsonObject root;
         if (File.Exists(path))
         {
-            root = JsonNode.Parse(File.ReadAllText(path), documentOptions: JsoncOptions) as JsonObject
+            root = JsonNode.Parse(StorageSafety.ReadTextBounded(path), documentOptions: JsoncOptions) as JsonObject
                    ?? throw new JsonException($"T3 Code Antigravity hooks file '{path}' is not a JSON object.");
         }
         else
@@ -694,10 +679,7 @@ public sealed class T3CodeProtection
         };
 
         StorageSafety.BackupFile(path);
-        File.WriteAllText(
-            path,
-            root.ToJsonString(WriteJsonOptions),
-            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        StorageSafety.WriteTextAtomically(path, root.ToJsonString(WriteJsonOptions));
         return true;
     }
 
@@ -708,7 +690,7 @@ public sealed class T3CodeProtection
             return;
         }
 
-        var root = JsonNode.Parse(File.ReadAllText(path), documentOptions: JsoncOptions) as JsonObject;
+        var root = JsonNode.Parse(StorageSafety.ReadTextBounded(path), documentOptions: JsoncOptions) as JsonObject;
         if (root is null)
         {
             return;
@@ -725,10 +707,7 @@ public sealed class T3CodeProtection
         }
 
         StorageSafety.BackupFile(path);
-        File.WriteAllText(
-            path,
-            root.ToJsonString(WriteJsonOptions),
-            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        StorageSafety.WriteTextAtomically(path, root.ToJsonString(WriteJsonOptions));
     }
 
     private bool HasAllHookEntries(string path)
@@ -740,7 +719,7 @@ public sealed class T3CodeProtection
                 return false;
             }
 
-            var root = JsonNode.Parse(File.ReadAllText(path), documentOptions: JsoncOptions) as JsonObject;
+            var root = JsonNode.Parse(StorageSafety.ReadTextBounded(path), documentOptions: JsoncOptions) as JsonObject;
             if (root?["hooks"] is not JsonObject hooks)
             {
                 return false;
@@ -753,7 +732,7 @@ public sealed class T3CodeProtection
                     handlers.OfType<JsonObject>().Any(IsCurrentHandler)));
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException)
+                     IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
             return false;
         }
@@ -768,7 +747,7 @@ public sealed class T3CodeProtection
                 return false;
             }
 
-            var root = JsonNode.Parse(File.ReadAllText(path), documentOptions: JsoncOptions) as JsonObject;
+            var root = JsonNode.Parse(StorageSafety.ReadTextBounded(path), documentOptions: JsoncOptions) as JsonObject;
             if (root?[AntigravityHookName]?["PreToolUse"] is not JsonArray groups)
             {
                 return false;
@@ -779,7 +758,7 @@ public sealed class T3CodeProtection
                 handlers.OfType<JsonObject>().Any(IsCurrentAntigravityHandler));
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException)
+                     IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
             return false;
         }

@@ -109,23 +109,17 @@ public sealed class AntigravityProtection
             AgentPlatform.DeleteInactiveScriptVariants(BlackboxAgentRoot, ScriptStem, HookScriptPath);
             var script = AgentNativeHookScript.Build(runtime.Kind, "antigravity", BuildScript);
             Directory.CreateDirectory(BlackboxAgentRoot);
-            if (!File.Exists(HookScriptPath) || File.ReadAllText(HookScriptPath) != script)
+            if (!File.Exists(HookScriptPath) || StorageSafety.ReadTextBounded(HookScriptPath) != script)
             {
-                File.WriteAllText(
-                    HookScriptPath,
-                    script,
-                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                StorageSafety.WriteTextAtomically(HookScriptPath, script);
             }
 
             if (RequiresCmdWrapper)
             {
                 var wrapper = BuildCmdWrapper();
-                if (!File.Exists(HookCmdPath) || File.ReadAllText(HookCmdPath) != wrapper)
+                if (!File.Exists(HookCmdPath) || StorageSafety.ReadTextBounded(HookCmdPath) != wrapper)
                 {
-                    File.WriteAllText(
-                        HookCmdPath,
-                        wrapper,
-                        new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                    StorageSafety.WriteTextAtomically(HookCmdPath, wrapper);
                 }
             }
             else if (File.Exists(HookCmdPath))
@@ -136,7 +130,7 @@ public sealed class AntigravityProtection
             return MergeHook();
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+                     IOException or UnauthorizedAccessException or JsonException or ArgumentException or InvalidOperationException)
         {
             return false;
         }
@@ -155,7 +149,7 @@ public sealed class AntigravityProtection
 
             if (File.Exists(HooksPath))
             {
-                var root = JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject;
+                var root = JsonNode.Parse(StorageSafety.ReadTextBounded(HooksPath), documentOptions: JsoncOptions) as JsonObject;
                 var changed = false;
                 if (root is not null)
                 {
@@ -168,10 +162,7 @@ public sealed class AntigravityProtection
                 if (changed && root is not null)
                 {
                     StorageSafety.BackupFile(HooksPath);
-                    File.WriteAllText(
-                        HooksPath,
-                        root.ToJsonString(JsonOptions),
-                        new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                    StorageSafety.WriteTextAtomically(HooksPath, root.ToJsonString(JsonOptions));
                 }
             }
 
@@ -189,7 +180,7 @@ public sealed class AntigravityProtection
             }
         }
         catch (Exception exception) when (exception is
-                     IOException or UnauthorizedAccessException or JsonException)
+                     IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
         }
     }
@@ -204,7 +195,7 @@ public sealed class AntigravityProtection
         JsonObject root;
         if (File.Exists(HooksPath))
         {
-            root = JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject
+            root = JsonNode.Parse(StorageSafety.ReadTextBounded(HooksPath), documentOptions: JsoncOptions) as JsonObject
                    ?? throw new JsonException("Antigravity hooks.json is not an object.");
         }
         else
@@ -242,10 +233,7 @@ public sealed class AntigravityProtection
         };
 
         StorageSafety.BackupFile(HooksPath);
-        File.WriteAllText(
-            HooksPath,
-            root.ToJsonString(JsonOptions),
-            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        StorageSafety.WriteTextAtomically(HooksPath, root.ToJsonString(JsonOptions));
         return true;
     }
 
@@ -258,7 +246,7 @@ public sealed class AntigravityProtection
                 return false;
             }
 
-            var root = JsonNode.Parse(File.ReadAllText(HooksPath), documentOptions: JsoncOptions) as JsonObject;
+            var root = JsonNode.Parse(StorageSafety.ReadTextBounded(HooksPath), documentOptions: JsoncOptions) as JsonObject;
             if (root?[HookName]?["PreToolUse"] is not JsonArray groups)
             {
                 return false;
@@ -290,7 +278,7 @@ public sealed class AntigravityProtection
 
             return false;
         }
-        catch (Exception exception) when (exception is IOException or JsonException or InvalidOperationException)
+        catch (Exception exception) when (exception is IOException or JsonException or ArgumentException or InvalidOperationException)
         {
             return false;
         }
