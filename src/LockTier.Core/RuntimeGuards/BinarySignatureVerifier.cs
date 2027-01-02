@@ -109,9 +109,26 @@ public static class BinarySignatureVerifier
                 var infoPlist = new FileInfo(Path.Combine(fullPath, "Contents", "Info.plist"));
                 var codeRes = new FileInfo(Path.Combine(fullPath, "Contents", "_CodeSignature", "CodeResources"));
                 var macOsDir = new DirectoryInfo(Path.Combine(fullPath, "Contents", "MacOS"));
+                var binStamp = new System.Text.StringBuilder();
+                if (macOsDir.Exists)
+                {
+                    var count = 0;
+                    foreach (var binFile in macOsDir.EnumerateFiles())
+                    {
+                        if (++count > 16)
+                        {
+                            break;
+                        }
+
+                        binStamp.Append('|').Append(binFile.Name).Append(':').Append(binFile.Length).Append(':').Append(binFile.LastWriteTimeUtc.Ticks);
+                    }
+                }
+
+                // Short 60s time bucket so in-place dylib/framework edits cannot remain cached indefinitely.
+                var ttlBucket = DateTime.UtcNow.Ticks / TimeSpan.FromSeconds(60).Ticks;
                 cacheKey = string.Create(
                     System.Globalization.CultureInfo.InvariantCulture,
-                    $"{fullPath}|dir|{dirInfo.LastWriteTimeUtc.Ticks}|{(infoPlist.Exists ? infoPlist.LastWriteTimeUtc.Ticks : 0)}|{(infoPlist.Exists ? infoPlist.Length : 0)}|{(codeRes.Exists ? codeRes.LastWriteTimeUtc.Ticks : 0)}|{(codeRes.Exists ? codeRes.Length : 0)}|{(macOsDir.Exists ? macOsDir.LastWriteTimeUtc.Ticks : 0)}");
+                    $"{fullPath}|dir|{ttlBucket}|{dirInfo.LastWriteTimeUtc.Ticks}|{(infoPlist.Exists ? infoPlist.LastWriteTimeUtc.Ticks : 0)}|{(infoPlist.Exists ? infoPlist.Length : 0)}|{(codeRes.Exists ? codeRes.LastWriteTimeUtc.Ticks : 0)}|{(codeRes.Exists ? codeRes.Length : 0)}|{(macOsDir.Exists ? macOsDir.LastWriteTimeUtc.Ticks : 0)}{binStamp}");
             }
             else
             {

@@ -378,7 +378,8 @@ public sealed class OsvDependencyScanner : IDisposable
 
     public static IReadOnlyList<string> DiscoverLockfiles(string targetPath)
     {
-        if (string.IsNullOrWhiteSpace(targetPath))
+        if (string.IsNullOrWhiteSpace(targetPath) ||
+            LockTier.Core.RuntimeGuards.RuntimeGuardFileSafety.IsDisallowedUncOrDevicePath(targetPath))
         {
             return Array.Empty<string>();
         }
@@ -469,36 +470,44 @@ public sealed class OsvDependencyScanner : IDisposable
                 return Array.Empty<ParsedPackage>();
             }
 
-            var info = new FileInfo(lockfilePath);
-            if (!info.Exists || info.Length <= 0 || info.Length > 32 * 1024 * 1024)
+            var stream = LockTier.Core.RuntimeGuards.RuntimeGuardFileSafety.TryOpenSafeReadStream(lockfilePath, maxBytes: 32 * 1024 * 1024, allowEmpty: false);
+            if (stream is null)
             {
                 return Array.Empty<ParsedPackage>();
             }
 
-            if (name.Equals("package-lock.json", StringComparison.OrdinalIgnoreCase))
+            using (stream)
             {
-                return ParseNpmPackageLock(lockfilePath);
-            }
+                if (stream.CanSeek && (stream.Length <= 0 || stream.Length > 32 * 1024 * 1024))
+                {
+                    return Array.Empty<ParsedPackage>();
+                }
 
-            if (name.Equals("Cargo.lock", StringComparison.OrdinalIgnoreCase))
-            {
-                return ParseCargoLock(lockfilePath);
-            }
+                if (name.Equals("package-lock.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    return ParseNpmPackageLock(stream, lockfilePath);
+                }
 
-            if (name.Equals("packages.lock.json", StringComparison.OrdinalIgnoreCase))
-            {
-                return ParseNuGetLock(lockfilePath);
-            }
+                if (name.Equals("Cargo.lock", StringComparison.OrdinalIgnoreCase))
+                {
+                    return ParseCargoLock(stream, lockfilePath);
+                }
 
-            if (name.Equals("go.sum", StringComparison.OrdinalIgnoreCase))
-            {
-                return ParseGoSum(lockfilePath);
-            }
+                if (name.Equals("packages.lock.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    return ParseNuGetLock(stream, lockfilePath);
+                }
 
-            if (name.StartsWith("requirements", StringComparison.OrdinalIgnoreCase) &&
-                name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
-            {
-                return ParseRequirementsTxt(lockfilePath);
+                if (name.Equals("go.sum", StringComparison.OrdinalIgnoreCase))
+                {
+                    return ParseGoSum(stream, lockfilePath);
+                }
+
+                if (name.StartsWith("requirements", StringComparison.OrdinalIgnoreCase) &&
+                    name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
+                {
+                    return ParseRequirementsTxt(stream, lockfilePath);
+                }
             }
         }
         catch
@@ -508,10 +517,10 @@ public sealed class OsvDependencyScanner : IDisposable
         return Array.Empty<ParsedPackage>();
     }
 
-    private static List<ParsedPackage> ParseNpmPackageLock(string path)
+    private static List<ParsedPackage> ParseNpmPackageLock(Stream stream, string path)
     {
         var list = new List<ParsedPackage>();
-        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        using var doc = JsonDocument.Parse(stream);
         var root = doc.RootElement;
         if (root.TryGetProperty("packages", out var packagesEl) && packagesEl.ValueKind == JsonValueKind.Object)
         {
@@ -597,7 +606,7 @@ public sealed class OsvDependencyScanner : IDisposable
         }
     }
 
-    private static List<ParsedPackage> ParseCargoLock(string path)
+    private static List<ParsedPackage> ParseCargoLock(Stream stream, string path)
     {
         var list = new List<ParsedPackage>();
         string? currentName = null;
@@ -615,7 +624,8 @@ public sealed class OsvDependencyScanner : IDisposable
             }
         }
 
-        foreach (var rawLine in File.ReadLines(path))
+        using var reader = new StreamReader(stream, leaveOpen: true);
+        while (reader.ReadLine() is { } rawLine)
         {
             var line = rawLine.Trim();
             if (line == "[[package]]")
@@ -652,10 +662,10 @@ public sealed class OsvDependencyScanner : IDisposable
         return list;
     }
 
-    private static List<ParsedPackage> ParseNuGetLock(string path)
+    private static List<ParsedPackage> ParseNuGetLock(Stream stream, string path)
     {
         var list = new List<ParsedPackage>();
-        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        using var doc = JsonDocument.Parse(stream);
         if (!doc.RootElement.TryGetProperty("dependencies", out var depsEl) ||
             depsEl.ValueKind != JsonValueKind.Object)
         {
@@ -687,10 +697,11 @@ public sealed class OsvDependencyScanner : IDisposable
         return list;
     }
 
-    private static List<ParsedPackage> ParseRequirementsTxt(string path)
+    private static List<ParsedPackage> ParseRequirementsTxt(Stream stream, string path)
     {
         var list = new List<ParsedPackage>();
-        foreach (var line in File.ReadLines(path))
+        using var reader = new StreamReader(stream, leaveOpen: true);
+        while (reader.ReadLine() is { } line)
         {
             if (string.IsNullOrWhiteSpace(line) || line.TrimStart().StartsWith('#'))
             {
@@ -707,10 +718,11 @@ public sealed class OsvDependencyScanner : IDisposable
         return list;
     }
 
-    private static List<ParsedPackage> ParseGoSum(string path)
+    private static List<ParsedPackage> ParseGoSum(Stream stream, string path)
     {
         var list = new List<ParsedPackage>();
-        foreach (var line in File.ReadLines(path))
+        using var reader = new StreamReader(stream, leaveOpen: true);
+        while (reader.ReadLine() is { } line)
         {
             var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length < 2)

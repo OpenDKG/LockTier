@@ -149,7 +149,9 @@ public static class LocalPurpleTeamVerifier
         return JsonSerializer.Serialize(report, PrettyJsonOptions);
     }
 
-    public static PurpleTeamSignatureVerificationResult VerifySignedReportJson(string reportJson)
+    public static PurpleTeamSignatureVerificationResult VerifySignedReportJson(
+        string reportJson,
+        string? expectedPublicKeySha256 = null)
     {
         if (string.IsNullOrWhiteSpace(reportJson))
         {
@@ -247,10 +249,22 @@ public static class LocalPurpleTeamVerifier
                     return new PurpleTeamSignatureVerificationResult(false, "Public key SHA-256 fingerprint mismatch.", computedSha, pubFingerprint);
                 }
 
+                var isPinned = !string.IsNullOrWhiteSpace(expectedPublicKeySha256);
+                if (isPinned && !ExternalReportAttester.FixedTimeSha256HexEquals(pubFingerprint, expectedPublicKeySha256!.Trim()))
+                {
+                    return new PurpleTeamSignatureVerificationResult(false, "Report signer public key does not match expected pinned SHA-256.", computedSha, pubFingerprint);
+                }
+
                 var sigBytes = Convert.FromBase64String(report.Signature.SignatureBase64);
                 var valid = ecdsa!.VerifyData(canonicalBytes, sigBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
                 return valid
-                    ? new PurpleTeamSignatureVerificationResult(true, $"Verified ECDSA P-256 report signature (key sha256:{pubFingerprint}).", computedSha, pubFingerprint)
+                    ? new PurpleTeamSignatureVerificationResult(
+                        true,
+                        isPinned
+                            ? $"Verified pinned ECDSA P-256 report signature (key sha256:{pubFingerprint})."
+                            : $"Verified ECDSA P-256 report signature (unpinned self-signed key sha256:{pubFingerprint}).",
+                        computedSha,
+                        pubFingerprint)
                     : new PurpleTeamSignatureVerificationResult(false, "ECDSA P-256 signature verification failed.", computedSha, pubFingerprint);
             }
         }

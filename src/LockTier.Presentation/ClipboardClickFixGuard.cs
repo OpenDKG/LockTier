@@ -932,7 +932,8 @@ public static class ClipboardClickFixGuard
                 var lineInspections = 0;
                 foreach (var rawLine in window.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
                 {
-                    if (lineInspections >= 64 || scanBudget.ElapsedMilliseconds >= DeepScanTimeBudgetMs * 4)
+                    if (lineInspections >= 64 ||
+                        (lineInspections > 0 && scanBudget.ElapsedMilliseconds >= Math.Max(DeepScanTimeBudgetMs * 4, 250)))
                     {
                         hitTimeBudget = true;
                         break;

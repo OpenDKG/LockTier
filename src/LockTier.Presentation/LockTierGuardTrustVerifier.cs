@@ -57,6 +57,10 @@ public sealed class LockTierGuardTrustVerifier
         {
             using var doc = JsonDocument.Parse(rawJson);
             var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || McpStdioWrapperGuard.HasDuplicateJsonProperties(root))
+            {
+                return new FeedTrustResult(false, 0, null, null, "Trust manifest must be a JSON object without duplicate property names.");
+            }
             if (!root.TryGetProperty("payload", out var payloadEl) || payloadEl.ValueKind != JsonValueKind.Object)
             {
                 return new FeedTrustResult(false, 0, null, null, "Missing payload object.");

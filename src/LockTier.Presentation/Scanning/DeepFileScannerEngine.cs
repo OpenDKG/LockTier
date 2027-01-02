@@ -549,37 +549,39 @@ public sealed class DeepFileScannerEngine : IDisposable
 
     private static async Task<(string Sha256, long BytesRead)> ComputeSha256BoundedAsync(string fullPath, CancellationToken ct)
     {
-        await using var stream = new FileStream(
-            fullPath,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.ReadWrite | FileShare.Delete,
-            65536,
-            useAsync: true);
-        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var buffer = new byte[65536];
-        long totalRead = 0;
-
-        while (true)
+        var stream = RuntimeGuardFileSafety.TryOpenSafeReadStream(fullPath, maxBytes: MaxFileSizeBytes, allowEmpty: true, useAsync: true);
+        if (stream is null)
         {
-            var remaining = MaxFileSizeBytes - totalRead;
-            var toRead = (int)Math.Min(buffer.Length, remaining + 1);
-            var read = await stream.ReadAsync(buffer.AsMemory(0, toRead), ct).ConfigureAwait(false);
-            if (read == 0)
-            {
-                break;
-            }
-
-            totalRead += read;
-            if (totalRead > MaxFileSizeBytes)
-            {
-                throw new InvalidOperationException("File exceeds the 64 MB deep scan limit.");
-            }
-
-            hasher.AppendData(buffer, 0, read);
+            throw new IOException("Refused to open unsafe, symlinked, oversized, or non-regular file for hashing.");
         }
 
-        return (Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant(), totalRead);
+        await using (stream)
+        {
+            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var buffer = new byte[65536];
+            long totalRead = 0;
+
+            while (true)
+            {
+                var remaining = MaxFileSizeBytes - totalRead;
+                var toRead = (int)Math.Min(buffer.Length, remaining + 1);
+                var read = await stream.ReadAsync(buffer.AsMemory(0, toRead), ct).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                totalRead += read;
+                if (totalRead > MaxFileSizeBytes)
+                {
+                    throw new InvalidOperationException("File exceeds the 64 MB deep scan limit.");
+                }
+
+                hasher.AppendData(buffer, 0, read);
+            }
+
+            return (Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant(), totalRead);
+        }
     }
 
     private static DeepScanResult ErrorResult(

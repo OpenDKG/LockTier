@@ -378,14 +378,20 @@ public sealed class LocalQuarantineStore
             }
 
             string sha256;
-            using (var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            var stream = LockTier.Core.RuntimeGuards.RuntimeGuardFileSafety.TryOpenSafeReadStream(fullPath, maxBytes: long.MaxValue, allowEmpty: true);
+            if (stream is null)
+            {
+                return new QuarantineResult(false, "Refused: cannot safely open source file (symlink, FIFO, or non-regular file).");
+            }
+
+            using (stream)
             {
                 sha256 = Convert.ToHexStringLower(SHA256.HashData(stream));
             }
 
-            if (IsReparsePointInPath(QuarantineDirectory))
+            if (IsReparsePointInPath(QuarantineDirectory) || IsReparsePointInPath(fullPath))
             {
-                return new QuarantineResult(false, "Refused: quarantine directory contains a symbolic link or reparse point.");
+                return new QuarantineResult(false, "Refused: source or quarantine directory contains a symbolic link or reparse point.");
             }
 
             Directory.CreateDirectory(QuarantineDirectory);
@@ -486,7 +492,13 @@ public sealed class LocalQuarantineStore
             }
 
             string actualSha;
-            using (var payloadStream = new FileStream(quarPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            var payloadStream = LockTier.Core.RuntimeGuards.RuntimeGuardFileSafety.TryOpenSafeReadStream(quarPath, maxBytes: long.MaxValue, allowEmpty: true);
+            if (payloadStream is null)
+            {
+                return new QuarantineResult(false, "Refused: quarantined payload cannot be safely opened.");
+            }
+
+            using (payloadStream)
             {
                 actualSha = Convert.ToHexStringLower(SHA256.HashData(payloadStream));
             }
@@ -499,78 +511,59 @@ public sealed class LocalQuarantineStore
             var destDir = Path.GetDirectoryName(dest);
             if (!string.IsNullOrWhiteSpace(destDir))
             {
-                Directory.CreateDirectory(destDir);
-            }
+                if (IsReparsePointInPath(destDir))
+                {
+                    return new QuarantineResult(false, "Refused: restore destination directory contains a symbolic link or reparse point.");
+                }
 
-            // Pre-allow the SHA-256 BEFORE moving the file back out of quarantine so realtime
-            // watchers (AntiRansomwareWatcher / DownloadsThreatWatcher) cannot immediately
-            // re-quarantine the restored file; roll back if the move fails.
-            var addedHashAllowBeforeMove = false;
-            if (trustHash && !IsAllowedHash(expectedSha))
-            {
-                AllowHash(expectedSha, entry.FileName);
-                addedHashAllowBeforeMove = true;
+                Directory.CreateDirectory(destDir);
             }
 
             // Never overwrite an existing file, and never fail just because the .restored
             // fallback name is already taken: walk to the first free non-reparse candidate.
+            // Only add expectedSha to the allowlist AFTER File.Move succeeds so a crash mid-restore
+            // never leaves the hash permanently allowlisted while the payload stays in quarantine.
             string? restoreDest = null;
-            try
+            for (var attempt = 0; attempt < 64; attempt++)
             {
-                for (var attempt = 0; attempt < 64; attempt++)
+                var candidate = attempt switch
                 {
-                    var candidate = attempt switch
-                    {
-                        0 => dest,
-                        1 => dest + ".restored",
-                        _ => dest + ".restored." + (attempt - 1),
-                    };
-                    if (IsReparsePointInPath(candidate) ||
-                        IsProtectedSystemPath(candidate) ||
-                        IsInsideQuarantineDirectory(candidate))
-                    {
-                        if (addedHashAllowBeforeMove)
-                        {
-                            RevokeAllowedHash(expectedSha);
-                        }
+                    0 => dest,
+                    1 => dest + ".restored",
+                    _ => dest + ".restored." + (attempt - 1),
+                };
+                if (IsReparsePointInPath(quarPath) ||
+                    IsReparsePointInPath(candidate) ||
+                    IsProtectedSystemPath(candidate) ||
+                    IsInsideQuarantineDirectory(candidate))
+                {
+                    return new QuarantineResult(false, "Refused: restore destination is not allowed.");
+                }
 
-                        return new QuarantineResult(false, "Refused: restore destination is not allowed.");
-                    }
+                if (File.Exists(candidate) || Directory.Exists(candidate))
+                {
+                    continue;
+                }
 
-                    if (File.Exists(candidate) || Directory.Exists(candidate))
-                    {
-                        continue;
-                    }
-
-                    try
-                    {
-                        File.Move(quarPath, candidate, overwrite: false);
-                        restoreDest = candidate;
-                        break;
-                    }
-                    catch (IOException) when (attempt < 63)
-                    {
-                        // Another file appeared at this name; try the next suffix without overwriting.
-                    }
+                try
+                {
+                    File.Move(quarPath, candidate, overwrite: false);
+                    restoreDest = candidate;
+                    break;
+                }
+                catch (IOException) when (attempt < 63)
+                {
+                    // Another file appeared at this name; try the next suffix without overwriting.
                 }
             }
-            catch
-            {
-                if (addedHashAllowBeforeMove)
-                {
-                    RevokeAllowedHash(expectedSha);
-                }
 
-                throw;
+            if (restoreDest is not null && trustHash && !IsAllowedHash(expectedSha))
+            {
+                AllowHash(expectedSha, entry.FileName);
             }
 
             if (restoreDest is null)
             {
-                if (addedHashAllowBeforeMove)
-                {
-                    RevokeAllowedHash(expectedSha);
-                }
-
                 return new QuarantineResult(false, "Restore failed: could not find an unused destination file name.");
             }
 

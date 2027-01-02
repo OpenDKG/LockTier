@@ -113,7 +113,7 @@ public sealed class OsAvCorroborator
                     return new OsAvResult(true, false, "Windows Defender", null, "Windows Defender found no threats.");
                 }
 
-                return new OsAvResult(true, false, "Windows Defender", null, $"Windows Defender returned exit code {exitCode}.");
+                return new OsAvResult(false, false, "Windows Defender", null, $"Windows Defender scan inconclusive (exit code {exitCode}).");
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -150,7 +150,7 @@ public sealed class OsAvCorroborator
                 return new OsAvResult(true, false, "ClamAV", null, "ClamAV found no threats.");
             }
 
-            return new OsAvResult(true, false, "ClamAV", null, $"ClamAV returned exit code {exitCode}.");
+            return new OsAvResult(false, false, "ClamAV", null, $"ClamAV scan failed or inconclusive (exit code {exitCode}).");
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
