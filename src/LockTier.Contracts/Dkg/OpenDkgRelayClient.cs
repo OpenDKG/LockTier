@@ -269,15 +269,33 @@ public sealed class OpenDkgRelayClient : IDisposable
         (new Regex(@"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "<JWT>"),
         (new Regex(@"(?i)(authorization|proxy-authorization|x-api-key|x-auth-token)\s*[:=]\s*(?:(?:bearer|basic|token|apikey|digest)\s+)?[^\s,;]+", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "$1: <REDACTED>"),
         (new Regex(@"(?i)bearer\s+(?!<)[^\s,;]+", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "Bearer <REDACTED>"),
-        (new Regex(@"(?i)(?<=//)[^/\s""'?#:@]{1,64}:[^/\s""'?#@]{1,128}@", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "<REDACTED>@"),
+        (new Regex(@"(?i)(?<=://)[^/\s""'?#@]{1,128}@", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "<REDACTED>@"),
         (new Regex(@"(?i)([A-Za-z0-9_.-]{0,48}(?:password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret|private[_-]?key|credential)[A-Za-z0-9_.-]{0,16})\s*([=:])\s*(?:""[^""]*""|'[^']*'|[^\s,;]+)", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "$1$2<REDACTED>"),
         (new Regex(@"(?i)[A-Z]:[\\/]+(?:[^\\/\r\n""'<>|:*?]+[\\/]+)*[^\\/\r\n""'<>|:*?\s]*", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "<PATH>"),
         (new Regex(@"\\\\[A-Za-z0-9._-]+\\[^\s""'<>|]+", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "<PATH>"),
-        (new Regex(@"(?<![:/])/(?:(?:Users|home|etc|var|opt|tmp|private|root|Library|mnt|Volumes)/[^\s""'<>|;,)]*)", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "<PATH>"),
         (new Regex(@"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "<EMAIL>"),
         (new Regex(@"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "<UUID>"),
-        (new Regex(@"\b(?:127\.\d{1,3}\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3})\b", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "<PRIV_IP>"),
+        (new Regex(@"\b(?:127\.\d{1,3}\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})\b", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "<PRIV_IP>"),
+        (new Regex(@"(?i)(?<![0-9a-f:])(?:(?:fe[89ab][0-9a-f]|f[cd][0-9a-f]{2}):[0-9a-f:]{1,35}(?:%[A-Za-z0-9._-]+)?|::1)(?![0-9a-f:])", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout), "<PRIV_IP>"),
     ];
+
+    private static readonly Regex UnixPathRule = new(
+        @"/(?:(?:Users|home|etc|var|opt|tmp|private|root|Library|mnt|Volumes)/[^\s""'<>|;,)]*)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        RegexTimeout);
+
+    private static readonly System.Buffers.SearchValues<char> UrlTokenSeparators =
+        System.Buffers.SearchValues.Create(" \t\r\n\"'<>()[]{};,");
+
+    private static bool IsInsideHttpUrl(string text, int matchIndex)
+    {
+        var lookbackStart = Math.Max(0, matchIndex - 256);
+        var slice = text.AsSpan(lookbackStart, matchIndex - lookbackStart);
+        var lastSep = slice.LastIndexOfAny(UrlTokenSeparators);
+        var token = lastSep >= 0 ? slice[(lastSep + 1)..] : slice;
+        return token.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+               token.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+    }
 
     public static string SanitizeSummary(string? summary, int maxChars = 400)
     {
@@ -303,6 +321,8 @@ public sealed class OpenDkgRelayClient : IDisposable
             {
                 text = pattern.Replace(text, replacement);
             }
+
+            text = UnixPathRule.Replace(text, m => IsInsideHttpUrl(text, m.Index) ? m.Value : "<PATH>");
         }
         catch (RegexMatchTimeoutException)
         {
@@ -342,6 +362,15 @@ public sealed class OpenDkgRelayClient : IDisposable
         var bare = trimmed;
         if (bare.StartsWith("ioc:ip:", StringComparison.OrdinalIgnoreCase)) bare = bare["ioc:ip:".Length..];
         else if (bare.StartsWith("ioc:domain:", StringComparison.OrdinalIgnoreCase)) bare = bare["ioc:domain:".Length..];
+        else if (bare.StartsWith("ioc:url:", StringComparison.OrdinalIgnoreCase)) bare = bare["ioc:url:".Length..];
+
+        if (Uri.TryCreate(bare, UriKind.Absolute, out var parsedUri) &&
+            !string.IsNullOrWhiteSpace(parsedUri.IdnHost))
+        {
+            bare = parsedUri.IdnHost.Trim('[', ']');
+        }
+
+        bare = bare.TrimEnd('.');
 
         if (IPAddress.TryParse(bare, out var ip))
         {
@@ -394,7 +423,10 @@ public sealed class OpenDkgRelayClient : IDisposable
                  bare.EndsWith(".local", StringComparison.OrdinalIgnoreCase) ||
                  bare.EndsWith(".lan", StringComparison.OrdinalIgnoreCase) ||
                  bare.EndsWith(".internal", StringComparison.OrdinalIgnoreCase) ||
-                 bare.EndsWith(".home.arpa", StringComparison.OrdinalIgnoreCase))
+                 bare.EndsWith(".home.arpa", StringComparison.OrdinalIgnoreCase) ||
+                 bare.EndsWith(".corp", StringComparison.OrdinalIgnoreCase) ||
+                 bare.EndsWith(".intranet", StringComparison.OrdinalIgnoreCase) ||
+                 bare.EndsWith(".home", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }

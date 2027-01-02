@@ -167,24 +167,65 @@ public static partial class DkgThreatQuadBuilder
 
         try
         {
-            var result = PemBlockRegex().Replace(value, "<REDACTED_PEM>");
+            var cleaned = StripHiddenFormatChars(value);
+            var result = PemBlockRegex().Replace(cleaned, "<REDACTED_PEM>");
             result = AuthHeaderRegex().Replace(result, "$1: <REDACTED_TOKEN>");
             result = BearerTokenRegex().Replace(result, "<REDACTED_TOKEN>");
             result = BasicAuthRegex().Replace(result, "Basic <REDACTED_TOKEN>");
             result = UrlUserInfoRegex().Replace(result, "<REDACTED>@");
+            result = CliSecretFlagRegex().Replace(result, "$1 <REDACTED_TOKEN>");
+            result = KeyValueSecretRegex().Replace(result, "$1$2<REDACTED_TOKEN>");
             result = JwtTokenRegex().Replace(result, "<REDACTED_JWT>");
             result = ProviderTokenRegex().Replace(result, "<REDACTED_TOKEN>");
             result = EmailRegex().Replace(result, "<REDACTED_EMAIL>");
             result = PrivateIpv4Regex().Replace(result, "<REDACTED_IP>");
             result = PrivateIpv6Regex().Replace(result, "<REDACTED_IP>");
             result = WindowsHomeRegex().Replace(result, "${1}<USER_HOME>");
+            result = WindowsAnyPathRegex().Replace(result, "<REDACTED_PATH>");
+            result = UncPathRegex().Replace(result, "<REDACTED_PATH>");
             result = UnixHomeRegex().Replace(result, "/$1/<USER_HOME>");
+            result = UnixSystemPathRegex().Replace(result, m =>
+                IsInsideHttpUrl(result, m.Index) ? m.Value : "<REDACTED_PATH>");
             return result;
         }
         catch (RegexMatchTimeoutException)
         {
             return "<REDACTED>";
         }
+    }
+
+    private static string StripHiddenFormatChars(string input)
+    {
+        StringBuilder? sb = null;
+        for (var i = 0; i < input.Length; i++)
+        {
+            var ch = input[i];
+            var cat = char.GetUnicodeCategory(ch);
+            var strip = cat is UnicodeCategory.Format ||
+                        (char.IsControl(ch) && ch is not ('\r' or '\n' or '\t'));
+            if (!strip)
+            {
+                sb?.Append(ch);
+                continue;
+            }
+
+            sb ??= new StringBuilder(input.Length).Append(input, 0, i);
+        }
+
+        return sb?.ToString() ?? input;
+    }
+
+    private static readonly System.Buffers.SearchValues<char> UrlTokenSeparators =
+        System.Buffers.SearchValues.Create(" \t\r\n\"'<>()[]{};,");
+
+    private static bool IsInsideHttpUrl(string text, int matchIndex)
+    {
+        var lookbackStart = Math.Max(0, matchIndex - 256);
+        var slice = text.AsSpan(lookbackStart, matchIndex - lookbackStart);
+        var lastSpace = slice.LastIndexOfAny(UrlTokenSeparators);
+        var token = lastSpace >= 0 ? slice[(lastSpace + 1)..] : slice;
+        return token.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+               token.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string Literal(string value) => "\"" + EscapeLiteral(value) + "\"";
@@ -221,7 +262,7 @@ public static partial class DkgThreatQuadBuilder
         return builder?.ToString() ?? value;
     }
 
-    [GeneratedRegex("""-----BEGIN [A-Z0-9 ]+-----.*?-----END [A-Z0-9 ]+-----""", RegexOptions.Singleline | RegexOptions.IgnoreCase, RegexTimeoutMs)]
+    [GeneratedRegex("""-----BEGIN [A-Z0-9 ]+-----[\s\S]{0,8192}?(?:-----END [A-Z0-9 ]+-----|$)""", RegexOptions.Singleline | RegexOptions.IgnoreCase, RegexTimeoutMs)]
     private static partial Regex PemBlockRegex();
 
     [GeneratedRegex("""(Authorization|Proxy-Authorization|X-API-Key|X-Auth-Token)\s*[:=]\s*(?:(?:Bearer|Basic|Token|ApiKey|Digest)\s+)?[^\s,;]+""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
@@ -233,27 +274,42 @@ public static partial class DkgThreatQuadBuilder
     [GeneratedRegex("""Basic\s+(?!<)[A-Za-z0-9+/]{8,}={0,2}""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
     private static partial Regex BasicAuthRegex();
 
-    [GeneratedRegex("""(?<=://)[^/\s"'?#:@]{1,64}:[^/\s"'?#@]{1,128}@""", RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    [GeneratedRegex("""(?<=://)[^/\s"'?#@]{1,128}@""", RegexOptions.CultureInvariant, RegexTimeoutMs)]
     private static partial Regex UrlUserInfoRegex();
+
+    [GeneratedRegex("""(--?(?:password|passwd|pwd|passphrase|token|api[-_]?key|secret|access[-_]?key|client[-_]?secret))\s+(?:"[^"]*"|'[^']*'|[^\s,;]+)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    private static partial Regex CliSecretFlagRegex();
+
+    [GeneratedRegex("""("?[A-Za-z0-9_.-]{0,48}(?:password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret|private[_-]?key|credential)[A-Za-z0-9_.-]{0,16}"?\s*)([=:]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    private static partial Regex KeyValueSecretRegex();
 
     [GeneratedRegex("""eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}""", RegexOptions.CultureInvariant, RegexTimeoutMs)]
     private static partial Regex JwtTokenRegex();
 
-    [GeneratedRegex("""(?:sk-[A-Za-z0-9_-]{8,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|glpat-[A-Za-z0-9_-]{12,}|npm_[A-Za-z0-9]{16,}|pypi-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{10,}|ya29\.[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})""", RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    [GeneratedRegex("""(?:sk-[A-Za-z0-9_-]{8,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|glpat-[A-Za-z0-9_-]{12,}|npm_[A-Za-z0-9]{16,}|pypi-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{10,}|ya29\.[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|lt_vault_[A-Za-z0-9_-]{2,})""", RegexOptions.CultureInvariant, RegexTimeoutMs)]
     private static partial Regex ProviderTokenRegex();
 
     [GeneratedRegex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""", RegexOptions.CultureInvariant, RegexTimeoutMs)]
     private static partial Regex EmailRegex();
 
-    [GeneratedRegex("""(?<![0-9.])(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})(?![0-9.])""", RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    [GeneratedRegex("""(?<![0-9.])(?:127\.\d{1,3}\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})(?![0-9.])""", RegexOptions.CultureInvariant, RegexTimeoutMs)]
     private static partial Regex PrivateIpv4Regex();
 
-    [GeneratedRegex("""(?<![0-9a-f:])(?:fe[89ab][0-9a-f]|f[cd][0-9a-f]{2}):[0-9a-f:]{1,35}(?:%[A-Za-z0-9._-]+)?(?![0-9a-f])""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    [GeneratedRegex("""(?<![0-9a-f:])(?:(?:fe[89ab][0-9a-f]|f[cd][0-9a-f]{2}):[0-9a-f:]{1,35}(?:%[A-Za-z0-9._-]+)?|::1)(?![0-9a-f:])""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
     private static partial Regex PrivateIpv6Regex();
 
-    [GeneratedRegex("""([A-Z]:\\Users\\)[^\\/\s"']+""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    [GeneratedRegex("""([A-Z]:[\\/]Users[\\/])[^\\/\s"']+""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
     private static partial Regex WindowsHomeRegex();
+
+    [GeneratedRegex("""[A-Z]:[\\/]+(?!Users[\\/]<USER_HOME>)(?:[^\\/\r\n"'<>|:*?]+[\\/]+)*[^\\/\r\n"'<>|:*?\s]+""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    private static partial Regex WindowsAnyPathRegex();
+
+    [GeneratedRegex("""\\\\[A-Za-z0-9._-]+\\[^\s"'<>|]+""", RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    private static partial Regex UncPathRegex();
 
     [GeneratedRegex("""/(Users|home)/[^/\s"']+""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
     private static partial Regex UnixHomeRegex();
+
+    [GeneratedRegex("""/(?:root|etc|var|opt|tmp|mnt|Volumes|private|Library)/[^\s"'<>|;,)]*""", RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    private static partial Regex UnixSystemPathRegex();
 }

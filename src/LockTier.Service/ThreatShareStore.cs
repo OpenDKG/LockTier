@@ -72,17 +72,24 @@ public sealed class ThreatShareStore
     {
         lock (_gate)
         {
+            string? temp = null;
             try
             {
                 var directory = Path.GetDirectoryName(_path)
                     ?? throw new InvalidOperationException("Threat share store path has no directory.");
+                if (LockTier.Contracts.PathSafety.IsReparsePointInPath(directory) ||
+                    LockTier.Contracts.PathSafety.IsReparsePointInPath(_path))
+                {
+                    return false;
+                }
+
                 Directory.CreateDirectory(directory);
 
                 var bounded = items.Count <= MaxItems ? items : items.TakeLast(MaxItems).ToArray();
-                var temp = _path + ".tmp-" + Guid.NewGuid().ToString("N");
+                temp = _path + ".tmp-" + Guid.NewGuid().ToString("N");
                 var options = new FileStreamOptions
                 {
-                    Mode = FileMode.Create,
+                    Mode = FileMode.CreateNew,
                     Access = FileAccess.Write,
                     Share = FileShare.None,
                 };
@@ -98,13 +105,26 @@ public sealed class ThreatShareStore
                 }
 
                 ServiceFiles.SetOwnerOnly(temp);
+                if (LockTier.Contracts.PathSafety.IsReparsePointInPath(_path))
+                {
+                    return false;
+                }
+
                 File.Move(temp, _path, overwrite: true);
+                temp = null;
                 return true;
             }
             catch (Exception exception) when (exception is
                          IOException or UnauthorizedAccessException or JsonException)
             {
                 return false;
+            }
+            finally
+            {
+                if (temp is not null)
+                {
+                    try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                }
             }
         }
     }
