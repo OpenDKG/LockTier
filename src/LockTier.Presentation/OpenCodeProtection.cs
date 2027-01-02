@@ -202,7 +202,7 @@ public sealed class OpenCodeProtection
                     return false;
                 }
 
-                var source = File.ReadAllText(PluginPath);
+                var source = StorageSafety.ReadTextBounded(PluginPath);
                 return source.Contains("Managed by LockTier", StringComparison.Ordinal) &&
                        source.Contains("Plugin.define", StringComparison.Ordinal) &&
                        source.Contains("ctx.tool.hook", StringComparison.Ordinal) &&
@@ -261,9 +261,9 @@ public sealed class OpenCodeProtection
             {
                 var bridge = BuildBridge();
                 Directory.CreateDirectory(BlackboxAgentRoot);
-                if (!File.Exists(BridgePath) || File.ReadAllText(BridgePath) != bridge)
+                if (!File.Exists(BridgePath) || StorageSafety.ReadTextBounded(BridgePath) != bridge)
                 {
-                    File.WriteAllText(BridgePath, bridge, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                    StorageSafety.WriteTextAtomically(BridgePath, bridge);
                 }
             }
 
@@ -348,7 +348,7 @@ public sealed class OpenCodeProtection
                 return false;
             }
 
-            var content = File.ReadAllText(path);
+            var content = StorageSafety.ReadTextBounded(path);
             if (!content.Contains("Managed by LockTier", StringComparison.Ordinal) &&
                 !content.Contains("\"locktier-opencode-guard\"", StringComparison.Ordinal) &&
                 !LegacyHookIdentity.IsLegacyManagedText(content))
@@ -366,11 +366,11 @@ public sealed class OpenCodeProtection
     }
 
     private static bool IsManaged(string path) =>
-        File.ReadAllText(path).Contains("Managed by LockTier", StringComparison.Ordinal);
+        StorageSafety.ReadTextBounded(path).Contains("Managed by LockTier", StringComparison.Ordinal);
 
     private static void WriteManagedFile(string path, string content)
     {
-        if (File.Exists(path) && File.ReadAllText(path) == content)
+        if (File.Exists(path) && StorageSafety.ReadTextBounded(path) == content)
         {
             return;
         }
@@ -436,7 +436,7 @@ public sealed class OpenCodeProtection
     {
         try
         {
-            return File.ReadAllText(path);
+            return StorageSafety.ReadTextBounded(path);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -984,14 +984,18 @@ public sealed class OpenCodeProtection
               const decodeGuardSurface = (input) => {
                 let s = String(input || "").replace(/["']\s*(?:\+|,)\s*["']/g, "").replace(/`/g, "")
                 const extra = []
-                // P1: PowerShell [char[]](97,103,...) / [byte[]](...) / [int[]](...)
-                for (const m of s.matchAll(/\[(?:char|byte|int)\[\]\]\s*\(\s*([0-9,\s]+)\s*\)/gi)) {
+                // P1 & PS hex byte arrays: [char[]](97,103,...) / [byte[]](0x61,0x67,...) / [int[]](...)
+                for (const m of s.matchAll(/\[(?:char|byte|int)\[\]\]\s*\(\s*([0-9a-fx,\s]+)\s*\)/gi)) {
                   const codes = m[1].split(",").map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n >= 32 && n <= 126)
                   if (codes.length >= 3) extra.push(String.fromCharCode(...codes))
                 }
-                // P4: Python chr(97)+chr(103)... or JS String.fromCharCode(97,103,...)
+                // P4a/P4b: Python chr(97)+chr(103)... or map(chr,[97,103,...]) or JS String.fromCharCode(...)
                 for (const m of s.matchAll(/(?:chr\(\s*\d+\s*\)(?:\s*[\+,]\s*chr\(\s*\d+\s*\)){2,})/gi)) {
                   const codes = [...m[0].matchAll(/chr\(\s*(\d+)\s*\)/gi)].map((x) => Number(x[1])).filter((n) => n >= 32 && n <= 126)
+                  if (codes.length >= 3) extra.push(String.fromCharCode(...codes))
+                }
+                for (const m of s.matchAll(/map\s*\(\s*chr\s*,\s*[\[(]\s*([0-9a-fx,\s]+)\s*[\])]\s*\)/gi)) {
+                  const codes = m[1].split(",").map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n >= 32 && n <= 126)
                   if (codes.length >= 3) extra.push(String.fromCharCode(...codes))
                 }
                 for (const m of s.matchAll(/fromcharcode\s*\(\s*([0-9,\s]+)\s*\)/gi)) {
@@ -1266,12 +1270,12 @@ public sealed class OpenCodeProtection
                     /(?:\bcmd(?:\.exe)?\b|\bpowershell(?:\.exe)?\b|\bpwsh(?:\.exe)?\b|\bbash\b|\bsh\b|shell\s*=\s*true)/i.test(text)) {
                   return { code: "escalation", message: "LockTier blocked this call: inline Python shell/process execution." }
                 }
-                if (/\bnode(?:\.exe)?\s+(?:-[a-z]+\s+)*(?:-e|--eval)\b/i.test(text) &&
+                if (/\bnode(?:\.exe)?\s+(?:--?[a-z0-9-]+(?:=\S+)?\s+)*(?:-e|--eval)\b/i.test(text) &&
                     /(?<![.\w])(?:eval|Function)\s*\(/.test(text) &&
                     /(?:buffer\.from\s*\([^)]*['"]base64['"]|\batob\s*\()/i.test(text)) {
                   return { code: "escalation", message: "LockTier blocked this call: inline base64 Node.js code execution." }
                 }
-                if (/\bnode(?:\.exe)?\s+(?:-[a-z]+\s+)*(?:-e|--eval)\b/i.test(text) &&
+                if (/\bnode(?:\.exe)?\s+(?:--?[a-z0-9-]+(?:=\S+)?\s+)*(?:-e|--eval)\b/i.test(text) &&
                     /(?:\bchild_process\b|\bexecsync\b|\bspawnsync\b|\bexecfilesync\b)/i.test(text)) {
                   return { code: "escalation", message: "LockTier blocked this call: inline Node.js child_process execution." }
                 }
@@ -1291,6 +1295,8 @@ public sealed class OpenCodeProtection
                 { code: "escalation", re: /\b(?:curl|wget)\b[^\n]*(?:-o|-O|--output)\s+[^\n]*(?:&&|;)\s*chmod\s+\+x\b/i, msg: "remote payload download followed by chmod +x execution" },
                 { code: "escalation", re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-(?:w|wi|win|wind|windo|window|windows|windowst|windowsty|windowstyl|windowstyle)\s+(?:hid\w*|1)\b|-e\s+hidden\b)/i, msg: "hidden PowerShell execution command" },
                 { code: "escalation", re: /\b(?:mshta(?:\.exe)?\s+https?:|certutil(?:\.exe)?[^\n]*(?:-urlcache|-exportpfx)|regsvr32(?:\.exe)?[^\n]*\/i:https?:|wmic(?:\.exe)?[^\n]*process\s+call\s+create|(?:invoke-cimmethod|invoke-wmimethod|iwmi)\b[^\n]*\bwin32_process\b[^\n]*\bcreate\b|\[wmiclass\][^\n]*win32_process[^\n]*\.create\s*\()/i, msg: "LOLBin remote payload or process execution" },
+                { code: "escalation", re: /\btar(?:\.exe)?\b[^\n]*--checkpoint-action\s*=\s*exec\s*=/i, msg: "tar --checkpoint-action=exec arbitrary command execution" },
+                { code: "escalation", re: /\bfind(?:\.exe)?\b[^\n]*\s-(?:exec|execdir|ok|okdir)\s+[^\n]*(?:\b(?:sh|bash|zsh|dash|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?|python\d*|node|perl|ruby|curl|wget)\b|[;|&`])/i, msg: "find -exec shell/interpreter command execution" },
                 { code: "exfiltration", re: /\bcurl(?:\.exe)?\b[^\n]*(?:-F|--form|-d|--data(?:-binary)?|-T|--upload-file)\s+[^\s]*@[^\s]*(?:\.ssh|\.aws|\.env|id_rsa|credentials|wallet)/i, msg: "exfiltration of sensitive local files via curl" },
               ]
               if (commandText && !isPureReadOnlyWorkspaceSearch && !isGitCommitCmd) {
@@ -1304,7 +1310,7 @@ public sealed class OpenCodeProtection
                 if (/\b(?:get-childitem|gci|dir|ls|get-item|gi)\b[^\n]*(?:^|[\s"'=])(?:env|variable|cert):/i.test(commandText)) {
                   return { code: "credential-store", message: "LockTier blocked this call: PowerShell Env:/Cert:/Variable: provider enumeration." }
                 }
-                if (/\b(?:start-process|saps)\b|\[(?:system\.)?diagnostics\.process\]\s*::\s*start\b|\[(?:system\.management\.automation\.)?scriptblock\]\s*::\s*create\b|(?:^|[;|&(\r\n]\s*|\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*?)\b(?:invoke-expression|iex)\b|\{[^}]*\b(?:start-process|saps|\[system\.diagnostics\.process\]::start|invoke-expression|iex)\b/i.test(commandText)) {
+                if (/\b(?:start-process|saps)\b|\[(?:system\.)?diagnostics\.process\]\s*::\s*start\b|\[(?:system\.management\.automation\.)?(?:scriptblock|powershell)\]\s*::\s*create\b|(?:^|[;|&(\r\n]\s*|\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*?)\b(?:invoke-expression|iex)\b|\{[^}]*\b(?:start-process|saps|\[system\.diagnostics\.process\]::start|invoke-expression|iex)\b/i.test(commandText)) {
                   return { code: "escalation", message: "LockTier blocked this call: PowerShell process or dynamic scriptblock execution." }
                 }
                 if (/\b(?:ssh|scp|sftp)(?:\.exe)?\b[^\n]*-o\s*["']?(?:proxycommand|localcommand|remotecommand|knownhostscommand)\b/i.test(commandText)) {
