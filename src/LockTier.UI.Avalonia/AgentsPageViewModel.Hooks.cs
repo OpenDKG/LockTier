@@ -130,16 +130,23 @@ public sealed partial class AgentsPageViewModel
                 {
                     UseShellExecute = false,
                     CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
+                    RedirectStandardOutput = false,
+                    RedirectStandardError = false,
                 };
                 startInfo.ArgumentList.Add("--help");
                 using var process = Process.Start(startInfo);
                 if (process is not null)
                 {
                     using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                    await process.WaitForExitAsync(cts.Token).ConfigureAwait(true);
-                    mcpGuardOk = true;
+                    try
+                    {
+                        await process.WaitForExitAsync(cts.Token).ConfigureAwait(true);
+                        mcpGuardOk = true;
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        try { process.Kill(entireProcessTree: true); } catch { }
+                    }
                 }
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or OperationCanceledException or System.ComponentModel.Win32Exception)

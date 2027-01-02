@@ -773,19 +773,30 @@ public sealed partial class ThreatShieldPageViewModel
     private void OpenThreatGraph()
     {
         var url = _modeStore.BuildGraphUrl(_relayBaseUrl);
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            !(string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+              (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && uri.IsLoopback)))
+        {
+            return;
+        }
+
         try
         {
             if (OperatingSystem.IsWindows())
             {
-                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                using var _ = Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
             }
             else if (OperatingSystem.IsMacOS())
             {
-                Process.Start(new ProcessStartInfo("open", url) { UseShellExecute = false });
+                var psi = new ProcessStartInfo("/usr/bin/open") { UseShellExecute = false };
+                psi.ArgumentList.Add(uri.AbsoluteUri);
+                using var _ = Process.Start(psi);
             }
             else
             {
-                Process.Start(new ProcessStartInfo("xdg-open", url) { UseShellExecute = false });
+                var psi = new ProcessStartInfo("xdg-open") { UseShellExecute = false };
+                psi.ArgumentList.Add(uri.AbsoluteUri);
+                using var _ = Process.Start(psi);
             }
         }
         catch

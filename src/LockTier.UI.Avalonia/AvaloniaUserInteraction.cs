@@ -288,8 +288,57 @@ public sealed class AvaloniaUserInteraction(Func<Window?> ownerProvider) : IUser
     public Task OpenExternalAsync(string url, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-        return Task.CompletedTask;
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            throw new ArgumentException("External target cannot be empty.", nameof(url));
+        }
+
+        var trimmed = url.Trim();
+        if (trimmed.StartsWith('-') || trimmed.Any(char.IsControl))
+        {
+            throw new ArgumentException("External target contains disallowed leading '-' or control characters.", nameof(url));
+        }
+
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) &&
+            (string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+             (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && uri.IsLoopback)))
+        {
+            LaunchSafeTarget(uri.AbsoluteUri);
+            return Task.CompletedTask;
+        }
+
+        // Only allow existing local non-UNC, non-reparse directories or non-executable documents.
+        if (Path.IsPathFullyQualified(trimmed) &&
+            !trimmed.StartsWith(@"\\", StringComparison.Ordinal) &&
+            !trimmed.StartsWith("//", StringComparison.Ordinal) &&
+            !LockTier.Contracts.PathSafety.IsReparsePointInPath(trimmed) &&
+            Directory.Exists(trimmed))
+        {
+            LaunchSafeTarget(trimmed);
+            return Task.CompletedTask;
+        }
+
+        throw new ArgumentException("Refusing to launch untrusted URI scheme or non-directory local path.", nameof(url));
+    }
+
+    private static void LaunchSafeTarget(string target)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            using var _ = Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+        }
+        else if (OperatingSystem.IsMacOS())
+        {
+            var psi = new ProcessStartInfo("/usr/bin/open") { UseShellExecute = false };
+            psi.ArgumentList.Add(target);
+            using var _ = Process.Start(psi);
+        }
+        else
+        {
+            var psi = new ProcessStartInfo("xdg-open") { UseShellExecute = false };
+            psi.ArgumentList.Add(target);
+            using var _ = Process.Start(psi);
+        }
     }
 
     private static Window CreateDialog(string title) => new()

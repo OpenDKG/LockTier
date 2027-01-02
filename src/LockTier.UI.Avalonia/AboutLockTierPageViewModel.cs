@@ -40,19 +40,30 @@ public sealed partial class AboutLockTierPageViewModel : PageViewModel
 
     private static void OpenUrl(string url)
     {
+        if (!Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var uri) ||
+            !(string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+              (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && uri.IsLoopback)))
+        {
+            return;
+        }
+
         try
         {
             if (OperatingSystem.IsWindows())
             {
-                using var _ = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                using var _ = Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
             }
             else if (OperatingSystem.IsMacOS())
             {
-                using var _ = Process.Start("open", url);
+                var psi = new ProcessStartInfo("/usr/bin/open") { UseShellExecute = false };
+                psi.ArgumentList.Add(uri.AbsoluteUri);
+                using var _ = Process.Start(psi);
             }
             else
             {
-                using var _ = Process.Start("xdg-open", url);
+                var psi = new ProcessStartInfo("xdg-open") { UseShellExecute = false };
+                psi.ArgumentList.Add(uri.AbsoluteUri);
+                using var _ = Process.Start(psi);
             }
         }
         catch

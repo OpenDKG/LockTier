@@ -921,17 +921,28 @@ public sealed partial class EnterprisePageViewModel : PageViewModel, IDisposable
 
     private static void OpenUrlCrossPlatform(string url)
     {
+        if (!Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var uri) ||
+            !(string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+              (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && uri.IsLoopback)))
+        {
+            return;
+        }
+
         if (OperatingSystem.IsWindows())
         {
-            using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+            using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
         }
         else if (OperatingSystem.IsMacOS())
         {
-            using var _ = System.Diagnostics.Process.Start("open", url);
+            var psi = new System.Diagnostics.ProcessStartInfo("/usr/bin/open") { UseShellExecute = false };
+            psi.ArgumentList.Add(uri.AbsoluteUri);
+            using var _ = System.Diagnostics.Process.Start(psi);
         }
         else
         {
-            using var _ = System.Diagnostics.Process.Start("xdg-open", url);
+            var psi = new System.Diagnostics.ProcessStartInfo("xdg-open") { UseShellExecute = false };
+            psi.ArgumentList.Add(uri.AbsoluteUri);
+            using var _ = System.Diagnostics.Process.Start(psi);
         }
     }
 

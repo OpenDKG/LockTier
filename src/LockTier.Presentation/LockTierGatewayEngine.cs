@@ -1106,18 +1106,36 @@ public sealed class LockTierGatewayEngine : IDisposable
             incoming = "/" + incoming;
         }
 
-        // Reject path traversal segments (raw or percent-encoded) and backslashes before combining.
+        // Reject path traversal segments (raw or multi-encoded) and backslashes before combining.
         var queryIdx = incoming.IndexOf('?', StringComparison.Ordinal);
         var pathPart = queryIdx >= 0 ? incoming[..queryIdx] : incoming;
-        var decodedPath = Uri.UnescapeDataString(pathPart);
-        if (pathPart.Contains('\\', StringComparison.Ordinal) ||
-            decodedPath.Contains('\\', StringComparison.Ordinal) ||
-            pathPart.Any(char.IsControl) ||
-            decodedPath.Any(char.IsControl) ||
-            pathPart.Split('/').Any(seg => seg is ".." or ".") ||
-            decodedPath.Split('/').Any(seg => seg is ".." or "."))
+        var current = pathPart;
+        for (var pass = 0; pass < 3; pass++)
         {
-            throw new ArgumentException("Upstream request path contains forbidden traversal or control characters.", nameof(rawPathAndQuery));
+            if (current.Contains('\\', StringComparison.Ordinal) ||
+                current.Any(char.IsControl) ||
+                current.Split('/').Any(seg => seg is ".." or "."))
+            {
+                throw new ArgumentException("Upstream request path contains forbidden traversal or control characters.", nameof(rawPathAndQuery));
+            }
+
+            var next = Uri.UnescapeDataString(current);
+            if (string.Equals(next, current, StringComparison.Ordinal))
+            {
+                break;
+            }
+
+            current = next;
+            if (pass == 2)
+            {
+                if (current.Contains('\\', StringComparison.Ordinal) ||
+                    current.Any(char.IsControl) ||
+                    current.Split('/').Any(seg => seg is ".." or ".") ||
+                    !string.Equals(Uri.UnescapeDataString(current), current, StringComparison.Ordinal))
+                {
+                    throw new ArgumentException("Upstream request path contains forbidden traversal, control characters, or excessive encoding depth.", nameof(rawPathAndQuery));
+                }
+            }
         }
 
         // Preserve any base path prefix (e.g. Azure OpenAI /openai/deployments/<name>)
@@ -2535,6 +2553,7 @@ public sealed class LockTierGatewayEngine : IDisposable
                 try { listener.Stop(); } catch { }
             });
 
+            using var concurrencyLimiter = new SemaphoreSlim(64, 64);
             while (!ct.IsCancellationRequested)
             {
                 HttpListenerContext ctx;
@@ -2551,6 +2570,24 @@ public sealed class LockTierGatewayEngine : IDisposable
                     break;
                 }
 
+                if (!concurrencyLimiter.Wait(0, ct))
+                {
+                    try
+                    {
+                        ctx.Response.StatusCode = 503;
+                        ctx.Response.ContentType = "application/json";
+                        var busyBytes = Encoding.UTF8.GetBytes("{\"error\":{\"message\":\"LockTier Gateway concurrency limit reached.\",\"code\":\"LT-GW-OVERLOADED\"}}");
+                        ctx.Response.ContentLength64 = busyBytes.Length;
+                        ctx.Response.OutputStream.Write(busyBytes, 0, busyBytes.Length);
+                        ctx.Response.Close();
+                    }
+                    catch
+                    {
+                    }
+
+                    continue;
+                }
+
                 var reqId = Interlocked.Increment(ref nextRequestId);
                 var handlerTask = Task.Run(async () =>
                 {
@@ -2561,6 +2598,7 @@ public sealed class LockTierGatewayEngine : IDisposable
                     finally
                     {
                         inFlight.TryRemove(reqId, out _);
+                        concurrencyLimiter.Release();
                     }
                 }, CancellationToken.None);
                 inFlight[reqId] = handlerTask;

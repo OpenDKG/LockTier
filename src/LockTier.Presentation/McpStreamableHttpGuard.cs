@@ -1651,17 +1651,21 @@ public sealed class McpStreamableHttpGuard
         {
             var b = address.GetAddressBytes();
             if (b[0] == 10) return true;                                // 10.0.0.0/8 (RFC 1918)
+            if (b[0] == 127) return true;                               // 127.0.0.0/8 (Loopback)
             if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;   // 172.16.0.0/12 (RFC 1918)
             if (b[0] == 192 && b[1] == 168) return true;                // 192.168.0.0/16 (RFC 1918)
             if (b[0] == 169 && b[1] == 254) return true;                // 169.254.0.0/16 (Link-Local / Cloud Metadata)
             if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) return true;  // 100.64.0.0/10 (CGNAT)
             if (b[0] == 0) return true;                                 // 0.0.0.0/8 (Unspecified)
+            if (b[0] >= 224) return true;                               // 224.0.0.0/4 (Multicast), 240.0.0.0/4 (Reserved), 255.255.255.255 (Broadcast)
             return false;
         }
 
         if (address.AddressFamily == AddressFamily.InterNetworkV6)
         {
-            if (IPAddress.IPv6None.Equals(address) || IPAddress.IPv6Any.Equals(address))
+            if (IPAddress.IPv6None.Equals(address) ||
+                IPAddress.IPv6Any.Equals(address) ||
+                IPAddress.IPv6Loopback.Equals(address))
             {
                 return true;
             }
@@ -1669,6 +1673,26 @@ public sealed class McpStreamableHttpGuard
             var b = address.GetAddressBytes();
             if ((b[0] & 0xFE) == 0xFC) return true;                     // fc00::/7 (Unique Local, incl. fd00:ec2::254)
             if (b[0] == 0xFE && (b[1] & 0xC0) == 0x80) return true;     // fe80::/10 (Link-Local)
+            if (b[0] == 0xFE && (b[1] & 0xC0) == 0xC0) return true;     // fec0::/10 (Deprecated Site-Local)
+            if (b[0] == 0xFF) return true;                              // ff00::/8 (Multicast)
+            if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00) return true; // 2001::/32 (Teredo)
+            if (b[0] == 0x20 && b[1] == 0x02) return true;              // 2002::/16 (6to4)
+            // 64:ff9b::/96 (NAT64 well-known prefix)
+            if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B &&
+                b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0 &&
+                b[8] == 0 && b[9] == 0 && b[10] == 0 && b[11] == 0)
+            {
+                return true;
+            }
+
+            // ::/96 (Deprecated IPv4-compatible IPv6, e.g. ::169.254.169.254, ::127.0.0.1)
+            if (b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0 &&
+                b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0 &&
+                b[8] == 0 && b[9] == 0 && b[10] == 0 && b[11] == 0)
+            {
+                return true;
+            }
+
             return false;
         }
 

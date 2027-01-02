@@ -274,6 +274,15 @@ public sealed class LockTierGuardModeStore
             ?? Environment.GetEnvironmentVariable("LOCKTIER_GUARD_URL")
             ?? Environment.GetEnvironmentVariable("LOCKTIER_GUARD_RELAY_URL")
             ?? DefaultRelayBaseUrl).Trim().TrimEnd('/');
+        if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri) ||
+            !(string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+              (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && uri.IsLoopback)) ||
+            raw.Any(char.IsWhiteSpace) ||
+            raw.Any(char.IsControl))
+        {
+            raw = DefaultRelayBaseUrl;
+        }
+
         var mode = GetMode();
         return $"{raw}/graph?mode={mode}";
     }
