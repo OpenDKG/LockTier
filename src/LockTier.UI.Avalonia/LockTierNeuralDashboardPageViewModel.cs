@@ -1958,15 +1958,23 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsSiemFormatOcsf))]
+    [NotifyPropertyChangedFor(nameof(IsSiemFormatOcsfV11))]
+    [NotifyPropertyChangedFor(nameof(IsSiemFormatOcsfV18))]
+    [NotifyPropertyChangedFor(nameof(IsSiemFormatOcsfV19))]
     [NotifyPropertyChangedFor(nameof(IsSiemFormatCef))]
-    private string _siemFormat = "ocsf";
+    private string _siemFormat = NeuralSiemFormat.Ocsf;
 
     public bool IsSiemFormatOcsf => !IsSiemFormatCef;
 
-    public bool IsSiemFormatCef => string.Equals(SiemFormat, "cef", StringComparison.OrdinalIgnoreCase);
+    public bool IsSiemFormatOcsfV11 => string.Equals(NormalizeSiemFormat(SiemFormat), NeuralSiemFormat.Ocsf, StringComparison.OrdinalIgnoreCase);
 
-    internal static string NormalizeSiemFormat(string? format) =>
-        string.Equals(format?.Trim(), "cef", StringComparison.OrdinalIgnoreCase) ? "cef" : "ocsf";
+    public bool IsSiemFormatOcsfV18 => string.Equals(NormalizeSiemFormat(SiemFormat), NeuralSiemFormat.OcsfV18, StringComparison.OrdinalIgnoreCase);
+
+    public bool IsSiemFormatOcsfV19 => string.Equals(NormalizeSiemFormat(SiemFormat), NeuralSiemFormat.OcsfV19, StringComparison.OrdinalIgnoreCase);
+
+    public bool IsSiemFormatCef => NeuralSiemFormat.IsCef(SiemFormat);
+
+    internal static string NormalizeSiemFormat(string? format) => NeuralSiemFormat.Normalize(format);
 
     public IReadOnlyList<string> SpecialistFilters { get; } = ["All", "AI Agent & Text", "Endpoint & Network"];
 
@@ -2067,10 +2075,16 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     private void SetAutoBlockUntrustedMode() => AutoBlockUntrustedHighConf = true;
 
     [RelayCommand]
-    private void SetSiemFormatOcsf() => SiemFormat = "ocsf";
+    private void SetSiemFormatOcsf() => SiemFormat = NeuralSiemFormat.Ocsf;
 
     [RelayCommand]
-    private void SetSiemFormatCef() => SiemFormat = "cef";
+    private void SetSiemFormatOcsf18() => SiemFormat = NeuralSiemFormat.OcsfV18;
+
+    [RelayCommand]
+    private void SetSiemFormatOcsf19() => SiemFormat = NeuralSiemFormat.OcsfV19;
+
+    [RelayCommand]
+    private void SetSiemFormatCef() => SiemFormat = NeuralSiemFormat.Cef;
 
     [RelayCommand]
     private async Task AllowSelectedScriptSha256Async(NeuralFindingRow? rowParam)
@@ -4042,11 +4056,11 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     private async Task CopyFindingOcsfAsync()
     {
         var row = SelectedFinding;
-        var formatter = _enterpriseOcsfFormatter;
-        if (row is null || formatter is null || !HasEnterpriseOcsf) return;
-        var ocsfJson = formatter(row, _activeModelVersion);
+        if (row is null) return;
+        var (ocsfJson, _) = FormatSiemPayload(row, _activeModelVersion, SiemFormat, _enterpriseOcsfFormatter);
+        if (string.IsNullOrWhiteSpace(ocsfJson)) return;
         await _ui.CopyTextAsync(ocsfJson, CancellationToken.None).ConfigureAwait(true);
-        CopyStatusText = "Copied secret-free OCSF v1.1 Detection Finding JSON to clipboard.";
+        CopyStatusText = "Copied secret-free OCSF Detection Finding JSON to clipboard.";
         HasCopyStatus = true;
     }
 
@@ -4056,7 +4070,8 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
         string? siemFormat,
         Func<NeuralFindingRow, string, string>? ocsfFormatter)
     {
-        if (string.Equals(siemFormat?.Trim(), "cef", StringComparison.OrdinalIgnoreCase))
+        var normalizedFormat = NormalizeSiemFormat(siemFormat);
+        if (normalizedFormat == NeuralSiemFormat.Cef)
         {
             var severity = (int)Math.Clamp(Math.Round(row.RiskScore * 10.0), 1, 10);
             var cef = CefSiemFormatter.FormatDetection(
@@ -4071,19 +4086,30 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
             return (cef, "text/plain");
         }
 
-        if (ocsfFormatter is null)
+        if (ocsfFormatter is not null)
         {
-            return (string.Empty, "application/json");
+            return (ocsfFormatter(row, modelVersion), "application/json");
         }
 
-        return (ocsfFormatter(row, modelVersion), "application/json");
+        var ocsf = OcsfSiemFormatter.FormatDetection(
+            signatureId: $"LT-NEURAL-{row.Family.ToUpperInvariant()}",
+            name: $"LockTier Neural {row.Family}",
+            severity: (int)Math.Clamp(Math.Round(row.RiskScore * 10.0), 1, 10),
+            action: row.WasBlocked ? "blocked" : "observed",
+            category: row.Family,
+            appName: row.AppFamily,
+            detail: $"{row.ConceptsSummary} | {row.Detail}",
+            timestampUtc: row.TimestampUtc,
+            schemaVersion: OcsfSiemFormatter.ResolveSchemaVersion(normalizedFormat),
+            modelVersion: modelVersion);
+        return (ocsf, "application/json");
     }
 
     private void TryEmitOcsfToSiemWebhook(NeuralFindingRow row)
     {
         var format = NormalizeSiemFormat(SiemFormat);
         var formatter = _enterpriseOcsfFormatter;
-        if (format == "ocsf" && (!HasEnterpriseOcsf || formatter is null))
+        if (format == NeuralSiemFormat.Cef)
         {
             return;
         }

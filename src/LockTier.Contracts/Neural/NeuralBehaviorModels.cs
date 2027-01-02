@@ -13,6 +13,42 @@ public enum NeuralGuardMode
     HighConfidenceAlert = 1,
 }
 
+/// <summary>
+/// Canonical SIEM wire-format tokens persisted in <see cref="NeuralGuardSettings.SiemFormat"/>.
+/// Legacy/unknown values normalize to <see cref="Ocsf"/> (OCSF v1.1.0) for backward compatibility.
+/// </summary>
+public static class NeuralSiemFormat
+{
+    public const string Cef = "cef";
+    public const string Ocsf = "ocsf";
+    public const string OcsfV18 = "ocsf-1.8";
+    public const string OcsfV19 = "ocsf-1.9";
+
+    public static string Normalize(string? format)
+    {
+        var trimmed = (format ?? string.Empty).Trim();
+        if (trimmed.Equals(Cef, StringComparison.OrdinalIgnoreCase))
+        {
+            return Cef;
+        }
+
+        if (trimmed.Equals(OcsfV18, StringComparison.OrdinalIgnoreCase))
+        {
+            return OcsfV18;
+        }
+
+        if (trimmed.Equals(OcsfV19, StringComparison.OrdinalIgnoreCase))
+        {
+            return OcsfV19;
+        }
+
+        return Ocsf;
+    }
+
+    public static bool IsCef(string? format) =>
+        string.Equals(Normalize(format), Cef, StringComparison.Ordinal);
+}
+
 public sealed record NormalizedBehaviorEvent(
     string EntityId,
     string Surface,
