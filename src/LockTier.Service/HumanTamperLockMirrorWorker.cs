@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Text.Json;
 using LockTier.Contracts;
 using LockTier.Core;
 using LockTier.Core.Protection;
@@ -13,8 +16,10 @@ namespace LockTier.Service;
 /// <summary>
 /// Mirrors the interactive owner's Human Tamper Lock state into the machine-wide
 /// Admin/SYSTEM-owned <c>agent-guard-mode.txt</c> (<c>%ProgramData%\LockTier\agent-guard-mode.txt</c>
-/// on Windows, <c>/etc/locktier/agent-guard-mode.txt</c> on Linux/macOS) so unprivileged
-/// agents cannot downgrade guard mode by modifying user-writable <c>%LocalAppData%</c> files.
+/// on Windows, <c>/etc/locktier/agent-guard-mode.txt</c> on Linux/macOS) and anchors the
+/// cryptographic unlock commitment in SYSTEM/root-only <c>tamper-lock-anchor.json</c>.
+/// Overwriting or deleting the user-writable <c>human-tamper-lock.json</c> with
+/// <c>{"enabled":false}</c> cannot clear the machine-wide lock without a valid PIN unlock proof.
 /// </summary>
 internal sealed class HumanTamperLockMirrorWorker : BackgroundService
 {
@@ -59,10 +64,11 @@ internal sealed class HumanTamperLockMirrorWorker : BackgroundService
 
     /// <summary>
     /// Synchronizes <paramref name="userLockTierDir"/>/human-tamper-lock.json into
-    /// <paramref name="machineDir"/>/agent-guard-mode.txt.
-    /// Anti-delete fail-closed: deleting human-tamper-lock.json never unlocks an already-active
-    /// machine-wide lock; only an explicit <c>"enabled": false</c> written by <c>DisableWithPin</c>
-    /// clears the machine-wide lock file.
+    /// <paramref name="machineDir"/>/agent-guard-mode.txt using a SYSTEM/root-only
+    /// cryptographic anchor (<c>tamper-lock-anchor.json</c>).
+    /// Deleting OR overwriting human-tamper-lock.json with <c>{"enabled":false}</c>
+    /// never unlocks an already-active machine-wide lock unless a valid <c>UnlockProofBase64</c>
+    /// matching the anchored <c>UnlockCommitmentBase64</c> is present.
     /// </summary>
     internal static void SyncOnce(string? userLockTierDir, string machineDir)
     {
@@ -74,15 +80,33 @@ internal sealed class HumanTamperLockMirrorWorker : BackgroundService
         var lockFilePath = Path.Combine(userLockTierDir, "human-tamper-lock.json");
         if (!File.Exists(lockFilePath))
         {
-            // Anti-delete fail-closed: if an unhooked process deletes human-tamper-lock.json,
-            // never remove an already-established machine-wide block lock.
             return;
         }
 
         var machineModePath = Path.Combine(machineDir, "agent-guard-mode.txt");
+        var anchorPath = Path.Combine(machineDir, "tamper-lock-anchor.json");
         var store = new HumanTamperLockStore(userLockTierDir);
-        if (store.IsEnabled())
+        var state = store.Load();
+
+        if (state.Enabled && !string.IsNullOrWhiteSpace(state.PinHashBase64))
         {
+            Directory.CreateDirectory(machineDir);
+
+            // Anchor the cryptographic unlock commitment once in SYSTEM/root-only storage
+            // so a rogue overwrite of human-tamper-lock.json cannot replace the commitment.
+            if (!File.Exists(anchorPath) && !string.IsNullOrWhiteSpace(state.UnlockCommitmentBase64))
+            {
+                var anchorJson = JsonSerializer.Serialize(new { unlockCommitmentBase64 = state.UnlockCommitmentBase64 });
+                var anchorTmp = anchorPath + $".{Guid.NewGuid():N}.tmp";
+                File.WriteAllText(anchorTmp, anchorJson, new UTF8Encoding(false));
+                if (!OperatingSystem.IsWindows())
+                {
+                    File.SetUnixFileMode(anchorTmp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                }
+
+                File.Move(anchorTmp, anchorPath, overwrite: true);
+            }
+
             if (File.Exists(machineModePath))
             {
                 try
@@ -98,12 +122,10 @@ internal sealed class HumanTamperLockMirrorWorker : BackgroundService
                 }
             }
 
-            Directory.CreateDirectory(machineDir);
             var tmp = machineModePath + $".{Guid.NewGuid():N}.tmp";
             File.WriteAllText(tmp, "block\n", new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
             if (!OperatingSystem.IsWindows())
             {
-                // World-readable (0644) so non-root agent hooks can read it; root-only writable.
                 File.SetUnixFileMode(
                     tmp,
                     UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
@@ -116,19 +138,52 @@ internal sealed class HumanTamperLockMirrorWorker : BackgroundService
                 Path.GetFullPath(LockTierPaths.MachineDataDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
                 StringComparison.OrdinalIgnoreCase))
             {
-                // Grant standard Users read-only access (no write) to agent-guard-mode.txt so
-                // non-elevated agent hooks can read the SYSTEM-owned mirror instead of hitting EACCES.
                 MachineStateSecurity.HardenProgramData(deepAudit: false);
             }
 #endif
         }
         else
         {
-            // Explicit "enabled": false (verified via DisableWithPin) clears the machine-wide mirror.
-            if (File.Exists(machineModePath))
+            if (!File.Exists(machineModePath))
             {
-                File.Delete(machineModePath);
+                return;
             }
+
+            // Require cryptographic unlock proof matching the SYSTEM/root-only anchor before
+            // clearing the machine-wide lock file.
+            var anchoredCommitment = ReadAnchoredCommitment(anchorPath);
+            if (!string.IsNullOrWhiteSpace(anchoredCommitment) &&
+                !HumanTamperLockStore.VerifyUnlockProof(state.UnlockProofBase64, anchoredCommitment))
+            {
+                return;
+            }
+
+            File.Delete(machineModePath);
+            if (File.Exists(anchorPath))
+            {
+                File.Delete(anchorPath);
+            }
+        }
+    }
+
+    private static string? ReadAnchoredCommitment(string anchorPath)
+    {
+        try
+        {
+            if (!File.Exists(anchorPath))
+            {
+                return null;
+            }
+
+            using var doc = JsonDocument.Parse(File.ReadAllText(anchorPath, Encoding.UTF8));
+            return doc.RootElement.TryGetProperty("unlockCommitmentBase64", out var prop)
+                ? prop.GetString()
+                : null;
+        }
+        catch
+        {
+            // Fail-closed: if anchor exists but is unreadable, return sentinel so unlock is denied.
+            return "CORRUPT_ANCHOR_FAIL_CLOSED";
         }
     }
 
@@ -159,23 +214,7 @@ internal sealed class HumanTamperLockMirrorWorker : BackgroundService
                 return null;
             }
 
-            string? homeDir = null;
-            if (File.Exists("/etc/passwd"))
-            {
-                foreach (var line in File.ReadLines("/etc/passwd"))
-                {
-                    var parts = line.Split(':');
-                    if (parts.Length >= 6 &&
-                        uint.TryParse(parts[2], out var uid) &&
-                        uid == ownerUid &&
-                        Directory.Exists(parts[5]))
-                    {
-                        homeDir = parts[5];
-                        break;
-                    }
-                }
-            }
-
+            var homeDir = ResolveUnixHomeDirectory(ownerUid);
             if (string.IsNullOrWhiteSpace(homeDir))
             {
                 return null;
@@ -191,4 +230,96 @@ internal sealed class HumanTamperLockMirrorWorker : BackgroundService
             return null;
         }
     }
+
+#if !WINDOWS
+    private static string? ResolveUnixHomeDirectory(uint ownerUid)
+    {
+        // 1. Fast path: /etc/passwd (standard Linux local accounts)
+        if (File.Exists("/etc/passwd"))
+        {
+            foreach (var line in File.ReadLines("/etc/passwd"))
+            {
+                var parts = line.Split(':');
+                if (parts.Length >= 6 &&
+                    uint.TryParse(parts[2], out var uid) &&
+                    uid == ownerUid &&
+                    Directory.Exists(parts[5]))
+                {
+                    return parts[5];
+                }
+            }
+        }
+
+        // 2. macOS Open Directory (dscl) for UID 501+ accounts not listed in /etc/passwd
+        if (OperatingSystem.IsMacOS())
+        {
+            var userName = RunQuickLookup("/usr/bin/id", ["-un", ownerUid.ToString(CultureInfo.InvariantCulture)]);
+            if (!string.IsNullOrWhiteSpace(userName))
+            {
+                var dsclOut = RunQuickLookup("/usr/bin/dscl", [".", "-read", $"/Users/{userName}", "NFSHomeDirectory"]);
+                if (!string.IsNullOrWhiteSpace(dsclOut))
+                {
+                    var idx = dsclOut.IndexOf(':');
+                    var candidate = (idx >= 0 ? dsclOut[(idx + 1)..] : dsclOut).Trim();
+                    if (!string.IsNullOrWhiteSpace(candidate) && Directory.Exists(candidate))
+                    {
+                        return candidate;
+                    }
+                }
+            }
+        }
+        else
+        {
+            // 3. Linux NSS/LDAP/SSSD/systemd-homed fallback via getent passwd <uid>
+            var getentOut = RunQuickLookup("/usr/bin/getent", ["passwd", ownerUid.ToString(CultureInfo.InvariantCulture)]);
+            if (!string.IsNullOrWhiteSpace(getentOut))
+            {
+                var parts = getentOut.Split(':');
+                if (parts.Length >= 6 && Directory.Exists(parts[5]))
+                {
+                    return parts[5];
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static string? RunQuickLookup(string exe, string[] args)
+    {
+        try
+        {
+            if (!File.Exists(exe))
+            {
+                return null;
+            }
+
+            var psi = new ProcessStartInfo(exe)
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            foreach (var a in args)
+            {
+                psi.ArgumentList.Add(a);
+            }
+
+            using var proc = Process.Start(psi);
+            if (proc is null)
+            {
+                return null;
+            }
+
+            var stdout = proc.StandardOutput.ReadToEnd().Trim();
+            proc.WaitForExit(2000);
+            return proc.ExitCode == 0 ? stdout : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+#endif
 }

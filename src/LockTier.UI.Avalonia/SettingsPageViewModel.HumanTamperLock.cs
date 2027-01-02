@@ -67,16 +67,23 @@ public sealed partial class SettingsPageViewModel
             return;
         }
 
-        if (!_humanTamperLock.DisableWithPin(pin))
+        try
         {
-            HumanTamperLockStatusText = "Incorrect Tamper PIN. Human Tamper Lock remains ON.";
-            return;
-        }
+            if (!_humanTamperLock.DisableWithPin(pin))
+            {
+                HumanTamperLockStatusText = "Incorrect Tamper PIN. Human Tamper Lock remains ON.";
+                return;
+            }
 
-        HumanTamperPinInput = string.Empty;
-        ActiveHumanOverrideCodeText = string.Empty;
-        RefreshHumanTamperLockState();
-        HumanTamperLockStatusText = "Human Tamper Lock disabled.";
+            HumanTamperPinInput = string.Empty;
+            ActiveHumanOverrideCodeText = string.Empty;
+            RefreshHumanTamperLockState();
+            HumanTamperLockStatusText = "Human Tamper Lock disabled.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            HumanTamperLockStatusText = $"Could not disable Human Tamper Lock: {ex.Message}";
+        }
     }
 
     [RelayCommand]
@@ -88,10 +95,17 @@ public sealed partial class SettingsPageViewModel
             return;
         }
 
-        var receipt = _humanTamperLock.IssueOverrideCode(HumanTamperLockStore.DefaultOverrideTtl);
-        ActiveHumanOverrideCodeText =
-            $"One-time override code: {receipt.Code} (expires in 60s at {receipt.ExpiresUtc.ToLocalTime():HH:mm:ss} — pass --human-code {receipt.Code})";
-        HumanTamperLockStatusText =
-            "Issued single-use 60s override code. Only its hash is stored on disk; it expires automatically after one use or 60 seconds.";
+        try
+        {
+            var receipt = _humanTamperLock.IssueOverrideCode(HumanTamperLockStore.DefaultOverrideTtl);
+            ActiveHumanOverrideCodeText =
+                $"One-time override code: {receipt.Code} (expires in 60s at {receipt.ExpiresUtc.ToLocalTime():HH:mm:ss} — pass --human-code {receipt.Code})";
+            HumanTamperLockStatusText =
+                "Issued single-use 60s override code. Only its PBKDF2 hash is stored on disk; it expires automatically after one use or 60 seconds.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            HumanTamperLockStatusText = $"Could not issue override code: {ex.Message}";
+        }
     }
 }

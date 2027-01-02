@@ -40,12 +40,15 @@ public sealed class HumanTamperLockTests : IDisposable
         Assert.False(store.AuthorizeSensitiveAction("000000"));
 
         var receipt = store.IssueOverrideCode(TimeSpan.FromSeconds(60));
-        Assert.Equal(6, receipt.Code.Length);
+        Assert.Equal(8, receipt.Code.Length);
 
         // Plaintext PIN and override code must NEVER appear in the persisted JSON file.
         var persisted = File.ReadAllText(store.FilePath);
         Assert.DoesNotContain("842916", persisted, StringComparison.Ordinal);
         Assert.DoesNotContain(receipt.Code, persisted, StringComparison.Ordinal);
+
+        // Overwriting an active PIN without verifying currentPin must throw.
+        Assert.Throws<InvalidOperationException>(() => store.EnableWithPin("999999"));
 
         // First use succeeds; second use fails (single-use).
         Assert.True(store.AuthorizeSensitiveAction(receipt.Code));

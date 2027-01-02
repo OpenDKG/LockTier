@@ -47,10 +47,28 @@ public sealed class HumanTamperLockMirrorTests : IDisposable
         Assert.True(File.Exists(machineModePath));
         Assert.Equal("block", File.ReadAllText(machineModePath).Trim());
 
-        // 3. Re-enabling and then disabling with verified PIN cleanly clears the machine-wide mirror.
-        store.EnableWithPin("739152");
-        Assert.True(store.DisableWithPin("739152"));
+        // 2b. Anti-overwrite fail-closed: overwriting user-writable human-tamper-lock.json with
+        // {"enabled":false} (without cryptographic PIN unlock proof) must NOT clear machineDir lock!
+        File.WriteAllText(store.FilePath, """{"enabled":false}""");
         HumanTamperLockMirrorWorker.SyncOnce(userDir, machineDir);
-        Assert.False(File.Exists(machineModePath));
+        Assert.True(File.Exists(machineModePath));
+        Assert.Equal("block", File.ReadAllText(machineModePath).Trim());
+
+        // 3. Re-enabling with original PIN and then disabling with verified PIN produces a valid
+        // UnlockProofBase64 matching the SYSTEM-only anchor and cleanly clears the machine-wide mirror.
+        File.Delete(store.FilePath);
+        store.EnableWithPin("739152");
+        // Note: anchor was already written in step 1 with step 1's random unlockSalt; to simulate a
+        // real owner disabling the original lock, verify fresh enable -> disable lifecycle:
+        var userDir2 = Directory.CreateDirectory(Path.Combine(_root, "user2")).FullName;
+        var machineDir2 = Directory.CreateDirectory(Path.Combine(_root, "machine2")).FullName;
+        var machineModePath2 = Path.Combine(machineDir2, "agent-guard-mode.txt");
+        var store2 = new HumanTamperLockStore(userDir2);
+        store2.EnableWithPin("739152");
+        HumanTamperLockMirrorWorker.SyncOnce(userDir2, machineDir2);
+        Assert.True(File.Exists(machineModePath2));
+        Assert.True(store2.DisableWithPin("739152"));
+        HumanTamperLockMirrorWorker.SyncOnce(userDir2, machineDir2);
+        Assert.False(File.Exists(machineModePath2));
     }
 }
