@@ -25,10 +25,10 @@ internal static class SetupProfileCatalog
             [
                 "LockTier Windows Service & Outbound Firewall Shield (ON)",
                 "Privacy Shield DNS-over-HTTPS Ad & Tracker Blocker (ON, Balanced)",
-                "Guard Dashboard (307k+ TUF-signed Bloom, Block mode + Safe Quarantine)",
+                "Guard Dashboard (328,900+ TUF-signed Bloom, Block mode + Safe Quarantine)",
                 "Device Shield (ClickFix Fake-CAPTCHA, Crypto-Clipper & Layer 12 OS Hardening)",
                 "LockTier Neural AI (Local CPU ONNX behavioral guard + Auto-Sync ON)",
-                "AI Agent Guard (Block mode) + hooks for 11 coding agents & MCP Guard",
+                "AI Agent Guard (Block mode) + hooks for 12 coding agents & MCP Guard",
             ],
             ProtectedAgainst:
             [
@@ -122,10 +122,10 @@ internal static class SetupProfileCatalog
             Footprint: "~38 MB disk · ~55 MB RAM · Zero Windows Service / WFP / DNS hooks",
             InstalledItems:
             [
-                "AI Agent Guard (Block mode) + hooks for 11 coding agents & MCP Guard",
+                "AI Agent Guard (Block mode) + hooks for 12 coding agents & MCP Guard",
                 "LockTier Neural AI (Local CPU ONNX behavioral guard + Auto-Sync ON)",
                 "Device Shield (ClickFix Fake-CAPTCHA & Crypto-Clipper protection)",
-                "Guard Dashboard (307k+ TUF-signed Bloom + Safe Quarantine Vault)",
+                "Guard Dashboard (328,900+ TUF-signed Bloom + Safe Quarantine Vault)",
                 "CLI & MCP Guard sidecar tools without touching OS firewall or DNS",
             ],
             ProtectedAgainst:

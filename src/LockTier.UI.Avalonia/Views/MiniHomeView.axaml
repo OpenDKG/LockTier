@@ -89,7 +89,7 @@
                   Classes.primary="{Binding IsThreatShieldBlock}"
                   Margin="0,0,4,4" Padding="6,4" MinHeight="28"
                   HorizontalContentAlignment="Center"
-                  ToolTip.Tip="Switch LockTier Guard (307k+ Bloom, DLP, Anti-Ransomware) between BLOCK and AUDIT">
+                  ToolTip.Tip="Switch LockTier Guard (328,900+ Bloom, DLP, Anti-Ransomware) between BLOCK and AUDIT">
             <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
               <Ellipse Width="6" Height="6" VerticalAlignment="Center"
                        Classes.tone-ok="{Binding IsThreatShieldToneOk}"

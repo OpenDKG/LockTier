@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 PackageIdentifier: OpenDKG.LockTier
-PackageVersion: 1.3.4
+PackageVersion: 1.5.7
 PackageLocale: en-US
 Publisher: OpenDKG
 PublisherUrl: https://opendkg.org/locktier/
@@ -11,7 +11,7 @@ PackageName: LockTier
 PackageUrl: https://opendkg.org/locktier/
 License: GPL-3.0-or-later
 LicenseUrl: https://github.com/OpenDKG/LockTier/blob/main/LICENSE
-ShortDescription: Local-first 13-layer endpoint shield, AI agent & MCP guard, ClickFix shield, Agent Secret Vault & AI Security Gateway.
+ShortDescription: Local-first 13-layer firewall, .env secret vault, AI agent & MCP guard, and ClickFix shield by OpenDKG.
 Moniker: locktier
 Tags:
   - firewall
@@ -20,5 +20,9 @@ Tags:
   - privacy
   - ai-security
   - mcp
+  - ai-agent
+  - clickfix
+  - secret-vault
+  - zero-mitm
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0

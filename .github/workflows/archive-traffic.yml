@@ -1,0 +1,199 @@
+name: Archive GitHub Traffic (Zero-Telemetry)
+
+# Daily zero-telemetry repository traffic archiver.
+# Uses only the GitHub REST API (no third-party trackers or external analytics endpoints).
+# Public repository stats (stars, forks, watchers, latest release asset download
+# counts) are always captured. The 14-day /traffic/* endpoints require a
+# fine-grained PAT with Administration: Read-only for this repository, supplied
+# via the optional TRAFFIC_ARCHIVE_TOKEN repository secret. When that secret is
+# unset, the workflow still records public stats and exits 0 cleanly.
+
+on:
+  schedule:
+    - cron: '55 23 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: archive-traffic
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    name: Archive repository traffic and release downloads
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Collect public stats and optional 14-day traffic snapshot
+        id: collect
+        env:
+          GH_TOKEN: ${{ secrets.TRAFFIC_ARCHIVE_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import csv
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+          from datetime import datetime, timezone
+
+          repo = os.environ.get("REPO", "").strip()
+          token = os.environ.get("GH_TOKEN", "").strip()
+          if not repo:
+              raise SystemExit("REPO environment variable is required.")
+
+          now = datetime.now(timezone.utc)
+          timestamp = now.strftime("%Y%m%dT%H%M%SZ")
+          captured_at = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+          out_dir = "build/traffic-archive"
+          os.makedirs(out_dir, exist_ok=True)
+
+          headers = {
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "OpenDKG-LockTier-Traffic-Archiver",
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+          if token:
+              headers["Authorization"] = f"Bearer {token}"
+
+          def api_get(path):
+              request = urllib.request.Request(f"https://api.github.com{path}", headers=headers)
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  return json.load(response)
+
+          repo_data = api_get(f"/repos/{repo}")
+          public = {
+              "stars": repo_data.get("stargazers_count"),
+              "forks": repo_data.get("forks_count"),
+              "watchers": repo_data.get("subscribers_count"),
+              "open_issues": repo_data.get("open_issues_count"),
+          }
+
+          latest_release = None
+          try:
+              release = api_get(f"/repos/{repo}/releases/latest")
+              latest_release = {
+                  "tag_name": release.get("tag_name"),
+                  "name": release.get("name"),
+                  "published_at": release.get("published_at"),
+                  "html_url": release.get("html_url"),
+                  "assets": [
+                      {
+                          "name": asset.get("name"),
+                          "size": asset.get("size"),
+                          "download_count": asset.get("download_count"),
+                      }
+                      for asset in release.get("assets", [])
+                  ],
+              }
+          except urllib.error.HTTPError as error:
+              if error.code != 404:
+                  print(f"WARNING: could not read latest release ({error.code} {error.reason}); continuing.")
+              else:
+                  print("NOTICE: repository has no published release yet.")
+
+          token_mode = "traffic_archive_token" if token else "public_stats_only"
+          traffic = None
+          traffic_warnings = []
+
+          if token:
+              traffic = {}
+              endpoints = [
+                  ("views", f"/repos/{repo}/traffic/views"),
+                  ("clones", f"/repos/{repo}/traffic/clones"),
+                  ("referrers", f"/repos/{repo}/traffic/popular/referrers"),
+                  ("paths", f"/repos/{repo}/traffic/popular/paths"),
+              ]
+              for name, path in endpoints:
+                  try:
+                      traffic[name] = api_get(path)
+                  except urllib.error.HTTPError as error:
+                      message = (
+                          f"{name} endpoint returned HTTP {error.code} {error.reason}; "
+                          "verify TRAFFIC_ARCHIVE_TOKEN has Administration: Read-only access."
+                      )
+                      traffic_warnings.append(message)
+                      traffic[name] = None
+                      print(f"WARNING: {message}")
+          else:
+              print(
+                  "NOTICE: TRAFFIC_ARCHIVE_TOKEN is not set. Captured public repository stats "
+                  "(stars, forks, watchers, latest release asset download counts) only. "
+                  "To archive the 14-day views/clones/referrers/paths traffic endpoints, add a "
+                  "fine-grained PAT with Administration: Read-only for this repository as the "
+                  "TRAFFIC_ARCHIVE_TOKEN repository secret. Exiting 0 without failing CI."
+              )
+
+          snapshot = {
+              "repository": repo,
+              "captured_at": captured_at,
+              "token_mode": token_mode,
+              "public": public,
+              "latest_release": latest_release,
+              "traffic_14d": traffic,
+              "traffic_warnings": traffic_warnings,
+          }
+
+          json_path = os.path.join(out_dir, f"traffic-{timestamp}.json")
+          csv_path = os.path.join(out_dir, f"traffic-{timestamp}.csv")
+          with open(json_path, "w", encoding="utf-8") as handle:
+              json.dump(snapshot, handle, indent=2, sort_keys=False)
+              handle.write("\n")
+
+          rows = [
+              ("repository", "full_name", repo),
+              ("snapshot", "captured_at", captured_at),
+              ("snapshot", "token_mode", token_mode),
+          ]
+          for key, value in public.items():
+              rows.append(("public", key, value if value is not None else ""))
+          if latest_release:
+              rows.append(("release", "tag_name", latest_release.get("tag_name") or ""))
+              rows.append(("release", "published_at", latest_release.get("published_at") or ""))
+              for asset in latest_release.get("assets", []):
+                  name = asset.get("name") or ""
+                  rows.append(("release_asset", f"{name}.downloads", asset.get("download_count")))
+                  rows.append(("release_asset", f"{name}.size_bytes", asset.get("size")))
+          if traffic:
+              for key in ("views", "clones"):
+                  data = traffic.get(key)
+                  if isinstance(data, dict):
+                      rows.append((key, "count", data.get("count")))
+                      rows.append((key, "uniques", data.get("uniques")))
+              for item in traffic.get("referrers") or []:
+                  rows.append(("referrer", item.get("referrer", ""), item.get("count")))
+              for item in traffic.get("paths") or []:
+                  rows.append(("path", item.get("path", ""), item.get("count")))
+
+          with open(csv_path, "w", encoding="utf-8", newline="") as handle:
+              writer = csv.writer(handle)
+              writer.writerow(["section", "key", "value"])
+              writer.writerows(rows)
+
+          print(f"Wrote {json_path} and {csv_path}")
+
+          github_output = os.environ.get("GITHUB_OUTPUT")
+          if github_output:
+              with open(github_output, "a", encoding="utf-8") as handle:
+                  handle.write(f"timestamp={timestamp}\n")
+                  handle.write(f"token_mode={token_mode}\n")
+          PY
+
+      - name: Upload timestamped traffic archive artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: traffic-archive-${{ steps.collect.outputs.timestamp }}
+          path: |
+            build/traffic-archive/*.json
+            build/traffic-archive/*.csv
+          if-no-files-found: error
+          retention-days: 90
