@@ -2553,7 +2553,7 @@ public sealed class LockTierGatewayEngine : IDisposable
                 try { listener.Stop(); } catch { }
             });
 
-            using var concurrencyLimiter = new SemaphoreSlim(64, 64);
+            var concurrencyLimiter = new SemaphoreSlim(64, 64);
             while (!ct.IsCancellationRequested)
             {
                 HttpListenerContext ctx;
@@ -2570,7 +2570,13 @@ public sealed class LockTierGatewayEngine : IDisposable
                     break;
                 }
 
-                if (!concurrencyLimiter.Wait(0, ct))
+                if (ct.IsCancellationRequested)
+                {
+                    try { ctx.Response.Close(); } catch { }
+                    break;
+                }
+
+                if (!concurrencyLimiter.Wait(0, CancellationToken.None))
                 {
                     try
                     {
@@ -2598,7 +2604,7 @@ public sealed class LockTierGatewayEngine : IDisposable
                     finally
                     {
                         inFlight.TryRemove(reqId, out _);
-                        concurrencyLimiter.Release();
+                        try { concurrencyLimiter.Release(); } catch (ObjectDisposedException) { }
                     }
                 }, CancellationToken.None);
                 inFlight[reqId] = handlerTask;

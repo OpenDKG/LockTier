@@ -37,7 +37,7 @@ public sealed class ProtectionSettingsStore
 
     public ProtectionSettings Load()
     {
-        return TryLoad(out var settings, maxAttempts: 1, retryDelayMs: 0)
+        return TryLoad(out var settings, maxAttempts: 4, retryDelayMs: 35)
             ? settings
             : new ProtectionSettings();
     }

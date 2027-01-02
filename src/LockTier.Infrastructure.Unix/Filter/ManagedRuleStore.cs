@@ -132,5 +132,10 @@ public sealed class ManagedRuleStore
         }
 
         FilterRulesFile.WriteAtomic(_path, JsonSerializer.Serialize(state, StateJson) + "\n", FilterRulesFile.PrivateMode);
+        lock (_cacheGate)
+        {
+            _cachedStamp = null;
+            _cachedState = null;
+        }
     }
 }

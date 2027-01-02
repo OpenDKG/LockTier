@@ -259,45 +259,62 @@ public sealed class AgentGuardAllowlistStore
         return snap;
     }
 
-    private AgentGuardAllowlistSnapshot ReadSnapshotFromPath(string path)
+    private readonly object _mutationLock = new();
+
+    private bool TryReadSnapshotFromPath(string path, out AgentGuardAllowlistSnapshot snapshot)
     {
+        snapshot = Empty();
         try
         {
+            if (!File.Exists(path))
+            {
+                return true;
+            }
+
+            if (StorageSafety.IsReparsePointInPath(path))
+            {
+                return false;
+            }
+
             var raw = File.ReadAllText(path, Encoding.UTF8);
             if (string.IsNullOrWhiteSpace(raw))
             {
-                return Empty();
+                return true;
             }
 
             if (raw.Length > 512 * 1024)
             {
                 PreserveCorruptFile(path, "file exceeded 512 KB limit");
-                return Empty();
+                return true;
             }
 
             var snap = JsonSerializer.Deserialize<AgentGuardAllowlistSnapshot>(raw, JsonOptions);
             if (snap is null)
             {
                 PreserveCorruptFile(path, "deserialized to null");
-                return Empty();
+                return true;
             }
 
-            return new AgentGuardAllowlistSnapshot(
+            snapshot = new AgentGuardAllowlistSnapshot(
                 Schema: string.IsNullOrWhiteSpace(snap.Schema) ? SchemaVersion : snap.Schema,
                 AllowedCommandPatterns: snap.AllowedCommandPatterns ?? Array.Empty<AllowedCommandPattern>(),
                 AllowedPaths: snap.AllowedPaths ?? Array.Empty<AllowedPathEntry>(),
                 ResolvedEventKeys: snap.ResolvedEventKeys ?? Array.Empty<string>());
+            return true;
         }
         catch (JsonException ex)
         {
             PreserveCorruptFile(path, ex.Message);
-            return Empty();
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return Empty();
+            return false;
         }
     }
+
+    private AgentGuardAllowlistSnapshot ReadSnapshotFromPath(string path) =>
+        TryReadSnapshotFromPath(path, out var snap) ? snap : Empty();
 
     private void PreserveCorruptFile(string path, string reason)
     {
@@ -417,32 +434,39 @@ public sealed class AgentGuardAllowlistStore
             return false;
         }
 
-        var snap = Load();
-        var list = snap.AllowedCommandPatterns.ToList();
-        var existing = list.FirstOrDefault(p =>
-            string.Equals(p.Pattern, norm, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(p.RuleId, ruleId ?? string.Empty, StringComparison.OrdinalIgnoreCase));
-        if (existing is not null)
+        lock (_mutationLock)
         {
-            added = existing;
+            if (!TryReadSnapshotFromPath(_filePath, out var snap))
+            {
+                return false;
+            }
+
+            var list = snap.AllowedCommandPatterns.ToList();
+            var existing = list.FirstOrDefault(p =>
+                string.Equals(p.Pattern, norm, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(p.RuleId, ruleId ?? string.Empty, StringComparison.OrdinalIgnoreCase));
+            if (existing is not null)
+            {
+                added = existing;
+                return true;
+            }
+
+            var entry = new AllowedCommandPattern(
+                Id: "cmd_" + Guid.NewGuid().ToString("N")[..12],
+                RuleId: (ruleId ?? string.Empty).Trim(),
+                Pattern: norm,
+                Agent: (agent ?? string.Empty).Trim(),
+                CreatedUtc: DateTimeOffset.UtcNow,
+                Note: (note ?? string.Empty).Trim());
+            list.Add(entry);
+            if (!Save(snap with { AllowedCommandPatterns = list }))
+            {
+                return false;
+            }
+
+            added = entry;
             return true;
         }
-
-        var entry = new AllowedCommandPattern(
-            Id: "cmd_" + Guid.NewGuid().ToString("N")[..12],
-            RuleId: (ruleId ?? string.Empty).Trim(),
-            Pattern: norm,
-            Agent: (agent ?? string.Empty).Trim(),
-            CreatedUtc: DateTimeOffset.UtcNow,
-            Note: (note ?? string.Empty).Trim());
-        list.Add(entry);
-        if (!Save(snap with { AllowedCommandPatterns = list }))
-        {
-            return false;
-        }
-
-        added = entry;
-        return true;
     }
 
     public bool TryAddAllowedPath(string ruleId, string path, string agent)
@@ -453,38 +477,59 @@ public sealed class AgentGuardAllowlistStore
             return false;
         }
 
-        var snap = Load();
-        var list = snap.AllowedPaths.ToList();
-        if (list.Any(p => string.Equals(p.Path, trimmed, StringComparison.OrdinalIgnoreCase)))
+        lock (_mutationLock)
         {
-            return true;
-        }
+            if (!TryReadSnapshotFromPath(_filePath, out var snap))
+            {
+                return false;
+            }
 
-        list.Add(new AllowedPathEntry(
-            Id: "path_" + Guid.NewGuid().ToString("N")[..12],
-            RuleId: (ruleId ?? string.Empty).Trim(),
-            Path: trimmed,
-            Agent: (agent ?? string.Empty).Trim(),
-            CreatedUtc: DateTimeOffset.UtcNow));
-        return Save(snap with { AllowedPaths = list });
+            var list = snap.AllowedPaths.ToList();
+            if (list.Any(p => string.Equals(p.Path, trimmed, StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
+            list.Add(new AllowedPathEntry(
+                Id: "path_" + Guid.NewGuid().ToString("N")[..12],
+                RuleId: (ruleId ?? string.Empty).Trim(),
+                Path: trimmed,
+                Agent: (agent ?? string.Empty).Trim(),
+                CreatedUtc: DateTimeOffset.UtcNow));
+            return Save(snap with { AllowedPaths = list });
+        }
     }
 
     public bool RemoveCommandPattern(string id)
     {
-        var snap = Load();
-        var next = snap.AllowedCommandPatterns
-            .Where(p => !string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        return Save(snap with { AllowedCommandPatterns = next });
+        lock (_mutationLock)
+        {
+            if (!TryReadSnapshotFromPath(_filePath, out var snap))
+            {
+                return false;
+            }
+
+            var next = snap.AllowedCommandPatterns
+                .Where(p => !string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            return Save(snap with { AllowedCommandPatterns = next });
+        }
     }
 
     public bool RemoveAllowedPath(string id)
     {
-        var snap = Load();
-        var next = snap.AllowedPaths
-            .Where(p => !string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        return Save(snap with { AllowedPaths = next });
+        lock (_mutationLock)
+        {
+            if (!TryReadSnapshotFromPath(_filePath, out var snap))
+            {
+                return false;
+            }
+
+            var next = snap.AllowedPaths
+                .Where(p => !string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            return Save(snap with { AllowedPaths = next });
+        }
     }
 
     public bool MarkEventResolved(string eventKey)

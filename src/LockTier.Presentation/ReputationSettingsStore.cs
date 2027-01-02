@@ -57,6 +57,11 @@ public sealed class ReputationSettingsStore(IApiKeyProtector protector)
 
         var directory = Path.GetDirectoryName(SettingsPath)
             ?? throw new InvalidOperationException("Reputation settings path has no directory.");
+        if (StorageSafety.IsReparsePointInPath(directory) || StorageSafety.IsReparsePointInPath(SettingsPath))
+        {
+            throw new IOException("Refusing to write reputation settings across a symlink or junction.");
+        }
+
         Directory.CreateDirectory(directory);
 
         var protectedKey = string.IsNullOrWhiteSpace(settings.ApiKey)
@@ -69,6 +74,6 @@ public sealed class ReputationSettingsStore(IApiKeyProtector protector)
             apiKeyProtected = protectedKey,
         });
 
-        File.WriteAllText(SettingsPath, json);
+        StorageSafety.WriteTextAtomically(SettingsPath, json);
     }
 }

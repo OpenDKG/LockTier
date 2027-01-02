@@ -64,15 +64,6 @@ public sealed class LockTierGuardModeStore
                 return (AuditMode, null);
             }
 
-            var ticks = info.LastWriteTimeUtc.Ticks;
-            var length = info.Length;
-            if (FileCache.TryGetValue(path, out var cached) &&
-                cached.Ticks == ticks &&
-                cached.Length == length)
-            {
-                return (cached.Mode, cached.Offline);
-            }
-
             string rawJson;
             try
             {
@@ -106,7 +97,6 @@ public sealed class LockTierGuardModeStore
                 parsedOffline = offProp.GetBoolean();
             }
 
-            FileCache[path] = (ticks, length, parsedMode, parsedOffline);
             return (parsedMode, parsedOffline);
         }
         catch
@@ -215,7 +205,9 @@ public sealed class LockTierGuardModeStore
             return false;
         }
 
-        return SaveConfig(normalized, GetOfflineMode());
+        // Preserve only the persisted file flag, never leaking transient LOCKTIER_OFFLINE env or MDM overrides to disk.
+        var persistedOffline = ReadConfigFromFileCached(ConfigPath).Offline ?? false;
+        return SaveConfig(normalized, persistedOffline);
     }
 
     private bool SaveConfig(string mode, bool offlineMode)

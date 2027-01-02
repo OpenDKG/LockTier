@@ -122,7 +122,17 @@ StrictOfflineGate.RegisterServiceOfflineCheck(() =>
 
     try
     {
-        var sid = new ProtectionSettingsStore().Load().AllowedSid;
+        var store = new ProtectionSettingsStore();
+        if (!store.TryLoad(out var loadedSettings, maxAttempts: 4, retryDelayMs: 35))
+        {
+            // Fail-closed if an existing protection.json cannot be read so Strict Offline is never bypassed.
+            if (File.Exists(store.FilePath))
+            {
+                return true;
+            }
+        }
+
+        var sid = loadedSettings.AllowedSid;
         if (!string.IsNullOrWhiteSpace(sid))
         {
             using var profileKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
@@ -160,7 +170,16 @@ StrictOfflineGate.RegisterServiceOfflineCheck(() =>
 
     try
     {
-        var allowedUid = new ProtectionSettingsStore().Load().AllowedUid;
+        var store = new ProtectionSettingsStore();
+        if (!store.TryLoad(out var loadedSettings, maxAttempts: 4, retryDelayMs: 35))
+        {
+            if (File.Exists(store.FilePath))
+            {
+                return true;
+            }
+        }
+
+        var allowedUid = loadedSettings.AllowedUid;
         if (allowedUid is { } ownerUid && ownerUid > 0)
         {
             string? homeDir = null;
