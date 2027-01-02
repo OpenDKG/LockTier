@@ -33,13 +33,13 @@ public sealed class DnsBackendTests
         Assert.Equal(["lan"], link.Domains);
 
         Assert.True(backend.SetDns("eno2", ["127.0.0.1"], ["~."]));
-        Assert.Contains("resolvectl dns eno2 127.0.0.1", runner.Calls);
-        Assert.Contains("resolvectl domain eno2 ~.", runner.Calls);
+        Assert.Contains("resolvectl dns -- eno2 127.0.0.1", runner.Calls);
+        Assert.Contains("resolvectl domain -- eno2 ~.", runner.Calls);
         // Restoring servers with no domains must clear "~." (a bare `resolvectl domain eno2` only prints).
         Assert.True(backend.SetDns("eno2", ["192.168.70.1"], []));
-        Assert.Contains(runner.Calls, call => call.StartsWith("resolvectl domain eno2", StringComparison.Ordinal) && !call.Contains("~.", StringComparison.Ordinal));
+        Assert.Contains(runner.Calls, call => call.StartsWith("resolvectl domain -- eno2", StringComparison.Ordinal) && !call.Contains("~.", StringComparison.Ordinal));
         Assert.True(backend.SetDns("eno2", [], []));
-        Assert.Contains("resolvectl revert eno2", runner.Calls);
+        Assert.Contains("resolvectl revert -- eno2", runner.Calls);
     }
 
     [Fact]
@@ -48,7 +48,7 @@ public sealed class DnsBackendTests
         var runner = new FakeRunner()
             .On("nmcli -t -f NAME,UUID,DEVICE,TYPE connection show --active", "netplan-eno2:80ab1970:eno2:802-3-ethernet\nlo:312c:lo:loopback\ndocker0:80b7:docker0:bridge\n")
             .On("nmcli -t -g ipv4.dns,ipv4.ignore-auto-dns,ipv6.dns,ipv6.ignore-auto-dns,IP4.DNS,IP6.DNS connection show 80ab1970", "1.1.1.1,9.9.9.9\nyes\n\nno\n1.1.1.1 | 9.9.9.9\n\n")
-            .On("nmcli -t -g GENERAL.DEVICES connection show 80ab1970", "eno2\n");
+            .On("nmcli -t -g GENERAL.DEVICES connection show -- 80ab1970", "eno2\n");
         var backend = new NetworkManagerDnsBackend(runner);
 
         var link = Assert.Single(backend.ListLinks());
@@ -56,10 +56,10 @@ public sealed class DnsBackendTests
         Assert.Equal(["1.1.1.1", "9.9.9.9"], link.Servers);
 
         Assert.True(backend.SetDns("80ab1970", ["127.0.0.1"], []));
-        Assert.Contains("nmcli connection modify 80ab1970 ipv4.dns 127.0.0.1 ipv4.ignore-auto-dns yes ipv6.dns  ipv6.ignore-auto-dns yes", runner.Calls);
-        Assert.Contains("nmcli device reapply eno2", runner.Calls);
+        Assert.Contains("nmcli connection modify -- 80ab1970 ipv4.dns 127.0.0.1 ipv4.ignore-auto-dns yes ipv6.dns  ipv6.ignore-auto-dns yes", runner.Calls);
+        Assert.Contains("nmcli device reapply -- eno2", runner.Calls);
         Assert.True(backend.SetDns("80ab1970", [], []));
-        Assert.Contains("nmcli connection modify 80ab1970 ipv4.dns  ipv4.ignore-auto-dns no ipv6.dns  ipv6.ignore-auto-dns no", runner.Calls);
+        Assert.Contains("nmcli connection modify -- 80ab1970 ipv4.dns  ipv4.ignore-auto-dns no ipv6.dns  ipv6.ignore-auto-dns no", runner.Calls);
     }
 
     [Fact]
@@ -73,13 +73,13 @@ public sealed class DnsBackendTests
                 redirected
                     ? new LockTier.Infrastructure.Unix.Interop.ProcessResult(0, "127.0.0.1\nyes\n\nyes\n127.0.0.1\n\n", string.Empty)
                     : new LockTier.Infrastructure.Unix.Interop.ProcessResult(0, "\nno\n\nno\n192.168.1.1 | 8.8.8.8\n2001:4860:4860::8888\n", string.Empty))
-            .On("nmcli -t -g GENERAL.DEVICES connection show 80ab1970", "eno2\n")
-            .On("nmcli connection modify 80ab1970 ipv4.dns 127.0.0.1", _ =>
+            .On("nmcli -t -g GENERAL.DEVICES connection show -- 80ab1970", "eno2\n")
+            .On("nmcli connection modify -- 80ab1970 ipv4.dns 127.0.0.1", _ =>
             {
                 redirected = true;
                 return new LockTier.Infrastructure.Unix.Interop.ProcessResult(0, string.Empty, string.Empty);
             })
-            .On("nmcli connection modify 80ab1970 ipv4.dns  ipv4.ignore-auto-dns no", _ =>
+            .On("nmcli connection modify -- 80ab1970 ipv4.dns  ipv4.ignore-auto-dns no", _ =>
             {
                 redirected = false;
                 return new LockTier.Infrastructure.Unix.Interop.ProcessResult(0, string.Empty, string.Empty);
@@ -108,7 +108,7 @@ public sealed class DnsBackendTests
 
         // Restore resets DHCP (empty servers, ignore-auto-dns=no) instead of pinning DHCP IPs statically.
         Assert.True(configurator.RestoreIfNeeded());
-        Assert.Contains("nmcli connection modify 80ab1970 ipv4.dns  ipv4.ignore-auto-dns no ipv6.dns  ipv6.ignore-auto-dns no", runner.Calls);
+        Assert.Contains("nmcli connection modify -- 80ab1970 ipv4.dns  ipv4.ignore-auto-dns no ipv6.dns  ipv6.ignore-auto-dns no", runner.Calls);
         Assert.False(File.Exists(configurator.BackupPath));
     }
 
@@ -167,17 +167,17 @@ public sealed class DnsBackendTests
         var runner = new FakeRunner();
         runner.On("resolvectl dns", _ => new LockTier.Infrastructure.Unix.Interop.ProcessResult(0, dnsOutput, string.Empty));
         runner.On("resolvectl domain", ResolvectlDomain);
-        runner.On("resolvectl dns eno2 127.0.0.1", _ => { dnsOutput = "Global:\nLink 2 (eno2): 127.0.0.1\n"; return new LockTier.Infrastructure.Unix.Interop.ProcessResult(0, string.Empty, string.Empty); });
+        runner.On("resolvectl dns -- eno2 127.0.0.1", _ => { dnsOutput = "Global:\nLink 2 (eno2): 127.0.0.1\n"; return new LockTier.Infrastructure.Unix.Interop.ProcessResult(0, string.Empty, string.Empty); });
         var configurator = new LinuxDnsConfigurator(new ResolvedDnsBackend(runner), Path.Combine(temp.Path, "backup.json"));
 
         Assert.True(configurator.Redirect().Changed);
-        Assert.Contains("resolvectl domain eno2 ~.", runner.Calls);
+        Assert.Contains("resolvectl domain -- eno2 ~.", runner.Calls);
         Assert.Contains("resolvectl flush-caches", runner.Calls);
 
-        runner.On("resolvectl dns eno2 192.168.70.1 fe80::1%eno2", _ => { dnsOutput = ResolvectlDns; return new LockTier.Infrastructure.Unix.Interop.ProcessResult(0, string.Empty, string.Empty); });
+        runner.On("resolvectl dns -- eno2 192.168.70.1 fe80::1%eno2", _ => { dnsOutput = ResolvectlDns; return new LockTier.Infrastructure.Unix.Interop.ProcessResult(0, string.Empty, string.Empty); });
         Assert.True(configurator.RestoreIfNeeded());
-        Assert.Contains("resolvectl dns eno2 192.168.70.1 fe80::1%eno2", runner.Calls);
-        Assert.Contains("resolvectl domain eno2 lan", runner.Calls);
+        Assert.Contains("resolvectl dns -- eno2 192.168.70.1 fe80::1%eno2", runner.Calls);
+        Assert.Contains("resolvectl domain -- eno2 lan", runner.Calls);
         Assert.False(File.Exists(configurator.BackupPath));
     }
 
@@ -197,7 +197,7 @@ public sealed class DnsBackendTests
 
         // Same servers already in place: no tool call beyond the read.
         adapter.ApplyDns(state);
-        Assert.DoesNotContain(runner.Calls, call => call.StartsWith("resolvectl dns eno2 ", StringComparison.Ordinal));
+        Assert.DoesNotContain(runner.Calls, call => call.StartsWith("resolvectl dns -- eno2 ", StringComparison.Ordinal));
 
         var wrongId = state with { AdapterId = Guid.NewGuid() };
         var error = Assert.Throws<NetworkRecoveryPlatformException>(() => adapter.ApplyDns(wrongId));
@@ -229,7 +229,7 @@ public sealed class DnsBackendTests
         var runner = new FakeRunner()
             .On("resolvectl dns", _ => new LockTier.Infrastructure.Unix.Interop.ProcessResult(0, dnsOutput, string.Empty))
             .On("resolvectl domain", "Global:\nLink 4 (enp0s3): ~.\n")
-            .On("resolvectl revert enp0s3", _ =>
+            .On("resolvectl revert -- enp0s3", _ =>
             {
                 dnsOutput = "Global:\nLink 2 (eno2): 127.0.2.2\nLink 3 (wlo1): 127.0.0.53\nLink 4 (enp0s3): 192.168.1.1\n";
                 return new LockTier.Infrastructure.Unix.Interop.ProcessResult(0, string.Empty, string.Empty);
@@ -238,7 +238,7 @@ public sealed class DnsBackendTests
         var configurator = new LinuxDnsConfigurator(new ResolvedDnsBackend(runner), Path.Combine(temp.Path, "missing-backup.json"));
 
         Assert.True(configurator.RestoreIfNeeded());
-        Assert.Contains("resolvectl revert enp0s3", runner.Calls);
+        Assert.Contains("resolvectl revert -- enp0s3", runner.Calls);
         Assert.DoesNotContain(runner.Calls, call => call.Contains("eno2", StringComparison.Ordinal));
         Assert.DoesNotContain(runner.Calls, call => call.Contains("wlo1", StringComparison.Ordinal));
     }

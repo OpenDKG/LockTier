@@ -504,7 +504,7 @@ public sealed class SystemdAndPathsTests
         File.WriteAllText(Path.Combine(options.MachineDataDirectory, "privacy-shield.json"), """{"enabled":true}""");
         Assert.Equal(0, installer.Uninstall(new StringWriter(), new StringWriter()));
         Assert.Equal(1, dnsFactoryCalls);
-        Assert.Contains("resolvectl revert eno2", runner.Calls);
+        Assert.Contains("resolvectl revert -- eno2", runner.Calls);
     }
 
     private static void InstallFixture(SystemdInstallerOptions options)

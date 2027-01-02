@@ -57,6 +57,17 @@ public sealed class Wave1MdmFailClosedTests
                 }
                 else
                 {
+                    // Wave 5 DACL hardening requires Admin/SYSTEM-only write permissions on Windows.
+                    var sec = new System.Security.AccessControl.FileSecurity();
+                    sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+                    var admins = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid, null);
+                    var system = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid, null);
+                    var users = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinUsersSid, null);
+                    sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(admins, System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
+                    sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(system, System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
+                    sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(users, System.Security.AccessControl.FileSystemRights.ReadAndExecute, System.Security.AccessControl.AccessControlType.Allow));
+                    new FileInfo(profilePath).SetAccessControl(sec);
+
                     Assert.Equal("ai-only", EnterpriseManagedPolicy.TryReadMachineDeploymentProfile(profilePath));
                     var linkPath = Path.Combine(dir, "install-profile-link.json");
                     File.CreateSymbolicLink(linkPath, profilePath);

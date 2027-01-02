@@ -457,14 +457,18 @@ public sealed class R110DSecurityTests
                 Assert.True(File.Exists(adsBase));
             }
 
-            // Locked file: fail cleanly, leave the file and the index untouched.
-            var locked = Path.Combine(tempRoot, "locked.exe");
-            File.WriteAllText(locked, "payload");
-            using (var hold = new FileStream(locked, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            // Locked file (Windows mandatory file locks): fail cleanly, leave the file and the index untouched.
+            // On POSIX (macOS/Linux), FileShare.None is advisory and raw open(2)/rename(2) succeeds by design.
+            if (OperatingSystem.IsWindows())
             {
-                var lockedResult = store.QuarantineFile(locked, "test", killRunningProcess: false);
-                Assert.False(lockedResult.Success);
-                Assert.True(File.Exists(locked));
+                var locked = Path.Combine(tempRoot, "locked.exe");
+                File.WriteAllText(locked, "payload");
+                using (var hold = new FileStream(locked, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    var lockedResult = store.QuarantineFile(locked, "test", killRunningProcess: false);
+                    Assert.False(lockedResult.Success);
+                    Assert.True(File.Exists(locked));
+                }
             }
 
             Assert.Empty(store.GetEntries());
