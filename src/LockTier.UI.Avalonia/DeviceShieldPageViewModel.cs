@@ -680,7 +680,7 @@ public sealed partial class DeviceShieldPageViewModel : PageViewModel, IDisposab
                     await _ui.OpenExternalAsync(result.ManualSettingsUri, CancellationToken.None).ConfigureAwait(true);
                 }
                 catch (Exception exception) when (exception is
-                             System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException)
+                             System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException or ArgumentException)
                 {
                 }
             }
@@ -732,7 +732,7 @@ public sealed partial class DeviceShieldPageViewModel : PageViewModel, IDisposab
                     await _ui.OpenExternalAsync(result.ManualSettingsUri, CancellationToken.None).ConfigureAwait(true);
                 }
                 catch (Exception exception) when (exception is
-                             System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException)
+                             System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException or ArgumentException)
                 {
                 }
             }

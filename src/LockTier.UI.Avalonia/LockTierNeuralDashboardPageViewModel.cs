@@ -2025,7 +2025,16 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
     {
         try
         {
-            var current = _settingsStore.Load();
+            if (!_settingsStore.TryLoadRaw(out var current))
+            {
+                if (File.Exists(_settingsStore.SettingsPath))
+                {
+                    return;
+                }
+
+                current = new NeuralGuardSettings();
+            }
+
             _settingsStore.Save(current with
             {
                 TextAgentEnabled = TextAgentEnabled,
@@ -4214,7 +4223,16 @@ public sealed partial class LockTierNeuralDashboardPageViewModel : PageViewModel
 
     private void SaveSettings()
     {
-        var current = _settingsStore.Load();
+        if (!_settingsStore.TryLoadRaw(out var current))
+        {
+            if (File.Exists(_settingsStore.SettingsPath))
+            {
+                return;
+            }
+
+            current = new NeuralGuardSettings();
+        }
+
         _settingsStore.Save(current with
         {
             Enabled = NeuralEnabled,

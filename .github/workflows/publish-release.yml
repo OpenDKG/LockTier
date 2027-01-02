@@ -86,7 +86,13 @@ jobs:
             echo "Refusing run $RUN_ID: head_sha '$RUN_SHA' does not match tag '$TAG' commit '$TAG_SHA'" >&2; exit 1
           fi
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "run_sha=$RUN_SHA" >> "$GITHUB_OUTPUT"
           echo "Verified run $RUN_ID (.github/workflows/release-packages.yml, success, SHA=$RUN_SHA == tag $TAG)"
+      - name: Checkout verified tag commit for bootstrap scripts
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ steps.verify.outputs.run_sha }}
+          persist-credentials: false
       - name: Download verified release artifacts and publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -106,9 +112,11 @@ jobs:
           find /tmp/raw -type f \( -name '*.exe' -o -name '*.zip' -o -name '*.deb' -o -name '*.tar.gz' -o -name '*.cdx.json' -o -name 'SOURCE-COMMIT.txt' \) -exec cp -f {} /tmp/stage/ \;
           # Pin all 4 official installer bootstrap scripts inside the signed SHA256SUMS.txt & release assets (BUG-01).
           for s in install-from-github.ps1 install-from-github.sh install-cli.ps1 install-cli.sh; do
-            if [ -f "scripts/$s" ]; then
-              cp -f "scripts/$s" "/tmp/stage/$s"
+            if [ ! -f "scripts/$s" ]; then
+              echo "Refusing to publish: missing required bootstrap script scripts/$s" >&2
+              exit 1
             fi
+            cp -f "scripts/$s" "/tmp/stage/$s"
           done
           rm -f /tmp/stage/SHA256SUMS.txt /tmp/stage/SHA256SUMS.txt.sig
           (

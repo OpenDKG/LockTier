@@ -159,10 +159,13 @@ public partial class App : Application
         var startMinimized = HasArgument(arguments, "--start-minimized") ||
                              (autostartArgument && new StartupSettingsStore().Load().StartMinimized);
 
+        var trayOverride = Environment.GetEnvironmentVariable(StatusNotifierProbe.OverrideVariable);
+        var trayExplicitlyDisabled = string.Equals(trayOverride?.Trim(), "0", StringComparison.Ordinal) ||
+                                     string.Equals(trayOverride?.Trim(), "false", StringComparison.OrdinalIgnoreCase);
         _trayWanted = StatusNotifierProbe.ShouldCreateTray(
             StatusNotifierProbe.IsWatcherPresent(),
-            Environment.GetEnvironmentVariable(StatusNotifierProbe.OverrideVariable));
-        StartupLog.Write("tray", _trayWanted ? "StatusNotifierWatcher present; creating tray icon" : "no StatusNotifierWatcher on the session bus; no tray, close = quit");
+            trayOverride);
+        StartupLog.Write("tray", _trayWanted ? "StatusNotifierWatcher present; creating tray icon" : "no StatusNotifierWatcher on the session bus yet; will retry unless disabled");
 
         StartNetworkRecovery(networkRecovery);
         _storageMaintenance = ModuleStorageMaintenance.StartPeriodic();
@@ -185,7 +188,7 @@ public partial class App : Application
             }
         }
 
-        if (_trayWanted && _tray is null)
+        if (!trayExplicitlyDisabled && _tray is null)
         {
             Dispatcher.UIThread.Post(async () =>
             {
@@ -199,10 +202,18 @@ public partial class App : Application
                             return;
                         }
 
-                        CreateTrayIcon(desktop);
-                        if (_tray is not null)
+                        if (!_trayWanted && StatusNotifierProbe.ShouldCreateTray(StatusNotifierProbe.IsWatcherPresent(), trayOverride))
                         {
-                            return;
+                            _trayWanted = true;
+                        }
+
+                        if (_trayWanted)
+                        {
+                            CreateTrayIcon(desktop);
+                            if (_tray is not null)
+                            {
+                                return;
+                            }
                         }
                     }
 
@@ -261,20 +272,37 @@ public partial class App : Application
     {
         _ = Task.Run(async () =>
         {
-            try
+            int[] retryDelaysSec = [0, 5, 10, 20];
+            for (var attempt = 0; attempt < retryDelaysSec.Length; attempt++)
             {
-                var result = await recovery.CaptureAsync(CancellationToken.None).ConfigureAwait(false);
-                if (result.Status is not (NetworkRecoveryStatus.Succeeded or NetworkRecoveryStatus.AlreadyCaptured))
+                if (retryDelaysSec[attempt] > 0)
                 {
-                    StartupLog.Write(
-                        "recovery",
-                        $"Recovery baseline not saved: {result.Status}. " + NetworkRecoveryText.Problems(result.Problems));
+                    await Task.Delay(TimeSpan.FromSeconds(retryDelaysSec[attempt])).ConfigureAwait(false);
                 }
-            }
-            catch (Exception exception) when (exception is
-                         InvalidOperationException or UnauthorizedAccessException or IOException)
-            {
-                StartupLog.Write("recovery", $"Recovery baseline request failed: {exception.Message}");
+
+                try
+                {
+                    var result = await recovery.CaptureAsync(CancellationToken.None).ConfigureAwait(false);
+                    if (result.Status is NetworkRecoveryStatus.Succeeded or NetworkRecoveryStatus.AlreadyCaptured)
+                    {
+                        return;
+                    }
+
+                    if (attempt == retryDelaysSec.Length - 1)
+                    {
+                        StartupLog.Write(
+                            "recovery",
+                            $"Recovery baseline not saved: {result.Status}. " + NetworkRecoveryText.Problems(result.Problems));
+                    }
+                }
+                catch (Exception exception) when (exception is
+                             InvalidOperationException or UnauthorizedAccessException or IOException or TimeoutException)
+                {
+                    if (attempt == retryDelaysSec.Length - 1)
+                    {
+                        StartupLog.Write("recovery", $"Recovery baseline request failed: {exception.Message}");
+                    }
+                }
             }
         });
     }

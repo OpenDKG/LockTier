@@ -119,6 +119,14 @@ internal sealed class BundledServiceHost : IDisposable
             return false;
         }
 
+        // If SCM/registry query transiently returned null during early Windows boot while the
+        // service is registered, stay on the retrying ServicePipeClient instead of permanently
+        // downgrading the entire session to read-only mode.
+        if (serviceCurrentState is null && serviceStartType is null)
+        {
+            return true;
+        }
+
         return serviceStartType == ServiceStartAutomatic;
     }
 

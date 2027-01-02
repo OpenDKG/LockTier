@@ -27,10 +27,14 @@ public sealed partial class ShellViewModel
     internal void SyncYoloModeFromCurrentState()
     {
         IsYoloModeOn =
+            IsAllDefensesActive &&
+            LockTierNeural.IsNeuralOn &&
             LockTierNeural.EdgeJudgeEnabled &&
             LockTierNeural.AutoBlockUntrustedHighConf &&
             LockTierNeural.SharingEnabled &&
+            ThreatShield.IsBlockMode &&
             ThreatShield.ClipboardStrictRemotePipeBlock &&
+            PrivacyShield.AiTelemetry &&
             ThreatSharingConsent.HasConsent();
     }
 
@@ -108,7 +112,18 @@ public sealed partial class ShellViewModel
 
                 if (!PrivacyShield.AiTelemetry)
                 {
-                    PrivacyShield.AiTelemetry = true;
+                    if (PrivacyShield.SetAiTelemetryOnCommand.CanExecute(null))
+                    {
+                        await PrivacyShield.SetAiTelemetryOnCommand.ExecuteAsync(null).ConfigureAwait(true);
+                    }
+                    else
+                    {
+                        PrivacyShield.AiTelemetry = true;
+                        if (PrivacyShield.ApplyCommand.CanExecute(null))
+                        {
+                            await PrivacyShield.ApplyCommand.ExecuteAsync(null).ConfigureAwait(true);
+                        }
+                    }
                 }
 
                 // 4. Enable ALL Threat Sharing, Community Sharing, Verified Graph Auto-Sync & Bloom Relay sync
@@ -123,7 +138,7 @@ public sealed partial class ShellViewModel
                     _ = LockTierNeural.RefreshHealthCommand.ExecuteAsync(null);
                 }
 
-                IsYoloModeOn = true;
+                SyncYoloModeFromCurrentState();
             }
             else
             {

@@ -872,7 +872,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
         catch (Exception exception) when (exception is
                      IOException or HttpRequestException or UnauthorizedAccessException or
-                     InvalidOperationException or NotSupportedException or System.ComponentModel.Win32Exception)
+                     InvalidOperationException or NotSupportedException or ArgumentException or
+                     System.ComponentModel.Win32Exception)
         {
             UpdateDownloadStatus = $"Could not start the update: {exception.Message}";
         }

@@ -299,26 +299,74 @@ public sealed class AvaloniaUserInteraction(Func<Window?> ownerProvider) : IUser
             throw new ArgumentException("External target contains disallowed leading '-' or control characters.", nameof(url));
         }
 
-        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) &&
-            (string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
-             (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && uri.IsLoopback)))
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
         {
-            LaunchSafeTarget(uri.AbsoluteUri);
-            return Task.CompletedTask;
+            if (string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+                (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && uri.IsLoopback) ||
+                string.Equals(uri.Scheme, Uri.UriSchemeMailto, StringComparison.OrdinalIgnoreCase))
+            {
+                LaunchSafeTarget(uri.AbsoluteUri);
+                return Task.CompletedTask;
+            }
+
+            if (OperatingSystem.IsWindows() &&
+                string.Equals(trimmed, "windowsdefender://ransomwareprotection", StringComparison.OrdinalIgnoreCase))
+            {
+                LaunchSafeTarget(trimmed);
+                return Task.CompletedTask;
+            }
         }
 
-        // Only allow existing local non-UNC, non-reparse directories or non-executable documents.
+        // Allow existing local non-UNC, non-reparse directories or verified LockTier update installers
+        // inside the dedicated temp update directory.
         if (Path.IsPathFullyQualified(trimmed) &&
             !trimmed.StartsWith(@"\\", StringComparison.Ordinal) &&
             !trimmed.StartsWith("//", StringComparison.Ordinal) &&
-            !LockTier.Contracts.PathSafety.IsReparsePointInPath(trimmed) &&
-            Directory.Exists(trimmed))
+            !LockTier.Contracts.PathSafety.IsReparsePointInPath(trimmed))
         {
-            LaunchSafeTarget(trimmed);
-            return Task.CompletedTask;
+            if (Directory.Exists(trimmed))
+            {
+                LaunchSafeTarget(trimmed);
+                return Task.CompletedTask;
+            }
+
+            if (File.Exists(trimmed) && IsVerifiedUpdateInstallerPath(trimmed))
+            {
+                LaunchSafeTarget(trimmed);
+                return Task.CompletedTask;
+            }
         }
 
-        throw new ArgumentException("Refusing to launch untrusted URI scheme or non-directory local path.", nameof(url));
+        throw new ArgumentException("Refusing to launch untrusted URI scheme or local path.", nameof(url));
+    }
+
+    private static bool IsVerifiedUpdateInstallerPath(string fullPath)
+    {
+        try
+        {
+            var normalized = Path.GetFullPath(fullPath);
+            var updateRoot = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "LockTier-Update"))
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+            if (!normalized.StartsWith(updateRoot, comparison))
+            {
+                return false;
+            }
+
+            var ext = Path.GetExtension(normalized);
+            return ext.Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
+                   ext.Equals(".deb", StringComparison.OrdinalIgnoreCase) ||
+                   ext.Equals(".rpm", StringComparison.OrdinalIgnoreCase) ||
+                   ext.Equals(".zip", StringComparison.OrdinalIgnoreCase) ||
+                   ext.Equals(".dmg", StringComparison.OrdinalIgnoreCase) ||
+                   ext.Equals(".gz", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static void LaunchSafeTarget(string target)
