@@ -129,18 +129,39 @@ public sealed partial class MonitoringWorker(
             }
         }
 
-        if (!_rulesAvailable)
+        if (!_rulesAvailable || snapshot.Connections.Count == 0)
         {
             return snapshot;
         }
 
-        var connections = snapshot.Connections
-            .Select(connection => connection with
+        // Only allocate a new array and cloned records when at least one RuleStatus actually changes.
+        LiveConnection[]? updated = null;
+        for (var i = 0; i < snapshot.Connections.Count; i++)
+        {
+            var connection = snapshot.Connections[i];
+            var evaluated = OwnedRuleMatcher.Evaluate(_ruleIndex, connection);
+            if (evaluated == connection.RuleStatus)
             {
-                RuleStatus = OwnedRuleMatcher.Evaluate(_ruleIndex, connection),
-            })
-            .ToArray();
+                if (updated is not null)
+                {
+                    updated[i] = connection;
+                }
 
-        return snapshot with { Connections = connections };
+                continue;
+            }
+
+            if (updated is null)
+            {
+                updated = new LiveConnection[snapshot.Connections.Count];
+                for (var j = 0; j < i; j++)
+                {
+                    updated[j] = snapshot.Connections[j];
+                }
+            }
+
+            updated[i] = connection with { RuleStatus = evaluated };
+        }
+
+        return updated is null ? snapshot : snapshot with { Connections = updated };
     }
 }

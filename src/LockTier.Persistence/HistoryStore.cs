@@ -525,22 +525,27 @@ public sealed class HistoryStore : IDisposable
             await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
             await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
 
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = """
+                INSERT INTO throughput_buckets(bucket_start_unix, upload_bytes, download_bytes, measured_seconds)
+                VALUES ($bucket, $upload, $download, $measured)
+                ON CONFLICT(bucket_start_unix) DO UPDATE SET
+                    upload_bytes = excluded.upload_bytes,
+                    download_bytes = excluded.download_bytes,
+                    measured_seconds = excluded.measured_seconds;
+                """;
+            var pBucket = command.Parameters.Add("$bucket", SqliteType.Integer);
+            var pUpload = command.Parameters.Add("$upload", SqliteType.Integer);
+            var pDownload = command.Parameters.Add("$download", SqliteType.Integer);
+            var pMeasured = command.Parameters.Add("$measured", SqliteType.Real);
+
             foreach (var bucket in buckets)
             {
-                await using var command = connection.CreateCommand();
-                command.Transaction = transaction;
-                command.CommandText = """
-                    INSERT INTO throughput_buckets(bucket_start_unix, upload_bytes, download_bytes, measured_seconds)
-                    VALUES ($bucket, $upload, $download, $measured)
-                    ON CONFLICT(bucket_start_unix) DO UPDATE SET
-                        upload_bytes = excluded.upload_bytes,
-                        download_bytes = excluded.download_bytes,
-                        measured_seconds = excluded.measured_seconds;
-                    """;
-                command.Parameters.AddWithValue("$bucket", bucket.StartUtc.ToUnixTimeSeconds());
-                command.Parameters.AddWithValue("$upload", bucket.UploadBytes);
-                command.Parameters.AddWithValue("$download", bucket.DownloadBytes);
-                command.Parameters.AddWithValue("$measured", bucket.MeasuredSeconds);
+                pBucket.Value = bucket.StartUtc.ToUnixTimeSeconds();
+                pUpload.Value = bucket.UploadBytes;
+                pDownload.Value = bucket.DownloadBytes;
+                pMeasured.Value = bucket.MeasuredSeconds;
                 await command.ExecuteNonQueryAsync(cancellationToken);
             }
 

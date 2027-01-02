@@ -194,8 +194,8 @@ public sealed partial class ThroughputRecorderWorker(
     private Dictionary<string, (long Sent, long Received)> ReadCounters()
     {
         var routedPhysical = new Dictionary<string, (long, long)>(StringComparer.Ordinal);
-        var physical = new Dictionary<string, (long, long)>(StringComparer.Ordinal);
-        var fallback = new Dictionary<string, (long, long)>(StringComparer.Ordinal);
+        Dictionary<string, (long, long)>? physical = null;
+        Dictionary<string, (long, long)>? fallback = null;
         var now = Stopwatch.GetTimestamp();
         var cacheValid = _adapterCacheTimestamp != 0 &&
                          _cachedPreferredAdapterIds.Count > 0 &&
@@ -229,6 +229,9 @@ public sealed partial class ThroughputRecorderWorker(
                 }
             }
 
+            physical = new Dictionary<string, (long, long)>(StringComparer.Ordinal);
+            fallback = new Dictionary<string, (long, long)>(StringComparer.Ordinal);
+
             foreach (var adapter in adapters)
             {
                 if (adapter.OperationalStatus != OperationalStatus.Up ||
@@ -259,12 +262,12 @@ public sealed partial class ThroughputRecorderWorker(
         }
         catch (NetworkInformationException)
         {
-            return routedPhysical.Count > 0 ? routedPhysical : physical;
+            return routedPhysical.Count > 0 ? routedPhysical : (physical ?? routedPhysical);
         }
 
         var chosen = routedPhysical.Count > 0
             ? routedPhysical
-            : physical.Count > 0 ? physical : fallback;
+            : (physical is { Count: > 0 } ? physical : (fallback ?? routedPhysical));
         if (chosen.Count > 0)
         {
             _cachedPreferredAdapterIds = new HashSet<string>(chosen.Keys, StringComparer.Ordinal);

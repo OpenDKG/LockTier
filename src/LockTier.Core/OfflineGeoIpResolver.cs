@@ -170,7 +170,11 @@ public static class OfflineGeoIpResolver
 
         if (ip.AddressFamily == AddressFamily.InterNetworkV6)
         {
-            var v6Bytes = ip.GetAddressBytes();
+            Span<byte> v6Bytes = stackalloc byte[16];
+            if (!ip.TryWriteBytes(v6Bytes, out var v6Len) || v6Len != 16)
+            {
+                return Unknown;
+            }
             if (ip.IsIPv6Multicast || v6Bytes[0] == 0xFF)
             {
                 return Multicast;
@@ -186,7 +190,11 @@ public static class OfflineGeoIpResolver
             return ResolveIpv6Rir(v6Bytes);
         }
 
-        var b = ip.GetAddressBytes();
+        Span<byte> b = stackalloc byte[4];
+        if (!ip.TryWriteBytes(b, out var v4Len) || v4Len != 4)
+        {
+            return Unknown;
+        }
         if ((b[0] & 0xF0) == 0xE0)
         {
             return Multicast;
@@ -280,7 +288,7 @@ public static class OfflineGeoIpResolver
         _ => Unknown,
     };
 
-    private static GeoOrigin ResolveIpv6Rir(byte[] bytes)
+    private static GeoOrigin ResolveIpv6Rir(ReadOnlySpan<byte> bytes)
     {
         var prefix = ((ushort)bytes[0] << 8) | bytes[1];
         var prefix12 = prefix & 0xFFF0;

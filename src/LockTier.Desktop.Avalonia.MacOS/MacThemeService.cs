@@ -19,7 +19,31 @@ public sealed class MacThemeService : IThemeService
     public MacThemeService()
     {
         _followSystem = !ThemeSettingsStore.HasSavedTheme;
-        Current = _followSystem ? SystemTheme() : ThemeSettingsStore.Load();
+        // Never block the UI thread with synchronous /usr/bin/defaults on startup.
+        Current = _followSystem ? UiTheme.SovereignPlatinum : ThemeSettingsStore.Load();
+        if (_followSystem && OperatingSystem.IsMacOS())
+        {
+            _ = Task.Run(() =>
+            {
+                var detected = SystemTheme();
+                if (!_followSystem || detected == Current)
+                {
+                    return;
+                }
+
+                global::Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                {
+                    if (!_followSystem || detected == Current)
+                    {
+                        return;
+                    }
+
+                    Current = detected;
+                    ApplyVariant(detected);
+                    Changed?.Invoke(this, EventArgs.Empty);
+                });
+            });
+        }
     }
 
     public UiTheme Current { get; private set; }

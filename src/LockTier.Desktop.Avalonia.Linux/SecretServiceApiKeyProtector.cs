@@ -337,8 +337,19 @@ public sealed class SecretToolKeyStore(string secretToolPath) : ISecretKeyStore
 
     private const int MaxProcessOutputChars = 4096;
 
+    private readonly object _keyCacheGate = new();
+    private byte[]? _cachedKey;
+
     public byte[]? Load()
     {
+        lock (_keyCacheGate)
+        {
+            if (_cachedKey is not null)
+            {
+                return (byte[])_cachedKey.Clone();
+            }
+        }
+
         try
         {
             using var process = Process.Start(StartInfo(LookupArguments, redirectInput: false));
@@ -370,7 +381,13 @@ public sealed class SecretToolKeyStore(string secretToolPath) : ISecretKeyStore
             var output = stdoutTask.Result;
             try
             {
-                return Convert.FromBase64String(output.Trim());
+                var decoded = Convert.FromBase64String(output.Trim());
+                lock (_keyCacheGate)
+                {
+                    _cachedKey = (byte[])decoded.Clone();
+                }
+
+                return decoded;
             }
             catch (FormatException)
             {

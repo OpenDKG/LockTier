@@ -22,7 +22,32 @@ public sealed class LinuxThemeService : IThemeService
     public LinuxThemeService()
     {
         _followSystem = !ThemeSettingsStore.HasSavedTheme;
-        Current = _followSystem ? SystemTheme() : ThemeSettingsStore.Load();
+        // Never block the UI thread with synchronous dbus-send on startup; start with the default
+        // and resolve the system colour scheme asynchronously (or via PlatformSettings in AttachToPlatform).
+        Current = _followSystem ? UiTheme.SovereignPlatinum : ThemeSettingsStore.Load();
+        if (_followSystem && OperatingSystem.IsLinux())
+        {
+            _ = Task.Run(() =>
+            {
+                var detected = SystemTheme();
+                if (!_followSystem || detected == Current)
+                {
+                    return;
+                }
+
+                global::Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                {
+                    if (!_followSystem || detected == Current)
+                    {
+                        return;
+                    }
+
+                    Current = detected;
+                    ApplyVariant(detected);
+                    Changed?.Invoke(this, EventArgs.Empty);
+                });
+            });
+        }
     }
 
     public UiTheme Current { get; private set; }
@@ -53,6 +78,17 @@ public sealed class LinuxThemeService : IThemeService
         if (settings is null)
         {
             return;
+        }
+
+        if (_followSystem)
+        {
+            var initial = FromPlatform(settings.GetColorValues().ThemeVariant);
+            if (initial != Current)
+            {
+                Current = initial;
+                ApplyVariant(initial);
+                Changed?.Invoke(this, EventArgs.Empty);
+            }
         }
 
         settings.ColorValuesChanged += (_, values) =>

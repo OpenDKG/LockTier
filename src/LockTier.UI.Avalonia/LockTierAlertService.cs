@@ -592,7 +592,7 @@ public static class LockTierAlertService
         // Pre-position before Show() using the main window's primary screen so the toast never flashes
         // at (0, 0) in the top-left corner before snapping to the bottom-right working area.
         Position(toast);
-        toast.Opened += (_, _) =>
+        EventHandler openedHandler = (_, _) =>
         {
             Position(toast);
             Dispatcher.UIThread.Post(
@@ -603,9 +603,9 @@ public static class LockTierAlertService
                 },
                 DispatcherPriority.Render);
         };
-        open.Click += (_, _) => InvokeOpen();
-        close.Click += (_, _) => toast.Close();
-        card.PointerPressed += (_, args) =>
+        EventHandler<global::Avalonia.Interactivity.RoutedEventArgs> openClickHandler = (_, _) => InvokeOpen();
+        EventHandler<global::Avalonia.Interactivity.RoutedEventArgs> closeClickHandler = (_, _) => toast.Close();
+        EventHandler<global::Avalonia.Input.PointerPressedEventArgs> cardPressedHandler = (_, args) =>
         {
             if (args.Source is Control src && (ReferenceEquals(src, close) || ReferenceEquals(src, open)))
             {
@@ -617,14 +617,14 @@ public static class LockTierAlertService
 
         var closed = false;
         var timer = new DispatcherTimer { Interval = request.Lifetime };
-        timer.Tick += (_, _) =>
+        EventHandler timerTickHandler = (_, _) =>
         {
             timer.Stop();
             toast.Close();
         };
         // Hard upper-bound watchdog so hovering or missed PointerExited events can never wedge _current forever.
         var maxWatchdog = new DispatcherTimer { Interval = request.Lifetime + TimeSpan.FromSeconds(20) };
-        maxWatchdog.Tick += (_, _) =>
+        EventHandler watchdogTickHandler = (_, _) =>
         {
             maxWatchdog.Stop();
             timer.Stop();
@@ -640,20 +640,44 @@ public static class LockTierAlertService
             }
         }
 
-        toast.PointerEntered += (_, _) => timer.Stop();
-        toast.PointerExited += (_, _) =>
+        EventHandler<global::Avalonia.Input.PointerEventArgs> pointerEnteredHandler = (_, _) => timer.Stop();
+        EventHandler<global::Avalonia.Input.PointerEventArgs> pointerExitedHandler = (_, _) =>
         {
             if (!closed)
             {
                 timer.Start();
             }
         };
-        toast.Closed += (_, _) =>
+
+        toast.Opened += openedHandler;
+        open.Click += openClickHandler;
+        close.Click += closeClickHandler;
+        card.PointerPressed += cardPressedHandler;
+        timer.Tick += timerTickHandler;
+        maxWatchdog.Tick += watchdogTickHandler;
+        toast.PointerEntered += pointerEnteredHandler;
+        toast.PointerExited += pointerExitedHandler;
+
+        EventHandler? closedHandler = null;
+        closedHandler = (_, _) =>
         {
             closed = true;
             timer.Stop();
             maxWatchdog.Stop();
+            toast.Opened -= openedHandler;
+            open.Click -= openClickHandler;
+            close.Click -= closeClickHandler;
+            card.PointerPressed -= cardPressedHandler;
+            timer.Tick -= timerTickHandler;
+            maxWatchdog.Tick -= watchdogTickHandler;
+            toast.PointerEntered -= pointerEnteredHandler;
+            toast.PointerExited -= pointerExitedHandler;
+            if (closedHandler is not null)
+            {
+                toast.Closed -= closedHandler;
+            }
         };
+        toast.Closed += closedHandler;
         return (toast, StartTimers);
     }
 

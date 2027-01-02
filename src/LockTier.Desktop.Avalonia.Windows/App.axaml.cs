@@ -74,17 +74,10 @@ public partial class App : Application
         });
     }
 
-    private void TrimWorkingSetNow()
+    private static void TrimWorkingSetNow()
     {
-        if (_exiting) return;
-        GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
-        GC.Collect(2, GCCollectionMode.Aggressive, blocking: false, compacting: true);
-        GC.WaitForPendingFinalizers();
-        if (OperatingSystem.IsWindows())
-        {
-            using var current = Process.GetCurrentProcess();
-            _ = SetProcessWorkingSetSize(current.Handle, (nint)(-1), (nint)(-1));
-        }
+        // Intentionally avoid forced Gen2/LOH-compacting GC.Collect and SetProcessWorkingSetSize(-1, -1),
+        // which caused CPU spikes and hard page-fault stutters when restoring the window from the tray.
     }
 
     private void ScheduleTrayMemoryTrim()
@@ -460,19 +453,22 @@ public partial class App : Application
         var window = new MainWindow { DataContext = _shell };
         _window = window;
         desktop.MainWindow = window;
-        window.Activated += (_, _) => _trayFlyout?.HideFlyout();
-        window.PropertyChanged += (_, change) =>
+        EventHandler activatedHandler = (_, _) => _trayFlyout?.HideFlyout();
+        EventHandler<AvaloniaPropertyChangedEventArgs> propertyChangedHandler = (_, change) =>
         {
             if (change.Property == Visual.IsVisibleProperty || change.Property == Window.WindowStateProperty)
             {
                 var isVisible = window.IsVisible && window.WindowState != WindowState.Minimized;
                 _isWindowHiddenOrMinimized = !isVisible;
                 _shell?.SetPresentationVisible(isVisible);
-                if (!isVisible)
-                {
-                    ScheduleTrayMemoryTrim();
-                }
             }
+        };
+        window.Activated += activatedHandler;
+        window.PropertyChanged += propertyChangedHandler;
+        window.Closed += (_, _) =>
+        {
+            window.Activated -= activatedHandler;
+            window.PropertyChanged -= propertyChangedHandler;
         };
         window.Closing += (_, args) =>
         {

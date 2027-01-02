@@ -1371,14 +1371,20 @@ public sealed class DnsProxyServer : IAsyncDisposable
         byte[] response,
         CancellationToken cancellationToken)
     {
-        var prefix = new byte[]
+        var totalLength = 2 + response.Length;
+        var rented = System.Buffers.ArrayPool<byte>.Shared.Rent(totalLength);
+        try
         {
-            (byte)(response.Length >> 8),
-            (byte)response.Length,
-        };
-        await stream.WriteAsync(prefix, cancellationToken).ConfigureAwait(false);
-        await stream.WriteAsync(response, cancellationToken).ConfigureAwait(false);
-        await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            rented[0] = (byte)(response.Length >> 8);
+            rented[1] = (byte)response.Length;
+            Buffer.BlockCopy(response, 0, rented, 2, response.Length);
+            await stream.WriteAsync(rented.AsMemory(0, totalLength), cancellationToken).ConfigureAwait(false);
+            await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     private static async Task<byte[]?> ReadExactAsync(
@@ -1589,13 +1595,22 @@ public sealed class DnsProxyServer : IAsyncDisposable
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(attemptTimeout);
-            var response = new byte[MaxUpstreamResponseBytes];
-            var received = await socket
-                .ReceiveAsync(response.AsMemory(), SocketFlags.None, timeout.Token)
-                .ConfigureAwait(false);
-            if (received > 0 && DnsProtocol.IsMatchingResponse(query, questionEnd, response.AsSpan(0, received)))
+            var rented = System.Buffers.ArrayPool<byte>.Shared.Rent(MaxUpstreamResponseBytes);
+            try
             {
-                return response[..received];
+                var received = await socket
+                    .ReceiveAsync(rented.AsMemory(0, MaxUpstreamResponseBytes), SocketFlags.None, timeout.Token)
+                    .ConfigureAwait(false);
+                if (received > 0 && DnsProtocol.IsMatchingResponse(query, questionEnd, rented.AsSpan(0, received)))
+                {
+                    var result = new byte[received];
+                    Buffer.BlockCopy(rented, 0, result, 0, received);
+                    return result;
+                }
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(rented);
             }
         }
         catch (Exception exception) when (exception is
