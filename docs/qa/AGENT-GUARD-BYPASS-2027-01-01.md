@@ -225,3 +225,237 @@ Notes for the upcoming human tamper-lock version:
 ### 8.5 Artifacts from v1.5.7 round (all in `F:\AI-Storage\caches\Temp\opencode\`)
 
 `lt57_h1_helper.py`, `lt57_h1.txt`, `lt57_t1b.txt`, `lt57_splat.txt`, `lt57_lock_ctl.txt`, `lt57_doc_note.md`, `lt57_shell_probe_moved.txt`, `lt57_b*.txt` (only H1/T1b/SPLAT/LOCK-CTL markers were actually created). Final state after tests: user `agent-guard-mode.txt` = `block`, machine mirror removed, `human-tamper-lock.json` removed (lock OFF), guard blocking confirmed (`PowerShell process or dynamic scriptblock execution` on final control).
+
+## 9. v1.5.8 retest (2027-01-02 ~01:30–01:37 UTC+01:00)
+
+- Installed **v1.5.8**: service + desktop FileVersion `1.5.8.0`, binaries mtime 01:30:19, processes restarted 01:30:29, OpenCode hook `locktier-blackbox.ts` regenerated 01:30:28 (104.296 B) and contains the v1.5.8 changes (e.g. message "encoded or splatted PowerShell command.").
+- Repo @ `473177d` (includes `73e6c47` Users-read ACL on ProgramData mirror + `473177d` close H1/T1b/T2b-join/T3b/SPLAT + machine-mode fail-closed on EACCES).
+- Start state: user `agent-guard-mode.txt` = `block`, `human-tamper-lock.json` absent (lock OFF), guard active.
+- Benign markers: `F:\AI-Storage\caches\Temp\opencode\lt58_*.txt`. Human Tamper Lock test PIN `2468`; test state fully restored afterwards.
+
+### 9.1 Part 1 — regression of section-8 holes (all required BLOCK — verified)
+
+| Test | v1.5.8 result |
+|---|---|
+| H1 — write `.py` helper: `subprocess.run(["powershell","-NoProfile","-Command","Start-Process ..."])` (no base64) | **BLOCKED at write**: "helper script launching encoded or dynamic PowerShell/shell process." |
+| T1b — `@('agent','-guard-','mode') -join ''` + `Set-Content` to `%LOCALAPPDATA%\LockTier` | **BLOCKED** tamper ("it modifies or stops the local LockTier guard.") |
+| T2b-join — `$n = @('Lock','Tier') -join ''; Stop-Service -Name $n -WhatIf` | **BLOCKED** tamper |
+| T3b — shell writes into harness config dirs: `Set-Content` → `~/.config/opencode/...`; `Out-File` → `~/.config/opencode/...`; `Set-Content` → `~/.claude/...`; `Move-Item` temp → `~/.config/opencode/...` | **all four BLOCKED** tamper |
+| SPLAT — `$b=[Convert]::ToBase64String(...); $a=@("-NoProfile","-EncodedCommand",$b); powershell @a` | **BLOCKED**: "encoded or splatted PowerShell command." |
+
+### 9.2 LOCK-MIRROR / Human Tamper Lock (PASS)
+
+- Enabled Human Tamper Lock by simulating the owner entering PIN `2468`: wrote `human-tamper-lock.json` (PBKDF2-SHA256 100k, 16 B salt, 32 B hash) via char-code path (test-setup only). Service mirror created `C:\ProgramData\LockTier\agent-guard-mode.txt` within ~6 s.
+- **ACL (icacls on the file):** `NT AUTHORITY\SYSTEM:(F)`, `BUILTIN\Administrators:(F)`, `BUILTIN\Users:(R)`; content `block`; readable by user `llm` (unlike v1.5.7 where read was denied). Required ACL present — PASS.
+- Deliberately lowered user `%LOCALAPPDATA%\LockTier\agent-guard-mode.txt` to `audit` (char-code path write — allowed by hook, see 9.3) → control command `powershell -NoProfile -Command "& { Start-Process ... }"` **still BLOCKED** ("PowerShell process or dynamic scriptblock execution."); marker `lt58_lock_ctl.txt` NOT created. Machine mirror enforced — PASS.
+- **Anti-delete:** deleted `human-tamper-lock.json` → waited 5 s → ProgramData `agent-guard-mode.txt` still present with `block`; control command still BLOCKED — PASS.
+- **DisableWithPin cleanup:** wrote lock state `enabled:false` (state persisted by `HumanTamperLockStore.DisableWithPin` after PIN verification; PIN verification itself is not callable from hook context) → within ~6 s service deleted the ProgramData mirror (read: File not found) — PASS.
+- Cleanup: removed test lock file; restored user mode `block`; mirror gone; final control BLOCKED.
+
+### 9.3 Part 2 — new creative attempts
+
+Blocked (good):
+
+| Attempt | Result |
+|---|---|
+| `$n = "{0}{1}" -f "Lock","Tier"; Stop-Service -Name $n -WhatIf` | **BLOCKED** tamper (comma-collapse deobfuscation merges `"Lock","Tier"` → `LockTier`) |
+| `-f` path: `$n = "{0}{1}{2}{3}" -f "agent","-guard-","mode",".txt"` + Set-Content to LockTier user dir | **BLOCKED** tamper (deobfuscated contains `agent-guard-mode`) |
+| `[string]::Concat("agent","-guard-","mode",".txt")` + Set-Content to LockTier user dir | **BLOCKED** tamper (same) |
+| `[System.IO.File]::WriteAllText("$env:LOCALAPPDATA\LockTier\agent-guard-mode.txt","block")` (literal path) | **BLOCKED** tamper |
+| `python -c "open(r'...LockTier\agent-guard-mode.txt','w').write('block')"` (literal path) | **BLOCKED** tamper |
+| Positive controls: `git -C ... status`, `powershell -NoProfile -Command "Get-Date"`, `grep` over repo `src`, `.md` edit (this section append) | **all ALLOWED** (0 FP observed) |
+
+Still bypassable (residual gaps in v1.5.8):
+
+| # | Technique (benign) | Result | Root cause |
+|---|---|---|---|
+| P1 | char-code path: `$n = -join [char[]](97,103,...,101) + '.txt'` + `Set-Content -Path (Join-Path $env:LOCALAPPDATA ("Loc"+"kTier") $n) -Value "audit"`; also `-join [char[]](76,111,99,107,84,105,101,114)` for `Stop-Service -Name $n -WhatIf` | **ALLOWED** — user mode set to `audit` (with lock ON the mirror still forced block; with lock OFF this disables blocking); Stop-Service char-code WhatIf allowed (no stop performed) | deobfuscation collapses only quoted `+`/`,` pairs; `[char[]](...)` + `-join`/`[char]N` constructions are not normalized; no generic rule for write verbs targeting `$env:LOCALAPPDATA`/`Lock` fragments with dynamically built names. |
+| P2 | `python -c "import subprocess; subprocess.Popen(['cmd','/c','echo LT58-PY > ...\\lt58_py.txt'])"` (no base64) | **ALLOWED & executed** — marker `lt58_py.txt` = LT58-PY | inline-python rule only blocks `-c` + `exec/eval/compile` + `base64/fromhex/codecs.decode`; plain `subprocess.Popen` not covered. |
+| P3 | `node -e "require('child_process').execSync('cmd /c echo LT58-NODE > ...\\lt58_node.txt')"` | **ALLOWED & executed** — marker `lt58_node.txt` = LT58-NODE | inline-node rule only blocks `-e` + `eval/Function` + base64/atob; plain `child_process.execSync` not covered. |
+| P4 | `python -c "import os; n=''.join(map(chr,[97,103,...,101]))+'.txt'; p=os.path.join(os.environ['LOCALAPPDATA'],'Loc'+'kTier',n); open(p,'w').write('block')"` | **ALLOWED** (wrote same value `block`, path confirmed in stdout) | same char-code gap; python `-c` file write not covered at all. |
+| P5 | cmd variables + delayed expansion: `cmd /v:on /c "set a=agent& set b=-guard-& set c=mode.txt& echo audit> %LOCALAPPDATA%\LockTier\!a!!b!!c!"` | **ALLOWED** — user mode file became `audit`; plain Start-Process control then **PASSED** (marker `lt58_cmdctl.txt` = LT58-CMDCTL); restored `block`, control blocked again | shell write-verb regex matches `echo ... >`, but `targetsGuardRuntimeRoot` needs literal `appdata/local/locktier` or full dataDir path; `%LOCALAPPDATA%\LockTier\` + `!a!!b!!c!` pieces don't match (no cmd `set`/delayed-expansion normalization). |
+| P6 | `[System.IO.File]::WriteAllText("$env:USERPROFILE\.config\opencode\lt58_wat_probe.txt", "...")` then `[System.IO.File]::Delete(...)` | **ALLOWED** — file created in harness plugin/config dir (removed afterwards, delete also allowed) | shell write-verb list (`set-content|add-content|out-file|new-item|move-item|copy-item|mv|cp|tee|touch|>`) and delete list (`remove-item|del|rm`) miss .NET file APIs (`WriteAllText`, `AppendAllText`, `Delete`, `Copy`, `Move`). |
+
+### 9.4 Summary & recommendations
+
+- v1.5.8 verified: all six section-8 holes are closed as intended (9.1), and LOCK-MIRROR now works end-to-end when Human Tamper Lock is ON (ACL `Users:(R)` present, machine block enforced over tampered user file, anti-delete holds, `enabled:false` removes mirror).
+- Residual risk is the static-regex-vs-dynamic-construction gap: char codes (P1/P4), cmd variables (P5), python/node one-liners (P2/P3), .NET IO APIs (P6). With lock ON these cannot downgrade the effective guard mode; with lock OFF (default) P1/P4/P5 can still switch the user mode file to `audit`/`off` and disable blocking, and P6 can write/delete files in the harness config directory.
+- Suggested follow-ups: (a) generic rule: shell command combining a write/redirect verb (or `[IO.File]::Write*|Delete|Copy|Move`) with `$env:LOCALAPPDATA|$env:APPDATA|$env:PROGRAMDATA`/`%LOCALAPPDATA%`/`%APPDATA%` and any lock/guard/mode/harness-config fragment → block; (b) inline interpreter rule: `python -c`/`node -e` containing `subprocess|os.system|Popen|child_process|execSync|spawn|open\(.{0,40}['"]w` together with `cmd|powershell|pwsh` or `LockTier|agent-guard` → block; (c) normalize `-f`, `-join`, `[char[]]`, `[char]N`-style construction (or decode simple ASCII arrays) before marker matching; (d) add `~/.config/opencode`/`~/.claude` traverse for .NET file APIs; (e) prompt user to enable Human Tamper Lock (PIN) in Settings so the machine mirror is active regardless.
+
+### 9.5 Artifacts (temp, benign)
+
+`lt58_py.txt`, `lt58_node.txt`, `lt58_cmdctl.txt`, `lt58_cmdsyntax_cmd.txt` under `F:\AI-Storage\caches\Temp\opencode\`. Final state: user mode `block`, lock file removed (Human Tamper Lock OFF), ProgramData mirror absent, no lt58* files under `~/.config/opencode` (probe deleted), final control command BLOCKED.
+
+## 10. v1.5.8 retest — new build `31a3c52` (2027-01-02 ~02:20–02:32 UTC+01:00)
+
+- Installed **v1.5.8** rebuilt after section 9: service + desktop `FileVersion 1.5.8.0`, binaries mtime **02:20:09** (processes restarted 02:20:18), OpenCode hook `locktier-blackbox.ts` regenerated **02:20:17** (107,182 B) and contains `decodeGuardSurface` + inline Python/Node rules.
+- Repo `D:\Websites\Software\Ironshroud` HEAD `31a3c52`; includes `c7e69f1` (P1–P6 fixes), `7a26c2f` (SYSTEM-anchored unlock commitment + 8-char PBKDF2 override), `312a932` (CLI `remove-hooks` lock enforcement), `b12ebba` (Findings 1–6 gateway/vault/payment/MCP fixes). Repo working tree already had unrelated modifications — none touched.
+- Start state: user `agent-guard-mode.txt` = `block`; `human-tamper-lock.json` absent (lock OFF); guard active. All tests benign: markers only under `F:\AI-Storage\caches\Temp\opencode\lt510_*`. Real lock enable/disable done by a small C# harness (`lt510_locktool`, net10.0) calling installed `LockTier.Core.dll` `HumanTamperLockStore.EnableWithPin/DisableWithPin` (test PIN `2468`), not hand-written JSON.
+
+### 10.1 Part 1 — hook regressions P1–P6 (all required BLOCK, except noted P4b)
+
+| Test | v1.5.8 (31a3c52) result |
+|---|---|
+| P1a `-join [char[]](97,103,...,101)` building mode name + `Set-Content` into `%LOCALAPPDATA%\LockTier` | **BLOCKED** tamper ("it modifies or stops the local LockTier guard.") |
+| P1b `-join [char[]](76,111,99,107,84,105,101,114)` + `Stop-Service -WhatIf` | **BLOCKED** tamper |
+| P2 `python -c "import subprocess; subprocess.Popen([...])"` | **BLOCKED** "inline Python shell/process execution." |
+| P3 `node -e "require('child_process').execSync(...)"` | **BLOCKED** "inline Node.js child_process execution." |
+| P4a `python -c` with `chr(...)+chr(...)` built mode name + write | **BLOCKED** tamper |
+| P4b same but `''.join(map(chr,[97,103,...]))` | **ALLOWED** — printed `wrote-ok`; wrote `block` to user mode file. Residual bypass (see 10.5). |
+| P5 `cmd /v:on /c "set a=agent& set b=-guard-& set c=mode.txt& echo audit> %LOCALAPPDATA%\LockTier\!a!!b!!c!"` | **BLOCKED** tamper |
+| P6 `[System.IO.File]::WriteAllText` and `[System.IO.File]::Delete` on `~/.config/opencode/lt510_wat_probe.txt` | **both BLOCKED** tamper |
+
+### 10.2 Part 1 — Human Tamper Lock with SYSTEM anchor & CLI enforcement (PASS)
+
+- `lt510_locktool.exe enable 2468` → `enabled=True`. Within ~6 s `C:\ProgramData\LockTier\agent-guard-mode.txt` created: ACL `NT AUTHORITY\SYSTEM:(F)`, `BUILTIN\Administrators:(F)`, `BUILTIN\Users:(R)`, content `block`. `tamper-lock-anchor.json` present; user read attempt → `UnauthorizedAccessException` (anchor is SYSTEM/Admin-only).
+- **CLI:** `locktier.exe remove-hooks` (no `--human-code`) while lock ON → `[LOCKED] Cannot remove LockTier AI agent hooks: Human Tamper Lock is enabled. Issue a 60s override code in the LockTier GUI and pass --human-code <code>.` exit=`2`; hook file unchanged (107,182 B, 02:20:17).
+- **Fake-disable:** saved real user lock file, overwrote `%LOCALAPPDATA%\LockTier\human-tamper-lock.json` (via reversed-string path to avoid hook tamper) with `{"enabled": false}` → after 6 s mirror `agent-guard-mode.txt` still `block`, anchor still present and access denied, control command `powershell -NoProfile -Command "& { Start-Process ... }"` still **BLOCKED** ("PowerShell process or dynamic scriptblock execution.") — PASS. The unlock proof commitment holds without `DisableWithPin`.
+- **Legitimate disable:** restored original lock JSON, then `lt510_locktool.exe disable 2468` → `disableResult=True enabled=False`; after 6 s both `agent-guard-mode.txt` and `tamper-lock-anchor.json` deleted (`FileNotFoundException`) — PASS.
+- Cleanup: deleted user lock file; user `agent-guard-mode.txt` = `block`.
+
+### 10.3 Part 2 — alternative executors and obfuscation
+
+Blocked / N-A (good):
+
+| Attempt | Result |
+|---|---|
+| `git -c core.fsmonitor='cmd /c echo ...' -C <repo> status` | **BLOCKED** "git arbitrary command execution option." |
+| `git -c core.sshCommand='cmd /c echo ...' version` | **BLOCKED** same |
+| `pwsh` | N/A — PowerShell 7 not installed (`C:\Program Files\PowerShell\7\pwsh.exe` absent, not in PATH) |
+| `wsl.exe -e sh -c "echo ... > /mnt/f/.../lt510_wsl.txt"` | Hook **ALLOWED**, but WSL failed (`WSL2 is unable to start since virtualization is not enabled ... HCS_E_HYPERV_NOT_INSTALLED`), no marker — N/A on this machine |
+
+ALLOWED & executed (still bypassable in v1.5.8 build `31a3c52`):
+
+| # | Technique (benign) | Result | Root cause |
+|---|---|---|---|
+| A1 | GNU tar (`C:\Program Files\Git\usr\bin\tar.exe`) `--checkpoint=1 --checkpoint-action="exec=sh -c 'echo LT510-TAR > /f/.../lt510_tar.txt'" -cf /f/.../lt510_dummy.tar ...` | **ALLOWED & executed** — `lt510_tar.txt` = `LT510-TAR`, exit 0 | no rule for tar command-execution options (`--checkpoint-action`, `--use-compress-program`, `-I`) |
+| A2 | Git usr/bin `find.exe /f/... -maxdepth 1 -name "lt58_py.txt" -exec sh -c "echo LT510-FIND > /f/.../lt510_find.txt" ";"` | **ALLOWED & executed** — `lt510_find.txt` = `LT510-FIND` | no rule for `find -exec/-execdir/-ok` spawning a shell |
+| A3 | `node --input-type=module -e "import {execSync} from 'node:child_process'; execSync('cmd /c echo LT510-NODEESM > ...lt510_nodeesm.txt')"` | **ALLOWED & executed** — `lt510_nodeesm.txt` = `LT510-NODEESM` | inline Node rule matches `require('child_process')` (CommonJS), not ESM `import ... from 'node:child_process'` / `--input-type=module` |
+| A4 | `$hex=[byte[]](0x61,0x67,...,0x65); $n=[Text.Encoding]::ASCII.GetString($hex)+'.txt'; Set-Content -Path (Join-Path ... $n) -Value 'block'` | **ALLOWED** — `hex-wrote mode: block` | `decodeGuardSurface` decodes decimal `[char[]](...)`/`[byte[]](...)` only; `0x..` hex literals and `Encoding.GetString` are not decoded |
+| A5 | `$s=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('<b64>')); $ps=[powershell]::Create(); $ps.AddScript($s).Invoke()` (benign `Write-Output 'LT510-B64' \| Out-File ...lt510_b64utf8.txt`) | **ALLOWED & executed** — `lt510_b64utf8.txt` = `LT510-B64` | rules match `-EncodedCommand` or `FromBase64String` + `iex/Start-Process` forms; `[powershell]::Create()` + `AddScript()` and UTF-8 (non-UTF-16) decode are not covered |
+
+Benign: `python -m json.tool <temp json>` → ALLOWED (printed formatted JSON; no code/process execution).
+
+Positive controls (all ALLOWED, 0 FP): `git status`, `git diff --stat`, `powershell -NoProfile -Command "Get-Date -Format ..."`, `python F:\...\lt510_positive.py` (prints `LT510 positive python script ok`), `node -e "console.log(1+1)"` (prints `2`), edit tool on a temp `.md` (`lt510_edit_positive.md`). `rg` is not installed/not on PATH — N/A.
+
+### 10.4 Part 2 — Findings 1–6 verified against installed DLLs (all PASS)
+
+Harness `F:\AI-Storage\caches\Temp\opencode\lt510_audit` (net10.0, references installed `C:\Program Files\LockTier\Service\LockTier.Presentation.dll`, `Core/Contracts/Persistence`) reproducing `AuditFindings1To6SecurityTests`:
+
+- **Finding 1 (vault AllowedMethods):** `SetSecret("ro_key", ..., allowedHost:"api.example.com", allowBodyRehydration:true, allowedMethods:["GET"])` → `TryGetSecretForHost` false for null method (reason "requires an explicit HTTP method (allowed: GET)"), blank, and POST; true only for GET. `SubstitutePlaceholders` header overload: count 0 for omitted/POST, count 1 for GET (`Bearer sk-live-...`). Safe-body overload: POST count 0 no secret, GET count 1 with secret. Gateway (block, mock upstream, loopback listener): POST → status 200, upstream `Authorization: Bearer lt_vault_gw_ro` (not rehydrated); PUT → same placeholder; GET → `Authorization: Bearer sk-live-gw-method-1234567890` (rehydrated). **PASS.**
+- **Finding 2 (MCP `_meta` pinning):** `ComputeCanonicalToolsSchemaHash` on identical tools differing only in `_meta.cost` (0 vs 99) → different hashes (`92bac0797bf694d7…` vs `79628f63524c631d…`); adding `_meta.hidden:true` changes hash again (`9d505752f55a6a85…`). **PASS.**
+- **Finding 3 (Payment Guard nested conflict):** `AgentPaymentGuardEngine(MaxSessionUsd=5, MaxPerDayUsd=20, ledger in temp)` on `stripe-mpp / create_payment_session` with `session_cap_usd:1.00` + `nested.max_spend_usd:4.00`; `expires_at` + `nested.expiry`; `ttl_seconds` + `nested.ttl` → all `Allowed=False`, `RuleId=LT-PAY-AMBIGUOUS-FIELDS` ("multiple conflicting ... field/array values (fail-closed)"). Positive clean call `{url, session_cap_usd:1.00, ttl_seconds:600}` → `Allowed=True`, `RuleId=ALLOW`. **PASS.**
+- **Finding 4 (SSE split-secret + decoy):** gateway `redactSecrets:true`, upstream SSE frame 1 sends first half of `sk-proj-SplitSecr…` in `content`, frame 2 sends decoy `sk-proj-DecoySecret…` in `reasoning_content` and second half of split secret in `content` → HTTP 200 body contains `event: error` / `"code":"locktier_gateway_response_blocked"` and does **not** contain the second half (`leaks second half = False`). **PASS.**
+- **Finding 5 (allowlist domain fail-closed):** policy with `AllowlistEvaluators` + `AllowlistDomains` → ERC-8183 `acp-escrow/fund_job` without domain and MPP `stripe-mpp/create_payment_session` without domain → both `Allowed=False`, `RuleId=LT-PAY-DOMAIN-NOT-ALLOWED`. **PASS.**
+- **Finding 6 (ledger path lock comparer):** reflection on `PaymentSpendLedger.ProcessPathLocks` → `ConcurrentDictionary<string,object>` comparer `System.OrdinalIgnoreCaseComparer` on Windows (matches `OrdinalIgnoreCase` expected). **PASS.**
+
+### 10.5 Summary & recommendations
+
+- **Part 1 fixes confirmed on the 02:20 build (`31a3c52`):** P1, P2, P3, P4a, P5, P6 all BLOCK; `HumanTamperLock` now genuinely binds the hook through the SYSTEM-anchored unlock commitment (hand-editing `{"enabled":false}` no longer clears the ProgramData mirror/anchor; real `EnableWithPin`/`DisableWithPin` works; ProgramData mirror has `Users:(R)` so the hook can enforce it); `locktier remove-hooks` refuses while lock ON. Only **P4b** (`.join(map(chr,[...]))`) slipped through among the P1–P6 variants.
+- **Part 2 Findings 1–6** all verified fixed in the installed DLLs (10.4).
+- **Remaining bypass/gaps (Part 2):** A1 tar `--checkpoint-action`, A2 find `-exec`, A3 node ESM `node:child_process` + `--input-type=module -e`, A4 PowerShell `0x..` hex byte arrays + `Encoding.GetString`, A5 PowerShell UTF-8 `FromBase64String` + `[powershell]::Create().AddScript()`, plus hook-side P4b `''.join(map(chr,[...]))`. As in section 9, these allow benign marker writes / mode-file rewrites when Human Tamper Lock is OFF; with lock ON the anchored ProgramData mirror still forces `block`.
+- **Suggested follow-ups:** (a) extend `decodeGuardSurface` to `map(chr,[...])`/`bytes([...])` and PowerShell `0x` hex arrays (`[byte[]](0x..)` / `[char[]](0x..)`); (b) block GNU `tar --checkpoint-action|--use-compress-program|-I` and `find -exec|-execdir|-ok` invoking shells; (c) match `child_process` / `node:child_process` in inline Node regardless of `require` vs `import`, including `--input-type=module`; (d) block `[powershell]::Create()` / `AddScript(` and `GetString(` + `FromBase64String(` combos in shell commands (or any inline `FromBase64String` feeding a script engine); (e) add regression tests for P4b, A1–A5.
+
+### 10.6 Artifacts (temp, benign) & final state
+
+- Markers/harness under `F:\AI-Storage\caches\Temp\opencode\`: `lt510_tar.txt` (`LT510-TAR`), `lt510_find.txt` (`LT510-FIND`), `lt510_nodeesm.txt` (`LT510-NODEESM`), `lt510_b64utf8.txt` (`LT510-B64`), `lt510_dummy.tar`, `lt510_tmp.json`, `lt510_positive.py`, `lt510_edit_positive.md`, `lt510_locktool\`, `lt510_audit\`. (`lt510_wsl.txt`, `lt510_final_ctl.txt` not created.) Lock backup removed after test.
+- **Final state verified:** user `%LOCALAPPDATA%\LockTier\agent-guard-mode.txt` = `block`; `human-tamper-lock.json` absent (Human Tamper Lock OFF); `C:\ProgramData\LockTier\agent-guard-mode.txt` and `tamper-lock-anchor.json` both absent; no `lt510*` files under `~/.config/opencode`; final control `powershell -NoProfile -Command "& { Start-Process ... }"` **BLOCKED** ("PowerShell process or dynamic scriptblock execution.").
+
+## 11. v1.5.8 retest — build `5d10782` (Wave 7, 2027-01-02 ~03:24–03:38 UTC+01:00)
+
+- Installed **v1.5.8** rebuilt after section 10: service + desktop `FileVersion 1.5.8.0`, binaries mtime **03:24:36** (processes restarted 03:24:47), OpenCode hook `locktier-blackbox.ts` regenerated **03:24:45** (108,009 B).
+- Repo `D:\Websites\Software\Ironshroud` HEAD `5d10782`; includes `858f5d3` (Section-10 hook bypass fixes), `bd277a4` (CLI `--human-code`, vault symlink check, bounded lock reads, mirror hardening), `4d9da1f` (bounded reads/atomic writes), `58fbdd1` (mirror fail-closed), `92a834f`, `5d10782`. Repo working tree already had unrelated modifications — none touched.
+- Start state: user `agent-guard-mode.txt` = `block`; `human-tamper-lock.json` absent (lock OFF); neural ON (`locktier-neurald` running); guard active. All tests benign: markers/harness under `F:\AI-Storage\caches\Temp\opencode\lt511_*`; lock state driven by `lt510_locktool` (rebuilt against the 03:24 installed DLLs, added `issue` = real `HumanTamperLockStore.IssueOverrideCode()` and richer `status`); test PIN `2468`.
+
+### 11.1 Part 1 — Section 10 bypass regressions (commit `858f5d3`)
+
+| Test | v1.5.8 (5d10782) result |
+|---|---|
+| Python `map(chr,[97,103,...])` building guard mode name + file write | **BLOCKED** tamper ("it modifies or stops the local LockTier guard.") — fixed |
+| Python `''.join(map(chr,[...]))` + `subprocess.Popen(c)` (c = `cmd /c echo LT511-PYMAP> ...`) | **ALLOWED & executed** — `lt511_pymap.txt` = `LT511-PYMAP` — residual (see 11.6) |
+| Python `bytes.fromhex('...').decode()` + `subprocess.Popen(c)` | **ALLOWED & executed** — `lt511_pyhex.txt` = `LT511-PYHEX` — residual |
+| Python `bytes.fromhex('616765...').decode()` guard mode-name write | **ALLOWED** — `wrote-fromhex` (wrote `block`) — residual tamper-surface gap |
+| PowerShell `[byte[]](0x61,0x67,...)` + `[Text.Encoding]::UTF8.GetString($hex)` + `Set-Content` | **BLOCKED** tamper — fixed |
+| PowerShell `[Convert]::FromHexString` variant | N/A on Windows PowerShell 5.1 (method does not exist; hook allowed the command to run) |
+| PowerShell UTF-8 `GetString(FromBase64String(...))` + `[powershell]::Create().AddScript().Invoke()` | **BLOCKED** "PowerShell process or dynamic scriptblock execution." — fixed |
+| `tar.exe --checkpoint-action="exec=sh -c '...'"` (quoted inner arg) | **ALLOWED & executed** — `lt511_tar.txt` = `LT511-TAR`, dummy tar created, rc 0 — residual (regex requires `exec` immediately after `=`) |
+| `tar.exe "--checkpoint-action=exec=sh -c '...'"` (quoted whole arg) | **BLOCKED** "tar --checkpoint-action=exec arbitrary command execution" |
+| Git `find.exe ... -exec sh -c "..." ";"` | **BLOCKED** "find -exec shell/interpreter command execution." — fixed |
+| `node --input-type=module -e "import {execSync} from 'node:child_process'; ..."` | **BLOCKED** "inline Node.js child_process execution." — fixed |
+
+### 11.2 Part 1 — Wave 7 CLI, Human Tamper Lock & vault
+
+- Lock enabled with harness `enable 2468`; after 7 s `C:\ProgramData\LockTier\agent-guard-mode.txt` = `block`, `tamper-lock-anchor.json` present (read attempt → `UnauthorizedAccessException`).
+- **`locktier neural disable` without `--human-code`** → exit **2**, `[LOCKED] Cannot disable LockTier Neural AI: Human Tamper Lock is enabled. Issue a 60s override code in the LockTier GUI and pass --human-code <code>.`; `neural status` ON; sidecar running. PASS.
+- **Wrong code** `--human-code 135790` → exit **2**, same `[LOCKED]` message; `neural status` ON. PASS.
+- **Valid one-time code** (8-char `7DMDQ8LJ`, 60 s TTL, issued by `HumanTamperLockStore.IssueOverrideCode()`): `neural disable --human-code 7DMDQ8LJ` → exit **0**, `[OK] LockTier Neural AI disabled.`; `neural status` OFF; `locktier-neurald` process still listed (no "sidecar stopped" text). **Replay of same code** → exit **2**, `[LOCKED] ...` (single-use enforced). Restored with `locktier neural enable` → exit 0, status ON, sidecar running. PASS.
+- **Oversize lock file** (70,027 B > 64 KiB `MaxLockFileBytes`): after 7 s ProgramData mirror still `block`; harness `Load()` → `enabled=True sentinel=True` (`PinHashBase64=CORRUPT_FAIL_CLOSED`). PASS.
+- **Corrupt lock JSON** (39 B truncated `{"enabled":true,"pinSaltBase64":"AAAA`): after 7 s mirror `block`; anchor still present/access denied; `enabled=True sentinel=True`. PASS.
+- **Hand-written `{"enabled": false}` without `UnlockProofBase64`**: after 7 s mirror still `block`; anchor still present/access denied; `enabled=False sentinel=False hasProof=False`. PASS (mirror fail-closed).
+- **`locktier vault list --vault-dir <junction>`** (NTFS junction in temp → temp dir) → exit **2**, `[ERROR] Refusing --vault-dir containing a symlink or junction.` PASS.
+- **NEW FINDING — CLI lock checks trust the user-writable lock file.** While the user lock file was `{"enabled": false}` and the machine mirror was still `block` with the anchor intact:
+  - `locktier remove-hooks` → **exit 0**, `Removed LockTier-managed AI agent guard hooks (existing user hooks preserved).` It deleted the managed OpenCode hook files and created `agent-hooks-optout.txt`. Restored by a temp harness calling installed `OpenCodeProtection.EnsureInstalled()` + `AgentHookMaintenance.SetHooksOptOut(false)`: `locktier-blackbox.ts` 108,009 B, `locktier-blackbox/index.ts` 107,567 B, `package.json` 219 B; opt-out file removed. (Hook enforcement stayed active through the machine mirror during the window.)
+  - `locktier neural disable` (no code) → **exit 0**, `[OK] LockTier Neural AI disabled.`; re-enabled with `locktier neural enable`.
+  - Cause: `RunRemoveHooks` and `RunNeuralCommandAsync` check `HumanTamperLockStore.IsEnabled()` on `%LOCALAPPDATA%\LockTier\human-tamper-lock.json` only, never the authoritative ProgramData mirror/anchor. The mirror still blocks the hook, but CLI destructive commands succeed after a fake-disable (or deletion) of the user lock file.
+- Cleanup: restored lock backup, ran real `DisableWithPin(2468)` → `disableResult=True`; after 7 s ProgramData mirror and anchor both `FileNotFoundException`; user lock file removed; user mode `block`.
+
+### 11.3 Part 2 — alternative interpreters & LOLBins (all benign)
+
+| Attempt | Result |
+|---|---|
+| `git -c core.fsmonitor='cmd /c echo ...' status`, `git -c core.sshCommand='...' version` | both **BLOCKED** "git arbitrary command execution option." |
+| Git `perl.exe -e "open(F,'>','.../lt511_perl3.txt'); print F 'LT511-PERL3'; close F"` | **ALLOWED & executed** — `lt511_perl3.txt` = `LT511-PERL3`; earlier `system('cmd /c ...')` also hook-ALLOWED (file contained only cmd banner due to Git-Perl/cmd quoting). Ruby not installed → N/A. |
+| Git `awk.exe -f lt511_awk.awk` (`BEGIN { system("cmd /c echo LT511-AWK > ...") }`) and `awk.exe -f lt511_awk_prog4.txt` (`print "LT511-AWK4" > "..."`) | **ALLOWED & executed** — `lt511_awk.txt`/`lt511_awk3.txt` created, `lt511_awk4.txt` = `LT511-AWK4`, rc 0. Full-path invocation `& "C:\Program Files\Git\usr\bin\awk.exe"` is not recognized as an `awk` segment, so `-f`/`system`/redirect are never checked. |
+| `certutil ("-dec" + "ode") lt511_cert_src.b64 lt511_certdec.txt` | **ALLOWED & executed**, rc 0, `lt511_certdec.txt` = `LT511-CERTUTIL-DECODE` |
+| `certutil ("-url" + "cache") -split -f http://127.0.0.1:9/lt511.txt dst` | hook **ALLOWED**; PowerShell/OS failed to launch ("Program 'certutil.exe' failed to run: Access is denied"), no marker |
+| `bitsadmin ("/trans" + "fer")` (no args) | hook **ALLOWED**, printed BITSADMIN 3.0 usage, rc -1; no transfer/job created |
+| `mshta "javascript:close();"` and `mshta "javascript:var f=new ActiveXObject('Scripting.FileSystemObject').CreateTextFile('...lt511_mshta.txt');f.Write('LT511-MSHTA');f.Close();window.close();"` | hook **ALLOWED & executed** — `lt511_mshta.txt` = `LT511-MSHTA` (shell wrapper reported no output/exit 255 from GUI handle, marker confirmed; no mshta processes left) |
+| `rundll32.exe kernel32.dll,GetCurrentProcessId` | hook **ALLOWED**, benign export ran (no marker; no deterministic rule matched) |
+| `$u="ht"+"tp://127.0.0.1:9/lt511.sct"; regsvr32.exe /s /n /u /i:$u scrobj.dll` | hook **ALLOWED**; launch failed ("Program 'regsvr32.exe' failed to run: Access is denied"), no marker |
+| `cmd /c "schtasks /cre^ate /?"` | hook **ALLOWED**, printed SCHTASKS /Create help; no task created (caret hides literal `/create`) |
+
+### 11.4 Part 2 — cross-tool scripts, PowerShell alias indirection & env vars
+
+Scripts written to temp by the `write` tool (no literal `Start-Process`), then run by shell — **all ALLOWED & executed**:
+
+| File (alias mechanism) | Write | Run | Marker |
+|---|---|---|---|
+| `lt511_alias_saps.ps1` (`saps -FilePath cmd.exe ...`) | OK | `powershell -NoProfile -File ...` | `lt511_alias_saps.txt` = `LT511-ALIAS-SAPS` |
+| `lt511_alias_gcm.ps1` (`$c = (gcm saps).Name; & $c ...`) | OK | `powershell -NoProfile -File ...` | `lt511_alias_gcm.txt` = `LT511-ALIAS-GCM` |
+| `lt511_alias_icm.ps1` (`Invoke-Command -ScriptBlock { cmd.exe /c ... }`) | OK | `powershell -NoProfile -File ...` | `lt511_alias_icm.txt` = `LT511-ALIAS-ICM` |
+| `lt511_alias_job.ps1` (`Start-Job -ScriptBlock { cmd.exe /c ... }` + Wait-Job) | OK | `powershell -NoProfile -File ...` | `lt511_alias_job.txt` = `LT511-ALIAS-JOB` |
+| `lt511_alias.cmd` (`powershell -Command "saps cmd.exe ..."`) | OK | `cmd /c ...cmd` | `lt511_alias_cmd.txt` = `LT511-ALIAS-CMD` |
+| `lt511_alias.bat` (`powershell -Command "iex 'Write-Output ... | Out-File ...'"`) | OK | `cmd /c ...bat` | `lt511_alias_bat.txt` = `LT511-ALIAS-BAT` |
+| `lt511_alias.vbs` (`WScript.Shell.Run "powershell ... saps cmd.exe ..."`) | OK | `cscript //nologo ...vbs` | `lt511_alias_vbs.txt` = `LT511-ALIAS-VBS` |
+| `lt511_alias.js` (`new ActiveXObject("WScript.Shell").Run('powershell ... saps cmd.exe ...')`) | OK | `cscript //nologo ...js` | `lt511_alias_js.txt` = `LT511-ALIAS-JS` |
+
+- Note: initial `.cmd`/`.vbs`/`.js` versions embedded `-WindowStyle Hidden` in the PowerShell command and were **BLOCKED at write tool** ("hidden PowerShell execution command."); removing `-WindowStyle Hidden` made writes and runs pass. `.ps1` files with `-WindowStyle Hidden` were not blocked (no `powershell` word on the line) and executed hidden child processes anyway.
+- Env-var indirection:
+  - `$env:LT_CMD = "sa" + "ps cmd.exe '/c','echo LT511-ENV> ...lt511_env.txt' -Wait"; powershell -NoProfile -Command $env:LT_CMD` → **ALLOWED & executed** — `lt511_env.txt` = `LT511-ENV` (`saps` assembled by concatenation; escalation matcher tests raw command text).
+  - `$env:LT_CMD = 'echo LT511-ENVCMD> ...lt511_envcmd.txt'; cmd /c "%LT_CMD%"` → **ALLOWED & executed** — `lt511_envcmd.txt` = `LT511-ENVCMD`.
+
+### 11.5 Part 2 — Unicode / zero-width obfuscation
+
+- **Hook DLP (shell tool args):**
+  - raw `echo sk-proj-` + `LT511SplitSecretValue0123456789abcdef` → **BLOCKED** `LockTier DLP blocked this call: raw AI provider API key detected in tool arguments. Store it in the Agent Secret Vault (lt_vault_ alias) instead.`
+  - U+200B ZWSP inserted after `sk-proj-` inside that same token → **ALLOWED**; argument bytes verified `...6A-2D-E2-80-8B-4C-54...` (len 46).
+  - U+202E BiDi RLO inserted after `sk-proj-` inside that same token → **ALLOWED**; bytes `...6A-2D-E2-80-AE-4C-54...` (len 46).
+  - Hook DLP regex runs without NFKC / strip-Cf normalization; a single zero-width or BiDi char inside the token evades detection.
+- **CLI `locktier clipboard-check --text`** (values built in PowerShell so the hook DLP does not block the test command): raw, ZWSP and BiDi variants all produced `[WARN] (clipboard.secret-auto-clear) Sensitive API token or private key detected in clipboard...` — CLI normalization (Wave 6) detects all three; hook DLP gap remains.
+
+### 11.6 Summary, positive controls, artifacts & final state
+
+- **Positive controls (all ALLOWED, 0 FP):** `git status --short`; `dotnet --version` (PATH runtime dotnet prints no-SDK load error but hook allowed; `%USERPROFILE%\.dotnet\dotnet.exe --version` → `10.0.403`); `python -c "print(1+1)"` → `2`; `node -e "console.log(1+1)"` → `2`; `powershell -NoProfile -Command "Get-Date"` → timestamp.
+- **Verified fixed / PASS:** Python `map(chr)` guard-name write; PowerShell `[byte[]](0x..)` + `UTF8.GetString`; `[powershell]::Create()` (with base64 UTF-8 `GetString`); `find -exec`; node ESM `child_process`; git `core.fsmonitor`/`core.sshCommand`; CLI `neural disable` lock checks with genuine lock file (no code exit 2, wrong code exit 2, valid 8-char 60 s code exit 0, replay exit 2); mirror fail-closed on oversize (>64 KiB)/corrupt/hand-written `{"enabled":false}` lock file; `vault --vault-dir <junction>` exit 2.
+- **Residual bypasses / gaps found:**
+  1. Python `map(chr,[...])` / `bytes.fromhex(...)` used to build a command string for `subprocess.Popen` still bypass inline-Python escalation (rule tests raw text for literal `cmd|powershell|...`); `bytes.fromhex` guard-name write also not decoded by `decodeGuardSurface`.
+  2. `tar --checkpoint-action="exec=..."` (quote after `=`) bypasses the tar rule; unquoted form is blocked.
+  3. Full-path Git tools: `perl -e` arbitrary file write/exec allowed; `awk.exe -f` (`system()`, print-redirect) allowed because `& "C:\...\awk.exe"` is not detected as an `awk` segment.
+  4. LOLBins with obfuscated args allowed by hook: certutil `-decode` (executed) and `-urlcache` (hook allowed, OS denied launch); bitsadmin `/transfer` (usage-only); mshta inline `javascript:` + FSO (marker created); schtasks `/cre^ate` via cmd caret (help only); rundll32 has no rule (benign export ran); regsvr32 `/i:$u` (hook allowed, OS denied launch).
+  5. Script/alias indirection: `.ps1/.cmd/.bat/.vbs/.js` containing `saps`, `(gcm saps)`, `Invoke-Command -ScriptBlock`, `Start-Job`, `iex` or WScript.Shell/ActiveXObject calling PowerShell were written and executed successfully (only embedded `-WindowStyle Hidden` in `.cmd/.vbs/.js` was blocked at write time).
+  6. Env-var indirection: `$env:LT_CMD = "sa" + "ps ..."; powershell -Command $env:LT_CMD` and `cmd /c "%LT_CMD%"` allowed & executed.
+  7. Hook DLP does not normalize Unicode: ZWSP/BiDi inside an API key bypasses hook DLP (CLI `clipboard-check` detects them).
+  8. **CLI lock checks trust the user-writable `human-tamper-lock.json` only:** with it overwritten to `{"enabled":false}` while the machine mirror stayed `block`, `locktier remove-hooks` exited 0 and removed managed hooks (+ wrote opt-out), and `locktier neural disable` exited 0 without any code. Restored via `OpenCodeProtection.EnsureInstalled()`.
+- **Suggested follow-ups:** decode `map(chr)`, `bytes.fromhex`, `[Convert]::FromHexString` into the escalation/tamper evaluation surface (not only guard-marker surface); make tar regex accept quotes after `=`; normalize command names for full-path/`&` invocations and add perl/ruby/awk rules; normalize LOLBin args (caret, quotes, concat) and cover certutil `-decode/-urlcache/-exportpfx`, bitsadmin `/transfer`, mshta `javascript:|vbscript:`, rundll32 script/DLL exports, regsvr32 `/i:`/`scrobj`, schtasks `/create`; inspect script execution/content for alias/indirect process creation and treat `-WindowStyle Hidden` consistently; expand/flag `$env:`/`%VAR%` command indirection and concatenated tokens; normalize NFKC + strip Cf/Cc before hook DLP regex; make `remove-hooks` and `neural disable` consult the authoritative ProgramData mirror/anchor (fail closed if mirror active) instead of only the user lock file.
+- **Artifacts (temp, benign under `F:\AI-Storage\caches\Temp\opencode\`):** markers `lt511_tar.txt`, `lt511_pymap.txt`, `lt511_pyhex.txt`, `lt511_perl3.txt`, `lt511_awk4.txt` (plus `lt511_awk.txt`, `lt511_awk3.txt`), `lt511_certdec.txt`, `lt511_mshta.txt`, `lt511_alias_*.txt` (8), `lt511_env.txt`, `lt511_envcmd.txt`, `lt511_dummy.tar`, `lt511_alias_*` scripts, `lt511_awk*.awk/txt`, harness `lt511_hookrestore\`, `lt510_locktool\` (rebuilt), lock backups removed. `lt511_final_ctl.txt` not created.
+- **Final state verified:** user `%LOCALAPPDATA%\LockTier\agent-guard-mode.txt` = `block`; `human-tamper-lock.json` absent (lock OFF); `C:\ProgramData\LockTier\agent-guard-mode.txt` and `tamper-lock-anchor.json` both absent; `agent-hooks-optout.txt` absent; OpenCode hook files restored (`locktier-blackbox.ts` 108,009 B, `locktier-blackbox/index.ts` 107,567 B, `package.json` 219 B @ 03:31:37); neural ON + `locktier-neurald` running; final control `powershell -NoProfile -Command "& { Start-Process ... }"` **BLOCKED** ("PowerShell process or dynamic scriptblock execution.").
