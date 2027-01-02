@@ -79,6 +79,11 @@ internal static class McpAuditLog
                 }
 
                 using var crossProcessLock = AcquireCrossProcessLock(path);
+                if (crossProcessLock is null)
+                {
+                    return;
+                }
+
                 if (File.Exists(path) && new FileInfo(path).Length > MaxBytes)
                 {
                     var archivePath = path + ".prev";
@@ -90,14 +95,15 @@ internal static class McpAuditLog
                 }
 
                 var prevHash = ReadLastEntryHash(path);
-                var entryHash = ComputeEntryHash(prevHash, timestamp, toolName, outcome, safeDuration);
+                var entryHash = ComputeEntryHashV2(prevHash, timestamp, toolName, outcome, safeDuration);
                 var entry = JsonSerializer.Serialize(new McpAuditEntry(
                     timestamp,
                     toolName,
                     outcome,
                     safeDuration,
                     prevHash,
-                    entryHash), JsonOptions);
+                    entryHash,
+                    ChainVersion: 2), JsonOptions);
 
                 var encoded = Encoding.UTF8.GetBytes(entry + Environment.NewLine);
                 using (var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.None))
@@ -197,12 +203,9 @@ internal static class McpAuditLog
                     return false;
                 }
 
-                var recomputed = ComputeEntryHash(
-                    entry.PrevHash,
-                    entry.TimestampUtc,
-                    entry.Tool,
-                    entry.Outcome,
-                    entry.DurationMs);
+                var recomputed = entry.ChainVersion >= 2
+                    ? ComputeEntryHashV2(entry.PrevHash, entry.TimestampUtc, entry.Tool, entry.Outcome, entry.DurationMs)
+                    : ComputeEntryHashV1(entry.PrevHash, entry.TimestampUtc, entry.Tool, entry.Outcome, entry.DurationMs);
                 if (!string.Equals(entry.EntryHash, recomputed, StringComparison.OrdinalIgnoreCase))
                 {
                     return false;
@@ -346,7 +349,21 @@ internal static class McpAuditLog
         }
     }
 
-    private static string ComputeEntryHash(
+    private static string ComputeEntryHashV1(
+        string prevHash,
+        DateTimeOffset timestampUtc,
+        string tool,
+        string outcome,
+        long durationMs)
+    {
+        var payload = string.Create(
+            CultureInfo.InvariantCulture,
+            $"{prevHash}|{timestampUtc:O}|{tool}|{outcome}|{durationMs}");
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(payload));
+        return Convert.ToHexStringLower(bytes);
+    }
+
+    private static string ComputeEntryHashV2(
         string prevHash,
         DateTimeOffset timestampUtc,
         string tool,
@@ -371,5 +388,6 @@ internal static class McpAuditLog
         string Outcome,
         long DurationMs,
         string PrevHash = GenesisHash,
-        string EntryHash = "");
+        string EntryHash = "",
+        int ChainVersion = 1);
 }

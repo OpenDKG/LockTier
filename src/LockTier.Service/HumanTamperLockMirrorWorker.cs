@@ -98,9 +98,7 @@ internal sealed class HumanTamperLockMirrorWorker : BackgroundService
         var store = new HumanTamperLockStore(userLockTierDir);
         var state = store.Load();
 
-        if (state.Enabled &&
-            !string.IsNullOrWhiteSpace(state.PinHashBase64) &&
-            !string.IsNullOrWhiteSpace(state.UnlockCommitmentBase64))
+        if (state.Enabled && !string.IsNullOrWhiteSpace(state.PinHashBase64))
         {
             Directory.CreateDirectory(machineDir);
 
@@ -360,19 +358,32 @@ internal sealed class HumanTamperLockMirrorWorker : BackgroundService
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
             var stdoutTask = ReadBoundedStreamAsync(proc.StandardOutput, 8192, cts.Token);
             var stderrTask = ReadBoundedStreamAsync(proc.StandardError, 8192, cts.Token);
+            var timedOut = false;
             try
             {
                 proc.WaitForExitAsync(cts.Token).GetAwaiter().GetResult();
             }
             catch (OperationCanceledException)
             {
+                timedOut = true;
                 try { proc.Kill(entireProcessTree: true); } catch { }
+            }
+
+            try
+            {
+                Task.WhenAll(stdoutTask, stderrTask).Wait(TimeSpan.FromMilliseconds(250));
+            }
+            catch
+            {
+                // Best-effort drain before disposing proc/cts.
+            }
+
+            if (timedOut || proc.ExitCode != 0 || !stdoutTask.IsCompletedSuccessfully)
+            {
                 return null;
             }
 
-            var stdout = stdoutTask.GetAwaiter().GetResult().Trim();
-            _ = stderrTask.GetAwaiter().GetResult();
-            return proc.ExitCode == 0 ? stdout : null;
+            return stdoutTask.Result.Trim();
         }
         catch
         {

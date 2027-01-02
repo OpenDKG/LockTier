@@ -1198,7 +1198,9 @@ public static class BlackboxLocalState
             var stream = LockTier.Core.RuntimeGuards.RuntimeGuardFileSafety.TryOpenSafeReadStream(path, maxBytes: 64L * 1024 * 1024, allowEmpty: true);
             if (stream is null)
             {
-                return (RulesetSnapshot.Corrupted, false);
+                return !File.Exists(path)
+                    ? (RulesetSnapshot.Missing, false)
+                    : (RulesetSnapshot.Corrupted, false);
             }
 
             using (stream)

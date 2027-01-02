@@ -171,17 +171,29 @@ public static class AgentNativeHookScript
                   if (st.size > 1_000_000) {
                     let lockFd = -1
                     try {
-                      lockFd = openSync(rotLock, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | noFollow, 0o600)
-                      const stAgain = lstatSync(EVIDENCE)
-                      if (!stAgain.isSymbolicLink() && stAgain.size > 1_000_000) {
-                        const rotated = EVIDENCE + ".prev"
-                        try {
-                          if (!lstatSync(rotated).isSymbolicLink()) {
-                            renameSync(EVIDENCE, rotated)
+                      try {
+                        lockFd = openSync(rotLock, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | noFollow, 0o600)
+                      } catch (lockErr) {
+                        if (lockErr && lockErr.code === "EEXIST") {
+                          const lockSt = lstatSync(rotLock)
+                          if (!lockSt.isSymbolicLink() && (Date.now() - lockSt.mtimeMs) > 30_000) {
+                            try { unlinkSync(rotLock) } catch {}
+                            lockFd = openSync(rotLock, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | noFollow, 0o600)
                           }
-                        } catch (rotErr) {
-                          if (rotErr && rotErr.code === "ENOENT") {
-                            renameSync(EVIDENCE, rotated)
+                        }
+                      }
+                      if (lockFd >= 0) {
+                        const stAgain = lstatSync(EVIDENCE)
+                        if (!stAgain.isSymbolicLink() && stAgain.size > 1_000_000) {
+                          const rotated = EVIDENCE + ".prev"
+                          try {
+                            if (!lstatSync(rotated).isSymbolicLink()) {
+                              renameSync(EVIDENCE, rotated)
+                            }
+                          } catch (rotErr) {
+                            if (rotErr && rotErr.code === "ENOENT") {
+                              renameSync(EVIDENCE, rotated)
+                            }
                           }
                         }
                       }

@@ -46,6 +46,7 @@ public static class AgentHookScript
                 try:
                     lock_flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
                     lock_fd = os.open(str(lock_path), lock_flags, 0o600)
+                    locked = False
                     try:
                         if os.name == "nt":
                             import msvcrt
@@ -53,9 +54,10 @@ public static class AgentHookScript
                         else:
                             import fcntl
                             fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        locked = True
                     except Exception:
-                        pass
-                    if EVIDENCE.exists() and not EVIDENCE.is_symlink() and EVIDENCE.lstat().st_size > 1_000_000:
+                        locked = False
+                    if locked and EVIDENCE.exists() and not EVIDENCE.is_symlink() and EVIDENCE.lstat().st_size > 1_000_000:
                         rotated = EVIDENCE.with_suffix(".jsonl.prev")
                         if not rotated.is_symlink():
                             os.replace(str(EVIDENCE), str(rotated))
@@ -74,14 +76,15 @@ public static class AgentHookScript
                     open_flags = os.O_CREAT | os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
                     fd = os.open(str(EVIDENCE), open_flags, 0o600)
                     try:
-                        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                            handle.write(json.dumps(entry) + "\n")
+                        handle = os.fdopen(fd, "w", encoding="utf-8")
                     except Exception:
                         try:
                             os.close(fd)
                         except Exception:
                             pass
                         raise
+                    with handle:
+                        handle.write(json.dumps(entry) + "\n")
                 finally:
                     if lock_fd is not None:
                         try:

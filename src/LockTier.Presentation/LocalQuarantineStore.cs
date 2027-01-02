@@ -122,6 +122,8 @@ public sealed class LocalQuarantineStore
         }
     }
 
+    private readonly Dictionary<string, int> _pendingRestoreHashes = new(StringComparer.OrdinalIgnoreCase);
+
     public bool IsAllowedHash(string? sha256)
     {
         var clean = NormalizeSha256(sha256);
@@ -132,6 +134,11 @@ public sealed class LocalQuarantineStore
 
         lock (_gate)
         {
+            if (_pendingRestoreHashes.TryGetValue(clean, out var pendingCount) && pendingCount > 0)
+            {
+                return true;
+            }
+
             ReloadLocked();
             return _allowedHashes.Any(e => string.Equals(e.Sha256, clean, StringComparison.OrdinalIgnoreCase));
         }
@@ -519,47 +526,74 @@ public sealed class LocalQuarantineStore
                 Directory.CreateDirectory(destDir);
             }
 
-            // Never overwrite an existing file, and never fail just because the .restored
-            // fallback name is already taken: walk to the first free non-reparse candidate.
-            // Only add expectedSha to the allowlist AFTER File.Move succeeds so a crash mid-restore
-            // never leaves the hash permanently allowlisted while the payload stays in quarantine.
-            string? restoreDest = null;
-            for (var attempt = 0; attempt < 64; attempt++)
+            // Hold a transient in-memory suppression token for expectedSha during File.Move so
+            // realtime watchers cannot re-quarantine the file mid-restore, while only persisting
+            // AllowHash to disk AFTER File.Move succeeds (no permanent allowlist on crash).
+            if (trustHash)
             {
-                var candidate = attempt switch
+                lock (_gate)
                 {
-                    0 => dest,
-                    1 => dest + ".restored",
-                    _ => dest + ".restored." + (attempt - 1),
-                };
-                if (IsReparsePointInPath(quarPath) ||
-                    IsReparsePointInPath(candidate) ||
-                    IsProtectedSystemPath(candidate) ||
-                    IsInsideQuarantineDirectory(candidate))
-                {
-                    return new QuarantineResult(false, "Refused: restore destination is not allowed.");
-                }
-
-                if (File.Exists(candidate) || Directory.Exists(candidate))
-                {
-                    continue;
-                }
-
-                try
-                {
-                    File.Move(quarPath, candidate, overwrite: false);
-                    restoreDest = candidate;
-                    break;
-                }
-                catch (IOException) when (attempt < 63)
-                {
-                    // Another file appeared at this name; try the next suffix without overwriting.
+                    _pendingRestoreHashes[expectedSha] = _pendingRestoreHashes.TryGetValue(expectedSha, out var c) ? c + 1 : 1;
                 }
             }
 
-            if (restoreDest is not null && trustHash && !IsAllowedHash(expectedSha))
+            string? restoreDest = null;
+            try
             {
-                AllowHash(expectedSha, entry.FileName);
+                for (var attempt = 0; attempt < 64; attempt++)
+                {
+                    var candidate = attempt switch
+                    {
+                        0 => dest,
+                        1 => dest + ".restored",
+                        _ => dest + ".restored." + (attempt - 1),
+                    };
+                    if (IsReparsePointInPath(quarPath) ||
+                        IsReparsePointInPath(candidate) ||
+                        IsProtectedSystemPath(candidate) ||
+                        IsInsideQuarantineDirectory(candidate))
+                    {
+                        return new QuarantineResult(false, "Refused: restore destination is not allowed.");
+                    }
+
+                    if (File.Exists(candidate) || Directory.Exists(candidate))
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        File.Move(quarPath, candidate, overwrite: false);
+                        restoreDest = candidate;
+                        break;
+                    }
+                    catch (IOException) when (attempt < 63)
+                    {
+                        // Another file appeared at this name; try the next suffix without overwriting.
+                    }
+                }
+
+                if (restoreDest is not null && trustHash)
+                {
+                    AllowHash(expectedSha, entry.FileName);
+                }
+            }
+            finally
+            {
+                if (trustHash)
+                {
+                    lock (_gate)
+                    {
+                        if (_pendingRestoreHashes.TryGetValue(expectedSha, out var c) && c > 1)
+                        {
+                            _pendingRestoreHashes[expectedSha] = c - 1;
+                        }
+                        else
+                        {
+                            _pendingRestoreHashes.Remove(expectedSha);
+                        }
+                    }
+                }
             }
 
             if (restoreDest is null)
