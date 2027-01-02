@@ -60,6 +60,11 @@ internal static class McpAuditLog
             var directory = Path.GetDirectoryName(path);
             if (!string.IsNullOrWhiteSpace(directory))
             {
+                if (LockTier.Contracts.PathSafety.IsReparsePointInPath(directory))
+                {
+                    return;
+                }
+
                 Directory.CreateDirectory(directory);
             }
 
@@ -73,6 +78,7 @@ internal static class McpAuditLog
                     return;
                 }
 
+                using var crossProcessLock = AcquireCrossProcessLock(path);
                 if (File.Exists(path) && new FileInfo(path).Length > MaxBytes)
                 {
                     var archivePath = path + ".prev";
@@ -285,6 +291,61 @@ internal static class McpAuditLog
         return hash;
     }
 
+    private static readonly Dictionary<string, Mutex> NamedMutexCache = new(StringComparer.Ordinal);
+
+    private static IDisposable? AcquireCrossProcessLock(string auditPath)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(auditPath.ToLowerInvariant())))[..24];
+            if (!NamedMutexCache.TryGetValue(hash, out var mutex))
+            {
+                mutex = new Mutex(initiallyOwned: false, name: $"Local\\LockTier_McpAudit_{hash}");
+                NamedMutexCache[hash] = mutex;
+            }
+
+            var acquired = false;
+            try
+            {
+                acquired = mutex.WaitOne(TimeSpan.FromMilliseconds(250));
+            }
+            catch (AbandonedMutexException)
+            {
+                acquired = true;
+            }
+
+            return acquired ? new MutexReleaser(mutex) : null;
+        }
+
+        var lockPath = auditPath + ".lock";
+        if (LockTier.Contracts.PathSafety.IsReparsePointInPath(lockPath))
+        {
+            return null;
+        }
+
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException)
+            {
+                Thread.Sleep(5);
+            }
+        }
+
+        return null;
+    }
+
+    private sealed class MutexReleaser(Mutex mutex) : IDisposable
+    {
+        public void Dispose()
+        {
+            try { mutex.ReleaseMutex(); } catch { }
+        }
+    }
+
     private static string ComputeEntryHash(
         string prevHash,
         DateTimeOffset timestampUtc,
@@ -292,9 +353,14 @@ internal static class McpAuditLog
         string outcome,
         long durationMs)
     {
-        var payload = string.Create(
-            CultureInfo.InvariantCulture,
-            $"{prevHash}|{timestampUtc:O}|{tool}|{outcome}|{durationMs}");
+        var payload = JsonSerializer.Serialize(new object[]
+        {
+            prevHash,
+            timestampUtc.ToString("O", CultureInfo.InvariantCulture),
+            tool,
+            outcome,
+            durationMs,
+        });
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(payload));
         return Convert.ToHexStringLower(bytes);
     }

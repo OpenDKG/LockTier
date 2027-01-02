@@ -1183,53 +1183,66 @@ public static class BlackboxLocalState
         }
     }
 
+    private const int MaxStreamBufferBytes = 4 * 1024 * 1024;
+
     private static (RulesetSnapshot Snapshot, bool Cacheable) ParseRulesetStreaming(string path)
     {
+        if (StorageSafety.IsReparsePointInPath(path))
+        {
+            return (RulesetSnapshot.Corrupted, false);
+        }
+
         var buffer = ArrayPool<byte>.Shared.Rent(StreamBufferInitialSize);
         try
         {
-            using var stream = new FileStream(
-                path,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete,
-                StreamBufferInitialSize,
-                FileOptions.SequentialScan);
-
-            var state = new JsonReaderState(new JsonReaderOptions
+            var stream = LockTier.Core.RuntimeGuards.RuntimeGuardFileSafety.TryOpenSafeReadStream(path, maxBytes: 64L * 1024 * 1024, allowEmpty: true);
+            if (stream is null)
             {
-                AllowTrailingCommas = false,
-                CommentHandling = JsonCommentHandling.Disallow,
-            });
-            var accumulator = new RulesetStreamAccumulator();
-            var buffered = 0;
-            var isFinalBlock = false;
-            var bomChecked = false;
+                return (RulesetSnapshot.Corrupted, false);
+            }
 
-            while (true)
+            using (stream)
             {
-                if (!isFinalBlock)
+                var state = new JsonReaderState(new JsonReaderOptions
                 {
-                    if (buffered == buffer.Length)
+                    AllowTrailingCommas = false,
+                    CommentHandling = JsonCommentHandling.Disallow,
+                });
+                var accumulator = new RulesetStreamAccumulator();
+                var buffered = 0;
+                var isFinalBlock = false;
+                var bomChecked = false;
+
+                while (true)
+                {
+                    if (!isFinalBlock)
                     {
-                        var larger = ArrayPool<byte>.Shared.Rent(buffer.Length * 2);
-                        Buffer.BlockCopy(buffer, 0, larger, 0, buffered);
-                        ArrayPool<byte>.Shared.Return(buffer);
-                        buffer = larger;
+                        if (buffered == buffer.Length)
+                        {
+                            var nextSize = buffer.Length * 2;
+                            if (nextSize <= 0 || nextSize > MaxStreamBufferBytes)
+                            {
+                                return (RulesetSnapshot.Corrupted, false);
+                            }
+
+                            var larger = ArrayPool<byte>.Shared.Rent(nextSize);
+                            Buffer.BlockCopy(buffer, 0, larger, 0, buffered);
+                            ArrayPool<byte>.Shared.Return(buffer);
+                            buffer = larger;
+                        }
+
+                        var read = stream.Read(buffer, buffered, buffer.Length - buffered);
+                        if (read == 0)
+                        {
+                            isFinalBlock = true;
+                        }
+                        else
+                        {
+                            buffered += read;
+                        }
                     }
 
-                    var read = stream.Read(buffer, buffered, buffer.Length - buffered);
-                    if (read == 0)
-                    {
-                        isFinalBlock = true;
-                    }
-                    else
-                    {
-                        buffered += read;
-                    }
-                }
-
-                if (!bomChecked)
+                    if (!bomChecked)
                 {
                     if (buffered < 3 && !isFinalBlock)
                     {
@@ -1276,6 +1289,7 @@ public static class BlackboxLocalState
             }
 
             return (accumulator.BuildSnapshot(), true);
+            }
         }
         catch (FileNotFoundException)
         {

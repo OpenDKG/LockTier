@@ -42,7 +42,7 @@ public static class AgentNativeHookScript
             #!/usr/bin/env node
             // Managed by LockTier. Python-free native Node.js pre-execution guard hook for {{fw}}.
             import { createHash } from "node:crypto"
-            import { appendFileSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
+            import { appendFileSync, closeSync, constants as fsConstants, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
             import { homedir } from "node:os"
             import { join } from "node:path"
 
@@ -163,18 +163,33 @@ public static class AgentNativeHookScript
             function record(eventType, tool = "", decision = "", guardStatus = "ok", durationMs = 0, errorCode = "", session = "", call = "", neuralFamily = "", neuralConfidence = null, wrapperKind = "", checkStage = "", triggerFlags = null) {
               try {
                 mkdirSync(DATA_ROOT, { recursive: true })
+                const noFollow = fsConstants.O_NOFOLLOW || 0
+                const rotLock = EVIDENCE + ".rotlock"
                 try {
                   const st = lstatSync(EVIDENCE)
                   if (st.isSymbolicLink()) return
                   if (st.size > 1_000_000) {
-                    const rotated = EVIDENCE + ".prev"
+                    let lockFd = -1
                     try {
-                      if (!lstatSync(rotated).isSymbolicLink()) {
-                        renameSync(EVIDENCE, rotated)
+                      lockFd = openSync(rotLock, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | noFollow, 0o600)
+                      const stAgain = lstatSync(EVIDENCE)
+                      if (!stAgain.isSymbolicLink() && stAgain.size > 1_000_000) {
+                        const rotated = EVIDENCE + ".prev"
+                        try {
+                          if (!lstatSync(rotated).isSymbolicLink()) {
+                            renameSync(EVIDENCE, rotated)
+                          }
+                        } catch (rotErr) {
+                          if (rotErr && rotErr.code === "ENOENT") {
+                            renameSync(EVIDENCE, rotated)
+                          }
+                        }
                       }
-                    } catch (rotErr) {
-                      if (rotErr && rotErr.code === "ENOENT") {
-                        renameSync(EVIDENCE, rotated)
+                    } catch {
+                    } finally {
+                      if (lockFd >= 0) {
+                        try { closeSync(lockFd) } catch {}
+                        try { unlinkSync(rotLock) } catch {}
                       }
                     }
                   }
@@ -197,7 +212,12 @@ public static class AgentNativeHookScript
                 if (wrapperKind) entry.wrapperKind = String(wrapperKind)
                 if (checkStage) entry.checkStage = String(checkStage)
                 if (Array.isArray(triggerFlags) && triggerFlags.length > 0) entry.triggerFlags = triggerFlags.map((t) => String(t))
-                appendFileSync(EVIDENCE, JSON.stringify(entry) + "\n", "utf8")
+                const fd = openSync(EVIDENCE, fsConstants.O_CREAT | fsConstants.O_WRONLY | fsConstants.O_APPEND | noFollow, 0o600)
+                try {
+                  writeFileSync(fd, JSON.stringify(entry) + "\n", "utf8")
+                } finally {
+                  try { closeSync(fd) } catch {}
+                }
               } catch {
               }
             }

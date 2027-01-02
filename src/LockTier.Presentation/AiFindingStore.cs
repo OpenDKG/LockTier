@@ -31,17 +31,20 @@ public sealed class AiFindingStore
 
     public string FindingsPath => _path;
 
+    private const int MaxFindingsFileBytes = 2 * 1024 * 1024;
+    private static readonly object StoreLock = new();
+
     public IReadOnlyList<AiFinding> LoadRecent(int max = MaxFindings)
     {
         try
         {
-            if (!File.Exists(_path))
+            if (!File.Exists(_path) || StorageSafety.IsReparsePointInPath(_path))
             {
                 return [];
             }
 
             return (JsonSerializer.Deserialize<List<AiFinding>>(
-                        File.ReadAllText(_path),
+                        StorageSafety.ReadTextBounded(_path, MaxFindingsFileBytes),
                         JsonOptions)
                     ?? [])
                 .OrderByDescending(finding => finding.AnalysisTimestampUtc)
@@ -59,22 +62,25 @@ public sealed class AiFindingStore
         ArgumentNullException.ThrowIfNull(finding);
         try
         {
-            var findings = LoadRecent(MaxFindings)
-                .Where(item => !string.Equals(item.FindingId, finding.FindingId, StringComparison.Ordinal))
-                .Prepend(finding)
-                .Take(MaxFindings)
-                .ToArray();
+            lock (StoreLock)
+            {
+                var directory = Path.GetDirectoryName(_path)
+                    ?? throw new InvalidOperationException("AI finding path has no directory.");
+                if (StorageSafety.IsReparsePointInPath(directory) || StorageSafety.IsReparsePointInPath(_path))
+                {
+                    return false;
+                }
 
-            var directory = Path.GetDirectoryName(_path)
-                ?? throw new InvalidOperationException("AI finding path has no directory.");
-            Directory.CreateDirectory(directory);
-            var temporary = _path + ".tmp-" + Guid.NewGuid().ToString("N");
-            File.WriteAllText(
-                temporary,
-                JsonSerializer.Serialize(findings, JsonOptions),
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            File.Move(temporary, _path, overwrite: true);
-            return true;
+                var findings = LoadRecent(MaxFindings)
+                    .Where(item => !string.Equals(item.FindingId, finding.FindingId, StringComparison.Ordinal))
+                    .Prepend(finding)
+                    .Take(MaxFindings)
+                    .ToArray();
+
+                Directory.CreateDirectory(directory);
+                StorageSafety.WriteTextAtomically(_path, JsonSerializer.Serialize(findings, JsonOptions));
+                return true;
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -86,9 +92,12 @@ public sealed class AiFindingStore
     {
         try
         {
-            if (File.Exists(_path))
+            lock (StoreLock)
             {
-                File.Delete(_path);
+                if (File.Exists(_path) && !StorageSafety.IsReparsePointInPath(_path))
+                {
+                    File.Delete(_path);
+                }
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

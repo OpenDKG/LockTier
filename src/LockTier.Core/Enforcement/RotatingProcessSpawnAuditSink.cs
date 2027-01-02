@@ -43,6 +43,11 @@ public sealed class RotatingProcessSpawnAuditSink : IProcessSpawnAuditSink, IDis
         var directory = Path.GetDirectoryName(_path);
         if (!string.IsNullOrEmpty(directory))
         {
+            if (LockTier.Contracts.PathSafety.IsReparsePointInPath(directory))
+            {
+                throw new IOException("Refusing to create audit log directory containing a symlink or reparse point.");
+            }
+
             Directory.CreateDirectory(directory);
         }
 
@@ -92,7 +97,7 @@ public sealed class RotatingProcessSpawnAuditSink : IProcessSpawnAuditSink, IDis
         if (_maxRetainedFiles > 0)
         {
             var oldest = RotatedPath(_maxRetainedFiles);
-            if (File.Exists(oldest))
+            if (File.Exists(oldest) && !LockTier.Contracts.PathSafety.IsReparsePointInPath(oldest))
             {
                 File.Delete(oldest);
             }
@@ -100,18 +105,24 @@ public sealed class RotatingProcessSpawnAuditSink : IProcessSpawnAuditSink, IDis
             for (var index = _maxRetainedFiles - 1; index >= 1; index--)
             {
                 var source = RotatedPath(index);
-                if (File.Exists(source))
+                var dest = RotatedPath(index + 1);
+                if (File.Exists(source) &&
+                    !LockTier.Contracts.PathSafety.IsReparsePointInPath(source) &&
+                    !LockTier.Contracts.PathSafety.IsReparsePointInPath(dest))
                 {
-                    File.Move(source, RotatedPath(index + 1), overwrite: true);
+                    File.Move(source, dest, overwrite: true);
                 }
             }
 
-            if (File.Exists(_path))
+            var first = RotatedPath(1);
+            if (File.Exists(_path) &&
+                !LockTier.Contracts.PathSafety.IsReparsePointInPath(_path) &&
+                !LockTier.Contracts.PathSafety.IsReparsePointInPath(first))
             {
-                File.Move(_path, RotatedPath(1), overwrite: true);
+                File.Move(_path, first, overwrite: true);
             }
         }
-        else if (File.Exists(_path))
+        else if (File.Exists(_path) && !LockTier.Contracts.PathSafety.IsReparsePointInPath(_path))
         {
             File.Delete(_path);
         }
@@ -121,7 +132,29 @@ public sealed class RotatingProcessSpawnAuditSink : IProcessSpawnAuditSink, IDis
 
     private void Open()
     {
-        var stream = new FileStream(_path, FileMode.Append, FileAccess.Write, FileShare.Read);
+        if (LockTier.Contracts.PathSafety.IsReparsePointInPath(_path))
+        {
+            throw new IOException("Refusing to open audit log across a symlink or reparse point.");
+        }
+
+        FileStream stream;
+        if (!OperatingSystem.IsWindows())
+        {
+            stream = new FileStream(
+                _path,
+                new FileStreamOptions
+                {
+                    Mode = FileMode.Append,
+                    Access = FileAccess.Write,
+                    Share = FileShare.Read,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                });
+        }
+        else
+        {
+            stream = new FileStream(_path, FileMode.Append, FileAccess.Write, FileShare.Read);
+        }
+
         _writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false))
         {
             AutoFlush = false,

@@ -20,22 +20,39 @@ public static class ServiceInstallLog
         "logs",
         "service-install.log");
 
+    private static readonly object WriteLock = new();
+
     public static void Write(string message)
     {
         try
         {
             var path = Path;
-            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
-            if (File.Exists(path) && new FileInfo(path).Length > MaxBytes)
+            var dir = System.IO.Path.GetDirectoryName(path)!;
+            if (PathSafety.IsReparsePointInPath(dir) || PathSafety.IsReparsePointInPath(path))
             {
-                File.WriteAllLines(path, Tail(KeptLines).Append(message), Encoding.UTF8);
                 return;
             }
 
-            File.AppendAllText(
-                path,
-                $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss} {message}{Environment.NewLine}",
-                Encoding.UTF8);
+            lock (WriteLock)
+            {
+                Directory.CreateDirectory(dir);
+                if (PathSafety.IsReparsePointInPath(path))
+                {
+                    return;
+                }
+
+                var formatted = $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss} {message}";
+                if (File.Exists(path) && new FileInfo(path).Length > MaxBytes)
+                {
+                    File.WriteAllLines(path, Tail(KeptLines).Append(formatted), Encoding.UTF8);
+                    return;
+                }
+
+                File.AppendAllText(
+                    path,
+                    formatted + Environment.NewLine,
+                    Encoding.UTF8);
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

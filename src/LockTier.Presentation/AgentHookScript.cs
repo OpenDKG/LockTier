@@ -36,24 +36,58 @@ public static class AgentHookScript
         def record(event_type, tool="", decision="", guard_status="ok", duration_ms=0, error_code="",
                    session="", call=""):
             try:
+                if EVIDENCE.parent.is_symlink() or EVIDENCE.is_symlink():
+                    return
                 EVIDENCE.parent.mkdir(parents=True, exist_ok=True)
-                if EVIDENCE.exists() and EVIDENCE.stat().st_size > 1_000_000:
-                    lines = EVIDENCE.read_text(encoding="utf-8").splitlines()[-500:]
-                    EVIDENCE.write_text("\n".join(lines) + "\n", encoding="utf-8")
-                entry = {
-                    "timestampUtc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                    "framework": FRAMEWORK,
-                    "eventType": event_type,
-                    "tool": tool,
-                    "decision": decision,
-                    "guardStatus": guard_status,
-                    "durationMs": duration_ms,
-                    "errorCode": error_code,
-                    "session": session,
-                    "call": call,
-                }
-                with EVIDENCE.open("a", encoding="utf-8") as handle:
-                    handle.write(json.dumps(entry) + "\n")
+                lock_path = EVIDENCE.with_suffix(".jsonl.lock")
+                if lock_path.is_symlink():
+                    return
+                lock_fd = None
+                try:
+                    lock_flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+                    lock_fd = os.open(str(lock_path), lock_flags, 0o600)
+                    try:
+                        if os.name == "nt":
+                            import msvcrt
+                            msvcrt.locking(lock_fd, msvcrt.LK_NBLCK, 1)
+                        else:
+                            import fcntl
+                            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except Exception:
+                        pass
+                    if EVIDENCE.exists() and not EVIDENCE.is_symlink() and EVIDENCE.lstat().st_size > 1_000_000:
+                        rotated = EVIDENCE.with_suffix(".jsonl.prev")
+                        if not rotated.is_symlink():
+                            os.replace(str(EVIDENCE), str(rotated))
+                    entry = {
+                        "timestampUtc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                        "framework": FRAMEWORK,
+                        "eventType": event_type,
+                        "tool": tool,
+                        "decision": decision,
+                        "guardStatus": guard_status,
+                        "durationMs": duration_ms,
+                        "errorCode": error_code,
+                        "session": session,
+                        "call": call,
+                    }
+                    open_flags = os.O_CREAT | os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+                    fd = os.open(str(EVIDENCE), open_flags, 0o600)
+                    try:
+                        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                            handle.write(json.dumps(entry) + "\n")
+                    except Exception:
+                        try:
+                            os.close(fd)
+                        except Exception:
+                            pass
+                        raise
+                finally:
+                    if lock_fd is not None:
+                        try:
+                            os.close(lock_fd)
+                        except Exception:
+                            pass
             except Exception:
                 pass
 

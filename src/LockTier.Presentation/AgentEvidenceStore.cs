@@ -144,69 +144,87 @@ public sealed class AgentEvidenceStore
         }
     }
 
+    private const long MaxTailReadBytes = 2L * 1024 * 1024;
+    private const int MaxSeenCallTimestamps = 4096;
+
     private static List<AgentEvidenceEvent> ReadTailEvents(string path, long fileLength, int maxEvents)
     {
+        if (StorageSafety.IsReparsePointInPath(path))
+        {
+            return [];
+        }
+
+        var maxWindow = Math.Min(fileLength, MaxTailReadBytes);
         // Each bounded evidence JSONL record is typically ~180–260 bytes, but custom fields can exceed
-        // 512 bytes. Start with a bounded tail window and double it if fewer than maxEvents complete
-        // records were recovered before reaching byte 0.
-        var windowBytes = Math.Min(fileLength, Math.Max(65_536L, maxEvents * 512L));
+        // 512 bytes. Start with a bounded tail window and double it up to MaxTailReadBytes if fewer
+        // than maxEvents complete records were recovered before reaching byte 0.
+        var windowBytes = Math.Min(maxWindow, Math.Max(65_536L, maxEvents * 512L));
         while (true)
         {
             var startOffset = Math.Max(0L, fileLength - windowBytes);
-            using var stream = new FileStream(
-                path,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete);
-            if (startOffset > 0)
+            var stream = LockTier.Core.RuntimeGuards.RuntimeGuardFileSafety.TryOpenSafeReadStream(path, maxBytes: long.MaxValue, allowEmpty: true);
+            if (stream is null)
             {
-                stream.Seek(startOffset, SeekOrigin.Begin);
+                return [];
             }
 
-            using var reader = new StreamReader(stream);
-            if (startOffset > 0)
+            using (stream)
             {
-                // Discard the partial line at the seek boundary.
-                _ = reader.ReadLine();
-            }
-
-            var ring = new Queue<AgentEvidenceEvent>(Math.Min(maxEvents, 1024));
-            var seenCallTimestamps = new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
-            while (reader.ReadLine() is { } line)
-            {
-                if (string.IsNullOrWhiteSpace(line) || TryParse(line) is not { } item)
+                if (startOffset > 0)
                 {
-                    continue;
+                    stream.Seek(startOffset, SeekOrigin.Begin);
                 }
 
-                if (!string.IsNullOrWhiteSpace(item.Call))
+                using var reader = new StreamReader(stream);
+                if (startOffset > 0)
                 {
-                    var callKey = $"{item.Framework}|{item.Session}|{item.Call}|{item.EventType}|{item.Decision}|{item.GuardStatus}";
-                    if (seenCallTimestamps.TryGetValue(callKey, out var prevTs) &&
-                        Math.Abs((item.Timestamp - prevTs).TotalSeconds) <= 2.0)
+                    // Discard the partial line at the seek boundary.
+                    _ = reader.ReadLine();
+                }
+
+                var ring = new Queue<AgentEvidenceEvent>(Math.Min(maxEvents, 1024));
+                var seenCallTimestamps = new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
+                while (reader.ReadLine() is { } line)
+                {
+                    if (string.IsNullOrWhiteSpace(line) || TryParse(line) is not { } item)
                     {
                         continue;
                     }
 
-                    seenCallTimestamps[callKey] = item.Timestamp;
+                    if (!string.IsNullOrWhiteSpace(item.Call))
+                    {
+                        var callKey = $"{item.Framework}|{item.Session}|{item.Call}|{item.EventType}|{item.Decision}|{item.GuardStatus}";
+                        if (seenCallTimestamps.TryGetValue(callKey, out var prevTs) &&
+                            Math.Abs((item.Timestamp - prevTs).TotalSeconds) <= 2.0)
+                        {
+                            continue;
+                        }
+
+                        if (seenCallTimestamps.Count >= MaxSeenCallTimestamps)
+                        {
+                            seenCallTimestamps.Clear();
+                        }
+
+                        seenCallTimestamps[callKey] = item.Timestamp;
+                    }
+
+                    if (ring.Count == maxEvents)
+                    {
+                        _ = ring.Dequeue();
+                    }
+
+                    ring.Enqueue(item);
                 }
 
-                if (ring.Count == maxEvents)
+                if (ring.Count >= maxEvents || startOffset == 0 || windowBytes >= maxWindow)
                 {
-                    _ = ring.Dequeue();
+                    return [.. ring];
                 }
 
-                ring.Enqueue(item);
+                windowBytes = windowBytes >= maxWindow / 2
+                    ? maxWindow
+                    : windowBytes * 2;
             }
-
-            if (ring.Count >= maxEvents || startOffset == 0)
-            {
-                return [.. ring];
-            }
-
-            windowBytes = windowBytes >= fileLength / 2
-                ? fileLength
-                : windowBytes * 2;
         }
     }
 

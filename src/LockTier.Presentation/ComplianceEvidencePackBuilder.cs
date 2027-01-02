@@ -643,9 +643,10 @@ public static class ComplianceEvidencePackBuilder
         {
             try
             {
-                var bytes = File.ReadAllBytes(receiptsPath);
+                var receiptsText = StorageSafety.ReadTextBounded(receiptsPath, 16 * 1024 * 1024);
+                var bytes = Encoding.UTF8.GetBytes(receiptsText);
                 sha = Sha256Hex(bytes);
-                lineCount = Encoding.UTF8.GetString(bytes).Split('\n', StringSplitOptions.RemoveEmptyEntries).Length;
+                lineCount = receiptsText.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length;
 
                 var receiptsDir = Path.GetDirectoryName(receiptsPath);
                 var keyPath = !string.IsNullOrWhiteSpace(receiptsDir)
@@ -654,7 +655,7 @@ public static class ComplianceEvidencePackBuilder
                 if (lineCount > 0 && !string.IsNullOrWhiteSpace(keyPath) && File.Exists(keyPath) && !StorageSafety.IsReparsePointInPath(keyPath))
                 {
                     using var ecdsa = ECDsa.Create();
-                    ecdsa.ImportFromPem(File.ReadAllText(keyPath));
+                    ecdsa.ImportFromPem(StorageSafety.ReadTextBounded(keyPath, 64 * 1024));
                     var pubPem = ecdsa.ExportSubjectPublicKeyInfoPem();
                     chainVerified = McpStdioWrapperGuard.VerifyReceiptChain(receiptsPath, pubPem, out _, out chainError);
                 }

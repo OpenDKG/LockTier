@@ -24,16 +24,18 @@ public sealed class BlackboxAutoSyncStore
 
     public string SettingsPath => _path;
 
+    private const int MaxSettingsBytes = 64 * 1024;
+
     public BlackboxAutoSyncSettings Load()
     {
         try
         {
-            if (!File.Exists(_path))
+            if (!File.Exists(_path) || StorageSafety.IsReparsePointInPath(_path))
             {
                 return Empty();
             }
 
-            using var document = JsonDocument.Parse(File.ReadAllText(_path));
+            using var document = JsonDocument.Parse(StorageSafety.ReadTextBounded(_path, MaxSettingsBytes));
             var root = document.RootElement;
             return new BlackboxAutoSyncSettings(
                 root.TryGetProperty("enabled", out var enabled) && enabled.GetBoolean(),
@@ -58,6 +60,11 @@ public sealed class BlackboxAutoSyncStore
 
         var directory = Path.GetDirectoryName(_path)
             ?? throw new InvalidOperationException("Blackbox auto-sync settings path has no directory.");
+        if (StorageSafety.IsReparsePointInPath(directory) || StorageSafety.IsReparsePointInPath(_path))
+        {
+            throw new IOException("Refusing to write Blackbox auto-sync settings across a symlink or junction.");
+        }
+
         Directory.CreateDirectory(directory);
 
         var json = JsonSerializer.Serialize(new
@@ -66,7 +73,7 @@ public sealed class BlackboxAutoSyncStore
             lastAttemptUtc = settings.LastAttemptUtc,
             lastStatus = settings.LastStatus,
         });
-        File.WriteAllText(_path, json);
+        StorageSafety.WriteTextAtomically(_path, json);
     }
 
     private static BlackboxAutoSyncSettings Empty() =>

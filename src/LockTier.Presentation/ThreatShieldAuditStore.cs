@@ -647,7 +647,21 @@ public sealed class ThreatShieldAuditStore
         }
         catch
         {
-            // Best-effort rewrite.
+            // Fallback rotation so the audit log never grows unbounded if atomic rewrite fails.
+            try
+            {
+                var archivePath = AuditPath + ".prev";
+                if (!StorageSafety.IsReparsePointInPath(AuditPath) &&
+                    !StorageSafety.IsReparsePointInPath(archivePath) &&
+                    File.Exists(AuditPath))
+                {
+                    File.Move(AuditPath, archivePath, overwrite: true);
+                }
+            }
+            catch
+            {
+                // Best-effort fallback rotation.
+            }
         }
     }
 

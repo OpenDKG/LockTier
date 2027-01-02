@@ -36,13 +36,18 @@ public sealed class BlackboxModeStore
 
     public bool IsAvailable => File.Exists(PythonPath);
 
+    private const int MaxConfigBytes = 512 * 1024;
+
     public string GetMode()
     {
         try
         {
-            return File.Exists(ConfigPath)
-                ? BlackboxYamlMode.ReadMode(File.ReadAllText(ConfigPath))
-                : "audit";
+            if (!File.Exists(ConfigPath) || StorageSafety.IsReparsePointInPath(ConfigPath))
+            {
+                return "audit";
+            }
+
+            return BlackboxYamlMode.ReadMode(StorageSafety.ReadTextBounded(ConfigPath, MaxConfigBytes));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -59,7 +64,9 @@ public sealed class BlackboxModeStore
 
         try
         {
-            var yaml = File.Exists(ConfigPath) ? File.ReadAllText(ConfigPath) : DefaultConfig;
+            var yaml = File.Exists(ConfigPath)
+                ? StorageSafety.ReadTextBounded(ConfigPath, MaxConfigBytes)
+                : DefaultConfig;
             var updated = BlackboxYamlMode.SetMode(yaml, mode);
             if (updated is null)
             {
@@ -72,10 +79,16 @@ public sealed class BlackboxModeStore
             }
             else
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath)!);
+                var dir = Path.GetDirectoryName(ConfigPath)!;
+                if (StorageSafety.IsReparsePointInPath(dir))
+                {
+                    return false;
+                }
+
+                Directory.CreateDirectory(dir);
             }
 
-            File.WriteAllText(ConfigPath, updated, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            StorageSafety.WriteTextAtomically(ConfigPath, updated);
             return string.Equals(BlackboxYamlMode.ReadMode(updated), mode, StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
