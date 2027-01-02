@@ -2165,13 +2165,7 @@ internal sealed class SetupNativeWindow : IDisposable
 
     private bool EnsureLockTierClosedForSetup(string actionLabel, bool autoClose = false)
     {
-        var running = SetupProcessCloser.DesktopProcessNames
-            .SelectMany(Process.GetProcessesByName)
-            .ToArray();
-        var hasRunning = running.Length > 0;
-        foreach (var proc in running) proc.Dispose();
-
-        if (!hasRunning) return true;
+        if (!SetupProcessCloser.HasRunningDesktopProcesses(_installDir)) return true;
 
         if (!autoClose)
         {
@@ -2183,7 +2177,7 @@ internal sealed class SetupNativeWindow : IDisposable
             if (ans != IdYes) return false;
         }
 
-        if (!SetupProcessCloser.CloseDesktopProcesses(report: null))
+        if (!SetupProcessCloser.CloseDesktopProcesses(report: null, installDir: _installDir))
         {
             _ = NativeMethods.MessageBox(
                 _hwnd,

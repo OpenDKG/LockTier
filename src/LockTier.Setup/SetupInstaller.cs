@@ -316,13 +316,12 @@ internal static class SetupInstaller
                 return new SetupInstallResult(false, installDirError, log);
             }
 
-            if (!StopRunningDesktopProcesses(Report))
+            if (!StopRunningDesktopProcesses(Report, options.InstallDir))
             {
                 return new SetupInstallResult(false, "LockTier is running and could not be closed automatically.", log);
             }
 
-            var tempDir = Path.Combine(Path.GetTempPath(), "locktier-setup-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(tempDir);
+            var tempDir = CreateSecureTempDirectory();
 
             try
             {
@@ -335,7 +334,7 @@ internal static class SetupInstaller
 
                 // H26: Verify extracted payload integrity against an embedded payload-sha256.json manifest
                 // when bundled, and verify PE header validity so bit-flipped/corrupted binaries are never installed.
-                if (!VerifyExtractedPayloadIntegrity(tempDir, payload, Report, out var integrityError))
+                if (!VerifyExtractedPayloadIntegrity(tempDir, payload, Report, out var expectedHashes, out var integrityError))
                 {
                     return new SetupInstallResult(false, integrityError, log);
                 }
@@ -425,10 +424,24 @@ internal static class SetupInstaller
                     var targetDir = Path.GetDirectoryName(targetPath);
                     if (!string.IsNullOrWhiteSpace(targetDir))
                     {
+                        if (StorageSafety.IsReparsePointInPath(targetDir))
+                        {
+                            throw new IOException("Refusing to create a payload directory through a junction or symbolic link: " + targetDir);
+                        }
+
                         Directory.CreateDirectory(targetDir);
                     }
 
-                    CopyFile(extractedFile, targetPath, overwrite: true);
+                    string? expectedSha256 = null;
+                    if (expectedHashes is not null && expectedHashes.Count > 0)
+                    {
+                        if (!expectedHashes.TryGetValue(normalizedForward, out expectedSha256))
+                        {
+                            throw new IOException($"Refusing to install unverified payload file '{normalizedForward}' missing from embedded manifest.");
+                        }
+                    }
+
+                    CopyFileVerified(extractedFile, targetPath, overwrite: true, expectedSha256: expectedSha256);
                     installedRelativeFiles.Add(relativePath);
                 }
 
@@ -452,7 +465,30 @@ internal static class SetupInstaller
                             throw new IOException("Refusing to write payload-sha256.json through a junction or symbolic link: " + installedPayloadManifestPath);
                         }
 
-                        await File.WriteAllBytesAsync(installedPayloadManifestPath, manifestBytes, cancellationToken).ConfigureAwait(false);
+                        var tmpManifestPath = installedPayloadManifestPath + ".tmp-" + Guid.NewGuid().ToString("N");
+                        try
+                        {
+                            await using (var manifestOut = new FileStream(tmpManifestPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                            {
+                                await manifestOut.WriteAsync(manifestBytes, cancellationToken).ConfigureAwait(false);
+                                await manifestOut.FlushAsync(cancellationToken).ConfigureAwait(false);
+                            }
+
+                            if (StorageSafety.IsReparsePointInPath(installedPayloadManifestPath))
+                            {
+                                throw new IOException("Refusing to write payload-sha256.json through a junction or symbolic link: " + installedPayloadManifestPath);
+                            }
+
+                            MoveFileWithRetry(tmpManifestPath, installedPayloadManifestPath);
+                        }
+                        finally
+                        {
+                            if (File.Exists(tmpManifestPath))
+                            {
+                                try { File.Delete(tmpManifestPath); } catch { }
+                            }
+                        }
+
                         installedRelativeFiles.Add("payload-sha256.json");
                     }
                 }
@@ -1041,8 +1077,8 @@ internal static class SetupInstaller
         }
     }
 
-    private static bool StopRunningDesktopProcesses(Action<string> report) =>
-        SetupProcessCloser.CloseDesktopProcesses(report);
+    private static bool StopRunningDesktopProcesses(Action<string> report, string? installDir = null) =>
+        SetupProcessCloser.CloseDesktopProcesses(report, installDir: installDir);
 
     private static void StopInstallDirSidecarProcesses(string installDir, Action<string> report)
     {
@@ -1332,7 +1368,7 @@ internal static class SetupInstaller
                 return new SetupInstallResult(false, installDirError, log);
             }
 
-            if (!StopRunningDesktopProcesses(Report))
+            if (!StopRunningDesktopProcesses(Report, options.InstallDir))
             {
                 return new SetupInstallResult(false, "LockTier is running and could not be closed automatically.", log);
             }
@@ -1765,6 +1801,7 @@ internal static class SetupInstaller
         string tempDir,
         PayloadPaths payload,
         Action<string> report,
+        out Dictionary<string, string>? expectedHashes,
         out string error)
     {
         using var manifest = Assembly.GetExecutingAssembly()
@@ -1778,6 +1815,7 @@ internal static class SetupInstaller
             manifest,
             hasEmbeddedArchive: zipProbe is not null,
             report,
+            out expectedHashes,
             out error);
     }
 
@@ -1788,14 +1826,41 @@ internal static class SetupInstaller
         Stream? manifestStream,
         bool hasEmbeddedArchive,
         Action<string> report,
+        out string error) =>
+        VerifyExtractedPayloadIntegrityCore(
+            tempDir,
+            desktopPath,
+            servicePath,
+            manifestStream,
+            hasEmbeddedArchive,
+            report,
+            out _,
+            out error);
+
+    private static bool VerifyExtractedPayloadIntegrityCore(
+        string tempDir,
+        string? desktopPath,
+        string? servicePath,
+        Stream? manifestStream,
+        bool hasEmbeddedArchive,
+        Action<string> report,
+        out Dictionary<string, string>? normalizedExpectedHashes,
         out string error)
     {
+        normalizedExpectedHashes = null;
         error = string.Empty;
         try
         {
             if (!Directory.Exists(tempDir))
             {
                 error = "Setup payload integrity check failed: extraction directory is missing.";
+                report(error);
+                return false;
+            }
+
+            if (StorageSafety.IsReparsePointInPath(tempDir))
+            {
+                error = "Setup payload integrity check failed: extraction directory contains a reparse point.";
                 report(error);
                 return false;
             }
@@ -1861,6 +1926,13 @@ internal static class SetupInstaller
                         return false;
                     }
 
+                    if (StorageSafety.IsReparsePointInPath(targetPath))
+                    {
+                        error = $"Setup payload integrity check failed: extracted file '{fileName}' traverses a reparse point.";
+                        report(error);
+                        return false;
+                    }
+
                     if (!File.Exists(targetPath))
                     {
                         error = $"Setup payload integrity check failed: missing expected file '{fileName}'.";
@@ -1895,6 +1967,7 @@ internal static class SetupInstaller
                     }
                 }
 
+                normalizedExpectedHashes = normalized;
                 report($"Verified embedded SHA-256 integrity manifest ({normalized.Count} file(s)).");
             }
 
@@ -1978,9 +2051,20 @@ internal static class SetupInstaller
                 throw new InvalidDataException($"Archive entry escapes temp directory: {entry.FullName}");
             }
 
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            if (StorageSafety.IsReparsePointInPath(destination))
+            {
+                throw new IOException($"Refusing to extract payload entry through a reparse point: {entry.FullName}");
+            }
+
+            var parentDir = Path.GetDirectoryName(destination)!;
+            Directory.CreateDirectory(parentDir);
+            if (StorageSafety.IsReparsePointInPath(parentDir))
+            {
+                throw new IOException($"Refusing to extract payload entry into a reparse point directory: {entry.FullName}");
+            }
+
             await using var entryStream = entry.Open();
-            await using var file = File.Create(destination);
+            await using var file = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             await entryStream.CopyToAsync(file, cancellationToken).ConfigureAwait(false);
         }
     }
@@ -1996,8 +2080,19 @@ internal static class SetupInstaller
             return null;
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-        await using var file = File.Create(destination);
+        if (StorageSafety.IsReparsePointInPath(destination))
+        {
+            throw new IOException($"Refusing to extract embedded resource through a reparse point: {destination}");
+        }
+
+        var parentDir = Path.GetDirectoryName(destination)!;
+        Directory.CreateDirectory(parentDir);
+        if (StorageSafety.IsReparsePointInPath(parentDir))
+        {
+            throw new IOException($"Refusing to extract embedded resource into a reparse point directory: {destination}");
+        }
+
+        await using var file = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         await stream.CopyToAsync(file, cancellationToken).ConfigureAwait(false);
         return destination;
     }
@@ -2334,13 +2429,58 @@ internal static class SetupInstaller
         info.SetAccessControl(security);
     }
 
-    private static void MoveFileWithRetry(string source, string destination)
+    private static string CreateSecureTempDirectory()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "locktier-setup-" + Guid.NewGuid().ToString("N"));
+        var info = Directory.CreateDirectory(tempDir);
+        if (StorageSafety.IsReparsePointInPath(tempDir))
+        {
+            throw new IOException($"Refusing to use reparse point temp extraction directory '{tempDir}'.");
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            var security = new DirectorySecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            var adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            security.AddAccessRule(new FileSystemAccessRule(
+                systemSid,
+                FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(
+                adminsSid,
+                FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            using var identity = WindowsIdentity.GetCurrent();
+            var currentUserSid = identity.User;
+            if (currentUserSid is not null && currentUserSid != systemSid && currentUserSid != adminsSid)
+            {
+                security.AddAccessRule(new FileSystemAccessRule(
+                    currentUserSid,
+                    FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                    PropagationFlags.None,
+                    AccessControlType.Allow));
+            }
+
+            info.SetAccessControl(security);
+        }
+
+        return tempDir;
+    }
+
+    private static void MoveFileWithRetry(string source, string destination, bool overwrite = true)
     {
         for (var attempt = 0; ; attempt++)
         {
             try
             {
-                File.Move(source, destination, overwrite: true);
+                File.Move(source, destination, overwrite);
                 return;
             }
             catch (IOException) when (attempt < 15)
@@ -2597,25 +2737,72 @@ internal static class SetupInstaller
         }
     }
 
-    private static void CopyFile(string source, string destination, bool overwrite)
+    private static void CopyFile(string source, string destination, bool overwrite) =>
+        CopyFileVerified(source, destination, overwrite, expectedSha256: null);
+
+    private static void CopyFileVerified(string source, string destination, bool overwrite, string? expectedSha256)
     {
+        if (StorageSafety.IsReparsePointInPath(source))
+        {
+            throw new IOException("Refusing to read a payload file through a junction or symbolic link: " + source);
+        }
+
         if (StorageSafety.IsReparsePointInPath(destination))
         {
             throw new IOException("Refusing to write a payload file through a junction or symbolic link: " + destination);
         }
 
-        // The service may still be releasing its image after a stop request; retry briefly instead
-        // of failing the whole upgrade on a sharing violation.
-        for (var attempt = 0; ; attempt++)
+        var parentDir = Path.GetDirectoryName(destination);
+        if (!string.IsNullOrWhiteSpace(parentDir) && StorageSafety.IsReparsePointInPath(parentDir))
         {
-            try
+            throw new IOException("Refusing to write a payload file into a junction or symbolic link directory: " + parentDir);
+        }
+
+        var tmpDestination = destination + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            byte[] actualHash;
+            using (var sourceStream = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var destStream = new FileStream(tmpDestination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
             {
-                File.Copy(source, destination, overwrite);
-                return;
+                var buffer = new byte[81920];
+                int bytesRead;
+                while ((bytesRead = sourceStream.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    hasher.AppendData(buffer, 0, bytesRead);
+                    destStream.Write(buffer, 0, bytesRead);
+                }
+
+                destStream.Flush();
+                actualHash = hasher.GetHashAndReset();
             }
-            catch (IOException) when (attempt < 10)
+
+            if (!string.IsNullOrWhiteSpace(expectedSha256))
             {
-                Thread.Sleep(1000);
+                var expectedBytes = Convert.FromHexString(expectedSha256);
+                if (actualHash.Length != expectedBytes.Length ||
+                    !CryptographicOperations.FixedTimeEquals(actualHash, expectedBytes))
+                {
+                    throw new IOException(
+                        $"Setup payload integrity check failed while copying '{Path.GetFileName(destination)}': SHA-256 mismatch.");
+                }
+            }
+
+            if (StorageSafety.IsReparsePointInPath(destination))
+            {
+                throw new IOException("Refusing to write a payload file through a junction or symbolic link: " + destination);
+            }
+
+            // The service may still be releasing its image after a stop request; retry briefly instead
+            // of failing the whole upgrade on a sharing violation.
+            MoveFileWithRetry(tmpDestination, destination, overwrite);
+        }
+        finally
+        {
+            if (File.Exists(tmpDestination))
+            {
+                try { File.Delete(tmpDestination); } catch { }
             }
         }
     }

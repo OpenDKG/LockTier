@@ -764,7 +764,7 @@ public sealed class OptionalModuleInstaller
               if (-not (Test-Path -LiteralPath $installer) -or (Get-Item -LiteralPath $installer).Length -eq 0) {
                 throw 'Could not download the Umanitek Blackbox installer ({{BlackboxInstallerUrl}}).'
               }
-              $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToUpperInvariant()
+              $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToUpperInvariant()
               Write-Host "Installer SHA256: $hash" -ForegroundColor Yellow
               if ($hash -ne '{{BlackboxInstallerSha256}}') {
                 Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
@@ -847,7 +847,7 @@ public sealed class OptionalModuleInstaller
                 [System.IO.File]::WriteAllBytes($bip39, $trimmed)
                 Write-Host "Normalized $bip39 to LF ($count bytes)." -ForegroundColor Yellow
               }
-              Write-Host ("$bip39 SHA256: " + (Get-FileHash $bip39 -Algorithm SHA256).Hash) -ForegroundColor Yellow
+              Write-Host ("$bip39 SHA256: " + (Get-FileHash -LiteralPath $bip39 -Algorithm SHA256).Hash) -ForegroundColor Yellow
             }
             $venv = Join-Path $dir 'agent-blackbox\venv\Scripts\python.exe'
             $venvW = Join-Path $dir 'agent-blackbox\venv\Scripts\pythonw.exe'
@@ -2006,16 +2006,20 @@ public sealed class OptionalModuleInstaller
 
             if (OperatingSystem.IsMacOS())
             {
-                using var _ = Process.Start(new ProcessStartInfo("/usr/bin/open", $"-a Terminal \"{scriptPath}\"") { UseShellExecute = false });
+                var openPsi = new ProcessStartInfo("/usr/bin/open") { UseShellExecute = false };
+                openPsi.ArgumentList.Add("-a");
+                openPsi.ArgumentList.Add("Terminal");
+                openPsi.ArgumentList.Add(scriptPath);
+                using var _ = Process.Start(openPsi);
                 return;
             }
 
             foreach (var (term, args) in new[]
                      {
                          ("x-terminal-emulator", new[] { "-e", "bash", scriptPath }),
-                         ("gnome-terminal", new[] { "--", "bash", "-c", $"bash '{EscapeBash(scriptPath)}'; read -p 'Press Enter to close...' _" }),
+                         ("gnome-terminal", new[] { "--", "bash", "-c", "bash \"$1\"; read -r -p 'Press Enter to close...' _", "--", scriptPath }),
                          ("konsole", new[] { "-e", "bash", scriptPath }),
-                         ("xfce4-terminal", new[] { "-e", $"bash '{EscapeBash(scriptPath)}'" }),
+                         ("xfce4-terminal", new[] { "-x", "bash", scriptPath }),
                      })
             {
                 if (File.Exists($"/usr/bin/{term}") || File.Exists($"/bin/{term}"))
@@ -2031,11 +2035,13 @@ public sealed class OptionalModuleInstaller
                 }
             }
 
-            using var __ = Process.Start(new ProcessStartInfo(File.Exists("/bin/bash") ? "/bin/bash" : "/bin/sh", $"\"{scriptPath}\"")
+            var fallbackPsi = new ProcessStartInfo(File.Exists("/bin/bash") ? "/bin/bash" : "/bin/sh")
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,
-            });
+            };
+            fallbackPsi.ArgumentList.Add(scriptPath);
+            using var __ = Process.Start(fallbackPsi);
         }
         catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
