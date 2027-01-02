@@ -407,7 +407,7 @@ public sealed class NeuralGuardSettingsStore
             }
             else if (name.Equals("siemFormat", StringComparison.OrdinalIgnoreCase) && val.ValueKind == JsonValueKind.String && val.GetString() is { Length: > 0 } sf)
             {
-                siemFormat = sf.Equals("cef", StringComparison.OrdinalIgnoreCase) ? "cef" : "ocsf";
+                siemFormat = NeuralSiemFormat.Normalize(sf);
             }
         }
 
@@ -470,7 +470,7 @@ public sealed class NeuralGuardSettingsStore
             writer.WriteBoolean("textAgentEnabled", settings.TextAgentEnabled);
             writer.WriteBoolean("endpointNetEnabled", settings.EndpointNetEnabled);
             writer.WriteBoolean("autoBlockUntrustedHighConf", settings.AutoBlockUntrustedHighConf);
-            writer.WriteString("siemFormat", string.Equals(settings.SiemFormat, "cef", StringComparison.OrdinalIgnoreCase) ? "cef" : "ocsf");
+            writer.WriteString("siemFormat", NeuralSiemFormat.Normalize(settings.SiemFormat));
             if (settings.AllowlistedMcpServers is not null)
             {
                 writer.WriteStartArray("allowlistedMcpServers");

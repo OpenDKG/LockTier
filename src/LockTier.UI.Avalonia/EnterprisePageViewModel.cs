@@ -10,6 +10,7 @@ using System.Text.Json;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using LockTier.Contracts;
+using LockTier.Contracts.Neural;
 using LockTier.Core;
 using LockTier.Presentation;
 
@@ -57,6 +58,20 @@ public sealed partial class EnterprisePageViewModel : PageViewModel, IDisposable
 
     [ObservableProperty]
     private string _siemWebhookUrl = string.Empty;
+
+    [ObservableProperty]
+    private string _siemFormat = NeuralSiemFormat.Ocsf;
+
+    partial void OnSiemFormatChanged(string value)
+    {
+        var normalized = NeuralSiemFormat.Normalize(value);
+        if (!string.Equals(value, normalized, StringComparison.Ordinal))
+        {
+            SiemFormat = normalized;
+        }
+    }
+
+    internal static string NormalizeSiemFormat(string? format) => NeuralSiemFormat.Normalize(format);
 
     [ObservableProperty]
     private string _fleetConsoleUrl = "http://127.0.0.1:8443/";
@@ -273,10 +288,10 @@ public sealed partial class EnterprisePageViewModel : PageViewModel, IDisposable
         "locktier scan-org C:\\repos --json";
 
     public string FleetSiemLockBannerText => HasFleetOrSiemAccess
-        ? "Stream secret-free OCSF v1.1 & CEF security events to Splunk, Microsoft Sentinel, Elastic, or your self-hosted LockTier Fleet Console (strictly HTTPS or loopback)."
+        ? "Stream secret-free OCSF v1.1 / v1.8 / v1.9-dev & CEF security events to Splunk, Microsoft Sentinel, Elastic, or your self-hosted LockTier Fleet Console (strictly HTTPS or loopback)."
         : _license.IsValid
             ? $"Your active {TierText} license unlocks 2-Way PII DLP & {EdgeJudgeQuotaText}. Upgrade to Team ($15/seat/mo) or Enterprise to unlock SIEM Webhook & Self-Hosted Fleet Console."
-            : "Activate a Team ($15/seat/mo) or Enterprise key to stream secret-free OCSF v1.1 / CEF events to your SIEM and report endpoint posture to LockTier Fleet Console.";
+            : "Activate a Team ($15/seat/mo) or Enterprise key to stream secret-free OCSF v1.1 / v1.8 / v1.9-dev / CEF events to your SIEM and report endpoint posture to LockTier Fleet Console.";
 
     partial void OnFeedbackTextChanged(string value) => OnPropertyChanged(nameof(HasFeedback));
 
@@ -552,28 +567,21 @@ public sealed partial class EnterprisePageViewModel : PageViewModel, IDisposable
         {
             var appVersion = typeof(EnterprisePageViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.5.0";
             var now = DateTimeOffset.UtcNow;
-            var testEvent = new
-            {
-                class_uid = 2004,
-                class_name = "Detection Finding",
-                activity_id = 1,
-                activity_name = "Connectivity Test",
-                severity_id = 1,
-                severity = "Informational",
-                time = now.ToUnixTimeMilliseconds(),
-                time_dt = now.ToString("O", CultureInfo.InvariantCulture),
-                message = $"LockTier {appVersion} SIEM webhook connectivity verification (secret-free OCSF v1.1 test probe).",
-                metadata = new
-                {
-                    version = "1.1.0",
-                    product = new { name = "LockTier", vendor_name = "OpenDKG / M3VC FZE", version = appVersion },
-                },
-                device = new { hostname = Environment.MachineName },
-            };
+            var normalizedFormat = NormalizeSiemFormat(SiemFormat);
+            var testEventJson = OcsfSiemFormatter.FormatDetection(
+                signatureId: "LT-SIEM-CONNECTIVITY-TEST",
+                name: $"LockTier {appVersion} SIEM webhook connectivity verification",
+                severity: 1,
+                action: "observed",
+                category: "connectivity_test",
+                appName: "LockTier",
+                detail: $"LockTier {appVersion} SIEM webhook connectivity verification (secret-free OCSF {OcsfSiemFormatter.ResolveSchemaVersion(normalizedFormat).ToVersionString()} test probe).",
+                timestampUtc: now,
+                schemaVersion: OcsfSiemFormatter.ResolveSchemaVersion(normalizedFormat));
 
             using var req = new HttpRequestMessage(HttpMethod.Post, siemUri);
             req.Headers.UserAgent.ParseAdd($"LockTier/{appVersion}");
-            req.Content = new StringContent(JsonSerializer.Serialize(testEvent), Encoding.UTF8, "application/json");
+            req.Content = new StringContent(testEventJson, Encoding.UTF8, "application/json");
             using var resp = await FleetHttp.SendAsync(req);
             if (resp.IsSuccessStatusCode)
             {
@@ -883,6 +891,7 @@ public sealed partial class EnterprisePageViewModel : PageViewModel, IDisposable
     {
         var cfg = EnterpriseAdminConfigStore.Load();
         SiemWebhookUrl = cfg.SiemWebhookUrl;
+        SiemFormat = NormalizeSiemFormat(new NeuralGuardSettingsStore().Load().SiemFormat);
         FleetConsoleUrl = cfg.FleetConsoleUrl;
         EnforceOutboundDlp = cfg.EnforceOutboundDlp;
         EnforceInboundDlp = cfg.EnforceInboundDlp;

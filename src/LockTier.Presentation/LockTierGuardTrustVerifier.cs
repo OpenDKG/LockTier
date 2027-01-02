@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#pragma warning disable SYSLIB5006 // .NET 10 MLDsa APIs are marked evaluation-only; guarded by MLDsa.IsSupported at runtime.
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -11,26 +12,41 @@ public sealed record FeedTrustResult(
     long Sequence,
     string? BloomSha256,
     string? BlackboxSha256,
-    string Reason);
+    string Reason,
+    bool PqcVerified = false,
+    string? PqcAlgorithm = null);
 
 /// <summary>
-/// TUF-style detached ECDSA P-256 verifier with monotonic anti-rollback sequence tracking
-/// and expiration checks for LockTierGuard's /v1/trust/manifest.json.
+/// TUF-style detached verifier for LockTierGuard's /v1/trust/manifest.json with monotonic
+/// anti-rollback sequence tracking and expiration checks. Supports legacy ECDSA P-256 manifests
+/// ({@code signature_b64}) and a hybrid ECDSA P-256 + NIST FIPS 204 ML-DSA-65 mode
+/// ({@code pqc_algorithm} / {@code pqc_signature_b64}) with fail-closed PQC enforcement.
 /// </summary>
 public sealed class LockTierGuardTrustVerifier
 {
     public const string PinnedFeedSpkiBase64 =
         "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAErYEzEoZDVWkcoho4W1QsmIYFFKQ3xxb5+oraqkYezPRkOMSy32PWNzkrzhvaZwsjsFn+Oi6X4/OjmE1T8xQVjQ==";
 
+    public const string PqcAlgorithmMlDsa65 = "ML-DSA-65";
+
     public const int MaxManifestChars = 1024 * 1024;
     public const int MaxSignatureBase64Chars = 512;
     public const int MaxSignatureBytes = 256;
+    public const int MaxPqcSignatureBase64Chars = 6144;
+    public const int MaxPqcSignatureBytes = 4096;
+    public const int MaxPqcSpkiBase64Chars = 4096;
     public static readonly TimeSpan MaxFutureLifetime = TimeSpan.FromDays(366);
 
     private readonly string _sequenceStatePath;
     private readonly string _spkiBase64;
+    private readonly string? _pqcSpkiBase64;
+    private readonly bool _requirePqc;
 
-    public LockTierGuardTrustVerifier(string? sequenceStatePath = null, string? overrideSpkiBase64 = null)
+    public LockTierGuardTrustVerifier(
+        string? sequenceStatePath = null,
+        string? overrideSpkiBase64 = null,
+        string? overridePqcSpkiBase64 = null,
+        bool requirePqc = false)
     {
         if (!string.IsNullOrWhiteSpace(sequenceStatePath))
         {
@@ -44,6 +60,8 @@ public sealed class LockTierGuardTrustVerifier
         }
 
         _spkiBase64 = string.IsNullOrWhiteSpace(overrideSpkiBase64) ? PinnedFeedSpkiBase64 : overrideSpkiBase64;
+        _pqcSpkiBase64 = string.IsNullOrWhiteSpace(overridePqcSpkiBase64) ? null : overridePqcSpkiBase64.Trim();
+        _requirePqc = requirePqc;
     }
 
     public FeedTrustResult VerifyManifestJson(string rawJson, DateTimeOffset? nowUtc = null)
@@ -90,6 +108,12 @@ public sealed class LockTierGuardTrustVerifier
             if (!ecdsa.VerifyData(canonicalBytes, sigBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence))
             {
                 return new FeedTrustResult(false, 0, null, null, "ECDSA P-256 signature verification failed.");
+            }
+
+            var pqcFailure = VerifyPqcSignature(root, canonicalBytes, out var pqcVerified);
+            if (pqcFailure is not null)
+            {
+                return new FeedTrustResult(false, 0, null, null, pqcFailure);
             }
 
             var seq = payloadEl.TryGetProperty("sequence", out var seqEl) && seqEl.TryGetInt64(out var s) ? s : 0;
@@ -169,11 +193,173 @@ public sealed class LockTierGuardTrustVerifier
                 return new FeedTrustResult(false, seq, null, null, "Failed to persist anti-rollback manifest sequence state.");
             }
 
-            return new FeedTrustResult(true, seq, bloomSha, blackboxSha, $"Verified ECDSA P-256 manifest (seq={seq}).");
+            return pqcVerified
+                ? new FeedTrustResult(true, seq, bloomSha, blackboxSha, $"Verified ECDSA P-256 + ML-DSA-65 hybrid manifest (seq={seq}).", true, PqcAlgorithmMlDsa65)
+                : new FeedTrustResult(true, seq, bloomSha, blackboxSha, $"Verified ECDSA P-256 manifest (seq={seq}).");
+        }
+        catch (Exception ex) when (ex is FormatException or CryptographicException)
+        {
+            return new FeedTrustResult(false, 0, null, null, $"Trust verification error: {ex.Message}");
         }
         catch (Exception ex)
         {
             return new FeedTrustResult(false, 0, null, null, $"Trust verification error: {ex.Message}");
+        }
+    }
+
+    private string? VerifyPqcSignature(JsonElement root, byte[] canonicalBytes, out bool pqcVerified)
+    {
+        pqcVerified = false;
+        var hasAlg = root.TryGetProperty("pqc_algorithm", out var algEl);
+        var hasSig = root.TryGetProperty("pqc_signature_b64", out var sigEl);
+
+        if (hasAlg)
+        {
+            if (algEl.ValueKind != JsonValueKind.String ||
+                !string.Equals(algEl.GetString(), PqcAlgorithmMlDsa65, StringComparison.Ordinal))
+            {
+                return "Unsupported or malformed pqc_algorithm (expected ML-DSA-65).";
+            }
+        }
+
+        byte[]? pqcSigBytes = null;
+        if (hasSig)
+        {
+            if (sigEl.ValueKind != JsonValueKind.String)
+            {
+                return "Detached ML-DSA-65 signature must be a string.";
+            }
+
+            var pqcSigText = sigEl.GetString() ?? string.Empty;
+            if (pqcSigText.Length == 0 || pqcSigText.Length > MaxPqcSignatureBase64Chars)
+            {
+                return "Detached ML-DSA-65 signature is empty or oversized.";
+            }
+
+            try
+            {
+                pqcSigBytes = Convert.FromBase64String(pqcSigText);
+            }
+            catch (FormatException)
+            {
+                return "Detached ML-DSA-65 signature is not valid Base64.";
+            }
+
+            if (pqcSigBytes.Length is 0 or > MaxPqcSignatureBytes)
+            {
+                return "Detached ML-DSA-65 signature length is invalid.";
+            }
+
+            if (!hasAlg)
+            {
+                return "pqc_algorithm is required when pqc_signature_b64 is present (expected ML-DSA-65).";
+            }
+        }
+
+        if (_requirePqc)
+        {
+            if (!hasAlg)
+            {
+                return "Required pqc_algorithm is missing (expected ML-DSA-65).";
+            }
+
+            if (!hasSig || pqcSigBytes is null)
+            {
+                return "Required ML-DSA-65 signature is missing.";
+            }
+
+            if (_pqcSpkiBase64 is null)
+            {
+                return "ML-DSA-65 verification is required but no PQC public key is configured.";
+            }
+
+            if (_pqcSpkiBase64.Length > MaxPqcSpkiBase64Chars)
+            {
+                return "Configured ML-DSA-65 public key is oversized.";
+            }
+
+            if (!MLDsa.IsSupported)
+            {
+                return "ML-DSA-65 verification is not supported by this platform's cryptography provider.";
+            }
+
+            if (!TryVerifyMlDsa65(_pqcSpkiBase64, canonicalBytes, pqcSigBytes, out var requiredPqcFailure))
+            {
+                return requiredPqcFailure;
+            }
+
+            pqcVerified = true;
+            return null;
+        }
+
+        // Dual-verify transition mode: when a PQC SPKI is pinned and the manifest carries a PQC
+        // signature, validate it fail-closed on platforms that support ML-DSA-65. Platforms
+        // without ML-Dsa support fall back to the still-mandatory ECDSA P-256 verification.
+        if (_pqcSpkiBase64 is not null && hasSig && pqcSigBytes is not null)
+        {
+            if (_pqcSpkiBase64.Length > MaxPqcSpkiBase64Chars)
+            {
+                return "Configured ML-DSA-65 public key is oversized.";
+            }
+
+            if (MLDsa.IsSupported && !TryVerifyMlDsa65(_pqcSpkiBase64, canonicalBytes, pqcSigBytes, out var optionalPqcFailure))
+            {
+                return optionalPqcFailure;
+            }
+
+            pqcVerified = MLDsa.IsSupported;
+        }
+
+        return null;
+    }
+
+    private static bool TryVerifyMlDsa65(string spkiBase64, byte[] canonicalBytes, byte[] signatureBytes, out string? failure)
+    {
+        failure = null;
+        if (spkiBase64.Length > MaxPqcSpkiBase64Chars)
+        {
+            failure = "Configured ML-DSA-65 public key is oversized.";
+            return false;
+        }
+
+        try
+        {
+            var spkiBytes = Convert.FromBase64String(spkiBase64);
+            if (spkiBytes.Length == 0)
+            {
+                failure = "Configured ML-DSA-65 public key is empty.";
+                return false;
+            }
+
+            using var mldsa = MLDsa.ImportSubjectPublicKeyInfo(spkiBytes);
+            if (!string.Equals(mldsa.Algorithm.Name, PqcAlgorithmMlDsa65, StringComparison.Ordinal))
+            {
+                failure = "Configured PQC public key is not an ML-DSA-65 key.";
+                return false;
+            }
+
+            if (!mldsa.VerifyData(canonicalBytes, signatureBytes, ReadOnlySpan<byte>.Empty))
+            {
+                failure = "ML-DSA-65 signature verification failed.";
+                return false;
+            }
+
+            return true;
+        }
+        catch (FormatException)
+        {
+            failure = "Configured ML-DSA-65 public key is not valid Base64.";
+            return false;
+        }
+        catch (CryptographicException)
+        {
+            failure = "ML-DSA-65 public key import or signature verification failed.";
+            return false;
+        }
+        catch (PlatformNotSupportedException)
+        {
+            failure = "ML-DSA-65 verification is not supported by this platform's cryptography provider.";
+            return false;
         }
     }
 
