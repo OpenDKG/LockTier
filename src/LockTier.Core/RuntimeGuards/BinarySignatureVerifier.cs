@@ -106,7 +106,12 @@ public static class BinarySignatureVerifier
             {
                 isMacBundle = true;
                 var dirInfo = new DirectoryInfo(fullPath);
-                cacheKey = $"{fullPath}|dir|{dirInfo.LastWriteTimeUtc.Ticks}";
+                var infoPlist = new FileInfo(Path.Combine(fullPath, "Contents", "Info.plist"));
+                var codeRes = new FileInfo(Path.Combine(fullPath, "Contents", "_CodeSignature", "CodeResources"));
+                var macOsDir = new DirectoryInfo(Path.Combine(fullPath, "Contents", "MacOS"));
+                cacheKey = string.Create(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    $"{fullPath}|dir|{dirInfo.LastWriteTimeUtc.Ticks}|{(infoPlist.Exists ? infoPlist.LastWriteTimeUtc.Ticks : 0)}|{(infoPlist.Exists ? infoPlist.Length : 0)}|{(codeRes.Exists ? codeRes.LastWriteTimeUtc.Ticks : 0)}|{(codeRes.Exists ? codeRes.Length : 0)}|{(macOsDir.Exists ? macOsDir.LastWriteTimeUtc.Ticks : 0)}");
             }
             else
             {

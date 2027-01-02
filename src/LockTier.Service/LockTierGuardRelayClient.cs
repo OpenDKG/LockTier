@@ -168,7 +168,7 @@ public sealed class LockTierGuardRelayClient : IDisposable
                 return false;
             }
 
-            if (sequence < ReadLastAcceptedSequence())
+            if (!TryReadLastAcceptedSequence(out var lastAcceptedSequence) || sequence < lastAcceptedSequence)
             {
                 return false;
             }
@@ -192,7 +192,7 @@ public sealed class LockTierGuardRelayClient : IDisposable
                 return false;
             }
 
-            if (sequence < ReadLastAcceptedSequence())
+            if (!TryReadLastAcceptedSequence(out var currentLastAccepted) || sequence < currentLastAccepted)
             {
                 return false;
             }
@@ -237,28 +237,49 @@ public sealed class LockTierGuardRelayClient : IDisposable
         }
     }
 
-    private static long ReadLastAcceptedSequence()
+    private static bool TryReadLastAcceptedSequence(out long sequence)
     {
+        sequence = 0;
         try
         {
             var path = SequenceStatePath;
             var directory = Path.GetDirectoryName(path);
-            if (!string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory) && IsReparsePoint(directory))
+            if (!string.IsNullOrWhiteSpace(directory) &&
+                (LockTier.Contracts.PathSafety.IsReparsePointInPath(directory) ||
+                 (Directory.Exists(directory) && IsReparsePoint(directory))))
             {
-                return 0;
+                return false;
             }
 
-            if (File.Exists(path) && !IsReparsePoint(path) &&
-                long.TryParse(File.ReadAllText(path).Trim(), out var value) && value > 0)
+            if (LockTier.Contracts.PathSafety.IsReparsePointInPath(path))
             {
-                return value;
+                return false;
             }
+
+            if (!File.Exists(path))
+            {
+                sequence = 0;
+                return true;
+            }
+
+            if (IsReparsePoint(path))
+            {
+                return false;
+            }
+
+            var text = File.ReadAllText(path).Trim();
+            if (long.TryParse(text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var value) && value >= 0)
+            {
+                sequence = value;
+                return true;
+            }
+
+            return false;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
+            return false;
         }
-
-        return 0;
     }
 
     private static void WriteLastAcceptedSequence(long sequence)

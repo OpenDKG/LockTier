@@ -38,17 +38,29 @@ public sealed class EnforcementController
 
     internal static int ResolveEffectiveCircuitBreakerThreshold()
     {
+        var policyPath = EnterpriseManagedPolicy.DefaultPolicyPath();
+        var policyExists = false;
         try
         {
+            policyExists = File.Exists(policyPath);
             var license = LockTierLicenseVerifier.LoadFromMachineOrEnvironment();
             var managed = EnterpriseManagedPolicy.Load(license);
             if (managed.IsEnforced && managed.EnforceCircuitBreaker)
             {
                 return Math.Clamp(managed.CircuitBreakerMaxDenials, 1, 100);
             }
+
+            if (!managed.IsEnforced && policyExists)
+            {
+                return 1;
+            }
         }
         catch
         {
+            if (policyExists)
+            {
+                return 1;
+            }
         }
 
         return AgentDenialBudgetTracker.DefaultMaxDenials;

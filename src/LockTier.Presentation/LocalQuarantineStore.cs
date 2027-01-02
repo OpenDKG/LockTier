@@ -706,26 +706,38 @@ public sealed class LocalQuarantineStore
         var indexStamp = GetFileStamp(IndexPath);
         if (indexStamp != _lastIndexStamp)
         {
-            _entries.Clear();
-            _lastIndexStamp = indexStamp;
-            if (indexStamp.Exists && !StorageSafety.IsReparsePointInPath(IndexPath))
+            if (!indexStamp.Exists)
+            {
+                _entries.Clear();
+                _lastIndexStamp = indexStamp;
+            }
+            else if (!StorageSafety.IsReparsePointInPath(IndexPath))
             {
                 try
                 {
                     var raw = File.ReadAllText(IndexPath);
-                    if (!string.IsNullOrWhiteSpace(raw))
+                    if (string.IsNullOrWhiteSpace(raw))
+                    {
+                        _entries.Clear();
+                        _lastIndexStamp = indexStamp;
+                    }
+                    else
                     {
                         var list = JsonSerializer.Deserialize<List<QuarantinedFileEntry>>(raw, JsonOptions);
                         if (list is not null)
                         {
-                            _entries.AddRange(list.Where(entry =>
+                            var loaded = list.Where(entry =>
                                 entry is not null &&
                                 IsValidEntryId(entry.Id) &&
-                                !string.IsNullOrWhiteSpace(entry.OriginalPath)));
+                                !string.IsNullOrWhiteSpace(entry.OriginalPath)).ToList();
+                            _entries.Clear();
+                            _entries.AddRange(loaded);
+                            _lastIndexStamp = indexStamp;
                         }
                         else
                         {
                             PreserveCorruptFile(IndexPath, "deserialized to null");
+                            _entries.Clear();
                             _lastIndexStamp = GetFileStamp(IndexPath);
                         }
                     }
@@ -733,11 +745,13 @@ public sealed class LocalQuarantineStore
                 catch (JsonException ex)
                 {
                     PreserveCorruptFile(IndexPath, ex.Message);
+                    _entries.Clear();
                     _lastIndexStamp = GetFileStamp(IndexPath);
                 }
-                catch
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    // Start clean if index is unreadable.
+                    // Preserve last known in-memory state and stamp so transient read errors
+                    // never wipe quarantine metadata or cause the next write to overwrite disk.
                 }
             }
         }
@@ -745,23 +759,34 @@ public sealed class LocalQuarantineStore
         var allowStamp = GetFileStamp(AllowlistPath);
         if (allowStamp != _lastAllowlistStamp)
         {
-            _allowedHashes.Clear();
-            _lastAllowlistStamp = allowStamp;
-            if (allowStamp.Exists && !StorageSafety.IsReparsePointInPath(AllowlistPath))
+            if (!allowStamp.Exists)
+            {
+                _allowedHashes.Clear();
+                _lastAllowlistStamp = allowStamp;
+            }
+            else if (!StorageSafety.IsReparsePointInPath(AllowlistPath))
             {
                 try
                 {
                     var raw = File.ReadAllText(AllowlistPath);
-                    if (!string.IsNullOrWhiteSpace(raw))
+                    if (string.IsNullOrWhiteSpace(raw))
+                    {
+                        _allowedHashes.Clear();
+                        _lastAllowlistStamp = allowStamp;
+                    }
+                    else
                     {
                         var allowed = JsonSerializer.Deserialize<List<AllowedHashEntry>>(raw, JsonOptions);
                         if (allowed is not null)
                         {
+                            _allowedHashes.Clear();
                             _allowedHashes.AddRange(allowed);
+                            _lastAllowlistStamp = allowStamp;
                         }
                         else
                         {
                             PreserveCorruptFile(AllowlistPath, "deserialized to null");
+                            _allowedHashes.Clear();
                             _lastAllowlistStamp = GetFileStamp(AllowlistPath);
                         }
                     }
@@ -769,11 +794,12 @@ public sealed class LocalQuarantineStore
                 catch (JsonException ex)
                 {
                     PreserveCorruptFile(AllowlistPath, ex.Message);
+                    _allowedHashes.Clear();
                     _lastAllowlistStamp = GetFileStamp(AllowlistPath);
                 }
-                catch
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    // Start clean if allowlist is unreadable.
+                    // Preserve last known in-memory allowlist on transient read failure.
                 }
             }
         }

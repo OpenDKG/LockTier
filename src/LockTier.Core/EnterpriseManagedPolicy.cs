@@ -561,8 +561,14 @@ public sealed record EnterpriseManagedPolicy
             {
                 var ownerSid = Marshal.PtrToStringUni(pStringSid);
                 // S-1-5-18 = NT AUTHORITY\SYSTEM, S-1-5-32-544 = BUILTIN\Administrators
-                return string.Equals(ownerSid, "S-1-5-18", StringComparison.OrdinalIgnoreCase)
+                var ownerTrusted = string.Equals(ownerSid, "S-1-5-18", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(ownerSid, "S-1-5-32-544", StringComparison.OrdinalIgnoreCase);
+                if (!ownerTrusted)
+                {
+                    return false;
+                }
+
+                return HasNoUntrustedWindowsWriteAce(path);
             }
             finally
             {
@@ -575,6 +581,68 @@ public sealed record EnterpriseManagedPolicy
             {
                 _ = LocalFree(pSecurityDescriptor);
             }
+        }
+    }
+
+    private static bool HasNoUntrustedWindowsWriteAce(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return true;
+        }
+
+        const System.Security.AccessControl.FileSystemRights WriteRights =
+            System.Security.AccessControl.FileSystemRights.Write |
+            System.Security.AccessControl.FileSystemRights.WriteData |
+            System.Security.AccessControl.FileSystemRights.AppendData |
+            System.Security.AccessControl.FileSystemRights.WriteAttributes |
+            System.Security.AccessControl.FileSystemRights.WriteExtendedAttributes |
+            System.Security.AccessControl.FileSystemRights.Delete |
+            System.Security.AccessControl.FileSystemRights.DeleteSubdirectoriesAndFiles |
+            System.Security.AccessControl.FileSystemRights.ChangePermissions |
+            System.Security.AccessControl.FileSystemRights.TakeOwnership |
+            System.Security.AccessControl.FileSystemRights.Modify |
+            System.Security.AccessControl.FileSystemRights.FullControl;
+
+        try
+        {
+            System.Security.AccessControl.FileSystemSecurity security = Directory.Exists(path)
+                ? new DirectoryInfo(path).GetAccessControl(System.Security.AccessControl.AccessControlSections.Access)
+                : new FileInfo(path).GetAccessControl(System.Security.AccessControl.AccessControlSections.Access);
+
+            var rules = security.GetAccessRules(
+                includeExplicit: true,
+                includeInherited: true,
+                typeof(System.Security.Principal.SecurityIdentifier));
+
+            foreach (System.Security.AccessControl.FileSystemAccessRule rule in rules)
+            {
+                if (rule.AccessControlType != System.Security.AccessControl.AccessControlType.Allow)
+                {
+                    continue;
+                }
+
+                if ((rule.FileSystemRights & WriteRights) == 0)
+                {
+                    continue;
+                }
+
+                var sid = rule.IdentityReference?.Value;
+                var isTrustedAdminSid =
+                    string.Equals(sid, "S-1-5-18", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(sid, "S-1-5-32-544", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(sid, "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", StringComparison.OrdinalIgnoreCase);
+                if (!isTrustedAdminSid)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            return false;
         }
     }
 
