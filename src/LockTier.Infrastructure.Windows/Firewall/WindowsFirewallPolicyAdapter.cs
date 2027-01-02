@@ -389,6 +389,7 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
             RemoveAllByName(policy, legacyName);
 
             var existing = FindRule(policy, name);
+            dynamic? rollbackSnapshot = existing is not null ? CaptureRollbackSnapshot(existing, name) : null;
             var needsRebuild = false;
             if (existing is not null)
             {
@@ -417,20 +418,33 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
             {
                 // A property that cannot be cleared in place (for example a stale port scope) is
                 // fixed by rebuilding the LockTier-owned rule once rather than reporting a half-state.
+                // Construct and populate the replacement BEFORE removing the existing rule, and roll
+                // back to the previous rule snapshot if adding or verifying the replacement fails
+                // (never fail-open by deleting a Block rule without restoring it).
                 if (existing is not null)
                 {
-                    RemoveAllByName(policy, name);
                     dynamic rebuilt = Activator.CreateInstance(
                         Type.GetTypeFromProgID("HNetCfg.FwRule")
                             ?? throw new InvalidOperationException("Windows Firewall COM rule is not available."))!;
                     ApplyFields(rebuilt, spec, name);
-                    policy.Rules.Add(rebuilt);
-                    readBack = FindRule(policy, name);
+
+                    RemoveAllByName(policy, name);
+                    try
+                    {
+                        policy.Rules.Add(rebuilt);
+                        readBack = FindRule(policy, name);
+                    }
+                    catch
+                    {
+                        TryRestoreRollbackSnapshot(policy, rollbackSnapshot);
+                        throw;
+                    }
                 }
 
                 if (readBack is null || !MatchesSpec(readBack, spec))
                 {
                     RemoveAllByName(policy, name);
+                    TryRestoreRollbackSnapshot(policy, rollbackSnapshot);
                     return Failed(spec.ManagedRuleId, "rule.verify_failed", "The OS rule did not read back as written.");
                 }
             }
@@ -890,6 +904,72 @@ public sealed class WindowsFirewallPolicyAdapter : IFirewallPolicyAdapter, IOwne
             {
                 return;
             }
+        }
+    }
+
+    private static dynamic? CaptureRollbackSnapshot(dynamic existing, string name)
+    {
+        try
+        {
+            dynamic? snapshot = Activator.CreateInstance(
+                Type.GetTypeFromProgID("HNetCfg.FwRule")!);
+            if (snapshot is null)
+            {
+                return null;
+            }
+
+            snapshot.Name = name;
+            snapshot.Description = (string?)existing.Description ?? string.Empty;
+            snapshot.Grouping = (string?)existing.Grouping ?? string.Empty;
+            snapshot.Direction = (int)existing.Direction;
+            snapshot.Action = (int)existing.Action;
+            snapshot.Enabled = (bool)existing.Enabled;
+            snapshot.Profiles = (int)existing.Profiles;
+            var protocol = (int)existing.Protocol;
+            snapshot.Protocol = protocol;
+            var app = (string?)existing.ApplicationName;
+            if (!string.IsNullOrWhiteSpace(app))
+            {
+                snapshot.ApplicationName = app;
+            }
+
+            var remoteAddresses = (string?)existing.RemoteAddresses;
+            if (!string.IsNullOrWhiteSpace(remoteAddresses))
+            {
+                snapshot.RemoteAddresses = remoteAddresses;
+            }
+
+            if (protocol is 6 or 17)
+            {
+                var remotePorts = (string?)existing.RemotePorts;
+                if (!string.IsNullOrWhiteSpace(remotePorts))
+                {
+                    snapshot.RemotePorts = remotePorts;
+                }
+            }
+
+            return snapshot;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void TryRestoreRollbackSnapshot(dynamic policy, dynamic? snapshot)
+    {
+        if (snapshot is null)
+        {
+            return;
+        }
+
+        try
+        {
+            policy.Rules.Add(snapshot);
+        }
+        catch
+        {
+            // Best-effort rollback if Windows Firewall COM rejects re-adding the previous rule.
         }
     }
 

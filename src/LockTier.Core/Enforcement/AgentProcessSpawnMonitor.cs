@@ -15,6 +15,7 @@ public sealed class AgentProcessSpawnMonitor
 {
     private const int MaxAgentLineagePids = 2048;
 
+    private readonly Lock _gate = new();
     private readonly HashSet<string> _seen = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<string> _order = new();
     private readonly Dictionary<(int Pid, DateTimeOffset StartTimeUtc), long> _agentDescendants = new();
@@ -31,7 +32,16 @@ public sealed class AgentProcessSpawnMonitor
     }
 
     /// <summary>Number of distinct non-allowed observations currently remembered.</summary>
-    public int Count => _seen.Count;
+    public int Count
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _seen.Count;
+            }
+        }
+    }
 
     /// <summary>
     /// Evaluates one spawn. Returns null for an allowed child or for an observation already seen;
@@ -44,40 +54,50 @@ public sealed class AgentProcessSpawnMonitor
         ArgumentNullException.ThrowIfNull(spawn);
 
         var parentStartTime = spawn.ParentStartTimeUtc
-                              ?? (spawn.ParentProcessId > 0 ? _resolveProcessStartTimeUtc?.Invoke(spawn.ParentProcessId) : null)
-                              ?? DateTimeOffset.MinValue;
-        var parentInLineage = spawn.ParentProcessId > 0 &&
-                              _agentDescendants.ContainsKey((spawn.ParentProcessId, parentStartTime));
-        var parentIsAgent = AgentProcessSpawnPolicy.IsAgentImage(spawn.ParentImagePath);
-        var decision = AgentProcessSpawnPolicy.Evaluate(spawn, allowlist, parentInLineage);
-        if ((parentInLineage || parentIsAgent) && spawn.ProcessId > 0)
-        {
-            var childStartTime = spawn.ProcessStartTimeUtc
-                                 ?? _resolveProcessStartTimeUtc?.Invoke(spawn.ProcessId)
-                                 ?? DateTimeOffset.MinValue;
-            RememberAgentDescendant(spawn.ProcessId, childStartTime);
-        }
+                              ?? (spawn.ParentProcessId > 0 ? _resolveProcessStartTimeUtc?.Invoke(spawn.ParentProcessId) : null);
+        var childStartTime = spawn.ProcessStartTimeUtc
+                             ?? (spawn.ProcessId > 0 ? _resolveProcessStartTimeUtc?.Invoke(spawn.ProcessId) : null);
 
-        if (decision.Verdict == ProcessSpawnVerdict.Allow)
+        lock (_gate)
         {
-            return null;
-        }
+            // Never match or insert DateTimeOffset.MinValue in the lineage map so unrelated processes
+            // with unknown start times cannot collide across recycled PIDs.
+            var parentInLineage = spawn.ParentProcessId > 0 &&
+                                  parentStartTime.HasValue &&
+                                  parentStartTime.Value != DateTimeOffset.MinValue &&
+                                  _agentDescendants.ContainsKey((spawn.ParentProcessId, parentStartTime.Value));
+            var parentIsAgent = AgentProcessSpawnPolicy.IsAgentImage(spawn.ParentImagePath);
+            var decision = AgentProcessSpawnPolicy.Evaluate(spawn, allowlist, parentInLineage);
+            if ((parentInLineage || parentIsAgent) &&
+                spawn.ProcessId > 0 &&
+                childStartTime.HasValue &&
+                childStartTime.Value != DateTimeOffset.MinValue)
+            {
+                RememberAgentDescendant(spawn.ProcessId, childStartTime.Value);
+            }
 
-        var key = string.Create(
-            System.Globalization.CultureInfo.InvariantCulture,
-            $"{spawn.ImagePath}|{spawn.ProcessId}|{spawn.ParentProcessId}");
-        if (!_seen.Add(key))
-        {
-            return null;
-        }
+            if (decision.Verdict == ProcessSpawnVerdict.Allow)
+            {
+                return null;
+            }
 
-        _order.Enqueue(key);
-        while (_order.Count > _capacity)
-        {
-            _seen.Remove(_order.Dequeue());
-        }
+            var startTicks = childStartTime?.UtcTicks ?? 0L;
+            var key = string.Create(
+                System.Globalization.CultureInfo.InvariantCulture,
+                $"{spawn.ImagePath}|{spawn.ProcessId}|{startTicks}|{spawn.ParentProcessId}");
+            if (!_seen.Add(key))
+            {
+                return null;
+            }
 
-        return new ProcessSpawnAudit(spawn, decision);
+            _order.Enqueue(key);
+            while (_order.Count > _capacity)
+            {
+                _seen.Remove(_order.Dequeue());
+            }
+
+            return new ProcessSpawnAudit(spawn, decision);
+        }
     }
 
     private void RememberAgentDescendant(int processId, DateTimeOffset startTimeUtc)

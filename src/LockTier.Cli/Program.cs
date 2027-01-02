@@ -2153,6 +2153,13 @@ internal static class Program
 
         var license = LockTierLicenseVerifier.LoadFromMachineOrEnvironment();
         var managedPolicy = EnterpriseManagedPolicy.Load(license);
+        var managedPolicyPath = EnterpriseManagedPolicy.DefaultPolicyPath();
+        if (!managedPolicy.IsEnforced && File.Exists(managedPolicyPath))
+        {
+            Console.Error.WriteLine($"[ERROR] Enterprise Managed Policy file exists at '{managedPolicyPath}' but could not be verified. Refusing to start mcp-wrap in fail-open mode.");
+            return 2;
+        }
+
         if (managedPolicy.IsEnforced && (managedPolicy.LockProtectionOn || managedPolicy.ForceNeuralGuardOn))
         {
             if (noNeuralGuard ||

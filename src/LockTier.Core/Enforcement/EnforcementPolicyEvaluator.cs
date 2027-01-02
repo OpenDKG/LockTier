@@ -25,7 +25,7 @@ public sealed class EnforcementPolicyEvaluator
 
     private readonly Lock _gate = new();
     private readonly EnforcementPolicy _policy;
-    private readonly Dictionary<string, AgentActionVerdict> _verdicts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (AgentActionVerdict Verdict, string Fingerprint)> _verdicts = new(StringComparer.Ordinal);
     private readonly Queue<string> _remembered = new();
 
     public EnforcementPolicyEvaluator(EnforcementPolicy policy)
@@ -66,11 +66,23 @@ public sealed class EnforcementPolicyEvaluator
                 boundary: EnforcementStrength.Observation);
         }
 
+        var fingerprint = ComputeRequestFingerprint(request);
         lock (_gate)
         {
             if (_verdicts.TryGetValue(request.RequestId, out var cached))
             {
-                return cached;
+                if (string.Equals(cached.Fingerprint, fingerprint, StringComparison.Ordinal))
+                {
+                    return cached.Verdict;
+                }
+
+                // RequestId collision with different action/target/agent fields — fail closed.
+                return Verdict(
+                    request,
+                    EnforcementDecision.Block,
+                    InvalidRuleId,
+                    EnforcementReasonCodes.InvalidRequest,
+                    boundary: BoundaryStrength(capabilities));
             }
         }
 
@@ -83,10 +95,20 @@ public sealed class EnforcementPolicyEvaluator
         {
             if (_verdicts.TryGetValue(request.RequestId, out var existing))
             {
-                return existing;
+                if (string.Equals(existing.Fingerprint, fingerprint, StringComparison.Ordinal))
+                {
+                    return existing.Verdict;
+                }
+
+                return Verdict(
+                    request,
+                    EnforcementDecision.Block,
+                    InvalidRuleId,
+                    EnforcementReasonCodes.InvalidRequest,
+                    boundary);
             }
 
-            Remember(request.RequestId, verdict);
+            Remember(request.RequestId, verdict, fingerprint);
         }
         return verdict;
     }
@@ -287,7 +309,12 @@ public sealed class EnforcementPolicyEvaluator
             EvaluatedUtc = request.UtcTime,
         };
 
-    private void Remember(string requestId, AgentActionVerdict verdict)
+    private string ComputeRequestFingerprint(AgentActionRequest request) =>
+        string.Create(
+            System.Globalization.CultureInfo.InvariantCulture,
+            $"{request.AgentId}\u001f{(int)request.Kind}\u001f{request.Target}\u001f{request.ProcessPath}\u001f{_policy.Version}");
+
+    private void Remember(string requestId, AgentActionVerdict verdict, string fingerprint)
     {
         if (_verdicts.Count >= IdempotencyCapacity && _remembered.Count > 0)
         {
@@ -295,7 +322,7 @@ public sealed class EnforcementPolicyEvaluator
             _verdicts.Remove(oldest);
         }
 
-        _verdicts[requestId] = verdict;
+        _verdicts[requestId] = (verdict, fingerprint);
         _remembered.Enqueue(requestId);
     }
 }

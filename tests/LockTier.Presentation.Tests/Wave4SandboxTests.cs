@@ -279,7 +279,7 @@ public sealed class Wave4SandboxTests
             tempDirectory: "/private/tmp/locktier-sb-2");
 
         Assert.Contains("(deny network*)", profileGw, StringComparison.Ordinal);
-        Assert.Contains("(allow network-outbound (remote tcp \"localhost:8787\"))", profileGw, StringComparison.Ordinal);
+        Assert.Contains("(allow network-outbound (remote tcp \"127.0.0.1:8787\"))", profileGw, StringComparison.Ordinal);
         Assert.DoesNotContain("(remote ip ", profileGw, StringComparison.Ordinal);
 
         // Hardened Seatbelt invariants: no wildcard mach-lookup, no user-preference-read,
@@ -345,7 +345,9 @@ public sealed class Wave4SandboxTests
         Assert.Contains("(subpath \"/System/Cryptexes\")", profile, StringComparison.Ordinal);
         Assert.Contains("(subpath \"/System/Volumes/Preboot/Cryptexes\")", profile, StringComparison.Ordinal);
         Assert.Contains("(literal \"/\")", profile, StringComparison.Ordinal);
-        Assert.Contains("(allow file-test-existence)", profile, StringComparison.Ordinal);
+        Assert.Contains("(allow file-read-metadata file-test-existence", profile, StringComparison.Ordinal);
+        Assert.DoesNotContain("(allow file-test-existence)", profile, StringComparison.Ordinal);
+        Assert.Contains("(deny file-test-existence", profile, StringComparison.Ordinal);
 
         // Defense-in-depth explicit denies on /System/Volumes/Data
         Assert.Contains("(deny file-read* (subpath \"/System/Volumes/Data\"))", profile, StringComparison.Ordinal);

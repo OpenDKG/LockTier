@@ -2102,13 +2102,10 @@ public sealed class NeuralGuardClient : IDisposable
             tmp = tmpFile;
             if (OperatingSystem.IsWindows())
             {
-                using (var fs = new FileStream(tmpFile, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                if (!TryWriteWindowsOwnerOnlyFile(tmpFile, jsonBytes))
                 {
-                    fs.Write(jsonBytes, 0, jsonBytes.Length);
-                    fs.Flush(flushToDisk: true);
+                    return false;
                 }
-
-                TryApplyWindowsOwnerOnlyDacl(tmpFile);
             }
             else
             {
@@ -2163,7 +2160,7 @@ public sealed class NeuralGuardClient : IDisposable
     }
 
     [SupportedOSPlatform("windows")]
-    private static void TryApplyWindowsOwnerOnlyDacl(string filePath)
+    private static bool TryWriteWindowsOwnerOnlyFile(string filePath, byte[] bytes)
     {
         try
         {
@@ -2171,7 +2168,7 @@ public sealed class NeuralGuardClient : IDisposable
             var ownerSid = identity.User;
             if (ownerSid is null)
             {
-                return;
+                return false;
             }
 
             var security = new FileSecurity();
@@ -2181,11 +2178,21 @@ public sealed class NeuralGuardClient : IDisposable
                 ownerSid,
                 FileSystemRights.FullControl,
                 AccessControlType.Allow));
-            new FileInfo(filePath).SetAccessControl(security);
+            using var fs = FileSystemAclExtensions.Create(
+                new FileInfo(filePath),
+                FileMode.CreateNew,
+                FileSystemRights.Read | FileSystemRights.Write,
+                FileShare.None,
+                bufferSize: 4096,
+                FileOptions.None,
+                security);
+            fs.Write(bytes, 0, bytes.Length);
+            fs.Flush(flushToDisk: true);
+            return true;
         }
         catch
         {
-            // Best-effort owner-only DACL hardening on Windows.
+            return false;
         }
     }
 
@@ -2275,46 +2282,40 @@ public sealed class NeuralGuardClient : IDisposable
                 return false;
             }
 
-            string? raw = null;
-            if (!TryReadBoundedUtf8File(path, EndpointDescriptorMaxBytes, out var strictRaw))
+            if (TryReadBoundedUtf8File(path, EndpointDescriptorMaxBytes, out var strictRaw))
             {
-                try
-                {
-                    var fi = new FileInfo(path);
-                    if (fi.Exists && fi.Length > 0 && fi.Length <= EndpointDescriptorMaxBytes && !StorageSafety.IsReparsePointInPath(path))
-                    {
-                        raw = File.ReadAllText(path, Encoding.UTF8).TrimStart('\uFEFF');
-                    }
-                }
-                catch
-                {
-                }
-            }
-            else
-            {
-                raw = strictRaw.TrimStart('\uFEFF');
-            }
+                var raw = strictRaw.TrimStart('\uFEFF');
 
-            if (!string.IsNullOrWhiteSpace(raw) &&
-                TryParseEndpointDescriptor(raw, out var desc) &&
-                desc is not null &&
-                desc.ProcessId > 0)
-            {
-                try
+                if (!string.IsNullOrWhiteSpace(raw) &&
+                    TryParseEndpointDescriptor(raw, out var desc) &&
+                    desc is not null &&
+                    desc.ProcessId > 0)
                 {
-                    using var currentProc = Process.GetCurrentProcess();
-                    using var existing = Process.GetProcessById(desc.ProcessId);
-                    if (!existing.HasExited &&
-                        existing.SessionId == currentProc.SessionId &&
-                        IsNeuraldProcessImageName(existing.ProcessName))
+                    try
                     {
-                        existing.Kill(entireProcessTree: false);
-                        existing.WaitForExit(2000);
-                        stoppedProcess = true;
+                        using var currentProc = Process.GetCurrentProcess();
+                        using var existing = Process.GetProcessById(desc.ProcessId);
+                        var startMatches = true;
+                        if (!string.IsNullOrWhiteSpace(desc.StartedUtc) &&
+                            DateTimeOffset.TryParse(desc.StartedUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var expectedStarted))
+                        {
+                            var actualStarted = new DateTimeOffset(existing.StartTime.ToUniversalTime(), TimeSpan.Zero);
+                            startMatches = Math.Abs((actualStarted - expectedStarted.ToUniversalTime()).TotalSeconds) <= 10.0;
+                        }
+
+                        if (!existing.HasExited &&
+                            existing.SessionId == currentProc.SessionId &&
+                            startMatches &&
+                            IsNeuraldProcessImageName(existing.ProcessName))
+                        {
+                            existing.Kill(entireProcessTree: false);
+                            existing.WaitForExit(2000);
+                            stoppedProcess = true;
+                        }
                     }
-                }
-                catch
-                {
+                    catch
+                    {
+                    }
                 }
             }
 

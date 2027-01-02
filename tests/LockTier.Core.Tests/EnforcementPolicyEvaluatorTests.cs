@@ -164,10 +164,13 @@ public sealed class EnforcementPolicyEvaluatorTests
         var evaluator = new EnforcementPolicyEvaluator(policy);
 
         var first = evaluator.Evaluate(Request("r10", "claude", AgentActionKind.ReadFile, @"C:\work\notes.md"));
-        var second = evaluator.Evaluate(Request("r10", "claude", AgentActionKind.NetworkConnect, "example.com"));
+        var identicalRetry = evaluator.Evaluate(Request("r10", "claude", AgentActionKind.ReadFile, @"C:\work\notes.md"));
+        var collisionReplay = evaluator.Evaluate(Request("r10", "claude", AgentActionKind.NetworkConnect, "example.com"));
 
         Assert.Equal(EnforcementDecision.Allow, first.Decision);
-        Assert.Equal(first, second);
+        Assert.Equal(first, identicalRetry);
+        Assert.Equal(EnforcementDecision.Block, collisionReplay.Decision);
+        Assert.Equal(EnforcementReasonCodes.InvalidRequest, collisionReplay.ReasonCode);
     }
 
     [Theory]

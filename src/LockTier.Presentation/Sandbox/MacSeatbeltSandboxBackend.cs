@@ -162,8 +162,20 @@ public sealed class MacSeatbeltSandboxBackend
 
         sb.AppendLine(")");
         sb.AppendLine("(allow ipc-posix-shm-read-data (ipc-posix-name \"apple.shm.notification_center\"))");
-        sb.AppendLine("(allow file-read-metadata)");
-        sb.AppendLine("(allow file-test-existence)");
+        sb.AppendLine(";; Scoped metadata/existence checks (OS runtime only — workspace/temp granted below after $HOME denies)");
+        sb.AppendLine("(allow file-read-metadata file-test-existence");
+        foreach (var path in ReadOnlyOsRuntimeSubpaths)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{path}\")");
+        }
+
+        foreach (var lit in ReadOnlyOsRuntimeLiterals)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $"    (literal \"{lit}\")");
+        }
+
+        sb.AppendLine("    (literal \"/\") (literal \"/System\") (literal \"/System/Volumes\") (literal \"/System/Volumes/Data\") (literal \"/Users\") (literal \"/private\") (literal \"/tmp\") (literal \"/var\")");
+        sb.AppendLine(")");
         sb.AppendLine("(allow file-ioctl (literal \"/dev/tty\") (literal \"/dev/dtracehelper\"))");
         sb.AppendLine();
         sb.AppendLine(";; Executable mapping scoped strictly to read-only OS runtime paths");
@@ -204,8 +216,8 @@ public sealed class MacSeatbeltSandboxBackend
 
         sb.AppendLine(")");
         sb.AppendLine();
-        sb.AppendLine(";; Read/write restricted strictly to workspace and dedicated temp directory");
-        sb.AppendLine("(allow file-read*");
+        sb.AppendLine(";; Read/write and metadata restricted strictly to workspace and dedicated temp directory");
+        sb.AppendLine("(allow file-read* file-read-metadata file-test-existence");
         sb.AppendLine(CultureInfo.InvariantCulture, $"    (subpath \"{safeWorkspace}\")");
         if (!string.Equals(canonicalWorkspace, safeWorkspace, StringComparison.Ordinal))
         {
@@ -236,6 +248,8 @@ public sealed class MacSeatbeltSandboxBackend
         sb.AppendLine();
         sb.AppendLine(";; Explicit defense-in-depth deny on sensitive credential stores, keychains, and browser profiles");
         AppendCredentialDenies(sb, "file-read*", safeHome, dataVolumeHome);
+        AppendCredentialDenies(sb, "file-read-metadata", safeHome, dataVolumeHome);
+        AppendCredentialDenies(sb, "file-test-existence", safeHome, dataVolumeHome);
         AppendCredentialDenies(sb, "file-write*", safeHome, dataVolumeHome);
         sb.AppendLine();
         sb.AppendLine(";; Network isolation");
@@ -248,7 +262,12 @@ public sealed class MacSeatbeltSandboxBackend
                 throw new ArgumentException("A valid loopback GatewayUri is required when NetworkMode is Gateway.", nameof(policy));
             }
 
-            sb.AppendLine(CultureInfo.InvariantCulture, $"(allow network-outbound (remote tcp \"localhost:{policy.GatewayUri.Port}\"))");
+            var host = policy.GatewayUri.Host;
+            var loopbackEndpoint = string.Equals(host, "::1", StringComparison.Ordinal) ||
+                                   string.Equals(host, "[::1]", StringComparison.Ordinal)
+                ? $"[::1]:{policy.GatewayUri.Port}"
+                : $"127.0.0.1:{policy.GatewayUri.Port}";
+            sb.AppendLine(CultureInfo.InvariantCulture, $"(allow network-outbound (remote tcp \"{loopbackEndpoint}\"))");
         }
 
         return sb.ToString();

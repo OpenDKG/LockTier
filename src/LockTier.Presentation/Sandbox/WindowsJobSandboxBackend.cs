@@ -654,9 +654,10 @@ public sealed class WindowsJobSandboxBackend
                 return false;
             }
 
-            // Pin the directory open with FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
-            // and NO FileShare.Delete so NTFS prevents replacing/renaming it into a junction while
-            // we verify it is not a reparse point and update its DACL (closes ACL TOCTOU).
+            // Pin the directory open with READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES and
+            // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT (NO FileShare.Delete)
+            // and mutate the DACL directly on the pinned handle via GetSecurityInfo/SetSecurityInfo
+            // (eliminates path-based ACL TOCTOU completely).
             using var pinnedDir = OpenPinnedNonReparseDirectory(workspaceDirectory, out var pinError);
             if (pinnedDir is null)
             {
@@ -664,10 +665,7 @@ public sealed class WindowsJobSandboxBackend
                 return false;
             }
 
-            var dirInfo = new DirectoryInfo(workspaceDirectory);
-            var security = dirInfo.GetAccessControl();
-            security.AddAccessRule(rule);
-            dirInfo.SetAccessControl(security);
+            ModifyPinnedDirectoryDacl(pinnedDir, security => security.AddAccessRule(rule));
 
             grantedRule = rule;
             return true;
@@ -704,10 +702,7 @@ public sealed class WindowsJobSandboxBackend
                 return;
             }
 
-            var dirInfo = new DirectoryInfo(workspaceDirectory);
-            var security = dirInfo.GetAccessControl();
-            security.RemoveAccessRuleSpecific(grantedRule);
-            dirInfo.SetAccessControl(security);
+            ModifyPinnedDirectoryDacl(pinnedDir, security => security.RemoveAccessRuleSpecific(grantedRule));
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PrivilegeNotHeldException or PlatformNotSupportedException)
         {
@@ -723,12 +718,90 @@ public sealed class WindowsJobSandboxBackend
     }
 
     [SupportedOSPlatform("windows")]
+    private static void ModifyPinnedDirectoryDacl(
+        Microsoft.Win32.SafeHandles.SafeFileHandle pinnedDir,
+        Action<DirectorySecurity> mutate)
+    {
+        const uint seFileObject = 1;
+        const uint daclSecurityInformation = 0x00000004;
+
+        var getRc = GetSecurityInfo(
+            pinnedDir,
+            seFileObject,
+            daclSecurityInformation,
+            out _,
+            out _,
+            out _,
+            out _,
+            out var pSecurityDescriptor);
+        if (getRc != 0 || pSecurityDescriptor == IntPtr.Zero)
+        {
+            throw new IOException($"GetSecurityInfo failed on pinned workspace handle (Win32 error {getRc}).");
+        }
+
+        byte[] sdBytes;
+        try
+        {
+            var sdLen = GetSecurityDescriptorLength(pSecurityDescriptor);
+            if (sdLen == 0)
+            {
+                throw new IOException("GetSecurityDescriptorLength returned 0 for pinned workspace handle.");
+            }
+
+            sdBytes = new byte[sdLen];
+            Marshal.Copy(pSecurityDescriptor, sdBytes, 0, (int)sdLen);
+        }
+        finally
+        {
+            _ = LocalFree(pSecurityDescriptor);
+        }
+
+        var dirSecurity = new DirectorySecurity();
+        dirSecurity.SetSecurityDescriptorBinaryForm(sdBytes, AccessControlSections.Access);
+        mutate(dirSecurity);
+
+        var updatedSdBytes = dirSecurity.GetSecurityDescriptorBinaryForm();
+        var rawSd = new RawSecurityDescriptor(updatedSdBytes, 0);
+        var dacl = rawSd.DiscretionaryAcl;
+        if (dacl is null)
+        {
+            throw new IOException("Updated workspace security descriptor has no DACL.");
+        }
+
+        var daclBytes = new byte[dacl.BinaryLength];
+        dacl.GetBinaryForm(daclBytes, 0);
+        var daclPtr = Marshal.AllocHGlobal(daclBytes.Length);
+        try
+        {
+            Marshal.Copy(daclBytes, 0, daclPtr, daclBytes.Length);
+            var setRc = SetSecurityInfo(
+                pinnedDir,
+                seFileObject,
+                daclSecurityInformation,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                daclPtr,
+                IntPtr.Zero);
+            if (setRc != 0)
+            {
+                throw new IOException($"SetSecurityInfo failed on pinned workspace handle (Win32 error {setRc}).");
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(daclPtr);
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
     private static Microsoft.Win32.SafeHandles.SafeFileHandle? OpenPinnedNonReparseDirectory(
         string directoryPath,
         out string? error)
     {
         error = null;
         const uint fileReadAttributes = 0x0080;
+        const uint readControl = 0x00020000;
+        const uint writeDac = 0x00040000;
         const uint fileShareReadWrite = 0x00000001 | 0x00000002; // Intentionally omit FILE_SHARE_DELETE
         const uint openExisting = 3;
         const uint fileFlagBackupSemantics = 0x02000000;
@@ -738,7 +811,7 @@ public sealed class WindowsJobSandboxBackend
 
         var handle = CreateFileW(
             directoryPath,
-            fileReadAttributes,
+            fileReadAttributes | readControl | writeDac,
             fileShareReadWrite,
             IntPtr.Zero,
             openExisting,
@@ -1740,4 +1813,31 @@ public sealed class WindowsJobSandboxBackend
         int tokenInformationClass,
         IntPtr tokenInformation,
         uint tokenInformationLength);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("advapi32.dll", SetLastError = false)]
+    private static extern uint GetSecurityInfo(
+        Microsoft.Win32.SafeHandles.SafeFileHandle handle,
+        uint objectType,
+        uint securityInfo,
+        out IntPtr ppsidOwner,
+        out IntPtr ppsidGroup,
+        out IntPtr ppDacl,
+        out IntPtr ppSacl,
+        out IntPtr ppSecurityDescriptor);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("advapi32.dll", SetLastError = false)]
+    private static extern uint SetSecurityInfo(
+        Microsoft.Win32.SafeHandles.SafeFileHandle handle,
+        uint objectType,
+        uint securityInfo,
+        IntPtr psidOwner,
+        IntPtr psidGroup,
+        IntPtr pDacl,
+        IntPtr pSacl);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("advapi32.dll", SetLastError = false)]
+    private static extern uint GetSecurityDescriptorLength(IntPtr pSecurityDescriptor);
 }
