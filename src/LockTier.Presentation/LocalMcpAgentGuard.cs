@@ -1720,39 +1720,56 @@ public sealed class LocalMcpAgentGuard
                 }
             }
 
-            if (doc.RootElement.TryGetProperty("mcpServers", out var topMcp))
+            foreach (var rootProp in doc.RootElement.EnumerateObject())
             {
-                InspectServerMap(topMcp);
-            }
-
-            if (doc.RootElement.TryGetProperty("mcp", out var mcpNode) &&
-                mcpNode.ValueKind == JsonValueKind.Object &&
-                mcpNode.TryGetProperty("servers", out var nestedServers))
-            {
-                InspectServerMap(nestedServers);
-            }
-
-            if (doc.RootElement.TryGetProperty("servers", out var topServers))
-            {
-                InspectServerMap(topServers);
-            }
-
-            if (doc.RootElement.TryGetProperty("projects", out var projectsNode) &&
-                projectsNode.ValueKind == JsonValueKind.Object)
-            {
-                foreach (var proj in projectsNode.EnumerateObject())
+                if (string.Equals(rootProp.Name, "mcpServers", StringComparison.Ordinal) ||
+                    string.Equals(rootProp.Name, "servers", StringComparison.Ordinal))
                 {
-                    if (proj.Value.ValueKind == JsonValueKind.Object &&
-                        proj.Value.TryGetProperty("mcpServers", out var projMcp))
+                    InspectServerMap(rootProp.Value);
+                }
+                else if (string.Equals(rootProp.Name, "mcp", StringComparison.Ordinal) &&
+                         rootProp.Value.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var mcpProp in rootProp.Value.EnumerateObject())
                     {
-                        InspectServerMap(projMcp);
+                        if (string.Equals(mcpProp.Name, "servers", StringComparison.Ordinal))
+                        {
+                            InspectServerMap(mcpProp.Value);
+                        }
+                    }
+                }
+                else if (string.Equals(rootProp.Name, "projects", StringComparison.Ordinal) &&
+                         rootProp.Value.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var proj in rootProp.Value.EnumerateObject())
+                    {
+                        if (proj.Value.ValueKind != JsonValueKind.Object)
+                        {
+                            continue;
+                        }
+
+                        foreach (var projProp in proj.Value.EnumerateObject())
+                        {
+                            if (string.Equals(projProp.Name, "mcpServers", StringComparison.Ordinal))
+                            {
+                                InspectServerMap(projProp.Value);
+                            }
+                        }
                     }
                 }
             }
         }
-        catch
+        catch (JsonException ex)
         {
-            // Malformed JSON is reported by the main parser.
+            var fileName = Path.GetFileName(configPath);
+            findings.Add(new McpGuardFinding(
+                $"skill:mcp-malformed-json:{fileName}",
+                "security:ai_supply_chain",
+                "medium",
+                $"Malformed MCP JSON configuration in {fileName} ({ex.Message}); Streamable-HTTP header/origin audit could not complete.",
+                configPath,
+                OwaspAgenticId: "ASI05",
+                OwaspMcpId: "MCP03"));
         }
     }
 
