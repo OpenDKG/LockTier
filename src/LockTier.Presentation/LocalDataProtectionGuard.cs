@@ -180,8 +180,20 @@ public static class LocalDataProtectionGuard
         for (var i = 0; i < content.Length; i++)
         {
             var ch = content[i];
-            var invisible = ch is '\u200B' or '\u200C' or '\u200D' or '\u200E' or '\u200F'
-                or '\u2060' or '\uFEFF' or '\u00AD';
+            // Strip Unicode Tag block surrogate pairs (U+E0000..U+E007F)
+            if (char.IsHighSurrogate(ch) && i + 1 < content.Length && char.IsLowSurrogate(content[i + 1]))
+            {
+                var cp = char.ConvertToUtf32(ch, content[i + 1]);
+                if (cp is >= 0xE0000 and <= 0xE007F)
+                {
+                    sb ??= new StringBuilder(content.Length).Append(content, 0, i);
+                    i++;
+                    continue;
+                }
+            }
+
+            var invisible = ch is '\u034F' or '\u180E' or '\u00AD'
+                || System.Globalization.CharUnicodeInfo.GetUnicodeCategory(ch) == System.Globalization.UnicodeCategory.Format;
             if (invisible)
             {
                 sb ??= new StringBuilder(content.Length).Append(content, 0, i);
@@ -195,6 +207,8 @@ public static class LocalDataProtectionGuard
         return sb is null ? content : sb.ToString();
     }
 
+    private const int MaxScanTextLength = 1024 * 1024;
+
     public static IReadOnlyList<DataProtectionFinding> ScanText(string? content, string sourceLabel)
     {
         var findings = new List<DataProtectionFinding>();
@@ -203,10 +217,12 @@ public static class LocalDataProtectionGuard
             return findings;
         }
 
-        var cleaned = StripInvisibleCharacters(content);
-        var surfaces = ReferenceEquals(cleaned, content)
-            ? new[] { content }
-            : new[] { content, cleaned };
+        var bounded = content.Length > MaxScanTextLength ? content[..MaxScanTextLength] : content;
+        var cleaned = StripInvisibleCharacters(bounded);
+        var normalized = cleaned.Normalize(NormalizationForm.FormKC);
+        var surfaces = string.Equals(normalized, bounded, StringComparison.Ordinal)
+            ? new[] { bounded }
+            : new[] { bounded, normalized };
         var seenTypes = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var surface in surfaces)
@@ -218,23 +234,38 @@ public static class LocalDataProtectionGuard
                     continue;
                 }
 
-                foreach (Match match in regex.Matches(surface))
+                try
                 {
-                    if (!match.Success) continue;
-                    if (IsKnownPlaceholderOrDocExample(name, match.Value, surface, match.Index))
+                    foreach (Match match in regex.Matches(surface))
                     {
-                        continue;
-                    }
+                        if (!match.Success) continue;
+                        if (IsKnownPlaceholderOrDocExample(name, match.Value, surface, match.Index))
+                        {
+                            continue;
+                        }
 
-                    var masked = MaskSecret(match.Value);
-                    findings.Add(new DataProtectionFinding(
-                        name,
-                        severity,
-                        masked,
-                        sourceLabel,
-                        $"Exposed {name} ({masked}) detected in {sourceLabel}."));
-                    seenTypes.Add(name);
-                    break;
+                        var masked = MaskSecret(match.Value);
+                        findings.Add(new DataProtectionFinding(
+                            name,
+                            severity,
+                            masked,
+                            sourceLabel,
+                            $"Exposed {name} ({masked}) detected in {sourceLabel}."));
+                        seenTypes.Add(name);
+                        break;
+                    }
+                }
+                catch (RegexMatchTimeoutException)
+                {
+                    if (seenTypes.Add("RegexTimeout:" + name))
+                    {
+                        findings.Add(new DataProtectionFinding(
+                            name,
+                            "Warning",
+                            "<scan-timeout>",
+                            sourceLabel,
+                            $"Secret pattern scan ({name}) timed out on {sourceLabel}; inspect manually."));
+                    }
                 }
             }
         }
@@ -1214,8 +1245,13 @@ public static class LocalDataProtectionGuard
         {
             try
             {
+                if (StorageSafety.IsReparsePointInPath(rootPath))
+                {
+                    return findings;
+                }
+
                 var info = new FileInfo(rootPath);
-                if ((File.GetAttributes(rootPath) & FileAttributes.ReparsePoint) != 0 || info.LinkTarget is not null)
+                if (info.LinkTarget is not null)
                 {
                     return findings;
                 }
@@ -1240,7 +1276,7 @@ public static class LocalDataProtectionGuard
             return findings;
         }
 
-        if (!Directory.Exists(rootPath))
+        if (!Directory.Exists(rootPath) || StorageSafety.IsReparsePointInPath(rootPath))
         {
             return findings;
         }

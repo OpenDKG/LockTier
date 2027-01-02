@@ -444,16 +444,32 @@ public static class ClipboardClickFixGuard
 
     private static bool ContainsClipboardSecret(string value)
     {
-        foreach (var (secretType, pattern) in SecretClipboardPatterns)
-        {
-            foreach (Match match in pattern.Matches(value))
-            {
-                if (!match.Success)
-                {
-                    continue;
-                }
+        var stripped = LocalDataProtectionGuard.StripInvisibleCharacters(value);
+        var normalized = stripped.Normalize(NormalizationForm.FormKC);
+        var surfaces = string.Equals(normalized, value, StringComparison.Ordinal)
+            ? new[] { value }
+            : new[] { value, normalized };
 
-                if (!LocalDataProtectionGuard.IsKnownPlaceholderOrDocExample(secretType, match.Value, value, match.Index))
+        foreach (var surface in surfaces)
+        {
+            foreach (var (secretType, pattern) in SecretClipboardPatterns)
+            {
+                try
+                {
+                    foreach (Match match in pattern.Matches(surface))
+                    {
+                        if (!match.Success)
+                        {
+                            continue;
+                        }
+
+                        if (!LocalDataProtectionGuard.IsKnownPlaceholderOrDocExample(secretType, match.Value, surface, match.Index))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                catch (RegexMatchTimeoutException)
                 {
                     return true;
                 }
@@ -582,32 +598,11 @@ public static class ClipboardClickFixGuard
         string.Equals(result.Category, "privacy:clipboard-secret", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(result.Category, "security:secret-clipboard", StringComparison.OrdinalIgnoreCase);
 
-    private static bool SafeIsMatch(Regex regex, string input)
-    {
-        try
-        {
-            return regex.IsMatch(input);
-        }
-        catch (RegexMatchTimeoutException)
-        {
-            // First-use JIT/CPU starvation under heavy parallel load can consume the 200 ms budget
-            // before the matcher is warm; retry once, then propagate RegexMatchTimeoutException so
-            // InspectSurface fails closed with clipboard.inspection-timeout.
-            return regex.IsMatch(input);
-        }
-    }
+    private static bool SafeIsMatch(Regex regex, string input) =>
+        regex.IsMatch(input);
 
-    private static Match? SafeMatch(Regex regex, string input)
-    {
-        try
-        {
-            return regex.Match(input);
-        }
-        catch (RegexMatchTimeoutException)
-        {
-            return regex.Match(input);
-        }
-    }
+    private static Match? SafeMatch(Regex regex, string input) =>
+        regex.Match(input);
 
     private static bool HasSuspiciousShellCandidate(string line)
     {
@@ -917,7 +912,7 @@ public static class ClipboardClickFixGuard
             {
                 if (!hasKeyword)
                 {
-                    hitTimeBudget = true;
+                    // Keyword pre-filter confirmed no ClickFix/secret indicators in this window.
                     continue;
                 }
             }
@@ -934,14 +929,22 @@ public static class ClipboardClickFixGuard
             // embedded inside a 200 KB–1 MB document/log cannot be masked by surrounding prose.
             if (hasKeyword)
             {
+                var lineInspections = 0;
                 foreach (var rawLine in window.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
                 {
+                    if (lineInspections >= 64 || scanBudget.ElapsedMilliseconds >= DeepScanTimeBudgetMs * 4)
+                    {
+                        hitTimeBudget = true;
+                        break;
+                    }
+
                     var line = rawLine.Trim();
                     if (line.Length < 10 || !SafeIsMatch(DeepScanKeywordRegex, line))
                     {
                         continue;
                     }
 
+                    lineInspections++;
                     var lineResult = InspectSurface(line, null, null, strictRemotePipeBlock, effectiveClipperWindow);
                     if (lineResult.Verdict != ClipboardVerdict.Clean)
                     {
@@ -963,7 +966,17 @@ public static class ClipboardClickFixGuard
                 $"<oversized clipboard: {fullTrimmed.Length:N0} chars>");
         }
 
-        _ = hitTimeBudget;
+        if (hitTimeBudget)
+        {
+            return new ClipboardInspectionResult(
+                ClipboardVerdict.Warn,
+                "security:clickfix-clipboard",
+                "clipboard.deep-scan-time-budget",
+                $"Large clipboard payload ({fullTrimmed.Length:N0} chars) exceeded the deep-scan time budget before all interior windows were inspected; review before pasting.",
+                false,
+                0,
+                $"<partial deep-scan: {fullTrimmed.Length:N0} chars>");
+        }
 
         return headResult;
     }
