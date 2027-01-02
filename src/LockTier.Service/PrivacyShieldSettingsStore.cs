@@ -81,12 +81,21 @@ public sealed class PrivacyShieldSettingsStore
             {
                 var dir = Path.GetDirectoryName(_path);
                 var marker = string.IsNullOrWhiteSpace(dir) ? null : Path.Combine(dir, "ai-telemetry-migrated-v157.marker");
-                if (marker is not null && !File.Exists(marker))
+                if (marker is not null &&
+                    !File.Exists(marker) &&
+                    !LockTier.Contracts.PathSafety.IsReparsePointInPath(marker))
                 {
-                    parsed = parsed with { Categories = parsed.Categories | PrivacyCategory.AiTelemetry };
+                    var migrated = parsed with { Categories = parsed.Categories | PrivacyCategory.AiTelemetry };
                     try
                     {
-                        Save(parsed);
+                        Save(migrated);
+                        parsed = migrated;
+                        var refreshedInfo = new FileInfo(_path);
+                        if (refreshedInfo.Exists)
+                        {
+                            stamp = (refreshedInfo.Length, refreshedInfo.LastWriteTimeUtc.Ticks);
+                        }
+
                         File.WriteAllText(marker, "1\n");
                     }
                     catch

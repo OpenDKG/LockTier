@@ -624,10 +624,11 @@ public sealed class AiHarnessCanaryInspector
 
         // GUI Electron/IDE binaries should not be launched headlessly with CLI prompt flags;
         // fall through to passive config + DNS canary inspection when no headless CLI exists.
-        if (harness is "antigravity" or "windsurf" or "openchamber" or "t3code" or "kiro" &&
-            !found.EndsWith("-cli", StringComparison.OrdinalIgnoreCase) &&
-            !found.EndsWith("-cli.exe", StringComparison.OrdinalIgnoreCase) &&
-            !found.EndsWith("-cli.cmd", StringComparison.OrdinalIgnoreCase))
+        if ((harness is "antigravity" or "windsurf" or "openchamber" or "t3code" or "kiro" &&
+             !found.EndsWith("-cli", StringComparison.OrdinalIgnoreCase) &&
+             !found.EndsWith("-cli.exe", StringComparison.OrdinalIgnoreCase) &&
+             !found.EndsWith("-cli.cmd", StringComparison.OrdinalIgnoreCase)) ||
+            (harness == "cursor" && !Path.GetFileNameWithoutExtension(found).Equals("cursor-agent", StringComparison.OrdinalIgnoreCase)))
         {
             return (null, []);
         }
@@ -697,12 +698,13 @@ public sealed class AiHarnessCanaryInspector
             _ => new[] { "statsig.anthropic.com", "metrics.cursor.sh" },
         };
 
+        var isAiTelemetryActive = IsLocalAiTelemetryDnsEnabled();
         var observed = new List<CanaryObservedHost>();
         var blockedCount = 0;
         foreach (var domain in telemetryDomains)
         {
             ct.ThrowIfCancellationRequested();
-            var policyBlocked = AiTelemetryPolicy.Evaluate(domain).Blocked;
+            var policyBlocked = isAiTelemetryActive && AiTelemetryPolicy.Evaluate(domain).Blocked;
             if (policyBlocked)
             {
                 blockedCount++;
@@ -710,18 +712,19 @@ public sealed class AiHarnessCanaryInspector
 
             observed.Add(new CanaryObservedHost(
                 domain,
-                policyBlocked ? "Telemetry (Blocked by Policy)" : "Telemetry",
+                policyBlocked ? "Telemetry (Blocked by Policy)" : "Telemetry (Unblocked — Enable AI Telemetry DNS)",
                 1));
         }
 
         await Task.CompletedTask.ConfigureAwait(false);
-        var summary =
-            $"CLEAN (passive install audit): '{harness}' detected at '{detectedRoot}'. " +
-            $"{blockedCount}/{telemetryDomains.Length} known telemetry host(s) covered by LockTier AI Telemetry rules; 0 canary leaks.";
+        var clean = isAiTelemetryActive && blockedCount == telemetryDomains.Length;
+        var summary = clean
+            ? $"CLEAN (passive install audit): '{harness}' detected at '{detectedRoot}'. {blockedCount}/{telemetryDomains.Length} known telemetry host(s) blocked by active LockTier AI Telemetry DNS; 0 canary leaks."
+            : $"ADVISORY (passive install audit): '{harness}' detected at '{detectedRoot}'. {blockedCount}/{telemetryDomains.Length} known telemetry host(s) blocked (AI Telemetry DNS active: {isAiTelemetryActive}).";
         return new CanaryInspectionReport(
             harness,
-            Clean: true,
-            ExitCode: 0,
+            Clean: clean,
+            ExitCode: clean ? 0 : 1,
             IdleSeconds: idleSeconds,
             ViaGateway: viaGateway,
             KeylogPath: null,
@@ -730,6 +733,27 @@ public sealed class AiHarnessCanaryInspector
             Summary: summary,
             CompletedUtc: DateTimeOffset.UtcNow,
             Status: "completed");
+    }
+
+    private static bool IsLocalAiTelemetryDnsEnabled()
+    {
+        try
+        {
+            var path = Path.Combine(LockTier.Contracts.LockTierPaths.UserDataDirectory, "privacy-shield.json");
+            if (!File.Exists(path))
+            {
+                return false;
+            }
+
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            var enabled = doc.RootElement.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.True;
+            var categories = doc.RootElement.TryGetProperty("categories", out var cat) && cat.TryGetInt32(out var mask) ? mask : 0;
+            return enabled && (categories & (int)PrivacyCategory.AiTelemetry) != 0;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static string CreatePrivateTempDirectory(string prefix)
@@ -802,7 +826,7 @@ public sealed class AiHarnessCanaryInspector
             }
         }
 
-        var exts = OperatingSystem.IsWindows() ? new[] { ".exe", ".cmd", ".bat", ".ps1", "" } : new[] { "" };
+        var exts = OperatingSystem.IsWindows() ? new[] { ".exe", ".cmd", ".bat", "" } : new[] { "" };
         var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         foreach (var rawDir in searchDirs)
         {

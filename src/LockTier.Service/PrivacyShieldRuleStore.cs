@@ -228,7 +228,9 @@ public sealed class PrivacyShieldRuleStore
                 return false;
             }
 
-            var reader = new Utf8JsonReader(buffer.AsSpan(0, totalRead), isFinalBlock: totalRead < buffer.Length, state: default);
+            // Skip optional UTF-8 BOM (0xEF 0xBB 0xBF) on uncompressed JSON files.
+            var startOffset = totalRead >= 3 && buffer[0] == 0xEF && buffer[1] == 0xBB && buffer[2] == 0xBF ? 3 : 0;
+            var reader = new Utf8JsonReader(buffer.AsSpan(startOffset, totalRead - startOffset), isFinalBlock: totalRead < buffer.Length, state: default);
             if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray)
             {
                 return false;
@@ -239,14 +241,16 @@ public sealed class PrivacyShieldRuleStore
                 return false;
             }
 
+            var hasValidDomain = false;
             while (reader.Read())
             {
                 if (reader.TokenType == JsonTokenType.PropertyName &&
                     reader.ValueTextEquals("domain"u8))
                 {
-                    return reader.Read() &&
-                           reader.TokenType == JsonTokenType.String &&
-                           !string.IsNullOrWhiteSpace(reader.GetString());
+                    hasValidDomain = reader.Read() &&
+                                     reader.TokenType == JsonTokenType.String &&
+                                     !string.IsNullOrWhiteSpace(reader.GetString());
+                    break;
                 }
 
                 if (reader.TokenType == JsonTokenType.EndObject)
@@ -255,7 +259,22 @@ public sealed class PrivacyShieldRuleStore
                 }
             }
 
-            return false;
+            if (!hasValidDomain)
+            {
+                return false;
+            }
+
+            // For GZip archives, drain the stream in a tiny 16 KB buffer to EOF so GZip CRC32/ISIZE
+            // trailer verification catches truncated/corrupt files without allocating the rule list.
+            if (isGzip)
+            {
+                var drain = new byte[16 * 1024];
+                while (dataStream.Read(drain, 0, drain.Length) > 0)
+                {
+                }
+            }
+
+            return true;
         }
         catch (Exception exception) when (exception is
                      IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
