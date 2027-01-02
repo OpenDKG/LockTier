@@ -345,8 +345,21 @@ public sealed class AvaloniaUserInteraction(Func<Window?> ownerProvider) : IUser
         try
         {
             var normalized = Path.GetFullPath(fullPath);
-            var updateRoot = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "LockTier-Update"))
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            var settingsDir = Path.GetDirectoryName(Path.GetFullPath(new UpdateSettingsStore().SettingsPath));
+            if (string.IsNullOrWhiteSpace(settingsDir))
+            {
+                return false;
+            }
+
+            var updatesDir = Path.GetFullPath(Path.Combine(settingsDir, "updates"));
+            if (LockTier.Contracts.PathSafety.IsReparsePointInPath(settingsDir) ||
+                LockTier.Contracts.PathSafety.IsReparsePointInPath(updatesDir) ||
+                LockTier.Contracts.PathSafety.IsReparsePointInPath(normalized))
+            {
+                return false;
+            }
+
+            var updateRoot = updatesDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
             var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
                 ? StringComparison.OrdinalIgnoreCase
                 : StringComparison.Ordinal;

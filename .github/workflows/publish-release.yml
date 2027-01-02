@@ -91,12 +91,13 @@ jobs:
       - name: Checkout verified tag commit for bootstrap scripts
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: ${{ steps.verify.outputs.run_sha }}
+          ref: ${{ steps.meta.outputs.run_sha }}
           persist-credentials: false
       - name: Download verified release artifacts and publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_ID: ${{ inputs.run_id }}
+          RUN_SHA: ${{ steps.meta.outputs.run_sha }}
           TAG: ${{ inputs.tag }}
           TITLE: ${{ inputs.title }}
           NOTES: ${{ inputs.notes }}
@@ -111,6 +112,10 @@ jobs:
 
           find /tmp/raw -type f \( -name '*.exe' -o -name '*.zip' -o -name '*.deb' -o -name '*.tar.gz' -o -name '*.cdx.json' -o -name 'SOURCE-COMMIT.txt' \) -exec cp -f {} /tmp/stage/ \;
           # Pin all 4 official installer bootstrap scripts inside the signed SHA256SUMS.txt & release assets (BUG-01).
+          if [ "$(git rev-parse HEAD)" != "$RUN_SHA" ]; then
+            echo "Refusing to publish: checked out HEAD $(git rev-parse HEAD) does not match verified RUN_SHA $RUN_SHA" >&2
+            exit 1
+          fi
           for s in install-from-github.ps1 install-from-github.sh install-cli.ps1 install-cli.sh; do
             if [ ! -f "scripts/$s" ]; then
               echo "Refusing to publish: missing required bootstrap script scripts/$s" >&2

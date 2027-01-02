@@ -24,7 +24,15 @@ public sealed class AvaloniaShellActions(Action shutdown) : IShellActions
         var startInfo = new ProcessStartInfo("/bin/sh") { UseShellExecute = false, CreateNoWindow = true };
         startInfo.ArgumentList.Add("-c");
         startInfo.ArgumentList.Add(command);
-        Process.Start(startInfo)?.Dispose();
+        try
+        {
+            Process.Start(startInfo)?.Dispose();
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            StartupLog.Write("shell", ex);
+        }
+
         shutdown();
     }
 

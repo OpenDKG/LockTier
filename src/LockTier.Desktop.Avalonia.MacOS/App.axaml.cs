@@ -286,20 +286,37 @@ public partial class App : Application
     {
         _ = Task.Run(async () =>
         {
-            try
+            int[] retryDelaysSec = [0, 5, 10, 20];
+            for (var attempt = 0; attempt < retryDelaysSec.Length; attempt++)
             {
-                var result = await recovery.CaptureAsync(CancellationToken.None).ConfigureAwait(false);
-                if (result.Status is not (NetworkRecoveryStatus.Succeeded or NetworkRecoveryStatus.AlreadyCaptured))
+                if (retryDelaysSec[attempt] > 0)
                 {
-                    StartupLog.Write(
-                        "recovery",
-                        $"Recovery baseline not saved: {result.Status}. " + NetworkRecoveryText.Problems(result.Problems));
+                    await Task.Delay(TimeSpan.FromSeconds(retryDelaysSec[attempt])).ConfigureAwait(false);
                 }
-            }
-            catch (Exception exception) when (exception is
-                         InvalidOperationException or UnauthorizedAccessException or IOException)
-            {
-                StartupLog.Write("recovery", $"Recovery baseline request failed: {exception.Message}");
+
+                try
+                {
+                    var result = await recovery.CaptureAsync(CancellationToken.None).ConfigureAwait(false);
+                    if (result.Status is NetworkRecoveryStatus.Succeeded or NetworkRecoveryStatus.AlreadyCaptured)
+                    {
+                        return;
+                    }
+
+                    if (attempt == retryDelaysSec.Length - 1)
+                    {
+                        StartupLog.Write(
+                            "recovery",
+                            $"Recovery baseline not saved: {result.Status}. " + NetworkRecoveryText.Problems(result.Problems));
+                    }
+                }
+                catch (Exception exception) when (exception is
+                             InvalidOperationException or UnauthorizedAccessException or IOException or TimeoutException)
+                {
+                    if (attempt == retryDelaysSec.Length - 1)
+                    {
+                        StartupLog.Write("recovery", $"Recovery baseline request failed: {exception.Message}");
+                    }
+                }
             }
         });
     }

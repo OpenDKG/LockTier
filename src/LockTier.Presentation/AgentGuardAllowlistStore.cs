@@ -539,14 +539,21 @@ public sealed class AgentGuardAllowlistStore
             return false;
         }
 
-        var snap = Load();
-        var keys = snap.ResolvedEventKeys.ToList();
-        if (!keys.Contains(eventKey.Trim(), StringComparer.OrdinalIgnoreCase))
+        lock (_mutationLock)
         {
-            keys.Add(eventKey.Trim());
-        }
+            if (!TryReadSnapshotFromPath(_filePath, out var snap))
+            {
+                return false;
+            }
 
-        return Save(snap with { ResolvedEventKeys = keys });
+            var keys = snap.ResolvedEventKeys.ToList();
+            if (!keys.Contains(eventKey.Trim(), StringComparer.OrdinalIgnoreCase))
+            {
+                keys.Add(eventKey.Trim());
+            }
+
+            return Save(snap with { ResolvedEventKeys = keys });
+        }
     }
 
     public bool IsCommandAllowed(string? command, string? ruleId, string? agent = null)
