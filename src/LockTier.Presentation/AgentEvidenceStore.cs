@@ -144,7 +144,7 @@ public sealed class AgentEvidenceStore
         }
     }
 
-    private const long MaxTailReadBytes = 2L * 1024 * 1024;
+    private const long MaxTailReadBytes = 8L * 1024 * 1024;
     private const int MaxSeenCallTimestamps = 4096;
 
     private static List<AgentEvidenceEvent> ReadTailEvents(string path, long fileLength, int maxEvents)

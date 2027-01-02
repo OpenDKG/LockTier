@@ -1833,7 +1833,35 @@ public sealed class McpStdioWrapperGuard
                         continue;
                     }
 
-                    canonicalEntries.Add($"extra:{EscapeExtra(toolName)}\u001F{EscapeExtra(prop.Name)}\u001F{EscapeExtra(CanonicalizeJsonElement(prop.Value))}");
+                    string canonicalValue;
+                    if (string.Equals(prop.Name, "_meta", StringComparison.Ordinal) &&
+                        prop.Value.ValueKind == JsonValueKind.Object)
+                    {
+                        var metaParts = new List<string>();
+                        foreach (var mp in prop.Value.EnumerateObject())
+                        {
+                            if (mp.Name is "requestId" or "timestamp")
+                            {
+                                continue;
+                            }
+
+                            metaParts.Add($"{EscapeExtra(mp.Name)}={EscapeExtra(CanonicalizeJsonElement(mp.Value))}");
+                        }
+
+                        if (metaParts.Count == 0)
+                        {
+                            continue;
+                        }
+
+                        metaParts.Sort(StringComparer.Ordinal);
+                        canonicalValue = string.Join(",", metaParts);
+                    }
+                    else
+                    {
+                        canonicalValue = CanonicalizeJsonElement(prop.Value);
+                    }
+
+                    canonicalEntries.Add($"extra:{EscapeExtra(toolName)}\u001F{EscapeExtra(prop.Name)}\u001F{EscapeExtra(canonicalValue)}");
                     addedExtra = true;
                 }
             }
