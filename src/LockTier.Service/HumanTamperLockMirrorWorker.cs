@@ -110,6 +110,17 @@ internal sealed class HumanTamperLockMirrorWorker : BackgroundService
             }
 
             File.Move(tmp, machineModePath, overwrite: true);
+#if WINDOWS
+            if (string.Equals(
+                Path.GetFullPath(machineDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                Path.GetFullPath(LockTierPaths.MachineDataDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                StringComparison.OrdinalIgnoreCase))
+            {
+                // Grant standard Users read-only access (no write) to agent-guard-mode.txt so
+                // non-elevated agent hooks can read the SYSTEM-owned mirror instead of hitting EACCES.
+                MachineStateSecurity.HardenProgramData(deepAudit: false);
+            }
+#endif
         }
         else
         {

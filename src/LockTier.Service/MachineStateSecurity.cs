@@ -97,6 +97,7 @@ internal static class MachineStateSecurity
     [
         "managed-policy.json",
         "license.key",
+        "agent-guard-mode.txt",
     ];
 
     private static readonly HashSet<string> UserReadableProgramDataFileSet =
