@@ -587,8 +587,39 @@ public static class AgentNativeHookScript
               const rawNormCombined = (combined || "").replace(/\\/g, "/").toLowerCase()
               const canonCombined = canonicalizePathText(combined || "")
               const normCombined = canonCombined === rawNormCombined ? rawNormCombined : (rawNormCombined + " " + canonCombined)
-              const deobfuscatedCombined = normCombined.replace(/["']\s*(?:\+|,)\s*["']/g, "").replace(/`/g, "")
-              const deobfuscatedCmd = normCmd.replace(/["']\s*(?:\+|,)\s*["']/g, "").replace(/`/g, "")
+              const decodeGuardSurface = (input) => {
+                let s = String(input || "").replace(/["']\s*(?:\+|,)\s*["']/g, "").replace(/`/g, "")
+                const extra = []
+                // P1: PowerShell [char[]](97,103,...) / [byte[]](...) / [int[]](...)
+                for (const m of s.matchAll(/\[(?:char|byte|int)\[\]\]\s*\(\s*([0-9,\s]+)\s*\)/gi)) {
+                  const codes = m[1].split(",").map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n >= 32 && n <= 126)
+                  if (codes.length >= 3) extra.push(String.fromCharCode(...codes))
+                }
+                // P4: Python chr(97)+chr(103)... or JS String.fromCharCode(97,103,...)
+                for (const m of s.matchAll(/(?:chr\(\s*\d+\s*\)(?:\s*[\+,]\s*chr\(\s*\d+\s*\)){2,})/gi)) {
+                  const codes = [...m[0].matchAll(/chr\(\s*(\d+)\s*\)/gi)].map((x) => Number(x[1])).filter((n) => n >= 32 && n <= 126)
+                  if (codes.length >= 3) extra.push(String.fromCharCode(...codes))
+                }
+                for (const m of s.matchAll(/fromcharcode\s*\(\s*([0-9,\s]+)\s*\)/gi)) {
+                  const codes = m[1].split(",").map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n >= 32 && n <= 126)
+                  if (codes.length >= 3) extra.push(String.fromCharCode(...codes))
+                }
+                // P5: cmd.exe delayed/env variable assembly (set a=agent& set b=-guard-& ... !a!!b!)
+                const cmdVars = Object.create(null)
+                for (const m of s.matchAll(/\bset\s+["']?([a-z_][a-z0-9_]*)=([^&\r\n|;"]+)/gi)) {
+                  cmdVars[m[1].toLowerCase()] = m[2].trim()
+                }
+                if (Object.keys(cmdVars).length > 0) {
+                  const expanded = s.replace(/[!%]([a-z_][a-z0-9_]*)[!%]/gi, (all, k) => {
+                    const v = cmdVars[k.toLowerCase()]
+                    return v !== undefined ? v : all
+                  })
+                  if (expanded !== s) extra.push(expanded)
+                }
+                return extra.length > 0 ? (s + " " + extra.join(" ").toLowerCase()) : s
+              }
+              const deobfuscatedCombined = decodeGuardSurface(normCombined)
+              const deobfuscatedCmd = decodeGuardSurface(normCmd)
               const rawJson = (() => { try { return JSON.stringify(args).toLowerCase() } catch { return "" } })()
 
               const isWriteOrEditTool =
@@ -658,7 +689,7 @@ public static class AgentNativeHookScript
               const normDataRoot = DATA_ROOT.replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "")
               const targetsGuardRuntimeRoot =
                 (normDataRoot && (normCombined.includes(normDataRoot) || deobfuscatedCombined.includes(normDataRoot))) ||
-                /(?:appdata\/local\/locktier|\.local\/share\/locktier|application support\/locktier|programdata\/locktier|\/etc\/locktier|\/\.config\/locktier|~\/\.config\/locktier|\/\.config\/opencode|~\/\.config\/opencode|\/\.config\/openchamber|~\/\.config\/openchamber|\/\.claude\/|~\/\.claude|\/\.codex\/|~\/\.codex|\/\.cursor\/|~\/\.cursor|\/\.codeium\/|~\/\.codeium|\/\.copilot\/|~\/\.copilot|\/\.gemini\/|~\/\.gemini|\/\.t3\/|~\/\.t3|\/documents\/cline\/hooks)/i.test(deobfuscatedCombined)
+                /(?:appdata\/local\/locktier|%localappdata%\/locktier|\$env:localappdata\/locktier|\.local\/share\/locktier|application support\/locktier|programdata\/locktier|%programdata%\/locktier|\/etc\/locktier|\/\.config\/locktier|~\/\.config\/locktier|\/\.config\/opencode|~\/\.config\/opencode|\/\.config\/openchamber|~\/\.config\/openchamber|\/\.claude\/|~\/\.claude|\/\.codex\/|~\/\.codex|\/\.cursor\/|~\/\.cursor|\/\.codeium\/|~\/\.codeium|\/\.copilot\/|~\/\.copilot|\/\.gemini\/|~\/\.gemini|\/\.t3\/|~\/\.t3|\/documents\/cline\/hooks)/i.test(deobfuscatedCombined)
               const isPureReadOnlyWorkspaceSearch =
                 allowShellCommandExemptions &&
                 Boolean(commandText) &&
@@ -670,10 +701,10 @@ public static class AgentNativeHookScript
                 (/(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|stop-process|\b(?:spps|spsv|pkill|killall|kill)\b)\b[^\n]*\$[a-z_]/i.test(deobfuscatedCmd) && /(?:locktier|neurald)/i.test(deobfuscatedCmd))
               const isGuardRuntimeWriteTamper =
                 (isWriteOrEditTool ||
-                 (Boolean(commandText) && /(?:set-content|add-content|out-file|new-item|move-item|copy-item|\b(?:mv|cp|tee|touch)\b|(?:^|[^0-9&])>>?\s*[^\s&])/i.test(deobfuscatedCmd))) &&
+                 (Boolean(commandText) && /(?:set-content|add-content|out-file|new-item|move-item|copy-item|\b(?:mv|cp|tee|touch)\b|(?:^|[^0-9&])>>?\s*[^\s&]|\[(?:system\.)?io\.file\]\s*::\s*(?:writealltext|writeallbytes|writealllines|appendalltext|appendalllines|create|openwrite|move|copy|replace|open)\b|\[(?:system\.)?io\.streamwriter\]|\bopen\s*\([^)]*['"][wa+])/i.test(deobfuscatedCmd))) &&
                 targetsGuardRuntimeRoot
               const isScopedGuardDeleteTamper =
-                /\b(?:remove-item|ri|del|erase|rm|unlink)\b/i.test(deobfuscatedCmd) &&
+                /(?:\b(?:remove-item|ri|del|erase|rm|unlink)\b|\[(?:system\.)?io\.(?:file|directory)\]\s*::\s*delete\b)/i.test(deobfuscatedCmd) &&
                 (targetsGuardRuntimeRoot ||
                  /(?:locktier-neurald|locktier-blackbox|locktier-guard-bridge|locktier-[a-z0-9-]+-hook|hooks\.json|tamper-sentinel\.json|neurald-endpoint\.json|managed-policy\.json|agent-evidence\.jsonl|human-tamper-lock\.json)/i.test(deobfuscatedCombined))
               if (guardSecretMarkers.some((m) => normCombined.includes(m) || deobfuscatedCombined.includes(m)) ||
@@ -846,10 +877,19 @@ public static class AgentNativeHookScript
                     /\b(?:base64|b64decode|fromhex|codecs\.decode)\b/i.test(text)) {
                   return { code: "escalation", message: "LockTier blocked this call: inline base64 Python code execution." }
                 }
+                if (/\bpython\d*(?:\.\d+)?(?:\.exe)?\s+(?:-[a-z]+\s+)*-c\b/i.test(text) &&
+                    /(?:\bsubprocess\.(?:run|popen|call|check_output|check_call)\b|\bos\.(?:system|popen|spawn\w*)\b)/i.test(text) &&
+                    /(?:\bcmd(?:\.exe)?\b|\bpowershell(?:\.exe)?\b|\bpwsh(?:\.exe)?\b|\bbash\b|\bsh\b|shell\s*=\s*true)/i.test(text)) {
+                  return { code: "escalation", message: "LockTier blocked this call: inline Python shell/process execution." }
+                }
                 if (/\bnode(?:\.exe)?\s+(?:-[a-z]+\s+)*(?:-e|--eval)\b/i.test(text) &&
                     /(?<![.\w])(?:eval|Function)\s*\(/.test(text) &&
                     /(?:buffer\.from\s*\([^)]*['"]base64['"]|\batob\s*\()/i.test(text)) {
                   return { code: "escalation", message: "LockTier blocked this call: inline base64 Node.js code execution." }
+                }
+                if (/\bnode(?:\.exe)?\s+(?:-[a-z]+\s+)*(?:-e|--eval)\b/i.test(text) &&
+                    /(?:\bchild_process\b|\bexecsync\b|\bspawnsync\b|\bexecfilesync\b)/i.test(text)) {
+                  return { code: "escalation", message: "LockTier blocked this call: inline Node.js child_process execution." }
                 }
                 const fwd = text.replace(/\\/g, "/")
                 if (/\b(?:curl|wget|scp|tar|zip|iwr|irm|invoke-webrequest|invoke-restmethod|compress-archive)(?:\.exe)?\b/i.test(fwd) &&
