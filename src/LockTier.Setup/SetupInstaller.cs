@@ -2483,9 +2483,47 @@ internal static class SetupInstaller
                 File.Move(source, destination, overwrite);
                 return;
             }
-            catch (IOException) when (attempt < 15)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                Thread.Sleep(1000);
+                // On Windows, replacing a running/mapped EXE or DLL (e.g. an elevated membridged.exe
+                // or a service binary still unloading) throws UnauthorizedAccessException or IOException.
+                // Renaming the in-use destination out of the way succeeds on NTFS when the caller owns
+                // the install directory, allowing the new verified binary to move into place cleanly.
+                if (overwrite && OperatingSystem.IsWindows() && File.Exists(destination) && attempt == 2)
+                {
+                    var displacedPath = destination + ".old-" + Guid.NewGuid().ToString("N")[..8];
+                    if (!StorageSafety.IsReparsePointInPath(destination) &&
+                        !StorageSafety.IsReparsePointInPath(displacedPath))
+                    {
+                        try
+                        {
+                            File.Move(destination, displacedPath, overwrite: false);
+                            File.Move(source, destination, overwrite: false);
+                            try { File.Delete(displacedPath); } catch { }
+                            return;
+                        }
+                        catch (Exception)
+                        {
+                            // Fall through to standard retry loop.
+                        }
+                    }
+                }
+
+                if (attempt >= 12)
+                {
+                    if (ex is UnauthorizedAccessException)
+                    {
+                        throw new UnauthorizedAccessException(
+                            $"Access denied while replacing '{Path.GetFileName(destination)}'. " +
+                            "A LockTier component may still be running with elevated privileges — " +
+                            "right-click LockTier-Setup.exe and select 'Run as administrator' to update.",
+                            ex);
+                    }
+
+                    throw;
+                }
+
+                Thread.Sleep(500);
             }
         }
     }
