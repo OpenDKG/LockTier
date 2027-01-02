@@ -42,7 +42,7 @@ query_control() {
 # marker lines only exist in our old postrm, never in the archive's unrelated `locktier` package.
 disarm_old_package_purge() {
     old_postrm=$(query_control --control-path locktier postrm 2>/dev/null) || return 0
-    [ -f "$old_postrm" ] || return 0
+    [ -f "$old_postrm" ] && [ ! -L "$old_postrm" ] || return 0
     # Our 0.53-era postrm prefixes every path with LOCKTIER_ROOT (packaging-test seam); the older
     # builds spell the paths out. Accept both, and nothing else.
     grep -Eq '^LOCKTIER_DATA_DIR=(\$LOCKTIER_ROOT)?/var/lib/locktier$' "$old_postrm" || return 0

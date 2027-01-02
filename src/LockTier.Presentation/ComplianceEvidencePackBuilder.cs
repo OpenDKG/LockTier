@@ -799,6 +799,17 @@ public static class ComplianceEvidencePackBuilder
 
         try
         {
+            if (StorageSafety.IsReparsePointInPath(zipPath))
+            {
+                return Fail("Refusing to verify compliance bundle through a symlink or reparse point.");
+            }
+
+            var zipInfo = new FileInfo(zipPath);
+            if (!zipInfo.Exists || zipInfo.Length <= 0 || zipInfo.Length > 16 * 1024 * 1024)
+            {
+                return Fail("Compliance bundle archive size is invalid or exceeds the 16 MiB verification cap.");
+            }
+
             using var archive = ZipFile.OpenRead(zipPath);
             if (archive.Entries.Count > MaxBundleEntries)
             {

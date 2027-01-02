@@ -266,6 +266,10 @@ final class FilterDataProvider: NEFilterDataProvider {
                 if map.count > 8192 { // safety net: forget flows whose close we never saw
                     let cutoff = now.addingTimeInterval(-60)
                     map = map.filter { $0.value > cutoff }
+                    if map.count > 8192 {
+                        map.removeAll(keepingCapacity: false)
+                        map[flow.identifier] = now
+                    }
                 }
                 return true
             }

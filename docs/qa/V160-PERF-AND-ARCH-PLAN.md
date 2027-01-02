@@ -38,3 +38,16 @@ This backlog captures the structural UI/performance/code-hygiene items identifie
 ### 2.3 Split God-Files & Migrate Hot-Path Regexes to `[GeneratedRegex]` (`#17a`, `#21`, `#27`)
 - **Targets:** `LockTierNeuralDashboardPageViewModel.cs` (5,017 LOC), `LockTierGatewayEngine.cs` (5,924 LOC), `AgentPaymentGuardEngine.cs` (5,531 LOC); hot-path regexes in `LocalDataProtectionGuard.cs`, `LockTierGatewayEngine.cs`, `SensitiveTextRedactor.cs`, `AiAgentConfigAuditScanner.cs`.
 - **Plan:** Split by cohesive domain services (no behavior changes) and convert `new Regex(..., RegexOptions.Compiled)` to source-generated `[GeneratedRegex]` to reduce startup JIT and heap overhead.
+
+## 3. Deferred Wave 6 Security Enhancements (Requires Dedicated Platform / Wordlist QA)
+
+### 3.1 BIP-39 Mnemonic Seed-Phrase DLP Detector
+- **Targets:** `LocalDataProtectionGuard.cs`, `SensitiveTextRedactor.cs`, `ClipboardClickFixGuard.cs`
+- **Plan:** Embed the canonical 2,048-word English BIP-39 wordlist and implement checksum-verified 12/15/18/21/24-word mnemonic detection (zero false positives on ordinary English prose).
+
+### 3.2 macOS Swift NetworkExtension Code-Signing & `LOCAL_PEERTOKEN` Verification
+- **Targets:** `macos/LockTierFilter/RuleTable.swift` (`EncryptedDnsBypassExemption`), `macos/LockTierFilter/EventSink.swift`, `macos/LockTierFilter/RuleStore.swift`, `src/LockTier.Infrastructure.Unix/Filter/FilterEventServer.cs`
+- **Plan:**
+  1. Validate `audit_token_t` via `SecCodeCopyGuestWithAttributes` + `SecCodeCheckValidity` (pinned Team IDs / designated requirements) for DoT/DoQ VPN exemptions and `filter.sock` peer authentication (`LOCAL_PEERTOKEN`).
+  2. Open `/Library/Application Support/LockTier/filter` via `O_DIRECTORY | O_NOFOLLOW` + `fstat` ownership check + `openat(..., O_NOFOLLOW)` for `rules.json`.
+  3. Verify on live signed macOS build with SIP enabled.

@@ -7,7 +7,10 @@ namespace LockTier.Service;
 
 public sealed class OwnedRuleIndex
 {
-    internal static readonly OwnedRuleIndex Empty = new(new Dictionary<string, OwnedRuleMatcher.CompiledRule[]>(StringComparer.OrdinalIgnoreCase));
+    internal static readonly StringComparer AppPathComparer =
+        OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+
+    internal static readonly OwnedRuleIndex Empty = new(new Dictionary<string, OwnedRuleMatcher.CompiledRule[]>(AppPathComparer));
 
     internal Dictionary<string, OwnedRuleMatcher.CompiledRule[]> ByAppPath { get; }
 
@@ -46,7 +49,7 @@ public static class OwnedRuleMatcher
             return OwnedRuleIndex.Empty;
         }
 
-        var buckets = new Dictionary<string, List<CompiledRule>>(StringComparer.OrdinalIgnoreCase);
+        var buckets = new Dictionary<string, List<CompiledRule>>(OwnedRuleIndex.AppPathComparer);
         foreach (var managed in rules)
         {
             if (!managed.Spec.Enabled || managed.State != RuleState.Applied)
@@ -75,7 +78,7 @@ public static class OwnedRuleMatcher
             return OwnedRuleIndex.Empty;
         }
 
-        var finalized = new Dictionary<string, CompiledRule[]>(buckets.Count, StringComparer.OrdinalIgnoreCase);
+        var finalized = new Dictionary<string, CompiledRule[]>(buckets.Count, OwnedRuleIndex.AppPathComparer);
         foreach (var (key, list) in buckets)
         {
             finalized[key] = list.ToArray();
@@ -197,13 +200,18 @@ public static class OwnedRuleMatcher
             foreach (var part in spec.RemotePorts.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
                 var range = part.Split('-', StringSplitOptions.TrimEntries);
-                if (range.Length == 1 && int.TryParse(range[0], out var single))
+                if (range.Length == 1 &&
+                    int.TryParse(range[0], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var single) &&
+                    single is >= 1 and <= 65535)
                 {
                     portList.Add(new PortRange(single, single));
                 }
                 else if (range.Length == 2 &&
-                         int.TryParse(range[0], out var from) &&
-                         int.TryParse(range[1], out var to))
+                         int.TryParse(range[0], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var from) &&
+                         int.TryParse(range[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var to) &&
+                         from is >= 1 and <= 65535 &&
+                         to is >= 1 and <= 65535 &&
+                         from <= to)
                 {
                     portList.Add(new PortRange(from, to));
                 }
@@ -235,7 +243,7 @@ public static class OwnedRuleMatcher
                 else if (IPAddress.TryParse(address, out var single))
                 {
                     exact ??= [];
-                    exact.Add(single);
+                    exact.Add(NormalizeAddress(single));
                 }
             }
         }
@@ -470,6 +478,9 @@ public static class OwnedRuleMatcher
         return false;
     }
 
+    private static IPAddress NormalizeAddress(IPAddress ip) =>
+        ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
+
     private static bool TryParseCidr(string value, out IPAddress network, out int prefix)
     {
         network = IPAddress.None;
@@ -481,11 +492,17 @@ public static class OwnedRuleMatcher
         }
 
         if (!IPAddress.TryParse(value[..slash], out var parsedNetwork) ||
-            !int.TryParse(value[(slash + 1)..], out prefix) ||
+            !int.TryParse(value[(slash + 1)..], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out prefix) ||
             prefix < 0 ||
             prefix > (parsedNetwork.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128))
         {
             return false;
+        }
+
+        if (parsedNetwork.IsIPv4MappedToIPv6 && prefix >= 96)
+        {
+            parsedNetwork = parsedNetwork.MapToIPv4();
+            prefix -= 96;
         }
 
         network = parsedNetwork;
@@ -494,6 +511,8 @@ public static class OwnedRuleMatcher
 
     private static bool IsInNetwork(IPAddress address, IPAddress network, int prefix)
     {
+        address = NormalizeAddress(address);
+        network = NormalizeAddress(network);
         if (address.AddressFamily != network.AddressFamily)
         {
             return false;
@@ -526,8 +545,8 @@ public static class OwnedRuleMatcher
         port = 0;
         var separator = endpoint.LastIndexOf(':');
         return separator >= 0 &&
-               int.TryParse(endpoint[(separator + 1)..], out port) &&
-               port is >= 0 and <= 65535;
+               int.TryParse(endpoint[(separator + 1)..], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out port) &&
+               port is >= 1 and <= 65535;
     }
 
     private static bool TryGetRemoteAddress(string endpoint, out IPAddress address)
@@ -538,7 +557,13 @@ public static class OwnedRuleMatcher
             return false;
         }
 
-        var value = endpoint;
+        var value = endpoint.Trim();
+        if (IPAddress.TryParse(value, out var bareParsed))
+        {
+            address = NormalizeAddress(bareParsed);
+            return true;
+        }
+
         if (value.StartsWith('['))
         {
             var closing = value.IndexOf(']');
@@ -563,7 +588,7 @@ public static class OwnedRuleMatcher
             return false;
         }
 
-        address = parsed;
+        address = NormalizeAddress(parsed);
         return true;
     }
 }

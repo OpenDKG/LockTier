@@ -73,6 +73,8 @@ VERSION=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$ROOT/Directory.Build.p
 VERSION=${VERSION:-0.0.0}
 EXPLICIT_BUILD="${LOCKTIER_BUILD:-}"
 BUILD=${LOCKTIER_BUILD:-1}
+[[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){1,3}(-[A-Za-z0-9.]+)?$ ]] || die "invalid VERSION '$VERSION'"
+[[ "$BUILD" =~ ^[0-9]+(\.[0-9]+)*$ ]] || die "invalid BUILD '$BUILD'"
 
 is_macho() { # Mach-O or fat magic: feedface/feedfacf (thin), cefaedfe/cffaedfe (swapped), cafebabe (fat)
   local magic

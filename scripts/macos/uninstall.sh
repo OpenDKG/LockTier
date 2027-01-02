@@ -24,22 +24,33 @@ pkill -TERM -x LockTier 2>/dev/null || true
 pkill -TERM -x locktier-neurald 2>/dev/null || true
 sleep 1
 
+is_safe_path() {
+    local p="$1"
+    [[ -n "$p" && "$p" == /* ]] || return 1
+    while [[ "$p" != "/" && -n "$p" ]]; do
+        [[ ! -L "$p" ]] || return 1
+        p="${p%/*}"
+        [[ -n "$p" ]] || p="/"
+    done
+    return 0
+}
+
 echo "[LockTier] Step 3/5: Uninstalling launchd service and restoring DNS..."
-if [[ -x "$HELPER_DAEMON" ]]; then
+if is_safe_path "$HELPER_DAEMON" && [[ -x "$HELPER_DAEMON" ]]; then
     sudo "$HELPER_DAEMON" --uninstall-service || true
-elif [[ -x "$BUNDLED_DAEMON_MACOS" ]]; then
+elif is_safe_path "$BUNDLED_DAEMON_MACOS" && [[ -x "$BUNDLED_DAEMON_MACOS" ]]; then
     sudo "$BUNDLED_DAEMON_MACOS" --uninstall-service || true
-elif [[ -x "$BUNDLED_DAEMON_LEGACY" ]]; then
+elif is_safe_path "$BUNDLED_DAEMON_LEGACY" && [[ -x "$BUNDLED_DAEMON_LEGACY" ]]; then
     sudo "$BUNDLED_DAEMON_LEGACY" --uninstall-service || true
 fi
 
 echo "[LockTier] Step 4/5: Deactivating LockTierFilter NetworkExtension..."
-if [[ -x "$SYSEXT_HELPER" ]]; then
+if is_safe_path "$SYSEXT_HELPER" && [[ -x "$SYSEXT_HELPER" ]]; then
     "$SYSEXT_HELPER" deactivate || true
 fi
 
 echo "[LockTier] Step 5/5: Removing application bundle (if present)..."
-if [[ -n "$APP_BUNDLE" && "$APP_BUNDLE" != "/" && "$APP_BUNDLE" == *.app && ! -L "$APP_BUNDLE" && -d "$APP_BUNDLE" && "${LOCKTIER_KEEP_APP:-0}" != "1" ]]; then
+if is_safe_path "$APP_BUNDLE" && [[ "$APP_BUNDLE" == "/Applications/LockTier.app" || "$APP_BUNDLE" == "$HOME/Applications/LockTier.app" || "${LOCKTIER_ALLOW_CUSTOM_APP_BUNDLE:-0}" == "1" ]] && [[ "$APP_BUNDLE" != "/" && "$APP_BUNDLE" == *.app && -d "$APP_BUNDLE" && "${LOCKTIER_KEEP_APP:-0}" != "1" ]]; then
     sudo rm -rf -- "$APP_BUNDLE"
 fi
 
