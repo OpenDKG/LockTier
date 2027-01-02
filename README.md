@@ -12,6 +12,7 @@
 · [Capability & Boundary Matrix](docs/CAPABILITY_MATRIX.md)
 · [Security Model](docs/SECURITY_MODEL.md)
 · [2-Page Trust Pack](docs/TRUST_PACK.md)
+· [Non-Sub-Processor Memo](docs/NON_SUBPROCESSOR_MEMO.md)
 · [Security Audit](docs/AUDIT.md)
 · [Enterprise](https://opendkg.org/locktier/enterprise.html)
 · [Security Policy (CRA Art. 24)](SECURITY.md)
@@ -25,6 +26,8 @@
 All official installers and package manifests verify `SHA256SUMS.txt` + ECDSA P-256 `SHA256SUMS.txt.sig` (bound to the release tag) or GPG-signed APT metadata before installing. Desktop packages share a single bundled `.NET 10` runtime (40–55% smaller packages), while headless `locktier-cli-*` builds remain standalone single-file binaries — no pre-installed .NET, Python, Node.js, account, or heavy local servers required.
 
 ### Official Package Managers (APT, Homebrew & Scoop)
+
+> **Local / Ready-to-Submit Packaging (`v1.5.7`):** Ready-to-submit WinGet manifests (`1.5.7`, verified `LockTier-Setup.exe` SHA-256) live in [`packaging/winget/OpenDKG.LockTier/`](packaging/winget/OpenDKG.LockTier/) and an Arch AUR `locktier-bin` `PKGBUILD` + `.SRCINFO` (verified `locktier-cli-linux-x64.tar.gz` SHA-256) lives in [`packaging/aur/locktier-bin/`](packaging/aur/locktier-bin/). These are local packaging manifests ready for upstream submission — not yet merged into `microsoft/winget-pkgs` or published on AUR.
 
 ```bash
 # Debian / Ubuntu amd64 — Official GPG-signed APT repository (OpenDKG/locktier-apt)
@@ -79,7 +82,7 @@ installer="$(curl -fsSL https://raw.githubusercontent.com/OpenDKG/LockTier/v1.5.
 
 ![LockTier Dashboard in LockTier Glass Dark: live sockets, system-wide throughput and local-only counters](docs/assets/screenshots/locktier-glass-dark-full.png)
 
-LockTier is a local-first network monitor, OS firewall policy manager, Dual-Specialist ONNX behavioral AI shield, AI harness privacy guard, and AI coding-agent security console for **Windows, Linux, macOS, and Headless CLI**. It manages only its own named rules (`LockTier::{id}::{OUT|IN}`) in the built-in OS firewall (`WFP`, `nftables`/eBPF, `LockTierFilter / NetworkExtension`), runs with zero analytics telemetry and all cloud sharing / Edge Judge features **OFF by default**, and complements — rather than replaces — Windows Defender or existing kernel EDR. Heavy third-party **Blackbox** and **OriginTrail DKG v10** nodes are **never** installed automatically in any profile and remain strictly opt-in.
+LockTier is a local-first network monitor, OS firewall policy manager, Dual-Specialist ONNX behavioral AI shield, AI harness privacy guard, and AI coding-agent security console for **Windows, Linux, macOS, and Headless CLI**. It manages only its own named rules (`LockTier::{id}::{OUT|IN}`) in the built-in OS firewall (`WFP`, `nftables`/eBPF, `LockTierFilter / NetworkExtension`), runs with zero analytics telemetry and all cloud sharing / Edge Judge features **OFF by default**, and complements — rather than replaces — Windows Defender or existing kernel EDR. Heavy local **Blackbox** and **OriginTrail DKG v10** nodes are **never** auto-installed in any profile; the **Full Install** includes lightweight, toggleable **Blackbox** & **OriginTrail DKG** thin-relays through LockTier Guard with **zero heavy local servers** (toggled ON/OFF anytime in **Agent Dashboard**), while **Partial**, **Slim**, and `--profile ai-only` omit them.
 
 ---
 
@@ -89,7 +92,7 @@ LockTier is a local-first network monitor, OS firewall policy manager, Dual-Spec
 |---|---|---|
 | **01 · OS Outbound Firewall** | Per-app TCP/UDP IPv4/IPv6 visibility & LockTier-owned OS rules (`WFP`, `nftables`/eBPF, `LockTierFilter / NetworkExtension`) | Offline GEO country attribution, read-back verified owned rules, opt-in/Strict port `853` DoT/DoQ bypass block, never touches unrelated firewall policies *(omitted cleanly in `--profile ai-only`)* |
 | **02 · Privacy Shield DNS & AI Telemetry** | Loopback DNS filter (`127.0.0.1:53` & `[::1]:53`) with DoH (`1.1.1.1` / `9.9.9.9`), 8 blocklists & **`AiTelemetry` category** | Blocks curated third-party AI coding tracker domains while preserving inference/auth endpoints (incl. Devin Desktop), auto-defers to 11 active corporate/personal VPNs, and offers 1-click reversible vendor opt-out flags |
-| **03 · LockTier Guard Intelligence** | ECDSA P-256 signed `~394 KB` Bloom filter (`328,900+` IOCs) + **17** signed Runtime Shields | `~0.01 ms` local RAM checks, exact-apex multi-tenant phishing shield, zero persistent device ID, full Strict Offline Mode (`LOCKTIER_OFFLINE=1`) |
+| **03 · LockTier Guard Intelligence** | ECDSA P-256 signed `~394 KB` Bloom filter (`328,900+` IOCs, distilled from `581k+` tracked Observatory threats) + **17** signed Runtime Shields | `~0.01 ms` local RAM checks, exact-apex multi-tenant phishing shield, zero persistent device ID, full Strict Offline Mode (`LOCKTIER_OFFLINE=1`) |
 | **04 · 2-Way DLP, `scan-org` & Deep Scanner** | Secret, private-key, PII, **`LT-AI-001..011`**, **OWASP `ASI01–ASI10` / `MCP01–MCP10`** & zero-key file/dependency scanning | Zero-privilege `scan-org`, `scan-secrets`, `scan-mcp`, `scan-extensions`, `scan-file` (`YARA-X` + static PE/ELF/Mach-O + lazy-loaded `EMBER2024` ONNX + `CIRCL NSRL` + OS AV), `scan-deps` (`OSV.dev`), `inspect` Canary CLI, plus k-anonymity `breach-check` |
 | **05 · AI Gateway, MCP Streamable HTTP & Payment Guard** | Loopback LLM & MCP Streamable HTTP (`--mcp-http`) reverse proxy (`locktier gateway`) + non-custodial multi-rail payment guard | `--redact` 2-Way DLP (incl. SSE streams & keep-alive), `Origin`/`MCP-Protocol-Version`/`Mcp-Session-Id` & `tools/list` SHA-256 pinning, OAuth `/.well-known/*` SSRF guard, local `HTTP 204` telemetry sinkhole & `HTTP 403` `/device_check_token`, `x402` / `ERC-8183` / `Stripe MPP` caps (zero key custody) |
 | **06 · 24/7 Service Anti-Ransomware, WORM & ETW Recon** | Service-hosted (`LockTier.Service` / `locktierd`) mass-rename/canary & WORM guards + Windows ETW Local Recon Sentinel + ARTEX/AOF webshell guard | Runs 24/7 over hardened IPC (`runtimeGuards.*`) with `openat`/`CreateFileW` handle safety & UNC/Net-NTLMv2 blocking; Block-mode Windows Restart Manager containment; Windows ETW (`Kernel-Registry`, `WMI-Activity`, `DNS-Client`) advisory recon-burst detection |
@@ -187,7 +190,7 @@ Full CLI flags, exit codes, and gateway configuration: **[docs/CLI_AND_GATEWAY.m
 - **Privacy Shield & AI Harness Privacy:** A fresh install turns it on with the Balanced profile and seven default catalogued sources (plus **`AiTelemetry`** third-party AI tracker hosts, while protecting inference/auth endpoints including Devin Desktop and deferring automatically to 11 active VPN clients) and points active network adapters' DNS at the local resolver (`127.0.0.1` and `[::1]`). Selecting `Strict` auto-enables all catalogued sources (including port `853` DoT/DoQ bypass block, without blocking `UDP 443`). Note that third-party blocklist feeds are fetched directly by LockTier and the original feeds can set their own terms (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Reversible 1-click vendor opt-out flags, passive Binary Watch, and `locktier inspect` never install a global MITM Root CA and never break IDE updates. See [docs/PRIVACY_SHIELD.md](docs/PRIVACY_SHIELD.md) and [docs/AI_HARNESS_PRIVACY.md](docs/AI_HARNESS_PRIVACY.md).
 - **Native AI Agent Guard (Zero-Python):** Managed Node.js / PowerShell / POSIX sh hooks across all **12 harnesses** (`Block` / `Audit` / `Off`, protected paths, inline DLP, payment guardrails, prompt-injection quarantine, and loopback `locktier-neurald`). Hooks default to **fail-open** for IDE availability (opt-in Strict Fail-Closed via UI or `LOCKTIER_GUARD_FAIL_CLOSED=1`); stdio `locktier mcp-wrap` is **fail-closed**.
 - **Honest UI status:** Do not equate a locally connected module with verified OS blocking — the Home headline says protected only with a verified OS result.
-- **Optional Integrations (Blackbox & OriginTrail DKG v10):** Never installed automatically in any profile. When the optional Blackbox dashboard's Python packages go missing, LockTier reinstalls them from a hash-locked list — **It does not do this on Intel Macs**: the pinned `cryptography` release has no Intel macOS build, and older releases that have one have published security advisories. See [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
+- **Optional Integrations (Blackbox & OriginTrail DKG v10):** Heavy local Blackbox/DKG nodes are **never** auto-installed in any profile. **Full Install** includes lightweight, toggleable **Blackbox** & **OriginTrail DKG** thin-relays through LockTier Guard with **zero heavy local servers** (toggled ON/OFF anytime in **Agent Dashboard**); **Partial**, **Slim**, and `--profile ai-only` omit them. When the optional Blackbox dashboard's Python packages go missing, LockTier reinstalls them from a hash-locked list — **It does not do this on Intel Macs**: the pinned `cryptography` release has no Intel macOS build, and older releases that have one have published security advisories. See [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
 
 ---
 
@@ -225,6 +228,7 @@ Across **22 consecutive internal hardening phases** (`118+` red-team, fuzzing, s
 - **[docs/AUDIT.md](docs/AUDIT.md)** — Executive security assurance summary and verified domains.
 - **[docs/CAPABILITY_MATRIX.md](docs/CAPABILITY_MATRIX.md)** — Honest three-tier matrix (*Deterministically Blocks* vs. *Warns / Audits* vs. *Requires OS / Container / Kernel Sandbox*).
 - **[docs/TRUST_PACK.md](docs/TRUST_PACK.md)** — 2-page SME, MSP, and regulated PoC procurement pack.
+- **[docs/NON_SUBPROCESSOR_MEMO.md](docs/NON_SUBPROCESSOR_MEMO.md)** — 2-page non-sub-processor architecture memo and pre-filled SIG Lite TPRM summary.
 - **[SECURITY.md](SECURITY.md)** — Coordinated vulnerability disclosure, supported versions, and EU CRA Article 24 Open-Source Software Steward policy.
 
 ---
@@ -235,7 +239,7 @@ Across **22 consecutive internal hardening phases** (`118+` red-team, fuzzing, s
 |---|---|
 | **Getting Started** | [Install & Package Managers](docs/INSTALL.md) · [AI Harness Privacy](docs/AI_HARNESS_PRIVACY.md) · [CLI & AI Gateway](docs/CLI_AND_GATEWAY.md) · [Linux Packaging](docs/LINUX_PACKAGING.md) · [Appearance & Themes](docs/APPEARANCE.md) · [Microsoft Store](docs/STORE.md) |
 | **Security & Privacy** | [Security Policy (CRA Art. 24)](SECURITY.md) · [Privacy Policy](PRIVACY.md) · [Security Model](docs/SECURITY_MODEL.md) · [Capability Matrix](docs/CAPABILITY_MATRIX.md) · [Privacy Shield DNS](docs/PRIVACY_SHIELD.md) · [Firewall & DNS Recovery](docs/FIREWALL_RECOVERY.md) · [Security Audit](docs/AUDIT.md) |
-| **Enterprise & Integrations** | [Enterprise Deployment](docs/ENTERPRISE_DEPLOYMENT.md) · [2-Page Trust Pack](docs/TRUST_PACK.md) · [Threat Intelligence](docs/THREAT_INTELLIGENCE.md) · [AI Analyst](docs/AI_ANALYST.md) · [Optional Integrations (DKG / Blackbox)](docs/INTEGRATIONS.md) · [DKG v10 Design](DESIGN.md) & [Demo](docs/DKG_V10_DEMO.md) |
+| **Enterprise & Integrations** | [Enterprise Deployment](docs/ENTERPRISE_DEPLOYMENT.md) · [2-Page Trust Pack](docs/TRUST_PACK.md) · [Non-Sub-Processor Memo](docs/NON_SUBPROCESSOR_MEMO.md) · [Threat Intelligence](docs/THREAT_INTELLIGENCE.md) · [AI Analyst](docs/AI_ANALYST.md) · [Optional Integrations (DKG / Blackbox)](docs/INTEGRATIONS.md) · [DKG v10 Design](DESIGN.md) & [Demo](docs/DKG_V10_DEMO.md) |
 | **Engineering & Legal** | [Architecture](docs/ARCHITECTURE.md) · [Overview](docs/LOCKTIER_OVERVIEW.md) · [Roadmap](docs/ROADMAP.md) · [Licensing](docs/LICENSING.md) · [Neural Model License](docs/NEURAL_MODEL_LICENSE.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) · [Contributing](CONTRIBUTING.md) · [Changelog](docs/CHANGELOG.md) |
 
 ---

@@ -26,7 +26,7 @@
               </StackPanel>
             </StackPanel>
 
-            <controls:LockTierSelectableTextBlock Text="LockTier is a local-first, 13-layer endpoint shield combining an OS Firewall, Privacy DNS, LockTier Guard (307k+ TUF-signed Bloom), LockTier Neural local CPU behavioral AI, AI agent &amp; MCP guard, ClickFix clipboard shield, Zero-Knowledge Agent Secret Vault, and headless AI Security Gateway — with zero telemetry by default."
+            <controls:LockTierSelectableTextBlock Text="LockTier is a local-first, 13-layer endpoint shield combining an OS Firewall, Privacy DNS, LockTier Guard (328,900+ TUF-signed Bloom in ~394 KB, distilled from 581k+ Observatory threats), LockTier Neural local CPU behavioral AI, AI agent &amp; MCP guard, ClickFix clipboard shield, Zero-Knowledge Agent Secret Vault, and headless AI Security Gateway — with zero telemetry by default."
                                                FontSize="12" Foreground="{DynamicResource LockTier.TextSecondary}" TextWrapping="Wrap" MaxWidth="760" HorizontalAlignment="Left" />
 
             <WrapPanel Orientation="Horizontal" Margin="0,4,0,0">
@@ -123,7 +123,7 @@
               </Border>
               <StackPanel VerticalAlignment="Center">
                 <controls:LockTierSelectableTextBlock Text="LockTier Guard Cloud Intelligence" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource LockTier.TextPrimary}" />
-                <controls:LockTierSelectableTextBlock Text="LockTierGuard Thin Relay · ~320 KB TUF-signed Bloom · 328,900+ indicators" FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" />
+                <controls:LockTierSelectableTextBlock Text="LockTierGuard Thin Relay · ~394 KB TUF-signed Bloom · 328,900+ indicators · distilled from 581k+ Observatory threats" FontSize="10.5" Foreground="{DynamicResource LockTier.TextMuted}" />
               </StackPanel>
             </StackPanel>
             <StackPanel Spacing="5">

@@ -1048,7 +1048,7 @@ internal sealed class SetupNativeWindow : IDisposable
             badgeText: "RECOMMENDED",
             badgeW: S(92),
             line1: "All 13 layers ON: Firewall, Privacy DNS, Guard Block, Device & Neural AI",
-            line2: "Includes AI Agent Guard + hooks for 11 coding agents & MCP Guard",
+            line2: "Includes AI Agent Guard + hooks for 12 coding agents & MCP Guard",
             meta: "All shields ON · ~45 MB");
 
         DrawProfileCard(

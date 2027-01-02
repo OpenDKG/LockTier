@@ -1,0 +1,26 @@
+# Maintainer: OpenDKG <contact@opendkg.org>
+pkgname=locktier-bin
+pkgver=1.5.7
+pkgrel=1
+pkgdesc="Local-first 13-layer firewall, .env secret vault, AI agent & MCP guard, and ClickFix shield"
+arch=('x86_64')
+url='https://opendkg.org/locktier/'
+license=('GPL-3.0-or-later')
+provides=('locktier')
+conflicts=('locktier')
+
+source_x86_64=("locktier-cli-${pkgver}-linux-x64.tar.gz::https://github.com/OpenDKG/LockTier/releases/download/v${pkgver}/locktier-cli-linux-x64.tar.gz")
+sha256sums_x86_64=('5154b00f2a7c29b9fdc634b643fed4aad18ab964a727b134105d149cd25f74f1')
+
+package() {
+  local bin
+  bin="$(find "${srcdir}" -type f -name locktier -perm /111 | head -n 1)"
+  if [[ -z "${bin}" ]]; then
+    bin="$(find "${srcdir}" -type f -name locktier | head -n 1)"
+  fi
+  if [[ -z "${bin}" ]]; then
+    echo "locktier binary not found in source archive" >&2
+    exit 1
+  fi
+  install -Dm755 "${bin}" "${pkgdir}/usr/bin/locktier"
+}

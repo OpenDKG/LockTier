@@ -1,0 +1,13 @@
+pkgbase = locktier-bin
+	pkgdesc = Local-first 13-layer firewall, .env secret vault, AI agent & MCP guard, and ClickFix shield
+	pkgver = 1.5.7
+	pkgrel = 1
+	url = https://opendkg.org/locktier/
+	arch = x86_64
+	license = GPL-3.0-or-later
+	provides = locktier
+	conflicts = locktier
+	source_x86_64 = locktier-cli-1.5.7-linux-x64.tar.gz::https://github.com/OpenDKG/LockTier/releases/download/v1.5.7/locktier-cli-linux-x64.tar.gz
+	sha256sums_x86_64 = 5154b00f2a7c29b9fdc634b643fed4aad18ab964a727b134105d149cd25f74f1
+
+pkgname = locktier-bin
