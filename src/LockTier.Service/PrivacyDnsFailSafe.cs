@@ -294,13 +294,35 @@ public static class PrivacyDnsFailSafe
             return false;
         }
 
+        if (LockTier.Contracts.PathSafety.IsReparsePointInPath(BackupPath))
+        {
+            LastError = "Refusing to write Privacy Shield DNS backup through a reparse point or symlink.";
+            return false;
+        }
+
         var backupLiteral = EscapePowerShellSingleQuoted(BackupPath);
         var script = $$"""
             $ErrorActionPreference = 'Stop'
             $backup = '{{backupLiteral}}'
             $directory = Split-Path -Parent $backup
-            New-Item -ItemType Directory -Force -Path $directory | Out-Null
-            if (-not (Test-Path -LiteralPath $backup)) {
+            if (Test-Path -LiteralPath $directory) {
+              $dirItem = Get-Item -LiteralPath $directory -Force
+              if ($dirItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw 'Refusing to write Privacy Shield DNS backup into a reparse-point directory.'
+              }
+            } else {
+              New-Item -ItemType Directory -Force -Path $directory | Out-Null
+            }
+            $dirItem = Get-Item -LiteralPath $directory -Force
+            if ($dirItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+              throw 'Refusing to write Privacy Shield DNS backup into a reparse-point directory.'
+            }
+            if (Test-Path -LiteralPath $backup) {
+              $backupItem = Get-Item -LiteralPath $backup -Force
+              if ($backupItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw 'Refusing to use a reparse-point Privacy Shield DNS backup file.'
+              }
+            } else {
               $entries = @(Get-DnsClientServerAddress | Where-Object { $_.AddressFamily -in 2,23 } | ForEach-Object {
                 [pscustomobject]@{
                   interfaceAlias = $_.InterfaceAlias
@@ -436,6 +458,7 @@ public static class PrivacyDnsFailSafe
                     }
                   }
                 }
+                Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
               }
             }
             if (-not $usable) {
@@ -445,9 +468,6 @@ public static class PrivacyDnsFailSafe
               }
             }
             ipconfig /flushdns | Out-Null
-            if (Test-Path -LiteralPath $backup) {
-              Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
-            }
             Write-Host "Privacy Shield DNS failsafe processed $($targets.Count) adapter(s)."
             """;
 

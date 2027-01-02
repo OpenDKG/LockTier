@@ -26,54 +26,115 @@ public static class PipeClientIdentity
     {
         ArgumentNullException.ThrowIfNull(pipe);
 
-        if (!GetNamedPipeClientProcessId(pipe, out var processId))
+        // Bind the client's security token directly to the pipe handle via
+        // ImpersonateNamedPipeClient + OpenThreadToken (eliminates PID-reuse TOCTOU).
+        using var pipeToken = TryOpenPipeClientToken(pipe);
+        if (pipeToken is not null)
         {
-            return (null, null, false);
-        }
-
-        using var process = OpenProcess(ProcessQueryLimitedInformation, false, processId);
-        if (process.IsInvalid)
-        {
-            return (null, null, false);
-        }
-
-        var imagePath = TryGetProcessImagePath(process);
-
-        // Prefer binding the client's security token directly to the pipe handle via
-        // ImpersonateNamedPipeClient + OpenThreadToken (eliminates PID-reuse TOCTOU),
-        // falling back to OpenProcessToken only if impersonation is disallowed.
-        SafeAccessTokenHandle? token = TryOpenPipeClientToken(pipe);
-        if (token is null && !OpenProcessToken(process, TokenQuery, out token))
-        {
-            return (null, imagePath, false);
-        }
-
-        using (token)
-        {
-            var isElevatedAdmin = IsTokenElevatedAdmin(token);
-            GetTokenInformation(token, TokenUserInformation, IntPtr.Zero, 0, out var required);
-            if (required <= 0)
+            var sid = TryGetTokenUserSid(pipeToken);
+            if (string.IsNullOrWhiteSpace(sid))
             {
-                return (null, imagePath, isElevatedAdmin);
+                return (null, null, false);
             }
 
-            var buffer = Marshal.AllocHGlobal(required);
-            try
+            var isElevatedAdmin = IsTokenElevatedAdmin(pipeToken);
+            string? imagePath = null;
+
+            if (GetNamedPipeClientProcessId(pipe, out var processId))
             {
-                if (!GetTokenInformation(token, TokenUserInformation, buffer, required, out _))
+                using var process = OpenProcess(ProcessQueryLimitedInformation, false, processId);
+                if (!process.IsInvalid)
                 {
-                    return (null, imagePath, isElevatedAdmin);
+                    // Verify the opened process's user SID matches the pipe-bound token's SID so a
+                    // recycled PID can never mismatch imagePath and token identity.
+                    var processSid = TryGetProcessUserSid(process);
+                    if (string.Equals(processSid, sid, StringComparison.OrdinalIgnoreCase))
+                    {
+                        imagePath = TryGetProcessImagePath(process);
+                    }
                 }
+            }
 
-                // TOKEN_USER { SID_AND_ATTRIBUTES { PSID Sid; DWORD Attributes; } }
-                var sidPointer = Marshal.ReadIntPtr(buffer);
-                var sid = sidPointer == IntPtr.Zero ? null : new SecurityIdentifier(sidPointer).Value;
-                return (sid, imagePath, isElevatedAdmin);
-            }
-            finally
+            return (sid, imagePath, isElevatedAdmin);
+        }
+
+        // Before the first byte is read from a newly connected pipe, ImpersonateNamedPipeClient
+        // returns ERROR_CANNOT_IMPERSONATE (1368). Bind both token and imagePath from the SAME
+        // open SafeProcessHandle, and double-check GetNamedPipeClientProcessId before AND after
+        // OpenProcess so a recycled PID cannot race between lookup and handle acquisition.
+        if (!GetNamedPipeClientProcessId(pipe, out var pidBefore))
+        {
+            return (null, null, false);
+        }
+
+        using var verifiedProcess = OpenProcess(ProcessQueryLimitedInformation, false, pidBefore);
+        if (verifiedProcess.IsInvalid)
+        {
+            return (null, null, false);
+        }
+
+        if (!GetNamedPipeClientProcessId(pipe, out var pidAfter) || pidAfter != pidBefore)
+        {
+            return (null, null, false);
+        }
+
+        if (!OpenProcessToken(verifiedProcess, TokenQuery, out var processToken))
+        {
+            processToken.Dispose();
+            return (null, null, false);
+        }
+
+        using (processToken)
+        {
+            var sid = TryGetTokenUserSid(processToken);
+            if (string.IsNullOrWhiteSpace(sid))
             {
-                Marshal.FreeHGlobal(buffer);
+                return (null, null, false);
             }
+
+            var isElevatedAdmin = IsTokenElevatedAdmin(processToken);
+            var imagePath = TryGetProcessImagePath(verifiedProcess);
+            return (sid, imagePath, isElevatedAdmin);
+        }
+    }
+
+    private static string? TryGetProcessUserSid(SafeProcessHandle process)
+    {
+        if (!OpenProcessToken(process, TokenQuery, out var processToken))
+        {
+            processToken.Dispose();
+            return null;
+        }
+
+        using (processToken)
+        {
+            return TryGetTokenUserSid(processToken);
+        }
+    }
+
+    private static string? TryGetTokenUserSid(SafeAccessTokenHandle token)
+    {
+        GetTokenInformation(token, TokenUserInformation, IntPtr.Zero, 0, out var required);
+        if (required <= 0)
+        {
+            return null;
+        }
+
+        var buffer = Marshal.AllocHGlobal(required);
+        try
+        {
+            if (!GetTokenInformation(token, TokenUserInformation, buffer, required, out _))
+            {
+                return null;
+            }
+
+            // TOKEN_USER { SID_AND_ATTRIBUTES { PSID Sid; DWORD Attributes; } }
+            var sidPointer = Marshal.ReadIntPtr(buffer);
+            return sidPointer == IntPtr.Zero ? null : new SecurityIdentifier(sidPointer).Value;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
         }
     }
 

@@ -2,6 +2,7 @@
 using System.Globalization;
 using System.Security;
 using System.Text;
+using LockTier.Contracts;
 using LockTier.Core.Protection;
 using LockTier.Infrastructure.MacOS.Dns;
 using LockTier.Infrastructure.MacOS.Filter;
@@ -322,7 +323,9 @@ public sealed class LaunchdServiceInstaller
         // Only run DNS restore when LockTier ownership evidence exists (a DNS backup file or
         // privacy-shield.json enabled/redirected) so uninstalling when Privacy Shield was never
         // active never touches third-party loopback resolvers (e.g. WARP 127.0.2.2).
-        if (HasLockTierDnsOwnershipEvidence(_options.DnsBackupPath, _options.MachineDataDirectory))
+        var dnsBackupSafe = !PathSafety.IsReparsePointInPath(_options.DnsBackupPath)
+            && (!File.Exists(_options.DnsBackupPath) || !Environment.IsPrivilegedProcess || PeerAuthorization.IsRootOwnedAndNonWritable(_options.DnsBackupPath));
+        if (dnsBackupSafe && HasLockTierDnsOwnershipEvidence(_options.DnsBackupPath, _options.MachineDataDirectory))
         {
             RestoreDns(_runner, _options.DnsBackupPath, output);
         }
@@ -332,7 +335,9 @@ public sealed class LaunchdServiceInstaller
         try
         {
             var rulesFile = Path.Combine(_options.MachineDataDirectory, "filter", "rules.json");
-            if (File.Exists(rulesFile))
+            if (File.Exists(rulesFile) &&
+                !PathSafety.IsReparsePointInPath(rulesFile) &&
+                (!Environment.IsPrivilegedProcess || PeerAuthorization.IsRootOwnedAndNonWritable(rulesFile)))
             {
                 var emptyTable = new FilterRuleTable
                 {
@@ -351,7 +356,9 @@ public sealed class LaunchdServiceInstaller
 
         try
         {
-            if (File.Exists(PidFilePath))
+            if (File.Exists(PidFilePath) &&
+                !PathSafety.IsReparsePointInPath(PidFilePath) &&
+                PeerAuthorization.IsRootOwnedAndNonWritable(PidFilePath))
             {
                 File.Delete(PidFilePath);
             }
@@ -404,19 +411,27 @@ public sealed class LaunchdServiceInstaller
     // only used here to undo a redirect when the daemon is removed.
     private static bool HasLockTierDnsOwnershipEvidence(string dnsBackupPath, string machineDataDirectory)
     {
-        if (File.Exists(dnsBackupPath))
+        const long maxSettingsBytes = 1024 * 1024;
+
+        if (File.Exists(dnsBackupPath) && !PathSafety.IsReparsePointInPath(dnsBackupPath))
         {
             return true;
         }
 
         var settingsPath = Path.Combine(machineDataDirectory, "privacy-shield.json");
-        if (!File.Exists(settingsPath))
+        if (!File.Exists(settingsPath) || PathSafety.IsReparsePointInPath(settingsPath))
         {
             return false;
         }
 
         try
         {
+            var settingsInfo = new FileInfo(settingsPath);
+            if (!settingsInfo.Exists || settingsInfo.Length <= 0 || settingsInfo.Length > maxSettingsBytes)
+            {
+                return false;
+            }
+
             using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(settingsPath));
             if (document.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object)
             {

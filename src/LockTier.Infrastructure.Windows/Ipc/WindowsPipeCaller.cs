@@ -257,6 +257,12 @@ public static class WindowsPipeCaller
             // .runtimeconfig.json, .deps.json, and hostfxr.dll.
             var isNonSingleFile = !isProtectedClientDir && IsNonSingleFileAppHost(fullClientPath);
             var requireFilePinningFingerprint = false;
+            var verifier = authenticodeVerifier ?? VerifyWindowsAuthenticodeWithPublisher;
+            var serviceExePath = Path.Combine(fullServiceDir, "LockTier.Service.exe");
+            var isProtectedServiceDir = isProtectedServiceDirOverride ?? IsProtectedInstallDirectory(fullServiceDir);
+            var serviceExeExists = isProtectedServiceDir && File.Exists(serviceExePath);
+            var isUnsignedProtectedServiceBuild = serviceExeExists && !verifier(serviceExePath);
+
             if (isNonSingleFile)
             {
 #if DEBUG
@@ -277,14 +283,6 @@ public static class WindowsPipeCaller
                         allowMissingManifest: IsDebugBuildDirectory(clientDir));
                 }
 #endif
-                var verifier = authenticodeVerifier ?? VerifyWindowsAuthenticodeWithPublisher;
-                var serviceExePath = Path.Combine(fullServiceDir, "LockTier.Service.exe");
-                var isProtectedServiceDir = isProtectedServiceDirOverride ?? IsProtectedInstallDirectory(fullServiceDir);
-                var isUnsignedProtectedServiceBuild =
-                    isProtectedServiceDir &&
-                    File.Exists(serviceExePath) &&
-                    !verifier(serviceExePath);
-
                 if (isUnsignedProtectedServiceBuild)
                 {
                     var hostFxr = Path.Combine(clientDir!, "hostfxr.dll");
@@ -303,10 +301,26 @@ public static class WindowsPipeCaller
                     return false;
                 }
             }
+            else if (!isProtectedClientDir)
+            {
+                // Outside Program Files / ProgramData, a single-file bundle signature alone must
+                // never bypass Authenticode or NTFS #pin enforcement on protected service installs.
+                if (serviceExeExists)
+                {
+                    if (isUnsignedProtectedServiceBuild)
+                    {
+                        requireFilePinningFingerprint = true;
+                    }
+                    else if (!verifier(fullClientPath))
+                    {
+                        return false;
+                    }
+                }
+            }
 
             // When the SYSTEM-protected ProgramData hash manifest exists (and unconditionally for
-            // non-single-file apphosts outside Program Files), require the peer image SHA-256 (and
-            // runtime/config sibling hashes for non-single-file apphosts) to match the pinned manifest.
+            // all clients outside Program Files), require the peer image SHA-256 (and runtime/config
+            // sibling hashes for non-single-file apphosts) to match the pinned manifest.
             if (!VerifyPinnedClientHashIfPresent(
                     fullClientPath,
                     fileName,
@@ -344,13 +358,13 @@ public static class WindowsPipeCaller
         bool allowMissingManifest = false,
         bool requireFilePinningFingerprint = false)
     {
-        if (string.IsNullOrWhiteSpace(manifestPath))
-        {
-            return !requireRuntimeConfigPins;
-        }
-
         var clientDir = Path.GetDirectoryName(fullClientPath);
         var isProtectedDir = !string.IsNullOrWhiteSpace(clientDir) && IsProtectedInstallDirectory(clientDir);
+
+        if (string.IsNullOrWhiteSpace(manifestPath))
+        {
+            return isProtectedDir || allowMissingManifest;
+        }
 
         var manifestInfo = new FileInfo(manifestPath);
         if (!manifestInfo.Exists)
@@ -590,10 +604,28 @@ public static class WindowsPipeCaller
                 return false;
             }
 
-            Span<byte> mz = stackalloc byte[2];
-            if (stream.Read(mz) < 2 || mz[0] != (byte)'M' || mz[1] != (byte)'Z')
+            Span<byte> dosHeader = stackalloc byte[64];
+            if (stream.Read(dosHeader) < 64 || dosHeader[0] != (byte)'M' || dosHeader[1] != (byte)'Z')
             {
                 return false;
+            }
+
+            // If e_lfanew is populated (all real Windows PE binaries), verify the PE\0\0 header signature.
+            var eLfaNew = BinaryPrimitives.ReadInt32LittleEndian(dosHeader.Slice(0x3C, 4));
+            if (eLfaNew != 0)
+            {
+                if (eLfaNew < 64 || eLfaNew > fileLength - 4)
+                {
+                    return false;
+                }
+
+                Span<byte> peSig = stackalloc byte[4];
+                stream.Position = eLfaNew;
+                if (stream.Read(peSig) < 4 ||
+                    peSig[0] != (byte)'P' || peSig[1] != (byte)'E' || peSig[2] != 0 || peSig[3] != 0)
+                {
+                    return false;
+                }
             }
 
             stream.Position = 0;
@@ -602,7 +634,7 @@ public static class WindowsPipeCaller
             const int overlap = 40; // 8-byte Int64 offset + 32-byte signature
             var buffer = new byte[chunkSize + overlap];
             Span<byte> offBuf = stackalloc byte[8];
-            Span<byte> header = stackalloc byte[12];
+            Span<byte> header = stackalloc byte[13];
             var carry = 0;
             long bufferStartOffset = 0;
 
@@ -645,19 +677,31 @@ public static class WindowsPipeCaller
                             stream.Position = savedPos;
                         }
 
-                        if (bundleHeaderOffset > 0 && bundleHeaderOffset <= fileLength - 12)
+                        var locatorStart = sigFileOffset - 8;
+                        var locatorEnd = sigFileOffset + signature.Length;
+                        var headerDisjointFromLocator =
+                            bundleHeaderOffset + 12 <= locatorStart || bundleHeaderOffset >= locatorEnd;
+
+                        if (bundleHeaderOffset >= 64 &&
+                            bundleHeaderOffset <= fileLength - 13 &&
+                            headerDisjointFromLocator)
                         {
                             var savedPos = stream.Position;
                             stream.Position = bundleHeaderOffset;
                             var readHeader = stream.Read(header);
                             stream.Position = savedPos;
 
-                            if (readHeader == 12)
+                            if (readHeader == 13)
                             {
                                 var majorVersion = BinaryPrimitives.ReadUInt32LittleEndian(header.Slice(0, 4));
                                 var minorVersion = BinaryPrimitives.ReadUInt32LittleEndian(header.Slice(4, 4));
                                 var fileCount = BinaryPrimitives.ReadInt32LittleEndian(header.Slice(8, 4));
-                                if (majorVersion >= 1 && majorVersion <= 10 && minorVersion == 0 && fileCount > 0)
+                                var bundleIdLength = header[12];
+                                if (majorVersion >= 1 && majorVersion <= 10 &&
+                                    minorVersion == 0 &&
+                                    fileCount > 0 && fileCount <= 100_000 &&
+                                    bundleIdLength <= 128 &&
+                                    bundleHeaderOffset + 13 + bundleIdLength <= fileLength)
                                 {
                                     return true;
                                 }

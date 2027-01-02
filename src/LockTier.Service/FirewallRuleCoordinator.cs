@@ -65,6 +65,26 @@ public sealed partial class FirewallRuleCoordinator(
 
         try
         {
+            var managedPolicy = _loadManagedPolicy();
+            if (managedPolicy.IsEnforced && managedPolicy.LockProtectionOn)
+            {
+                var stored = (await store.ListFirewallRulesAsync(cancellationToken).ConfigureAwait(false))
+                    .FirstOrDefault(rule => rule.ManagedRuleId == spec.ManagedRuleId);
+                if (stored is not null)
+                {
+                    var isInternalRule = EncryptedDnsBypassPolicy.IsEncryptedDnsBypassRuleId(spec.ManagedRuleId)
+                        || IsInternalOsBoundaryCanary(stored.Spec)
+                        || EncryptedDnsBypassPolicy.IsEncryptedDnsBypassRule(stored.Spec);
+                    if (!isInternalRule && IsWeakeningBlockRule(stored.Spec, spec))
+                    {
+                        return Failed(
+                            spec.ManagedRuleId,
+                            "rule.mdm_locked",
+                            "Existing block firewall rules cannot be weakened or disabled while Enterprise Managed Policy (lockProtectionOn) is active.");
+                    }
+                }
+            }
+
             var pending = new ManagedRule
             {
                 ManagedRuleId = spec.ManagedRuleId,
@@ -299,6 +319,80 @@ public sealed partial class FirewallRuleCoordinator(
 
     public Task<IReadOnlyList<ManagedRule>> ListAsync(CancellationToken cancellationToken) =>
         store.ListFirewallRulesAsync(cancellationToken);
+
+    private static bool IsWeakeningBlockRule(RuleSpec existing, RuleSpec proposed)
+    {
+        if (existing.Action != FirewallAction.Block || !existing.Enabled)
+        {
+            return false;
+        }
+
+        if (proposed.Action != FirewallAction.Block ||
+            !proposed.Enabled ||
+            proposed.Direction != existing.Direction ||
+            !string.Equals(proposed.AppPath, existing.AppPath, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        // Narrowing profiles (dropping any previously blocked profile).
+        if ((existing.Profiles & ~proposed.Profiles) != 0)
+        {
+            return true;
+        }
+
+        // Narrowing or switching protocol (only widening to Any or keeping the same protocol is allowed).
+        if (proposed.Protocol != NetworkProtocol.Any && proposed.Protocol != existing.Protocol)
+        {
+            return true;
+        }
+
+        // Narrowing remote addresses (empty means "any").
+        if (existing.RemoteAddresses.Count == 0)
+        {
+            if (proposed.RemoteAddresses.Count > 0)
+            {
+                return true;
+            }
+        }
+        else if (proposed.RemoteAddresses.Count > 0)
+        {
+            var proposedAddresses = new HashSet<string>(
+                proposed.RemoteAddresses.Select(static addr => addr.Trim()),
+                StringComparer.OrdinalIgnoreCase);
+            foreach (var addr in existing.RemoteAddresses)
+            {
+                if (!proposedAddresses.Contains(addr.Trim()))
+                {
+                    return true;
+                }
+            }
+        }
+
+        // Narrowing remote ports (null/whitespace means "any").
+        if (string.IsNullOrWhiteSpace(existing.RemotePorts))
+        {
+            if (!string.IsNullOrWhiteSpace(proposed.RemotePorts))
+            {
+                return true;
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(proposed.RemotePorts))
+        {
+            var proposedPorts = new HashSet<string>(
+                proposed.RemotePorts.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+                StringComparer.OrdinalIgnoreCase);
+            foreach (var port in existing.RemotePorts.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (!proposedPorts.Contains(port))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
 
     private static bool IsInternalOsBoundaryCanary(RuleSpec spec)
     {
