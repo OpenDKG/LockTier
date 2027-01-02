@@ -490,33 +490,36 @@ public sealed class LockTierTools
         }
         catch (ServiceUnavailableException exception)
         {
+            Console.Error.WriteLine($"[LockTier.McpServer] {toolName} UNAVAILABLE: {exception.Message}");
             McpAuditLog.Record(toolName, "UNAVAILABLE", (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             return Serialize(new
             {
                 schemaVersion = SchemaVersion,
                 status = "UNAVAILABLE",
-                error = exception.Message,
+                error = "LockTier service is unavailable.",
                 message = "LockTier service is not available. No data was fabricated.",
             });
         }
         catch (ArgumentException exception)
         {
+            Console.Error.WriteLine($"[LockTier.McpServer] {toolName} INVALID_INPUT: {exception.Message}");
             McpAuditLog.Record(toolName, "INVALID_INPUT", (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             return Serialize(new
             {
                 schemaVersion = SchemaVersion,
                 status = "INVALID_INPUT",
-                error = exception.Message,
+                error = LockTier.Contracts.Dkg.DkgThreatQuadBuilder.Redact(exception.Message),
             });
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {
+            Console.Error.WriteLine($"[LockTier.McpServer] {toolName} ERROR: {exception.GetType().Name}: {exception.Message}");
             McpAuditLog.Record(toolName, "ERROR", (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             return Serialize(new
             {
                 schemaVersion = SchemaVersion,
                 status = "ERROR",
-                error = exception.Message,
+                error = "Local I/O or data parsing error.",
             });
         }
     }

@@ -42,10 +42,17 @@ public sealed class HumanTamperLockStore
 
     public string FilePath => _filePath;
 
+    private const int MaxLockFileBytes = 64 * 1024;
+
     public HumanTamperLockState Load()
     {
         try
         {
+            if (LockTier.Contracts.PathSafety.IsReparsePointInPath(_filePath))
+            {
+                return new HumanTamperLockState { Enabled = true, PinHashBase64 = "CORRUPT_FAIL_CLOSED" };
+            }
+
             if (!File.Exists(_filePath))
             {
                 return new HumanTamperLockState();
@@ -54,16 +61,17 @@ public sealed class HumanTamperLockStore
             string json;
             try
             {
-                using var fs = new FileStream(_filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var sr = new StreamReader(fs, Encoding.UTF8);
-                json = sr.ReadToEnd();
+                json = ReadBoundedUtf8(_filePath, MaxLockFileBytes);
             }
             catch (IOException)
             {
                 Thread.Sleep(15);
-                using var fs = new FileStream(_filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var sr = new StreamReader(fs, Encoding.UTF8);
-                json = sr.ReadToEnd();
+                if (LockTier.Contracts.PathSafety.IsReparsePointInPath(_filePath))
+                {
+                    return new HumanTamperLockState { Enabled = true, PinHashBase64 = "CORRUPT_FAIL_CLOSED" };
+                }
+
+                json = ReadBoundedUtf8(_filePath, MaxLockFileBytes);
             }
 
             var parsed = JsonSerializer.Deserialize<HumanTamperLockState>(json, JsonOptions);
@@ -83,6 +91,32 @@ public sealed class HumanTamperLockStore
 
             return new HumanTamperLockState();
         }
+    }
+
+    private static string ReadBoundedUtf8(string path, int maxBytes)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        if (fs.CanSeek && fs.Length > maxBytes)
+        {
+            throw new IOException("Human tamper lock file exceeds maximum allowed size.");
+        }
+
+        using var ms = new MemoryStream();
+        var buffer = new byte[4096];
+        var total = 0;
+        int read;
+        while ((read = fs.Read(buffer, 0, Math.Min(buffer.Length, (maxBytes + 1) - total))) > 0)
+        {
+            total += read;
+            if (total > maxBytes)
+            {
+                throw new IOException("Human tamper lock file exceeds maximum allowed size.");
+            }
+
+            ms.Write(buffer, 0, read);
+        }
+
+        return Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
     }
 
     public bool IsEnabled()

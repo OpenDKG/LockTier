@@ -872,6 +872,12 @@ internal static class Program
             else if (!rest[i].StartsWith('-') && alias is null) alias = rest[i];
         }
 
+        if (!string.IsNullOrWhiteSpace(vaultDir) && LockTier.Presentation.StorageSafety.IsReparsePointInPath(vaultDir))
+        {
+            Console.Error.WriteLine("[ERROR] Refusing --vault-dir containing a symlink or junction.");
+            return 2;
+        }
+
         var vault = new AgentSecretVault(vaultDir);
         try
         {
@@ -1545,6 +1551,32 @@ internal static class Program
                     Console.Error.WriteLine("[ERROR] Refusing --allow-unauthenticated-vault while Enterprise Managed Policy (lockProtectionOn) is active.");
                     return 2;
                 }
+
+                if (!string.IsNullOrWhiteSpace(GetOptionValue(args, "--payment-policy")))
+                {
+                    Console.Error.WriteLine("[ERROR] Refusing --payment-policy override while Enterprise Managed Policy (lockProtectionOn) is active.");
+                    return 2;
+                }
+
+                if (args.Any(a =>
+                        string.Equals(a, "--approve-mcp-schema", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(a, "--approve-schema-change", StringComparison.OrdinalIgnoreCase)))
+                {
+                    Console.Error.WriteLine("[ERROR] Refusing --approve-mcp-schema / --approve-schema-change while Enterprise Managed Policy (lockProtectionOn) is active.");
+                    return 2;
+                }
+
+                if (args.Any(a => string.Equals(a, "--no-telemetry-sinkhole", StringComparison.OrdinalIgnoreCase)))
+                {
+                    Console.Error.WriteLine("[ERROR] Refusing --no-telemetry-sinkhole while Enterprise Managed Policy (lockProtectionOn) is active.");
+                    return 2;
+                }
+
+                if (args.Any(a => string.Equals(a, "--no-device-check-block", StringComparison.OrdinalIgnoreCase)))
+                {
+                    Console.Error.WriteLine("[ERROR] Refusing --no-device-check-block while Enterprise Managed Policy (lockProtectionOn) is active.");
+                    return 2;
+                }
             }
         }
 
@@ -2160,6 +2192,12 @@ internal static class Program
             return 2;
         }
 
+        if (managedPolicy.IsEnforced && !string.IsNullOrWhiteSpace(paymentPolicyPath))
+        {
+            Console.Error.WriteLine("[ERROR] Refusing --payment-policy override while Enterprise Managed Policy is active.");
+            return 2;
+        }
+
         if (managedPolicy.IsEnforced && (managedPolicy.LockProtectionOn || managedPolicy.ForceNeuralGuardOn))
         {
             if (noNeuralGuard ||
@@ -2220,7 +2258,7 @@ internal static class Program
             cts.Cancel();
         };
 
-        return await guard.RunStdioProxyAsync(serverId, childCmd, childArgs, approveSchemaChange, Console.Error, cts.Token);
+        return await guard.RunStdioProxyAsync(serverId, childCmd, childArgs, approveSchemaChange, Console.Error, cts.Token, paymentPolicyPath: paymentPolicyPath);
     }
 
     private static async Task<int> RunNeuralCommandAsync(string[] args)
@@ -2334,19 +2372,10 @@ internal static class Program
                 var tamperLock = new LockTier.Core.HumanTamperLockStore();
                 if (tamperLock.IsEnabled())
                 {
-                    string? humanCode = null;
-                    for (var i = 0; i < args.Length; i++)
-                    {
-                        if (string.Equals(args[i], "--human-code", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
-                        {
-                            humanCode = args[i + 1];
-                            break;
-                        }
-                    }
-
+                    var humanCode = invocation.HumanCode;
                     if (!tamperLock.AuthorizeSensitiveAction(humanCode))
                     {
-                        const string humanLockedMsg = "Cannot disable LockTier Neural AI: Human Tamper Lock is enabled. Issue a 60s override code in the LockTier GUI and pass --human-code <6-digit-code>.";
+                        const string humanLockedMsg = "Cannot disable LockTier Neural AI: Human Tamper Lock is enabled. Issue a 60s override code in the LockTier GUI and pass --human-code <code>.";
                         if (jsonMode)
                         {
                             Console.WriteLine(JsonSerializer.Serialize(new { enabled = true, humanTamperLocked = true, error = humanLockedMsg }, PrettyJson));
@@ -3102,12 +3131,12 @@ internal static class Program
 }
 
 /// <summary>Validated arguments for <c>locktier neural</c>, independent of option ordering.</summary>
-public sealed record NeuralCliInvocation(string Subcommand, bool Json, string? BundleOverride);
+public sealed record NeuralCliInvocation(string Subcommand, bool Json, string? BundleOverride, string? HumanCode = null);
 
-/// <summary>Strict parser for <c>locktier neural [status|verify|sync|enable|disable] [--bundle &lt;dir&gt;] [--json]</c>.</summary>
+/// <summary>Strict parser for <c>locktier neural [status|verify|sync|enable|disable] [--bundle &lt;dir&gt;] [--human-code &lt;code&gt;] [--json]</c>.</summary>
 public static class NeuralCliArguments
 {
-    private const string Usage = "Usage: locktier neural <status|verify|sync|enable|disable> [--bundle <dir>] [--json]";
+    private const string Usage = "Usage: locktier neural <status|verify|sync|enable|disable> [--bundle <dir>] [--human-code <code>] [--json]";
 
     private static readonly HashSet<string> Subcommands = new(StringComparer.Ordinal)
     {
@@ -3123,10 +3152,11 @@ public static class NeuralCliArguments
         ArgumentNullException.ThrowIfNull(args);
         var json = args.Any(a => string.Equals(a, "--json", StringComparison.OrdinalIgnoreCase));
         string? bundle = null;
+        string? humanCode = null;
         string? subcommand = null;
 
-        static NeuralCliInvocation Result(string? subcommand, bool json, string? bundle) =>
-            new(subcommand ?? "status", json, bundle);
+        static NeuralCliInvocation Result(string? subcommand, bool json, string? bundle, string? humanCode) =>
+            new(subcommand ?? "status", json, bundle, humanCode);
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -3140,7 +3170,7 @@ public static class NeuralCliArguments
                 var value = i + 1 < args.Length ? args[i + 1] : null;
                 if (string.IsNullOrWhiteSpace(value) || value.StartsWith('-'))
                 {
-                    invocation = Result(subcommand, json, bundle);
+                    invocation = Result(subcommand, json, bundle, humanCode);
                     error = $"--bundle requires a directory path. {Usage}";
                     return false;
                 }
@@ -3153,14 +3183,37 @@ public static class NeuralCliArguments
                 bundle = arg["--bundle=".Length..];
                 if (string.IsNullOrWhiteSpace(bundle))
                 {
-                    invocation = Result(subcommand, json, bundle);
+                    invocation = Result(subcommand, json, bundle, humanCode);
                     error = $"--bundle requires a directory path. {Usage}";
+                    return false;
+                }
+            }
+            else if (string.Equals(arg, "--human-code", StringComparison.OrdinalIgnoreCase))
+            {
+                var value = i + 1 < args.Length ? args[i + 1] : null;
+                if (string.IsNullOrWhiteSpace(value) || value.StartsWith('-'))
+                {
+                    invocation = Result(subcommand, json, bundle, humanCode);
+                    error = $"--human-code requires an override code. {Usage}";
+                    return false;
+                }
+
+                humanCode = value.Trim();
+                i++;
+            }
+            else if (arg.StartsWith("--human-code=", StringComparison.OrdinalIgnoreCase))
+            {
+                humanCode = arg["--human-code=".Length..].Trim();
+                if (string.IsNullOrWhiteSpace(humanCode))
+                {
+                    invocation = Result(subcommand, json, bundle, humanCode);
+                    error = $"--human-code requires an override code. {Usage}";
                     return false;
                 }
             }
             else if (arg.StartsWith('-'))
             {
-                invocation = Result(subcommand, json, bundle);
+                invocation = Result(subcommand, json, bundle, humanCode);
                 error = $"Unknown neural option: {arg}. {Usage}";
                 return false;
             }
@@ -3169,7 +3222,7 @@ public static class NeuralCliArguments
                 var candidate = arg.Trim().ToLowerInvariant();
                 if (!Subcommands.Contains(candidate))
                 {
-                    invocation = Result(null, json, bundle);
+                    invocation = Result(null, json, bundle, humanCode);
                     error = $"Unknown neural subcommand: {arg}. {Usage}";
                     return false;
                 }
@@ -3178,13 +3231,21 @@ public static class NeuralCliArguments
             }
             else
             {
-                invocation = Result(subcommand, json, bundle);
+                invocation = Result(subcommand, json, bundle, humanCode);
                 error = $"Unexpected neural argument: {arg}. {Usage}";
                 return false;
             }
         }
 
-        invocation = Result(subcommand, json, bundle);
+        var resolvedSub = subcommand ?? "status";
+        if (!string.IsNullOrWhiteSpace(humanCode) && !string.Equals(resolvedSub, "disable", StringComparison.Ordinal))
+        {
+            invocation = Result(resolvedSub, json, bundle, humanCode);
+            error = $"--human-code is only valid with 'locktier neural disable'. {Usage}";
+            return false;
+        }
+
+        invocation = Result(resolvedSub, json, bundle, humanCode);
         error = null;
         return true;
     }
@@ -3389,17 +3450,19 @@ public static class RedactedDiagnosticsReport
         return assembly.GetName().Version?.ToString(3) ?? "1.0.0";
     }
 
+    private const int MaxDiagnosticsFileBytes = 64 * 1024;
+
     private static string ReadGuardMode(string dataDir)
     {
         try
         {
             var modePath = Path.Combine(dataDir, "agent-guard-mode.txt");
-            if (!File.Exists(modePath))
+            if (!File.Exists(modePath) || LockTier.Presentation.StorageSafety.IsReparsePointInPath(modePath))
             {
                 return "block";
             }
 
-            var raw = File.ReadAllText(modePath).Trim().ToLowerInvariant();
+            var raw = LockTier.Presentation.StorageSafety.ReadTextBounded(modePath, MaxDiagnosticsFileBytes).Trim().ToLowerInvariant();
             return raw is "block" or "audit" or "monitor" or "off" ? raw : "block";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -3419,9 +3482,9 @@ public static class RedactedDiagnosticsReport
         try
         {
             var settingsPath = Path.Combine(dataDir, "neural-guard-settings.json");
-            if (File.Exists(settingsPath))
+            if (File.Exists(settingsPath) && !LockTier.Presentation.StorageSafety.IsReparsePointInPath(settingsPath))
             {
-                using var doc = JsonDocument.Parse(File.ReadAllText(settingsPath));
+                using var doc = JsonDocument.Parse(LockTier.Presentation.StorageSafety.ReadTextBounded(settingsPath, MaxDiagnosticsFileBytes));
                 if (doc.RootElement.ValueKind == JsonValueKind.Object)
                 {
                     var root = doc.RootElement;
@@ -3479,12 +3542,12 @@ public static class RedactedDiagnosticsReport
         {
             try
             {
-                if (!File.Exists(manifestPath))
+                if (!File.Exists(manifestPath) || LockTier.Presentation.StorageSafety.IsReparsePointInPath(manifestPath))
                 {
                     continue;
                 }
 
-                using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath));
+                using var doc = JsonDocument.Parse(LockTier.Presentation.StorageSafety.ReadTextBounded(manifestPath, MaxDiagnosticsFileBytes));
                 if (doc.RootElement.ValueKind != JsonValueKind.Object)
                 {
                     continue;

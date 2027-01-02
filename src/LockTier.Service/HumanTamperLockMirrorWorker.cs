@@ -77,18 +77,30 @@ internal sealed class HumanTamperLockMirrorWorker : BackgroundService
             return;
         }
 
+        if (HasReparsePointInPath(userLockTierDir) || HasReparsePointInPath(machineDir))
+        {
+            return;
+        }
+
         var lockFilePath = Path.Combine(userLockTierDir, "human-tamper-lock.json");
-        if (!File.Exists(lockFilePath))
+        if (HasReparsePointInPath(lockFilePath) || !File.Exists(lockFilePath))
         {
             return;
         }
 
         var machineModePath = Path.Combine(machineDir, "agent-guard-mode.txt");
         var anchorPath = Path.Combine(machineDir, "tamper-lock-anchor.json");
+        if (HasReparsePointInPath(machineModePath) || HasReparsePointInPath(anchorPath))
+        {
+            return;
+        }
+
         var store = new HumanTamperLockStore(userLockTierDir);
         var state = store.Load();
 
-        if (state.Enabled && !string.IsNullOrWhiteSpace(state.PinHashBase64))
+        if (state.Enabled &&
+            !string.IsNullOrWhiteSpace(state.PinHashBase64) &&
+            !string.IsNullOrWhiteSpace(state.UnlockCommitmentBase64))
         {
             Directory.CreateDirectory(machineDir);
 
@@ -150,9 +162,9 @@ internal sealed class HumanTamperLockMirrorWorker : BackgroundService
             }
 
             // Require cryptographic unlock proof matching the SYSTEM/root-only anchor before
-            // clearing the machine-wide lock file.
+            // clearing the machine-wide lock file. Fail-closed if anchor is missing while block is active.
             var anchoredCommitment = ReadAnchoredCommitment(anchorPath);
-            if (!string.IsNullOrWhiteSpace(anchoredCommitment) &&
+            if (string.IsNullOrWhiteSpace(anchoredCommitment) ||
                 !HumanTamperLockStore.VerifyUnlockProof(state.UnlockProofBase64, anchoredCommitment))
             {
                 return;
@@ -163,6 +175,39 @@ internal sealed class HumanTamperLockMirrorWorker : BackgroundService
             {
                 File.Delete(anchorPath);
             }
+        }
+    }
+
+    private static bool HasReparsePointInPath(string path)
+    {
+        try
+        {
+            var current = Path.GetFullPath(path);
+            while (!string.IsNullOrEmpty(current))
+            {
+                if (File.Exists(current) || Directory.Exists(current))
+                {
+                    var attrs = File.GetAttributes(current);
+                    if ((attrs & FileAttributes.ReparsePoint) != 0)
+                    {
+                        return true;
+                    }
+                }
+
+                var parent = Path.GetDirectoryName(current);
+                if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                current = parent;
+            }
+
+            return false;
+        }
+        catch
+        {
+            return true;
         }
     }
 
@@ -312,14 +357,49 @@ internal sealed class HumanTamperLockMirrorWorker : BackgroundService
                 return null;
             }
 
-            var stdout = proc.StandardOutput.ReadToEnd().Trim();
-            proc.WaitForExit(2000);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            var stdoutTask = ReadBoundedStreamAsync(proc.StandardOutput, 8192, cts.Token);
+            var stderrTask = ReadBoundedStreamAsync(proc.StandardError, 8192, cts.Token);
+            try
+            {
+                proc.WaitForExitAsync(cts.Token).GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException)
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return null;
+            }
+
+            var stdout = stdoutTask.GetAwaiter().GetResult().Trim();
+            _ = stderrTask.GetAwaiter().GetResult();
             return proc.ExitCode == 0 ? stdout : null;
         }
         catch
         {
             return null;
         }
+    }
+
+    private static async Task<string> ReadBoundedStreamAsync(StreamReader reader, int maxChars, CancellationToken ct)
+    {
+        var sb = new StringBuilder();
+        var buf = new char[1024];
+        while (!ct.IsCancellationRequested)
+        {
+            var read = await reader.ReadAsync(buf.AsMemory(0, buf.Length), ct).ConfigureAwait(false);
+            if (read <= 0)
+            {
+                break;
+            }
+
+            var remaining = maxChars - sb.Length;
+            if (remaining > 0)
+            {
+                sb.Append(buf, 0, Math.Min(read, remaining));
+            }
+        }
+
+        return sb.ToString();
     }
 #endif
 }

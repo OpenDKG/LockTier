@@ -729,6 +729,13 @@ public sealed class AgentSecretVault
             return new Dictionary<string, StoredVaultEntry>(StringComparer.Ordinal);
         }
 
+        if (StorageSafety.IsReparsePointInPath(_vaultDir) ||
+            StorageSafety.IsReparsePointInPath(_dataPath) ||
+            StorageSafety.IsReparsePointInPath(_keyPath))
+        {
+            throw new IOException("Refusing vault operation across a symlink or junction.");
+        }
+
         var key = ReadMasterKeyUnlocked(allowMigration: false);
         byte[]? plaintext = null;
         try
@@ -839,6 +846,11 @@ public sealed class AgentSecretVault
 
             tmp = _dataPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             WriteRestrictedTempFile(tmp, blob);
+            if (StorageSafety.IsReparsePointInPath(_vaultDir) || StorageSafety.IsReparsePointInPath(_dataPath))
+            {
+                throw new IOException("Refusing to write vault data across a symlink or junction.");
+            }
+
             File.Move(tmp, _dataPath, overwrite: true);
             tmp = null;
             SetRestrictedPermissions(_dataPath, throwOnFailure: false);
@@ -861,6 +873,11 @@ public sealed class AgentSecretVault
 
     private void EnsureVaultDirectoryUnlocked()
     {
+        if (StorageSafety.IsReparsePointInPath(_vaultDir))
+        {
+            throw new IOException("Refusing to use a vault directory containing a symlink or junction.");
+        }
+
         if (!Directory.Exists(_vaultDir))
         {
             Directory.CreateDirectory(_vaultDir);
@@ -896,6 +913,11 @@ public sealed class AgentSecretVault
 
     private byte[] ReadMasterKeyUnlocked(bool allowMigration = false)
     {
+        if (StorageSafety.IsReparsePointInPath(_vaultDir) || StorageSafety.IsReparsePointInPath(_keyPath))
+        {
+            throw new IOException("Refusing to read vault master key across a symlink or junction.");
+        }
+
         var raw = File.ReadAllBytes(_keyPath);
 
         if (raw.Length > DpapiMagicPrefix.Length &&
@@ -987,6 +1009,11 @@ public sealed class AgentSecretVault
         {
             WriteRestrictedTempFile(tmp, diskBytes);
             SetRestrictedPermissions(tmp, throwOnFailure: isPlaintextFallback);
+            if (StorageSafety.IsReparsePointInPath(_vaultDir) || StorageSafety.IsReparsePointInPath(_keyPath))
+            {
+                throw new IOException("Refusing to persist vault master key across a symlink or junction.");
+            }
+
             File.Move(tmp, _keyPath, overwrite: true);
             tmp = null;
             SetRestrictedPermissions(_keyPath, throwOnFailure: isPlaintextFallback);

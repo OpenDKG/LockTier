@@ -326,22 +326,24 @@ public sealed class DkgMemoryTools
         }
         catch (ArgumentException exception)
         {
+            Console.Error.WriteLine($"[LockTier.McpServer] {toolName} INVALID_INPUT: {exception.Message}");
             McpAuditLog.Record(toolName, "INVALID_INPUT", ElapsedMs(started));
             return Serialize(new
             {
                 schemaVersion = SchemaVersion,
                 status = "INVALID_INPUT",
-                error = exception.Message,
+                error = LockTier.Contracts.Dkg.DkgThreatQuadBuilder.Redact(exception.Message),
             });
         }
         catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException)
         {
+            Console.Error.WriteLine($"[LockTier.McpServer] {toolName} ERROR: {exception.GetType().Name}: {exception.Message}");
             McpAuditLog.Record(toolName, "ERROR", ElapsedMs(started));
             return Serialize(new
             {
                 schemaVersion = SchemaVersion,
                 status = "ERROR",
-                error = exception.Message,
+                error = "Local I/O or data parsing error.",
             });
         }
     }

@@ -2866,8 +2866,9 @@ public sealed class McpStdioWrapperGuard
         IReadOnlyList<string> commandArgs,
         bool approveSchemaChange,
         TextWriter logOutput,
-        CancellationToken ct)
-        => RunStdioProxyAsync(serverId, command, commandArgs, approveSchemaChange, logOutput, Console.In, Console.Out, ct);
+        CancellationToken ct,
+        string? paymentPolicyPath = null)
+        => RunStdioProxyAsync(serverId, command, commandArgs, approveSchemaChange, logOutput, Console.In, Console.Out, ct, paymentPolicyPath);
 
     internal async Task<int> RunStdioProxyAsync(
         string serverId,
@@ -2877,10 +2878,11 @@ public sealed class McpStdioWrapperGuard
         TextWriter logOutput,
         TextReader clientInput,
         TextWriter clientOutput,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? paymentPolicyPath = null)
     {
         var managedPolicy = _managedPolicyProvider?.Invoke();
-        var managedFlagsDecision = EvaluateManagedCliFlags(managedPolicy, paymentPolicyPath: null, approveSchemaChange);
+        var managedFlagsDecision = EvaluateManagedCliFlags(managedPolicy, paymentPolicyPath, approveSchemaChange);
         if (!managedFlagsDecision.Allowed)
         {
             AppendSignedReceipt(serverId, "mcp-wrap/start", "*", "BLOCK", $"{managedFlagsDecision.RuleId}: {managedFlagsDecision.Reason}");
