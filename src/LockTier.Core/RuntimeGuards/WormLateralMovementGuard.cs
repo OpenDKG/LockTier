@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Net;
 using System.Net.Sockets;
+using LockTier.Core.RuntimeGuards;
 
 namespace LockTier.Presentation;
 
@@ -374,6 +375,94 @@ public sealed class WormLateralMovementGuard
         }
     }
 
+    private static bool IsWritableWindowsSubpath(string normalizedWinPath)
+    {
+        string[] writableSubpaths =
+        [
+            @"\Windows\Temp\",
+            @"\Windows\Tasks\",
+            @"\Windows\Tracing\",
+            @"\Windows\Registration\CRMLog\",
+            @"\Windows\System32\Tasks\",
+            @"\Windows\SysWOW64\Tasks\",
+        ];
+        foreach (var sub in writableSubpaths)
+        {
+            if (normalizedWinPath.Contains(sub, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string? NormalizeCrossOsWindowsPath(string path)
+    {
+        var unified = path.Replace('/', '\\');
+        if (unified.Length < 3 || !char.IsAsciiLetter(unified[0]) || unified[1] != ':')
+        {
+            return null;
+        }
+
+        var drive = unified[..2];
+        var parts = unified[2..].Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        var stack = new List<string>(parts.Length);
+        foreach (var part in parts)
+        {
+            if (part == ".")
+            {
+                continue;
+            }
+
+            if (part == "..")
+            {
+                if (stack.Count > 0)
+                {
+                    stack.RemoveAt(stack.Count - 1);
+                }
+
+                continue;
+            }
+
+            stack.Add(part);
+        }
+
+        return stack.Count == 0 ? drive + @"\" : drive + @"\" + string.Join('\\', stack);
+    }
+
+    private static string? NormalizeCrossOsUnixPath(string path)
+    {
+        if (!path.StartsWith('/') || path.Contains('\\'))
+        {
+            return null;
+        }
+
+        var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var stack = new List<string>(parts.Length);
+        foreach (var part in parts)
+        {
+            if (part == ".")
+            {
+                continue;
+            }
+
+            if (part == "..")
+            {
+                if (stack.Count > 0)
+                {
+                    stack.RemoveAt(stack.Count - 1);
+                }
+
+                continue;
+            }
+
+            stack.Add(part);
+        }
+
+        return "/" + string.Join('/', stack);
+    }
+
     private static bool IsCanonicalTrustedInstallPath(string? processPath)
     {
         if (string.IsNullOrWhiteSpace(processPath))
@@ -381,16 +470,79 @@ public sealed class WormLateralMovementGuard
             return false;
         }
 
-        var norm = processPath.Trim().Replace('/', '\\');
-        return norm.StartsWith(@"C:\Windows\", StringComparison.OrdinalIgnoreCase) ||
-               norm.StartsWith(@"C:\Program Files\", StringComparison.OrdinalIgnoreCase) ||
-               norm.StartsWith(@"C:\Program Files (x86)\", StringComparison.OrdinalIgnoreCase) ||
-               processPath.StartsWith("/usr/bin/", StringComparison.Ordinal) ||
-               processPath.StartsWith("/usr/sbin/", StringComparison.Ordinal) ||
-               processPath.StartsWith("/bin/", StringComparison.Ordinal) ||
-               processPath.StartsWith("/sbin/", StringComparison.Ordinal) ||
-               processPath.StartsWith("/Applications/", StringComparison.Ordinal) ||
-               processPath.StartsWith("/System/", StringComparison.Ordinal);
+        var trimmed = processPath.Trim();
+        if (RuntimeGuardFileSafety.IsDisallowedUncOrDevicePath(trimmed))
+        {
+            return false;
+        }
+
+        var isWindowsDrivePath = trimmed.Length >= 3 &&
+                                 char.IsAsciiLetter(trimmed[0]) &&
+                                 trimmed[1] == ':' &&
+                                 trimmed[2] is '\\' or '/';
+
+        if (isWindowsDrivePath)
+        {
+            string? canonicalWin;
+            if (OperatingSystem.IsWindows())
+            {
+                try
+                {
+                    canonicalWin = Path.GetFullPath(trimmed).Replace('/', '\\');
+                }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                canonicalWin = NormalizeCrossOsWindowsPath(trimmed);
+            }
+
+            if (string.IsNullOrEmpty(canonicalWin) || IsWritableWindowsSubpath(canonicalWin))
+            {
+                return false;
+            }
+
+            return canonicalWin.StartsWith(@"C:\Windows\", StringComparison.OrdinalIgnoreCase) ||
+                   canonicalWin.StartsWith(@"C:\Program Files\", StringComparison.OrdinalIgnoreCase) ||
+                   canonicalWin.StartsWith(@"C:\Program Files (x86)\", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (trimmed.StartsWith('/'))
+        {
+            string? canonicalUnix;
+            if (!OperatingSystem.IsWindows())
+            {
+                try
+                {
+                    canonicalUnix = Path.GetFullPath(trimmed);
+                }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                canonicalUnix = NormalizeCrossOsUnixPath(trimmed);
+            }
+
+            if (string.IsNullOrEmpty(canonicalUnix))
+            {
+                return false;
+            }
+
+            return canonicalUnix.StartsWith("/usr/bin/", StringComparison.Ordinal) ||
+                   canonicalUnix.StartsWith("/usr/sbin/", StringComparison.Ordinal) ||
+                   canonicalUnix.StartsWith("/bin/", StringComparison.Ordinal) ||
+                   canonicalUnix.StartsWith("/sbin/", StringComparison.Ordinal) ||
+                   canonicalUnix.StartsWith("/Applications/", StringComparison.Ordinal) ||
+                   canonicalUnix.StartsWith("/System/", StringComparison.Ordinal);
+        }
+
+        return false;
     }
 
     public static bool IsExcludedProcess(string? processName, string? processPath, bool isSignedTrustedBinary)
@@ -406,16 +558,16 @@ public sealed class WormLateralMovementGuard
             return false;
         }
 
-        // Never let an unsigned binary outside canonical system/Program Files directories spoof
-        // an excluded process name (e.g. %LOCALAPPDATA%\svchost.exe or Desktop\chrome.exe).
+        // Never let an unsigned binary outside canonical system/Program Files directories (or with
+        // an unresolved/empty executable path) spoof an excluded process name.
         if (!isSignedTrustedBinary)
         {
-            if (IsTempOrDownloadsPath(processPath))
+            if (string.IsNullOrWhiteSpace(processPath) || IsTempOrDownloadsPath(processPath))
             {
                 return false;
             }
 
-            if (!string.IsNullOrWhiteSpace(processPath) && !IsCanonicalTrustedInstallPath(processPath))
+            if (!IsCanonicalTrustedInstallPath(processPath))
             {
                 return false;
             }

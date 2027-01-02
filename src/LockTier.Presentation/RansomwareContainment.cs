@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using LockTier.Core.RuntimeGuards;
 
 namespace LockTier.Presentation;
 
@@ -278,9 +279,8 @@ public static class RansomwareContainment
     }
 
     private static bool IsUncOrDevicePath(string path) =>
-        path.StartsWith(@"\\", StringComparison.Ordinal) ||
-        path.StartsWith("//", StringComparison.Ordinal) ||
-        path.StartsWith(@"UNC\", StringComparison.OrdinalIgnoreCase);
+        RuntimeGuardFileSafety.IsDisallowedUncOrDevicePath(path) ||
+        path.Trim().StartsWith(@"UNC\", StringComparison.OrdinalIgnoreCase);
 
     private static bool HasValidAuthenticodeSignature(string executablePath)
     {
@@ -302,16 +302,28 @@ public static class RansomwareContainment
 
     private static bool HasValidEmbeddedAuthenticodeSignature(string executablePath)
     {
-        var fileInfo = new WinTrustFileInfo
+        using var stream = RuntimeGuardFileSafety.TryOpenSafeReadStream(executablePath, maxBytes: long.MaxValue, allowEmpty: false);
+        if (stream is null)
         {
-            cbStruct = (uint)Marshal.SizeOf<WinTrustFileInfo>(),
-            pcwszFilePath = Marshal.StringToCoTaskMemUni(executablePath),
-            hFile = nint.Zero,
-            pgKnownSubject = nint.Zero,
-        };
-        var pFileInfo = Marshal.AllocCoTaskMem(Marshal.SizeOf<WinTrustFileInfo>());
+            return false;
+        }
+
+        var handle = stream.SafeFileHandle;
+        var handleAddedRef = false;
+        var pcwszFilePath = nint.Zero;
+        var pFileInfo = nint.Zero;
         try
         {
+            handle.DangerousAddRef(ref handleAddedRef);
+            pcwszFilePath = Marshal.StringToCoTaskMemUni(executablePath);
+            var fileInfo = new WinTrustFileInfo
+            {
+                cbStruct = (uint)Marshal.SizeOf<WinTrustFileInfo>(),
+                pcwszFilePath = pcwszFilePath,
+                hFile = handle.DangerousGetHandle(),
+                pgKnownSubject = nint.Zero,
+            };
+            pFileInfo = Marshal.AllocCoTaskMem(Marshal.SizeOf<WinTrustFileInfo>());
             Marshal.StructureToPtr(fileInfo, pFileInfo, false);
             var data = new WinTrustData
             {
@@ -332,12 +344,20 @@ public static class RansomwareContainment
         }
         finally
         {
-            if (fileInfo.pcwszFilePath != nint.Zero)
+            if (pcwszFilePath != nint.Zero)
             {
-                Marshal.FreeCoTaskMem(fileInfo.pcwszFilePath);
+                Marshal.FreeCoTaskMem(pcwszFilePath);
             }
 
-            Marshal.FreeCoTaskMem(pFileInfo);
+            if (pFileInfo != nint.Zero)
+            {
+                Marshal.FreeCoTaskMem(pFileInfo);
+            }
+
+            if (handleAddedRef)
+            {
+                handle.DangerousRelease();
+            }
         }
     }
 
@@ -357,7 +377,13 @@ public static class RansomwareContainment
                 return false;
             }
 
-            using var handle = File.OpenHandle(executablePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = RuntimeGuardFileSafety.TryOpenSafeReadStream(executablePath, maxBytes: long.MaxValue, allowEmpty: false);
+            if (stream is null)
+            {
+                return false;
+            }
+
+            var handle = stream.SafeFileHandle;
             var handleAddedRef = false;
             try
             {
@@ -555,11 +581,6 @@ public static class RansomwareContainment
 
     private static bool IsCanonicalLockTierInstallPath(string executablePath)
     {
-        if (LockTier.Core.Protection.ProtectedProcesses.IsOwnLockTierBinary(executablePath))
-        {
-            return true;
-        }
-
         string full;
         try
         {
@@ -570,12 +591,31 @@ public static class RansomwareContainment
             return false;
         }
 
-        var roots = new[]
+        // Never unconditionally exempt user-writable %LOCALAPPDATA%\Programs\LockTier\
+        // (an unprivileged encryptor dropped there must not bypass ransomware termination).
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrWhiteSpace(localAppData))
         {
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "LockTier"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "LockTier"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "LockTier"),
-        };
+            var userProgramsLockTier = Path.Combine(localAppData, "Programs", "LockTier")
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (full.StartsWith(userProgramsLockTier, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        if (LockTier.Core.Protection.ProtectedProcesses.IsOwnLockTierBinary(full))
+        {
+            return true;
+        }
+
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        string[] roots =
+        [
+            string.IsNullOrWhiteSpace(programFiles) ? string.Empty : Path.Combine(programFiles, "LockTier"),
+            string.IsNullOrWhiteSpace(programFilesX86) ? string.Empty : Path.Combine(programFilesX86, "LockTier"),
+        ];
 
         foreach (var root in roots)
         {
@@ -658,14 +698,14 @@ public static class RansomwareContainment
 
         var terminated = new List<string>();
         var lockingProcesses = FindLockingProcesses(alert.FilePath);
-        foreach (var (pid, name, exePath) in lockingProcesses)
+        foreach (var (pid, name, exePath, startTimeFileTime) in lockingProcesses)
         {
             if (IsProtectedFromTermination(pid, name, exePath))
             {
                 continue;
             }
 
-            if (TerminateProcessTree(pid))
+            if (TerminateProcessTree(pid, startTimeFileTime))
             {
                 var label = string.IsNullOrWhiteSpace(exePath)
                     ? $"{name} (PID {pid})"
@@ -724,7 +764,7 @@ public static class RansomwareContainment
                !AntiRansomwareWatcher.IsUnmistakableRansomNoteFileName(filePath);
     }
 
-    private static bool TerminateProcessTree(int pid)
+    private static bool TerminateProcessTree(int pid, long expectedStartTimeFileTime = 0)
     {
         if (ProcessTerminatorForTests is not null)
         {
@@ -739,6 +779,15 @@ public static class RansomwareContainment
                 return false;
             }
 
+            if (expectedStartTimeFileTime > 0)
+            {
+                var actualStartTimeFileTime = proc.StartTime.ToFileTimeUtc();
+                if (Math.Abs(actualStartTimeFileTime - expectedStartTimeFileTime) > TimeSpan.TicksPerSecond)
+                {
+                    return false;
+                }
+            }
+
             proc.Kill(entireProcessTree: true);
             return true;
         }
@@ -748,7 +797,7 @@ public static class RansomwareContainment
         }
     }
 
-    private static IReadOnlyList<(int Pid, string Name, string? ExecutablePath)> FindLockingProcesses(string? filePath)
+    private static IReadOnlyList<(int Pid, string Name, string? ExecutablePath, long StartTimeFileTime)> FindLockingProcesses(string? filePath)
     {
         if (string.IsNullOrWhiteSpace(filePath))
         {
@@ -757,7 +806,9 @@ public static class RansomwareContainment
 
         if (LockingProcessResolverForTests is not null)
         {
-            return LockingProcessResolverForTests(filePath);
+            return LockingProcessResolverForTests(filePath)
+                .Select(p => (p.Pid, p.Name, p.ExecutablePath, 0L))
+                .ToList();
         }
 
         if (!OperatingSystem.IsWindows() || !File.Exists(filePath))
@@ -765,7 +816,7 @@ public static class RansomwareContainment
             return [];
         }
 
-        var results = new List<(int Pid, string Name, string? ExecutablePath)>();
+        var results = new List<(int Pid, string Name, string? ExecutablePath, long StartTimeFileTime)>();
         var sessionKey = Guid.NewGuid().ToString("N");
         if (RmStartSession(out var sessionHandle, 0, sessionKey) != 0)
         {
@@ -794,6 +845,8 @@ public static class RansomwareContainment
                     for (var i = 0; i < count; i++)
                     {
                         var pid = infos[i].Process.dwProcessId;
+                        var ft = infos[i].Process.ProcessStartTime;
+                        var startTimeFileTime = ((long)(uint)ft.dwHighDateTime << 32) | (uint)ft.dwLowDateTime;
                         // Prefer QueryFullProcessImageName (PROCESS_QUERY_LIMITED_INFORMATION) over
                         // proc.MainModule (PROCESS_VM_READ) so protected/elevated processes are resolved
                         // cleanly, and NEVER kill a process when path resolution fails with AccessDenied
@@ -828,7 +881,7 @@ public static class RansomwareContainment
                             name = infos[i].strAppName ?? string.Empty;
                         }
 
-                        results.Add((pid, name, exePath));
+                        results.Add((pid, name, exePath, startTimeFileTime));
                     }
                 }
             }
@@ -897,7 +950,12 @@ public static class RansomwareContainment
     {
         try
         {
-            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = RuntimeGuardFileSafety.TryOpenSafeReadStream(filePath, maxBytes: long.MaxValue, allowEmpty: true);
+            if (stream is null)
+            {
+                return false;
+            }
+
             var sha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(stream));
             return store.IsAllowedHash(sha);
         }

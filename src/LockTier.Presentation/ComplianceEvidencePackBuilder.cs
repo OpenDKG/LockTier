@@ -260,6 +260,9 @@ public static class ComplianceEvidencePackBuilder
             }
 
             var sumsBuilder = new StringBuilder();
+            sumsBuilder.Append("# generated_utc: ").Append(generatedUtc.ToString("O", CultureInfo.InvariantCulture)).Append('\n');
+            sumsBuilder.Append("# zero_telemetry: ").Append(effectiveZeroTelemetry ? "true" : "false").Append('\n');
+            sumsBuilder.Append("# frameworks_attested: ").Append(string.Join(",", AttestedFrameworks)).Append('\n');
             foreach (var (name, content) in files.OrderBy(kv => kv.Key, StringComparer.Ordinal))
             {
                 var hash = Sha256Hex(Encoding.UTF8.GetBytes(content));
@@ -879,6 +882,11 @@ public static class ComplianceEvidencePackBuilder
 
             var expectedHashes = new Dictionary<string, string>(StringComparer.Ordinal);
             var seenSumsNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string? signedGeneratedUtc = null;
+            bool? signedZeroTelemetry = null;
+            string? signedFrameworksAttested = null;
+            var hasAnySignedHeader = false;
+            var seenHashLine = false;
             var rawLines = sumsText.Split('\n');
             var lineCount = rawLines.Length;
             if (lineCount > 0 && rawLines[^1].Length == 0)
@@ -894,11 +902,75 @@ public static class ComplianceEvidencePackBuilder
                     line = line[..^1];
                 }
 
-                if (line.Length <= 66 || line.Contains('\r') || line[64] != ' ' || line[65] != ' ' || !IsLowerOrUpperHex64(line.AsSpan(0, 64)))
+                if (line.Contains('\r'))
                 {
                     return Fail("Malformed SHA256SUMS.txt line.");
                 }
 
+                if (line.StartsWith("# ", StringComparison.Ordinal))
+                {
+                    if (seenHashLine)
+                    {
+                        return Fail("Malformed SHA256SUMS.txt header comment placement.");
+                    }
+
+                    hasAnySignedHeader = true;
+                    const string generatedPrefix = "# generated_utc: ";
+                    const string zeroTelemetryPrefix = "# zero_telemetry: ";
+                    const string frameworksPrefix = "# frameworks_attested: ";
+                    if (line.StartsWith(generatedPrefix, StringComparison.Ordinal))
+                    {
+                        if (signedGeneratedUtc is not null)
+                        {
+                            return Fail("Duplicate generated_utc header in SHA256SUMS.txt.");
+                        }
+
+                        signedGeneratedUtc = line[generatedPrefix.Length..];
+                    }
+                    else if (line.StartsWith(zeroTelemetryPrefix, StringComparison.Ordinal))
+                    {
+                        if (signedZeroTelemetry.HasValue)
+                        {
+                            return Fail("Duplicate zero_telemetry header in SHA256SUMS.txt.");
+                        }
+
+                        var rawBool = line[zeroTelemetryPrefix.Length..];
+                        if (string.Equals(rawBool, "true", StringComparison.Ordinal))
+                        {
+                            signedZeroTelemetry = true;
+                        }
+                        else if (string.Equals(rawBool, "false", StringComparison.Ordinal))
+                        {
+                            signedZeroTelemetry = false;
+                        }
+                        else
+                        {
+                            return Fail("Malformed zero_telemetry header in SHA256SUMS.txt.");
+                        }
+                    }
+                    else if (line.StartsWith(frameworksPrefix, StringComparison.Ordinal))
+                    {
+                        if (signedFrameworksAttested is not null)
+                        {
+                            return Fail("Duplicate frameworks_attested header in SHA256SUMS.txt.");
+                        }
+
+                        signedFrameworksAttested = line[frameworksPrefix.Length..];
+                    }
+                    else
+                    {
+                        return Fail("Unknown header comment in SHA256SUMS.txt.");
+                    }
+
+                    continue;
+                }
+
+                if (line.Length <= 66 || line[64] != ' ' || line[65] != ' ' || !IsLowerOrUpperHex64(line.AsSpan(0, 64)))
+                {
+                    return Fail("Malformed SHA256SUMS.txt line.");
+                }
+
+                seenHashLine = true;
                 var hex = line[..64].ToLowerInvariant();
                 var name = line[66..];
                 if (!IsSafeBundleEntryName(name))
@@ -918,6 +990,12 @@ public static class ComplianceEvidencePackBuilder
                 }
 
                 expectedHashes[name] = hex;
+            }
+
+            if (hasAnySignedHeader &&
+                (signedGeneratedUtc is null || !signedZeroTelemetry.HasValue || signedFrameworksAttested is null))
+            {
+                return Fail("Incomplete signed metadata headers in SHA256SUMS.txt.");
             }
 
             if (expectedHashes.Count == 0)
@@ -1009,6 +1087,45 @@ public static class ComplianceEvidencePackBuilder
             if (!ecdsa.VerifyData(sumsBytes, sig, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence))
             {
                 return Fail("ECDSA P-256 attestation signature verification failed.", fingerprint, pinned);
+            }
+
+            if (hasAnySignedHeader)
+            {
+                if (!root.TryGetProperty("generated_utc", out var generatedProp) ||
+                    generatedProp.ValueKind != JsonValueKind.String ||
+                    !string.Equals(generatedProp.GetString(), signedGeneratedUtc, StringComparison.Ordinal))
+                {
+                    return Fail("Attestation generated_utc does not match signed SHA256SUMS.txt header.", fingerprint, pinned);
+                }
+
+                if (!root.TryGetProperty("zero_telemetry", out var zeroTelemetryProp) ||
+                    zeroTelemetryProp.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+                    zeroTelemetryProp.GetBoolean() != signedZeroTelemetry!.Value)
+                {
+                    return Fail("Attestation zero_telemetry does not match signed SHA256SUMS.txt header.", fingerprint, pinned);
+                }
+
+                if (!root.TryGetProperty("frameworks_attested", out var frameworksProp) ||
+                    frameworksProp.ValueKind != JsonValueKind.Array)
+                {
+                    return Fail("Attestation frameworks_attested is missing or malformed.", fingerprint, pinned);
+                }
+
+                var declaredFrameworks = new List<string>();
+                foreach (var item in frameworksProp.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String)
+                    {
+                        return Fail("Attestation frameworks_attested contains a non-string entry.", fingerprint, pinned);
+                    }
+
+                    declaredFrameworks.Add(item.GetString() ?? string.Empty);
+                }
+
+                if (!string.Equals(string.Join(",", declaredFrameworks), signedFrameworksAttested, StringComparison.Ordinal))
+                {
+                    return Fail("Attestation frameworks_attested does not match signed SHA256SUMS.txt header.", fingerprint, pinned);
+                }
             }
 
             var pinState = pinned ? "pinned" : "unpinned";

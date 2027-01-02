@@ -1280,10 +1280,11 @@ public sealed class AntiRansomwareWatcher : IDisposable
             return false;
         }
 
-        // Verify common magic signatures so encrypted .pdf/.docx/.jpg/.png/.zip/.mp4/.mkv/.mp3/.sqlite/.psd/.blend/.exe are still caught.
+        // Verify magic signatures fail-closed so encrypted files masquerading under compressed extensions are still caught.
         return ext.ToLowerInvariant() switch
         {
-            ".pdf" => header[0] == (byte)'%' && header[1] == (byte)'P' && header[2] == (byte)'D' && header[3] == (byte)'F',
+            ".pdf" => header.Length >= 5 &&
+                header[0] == (byte)'%' && header[1] == (byte)'P' && header[2] == (byte)'D' && header[3] == (byte)'F' && header[4] == (byte)'-',
             ".docx" or ".xlsx" or ".pptx"
                 => (header[0] == 0x50 && header[1] == 0x4B && (header[2] == 0x03 || header[2] == 0x05 || header[2] == 0x07)) ||
                    (header.Length >= 8 &&
@@ -1304,10 +1305,25 @@ public sealed class AntiRansomwareWatcher : IDisposable
             ".png" => header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47,
             ".jpg" or ".jpeg" => header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF,
             ".gif" => header[0] == (byte)'G' && header[1] == (byte)'I' && header[2] == (byte)'F',
+            ".webp" => header.Length >= 12 &&
+                header[0] == (byte)'R' && header[1] == (byte)'I' && header[2] == (byte)'F' && header[3] == (byte)'F' &&
+                header[8] == (byte)'W' && header[9] == (byte)'E' && header[10] == (byte)'B' && header[11] == (byte)'P',
+            ".ico" => header[0] == 0x00 && header[1] == 0x00 && (header[2] == 0x01 || header[2] == 0x02) && header[3] == 0x00,
+            ".tiff" or ".tif" or ".cr2" or ".nef" or ".arw" or ".dng"
+                => (header[0] == 0x49 && header[1] == 0x49 && (header[2] == 0x2A || header[2] == 0x2B) && header[3] == 0x00) ||
+                   (header[0] == 0x4D && header[1] == 0x4D && header[2] == 0x00 && (header[3] == 0x2A || header[3] == 0x2B)),
+            ".avi" => header.Length >= 12 &&
+                header[0] == (byte)'R' && header[1] == (byte)'I' && header[2] == (byte)'F' && header[3] == (byte)'F' &&
+                header[8] == (byte)'A' && header[9] == (byte)'V' && header[10] == (byte)'I' && header[11] == (byte)' ',
             ".gz" or ".tgz" => header[0] == 0x1F && header[1] == 0x8B,
+            ".bz2" => header[0] == (byte)'B' && header[1] == (byte)'Z' && header[2] == (byte)'h',
+            ".xz" => header.Length >= 6 &&
+                header[0] == 0xFD && header[1] == 0x37 && header[2] == 0x7A &&
+                header[3] == 0x58 && header[4] == 0x5A && header[5] == 0x00,
+            ".zst" => header[0] == 0x28 && header[1] == 0xB5 && header[2] == 0x2F && header[3] == 0xFD,
             ".7z" => header[0] == 0x37 && header[1] == 0x7A && header[2] == 0xBC && header[3] == 0xAF,
             ".rar" => header[0] == (byte)'R' && header[1] == (byte)'a' && header[2] == (byte)'r' && header[3] == (byte)'!',
-            ".mp4" or ".mov" or ".m4a" or ".heic" or ".avif" => header.Length >= 8 &&
+            ".mp4" or ".mov" or ".m4a" or ".heic" or ".avif" or ".cr3" => header.Length >= 8 &&
                 ((header[4] == (byte)'f' && header[5] == (byte)'t' && header[6] == (byte)'y' && header[7] == (byte)'p') ||
                  (header[4] == (byte)'m' && header[5] == (byte)'o' && header[6] == (byte)'o' && header[7] == (byte)'v') ||
                  (header[4] == (byte)'m' && header[5] == (byte)'d' && header[6] == (byte)'a' && header[7] == (byte)'t') ||
@@ -1315,7 +1331,12 @@ public sealed class AntiRansomwareWatcher : IDisposable
             ".mkv" or ".webm" => header[0] == 0x1A && header[1] == 0x45 && header[2] == 0xDF && header[3] == 0xA3,
             ".mp3" => (header[0] == (byte)'I' && header[1] == (byte)'D' && header[2] == (byte)'3') ||
                       (header[0] == 0xFF && (header[1] & 0xE0) == 0xE0),
-            ".sqlite" or ".sqlite3" => header.Length >= 15 &&
+            ".flac" => header[0] == (byte)'f' && header[1] == (byte)'L' && header[2] == (byte)'a' && header[3] == (byte)'C',
+            ".ogg" or ".opus" => header[0] == (byte)'O' && header[1] == (byte)'g' && header[2] == (byte)'g' && header[3] == (byte)'S',
+            ".aac" => (header[0] == 0xFF && (header[1] & 0xF6) == 0xF0) ||
+                      (header[0] == (byte)'A' && header[1] == (byte)'D' && header[2] == (byte)'I' && header[3] == (byte)'F'),
+            ".mxf" => header[0] == 0x06 && header[1] == 0x0E && header[2] == 0x2B && header[3] == 0x34,
+            ".sqlite" or ".sqlite3" or ".db" => header.Length >= 15 &&
                 header[0] == (byte)'S' && header[1] == (byte)'Q' && header[2] == (byte)'L' && header[3] == (byte)'i' &&
                 header[4] == (byte)'t' && header[5] == (byte)'e' && header[6] == (byte)' ' && header[7] == (byte)'f' &&
                 header[8] == (byte)'o' && header[9] == (byte)'r' && header[10] == (byte)'m' && header[11] == (byte)'a' &&
@@ -1326,9 +1347,24 @@ public sealed class AntiRansomwareWatcher : IDisposable
                          header[3] == (byte)'N' && header[4] == (byte)'D' && header[5] == (byte)'E' && header[6] == (byte)'R') ||
                         (header[0] == 0x1F && header[1] == 0x8B) ||
                         (header[0] == 0x28 && header[1] == 0xB5 && header[2] == 0x2F && header[3] == 0xFD),
+            ".woff" => header[0] == (byte)'w' && header[1] == (byte)'O' && header[2] == (byte)'F' && header[3] == (byte)'F',
+            ".woff2" => header[0] == (byte)'w' && header[1] == (byte)'O' && header[2] == (byte)'F' && header[3] == (byte)'2',
+            ".wasm" => header[0] == 0x00 && header[1] == 0x61 && header[2] == 0x73 && header[3] == 0x6D,
             ".exe" or ".dll" => header[0] == (byte)'M' && header[1] == (byte)'Z',
-            _ => true,
+            ".so" => header[0] == 0x7F && header[1] == 0x45 && header[2] == 0x4C && header[3] == 0x46,
+            ".gguf" => header[0] == (byte)'G' && header[1] == (byte)'G' && header[2] == (byte)'U' && header[3] == (byte)'F',
+            ".safetensors" => header.Length >= 9 &&
+                header[8] == (byte)'{' &&
+                IsValidSafetensorsHeaderLength(header),
+            ".onnx" => header[0] == 0x08 && header[1] is >= 0x01 and <= 0x20,
+            _ => false,
         };
+    }
+
+    private static bool IsValidSafetensorsHeaderLength(ReadOnlySpan<byte> header)
+    {
+        var headerLen = System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(header[..8]);
+        return headerLen is > 0 and <= 100_000_000UL;
     }
 
     private void OnCreated(object sender, FileSystemEventArgs e)

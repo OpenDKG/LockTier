@@ -13,12 +13,18 @@ public sealed class RansomwareContainmentTests
         Assert.True(RansomwareContainment.IsProtectedFromTermination(4, "System", null));
         Assert.True(RansomwareContainment.IsProtectedFromTermination(Environment.ProcessId, "testhost", null));
         Assert.True(RansomwareContainment.IsProtectedFromTermination(1234, "explorer.exe", @"C:\Windows\explorer.exe"));
-        var localLockTierDesktop = Path.Combine(
+        var localAttackerInLockTierDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Programs",
             "LockTier",
+            "evil-encryptor.exe");
+        // User-writable %LOCALAPPDATA%\Programs\LockTier is no longer unconditionally exempt from termination.
+        Assert.False(RansomwareContainment.IsProtectedFromTermination(2222, "evil-encryptor", localAttackerInLockTierDir));
+        var programFilesLockTierDesktop = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            "LockTier",
             "LockTier.Desktop.exe");
-        Assert.True(RansomwareContainment.IsProtectedFromTermination(2222, "LockTier.Desktop", localLockTierDesktop));
+        Assert.True(RansomwareContainment.IsProtectedFromTermination(2223, "LockTier.Desktop", programFilesLockTierDesktop));
         Assert.True(RansomwareContainment.IsProtectedFromTermination(3333, "devenv.exe", @"C:\Program Files\Microsoft Visual Studio\devenv.exe"));
         Assert.True(RansomwareContainment.IsProtectedFromTermination(4444, "svchost.exe", @"C:\Windows\System32\svchost.exe"));
 
