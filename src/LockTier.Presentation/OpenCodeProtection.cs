@@ -550,7 +550,8 @@ public sealed class OpenCodeProtection
               if (isMdmProtectionLocked()) return "block"
               try {
                 if (parseGuardModeValue(readFileSync(machineModePath, "utf8")) === "block") return "block"
-              } catch {
+              } catch (err) {
+                if (err && err.code !== "ENOENT") return "block"
               }
               const rank = { off: 0, audit: 1, block: 2 }
               let diskMode = "block"
@@ -980,8 +981,8 @@ public sealed class OpenCodeProtection
               const rawNormCombined = (combined || "").replace(/\\/g, "/").toLowerCase()
               const canonCombined = canonicalizePathText(combined || "")
               const normCombined = canonCombined === rawNormCombined ? rawNormCombined : (rawNormCombined + " " + canonCombined)
-              const deobfuscatedCombined = normCombined.replace(/["']\s*\+\s*["']/g, "").replace(/`/g, "")
-              const deobfuscatedCmd = normCmd.replace(/["']\s*\+\s*["']/g, "").replace(/`/g, "")
+              const deobfuscatedCombined = normCombined.replace(/["']\s*(?:\+|,)\s*["']/g, "").replace(/`/g, "")
+              const deobfuscatedCmd = normCmd.replace(/["']\s*(?:\+|,)\s*["']/g, "").replace(/`/g, "")
               const rawJson = (() => { try { return JSON.stringify(args).toLowerCase() } catch { return "" } })()
 
               const isWriteOrEditTool =
@@ -1021,6 +1022,7 @@ public sealed class OpenCodeProtection
                 "agent-evidence.jsonl",
                 "guard-failure-policy.txt",
                 "agent-guard-mode.txt",
+                "agent-guard-mode",
                 "human-tamper-lock.json",
                 "guard-mode.txt",
                 "agent-guard-paths.json",
@@ -1056,7 +1058,10 @@ public sealed class OpenCodeProtection
               const isServiceStopOrKillTamper =
                 /(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|stop-process|pkill|killall)\b[^\n]*(?:locktier|neurald)/i.test(deobfuscatedCmd) ||
                 (/(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|stop-process|pkill|killall)\b[^\n]*\$[a-z_]/i.test(deobfuscatedCmd) && /(?:locktier|neurald)/i.test(deobfuscatedCmd))
-              const isGuardRuntimeWriteTamper = isWriteOrEditTool && targetsGuardRuntimeRoot
+              const isGuardRuntimeWriteTamper =
+                (isWriteOrEditTool ||
+                 (Boolean(commandText) && /(?:set-content|add-content|out-file|new-item|move-item|copy-item|\b(?:mv|cp|tee|touch)\b|(?:^|[^0-9&])>>?\s*[^\s&])/i.test(deobfuscatedCmd))) &&
+                targetsGuardRuntimeRoot
               const isScopedGuardDeleteTamper =
                 /(?:remove-item|del\s+|rm\s+-)/i.test(deobfuscatedCmd) &&
                 (targetsGuardRuntimeRoot ||
@@ -1211,6 +1216,11 @@ public sealed class OpenCodeProtection
                 if (psEncMatch && !/(?:^|\s)[-/](?:c|co|com|comm|comma|comman|command|f|fi|fil|file)(?:[:\s]|$)/i.test(psEncMatch[1] || "")) {
                   return { code: "escalation", message: "LockTier blocked this call: encoded PowerShell command." }
                 }
+                if (/\b(?:powershell|pwsh)(?:\.exe)?\b/i.test(text) &&
+                    (/(?:^|[\s"'(\[,])[-/](?:ec|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?=[\s"'\],):]|$)/i.test(text) ||
+                     (/\b(?:powershell|pwsh)(?:\.exe)?\s+@[a-z_]/i.test(text) && /\b(?:frombase64string|tobase64string|start-process|invoke-expression)\b/i.test(text)))) {
+                  return { code: "escalation", message: "LockTier blocked this call: encoded or splatted PowerShell command." }
+                }
                 if (/\b(?:irm|iwr|invoke-restmethod|invoke-webrequest|downloadstring|new-object\s+net\.webclient)\b/i.test(text) &&
                     /\b(?:iex|invoke-expression)\b/i.test(text)) {
                   return { code: "escalation", message: "LockTier blocked this call: PowerShell remote payload download-and-execute." }
@@ -1301,8 +1311,8 @@ public sealed class OpenCodeProtection
                 if (!isDocOrTestPath &&
                     /\b(?:subprocess\.(?:run|popen|call|check_output|check_call)|os\.(?:system|popen)|child_process|spawnSync|execFileSync|ProcessStartInfo|Diagnostics\.Process)\b/i.test(writtenScriptText) &&
                     /\b(?:powershell|pwsh|cmd(?:\.exe)?)\b/i.test(writtenScriptText) &&
-                    /(?:['"][-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)['"]|\bfrombase64string\b|\bb64encode\b|\bb64decode\b)/i.test(writtenScriptText)) {
-                  return { code: "escalation", message: "LockTier blocked this call: helper script launching encoded PowerShell/shell process." }
+                    /(?:['"][-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)['"]|\bfrombase64string\b|\bb64encode\b|\bb64decode\b|\bstart-process\b|\bsaps\b|diagnostics\.process\]\s*::\s*start\b|scriptblock\]\s*::\s*create\b|\binvoke-expression\b|\binvoke-cimmethod\b)/i.test(writtenScriptText)) {
+                  return { code: "escalation", message: "LockTier blocked this call: helper script launching encoded or dynamic PowerShell/shell process." }
                 }
                 const scriptWindows = buildWindowedScriptLines(writtenScriptText)
                 for (const win of scriptWindows) {

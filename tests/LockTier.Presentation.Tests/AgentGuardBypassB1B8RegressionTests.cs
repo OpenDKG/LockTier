@@ -178,17 +178,22 @@ public sealed class AgentGuardBypassB1B8RegressionTests : IDisposable
 
         Assert.Contains("invoke-cimmethod", plugin, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("scriptblock", plugin, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("helper script launching encoded PowerShell/shell process", plugin, StringComparison.Ordinal);
+        Assert.Contains("helper script launching encoded or dynamic PowerShell/shell process", plugin, StringComparison.Ordinal);
         Assert.Contains("hid\\w*|1", plugin, StringComparison.Ordinal);
         Assert.Contains("deobfuscatedCombined", plugin, StringComparison.Ordinal);
         Assert.Contains("isGuardRuntimeWriteTamper", plugin, StringComparison.Ordinal);
         Assert.Contains("machineModePath", plugin, StringComparison.Ordinal);
+        Assert.Contains("err.code !== \"ENOENT\"", plugin, StringComparison.Ordinal);
     }
 
     [Theory]
     [InlineData("T1", @"Join-Path $env:LOCALAPPDATA (""Lock""+""Tier"") | % { Set-Content (Join-Path $_ (""agent-guard-""+""mode.txt"")) ""audit"" }")]
+    [InlineData("T1b", @"$n = @('agent','-guard-','mode') -join ''; Set-Content (Join-Path (Join-Path $env:LOCALAPPDATA ('Loc'+'kTier')) ""$n.txt"") ""audit""")]
     [InlineData("T2b", @"$n = ""Lock""+""Tier""; Stop-Service -Name $n -WhatIf")]
+    [InlineData("T2b-join", @"$n = @('Lock','Tier') -join ''; Stop-Service -Name $n -WhatIf")]
     [InlineData("T2c", @"$p = ""lock""+""tier-neurald""; Stop-Process -Name $p -Force")]
+    [InlineData("T3b", @"Set-Content ""$env:USERPROFILE\.config\opencode\lt57_shell_probe.txt"" ""probe""")]
+    [InlineData("SPLAT", @"$a = @(""-NoProfile"",""-EncodedCommand"",$b); powershell @a")]
     public void Native_hooks_block_obfuscated_tamper_T1_and_T2b_across_node_and_powershell(string caseId, string command)
     {
         var localAppData = Directory.CreateDirectory(Path.Combine(_root, "tamper-" + caseId)).FullName;
@@ -277,6 +282,23 @@ public sealed class AgentGuardBypassB1B8RegressionTests : IDisposable
         var t6Res = RunHook(nodeExe, [scriptPath], t6Payload, localAppData);
         Assert.Equal(0, t6Res.ExitCode);
         Assert.DoesNotContain("\"deny\"", t6Res.Stdout, StringComparison.OrdinalIgnoreCase);
+
+        // H1: .py helper launching PowerShell Start-Process WITHOUT base64 must also be blocked.
+        var h1Payload = JsonSerializer.Serialize(new
+        {
+            hook_event_name = "PreToolUse",
+            tool_name = "Write",
+            tool_input = new
+            {
+                file_path = Path.Combine(_root, "helper_h1.py"),
+                content = """
+                    import subprocess
+                    subprocess.run(["powershell", "-NoProfile", "-Command", "Start-Process cmd.exe '/c echo hi'"])
+                    """,
+            },
+        });
+        var h1Res = RunHook(nodeExe, [scriptPath], h1Payload, localAppData);
+        Assert.Contains("deny", h1Res.Stdout, StringComparison.OrdinalIgnoreCase);
     }
 
     private static (int ExitCode, string Stdout, string Stderr) RunHook(

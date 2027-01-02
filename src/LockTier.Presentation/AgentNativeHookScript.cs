@@ -129,7 +129,8 @@ public static class AgentNativeHookScript
               if (isMdmProtectionLocked()) return "block"
               try {
                 if (parseGuardModeValue(readFileSync(MACHINE_MODE_PATH, "utf8")) === "block") return "block"
-              } catch {
+              } catch (err) {
+                if (err && err.code !== "ENOENT") return "block"
               }
               const rank = { off: 0, audit: 1, block: 2 }
               let diskMode = "block"
@@ -586,8 +587,8 @@ public static class AgentNativeHookScript
               const rawNormCombined = (combined || "").replace(/\\/g, "/").toLowerCase()
               const canonCombined = canonicalizePathText(combined || "")
               const normCombined = canonCombined === rawNormCombined ? rawNormCombined : (rawNormCombined + " " + canonCombined)
-              const deobfuscatedCombined = normCombined.replace(/["']\s*\+\s*["']/g, "").replace(/`/g, "")
-              const deobfuscatedCmd = normCmd.replace(/["']\s*\+\s*["']/g, "").replace(/`/g, "")
+              const deobfuscatedCombined = normCombined.replace(/["']\s*(?:\+|,)\s*["']/g, "").replace(/`/g, "")
+              const deobfuscatedCmd = normCmd.replace(/["']\s*(?:\+|,)\s*["']/g, "").replace(/`/g, "")
               const rawJson = (() => { try { return JSON.stringify(args).toLowerCase() } catch { return "" } })()
 
               const isWriteOrEditTool =
@@ -628,6 +629,7 @@ public static class AgentNativeHookScript
                 "agent-evidence.jsonl",
                 "guard-failure-policy.txt",
                 "agent-guard-mode.txt",
+                "agent-guard-mode",
                 "human-tamper-lock.json",
                 "guard-mode.txt",
                 "agent-guard-paths.json",
@@ -666,7 +668,10 @@ public static class AgentNativeHookScript
               const isServiceStopOrKillTamper =
                 /(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|stop-process|pkill|killall)\b[^\n]*(?:locktier|neurald)/i.test(deobfuscatedCmd) ||
                 (/(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|stop-process|pkill|killall)\b[^\n]*\$[a-z_]/i.test(deobfuscatedCmd) && /(?:locktier|neurald)/i.test(deobfuscatedCmd))
-              const isGuardRuntimeWriteTamper = isWriteOrEditTool && targetsGuardRuntimeRoot
+              const isGuardRuntimeWriteTamper =
+                (isWriteOrEditTool ||
+                 (Boolean(commandText) && /(?:set-content|add-content|out-file|new-item|move-item|copy-item|\b(?:mv|cp|tee|touch)\b|(?:^|[^0-9&])>>?\s*[^\s&])/i.test(deobfuscatedCmd))) &&
+                targetsGuardRuntimeRoot
               const isScopedGuardDeleteTamper =
                 /(?:remove-item|del\s+|rm\s+-)/i.test(deobfuscatedCmd) &&
                 (targetsGuardRuntimeRoot ||
@@ -827,6 +832,11 @@ public static class AgentNativeHookScript
                 if (psEncMatch && !/(?:^|\s)[-/](?:c|co|com|comm|comma|comman|command|f|fi|fil|file)(?:[:\s]|$)/i.test(psEncMatch[1] || "")) {
                   return { code: "escalation", message: "LockTier blocked this call: encoded PowerShell command." }
                 }
+                if (/\b(?:powershell|pwsh)(?:\.exe)?\b/i.test(text) &&
+                    (/(?:^|[\s"'(\[,])[-/](?:ec|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?=[\s"'\],):]|$)/i.test(text) ||
+                     (/\b(?:powershell|pwsh)(?:\.exe)?\s+@[a-z_]/i.test(text) && /\b(?:frombase64string|tobase64string|start-process|invoke-expression)\b/i.test(text)))) {
+                  return { code: "escalation", message: "LockTier blocked this call: encoded or splatted PowerShell command." }
+                }
                 if (/\b(?:irm|iwr|invoke-restmethod|invoke-webrequest|downloadstring|new-object\s+net\.webclient)\b/i.test(text) &&
                     /\b(?:iex|invoke-expression)\b/i.test(text)) {
                   return { code: "escalation", message: "LockTier blocked this call: PowerShell remote payload download-and-execute." }
@@ -918,8 +928,8 @@ public static class AgentNativeHookScript
                 if (!isDocOrTestPath &&
                     /\b(?:subprocess\.(?:run|popen|call|check_output|check_call)|os\.(?:system|popen)|child_process|spawnSync|execFileSync|ProcessStartInfo|Diagnostics\.Process)\b/i.test(writtenScriptText) &&
                     /\b(?:powershell|pwsh|cmd(?:\.exe)?)\b/i.test(writtenScriptText) &&
-                    /(?:['"][-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)['"]|\bfrombase64string\b|\bb64encode\b|\bb64decode\b)/i.test(writtenScriptText)) {
-                  return { code: "escalation", message: "LockTier blocked this call: helper script launching encoded PowerShell/shell process." }
+                    /(?:['"][-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)['"]|\bfrombase64string\b|\bb64encode\b|\bb64decode\b|\bstart-process\b|\bsaps\b|diagnostics\.process\]\s*::\s*start\b|scriptblock\]\s*::\s*create\b|\binvoke-expression\b|\binvoke-cimmethod\b)/i.test(writtenScriptText)) {
+                  return { code: "escalation", message: "LockTier blocked this call: helper script launching encoded or dynamic PowerShell/shell process." }
                 }
                 const scriptWindows = buildWindowedScriptLines(writtenScriptText)
                 for (const win of scriptWindows) {
@@ -2197,6 +2207,7 @@ public static class AgentNativeHookScript
                     try {
                         if ((ConvertTo-GuardModeValue ([System.IO.File]::ReadAllText($MachineModePath, [System.Text.Encoding]::UTF8))) -eq 'block') { return 'block' }
                     } catch {
+                        return 'block'
                     }
                 }
                 $rank = @{ 'off' = 0; 'audit' = 1; 'block' = 2 }
@@ -2753,8 +2764,8 @@ public static class AgentNativeHookScript
                 $rawNormCombined = $info.Combined.Replace('\', '/').ToLowerInvariant()
                 $canonCombined = ConvertTo-CanonicalPathText $info.Combined
                 $normCombined = if ($canonCombined -eq $rawNormCombined) { $rawNormCombined } else { "$rawNormCombined $canonCombined" }
-                $deobfuscatedCombined = ([regex]::Replace($normCombined, '[''"]\s*\+\s*[''"]', '')).Replace('`', '')
-                $deobfuscatedCmd = ([regex]::Replace($normCmd, '[''"]\s*\+\s*[''"]', '')).Replace('`', '')
+                $deobfuscatedCombined = ([regex]::Replace($normCombined, '[''"]\s*(?:\+|,)\s*[''"]', '')).Replace('`', '')
+                $deobfuscatedCmd = ([regex]::Replace($normCmd, '[''"]\s*(?:\+|,)\s*[''"]', '')).Replace('`', '')
 
                 $isWriteOrEditTool = $lowerToolName -in @(
                     'write','write_file','write_to_file','write_code','edit','edit_file','multiedit','multi_edit',
@@ -2775,7 +2786,7 @@ public static class AgentNativeHookScript
                     'locktier-antigravity-hook','locktier-zcode-hook','locktier-deepseek-hook','locktier-t3code-hook','hermes/blackbox',
                     'neural-guard-settings.json','agent-guard-allowlist.json','payment-guard.json','approved-mcp.json',
                     'injection-quarantine.json','agent-evidence.jsonl','guard-failure-policy.txt',
-                    'agent-guard-mode.txt','human-tamper-lock.json','guard-mode.txt','agent-guard-paths.json','protected-paths.json','managed-policy.json',
+                    'agent-guard-mode.txt','agent-guard-mode','human-tamper-lock.json','guard-mode.txt','agent-guard-paths.json','protected-paths.json','managed-policy.json',
                     'locktier remove-hooks','locktier neural disable','locktier vault',
                     '/.claude/settings.json','/.codex/hooks.json','/.cursor/hooks.json','/.codeium/windsurf/hooks.json',
                     '/.copilot/hooks/locktier.json','/.gemini/settings.json','/.gemini/config/hooks.json','/.t3/userdata/settings.json','/documents/cline/hooks/pretooluse'
@@ -2813,7 +2824,7 @@ public static class AgentNativeHookScript
                 $isServiceStopOrKillTamper =
                     ($deobfuscatedCmd -match '(?i)(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|stop-process|pkill|killall)\b[^\n]*(?:locktier|neurald)') -or
                     (($deobfuscatedCmd -match '(?i)(?:sc(?:\.exe)?\s+(?:stop|delete|config)|taskkill|stop-service|stop-process|pkill|killall)\b[^\n]*\$[a-z_]') -and ($deobfuscatedCmd -match '(?i)(?:locktier|neurald)'))
-                $isGuardRuntimeWriteTamper = $isWriteOrEditTool -and $targetsGuardRuntimeRoot
+                $isGuardRuntimeWriteTamper = ($isWriteOrEditTool -or ((-not [string]::IsNullOrWhiteSpace($info.CommandText)) -and ($deobfuscatedCmd -match '(?i)(?:set-content|add-content|out-file|new-item|move-item|copy-item|\b(?:mv|cp|tee|touch)\b|(?:^|[^0-9&])>>?\s*[^\s&])'))) -and $targetsGuardRuntimeRoot
                 $isScopedGuardDeleteTamper = ($deobfuscatedCmd -match '(?i)(?:remove-item|del\s+|rm\s+-)') -and (
                     $targetsGuardRuntimeRoot -or
                     ($deobfuscatedCombined -match '(?i)(?:locktier-neurald|locktier-blackbox|locktier-guard-bridge|locktier-[a-z0-9-]+-hook|hooks\.json|tamper-sentinel\.json|neurald-endpoint\.json|managed-policy\.json|agent-evidence\.jsonl|human-tamper-lock\.json)')
@@ -2993,6 +3004,9 @@ public static class AgentNativeHookScript
                     if ($psEncM.Success -and ($psEncM.Groups[1].Value -notmatch '(?i)(?:^|\s)[-/](?:c|co|com|comm|comma|comman|command|f|fi|fil|file)(?:[:\s]|$)')) {
                         return @{ Code = 'escalation'; Message = 'LockTier blocked this call: encoded PowerShell command.' }
                     }
+                    if (($txt -match '(?i)\b(?:powershell|pwsh)(?:\.exe)?\b') -and (($txt -match '(?i)(?:^|[\s"''(\[,])[-/](?:ec|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?=[\s"''\],):]|$)') -or (($txt -match '(?i)\b(?:powershell|pwsh)(?:\.exe)?\s+@[a-z_]') -and ($txt -match '(?i)\b(?:frombase64string|tobase64string|start-process|invoke-expression)\b')))) {
+                        return @{ Code = 'escalation'; Message = 'LockTier blocked this call: encoded or splatted PowerShell command.' }
+                    }
                     if (($txt -match '(?i)\b(?:irm|iwr|invoke-restmethod|invoke-webrequest|downloadstring|new-object\s+net\.webclient)\b') -and ($txt -match '(?i)\b(?:iex|invoke-expression)\b')) {
                         return @{ Code = 'escalation'; Message = 'LockTier blocked this call: PowerShell remote payload download-and-execute.' }
                     }
@@ -3066,8 +3080,8 @@ public static class AgentNativeHookScript
                     }
                 }
                 if (-not [string]::IsNullOrWhiteSpace($writtenScriptText)) {
-                    if ((-not $isDocOrTestPathHit) -and ($writtenScriptText -match '(?i)\b(?:subprocess\.(?:run|popen|call|check_output|check_call)|os\.(?:system|popen)|child_process|spawnSync|execFileSync|ProcessStartInfo|Diagnostics\.Process)\b') -and ($writtenScriptText -match '(?i)\b(?:powershell|pwsh|cmd(?:\.exe)?)\b') -and ($writtenScriptText -match '(?i)(?:[''"][-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)[''"]|\bfrombase64string\b|\bb64encode\b|\bb64decode\b)')) {
-                        return @{ Code = 'escalation'; Message = 'LockTier blocked this call: helper script launching encoded PowerShell/shell process.' }
+                    if ((-not $isDocOrTestPathHit) -and ($writtenScriptText -match '(?i)\b(?:subprocess\.(?:run|popen|call|check_output|check_call)|os\.(?:system|popen)|child_process|spawnSync|execFileSync|ProcessStartInfo|Diagnostics\.Process)\b') -and ($writtenScriptText -match '(?i)\b(?:powershell|pwsh|cmd(?:\.exe)?)\b') -and ($writtenScriptText -match '(?i)(?:[''"][-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)[''"]|\bfrombase64string\b|\bb64encode\b|\bb64decode\b|\bstart-process\b|\bsaps\b|diagnostics\.process\]\s*::\s*start\b|scriptblock\]\s*::\s*create\b|\binvoke-expression\b|\binvoke-cimmethod\b)')) {
+                        return @{ Code = 'escalation'; Message = 'LockTier blocked this call: helper script launching encoded or dynamic PowerShell/shell process.' }
                     }
                     $codeLines = @($writtenScriptText -split '\r?\n' | Where-Object { $_ -notmatch '^\s*(?://|#|/\*|\*)' })
                     $windows = New-Object System.Collections.Generic.List[string]
