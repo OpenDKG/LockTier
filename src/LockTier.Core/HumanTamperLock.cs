@@ -29,13 +29,15 @@ public sealed class HumanTamperLockStore
     };
 
     private readonly string _filePath;
+    private readonly bool _isDefaultUserStore;
     private readonly Func<DateTimeOffset> _utcNow;
 
     public HumanTamperLockStore(string? directory = null, Func<DateTimeOffset>? utcNow = null)
     {
-        var dir = string.IsNullOrWhiteSpace(directory)
+        _isDefaultUserStore = string.IsNullOrWhiteSpace(directory);
+        var dir = _isDefaultUserStore
             ? LockTierPaths.UserDataDirectory
-            : directory;
+            : directory!;
         _filePath = Path.Combine(dir, "human-tamper-lock.json");
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
     }
@@ -122,7 +124,46 @@ public sealed class HumanTamperLockStore
     public bool IsEnabled()
     {
         var state = Load();
-        return state.Enabled && !string.IsNullOrWhiteSpace(state.PinHashBase64);
+        if (state.Enabled && !string.IsNullOrWhiteSpace(state.PinHashBase64))
+        {
+            return true;
+        }
+
+        // If the user-writable lock file was overwritten with {"enabled":false} without a valid PIN
+        // proof, the SYSTEM/root-owned machine mirror remains "block" — fail closed for CLI actions.
+        return _isDefaultUserStore && IsMachineMirrorLocked();
+    }
+
+    private static bool IsMachineMirrorLocked()
+    {
+        var machineModePath = Path.Combine(LockTierPaths.MachineDataDirectory, "agent-guard-mode.txt");
+        try
+        {
+            if (!File.Exists(machineModePath))
+            {
+                return false;
+            }
+
+            if (LockTier.Contracts.PathSafety.IsReparsePointInPath(machineModePath))
+            {
+                return true;
+            }
+
+            var raw = ReadBoundedUtf8(machineModePath, 256).Trim();
+            return string.Equals(raw, "block", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch
+        {
+            return true;
+        }
     }
 
     public void EnableWithPin(string pin, string? currentPin = null)

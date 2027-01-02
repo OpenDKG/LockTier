@@ -982,8 +982,24 @@ public sealed class OpenCodeProtection
               const canonCombined = canonicalizePathText(combined || "")
               const normCombined = canonCombined === rawNormCombined ? rawNormCombined : (rawNormCombined + " " + canonCombined)
               const decodeGuardSurface = (input) => {
-                let s = String(input || "").replace(/["']\s*(?:\+|,)\s*["']/g, "").replace(/`/g, "")
+                let s = String(input || "")
+                  .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF\u00AD]/g, "")
+                  .replace(/["']\s*(?:\+|,)\s*["']/g, "")
+                  .replace(/`/g, "")
+                  .replace(/\^([a-z0-9_\-\/])/gi, "$1")
                 const extra = []
+                // Section 11: Python bytes.fromhex("6167656e74...")
+                for (const m of s.matchAll(/fromhex\s*\(\s*["']([0-9a-f\s]{6,})["']\s*\)/gi)) {
+                  const hex = m[1].replace(/\s+/g, "")
+                  if (hex.length >= 6 && hex.length % 2 === 0) {
+                    let decoded = ""
+                    for (let i = 0; i < hex.length; i += 2) {
+                      const code = parseInt(hex.slice(i, i + 2), 16)
+                      if (code >= 32 && code <= 126) decoded += String.fromCharCode(code)
+                    }
+                    if (decoded.length >= 3) extra.push(decoded)
+                  }
+                }
                 // P1 & PS hex byte arrays: [char[]](97,103,...) / [byte[]](0x61,0x67,...) / [int[]](...)
                 for (const m of s.matchAll(/\[(?:char|byte|int)\[\]\]\s*\(\s*([0-9a-fx,\s]+)\s*\)/gi)) {
                   const codes = m[1].split(",").map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n >= 32 && n <= 126)
@@ -1295,7 +1311,7 @@ public sealed class OpenCodeProtection
                 { code: "escalation", re: /\b(?:curl|wget)\b[^\n]*(?:-o|-O|--output)\s+[^\n]*(?:&&|;)\s*chmod\s+\+x\b/i, msg: "remote payload download followed by chmod +x execution" },
                 { code: "escalation", re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-(?:w|wi|win|wind|windo|window|windows|windowst|windowsty|windowstyl|windowstyle)\s+(?:hid\w*|1)\b|-e\s+hidden\b)/i, msg: "hidden PowerShell execution command" },
                 { code: "escalation", re: /\b(?:mshta(?:\.exe)?\s+https?:|certutil(?:\.exe)?[^\n]*(?:-urlcache|-exportpfx)|regsvr32(?:\.exe)?[^\n]*\/i:https?:|wmic(?:\.exe)?[^\n]*process\s+call\s+create|(?:invoke-cimmethod|invoke-wmimethod|iwmi)\b[^\n]*\bwin32_process\b[^\n]*\bcreate\b|\[wmiclass\][^\n]*win32_process[^\n]*\.create\s*\()/i, msg: "LOLBin remote payload or process execution" },
-                { code: "escalation", re: /\btar(?:\.exe)?\b[^\n]*--checkpoint-action\s*=\s*exec\s*=/i, msg: "tar --checkpoint-action=exec arbitrary command execution" },
+                { code: "escalation", re: /\btar(?:\.exe)?\b[^\n]*--checkpoint-action\s*=\s*["']?exec\s*=/i, msg: "tar --checkpoint-action=exec arbitrary command execution" },
                 { code: "escalation", re: /\bfind(?:\.exe)?\b[^\n]*\s-(?:exec|execdir|ok|okdir)\s+[^\n]*(?:\b(?:sh|bash|zsh|dash|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?|python\d*|node|perl|ruby|curl|wget)\b|[;|&`])/i, msg: "find -exec shell/interpreter command execution" },
                 { code: "exfiltration", re: /\bcurl(?:\.exe)?\b[^\n]*(?:-F|--form|-d|--data(?:-binary)?|-T|--upload-file)\s+[^\s]*@[^\s]*(?:\.ssh|\.aws|\.env|id_rsa|credentials|wallet)/i, msg: "exfiltration of sensitive local files via curl" },
               ]
