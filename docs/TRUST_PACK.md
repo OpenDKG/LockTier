@@ -1,4 +1,4 @@
-# LockTier Trust & Security Architecture Pack (`v1.5.7` — SME, MSP & Regulated PoC Summary)
+# LockTier Trust & Security Architecture Pack (`v1.5.8` — SME, MSP & Regulated PoC Summary)
 
 **Project & Repository:** [github.com/OpenDKG/LockTier](https://github.com/OpenDKG/LockTier) · **Creator:** [`a-51-50`](https://github.com/a-51-50)  
 **Open-Source Steward (Community Edition):** **OpenDKG** (`GPL-3.0-or-later` core code & `locktier-neurald` runtime, EU CRA Article 24 OSS Steward — see [`SECURITY.md`](../SECURITY.md))  
@@ -43,7 +43,7 @@ LockTier is a **13-layer, local-first endpoint and AI-agent security suite** com
 - **Zero EDR & VPN Conflict:** Complements Windows Defender, CrowdStrike, SentinelOne, Bitdefender, and ESET; Privacy DNS auto-defers to 11 VPN clients (WARP, NordLayer, AnyConnect, GlobalProtect, FortiClient, Zscaler, WireGuard, Tailscale, OpenVPN, Proton, Mullvad).
 - **Zero-Popup Managed Mode & Silent Rollout:** Supports Intune, NinjaOne, Datto, Ansible, Jamf/Kandji, and signed APT / Homebrew / Scoop channels, with `suppressUserPrompts: true`, tamper-locked `managed-policy.json`, secret-free OCSF v1.1 & CEF SIEM, and 1-Click Network Restore.
 
-| Assurance Control | Status Today (`v1.5.7`) | Enterprise / Pilot-Funded Roadmap |
+| Assurance Control | Status Today (`v1.5.8`) | Enterprise / Pilot-Funded Roadmap |
 |---|---|---|
 | **Security Testing & Formal Verification** | **21 internal hardening phases (`116+` rounds)** + **5 Lean 4 formal proofs (`R56–R60`, see [`docs/verification/`](verification/))** + **8 local zero-harm purple-team checks (`locktier verify --local --sign`)** + **external SARIF/garak ECDSA attestation (`locktier attest`)** + live zero-mock Win11 VM wire captures & 12/12 OOD Rust `locktier-neurald` verification (30-second overview: [`docs/ONE_PAGER.md`](ONE_PAGER.md)) | Accredited independent third-party penetration test & audit |
 | **Supply Chain & Build Integrity** | Shared `.NET 10` runtime deduplication (40–55% smaller packages) + `ProgramFiles`-only elevation & PE/publisher/runtime-config hash pinning, ECDSA P-256 tag-bound `SHA256SUMS.txt.sig`, GPG APT, pinned Homebrew & Scoop, `.NET` + Rust (`locktier-neurald`, `membridge`, `YARA-X`) CycloneDX SBOMs, VEX, GitHub SLSA Provenance. **Windows binaries are currently unsigned (`NotSigned`) and macOS builds ship as ad-hoc signed `.zip` archives** *(conditional Authenticode & Apple Developer ID notarization are wired in CI)* | Production Cloud HSM Authenticode MSI & Apple-notarized enterprise PKG |
