@@ -243,17 +243,27 @@ impl DeepFileScanner {
     pub fn scan_path(&mut self, raw_path: &str) -> Result<ScanFileResponse, String> {
         let t0 = Instant::now();
         let (bytes, sha256) = read_bounded_regular_file(raw_path, MAX_SCAN_FILE_BYTES)?;
-        let file_size = bytes.len() as u64;
-
-        // 1. Pure-Rust PE/ELF/Mach-O static feature extraction
         let static_out = extract_static_features(&bytes, raw_path);
+        self.scan_preloaded(&bytes, sha256, static_out, t0)
+    }
+
+    /// Scans pre-read file bytes and pre-computed static features so callers can perform disk I/O
+    /// and pure-Rust PE/ELF/Mach-O feature extraction outside the scanner mutex.
+    pub fn scan_preloaded(
+        &mut self,
+        bytes: &[u8],
+        sha256: String,
+        static_out: StaticScanOutput,
+        t0: Instant,
+    ) -> Result<ScanFileResponse, String> {
+        let file_size = bytes.len() as u64;
 
         // 2. YARA-X scan with 5s timeout (scoped so immutable borrow drops before EMBER load)
         let yara_matches = {
             let mut scanner = yara_x::Scanner::new(&self.yara_rules);
             scanner.set_timeout(YARA_SCAN_TIMEOUT);
             let results = scanner
-                .scan(&bytes)
+                .scan(bytes)
                 .map_err(|e| format!("yara-x scan failed: {e}"))?;
             let mut matches = Vec::new();
             for rule in results.matching_rules() {
@@ -355,26 +365,45 @@ impl DeepFileScanner {
             }
         };
 
-        // Honor explicit output_mode declared in the signed manifest (`prob` vs `logit`).
+        // Honor explicit output_mode declared in the signed manifest (`prob` vs `logit`),
+        // rejecting non-finite (NaN/Inf) ONNX outputs instead of failing open.
         for i in 0..outputs.len() {
             if let Ok((_, slice)) = outputs[i].try_extract_tensor::<f32>() {
                 if slice.len() >= 2 {
+                    if !slice[0].is_finite() || !slice[1].is_finite() {
+                        eprintln!("[locktier-neurald] EMBER2024 returned non-finite tensor output");
+                        return (None, Some(loaded.version.clone()));
+                    }
                     let p = match loaded.output_mode {
                         EmberOutputMode::Prob => slice[1].clamp(0.0, 1.0),
                         EmberOutputMode::Logit => {
                             let m = slice[0].max(slice[1]);
                             let e0 = (slice[0] - m).exp();
                             let e1 = (slice[1] - m).exp();
-                            (e1 / (e0 + e1)).clamp(0.0, 1.0)
+                            let denom = e0 + e1;
+                            if denom <= 0.0 || !denom.is_finite() {
+                                return (None, Some(loaded.version.clone()));
+                            }
+                            (e1 / denom).clamp(0.0, 1.0)
                         }
                     };
+                    if !p.is_finite() {
+                        return (None, Some(loaded.version.clone()));
+                    }
                     return (Some(p), Some(loaded.version.clone()));
                 } else if slice.len() == 1 {
                     let raw = slice[0];
+                    if !raw.is_finite() {
+                        eprintln!("[locktier-neurald] EMBER2024 returned non-finite scalar output");
+                        return (None, Some(loaded.version.clone()));
+                    }
                     let p = match loaded.output_mode {
                         EmberOutputMode::Prob => raw.clamp(0.0, 1.0),
                         EmberOutputMode::Logit => (1.0 / (1.0 + (-raw).exp())).clamp(0.0, 1.0),
                     };
+                    if !p.is_finite() {
+                        return (None, Some(loaded.version.clone()));
+                    }
                     return (Some(p), Some(loaded.version.clone()));
                 }
             }
@@ -1193,7 +1222,10 @@ fn try_compile_with_external_rules(
         .add_source(builtin_src)
         .map_err(|e| format!("failed to compile built-in yara-x rules: {e}"))?;
 
+    const MAX_EXTERNAL_YARA_FILES: usize = 64;
+    const MAX_EXTERNAL_YARA_TOTAL_BYTES: usize = 32 * 1024 * 1024;
     let mut loaded_count = 0usize;
+    let mut total_bytes = 0usize;
     for (rel_name, expected_hash) in &manifest.files {
         if !(rel_name.ends_with(".yar") || rel_name.ends_with(".yara"))
             || rel_name.contains("..")
@@ -1202,9 +1234,16 @@ fn try_compile_with_external_rules(
         {
             continue;
         }
+        if loaded_count >= MAX_EXTERNAL_YARA_FILES {
+            return Err(format!("external YARA bundle exceeds maximum file count ({MAX_EXTERNAL_YARA_FILES})"));
+        }
         let rule_path = dir.join(rel_name);
         let (rule_bytes, actual_hash) =
             read_bounded_regular_file(&rule_path.to_string_lossy(), 16 * 1024 * 1024)?;
+        total_bytes = total_bytes.saturating_add(rule_bytes.len());
+        if total_bytes > MAX_EXTERNAL_YARA_TOTAL_BYTES {
+            return Err(format!("external YARA bundle exceeds maximum total size ({MAX_EXTERNAL_YARA_TOTAL_BYTES} bytes)"));
+        }
         if !actual_hash.eq_ignore_ascii_case(expected_hash.trim()) {
             return Err(format!("YARA rule '{rel_name}' SHA-256 mismatch"));
         }

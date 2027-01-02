@@ -68,7 +68,7 @@ internal static class McpAuditLog
 
             lock (WriteLock)
             {
-                if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                if (LockTier.Contracts.PathSafety.IsReparsePointInPath(path))
                 {
                     return;
                 }
@@ -76,7 +76,7 @@ internal static class McpAuditLog
                 if (File.Exists(path) && new FileInfo(path).Length > MaxBytes)
                 {
                     var archivePath = path + ".prev";
-                    if (!File.Exists(archivePath) || (File.GetAttributes(archivePath) & FileAttributes.ReparsePoint) == 0)
+                    if (!LockTier.Contracts.PathSafety.IsReparsePointInPath(archivePath))
                     {
                         File.Move(path, archivePath, overwrite: true);
                         LastHashCache.Remove(path);
@@ -115,18 +115,64 @@ internal static class McpAuditLog
     /// </summary>
     internal static bool VerifyChain(string path)
     {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        if (string.IsNullOrWhiteSpace(path) ||
+            !File.Exists(path) ||
+            LockTier.Contracts.PathSafety.IsReparsePointInPath(path))
         {
             return false;
         }
 
+        const int maxLineChars = 16 * 1024;
+        const long maxVerifyBytes = MaxBytes * 2;
         try
         {
+            var info = new FileInfo(path);
+            if (!info.Exists || info.Length <= 0 || info.Length > maxVerifyBytes)
+            {
+                return false;
+            }
+
             var expectedPrev = GenesisHash;
             var checkedCount = 0;
 
-            foreach (var rawLine in File.ReadLines(path))
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            var lineBuilder = new StringBuilder(256);
+            while (true)
             {
+                lineBuilder.Clear();
+                var sawAny = false;
+                while (true)
+                {
+                    var ch = reader.Read();
+                    if (ch < 0)
+                    {
+                        break;
+                    }
+
+                    sawAny = true;
+                    if (ch == '\n')
+                    {
+                        break;
+                    }
+
+                    if (ch != '\r')
+                    {
+                        if (lineBuilder.Length >= maxLineChars)
+                        {
+                            return false;
+                        }
+
+                        lineBuilder.Append((char)ch);
+                    }
+                }
+
+                if (!sawAny && lineBuilder.Length == 0)
+                {
+                    break;
+                }
+
+                var rawLine = lineBuilder.ToString();
                 if (string.IsNullOrWhiteSpace(rawLine))
                 {
                     continue;

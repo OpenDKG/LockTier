@@ -2974,10 +2974,22 @@ impl Engine {
             let (_, c) = st_out[2].try_extract_tensor::<f32>().map_err(|e| format!("conc: {e}"))?;
             let (_, ho) = st_out[3].try_extract_tensor::<f32>().map_err(|e| format!("h_out: {e}"))?;
             let r0 = r.first().copied().ok_or_else(|| "state_step risk tensor was empty".to_string())?;
+            if !r0.is_finite() {
+                return Err("state_step returned non-finite risk logit".to_string());
+            }
+            if ho.len() != state_floats || !ho.iter().all(|v| v.is_finite()) {
+                return Err(format!(
+                    "state_step returned invalid h_out tensor (len={}, expected={state_floats})",
+                    ho.len()
+                ));
+            }
             (r0, f.to_vec(), c.to_vec(), ho.to_vec())
         };
 
         let mut risk_score = sigmoid(risk_logit / temp);
+        if !risk_score.is_finite() {
+            return Err("computed non-finite risk_score".to_string());
+        }
         let mut advisory = risk_score >= adv_threshold;
         let mut high_confidence = risk_score >= high_threshold;
 
@@ -3011,9 +3023,15 @@ impl Engine {
                 let (_, f) = st_out[1].try_extract_tensor::<f32>().map_err(|e| format!("ss fam: {e}"))?;
                 let (_, c) = st_out[2].try_extract_tensor::<f32>().map_err(|e| format!("ss conc: {e}"))?;
                 let r0 = r.first().copied().ok_or_else(|| "single-shot risk tensor was empty".to_string())?;
+                if !r0.is_finite() {
+                    return Err("single-shot state_step returned non-finite risk logit".to_string());
+                }
                 (r0, f.to_vec(), c.to_vec())
             };
             let single_shot_risk = sigmoid(ss_risk_logit / temp);
+            if !single_shot_risk.is_finite() {
+                return Err("computed non-finite single_shot_risk".to_string());
+            }
             single_shot_risk_out = Some(single_shot_risk);
             if single_shot_risk < rescue_threshold {
                 risk_score = single_shot_risk;

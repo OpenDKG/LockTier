@@ -71,7 +71,18 @@ internal sealed class DkgMemoryToolService
         {
             var resolved = DkgHomeResolver.ResolveEffective(
                 localAppData,
-                static path => File.Exists(path) ? File.ReadAllText(path) : null,
+                static path =>
+                {
+                    if (!File.Exists(path) || LockTier.Contracts.PathSafety.IsReparsePointInPath(path))
+                    {
+                        return null;
+                    }
+
+                    var info = new FileInfo(path);
+                    return info.Exists && info.Length > 0 && info.Length <= 4096
+                        ? File.ReadAllText(path)
+                        : null;
+                },
                 Directory.Exists);
 
             if (Directory.Exists(resolved))

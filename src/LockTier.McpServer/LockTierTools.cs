@@ -509,7 +509,7 @@ public sealed class LockTierTools
                 error = exception.Message,
             });
         }
-        catch (Exception exception) when (exception is IOException or JsonException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {
             McpAuditLog.Record(toolName, "ERROR", (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             return Serialize(new
