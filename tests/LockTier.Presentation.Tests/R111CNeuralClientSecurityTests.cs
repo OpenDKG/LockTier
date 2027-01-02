@@ -347,12 +347,14 @@ public sealed class R111CNeuralClientSecurityTests
         var tempDir = CreateTempDir("r111c-edge-hang");
         var prevOffline = Environment.GetEnvironmentVariable("LOCKTIER_OFFLINE");
         var listener = new TcpListener(IPAddress.Loopback, 0);
+        using var acceptCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        Task<TcpClient>? acceptTask = null;
         try
         {
             Environment.SetEnvironmentVariable("LOCKTIER_OFFLINE", null);
             listener.Start();
             var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            var acceptTask = listener.AcceptTcpClientAsync();
+            acceptTask = listener.AcceptTcpClientAsync(acceptCts.Token).AsTask();
             var store = new NeuralGuardSettingsStore(tempDir);
             store.Save(new NeuralGuardSettings(Enabled: true, EdgeJudgeEnabled: true));
             using var client = new NeuralGuardClient(store);
@@ -369,11 +371,18 @@ public sealed class R111CNeuralClientSecurityTests
             if (acceptTask.IsCompletedSuccessfully)
             {
                 using var accepted = await acceptTask;
+                accepted.Client.Close();
             }
         }
         finally
         {
-            listener.Stop();
+            acceptCts.Cancel();
+            if (acceptTask is not null)
+            {
+                try { await acceptTask; } catch { }
+            }
+
+            try { listener.Stop(); } catch { }
             Environment.SetEnvironmentVariable("LOCKTIER_OFFLINE", prevOffline);
             TryDelete(tempDir);
         }

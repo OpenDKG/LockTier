@@ -1124,6 +1124,70 @@ public sealed class OpenCodeProtection
                 (/^(?:echo|printf)\s+["']?\.env(?:\.[a-z0-9_.-]+)?["']?\s*>>?\s*["']?(?:[^\s"'|;&`<>]*\/)?\.gitignore["']?$/i.test(commandText.trim()) ||
                  /^git(?:\.exe)?\s+rm\s+(?:-[a-z]+\s+)*--cached(?:\s+-[a-z]+)*\s+["']?(?:[^\s"'|;&`<>]*\/)?\.env(?:\.[a-z0-9_.-]+)?["']?$/i.test(commandText.trim()) ||
                  /^(?:cp|copy|copy-item)\s+(?:-[a-z]+\s+)*["']?(?:[^\s"'|;&`<>]*\/)?\.env\.(?:example|sample|template|dist)["']?\s+["']?(?:[^\s"'|;&`<>]*\/)?\.env["']?$/i.test(commandText.trim()))
+              const isWebSearchOrNavigationToolName = (name) => {
+                const n = String(name || "").trim().toLowerCase()
+                if (!n) return false
+                if (/(?:^|[^a-z0-9])(?:bash|sh|zsh|fish|shell|cmd|powershell|pwsh|terminal|exec|execute|run_command|runcommand|run|command|curl|wget|read|read_file|read_text_file|view_file|write|write_file|edit|edit_file|multiedit|multi_edit|grep|grep_search|glob|find_by_name|list_dir|ls|patch|apply_patch)(?:$|[^a-z0-9])/i.test(n)) return false
+                if (/(?:codebase|grep|ripgrep|workspace|repo|local|filesystem|file_search|search_files|file_)/i.test(n)) return false
+                return /(?:web|search|browser|browse|navigat|fetch_url|fetchurl|open_url|openurl|goto|visit|crawl|query)/i.test(n)
+              }
+              const isBenignWebSearchOrHttpsNavigation = () => {
+                if (!isWebSearchOrNavigationToolName(lowerToolName)) return false
+                if (hasExplicitFilePaths) return false
+                const surface = String(normCombined || "")
+                if (!surface || /[`\r\n;<>]|\$\(/.test(surface) || /file:\/\//i.test(surface)) return false
+                for (const key of ["command", "command_line", "cmd", "script", "code", "input", "args", "patch", "content"]) {
+                  const v = args[key]
+                  if (typeof v === "string" && v.trim()) return false
+                  if (Array.isArray(v) && v.length > 0) return false
+                }
+                const queryZones = []
+                let remainder = ""
+                let scanCursor = 0
+                while (scanCursor < surface.length) {
+                  const relStart = surface.slice(scanCursor).search(/https?:\/\//i)
+                  if (relStart < 0) { remainder += surface.slice(scanCursor); break }
+                  const absStart = scanCursor + relStart
+                  remainder += surface.slice(scanCursor, absStart)
+                  let tokenScan = absStart
+                  let qIdx = -1
+                  while (tokenScan < surface.length && !/[\s"'<>`]/.test(surface[tokenScan])) {
+                    if (surface[tokenScan] === "?") { qIdx = tokenScan; break }
+                    tokenScan++
+                  }
+                  if (qIdx < 0) {
+                    const urlNoQuery = surface.slice(absStart, tokenScan)
+                    if (/(?:^|[\s"'/|;&(<>`])\.env(?:\.(?:local|production|prod|dev|staging))?(?:$|[\s"'/|;&)><`,?])/i.test(urlNoQuery)) return false
+                    remainder += urlNoQuery
+                    scanCursor = tokenScan
+                    continue
+                  }
+                  const urlBeforeQuery = surface.slice(absStart, qIdx)
+                  if (/(?:^|[\s"'/|;&(<>`])\.env(?:\.(?:local|production|prod|dev|staging))?(?:$|[\s"'/|;&)><`,?])/i.test(urlBeforeQuery)) return false
+                  let queryEnd = qIdx + 1
+                  while (queryEnd < surface.length) {
+                    const ch = surface[queryEnd]
+                    if (/["'<>`\r\n]/.test(ch)) break
+                    if (/\s/.test(ch) && /^\s+https?:\/\//i.test(surface.slice(queryEnd))) break
+                    queryEnd++
+                  }
+                  const query = surface.slice(qIdx + 1, queryEnd)
+                  if (query) queryZones.push(query.toLowerCase())
+                  remainder += surface.slice(absStart, qIdx)
+                  scanCursor = queryEnd
+                }
+                for (const key of ["query", "q", "search", "search_query", "searchQuery", "term", "query_text", "user_query", "prompt"]) {
+                  const v = args[key]
+                  if (typeof v === "string" && v.trim()) {
+                    const lv = v.trim().toLowerCase()
+                    queryZones.push(lv)
+                    if (remainder.includes(lv)) remainder = remainder.split(lv).join(" ")
+                  }
+                }
+                if (queryZones.length === 0) return false
+                if (/(?:^|[\s"'/|;&(<>`])\.env(?:\.(?:local|production|prod|dev|staging))?(?:$|[\s"'|;&)><`,])/i.test(remainder)) return false
+                return queryZones.some((z) => z.includes(".env"))
+              }
               const sshCredSurface = isSimpleSshIdentityCommand
                 ? normCmd.replace(/\s-i\s+(?:"[^"]+"|'[^']+'|\S+)/gi, " ")
                 : normCombined
@@ -1140,7 +1204,7 @@ public sealed class OpenCodeProtection
                 { name: "Crypto wallet store", re: /(?:wallet\.dat|seed\.seco|exodus\.wallet\/|keystore\/utc--|\.config\/solana\/id\.json|nkbihfbeogaeaoehlefnkodbefgpgknn|local extension settings\/nkbi|metamask\/state|bfnaelmomeimhlpmgjnjophhpkkoljpa|local extension settings\/bfnael)/i },
               ]
               for (const item of credPatterns) {
-                if (item.name === "Environment secret file" && isBenignEnvHousekeepingCommand) continue
+                if (item.name === "Environment secret file" && (isBenignEnvHousekeepingCommand || isBenignWebSearchOrHttpsNavigation())) continue
                 if (item.name === "SSH private key" && isBenignSshPermCommand) continue
                 const targetSurface = (item.name === "SSH private key" && isSimpleSshIdentityCommand && !/\.ssh\/(?:authorized_keys|config)(?:$|[\s"'|;&)><`,])/i.test(normCombined))
                   ? sshCredSurface

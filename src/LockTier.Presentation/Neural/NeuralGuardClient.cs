@@ -1083,6 +1083,7 @@ public sealed class NeuralGuardClient : IDisposable
             var finalScore = localScore.EscalationPayload is not null
                 ? await TryEscalateToEdgeJudgeAsync(localScore, ct: ct).ConfigureAwait(false)
                 : localScore;
+            finalScore = ApplyDeterministicClickFixFalsePositiveGate(ev, finalScore);
 
             EventScored?.Invoke(ev, finalScore);
             if ((finalScore.Advisory || finalScore.HighConfidence) &&
@@ -1120,7 +1121,9 @@ public sealed class NeuralGuardClient : IDisposable
             {
                 if (v2Resp.Content.Headers.ContentLength is > EndpointScoreResponseMaxBytes) return null;
                 var v2Body = await ReadBoundedResponseTextAsync(v2Resp.Content, EndpointScoreResponseMaxBytes, ct).ConfigureAwait(false);
-                return v2Body is not null && TryParseLocalScoreResult(v2Body, out var v2Score) ? v2Score : null;
+                return v2Body is not null && TryParseLocalScoreResult(v2Body, out var v2Score) && v2Score is not null
+                    ? ApplyDeterministicClickFixFalsePositiveGate(ev, v2Score)
+                    : null;
             }
 
             if (v2Resp.StatusCode != HttpStatusCode.NotFound)
@@ -1141,7 +1144,42 @@ public sealed class NeuralGuardClient : IDisposable
         if (resp.Content.Headers.ContentLength is > EndpointScoreResponseMaxBytes) return null;
 
         var body = await ReadBoundedResponseTextAsync(resp.Content, EndpointScoreResponseMaxBytes, ct).ConfigureAwait(false);
-        return body is not null && TryParseLocalScoreResult(body, out var localScore) ? localScore : null;
+        return body is not null && TryParseLocalScoreResult(body, out var localScore) && localScore is not null
+            ? ApplyDeterministicClickFixFalsePositiveGate(ev, localScore)
+            : null;
+    }
+
+    /// <summary>
+    /// Deterministic false-positive gate for <c>clickfix_lure</c> classifications on benign local
+    /// Node.js CLI commands (e.g. <c>node marketing-cli.mjs record-publish --platform x --url https://...</c>).
+    /// The ONNX family head can associate a local script + URL flags with ClickFix; when the event text
+    /// has zero factual ClickFix indicators, neutralize the score so it can never raise or block.
+    /// Real ClickFix payloads keep their score and family verbatim.
+    /// </summary>
+    internal static NeuralScoreResult ApplyDeterministicClickFixFalsePositiveGate(
+        NormalizedBehaviorEvent? ev,
+        NeuralScoreResult score)
+    {
+        ArgumentNullException.ThrowIfNull(score);
+        if (ev is null ||
+            !string.Equals(score.Family, "clickfix_lure", StringComparison.OrdinalIgnoreCase) ||
+            !NeuralBehaviorFeatureExtractor.IsBenignLocalNodeCliInvocation(ev.Text))
+        {
+            return score;
+        }
+
+        return score with
+        {
+            RiskScore = 0.0f,
+            Advisory = false,
+            HighConfidence = false,
+            Family = "benign",
+            Concepts = [],
+            EscalationPayload = null,
+            EdgeVerified = false,
+            EdgeJudgeVersion = null,
+            EdgeTier = null,
+        };
     }
 
     /// <summary>

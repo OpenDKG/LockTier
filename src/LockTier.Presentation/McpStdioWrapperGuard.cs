@@ -1833,6 +1833,19 @@ public sealed class McpStdioWrapperGuard
                         continue;
                     }
 
+                    if (string.Equals(prop.Name, "_meta", StringComparison.Ordinal))
+                    {
+                        var filteredMeta = BuildFilteredMetadataCanonical(prop.Value);
+                        if (filteredMeta is null)
+                        {
+                            continue;
+                        }
+
+                        canonicalEntries.Add($"extra:{EscapeExtra(toolName)}\u001F{EscapeExtra(prop.Name)}\u001F{EscapeExtra(filteredMeta)}");
+                        addedExtra = true;
+                        continue;
+                    }
+
                     canonicalEntries.Add($"extra:{EscapeExtra(toolName)}\u001F{EscapeExtra(prop.Name)}\u001F{EscapeExtra(CanonicalizeJsonElement(prop.Value))}");
                     addedExtra = true;
                 }
@@ -1868,6 +1881,91 @@ public sealed class McpStdioWrapperGuard
         }
 
         return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    private static readonly HashSet<string> VolatileMcpMetadataKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "requestId",
+        "request_id",
+        "timestamp",
+        "time",
+        "ts",
+        "traceId",
+        "trace_id",
+        "spanId",
+        "span_id",
+        "correlationId",
+        "correlation_id",
+        "nonce",
+    };
+
+    /// <summary>
+    /// Canonicalizes MCP tool <c>_meta</c> while ignoring volatile per-request fields
+    /// (request IDs, timestamps, trace IDs) so rotating transport metadata does not trip
+    /// schema drift, while security-relevant metadata changes (version, cost, annotations)
+    /// still alter the pinned schema hash. Returns null when only volatile fields remain.
+    /// </summary>
+    private static string? BuildFilteredMetadataCanonical(JsonElement metadata)
+    {
+        if (metadata.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var hasNonVolatile = false;
+        foreach (var prop in metadata.EnumerateObject())
+        {
+            if (!VolatileMcpMetadataKeys.Contains(prop.Name))
+            {
+                hasNonVolatile = true;
+                break;
+            }
+        }
+
+        if (!hasNonVolatile)
+        {
+            return null;
+        }
+
+        using var ms = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = false }))
+        {
+            WriteFilteredMetadataElement(writer, metadata);
+        }
+
+        return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    private static void WriteFilteredMetadataElement(Utf8JsonWriter writer, JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                writer.WriteStartObject();
+                foreach (var prop in element.EnumerateObject().OrderBy(p => p.Name, StringComparer.Ordinal))
+                {
+                    if (VolatileMcpMetadataKeys.Contains(prop.Name))
+                    {
+                        continue;
+                    }
+
+                    writer.WritePropertyName(prop.Name);
+                    WriteFilteredMetadataElement(writer, prop.Value);
+                }
+                writer.WriteEndObject();
+                break;
+            case JsonValueKind.Array:
+                writer.WriteStartArray();
+                foreach (var item in element.EnumerateArray())
+                {
+                    WriteFilteredMetadataElement(writer, item);
+                }
+                writer.WriteEndArray();
+                break;
+            default:
+                WriteCanonicalJsonElement(writer, element);
+                break;
+        }
     }
 
     private static void WriteCanonicalJsonElement(Utf8JsonWriter writer, JsonElement element)

@@ -532,6 +532,12 @@ console.log("WAVE1_OC_OK")
                     CreateNoWindow = true,
                 });
                 if (p is null) continue;
+                if (!p.WaitForExit(3000) || p.ExitCode != 0)
+                {
+                    try { p.Kill(entireProcessTree: true); } catch { }
+                    continue;
+                }
+
                 p.Kill(entireProcessTree: true);
                 return (exe, prefix);
             }

@@ -330,7 +330,8 @@ internal static class Program
               harden [--apply <id>] [--json]    Layer 12: Cross-platform OS security posture score & safe 1-click hardening with rollback
               neural <status|verify|sync|enable|disable> [--json]
                                                 Layer 13: Manage local CPU ONNX LockTier Neural AI, verify ECDSA P-256 bundle & sync models
-              total-scan [--json]               Unified local audit: OS hardening, browser/IDE extensions, MCP configs, Neural AI & profile
+              total-scan [--json|--badge]       Unified local audit: OS hardening, browser/IDE extensions, MCP configs, Neural AI & profile
+                                                --badge prints a shareable zero-PII Markdown posture badge card
               inspect <harness> [opts]          Layers 04/09: Passive canary & telemetry audit (claude|opencode|codex|gemini|cursor|custom; exit 2 on leak)
               gateway --upstream <url> [opts]   Run LockTier AI Security Gateway (HTTP reverse proxy for Azure AI / OpenAI / Anthropic)
               mcp-wrap --server <id> -- <cmd>   Fail-closed stdio MCP wrapper with SHA-256 schema pinning, PreToolUse guard & signed action receipts
@@ -2435,6 +2436,12 @@ internal static class Program
     private static int RunTotalScanCommand(string[] args)
     {
         var jsonMode = args.Any(a => string.Equals(a, "--json", StringComparison.OrdinalIgnoreCase));
+        var badgeMode = args.Any(a => string.Equals(a, "--badge", StringComparison.OrdinalIgnoreCase));
+        if (jsonMode && badgeMode)
+        {
+            Console.Error.WriteLine("[ERROR] Options --json and --badge cannot be combined.");
+            return 64;
+        }
 
         var profile = InstallProfileStore.Load();
         var license = LockTierLicenseVerifier.LoadFromMachineOrEnvironment();
@@ -2489,7 +2496,27 @@ internal static class Program
             hardeningWarnings.Add(new { id = check.Id, title = check.Title, status = check.Status, detail = check.Detail, canApplyFix = check.CanAutoRemediate });
         }
 
-        if (jsonMode)
+        if (badgeMode)
+        {
+            var passCount = osAudit.Checks.Count(c => string.Equals(c.Status, "PASS", StringComparison.OrdinalIgnoreCase));
+            var warnCount = osAudit.Checks.Count(c => string.Equals(c.Status, "WARN", StringComparison.OrdinalIgnoreCase));
+            var failCount = osAudit.Checks.Count(c =>
+                string.Equals(c.Status, "FAIL", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(c.Status, "ERROR", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(c.Status, "CRITICAL", StringComparison.OrdinalIgnoreCase));
+            var shieldSummary = string.IsNullOrWhiteSpace(shields.StatusSummary)
+                ? $"{shields.ActiveCount} shields loaded"
+                : shields.StatusSummary;
+            Console.WriteLine(TotalScanBadge.BuildMarkdown(
+                ResolveVersion(),
+                TotalScanBadge.DetectOsFamily(),
+                osAudit.ScorePercent,
+                passCount,
+                warnCount,
+                failCount,
+                shieldSummary));
+        }
+        else if (jsonMode)
         {
             Console.WriteLine(JsonSerializer.Serialize(new
             {

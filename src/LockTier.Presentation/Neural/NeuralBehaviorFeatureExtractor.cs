@@ -63,6 +63,27 @@ public static class NeuralBehaviorFeatureExtractor
     private static readonly Regex PowerShellCommandFlagRx = new(@"(?i)(?:\s)-(?:command|c)\b", RegexOptions.Compiled, RxTimeout);
     private static readonly Regex PowerShellEncodedFlagRx = new(@"(?i)(?:\s|^)-(?:enc(?:odedcommand)?|ec)\b", RegexOptions.Compiled, RxTimeout);
 
+    private static readonly Regex JsonCommandFieldRx = new(
+        @"""command""\s*:\s*""([^""]*)""",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RxTimeout);
+    private static readonly Regex NodeBinaryRx = new(
+        @"(?<![A-Za-z0-9_.\-])(?:node|node\.exe)(?=\s|$)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RxTimeout);
+    private static readonly Regex BenignLocalNodeCliRx = new(
+        @"^(?:node|node\.exe)\s+(?:--[a-z0-9-]+(?:=\S+)?\s+)*(?:[A-Za-z]:)?[\\/]?(?:[A-Za-z0-9_.\-]+[\\/])*[A-Za-z0-9_.\-]+\.(?:[mc]?js|tsx?)(?:\s+[^\r\n]*)?$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RxTimeout);
+    private static readonly Regex ClickFixLureCueRx = new(
+        @"(?i)\b(?:captcha|recaptcha|hcaptcha|turnstile|verify\s+(?:you|that\s+you)\s+are\s+human|human\s+verification|security\s+verification|are\s+you\s+a\s+robot|not\s+a\s+robot|clickfix|installfix|filefix|consentfix|press\s+(?:win(?:dows)?\+r|win\+r)|windows\+r|win\+r|run\s+dialog|paste\s+(?:this|the\s+following|the\s+command|the\s+code|the\s+script)|copy\s+and\s+paste|fake[\s_-]*(?:captcha|verification))\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RxTimeout);
+    private static readonly Regex ClickFixDangerousInvocationRx = new(
+        @"(?i)(?:\b(?:curl|wget|irm|iwr|invoke-webrequest|invoke-restmethod|invoke-expression|iex|downloadstring|downloadfile|webclient|start-bitstransfer|powershell|pwsh|mshta|rundll32|regsvr32|certutil|wscript|cscript|bitsadmin|schtasks|wmic|cmdkey|vssadmin|bash|sh|zsh|python\d*|perl|ruby|php|eval|exec|execsync|execfilesync|spawnsync|child_process|atob|frombase64string)\b|(?:^|\s)(?:-e|-p|-r|-c|--eval(?:=|\s|$)|--print(?:=|\s|$)|--input-type(?:=|\s|$)|--require(?:=|\s|$)|--import(?:=|\s|$)|--loader(?:=|\s|$)|--experimental-loader(?:=|\s|$))|&&|\|\||[;|`<>]|\$\()",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RxTimeout);
+
     private static readonly HashSet<string> BenignPowerShellTailPipes = new(StringComparer.OrdinalIgnoreCase)
     {
         "ConvertTo-Json",
@@ -147,6 +168,58 @@ public static class NeuralBehaviorFeatureExtractor
 
         var collapsed = MultiSpaceRx.Replace(sb.ToString(), " ").Trim();
         return SliceByRunes(collapsed, maxLen);
+    }
+
+    /// <summary>
+    /// Deterministic factual guard that recognizes a benign local Node.js CLI invocation such as
+    /// <c>node marketing-cli.mjs record-publish --platform x --url https://...</c> or
+    /// <c>node scripts/release.mjs publish</c>. Returns true ONLY when the text contains a single
+    /// local-script <c>node</c> command with no remote download/pipe, encoded/hidden shell, inline
+    /// eval, LOLBin, or fake-CAPTCHA / Win+R social-engineering lure. Never returns true for real
+    /// ClickFix payloads (<c>powershell -enc</c>, <c>irm ... | iex</c>, <c>mshta</c>, <c>curl | bash</c>).
+    /// </summary>
+    public static bool IsBenignLocalNodeCliInvocation(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        try
+        {
+            var unescaped = text
+                .Replace("\\\"", "\"", StringComparison.Ordinal);
+
+            if (ClickFixLureCueRx.IsMatch(unescaped) || ClickFixDangerousInvocationRx.IsMatch(unescaped))
+            {
+                return false;
+            }
+
+            var command = unescaped;
+            var commandField = JsonCommandFieldRx.Match(unescaped);
+            if (commandField.Success)
+            {
+                command = commandField.Groups[1].Value;
+            }
+
+            var nodeMatch = NodeBinaryRx.Match(command);
+            if (!nodeMatch.Success)
+            {
+                return false;
+            }
+
+            var nodeCommand = command[nodeMatch.Index..].Trim();
+            if (ClickFixLureCueRx.IsMatch(nodeCommand) || ClickFixDangerousInvocationRx.IsMatch(nodeCommand))
+            {
+                return false;
+            }
+
+            return BenignLocalNodeCliRx.IsMatch(nodeCommand);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
     }
 
     public static (string CanonicalText, float[] Features, float DeltaTNorm) Extract(NormalizedBehaviorEvent ev)
