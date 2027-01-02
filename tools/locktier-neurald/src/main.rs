@@ -38,9 +38,11 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEIT0SW1rPB7+/ywMWpbjoP0NfCu/m\n\
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_RESET_BODY_BYTES: usize = 4096;
 const MAX_HEADER_BYTES: usize = 8 * 1024;
+const MAX_INITIAL_BODY_ALLOC: usize = 4096;
 const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
-const HTTP_WORKER_THREADS: usize = 4;
+const HTTP_WORKER_THREADS: usize = 8;
 const HTTP_CONNECTION_QUEUE: usize = 32;
+const HTTP_HEADER_READ_TIMEOUT: Duration = Duration::from_millis(200);
 const HTTP_READ_TIMEOUT: Duration = Duration::from_millis(500);
 const SOCKET_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const SOCKET_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -3216,6 +3218,28 @@ fn write_http_response(stream: &mut TcpStream, status: u16, body: &str) {
     let _ = stream.flush();
 }
 
+struct ParsedHttpHeaders {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    content_length: usize,
+    remainder: Vec<u8>,
+    body_deadline: Instant,
+}
+
+impl ParsedHttpHeaders {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn has_header(&self, name: &str) -> bool {
+        self.header(name).is_some()
+    }
+}
+
 struct ParsedHttpRequest {
     method: String,
     path: String,
@@ -3230,12 +3254,9 @@ impl ParsedHttpRequest {
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
-
-    fn has_header(&self, name: &str) -> bool {
-        self.header(name).is_some()
-    }
 }
 
+#[derive(Debug)]
 enum HttpParseError {
     BadRequest,
     Timeout,
@@ -3243,8 +3264,35 @@ enum HttpParseError {
     HeadersTooLarge,
 }
 
-fn read_http_request(stream: &mut TcpStream) -> Result<ParsedHttpRequest, HttpParseError> {
-    let deadline = Instant::now() + HTTP_READ_TIMEOUT;
+fn validate_http_auth(headers: &ParsedHttpHeaders, token: &str) -> Result<(), (u16, &'static str)> {
+    // Anti-DNS-rebinding & CSRF checks
+    if headers.has_header("Origin") {
+        return Err((403, r#"{"error":"origin forbidden"}"#));
+    }
+    let host_ok = headers
+        .header("Host")
+        .map(is_loopback_host)
+        .unwrap_or(false);
+    if !host_ok {
+        return Err((403, r#"{"error":"invalid host"}"#));
+    }
+
+    let provided = headers
+        .header("X-LockTier-Neural-Token")
+        .or_else(|| headers.header("X-LockTier-Token"))
+        .unwrap_or("");
+    let auth_ok = provided.len() == token.len()
+        && bool::from(provided.as_bytes().ct_eq(token.as_bytes()));
+    if !auth_ok {
+        return Err((401, r#"{"error":"unauthorized"}"#));
+    }
+    Ok(())
+}
+
+fn read_http_headers(stream: &mut TcpStream) -> Result<ParsedHttpHeaders, HttpParseError> {
+    let now = Instant::now();
+    let header_deadline = now + HTTP_HEADER_READ_TIMEOUT;
+    let body_deadline = now + HTTP_READ_TIMEOUT;
     let mut raw = Vec::with_capacity(1024);
     let mut chunk = [0u8; 2048];
     let header_end = loop {
@@ -3254,7 +3302,7 @@ fn read_http_request(stream: &mut TcpStream) -> Result<ParsedHttpRequest, HttpPa
         if raw.len() >= MAX_HEADER_BYTES {
             return Err(HttpParseError::HeadersTooLarge);
         }
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+        let Some(remaining) = header_deadline.checked_duration_since(Instant::now()) else {
             return Err(HttpParseError::Timeout);
         };
         if remaining.is_zero() {
@@ -3272,7 +3320,8 @@ fn read_http_request(stream: &mut TcpStream) -> Result<ParsedHttpRequest, HttpPa
         }
     };
 
-    let header_str = std::str::from_utf8(&raw[..header_end - 4]).map_err(|_| HttpParseError::BadRequest)?;
+    let header_str =
+        std::str::from_utf8(&raw[..header_end - 4]).map_err(|_| HttpParseError::BadRequest)?;
     let mut lines = header_str.split("\r\n");
     let request_line = lines.next().ok_or(HttpParseError::BadRequest)?;
     let mut parts = request_line.split_whitespace();
@@ -3306,23 +3355,40 @@ fn read_http_request(stream: &mut TcpStream) -> Result<ParsedHttpRequest, HttpPa
         headers.push((name.to_string(), val.to_string()));
     }
 
-    let max_body = if path == "/reset-entity" {
+    let remainder = raw[header_end..].to_vec();
+    Ok(ParsedHttpHeaders {
+        method,
+        path,
+        headers,
+        content_length,
+        remainder,
+        body_deadline,
+    })
+}
+
+fn read_http_body(
+    stream: &mut TcpStream,
+    hdrs: ParsedHttpHeaders,
+) -> Result<ParsedHttpRequest, HttpParseError> {
+    let max_body = if hdrs.path == "/reset-entity" {
         MAX_RESET_BODY_BYTES
     } else {
         MAX_BODY_BYTES
     };
-    if content_length > max_body {
+    if hdrs.content_length > max_body {
         return Err(HttpParseError::TooLarge);
     }
 
-    let mut body = Vec::with_capacity(content_length);
-    let already_read = &raw[header_end..];
-    if already_read.len() >= content_length {
-        body.extend_from_slice(&already_read[..content_length]);
+    // Cap initial pre-allocation so a declared Content-Length never reserves 64 KB up front.
+    let mut body = Vec::with_capacity(hdrs.content_length.min(MAX_INITIAL_BODY_ALLOC));
+    let already_read = &hdrs.remainder;
+    if already_read.len() >= hdrs.content_length {
+        body.extend_from_slice(&already_read[..hdrs.content_length]);
     } else {
         body.extend_from_slice(already_read);
-        let remaining = content_length - body.len();
-        let remaining_budget = deadline
+        let remaining = hdrs.content_length - body.len();
+        let remaining_budget = hdrs
+            .body_deadline
             .checked_duration_since(Instant::now())
             .filter(|d| !d.is_zero())
             .ok_or(HttpParseError::Timeout)?;
@@ -3334,17 +3400,23 @@ fn read_http_request(stream: &mut TcpStream) -> Result<ParsedHttpRequest, HttpPa
             BodyReadError::Io => HttpParseError::BadRequest,
         })?;
         body.extend_from_slice(&rest);
-        if body.len() != content_length {
+        if body.len() != hdrs.content_length {
             return Err(HttpParseError::BadRequest);
         }
     }
 
     Ok(ParsedHttpRequest {
-        method,
-        path,
-        headers,
+        method: hdrs.method,
+        path: hdrs.path,
+        headers: hdrs.headers,
         body,
     })
+}
+
+#[cfg(test)]
+fn read_http_request(stream: &mut TcpStream) -> Result<ParsedHttpRequest, HttpParseError> {
+    let hdrs = read_http_headers(stream)?;
+    read_http_body(stream, hdrs)
 }
 
 fn is_valid_port(port: &str) -> bool {
@@ -3675,8 +3747,8 @@ fn handle_tcp_connection(
     token: &str,
     admin_token: Option<&str>,
 ) {
-    let req = match read_http_request(stream) {
-        Ok(r) => r,
+    let hdrs = match read_http_headers(stream) {
+        Ok(h) => h,
         Err(HttpParseError::Timeout) => {
             write_http_response(stream, 408, r#"{"error":"request timeout"}"#);
             return;
@@ -3695,30 +3767,31 @@ fn handle_tcp_connection(
         }
     };
 
-    // Anti-DNS-rebinding & CSRF checks
-    if req.has_header("Origin") {
-        write_http_response(stream, 403, r#"{"error":"origin forbidden"}"#);
-        return;
-    }
-    let host_ok = req
-        .header("Host")
-        .map(is_loopback_host)
-        .unwrap_or(false);
-    if !host_ok {
-        write_http_response(stream, 403, r#"{"error":"invalid host"}"#);
+    // Validate Origin, Host, and X-LockTier-Neural-Token BEFORE reading or allocating the body.
+    if let Err((status, msg)) = validate_http_auth(&hdrs, token) {
+        write_http_response(stream, status, msg);
         return;
     }
 
-    let provided = req
-        .header("X-LockTier-Neural-Token")
-        .or_else(|| req.header("X-LockTier-Token"))
-        .unwrap_or("");
-    let auth_ok = provided.len() == token.len()
-        && bool::from(provided.as_bytes().ct_eq(token.as_bytes()));
-    if !auth_ok {
-        write_http_response(stream, 401, r#"{"error":"unauthorized"}"#);
-        return;
-    }
+    let req = match read_http_body(stream, hdrs) {
+        Ok(r) => r,
+        Err(HttpParseError::Timeout) => {
+            write_http_response(stream, 408, r#"{"error":"request timeout"}"#);
+            return;
+        }
+        Err(HttpParseError::TooLarge) => {
+            write_http_response(stream, 413, r#"{"error":"payload too large"}"#);
+            return;
+        }
+        Err(HttpParseError::HeadersTooLarge) => {
+            write_http_response(stream, 431, r#"{"error":"headers too large"}"#);
+            return;
+        }
+        Err(HttpParseError::BadRequest) => {
+            write_http_response(stream, 400, r#"{"error":"bad request"}"#);
+            return;
+        }
+    };
 
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/health") => {
@@ -5251,5 +5324,67 @@ mod tests {
             dest_is_public: true, dest_is_new_for_app: true, delta_t_ms: Some(1000.0), ..Default::default()
         }]);
         assert!(g2_atk2.high_confidence, "G2 untrusted ps1 pipe missed");
+    }
+
+    #[test]
+    fn http_auth_rejects_before_reading_or_allocating_body() {
+        let secret = "test-secret-token-1234567890";
+
+        // 1. Missing/invalid token with large Content-Length and stalled body must fail
+        //    immediately after headers without waiting for the body.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(addr).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        client
+            .write_all(
+                b"POST /scan-file HTTP/1.1\r\nHost: 127.0.0.1:18790\r\nContent-Length: 65536\r\n\r\n",
+            )
+            .unwrap();
+        let t0 = Instant::now();
+        let hdrs = read_http_headers(&mut server).unwrap();
+        let err = validate_http_auth(&hdrs, secret).unwrap_err();
+        assert_eq!(err.0, 401);
+        assert!(
+            t0.elapsed() < Duration::from_millis(150),
+            "auth rejection must happen immediately without waiting for stalled body"
+        );
+
+        // 2. Forbidden Origin with huge Content-Length must reject with 403 before body read.
+        let mut client2 = TcpStream::connect(addr).unwrap();
+        let (mut server2, _) = listener.accept().unwrap();
+        client2
+            .write_all(
+                b"POST /score HTTP/1.1\r\nHost: 127.0.0.1:18790\r\nOrigin: https://evil.example\r\nX-LockTier-Neural-Token: test-secret-token-1234567890\r\nContent-Length: 999999999\r\n\r\n",
+            )
+            .unwrap();
+        let hdrs2 = read_http_headers(&mut server2).unwrap();
+        assert_eq!(validate_http_auth(&hdrs2, secret).unwrap_err().0, 403);
+
+        // 3. Non-loopback Host must reject with 403 before body read.
+        let mut client3 = TcpStream::connect(addr).unwrap();
+        let (mut server3, _) = listener.accept().unwrap();
+        client3
+            .write_all(
+                b"POST /score HTTP/1.1\r\nHost: evil.example\r\nX-LockTier-Neural-Token: test-secret-token-1234567890\r\nContent-Length: 65536\r\n\r\n",
+            )
+            .unwrap();
+        let hdrs3 = read_http_headers(&mut server3).unwrap();
+        assert_eq!(validate_http_auth(&hdrs3, secret).unwrap_err().0, 403);
+
+        // 4. Valid auth allows body read and works for payloads > MAX_INITIAL_BODY_ALLOC (4096).
+        let mut client4 = TcpStream::connect(addr).unwrap();
+        let (mut server4, _) = listener.accept().unwrap();
+        let payload = vec![b'x'; 8192];
+        let req_hdr = format!(
+            "POST /score HTTP/1.1\r\nHost: 127.0.0.1:18790\r\nX-LockTier-Neural-Token: {secret}\r\nContent-Length: {}\r\n\r\n",
+            payload.len()
+        );
+        client4.write_all(req_hdr.as_bytes()).unwrap();
+        client4.write_all(&payload).unwrap();
+        let hdrs4 = read_http_headers(&mut server4).unwrap();
+        assert!(validate_http_auth(&hdrs4, secret).is_ok());
+        let parsed = read_http_body(&mut server4, hdrs4).unwrap();
+        assert_eq!(parsed.body.len(), 8192);
     }
 }

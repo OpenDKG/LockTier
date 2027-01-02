@@ -66,7 +66,8 @@ pub struct StaticFeaturesSummary {
     pub max_section_entropy: f32,
     pub section_count: u32,
     pub has_rwx_section: bool,
-    pub has_authenticode_dir: bool,
+    #[serde(rename = "hasAuthenticodeDir")]
+    pub has_authenticode_dir_entry: bool,
     pub overlay_ratio: f32,
     pub suspicious_imports: Vec<String>,
     pub top_features: Vec<String>,
@@ -105,9 +106,10 @@ pub fn is_test_yara_match(m: &YaraMatchDto) -> bool {
     lower.contains("eicar") || lower.contains("_test_")
 }
 
-/// Returns true ONLY on confirmed non-test, unsigned malicious hits (`!has_authenticode_dir`).
+/// Returns true ONLY on confirmed non-test malicious hits (unverified PE security directory
+/// entries do not suppress taint injection).
 pub fn should_inject_taint(resp: &ScanFileResponse) -> bool {
-    if !resp.malicious || resp.static_features.has_authenticode_dir {
+    if !resp.malicious {
         return false;
     }
     let has_non_test_yara = resp.yara_matches.iter().any(|m| !is_test_yara_match(m));
@@ -277,18 +279,9 @@ impl DeepFileScanner {
         let static_suspicious = static_out.summary.has_rwx_section
             && static_out.summary.suspicious_imports.len() >= 2;
 
-        // Heuristic-only built-in API import rules (e.g. LockTier_PE_ProcessInjection_Imports)
-        // commonly match Chromium/Electron sandboxes and signed system/vendor loaders.
-        // Do not mark a signed PE with an Authenticode directory as malicious solely from a
-        // heuristic import rule.
-        let has_non_heuristic_yara = yara_matches.iter().any(|m| {
-            !m.tags
-                .iter()
-                .any(|t| t.eq_ignore_ascii_case("heuristic"))
-        });
-        let heuristic_yara_only = !yara_matches.is_empty() && !has_non_heuristic_yara;
-        let yara_triggers_malicious = has_non_heuristic_yara
-            || (heuristic_yara_only && !static_out.summary.has_authenticode_dir);
+        // Unverified PE Security Directory entries are attacker-controlled and must NOT
+        // suppress YARA verdicts.
+        let yara_triggers_malicious = !yara_matches.is_empty();
 
         let malicious = yara_triggers_malicious || ember_malicious;
         let suspicious = !malicious && (ember_suspicious || static_suspicious);
@@ -453,47 +446,37 @@ pub fn read_bounded_regular_file(raw_path: &str, max_bytes: u64) -> Result<(Vec<
         return Err("path must be absolute".to_string());
     }
 
-    // Walk every prefix component to reject symlinks / Windows junctions / disallowed reparse points,
-    // mirroring PathSafety.cs OS-specific system symlink/reparse allowlists.
-    let mut prefix = PathBuf::new();
-    for comp in path.components() {
-        if matches!(comp, Component::CurDir | Component::ParentDir) {
-            return Err("relative path segments ('.' or '..') are not permitted".to_string());
-        }
-        prefix.push(comp);
-        if matches!(comp, Component::Prefix(_) | Component::RootDir) {
-            continue;
-        }
-        let meta = fs::symlink_metadata(&prefix)
-            .map_err(|e| format!("cannot stat '{}': {e}", prefix.display()))?;
-        let is_bad_link = meta.file_type().is_symlink()
-            && !is_macos_system_symlink(&prefix)
-            && !is_linux_system_symlink(&prefix);
-        if is_bad_link || is_disallowed_windows_reparse_point(&prefix, &meta) {
-            return Err(format!(
-                "refusing to follow symlink or reparse point: {}",
-                prefix.display()
-            ));
-        }
-    }
-
-    let final_meta =
-        fs::symlink_metadata(path).map_err(|e| format!("cannot stat file: {e}"))?;
-    if !final_meta.is_file()
-        || final_meta.file_type().is_symlink()
-        || is_disallowed_windows_reparse_point(path, &final_meta)
+    #[cfg(windows)]
     {
-        return Err("target path is not a regular file".to_string());
-    }
-    if final_meta.len() > max_bytes {
-        return Err(format!(
-            "file exceeds maximum scan size of {} MB",
-            max_bytes / (1024 * 1024)
-        ));
+        // Walk every prefix component to reject symlinks / Windows junctions / disallowed reparse points,
+        // mirroring PathSafety.cs OS-specific system symlink/reparse allowlists.
+        let mut prefix = PathBuf::new();
+        for comp in path.components() {
+            if matches!(comp, Component::CurDir | Component::ParentDir) {
+                return Err("relative path segments ('.' or '..') are not permitted".to_string());
+            }
+            prefix.push(comp);
+            if matches!(comp, Component::Prefix(_) | Component::RootDir) {
+                continue;
+            }
+            let meta = fs::symlink_metadata(&prefix)
+                .map_err(|e| format!("cannot stat '{}': {e}", prefix.display()))?;
+            if meta.file_type().is_symlink()
+                || is_disallowed_windows_reparse_point(&prefix, &meta)
+            {
+                return Err(format!(
+                    "refusing to follow symlink or reparse point: {}",
+                    prefix.display()
+                ));
+            }
+        }
     }
 
     let file = open_regular_disk_file(path, max_bytes)?;
-    let mut buf = Vec::with_capacity((final_meta.len() as usize).min(1024 * 1024));
+    let open_meta = file
+        .metadata()
+        .map_err(|e| format!("failed to stat open file: {e}"))?;
+    let mut buf = Vec::with_capacity((open_meta.len() as usize).min(1024 * 1024));
     file.take(max_bytes + 1)
         .read_to_end(&mut buf)
         .map_err(|e| format!("failed to read file: {e}"))?;
@@ -529,6 +512,7 @@ fn is_macos_system_symlink(path: &Path) -> bool {
 }
 
 #[cfg(not(target_os = "macos"))]
+#[allow(dead_code)]
 fn is_macos_system_symlink(_path: &Path) -> bool {
     false
 }
@@ -557,6 +541,7 @@ fn is_linux_system_symlink(path: &Path) -> bool {
 }
 
 #[cfg(not(target_os = "linux"))]
+#[allow(dead_code)]
 fn is_linux_system_symlink(_path: &Path) -> bool {
     false
 }
@@ -570,6 +555,7 @@ mod win_fs {
     use std::os::windows::io::AsRawHandle;
     use std::path::Path;
 
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
     const FILE_TYPE_DISK: u32 = 0x0001;
     const IO_REPARSE_TAG_WOF: u32 = 0x8000_0017;
@@ -607,6 +593,28 @@ mod win_fs {
         reparse_tag: u32,
     }
 
+    #[repr(C)]
+    struct ByHandleFileInformation {
+        dw_file_attributes: u32,
+        ft_creation_time: FileTime,
+        ft_last_access_time: FileTime,
+        ft_last_write_time: FileTime,
+        dw_volume_serial_number: u32,
+        n_file_size_high: u32,
+        n_file_size_low: u32,
+        n_number_of_links: u32,
+        n_file_index_high: u32,
+        n_file_index_low: u32,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) struct FileIdentity {
+        pub volume_serial: u32,
+        pub index_high: u32,
+        pub index_low: u32,
+        pub attributes: u32,
+    }
+
     #[link(name = "kernel32")]
     extern "system" {
         fn FindFirstFileW(
@@ -615,12 +623,59 @@ mod win_fs {
         ) -> *mut c_void;
         fn FindClose(h_find_file: *mut c_void) -> i32;
         fn GetFileType(h_file: *mut c_void) -> u32;
+        fn GetFileInformationByHandle(
+            h_file: *mut c_void,
+            lp_file_information: *mut ByHandleFileInformation,
+        ) -> i32;
         fn GetFileInformationByHandleEx(
             h_file: *mut c_void,
             file_information_class: u32,
             lp_file_information: *mut c_void,
             dw_buffer_size: u32,
         ) -> i32;
+    }
+
+    pub(crate) fn file_identity(file: &File) -> Result<FileIdentity, String> {
+        let handle = file.as_raw_handle() as *mut c_void;
+        let mut info = std::mem::MaybeUninit::<ByHandleFileInformation>::zeroed();
+        // SAFETY: `handle` is an open Win32 file handle and `info` is valid writable storage.
+        let ok = unsafe { GetFileInformationByHandle(handle, info.as_mut_ptr()) };
+        if ok == 0 {
+            return Err("failed to query file identity by handle".to_string());
+        }
+        // SAFETY: `GetFileInformationByHandle` succeeded and initialized `info`.
+        let info = unsafe { info.assume_init() };
+        Ok(FileIdentity {
+            volume_serial: info.dw_volume_serial_number,
+            index_high: info.n_file_index_high,
+            index_low: info.n_file_index_low,
+            attributes: info.dw_file_attributes,
+        })
+    }
+
+    /// Verifies that `reopened` refers to the exact same volume and file index as `probe`
+    /// and is neither a directory nor a disallowed reparse point / symlink.
+    pub(crate) fn verify_reopened_handle_identity(
+        probe: &File,
+        reopened: &File,
+    ) -> Result<(), String> {
+        let probe_id = file_identity(probe)?;
+        let reopened_id = file_identity(reopened)?;
+        if (reopened_id.attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 {
+            return Err("reopened target is a directory".to_string());
+        }
+        // Fail closed if the reopened handle is a disallowed reparse point / symlink.
+        let _ = check_open_handle_reparse(reopened)?;
+        if probe_id.volume_serial != reopened_id.volume_serial
+            || probe_id.index_high != reopened_id.index_high
+            || probe_id.index_low != reopened_id.index_low
+        {
+            return Err(
+                "TOCTOU detected: file identity changed between reparse probe and reopen"
+                    .to_string(),
+            );
+        }
+        Ok(())
     }
 
     pub(crate) fn open_flag_no_reparse() -> u32 {
@@ -716,38 +771,143 @@ fn is_disallowed_windows_reparse_point(_path: &Path, _meta: &fs::Metadata) -> bo
 
 #[cfg(unix)]
 fn open_regular_disk_file(path: &Path, max_bytes: u64) -> Result<File, String> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::ffi::{c_char, c_int, CString};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+
+    const O_RDONLY: c_int = 0;
 
     #[cfg(target_os = "macos")]
-    const O_NOFOLLOW: i32 = 0x0100;
+    const O_NONBLOCK: c_int = 0x0004;
     #[cfg(target_os = "macos")]
-    const O_NONBLOCK: i32 = 0x0004;
+    const O_NOFOLLOW: c_int = 0x0100;
+    #[cfg(target_os = "macos")]
+    const O_DIRECTORY: c_int = 0x0010_0000;
+    #[cfg(target_os = "macos")]
+    const O_CLOEXEC: c_int = 0x0100_0000;
 
-    // Linux ARM/ARM64 asm-generic/fcntl.h: O_NOFOLLOW = 00100000 octal = 0x8000 (0x10000 is O_DIRECT).
+    // Linux ARM/ARM64 asm-generic/fcntl.h: O_DIRECTORY = 0x4000, O_NOFOLLOW = 0x8000 (0x10000 is O_DIRECT).
     #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-    const O_NOFOLLOW: i32 = 0x8000;
+    const O_DIRECTORY: c_int = 0x4000;
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    const O_NOFOLLOW: c_int = 0x8000;
     #[cfg(all(
         target_os = "linux",
         not(any(target_arch = "aarch64", target_arch = "arm"))
     ))]
-    const O_NOFOLLOW: i32 = 0x20000;
+    const O_DIRECTORY: c_int = 0x10000;
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    const O_NOFOLLOW: c_int = 0x20000;
     #[cfg(target_os = "linux")]
-    const O_NONBLOCK: i32 = 0x0800;
+    const O_NONBLOCK: c_int = 0x0800;
+    #[cfg(target_os = "linux")]
+    const O_CLOEXEC: c_int = 0x0008_0000;
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    const O_NOFOLLOW: i32 = 0x20000;
+    const O_DIRECTORY: c_int = 0x10000;
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    const O_NONBLOCK: i32 = 0x0800;
+    const O_NOFOLLOW: c_int = 0x20000;
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    const O_NONBLOCK: c_int = 0x0800;
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    const O_CLOEXEC: c_int = 0x0008_0000;
 
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
-        .open(path)
-        .map_err(|e| format!("failed to open file: {e}"))?;
+    extern "C" {
+        fn open(path: *const c_char, oflag: c_int, ...) -> c_int;
+        fn openat(dirfd: c_int, path: *const c_char, oflag: c_int, ...) -> c_int;
+    }
+
+    let mut segments: Vec<&std::ffi::OsStr> = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::RootDir => {}
+            Component::Normal(seg) => segments.push(seg),
+            Component::CurDir | Component::ParentDir => {
+                return Err("relative path segments ('.' or '..') are not permitted".to_string());
+            }
+            Component::Prefix(_) => {
+                return Err("unsupported path prefix".to_string());
+            }
+        }
+    }
+    let Some((last_seg, parent_segs)) = segments.split_last() else {
+        return Err("target path is not a regular file".to_string());
+    };
+
+    let c_root = CString::new("/").map_err(|_| "invalid root path".to_string())?;
+    // SAFETY: `c_root` is a valid NUL-terminated C string; O_CREAT is not set.
+    let root_fd = unsafe { open(c_root.as_ptr(), O_RDONLY | O_DIRECTORY | O_CLOEXEC) };
+    if root_fd < 0 {
+        return Err(format!(
+            "failed to open root directory: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: `root_fd` is a newly opened owned file descriptor.
+    let mut dir_file = unsafe { File::from_raw_fd(root_fd) };
+    let mut prefix = PathBuf::from("/");
+
+    for seg in parent_segs {
+        prefix.push(seg);
+        let c_seg = CString::new(seg.as_bytes())
+            .map_err(|_| "path component contains NUL byte".to_string())?;
+        // SAFETY: `dir_file` holds an open directory fd and `c_seg` is NUL-terminated.
+        let mut next_fd = unsafe {
+            openat(
+                dir_file.as_raw_fd(),
+                c_seg.as_ptr(),
+                O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC,
+            )
+        };
+        if next_fd < 0 {
+            let first_err = std::io::Error::last_os_error();
+            if is_macos_system_symlink(&prefix) || is_linux_system_symlink(&prefix) {
+                // Allowlisted OS system root symlink (e.g. /tmp -> private/tmp on macOS).
+                // SAFETY: `dir_file` holds an open directory fd and `c_seg` is NUL-terminated.
+                next_fd = unsafe {
+                    openat(
+                        dir_file.as_raw_fd(),
+                        c_seg.as_ptr(),
+                        O_RDONLY | O_DIRECTORY | O_CLOEXEC,
+                    )
+                };
+            }
+            if next_fd < 0 {
+                return Err(format!(
+                    "refusing to follow symlink or open directory '{}': {first_err}",
+                    prefix.display()
+                ));
+            }
+        }
+        // SAFETY: `next_fd` is a newly opened owned file descriptor.
+        dir_file = unsafe { File::from_raw_fd(next_fd) };
+    }
+
+    let c_last = CString::new(last_seg.as_bytes())
+        .map_err(|_| "file name contains NUL byte".to_string())?;
+    // SAFETY: `dir_file` holds an open directory fd and `c_last` is NUL-terminated.
+    let file_fd = unsafe {
+        openat(
+            dir_file.as_raw_fd(),
+            c_last.as_ptr(),
+            O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
+        )
+    };
+    if file_fd < 0 {
+        return Err(format!(
+            "failed to open file: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: `file_fd` is a newly opened owned file descriptor.
+    let file = unsafe { File::from_raw_fd(file_fd) };
     let meta = file
         .metadata()
         .map_err(|e| format!("failed to stat open file: {e}"))?;
-    if !meta.is_file() {
+    if !meta.file_type().is_file() {
         return Err("target path is not a regular file".to_string());
     }
     if meta.len() > max_bytes {
@@ -770,11 +930,15 @@ fn open_regular_disk_file(path: &Path, max_bytes: u64) -> Result<File, String> {
         .map_err(|e| format!("failed to open file: {e}"))?;
     let is_benign_reparse = win_fs::check_open_handle_reparse(&probe)?;
     let file = if is_benign_reparse {
-        drop(probe);
-        OpenOptions::new()
+        // Keep `probe` open across reopen so we can compare volume serial + file index
+        // and fail closed if a TOCTOU swap replaced the path with a symlink/different file.
+        let reopened = OpenOptions::new()
             .read(true)
             .open(path)
-            .map_err(|e| format!("failed to open file: {e}"))?
+            .map_err(|e| format!("failed to open file: {e}"))?;
+        win_fs::verify_reopened_handle_identity(&probe, &reopened)?;
+        drop(probe);
+        reopened
     } else {
         probe
     };
@@ -1094,7 +1258,7 @@ pub fn extract_static_features(bytes: &[u8], raw_path: &str) -> StaticScanOutput
     let mut max_section_entropy = entropy;
     let mut section_count = 0u32;
     let mut has_rwx_section = false;
-    let mut has_authenticode_dir = false;
+    let mut has_authenticode_dir_entry = false;
     let mut overlay_ratio = 0.0f32;
     let mut suspicious_imports = Vec::new();
     let mut top_features = Vec::new();
@@ -1107,7 +1271,7 @@ pub fn extract_static_features(bytes: &[u8], raw_path: &str) -> StaticScanOutput
             &mut section_count,
             &mut max_section_entropy,
             &mut has_rwx_section,
-            &mut has_authenticode_dir,
+            &mut has_authenticode_dir_entry,
             &mut overlay_ratio,
         );
         let pe_tokens = [
@@ -1175,7 +1339,7 @@ pub fn extract_static_features(bytes: &[u8], raw_path: &str) -> StaticScanOutput
             .join(", ");
         top_features.push(format!("Suspicious API/symbols: {preview}"));
     }
-    if format == "pe" && !has_authenticode_dir {
+    if format == "pe" && !has_authenticode_dir_entry {
         top_features.push("Unsigned PE binary (no Authenticode security directory)".to_string());
     }
 
@@ -1186,7 +1350,8 @@ pub fn extract_static_features(bytes: &[u8], raw_path: &str) -> StaticScanOutput
     vec[2] = max_section_entropy / 8.0;
     vec[3] = (section_count as f32).min(32.0) / 32.0;
     vec[4] = if has_rwx_section { 1.0 } else { 0.0 };
-    vec[5] = if has_authenticode_dir { 1.0 } else { 0.0 };
+    // Unverified PE Security Directory entries must not set the ML "signed" feature.
+    vec[5] = 0.0;
     vec[6] = overlay_ratio.clamp(0.0, 1.0);
     vec[7] = (suspicious_imports.len() as f32).min(10.0) / 10.0;
     vec[8] = if format == "pe" { 1.0 } else { 0.0 };
@@ -1220,7 +1385,7 @@ pub fn extract_static_features(bytes: &[u8], raw_path: &str) -> StaticScanOutput
             max_section_entropy,
             section_count,
             has_rwx_section,
-            has_authenticode_dir,
+            has_authenticode_dir_entry,
             overlay_ratio,
             suspicious_imports,
             top_features,
@@ -1269,7 +1434,7 @@ fn parse_pe_features(
     section_count: &mut u32,
     max_section_entropy: &mut f32,
     has_rwx_section: &mut bool,
-    has_authenticode_dir: &mut bool,
+    has_authenticode_dir_entry: &mut bool,
     overlay_ratio: &mut f32,
 ) {
     if bytes.len() < 64 {
@@ -1302,19 +1467,23 @@ fn parse_pe_features(
         if let Some(sdo) = sec_dir_off {
             if let Some(sdo_end) = sdo.checked_add(8) {
                 if sdo_end <= bytes.len() && sdo_end <= sec_table_off {
-                    let sec_rva = u32::from_le_bytes([
+                    let sec_off = u32::from_le_bytes([
                         bytes[sdo],
                         bytes[sdo + 1],
                         bytes[sdo + 2],
                         bytes[sdo + 3],
-                    ]);
+                    ]) as usize;
                     let sec_size = u32::from_le_bytes([
                         bytes[sdo + 4],
                         bytes[sdo + 5],
                         bytes[sdo + 6],
                         bytes[sdo + 7],
-                    ]);
-                    *has_authenticode_dir = sec_rva > 0 && sec_size > 0;
+                    ]) as usize;
+                    *has_authenticode_dir_entry = sec_off > 0
+                        && sec_size >= 8
+                        && sec_off
+                            .checked_add(sec_size)
+                            .is_some_and(|end| end <= bytes.len());
                 }
             }
         }
@@ -1758,25 +1927,35 @@ mod tests {
     }
 
     #[test]
-    fn taint_injection_skips_signed_and_test_hits() {
+    fn unverified_authenticode_dir_does_not_suppress_verdict_taint_or_ml_feature() {
         let funcs = [
             join_tok(&["Virtual", "AllocEx"]),
             join_tok(&["WriteProcess", "Memory"]),
             join_tok(&["CreateRemote", "Thread"]),
         ];
-        let signed_pe = build_synthetic_pe_with_imports(&funcs, false, true);
+        let fake_signed_pe = build_synthetic_pe_with_imports(&funcs, false, true);
         let tmp = std::env::temp_dir().join(format!("lt-scan-taint-{}", std::process::id()));
         let _ = fs::create_dir_all(&tmp);
-        let signed_path = tmp.join("signed_devtool.exe");
-        fs::write(&signed_path, &signed_pe).unwrap();
+        let fake_signed_path = tmp.join("fake_signed_malware.exe");
+        fs::write(&fake_signed_path, &fake_signed_pe).unwrap();
+
+        let static_out = extract_static_features(&fake_signed_pe, "fake_signed_malware.exe");
+        assert!(static_out.summary.has_authenticode_dir_entry);
+        // Unverified directory entry must NOT set the EMBER2024 "signed" feature.
+        assert_eq!(static_out.features[5], 0.0);
+        // Backwards-compatible JSON field name must be preserved.
+        let json = serde_json::to_string(&static_out.summary).unwrap();
+        assert!(json.contains("\"hasAuthenticodeDir\":true"));
 
         let mut scanner = DeepFileScanner::new(None, None, 1, TEST_PUBKEY_PEM, None).unwrap();
-        let mut res = scanner.scan_path(&signed_path.to_string_lossy()).unwrap();
-        assert!(res.static_features.has_authenticode_dir);
-        assert!(!should_inject_taint(&res));
+        let mut res = scanner.scan_path(&fake_signed_path.to_string_lossy()).unwrap();
+        assert!(res.static_features.has_authenticode_dir_entry);
+        // Fake PE Security Directory must NOT suppress malicious verdict or taint injection.
+        assert!(res.malicious);
+        assert!(should_inject_taint(&res));
 
-        // Synthetic test-tagged YARA match must not inject taint even when unsigned
-        res.static_features.has_authenticode_dir = false;
+        // Synthetic test-tagged YARA match must still NOT inject taint.
+        res.static_features.has_authenticode_dir_entry = false;
         res.yara_matches = vec![YaraMatchDto {
             rule: "LockTier_Test_EICAR".to_string(),
             namespace: "default".to_string(),
@@ -1785,6 +1964,75 @@ mod tests {
         res.ember_score = None;
         res.malicious = true;
         assert!(!should_inject_taint(&res));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn pe_security_directory_bounds_and_minimum_size_enforced() {
+        let funcs = [join_tok(&["Virtual", "AllocEx"])];
+
+        // Out-of-bounds Security Directory (offset + size > file_len) must be rejected.
+        let mut oob_pe = build_synthetic_pe_with_imports(&funcs, false, true);
+        oob_pe[0x118..0x11C].copy_from_slice(&0x03F0u32.to_le_bytes());
+        oob_pe[0x11C..0x120].copy_from_slice(&0x0040u32.to_le_bytes());
+        let oob_out = extract_static_features(&oob_pe, "oob.exe");
+        assert!(!oob_out.summary.has_authenticode_dir_entry);
+        assert_eq!(oob_out.features[5], 0.0);
+
+        // Security Directory with size < 8 (smaller than WIN_CERTIFICATE header) must be rejected.
+        let mut tiny_pe = build_synthetic_pe_with_imports(&funcs, false, true);
+        tiny_pe[0x118..0x11C].copy_from_slice(&0x0380u32.to_le_bytes());
+        tiny_pe[0x11C..0x120].copy_from_slice(&4u32.to_le_bytes());
+        let tiny_out = extract_static_features(&tiny_pe, "tiny.exe");
+        assert!(!tiny_out.summary.has_authenticode_dir_entry);
+        assert_eq!(tiny_out.features[5], 0.0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reopen_identity_verification_detects_file_swap() {
+        let tmp = std::env::temp_dir().join(format!("lt-scan-win-id-{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp);
+        let file_a = tmp.join("a.bin");
+        let file_b = tmp.join("b.bin");
+        fs::write(&file_a, b"alpha").unwrap();
+        fs::write(&file_b, b"beta").unwrap();
+
+        let h_a1 = File::open(&file_a).unwrap();
+        let h_a2 = File::open(&file_a).unwrap();
+        let h_b = File::open(&file_b).unwrap();
+
+        assert!(win_fs::verify_reopened_handle_identity(&h_a1, &h_a2).is_ok());
+        let err = win_fs::verify_reopened_handle_identity(&h_a1, &h_b).unwrap_err();
+        assert!(err.contains("TOCTOU"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_openat_walk_rejects_directory_and_file_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = std::env::temp_dir().join(format!("lt-scan-unix-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let real_dir = tmp.join("real");
+        fs::create_dir_all(&real_dir).unwrap();
+        let real_file = real_dir.join("target.bin");
+        fs::write(&real_file, b"hello").unwrap();
+
+        let link_file = real_dir.join("link.bin");
+        symlink(&real_file, &link_file).unwrap();
+        let link_dir = tmp.join("link_dir");
+        symlink(&real_dir, &link_dir).unwrap();
+
+        assert!(read_bounded_regular_file(&real_file.to_string_lossy(), 1024).is_ok());
+        assert!(read_bounded_regular_file(&link_file.to_string_lossy(), 1024).is_err());
+        assert!(
+            read_bounded_regular_file(&link_dir.join("target.bin").to_string_lossy(), 1024)
+                .is_err()
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -1801,7 +2049,7 @@ mod tests {
         let out = extract_static_features(&buf, "dropper.exe");
         assert_eq!(out.summary.format, "pe");
         assert!(out.summary.has_rwx_section);
-        assert!(!out.summary.has_authenticode_dir);
+        assert!(!out.summary.has_authenticode_dir_entry);
         assert!(out.summary.suspicious_imports.len() >= 3);
     }
 }
